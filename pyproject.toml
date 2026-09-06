@@ -1,0 +1,9 @@
+[project]
+name = "personal-assistant-tools"
+version = "0.1.0"
+description = "Local Python helpers for the Personal Assistant repository"
+requires-python = ">=3.12,<3.13"
+dependencies = []
+
+[tool.uv]
+package = false

@@ -1,0 +1,90 @@
+# Personal Assistant
+
+A personal assistant harness layer for Codex and Claude Code. Skills describe
+capabilities, and supporting tools do the work. This README contains development
+guidelines and principles; read it when changing the repository, not during
+ordinary user assistance.
+
+## Structure and skill discovery
+
+- `skills/<skill-name>/SKILL.md`: canonical capability instructions.
+- `packages/`: supporting tools and integrations, when needed.
+- `.data/`: private local runtime state, excluded from Git.
+- `AGENTS.md` and `CLAUDE.md`: minimal orientation and a conditional pointer here.
+
+Both agents discover the shared skills through repository-managed relative links:
+
+```text
+.agents/skills -> ../skills
+.claude/skills -> ../skills
+```
+
+Maintain skills in `skills/`; do not duplicate them in agent-specific directories.
+Each worktree resolves these links to its own skills. Keep capability-specific
+instructions in the relevant skill rather than expanding the root agent files.
+`skills/.gitkeep` preserves the directory while main has no capability skills.
+
+## Tooling and environments
+
+Use `uv` for Python environments and dependencies:
+
+```bash
+uv sync
+uv run python path/to/script.py
+uv add package-name
+uv add --dev development-package
+```
+
+Do not invoke system `python` or `python3` directly for repository helpers.
+Commit `pyproject.toml`, `uv.lock`, and `.python-version`; ignore `.venv/`.
+The current Python version selection is 3.12.
+
+Choose the implementation language that fits the integration. TypeScript tools
+can expose npm scripts; reusable logic should remain callable independently of
+the CLI. Keep dependency manifests and lockfiles with the relevant tooling.
+
+## Browser automation and saved sessions
+
+Prefer headless, nonvisual browser automation when practical. Use semantic page
+controls and structured responses rather than screenshots or coordinate clicks.
+The tooling layer should handle page noise, parsing, and cleanup, returning short,
+readable plain-text results and useful operational errors to the calling agent.
+
+For services requiring login, prefer a dedicated local browser profile. Let the
+user sign in manually and complete MFA or other verification in a visible browser,
+then reuse the saved session headlessly. Saved sessions primarily consist of cookies
+and browser storage; the harness generally does not need to collect passwords.
+Ask for manual sign-in again when the service requires it. Never bypass challenges.
+
+Keep browser profiles separate by source and local identity. Select both explicitly
+when the tool supports multiple sources or identities. Check session validity at
+operation time rather than relying on a stored healthy/unhealthy flag.
+
+Treat saved browser state as credentials: keep it under ignored local storage,
+preserve browser security and OS credential protection, and never commit or share
+it. Do not copy authenticated profiles between machines. Secrets that genuinely
+need separate storage should use the OS credential store, not repository files.
+
+## Tool boundaries, caching, and errors
+
+Separate source adapters from shared validation, local filtering, caching, and
+rendering so new integrations do not require duplicating the whole tool. List
+supported sources in the relevant skill; do not silently choose a default source.
+
+Cache normalized results before local filtering when useful. Preserve source,
+identity, query, capture time, and coverage so narrower requests can reuse results
+without implying broader coverage. Provide forced refresh, disclose cached data,
+and avoid silently falling back to stale results after a failed refresh.
+
+On failure, return a concise operation/source/profile message and a temporary
+log path when available. Keep stable error codes and useful operation steps in
+private diagnostic logs. Exclude passwords, tokens, cookies, raw browser state,
+and unfiltered exceptions that may contain sensitive data. If logging fails,
+report that accurately while preserving the original failure status.
+
+## Development workflow
+
+Keep shared harness conventions on main and develop capabilities in separate
+branches and worktrees. Keep local sessions, caches, dependencies, and build output
+out of commits. Use focused tests for meaningful behavior, type checks where
+applicable, and explicit opt-in tests for live services or authenticated accounts.
