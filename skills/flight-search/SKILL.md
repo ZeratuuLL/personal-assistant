@@ -1,0 +1,89 @@
+---
+name: flight-search
+description: Search supported flight sources with explicit source and profile selection, local filters, and cached plain-text results; configure or check saved browser login sessions. Not for general travel planning or booking.
+---
+
+# Flight Search
+
+Run `npm run flight --` from this repository's root. The harness handles browser
+navigation, parsing, local filtering, caching, and concise text rendering. Never
+inspect authenticated browser storage, credentials, page dumps, or screenshots.
+Routine operations are headless and nonvisual.
+
+## Supported sources
+
+- `alaska` — Alaska Airlines. Manual browser login and saved sessions; initial
+  flight-result candidates. Cash round-trip capture has been exercised. Points,
+  other passenger combinations, and exhaustive return choices need further live
+  acceptance testing. Currency is currently unverified in the parsed response.
+
+Delta, United, and Expedia are not implemented. Run `npm run flight -- sources`
+for the installed source registry. There is **no default source**. If the user's
+request does not identify one, ask; never infer Alaska from the supported list.
+Every profile, authentication, and search command requires `--source`. The old
+`--provider` spelling is an explicit alias; do not pass both.
+
+## Profiles and session checks
+
+```bash
+npm run flight -- profiles --source alaska
+npm run flight -- profile add --source alaska --profile lifeng_wei
+npm run flight -- auth check --source alaska --profile lifeng_wei
+```
+
+Select the profile explicitly; ask if unspecified, even when only one exists.
+Aliases are source-specific and contain 1–32 lowercase letters, digits, underscores,
+or hyphens. Local listing reports only source/profile bindings. There are no saved login
+status flags or check timestamps. Live operations check the session; cached results
+do not. `auth check` is a live diagnostic for that invocation only.
+An existing profile for one source does not authorize its use with another.
+
+Have the user run manual login in their own interactive terminal:
+
+```bash
+npm run flight -- auth login --source alaska --profile lifeng_wei
+```
+
+They sign in in the dedicated browser, complete verification themselves, keep
+it open, and press Enter in the terminal. The harness verifies and saves the
+session. Repeat for expired sessions. Never request passwords or MFA codes in chat.
+
+## Search and local filters
+
+```bash
+npm run flight -- search --source alaska --profile lifeng_wei \
+  --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
+  --stops '=0' --cabin '>=Main' --outbound-departure 08:39-08:41 --limit 10
+```
+
+Use dates requested by the user. Omit `--return` for one way; use `--points` for
+points mode. Defaults are one adult and zero children; maximum six passengers.
+
+Use `--help` for all filters. Time windows are minute-inclusive and airport-local,
+including overnight windows, independently for departure/arrival on each leg.
+`--cabin` uses Saver < Main < First. Unknown products and mixed cabins are excluded
+from ordered comparisons, not guessed. Quote operators to avoid shell redirection.
+Prices are per person or explicitly labeled group averages; trip scope is shown.
+Currency-specific price filters exclude amounts whose currency is unverified.
+
+Unfiltered normalized responses are retained locally for one week, separated by
+source, profile, exact route/dates, passengers, and cash/points mode. Local filter,
+sort, and limit changes reuse the response. `--refresh` forces a live request;
+failed refreshes do not silently return stale data. Report the capture timestamp
+and coverage. Initial round-trip candidates are not exhaustive return availability
+or confirmed final selected-itinerary quotes. Never infer no airline flights from
+zero local matches. Never invent fares or infer authentication from a cache hit.
+
+Profile deletion requires an explicit user request and
+`profile delete --source alaska --profile NAME --confirm`. It clears local browser
+state, metadata, and cache; it does not revoke the session at Alaska. No booking,
+purchase, hold, cancellation, check-in, account changes, or challenge bypasses.
+
+## Failed operations
+
+The CLI returns a short profile/source failure message and an absolute temporary
+diagnostic-log path. Read that specific log when troubleshooting: it contains an
+error code, safe explanation, and operation steps, not raw browser state. Explain
+the required recovery using that error code. Do not infer a permanently broken
+profile from one failure. Logs are private temporary files and may be removed by
+the OS. If logging fails, the CLI says so and still preserves the error exit code.
