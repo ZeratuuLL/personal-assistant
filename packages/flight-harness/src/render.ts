@@ -5,7 +5,7 @@ function fareText(fare: Fare): string {
   if (!fare.available) return `${clean(fare.product)}: unavailable`;
   const cash = fare.cash === undefined ? undefined : !fare.currency ? `${fare.cash.toFixed(2)} (currency unverified)` : new Intl.NumberFormat("en-US", { style: "currency", currency: fare.currency! }).format(fare.cash);
   const points = fare.points === undefined ? undefined : `${fare.points.toLocaleString("en-US")} points`;
-  return `${clean(fare.product)}: ${[points, cash].filter(Boolean).join(" + ") || "price not displayed"}${fare.priceBasis ? ` · ${fare.priceBasis === "average-per-person" ? "average per person" : fare.priceBasis === "per-person" ? "per person" : "price basis unknown"}` : ""}${fare.priceScope ? ` · ${fare.priceScope}` : ""}${fare.indicators?.length ? ` (${fare.indicators.map(clean).join(", ")})` : ""}`;
+  return `${clean(fare.product)}: ${fare.priceKind === "starting-from" ? "from " : ""}${[points, cash].filter(Boolean).join(" + ") || "price not displayed"}${fare.priceBasis ? ` · ${fare.priceBasis === "average-per-person" ? "average per person" : fare.priceBasis === "per-person" ? "per person" : "price basis unknown"}` : ""}${fare.priceScope ? ` · ${fare.priceScope}` : ""}${fare.indicators?.length ? ` (${fare.indicators.map(clean).join(", ")})` : ""}`;
 }
 export function renderResults(result: SearchResult, limit = result.displayLimit ?? 10): string {
   const q = result.query;
@@ -20,7 +20,7 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
       lines.push(`${i + 1}. ${shown.map(s => clean(s.flightNumber)).join(" / ")} · ${shownStops === 0 ? "Nonstop" : `${shownStops} stop(s)`} · ${clean(shownDuration)}`);
       for (const s of shown) lines.push(`   ${s.origin} ${clean(s.departure)}–${s.destination} ${clean(s.arrival)}${s.operatingAirline ? ` · Operated by ${clean(s.operatingAirline)}` : ""}`);
       if (f.returnSegments && !result.query.outboundFlight) {
-        lines.push(`   Return: ${f.returnSegments.map(s => `${clean(s.flightNumber)} · ${s.origin} ${clean(s.departure)}–${s.destination} ${clean(s.arrival)}`).join(" / ")}`);
+        lines.push(`   Example return pairing (not selected): ${f.returnSegments.map(s => `${clean(s.flightNumber)} · ${s.origin} ${clean(s.departure)}–${s.destination} ${clean(s.arrival)}`).join(" / ")}`);
       }
       lines.push(`   ${f.fares.map(fareText).join("; ")}`);
     });

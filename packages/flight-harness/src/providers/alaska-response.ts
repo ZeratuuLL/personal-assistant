@@ -71,6 +71,7 @@ function normalizeRows(rows:Obj[],query:FlightSearch,selected?: import("../types
       const points=s.allPaxPoints==null?undefined:number(s.allPaxPoints)/(query.adults+query.children);
       return {product:product.toLowerCase().replace(/(^|_)([a-z])/g,(_,sep,c)=>`${sep?' ':''}${c.toUpperCase()}`),tier:s.mixedCabin?undefined:tier,
         available:s.seatsRemaining>0,cash,points,currency,
+        priceKind:query.returnDate&&!selected?'starting-from':'itinerary',
         priceBasis:query.adults+query.children===1?'per-person':'average-per-person',priceScope:query.returnDate?'round-trip':'one-way',
         indicators:[...(s.mixedCabin?['Mixed cabin']:[]),...(s.refundable?['Refundable']:[])]};
     });

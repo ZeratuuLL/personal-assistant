@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { FlightSearch, SearchResult } from './types.js';
 import { applyFilters, type SearchOptions } from './filters.js';
 export const RETENTION_MS=7*24*60*60*1000;
-const VERSION=2;
+const VERSION=3;
 // Local filter/sort/limit settings never constrain the upstream query or enter the key.
 export function cacheKey(q:FlightSearch):string {
   return createHash('sha256').update(JSON.stringify([VERSION,q.provider,q.profile,q.origin,q.destination,q.depart,q.returnDate??null,q.adults,q.children,q.points,q.outboundFlight??null,q.outboundFare??null])).digest('hex');

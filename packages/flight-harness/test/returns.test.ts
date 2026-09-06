@@ -12,7 +12,7 @@ const returnRaw=fs.readFileSync(new URL('./fixtures/alaska-return-results.json',
 const selected=parseAlaskaResponse(initialRaw,query).outbound[0]!;
 test('real return fixture yields morning and evening alternatives tied to the selected outbound',()=>{
  const result=parseAlaskaReturns(returnRaw,query,selected);
- assert.equal(result.coverage,'return-results');assert.equal(result.outbound.length,4);
+ assert.equal(result.coverage,'return-results');assert.equal(result.outbound[0]!.fares.find(f=>f.product==='Main')!.priceKind,'itinerary');assert.equal(result.outbound.length,4);
  assert.deepEqual(result.outbound.map(o=>o.returnSegments![0]!.flightNumber),['AS 580','AS 620','AS 758','AS 591']);
  for(const o of result.outbound)assert.deepEqual(o.segments,selected.segments);
  const evening=applyFilters(result,{returnDeparture:timeWindow('18:20-18:22')});

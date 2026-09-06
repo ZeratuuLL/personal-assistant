@@ -25,6 +25,7 @@ export interface FlightSegment {
 }
 export interface Fare {
   product: string;
+  priceKind?: "starting-from" | "itinerary";
   tier?: "Saver" | "Main" | "First";
   priceBasis?: "per-person" | "average-per-person" | "unknown";
   priceScope?: "one-way" | "round-trip" | "unknown";

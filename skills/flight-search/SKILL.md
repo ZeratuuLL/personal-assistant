@@ -113,3 +113,21 @@ rows are verified to contain the selected outbound and requested return date.
 These are choices for that outbound, not an exhaustive cross-product of all flights.
 The original initial-response return pairing remains only a suggestion; use this
 mode before interpreting return-time filters as actual return availability.
+
+## Alaska pricing stages and filter scope
+
+The Alaska adapter declares an outbound-then-return search flow. Initial outbound
+prices are **starting-from round-trip amounts per person**; their suggested return
+pairings are not selected itineraries. After explicit outbound/fare selection,
+return results contain itinerary-specific round-trip amounts, still subject to
+change before checkout. Other source adapters must declare their own flow and
+price semantics; do not assume they follow Alaska's sequence.
+
+Return departure and arrival windows are independent, airport-local, and inclusive
+to the minute. Stops, duration, layover bounds, excluded connections, and operating
+airline restrictions currently apply to both legs. Fare comparisons concern the
+combined itinerary: mixed cabins and unknown tiers are excluded. Price limits
+concern the per-person round-trip amount (or labeled group average), not the cost
+of the return leg alone. Currency-specific cash filters remain unavailable for
+amounts with unverified currency. Departure and duration sorting in return mode
+use the return leg; result limits apply after filtering.
