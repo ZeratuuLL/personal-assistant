@@ -43,6 +43,13 @@ Choose the implementation language that fits the integration. TypeScript tools
 can expose npm scripts; reusable logic should remain callable independently of
 the CLI. Keep dependency manifests and lockfiles with the relevant tooling.
 
+Keep integrations independent of the agent harness: shared tools must read private
+settings and saved authentication from ignored repo-local storage such as
+`.data/<integration>/`, without depending on agent-global configuration. Tools
+should detect missing or expired setup, run or guide setup when needed, and reuse
+valid authorization. A fresh clone connects the user's own account and workspace;
+personal settings and credentials must never be committed.
+
 ## Browser automation and saved sessions
 
 Prefer headless, nonvisual browser automation when practical. Use semantic page
@@ -62,8 +69,8 @@ operation time rather than relying on a stored healthy/unhealthy flag.
 
 Treat saved browser state as credentials: keep it under ignored local storage,
 preserve browser security and OS credential protection, and never commit or share
-it. Do not copy authenticated profiles between machines. Secrets that genuinely
-need separate storage should use the OS credential store, not repository files.
+it. Do not copy authenticated profiles between machines. Protect private repo-local
+files with owner-only permissions and use OS credential protection where needed.
 
 ## Tool boundaries, caching, and errors
 
