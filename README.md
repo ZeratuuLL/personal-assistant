@@ -115,8 +115,10 @@ result limits. Unfiltered results are cached for one week; `--refresh` forces a
 live request. Failed operations return a short message and a private temporary
 diagnostic-log path without raw browser or credential data.
 
-The adapter currently returns initial round-trip candidates, not exhaustive
-return choices or verified final selected-itinerary prices. Currency is not yet
+The adapter returns initial outbound candidates. Add `--outbound-flight AS725`
+and `--outbound-fare Main` to load actual return choices for that selected outbound.
+This stops before selecting a return or adding to cart; it does not enumerate every
+outbound/fare combination or verify checkout prices. Currency is not yet
 verified; currency-specific price filters exclude these amounts. Points and
 other passenger combinations need further live acceptance testing.
 

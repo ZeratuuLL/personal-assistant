@@ -1,5 +1,5 @@
 import { diagnosticStep } from '../diagnostics.js';
-import { parseAlaskaResponse } from "./alaska-response.js";
+import { parseAlaskaReturns, parseAlaskaResponse } from "./alaska-response.js";
 import { displayDate } from "../validation.js";
 import type { Page } from "playwright-core";
 import { withBrowser, navigate } from "../browser.js";
@@ -104,6 +104,54 @@ export async function searchAlaska(search: FlightSearch): Promise<SearchResult> 
     if(value.status===403)throw new FlightError('AUTH_INTERACTION_REQUIRED');
     if(value.status!==200)throw new FlightError('UNEXPECTED_RESPONSE');
     diagnosticStep('response-parse');
-    return parseAlaskaResponse(value.text,search);
+    const initial=parseAlaskaResponse(value.text,search);
+    return search.outboundFlight ? loadReturnChoices(page,search,initial) : initial;
   });
+}
+
+export async function loadReturnChoices(page:Page,search:FlightSearch,initial:SearchResult):Promise<SearchResult> {
+  const flightKey=(option:import('../types.js').FlightOption)=>option.segments.map(s=>s.flightNumber.replace(/\s+/g,'')).join(',');
+  const matches=initial.outbound.filter(o=>flightKey(o)===search.outboundFlight);
+  if(!matches.length)throw new FlightError('NO_RESULTS');
+  const selected=matches[0]!;
+  if(matches.some(o=>JSON.stringify(o.segments)!==JSON.stringify(selected.segments)))throw new FlightError('INVALID_INPUT');
+  if(!selected.fares.some(f=>f.available&&f.product===search.outboundFare))throw new FlightError('NO_RESULTS');
+  const main=page.getByRole('main').last();
+  const groups=main.getByRole('group',{name:'Select a fare',exact:true});
+  await groups.first().waitFor({timeout:30_000});
+  let index=-1;
+  for(let expansion=0;expansion<100;expansion++) {
+    const keys=await groups.evaluateAll(elements=>elements.map(group=>{
+      let parent=group.parentElement;
+      for(let level=0;parent&&level<6;level++,parent=parent.parentElement){
+        if(parent.tagName==='MAIN')break;
+        const matches=(parent.textContent??'').match(/\b[A-Z0-9]{2}\s+\d{1,4}\b/g);
+        if(matches?.length)return [...new Set(matches.map(x=>x.replace(/\s+/g,'')))].join(',');
+      }return '';
+    }));
+    index=keys.indexOf(search.outboundFlight!);if(index>=0)break;
+    const more=main.getByRole('button',{name:'Show more results',exact:true});
+    if(!await more.isVisible())break;
+    const count=await groups.count();await more.click();await groups.nth(count).waitFor();
+  }
+  if(index<0)throw new FlightError('SITE_CHANGED');
+  const response=page.waitForResponse(r=>{
+    const u=new URL(r.url());return u.origin==='https://www.alaskaair.com'&&u.pathname==='/search/api/flightresults'&&r.request().method()==='POST';
+  },{timeout:60_000}).then(async r=>({status:r.status(),text:await r.text()})).then(value=>({value}),()=>({value:undefined}));
+  const fare=groups.nth(index).getByRole('button',{name:new RegExp('^'+search.outboundFare+'(?: |$)')});
+  if(!await fare.isEnabled())throw new FlightError('NO_RESULTS');
+  diagnosticStep('return-search');
+  await fare.click();
+  // Main/Premium can offer refundable pricing before advancing; preserve the
+  // explicitly chosen fare instead of accepting the upsell. Never select a return.
+  const continueButton=page.getByRole('button',{name:'Continue with flights',exact:true});
+  await continueButton.waitFor({timeout:5_000}).catch(()=>undefined);
+  if(await continueButton.isVisible())await continueButton.click();
+  const {value}=await response;
+  if(!value)throw new FlightError('SITE_CHANGED');
+  if(value.status===429)throw new FlightError('RATE_LIMITED');
+  if(value.status===403)throw new FlightError('AUTH_INTERACTION_REQUIRED');
+  if(value.status!==200)throw new FlightError('UNEXPECTED_RESPONSE');
+  diagnosticStep('response-parse');
+  return parseAlaskaReturns(value.text,search,selected);
 }

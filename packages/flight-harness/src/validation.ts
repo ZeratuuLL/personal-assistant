@@ -6,6 +6,9 @@ export function validateSearch(query: FlightSearch, now = new Date()): FlightSea
   const fail = () => { throw new FlightError("INVALID_INPUT"); };
   requireSource(query.provider);
   validateProfileName(query.profile);
+  if (query.outboundFlight !== undefined || query.outboundFare !== undefined) {
+    if (!query.returnDate || !query.outboundFlight || !/^[A-Z0-9]{2}\d{1,4}(?:,[A-Z0-9]{2}\d{1,4})*$/.test(query.outboundFlight) || !['Saver','Main','Premium','First'].includes(query.outboundFare ?? '')) fail();
+  }
   if (!/^[A-Z]{3}$/.test(query.origin) || !/^[A-Z]{3}$/.test(query.destination) || query.origin === query.destination) fail();
   const today = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(now.getDate()).padStart(2,"0")}`;
   for (const date of [query.depart, query.returnDate].filter((s): s is string => s !== undefined)) {

@@ -14,9 +14,12 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
   const group = (name: string, flights: FlightOption[]) => {
     lines.push("", `${name} (${flights.length} options)`);
     flights.slice(0, limit).forEach((f, i) => {
-      lines.push(`${i + 1}. ${f.segments.map(s => clean(s.flightNumber)).join(" / ")} · ${f.stops === 0 ? "Nonstop" : `${f.stops} stop(s)`} · ${clean(f.duration)}`);
-      for (const s of f.segments) lines.push(`   ${s.origin} ${clean(s.departure)}–${s.destination} ${clean(s.arrival)}${s.operatingAirline ? ` · Operated by ${clean(s.operatingAirline)}` : ""}`);
-      if (f.returnSegments) {
+      const shown = result.query.outboundFlight && f.returnSegments ? f.returnSegments : f.segments;
+      const shownStops = shown.length - 1;
+      const shownDuration = result.query.outboundFlight && f.returnDurationMinutes !== undefined ? Math.floor(f.returnDurationMinutes / 60) + "h " + (f.returnDurationMinutes % 60) + "m" : f.duration;
+      lines.push(`${i + 1}. ${shown.map(s => clean(s.flightNumber)).join(" / ")} · ${shownStops === 0 ? "Nonstop" : `${shownStops} stop(s)`} · ${clean(shownDuration)}`);
+      for (const s of shown) lines.push(`   ${s.origin} ${clean(s.departure)}–${s.destination} ${clean(s.arrival)}${s.operatingAirline ? ` · Operated by ${clean(s.operatingAirline)}` : ""}`);
+      if (f.returnSegments && !result.query.outboundFlight) {
         lines.push(`   Return: ${f.returnSegments.map(s => `${clean(s.flightNumber)} · ${s.origin} ${clean(s.departure)}–${s.destination} ${clean(s.arrival)}`).join(" / ")}`);
       }
       lines.push(`   ${f.fares.map(fareText).join("; ")}`);
@@ -24,7 +27,7 @@ export function renderResults(result: SearchResult, limit = result.displayLimit 
     if (flights.length > limit) lines.push(`Showing first ${limit} of ${flights.length}; narrow the search for fewer results.`);
   };
   if (result.cache) lines.push(result.cache.source === "cache" ? `Cached snapshot from ${result.searchedAt}; not refreshed. Retained until ${result.cache.expiresAt}. Use --refresh for a live search.` : "Fetched live for this request.");
-  group(result.query.returnDate ? "Round-trip candidates" : "Outbound", result.outbound);
+  group(result.query.outboundFlight ? `Return choices for ${result.query.outboundFlight} (${result.query.outboundFare})` : result.query.returnDate ? "Initial outbound candidates" : "Outbound", result.outbound);
   if (result.inbound) group("Return", result.inbound);
   for (const warning of result.warnings) lines.push(`Note: ${clean(warning)}`);
   lines.push("", `Searched ${result.searchedAt}. Fares may change until ticketed.`);

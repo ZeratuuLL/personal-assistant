@@ -127,3 +127,26 @@ Failures return a short profile/source message and a private temporary diagnosti
 log path. Logs contain stable error codes and operation steps, without raw browser
 errors, credentials, tokens, or page content. `auth check` applies only to its live
 invocation; profile listings do not claim that a session works.
+
+## Return-choice implementation (September 5, 2026)
+
+Public headless example: SEA–SFO September 6–10. Selecting AS 725/Main opens a
+refundable-fare offer; Continue with flights proceeds without the upsell. The
+browser then posts to /search/api/flightresults, returning a plain JSON object
+with 45 return rows. Ten were nonstop, ranging from 06:00 to 20:53. Each row's
+allSegments contains the selected outbound and that row's return. The page says
+fares are round-trip per passenger, including taxes and fees. No return was selected
+and no cart or booking was created. Raw example responses remained private in /tmp;
+only an allowlisted four-row fixture was added to tests.
+
+Implemented explicit --outbound-flight / --outbound-fare selection, semantic UI
+selection including Show more results, and browser-owned response capture. No
+authentication token replay or direct standalone private-API client was added.
+The parser verifies direction, dates, and the fixed outbound in every row. Cache
+version 2 separates initial results and different outbound/fare selections.
+
+Live public implementation test retrieved all 45 response rows. Fixture tests
+cover an 18:20–18:22 window matching AS 758 at 18:21, mismatched responses, and
+cache separation. The saved account requires manual login; authenticated acceptance
+is still pending. Currency verification and exhaustive outbound/fare enumeration
+remain separate work, and no checkout price guarantee is claimed.

@@ -45,14 +45,25 @@ export function parseAlaskaResponse(raw:string,query:FlightSearch,searchedAt=new
   const t=tables.find(t=>t[0]?.rows!==undefined&&t[0]?.departureStation!==undefined);if(!t)return fail();
   const root=t[0];if(t[root.departureStation]!==query.origin||t[root.arrivalStation]!==query.destination)return fail();
   const rows=decode(t,root.rows);if(!Array.isArray(rows))return fail();
-  const outbound=rows.map((r:Obj)=>{
-    const outboundSegments=segments(r.segments);
+  const outbound=normalizeRows(rows,query,undefined,currency);
+  return {query,outbound,searchedAt,coverage:'initial-results',warnings:[
+    'Initial search candidates only; return alternatives and final selected-itinerary prices are not verified.',
+    ...(!currency?['The response does not specify currency; cash amounts are unverified currency and excluded by currency-specific price filters.']:[]),
+    ...(query.adults+query.children>1?['Prices are group totals divided by passenger count, labeled average per person; individual passenger fares may differ.']:[]),
+  ]};
+}
+
+function normalizeRows(rows:Obj[],query:FlightSearch,selected?: import("../types.js").FlightOption,currency?:string): import("../types.js").FlightOption[] {
+  return rows.map((r:Obj)=>{
+    const outboundSegments=segments(selected ? r.allSegments?.find((s:Obj)=>s.slice===0)?.segments : r.segments);
+    if(selected && JSON.stringify(outboundSegments)!==JSON.stringify(selected.segments))fail();
     const slices=r.allSegments;
     const returnRaw=Array.isArray(slices)?slices.find((s:Obj)=>s.slice===1)?.segments:undefined;
     const returnSegments=query.returnDate&&returnRaw?segments(returnRaw):undefined;
     if(outboundSegments[0]!.origin!==query.origin||outboundSegments.at(-1)!.destination!==query.destination||!outboundSegments[0]!.departure.startsWith(query.depart))fail();
     if(returnSegments&&(returnSegments[0]!.origin!==query.destination||returnSegments.at(-1)!.destination!==query.origin||!returnSegments[0]!.departure.startsWith(query.returnDate!)))fail();
     if(query.returnDate&&!returnSegments)fail();
+    if(selected && JSON.stringify(segments(r.segments))!==JSON.stringify(returnSegments))fail();
     const fares:Fare[]=Object.entries(r.solutions??{}).map(([product,raw])=>{
       const s=raw as Obj;const tier=product==='SAVER'?'Saver':['MAIN','REFUNDABLE_MAIN'].includes(product)?'Main':['FIRST','REFUNDABLE_FIRST'].includes(product)?'First':undefined;
       if(!s)return {product,available:false};
@@ -63,12 +74,23 @@ export function parseAlaskaResponse(raw:string,query:FlightSearch,searchedAt=new
         priceBasis:query.adults+query.children===1?'per-person':'average-per-person',priceScope:query.returnDate?'round-trip':'one-way',
         indicators:[...(s.mixedCabin?['Mixed cabin']:[]),...(s.refundable?['Refundable']:[])]};
     });
-    const duration=number(r.duration);
-    return {segments:outboundSegments,returnSegments,durationMinutes:duration,duration:`${Math.floor(duration/60)}h ${duration%60}m`,stops:outboundSegments.length-1,fares};
+    const duration=selected ? number(selected.durationMinutes) : number(r.duration);
+    return {segments:outboundSegments,returnSegments,returnDurationMinutes:selected?number(r.duration):undefined,durationMinutes:duration,duration:`${Math.floor(duration/60)}h ${duration%60}m`,stops:outboundSegments.length-1,fares};
   });
-  return {query,outbound,searchedAt,coverage:'initial-results',warnings:[
-    'Initial search candidates only; return alternatives and final selected-itinerary prices are not verified.',
-    ...(!currency?['The response does not specify currency; cash amounts are unverified currency and excluded by currency-specific price filters.']:[]),
-    ...(query.adults+query.children>1?['Prices are group totals divided by passenger count, labeled average per person; individual passenger fares may differ.']:[]),
+}
+
+export function parseAlaskaReturns(raw:string, query:FlightSearch, selected:import('../types.js').FlightOption, searchedAt=new Date().toISOString(), currency?:string):SearchResult {
+  if(!query.returnDate || !query.outboundFlight || !query.outboundFare)fail();
+  if(selected.segments.map(s=>s.flightNumber.replace(/\s+/g,'')).join(',')!==query.outboundFlight)fail();
+  let response:Obj;try{response=JSON.parse(raw);}catch{return fail();}
+  if(response.departureStation!==query.destination || response.arrivalStation!==query.origin || !Array.isArray(response.rows))fail();
+  const outbound=normalizeRows(response.rows,query,selected);
+  // normalizeRows explicitly selects fields; source session and solution IDs never escape.
+  for(const option of outbound)for(const fare of option.fares)fare.currency=currency;
+  return {query,outbound,searchedAt,coverage:'return-results',warnings:[
+    'Return choices are for the explicitly selected outbound flight and fare only; no cart or booking was created.',
+    'Displayed round-trip amounts can change before checkout.',
+    ...(!currency?['Currency is unverified; currency-specific price filters exclude these amounts.']:[]),
+    ...(query.adults+query.children>1?['Prices are group averages per person; individual passenger fares may differ.']:[]),
   ]};
 }

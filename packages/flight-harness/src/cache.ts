@@ -5,10 +5,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { FlightSearch, SearchResult } from './types.js';
 import { applyFilters, type SearchOptions } from './filters.js';
 export const RETENTION_MS=7*24*60*60*1000;
-const VERSION=1;
+const VERSION=2;
 // Local filter/sort/limit settings never constrain the upstream query or enter the key.
 export function cacheKey(q:FlightSearch):string {
-  return createHash('sha256').update(JSON.stringify([VERSION,q.provider,q.profile,q.origin,q.destination,q.depart,q.returnDate??null,q.adults,q.children,q.points])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([VERSION,q.provider,q.profile,q.origin,q.destination,q.depart,q.returnDate??null,q.adults,q.children,q.points,q.outboundFlight??null,q.outboundFare??null])).digest('hex');
 }
 export class SearchCache {
   constructor(readonly directory:string,readonly now:()=>number=Date.now){}
@@ -20,7 +20,7 @@ export class SearchCache {
       if(e.version!==VERSION||e.unfiltered!==true||!e.result||cacheKey(e.result.query)!==cacheKey(q))return;
       const r=e.result as SearchResult;const age=this.now()-Date.parse(r.searchedAt);
       if(!Number.isFinite(age)||age<0||age>=RETENTION_MS){fs.unlinkSync(filename);return;}
-      if(!['complete','initial-results'].includes(r.coverage??'')||!Array.isArray(r.outbound)||!Array.isArray(r.warnings))return;
+      if(!['complete','initial-results','return-results'].includes(r.coverage??'')||!Array.isArray(r.outbound)||!Array.isArray(r.warnings))return;
       if(!r.outbound.every(o=>Array.isArray(o.segments)&&o.segments.length&&Array.isArray(o.fares)))return;
       return {...r,cache:{source:'cache',expiresAt:new Date(Date.parse(r.searchedAt)+RETENTION_MS).toISOString()}};
     }catch{return;}

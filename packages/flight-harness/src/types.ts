@@ -10,6 +10,8 @@ export interface FlightSearch {
   adults: number;
   children: number;
   points: boolean;
+  outboundFlight?: string;
+  outboundFare?: "Saver" | "Main" | "Premium" | "First";
 }
 export interface FlightSegment {
   marketingAirline: string;
@@ -37,6 +39,7 @@ export interface FlightOption {
   duration: string;
   durationMinutes?: number;
   returnSegments?: FlightSegment[];
+  returnDurationMinutes?: number;
   stops: number;
   fares: Fare[];
 }
@@ -46,7 +49,7 @@ export interface SearchResult {
   inbound?: FlightOption[];
   searchedAt: string;
   warnings: string[];
-  coverage?: "complete" | "initial-results";
+  coverage?: "complete" | "initial-results" | "return-results";
   cache?: { source: "live" | "cache"; expiresAt: string };
   displayLimit?: number;
 }

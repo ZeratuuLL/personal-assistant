@@ -13,9 +13,10 @@ Routine operations are headless and nonvisual.
 ## Supported sources
 
 - `alaska` — Alaska Airlines. Manual browser login and saved sessions; initial
-  flight-result candidates. Cash round-trip capture has been exercised. Points,
-  other passenger combinations, and exhaustive return choices need further live
-  acceptance testing. Currency is currently unverified in the parsed response.
+  flight-result candidates and return choices for an explicitly selected outbound.
+  Cash return-choice loading was tested against public searches. Authenticated
+  acceptance, points, and other passenger combinations need further live testing.
+  Currency is currently unverified in the parsed response.
 
 Delta, United, and Expedia are not implemented. Run `npm run flight -- sources`
 for the installed source registry. There is **no default source**. If the user's
@@ -87,3 +88,28 @@ error code, safe explanation, and operation steps, not raw browser state. Explai
 the required recovery using that error code. Do not infer a permanently broken
 profile from one failure. Logs are private temporary files and may be removed by
 the OS. If logging fails, the CLI says so and still preserves the error exit code.
+
+## Retrieve actual return choices
+
+Alaska loads return availability after selecting an outbound flight and fare.
+First inspect the initial outbound options, then use the user's chosen outbound:
+
+```bash
+npm run flight -- search --source alaska --profile lifeng_wei \
+  --origin SEA --destination SFO --depart 2026-09-06 --return 2026-09-10 \
+  --outbound-flight AS725 --outbound-fare Main \
+  --return-departure 18:20-18:22 --stops '=0' --sort departure --limit 10
+```
+
+Both selection flags are required for this mode. Use comma-separated flight
+numbers for connections, e.g. `AS123,AS456`. Supported selection fare labels are
+Saver, Main, Premium, and First; unavailable selections fail rather than substitute
+another fare. The tool declines the refundable upsell and stops on the return
+results screen without selecting a return, adding to cart, or booking.
+
+Return-choice cache entries include the outbound flight and fare. They cannot
+reuse initial-response entries or entries for a different outbound/fare. Returned
+rows are verified to contain the selected outbound and requested return date.
+These are choices for that outbound, not an exhaustive cross-product of all flights.
+The original initial-response return pairing remains only a suggestion; use this
+mode before interpreting return-time filters as actual return availability.

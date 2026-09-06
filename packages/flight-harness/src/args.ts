@@ -19,7 +19,7 @@ export function parseArgs(argv: string[]): Command {
   const allowed: Record<string, string[]> = {
     sources: [], profiles: ["source", "provider"], "profile-add": common, "profile-delete": [...common, "confirm"],
     "auth-check": common, "auth-login": common,
-    search: [...common, "origin", "destination", "depart", "return", "adults", "children", "points", "refresh", ...filterFlags],
+    search: [...common, "origin", "destination", "depart", "return", "adults", "children", "points", "refresh", "outbound-flight", "outbound-fare", ...filterFlags],
   };
   if (!kind || !allowed[kind]) bad();
   const options = new Map<string, string>();
@@ -47,7 +47,11 @@ export function parseArgs(argv: string[]): Command {
     const filters = parseFilters(options);
     if (!options.has("return") && (filters.returnDeparture || filters.returnArrival)) bad();
     const local = Object.keys(filters).length || options.has("refresh") ? { options: { filters, refresh: options.has("refresh") } } : {};
-    return { kind, ...local, query: validateSearch({ provider: source, profile,
+    const selection = options.has('outbound-flight') || options.has('outbound-fare') ? {
+      outboundFlight: options.get('outbound-flight')?.toUpperCase().replace(/\s+/g,''),
+      outboundFare: options.get('outbound-fare') as FlightSearch['outboundFare'],
+    } : {};
+    return { kind, ...local, query: validateSearch({ provider: source, profile, ...selection,
       origin: required("origin").toUpperCase(), destination: required("destination").toUpperCase(),
       depart: required("depart"), returnDate: options.get("return"), adults: count("adults", "1"), children: count("children", "0"), points: options.has("points"),
     }) };
@@ -80,5 +84,7 @@ Local filters (quote comparison operators in your shell):
   --refresh  (bypass the one-week local cache; no silent stale fallback)
 Times are airport-local and minute-inclusive, including overnight windows.
 Prices are per person (mixed passengers: labeled average), with explicit trip scope.
-Initial round-trip candidates are not exhaustive return-flight availability.
+Return choices: --outbound-flight AS725 --outbound-fare Main
+For a connection, use comma-separated flight numbers, e.g. AS123,AS456.
+Choose both explicitly to retrieve return options for that outbound and fare.
 `;

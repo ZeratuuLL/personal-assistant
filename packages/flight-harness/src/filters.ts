@@ -102,8 +102,8 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
       if(!result.query.points&&x.currency!==(f.currency??'USD'))return Infinity;
       return perPerson(x,result.query.points)??Infinity;
     }));
-    const duration=(o:FlightOption)=>o.durationMinutes??Infinity;
-    const departure=(o:FlightOption)=>Date.parse(o.segments[0]!.departure);
+    const duration=(o:FlightOption)=>(result.query.outboundFlight?o.returnDurationMinutes:o.durationMinutes)??Infinity;
+    const departure=(o:FlightOption)=>Date.parse((result.query.outboundFlight?o.returnSegments?.[0]:o.segments[0])?.departure??'');
     out.sort((a,b)=>{const fn=f.sort==='duration'?duration:f.sort==='departure'?departure:price;return (fn(a)-fn(b))||departure(a)-departure(b);});
     return out;
   };
