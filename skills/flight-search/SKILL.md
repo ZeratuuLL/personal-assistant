@@ -119,8 +119,10 @@ npm run flight -- search --source alaska --profile lifeng_wei \
 Both selection flags are required for this mode. Use comma-separated flight
 numbers for connections, e.g. `AS123,AS456`. Supported selection fare labels are
 Saver, Main, Premium, and First; unavailable selections fail rather than substitute
-another fare. The tool declines the refundable upsell and stops on the return
-results screen without selecting a return, adding to cart, or booking.
+another fare. The tool handles Saver’s “Continue with Saver” acknowledgement and
+Main/Premium’s “Continue with flights” refundable-upsell continuation, preserving
+the requested fare. It stops on the return results screen without selecting a
+return, adding to cart, or booking.
 
 Return-choice cache entries include the outbound flight and fare. They cannot
 reuse initial-response entries or entries for a different outbound/fare. Returned

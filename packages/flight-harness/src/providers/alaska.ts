@@ -143,16 +143,25 @@ export async function loadReturnChoices(page:Page,search:FlightSearch,initial:Se
   if(!await fare.isEnabled())throw new FlightError('NO_RESULTS');
   diagnosticStep('return-search');
   await fare.click();
-  // Main/Premium can offer refundable pricing before advancing; preserve the
-  // explicitly chosen fare instead of accepting the upsell. Never select a return.
-  const continueButton=page.getByRole('button',{name:'Continue with flights',exact:true});
-  await continueButton.waitFor({timeout:5_000}).catch(()=>undefined);
-  if(await continueButton.isVisible())await continueButton.click();
-  const {value}=await response;
+  const {value}=await continueOutboundFare(page,search.outboundFare!,response);
   if(!value)throw new FlightError('SITE_CHANGED');
   if(value.status===429)throw new FlightError('RATE_LIMITED');
   if(value.status===403){diagnosticStep('http-forbidden');throw new FlightError('AUTH_INTERACTION_REQUIRED');}
   if(value.status!==200)throw new FlightError('UNEXPECTED_RESPONSE');
   diagnosticStep('response-parse');
   return parseAlaskaReturns(value.text,search,selected);
+}
+
+// Saver has its own acknowledgement; Main/Premium may offer a refundable upsell.
+// Only continue with the requested product, and stop before selecting a return.
+export async function continueOutboundFare<T>(page:Page,product:string,response:Promise<T>):Promise<T> {
+  const button=page.getByRole('button',{name:product==='Saver'?'Continue with Saver':'Continue with flights',exact:true});
+  const next=await Promise.race([
+    response.then(value=>({kind:'response' as const,value})),
+    button.waitFor({timeout:60_000}).then(()=>({kind:'continue' as const})),
+  ]);
+  if(next.kind==='response')return next.value;
+  diagnosticStep(product==='Saver'?'return-continue-saver':'return-continue-flights');
+  await button.click();
+  return response;
 }
