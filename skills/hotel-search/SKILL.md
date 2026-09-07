@@ -39,39 +39,51 @@ before verification gives `BROWSER_CLOSED`, not proof of failed authentication.
 npm run hotel -- search --source ihg --profile NAME \
   --destination 'Seattle, Washington, United States' \
   --check-in 2026-10-15 --check-out 2026-10-17 --adults 2 \
-  --headed --limit 10
+  --limit 3 --room-limit 3
 ```
 
-Use the user's dates. The destination must match an IHG autocomplete suggestion
-exactly. An ambiguous destination fails instead of silently choosing a city or
-airport. Do not guess a different location to make a query work.
+Use the user's dates. Exact autocomplete destinations or an unambiguous city
+shorthand are accepted. Ambiguous cities fail instead of selecting a location.
 
-Current scope is initial cash availability for **one room, zero children, and
-1–4 adults** (default one adult). The tool verifies both selected dates, the
-submitted destination and occupancy, and matching response dates. It joins hotel
-metadata and offers by hotel code and stops before room selection or booking.
-Points, multi-room bookings, children, room types and cancellation-policy filtering
-are not implemented. A package name or hotel summary does not establish specific
-room cancellation or breakfast terms.
+Search supports **one room, zero children, and 1–4 adults** (default one adult).
+It verifies selected dates, destination, occupancy, and response dates, then joins
+hotel addresses and offers by hotel code. It opens room availability without
+selecting a room or making a reservation.
 
-Use `--name TEXT`, `--brand TEXT` and `--limit N` for local filtering. Unfiltered
-normalized results are cached for 15 minutes, isolated by source, profile,
-destination, dates and occupancy. `--refresh` forces a live search and does not
-fall back to stale data on failure. `--json` returns the full unfiltered result.
-Always report capture time and coverage. A cache hit does not check current login.
+Results compare the lowest room-only refundable and non-refundable cash rates
+for each room type, plus points-only reward nights when returned. Paid breakfast,
+meal and other packages are excluded. A missing alternative means no eligible
+offer was returned, not proof that the hotel never offers it. Refundability is
+subject to the returned cancellation terms; deadlines use hotel local time.
 
-Amounts are the provider's lowest cash base amount and after-tax amount in the
-returned property currency. **Their period is not yet verified**: do not call them
-nightly rates, stay totals, or final booking quotes, multiply them by nights, or
-compare budgets against them. Numeric price filters are intentionally unavailable.
-Returned hotels are the provider's initial result set, not a claim of exhaustive
-inventory. Zero local matches does not establish no hotel availability.
+Cash quotes show average nightly cost including hotel fees before taxes and the
+provider's full-stay total including taxes and fees. Fee breakdowns are **already
+included in that total**: never add them again. JSON includes amounts, inclusion
+in the base rate, charge rules, and payment-at-hotel information when supplied.
+This is a captured availability quote, not a guaranteed final checkout price.
+
+Reward quotes show points per stay and average per night. Never treat confidential
+cash amounts in reward offers as guest cash prices. Additional reward-night cash
+charges remain unverified. Return the accompanying property fee descriptions
+(amenity/resort fees and related taxes, frequency and calculation rules) and source
+link so the agent can investigate or calculate a clearly labeled estimate. Do not
+assume cash-rate fees apply to rewards, assume zero fees, or present a definitive
+cash-versus-points valuation before resolving those charges.
+
+Use `--name TEXT`, `--brand TEXT`, `--limit N` and `--room-limit N`. Defaults show
+three hotels with three room types each; limits accept 1–10. Hotel summaries and
+room quotes cache for 15 minutes, isolated by source, profile, destination, dates,
+occupancy and hotel. `--refresh` forces live requests without stale fallback.
+`--json` returns the full hotel list, with room quotes for the selected hotels.
+Always report capture times and coverage. Cached results do not verify login.
+The initial hotel list is not exhaustive inventory; zero local matches does not
+establish no availability.
 
 ## Access and validation limits
 
-Visible-browser login persistence and a live two-adult Seattle cash search have
-been verified. Headless access previously received HTTP 403; use explicit
-`--headed` for the working browser mode. Do not silently retry in another mode
+Visible-browser login persistence and live Seattle room searches have been
+verified. The browser is visible by default. `--headless` is opt-in and previously
+received HTTP 403; `--headed` explicitly selects the default visible mode. Do not silently retry in another mode
 following a challenge. `ACCESS_DENIED` does not establish expired credentials;
 stop automated retries and explain the access failure. Never alter identity,
 network routes, fingerprints, or security controls to bypass a challenge.
