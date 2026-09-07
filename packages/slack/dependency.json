@@ -1,0 +1,20 @@
+{
+  "name": "slack",
+  "transport": "streamable_http",
+  "url": "https://mcp.slack.com/mcp",
+  "scopes": [
+    "search:read.public",
+    "search:read.private",
+    "search:read.im",
+    "search:read.mpim",
+    "search:read.files",
+    "channels:history",
+    "groups:history",
+    "im:history",
+    "mpim:history",
+    "files:read",
+    "canvases:read",
+    "chat:write",
+    "canvases:write"
+  ]
+}
