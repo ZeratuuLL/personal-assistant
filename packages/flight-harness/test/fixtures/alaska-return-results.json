@@ -1,0 +1,358 @@
+{
+  "departureStation": "SFO",
+  "arrivalStation": "SEA",
+  "rows": [
+    {
+      "duration": 128,
+      "segments": [
+        {
+          "departureStation": "SFO",
+          "arrivalStation": "SEA",
+          "departureTime": "2026-09-10T06:00:00-07:00",
+          "arrivalTime": "2026-09-10T08:08:00-07:00",
+          "operationalDisclosure": "Operated by Alaska",
+          "publishingCarrier": {
+            "carrierCode": "AS",
+            "flightNumber": 580,
+            "carrierFullName": "Alaska Airlines"
+          }
+        }
+      ],
+      "allSegments": [
+        {
+          "slice": 0,
+          "segments": [
+            {
+              "departureStation": "SEA",
+              "arrivalStation": "SFO",
+              "departureTime": "2026-09-06T07:18:00-07:00",
+              "arrivalTime": "2026-09-06T09:37:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 725,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        },
+        {
+          "slice": 1,
+          "segments": [
+            {
+              "departureStation": "SFO",
+              "arrivalStation": "SEA",
+              "departureTime": "2026-09-10T06:00:00-07:00",
+              "arrivalTime": "2026-09-10T08:08:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 580,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        }
+      ],
+      "solutions": {
+        "FIRST": {
+          "allPaxTotal": 976.8,
+          "seatsRemaining": 6,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "MAIN": {
+          "allPaxTotal": 736.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "PREMIUM": {
+          "allPaxTotal": 754.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "REFUNDABLE_FIRST": {
+          "allPaxTotal": 1351.8,
+          "seatsRemaining": 6,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_MAIN": {
+          "allPaxTotal": 966.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_PREMIUM": {
+          "allPaxTotal": 984.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": true
+        }
+      }
+    },
+    {
+      "duration": 128,
+      "segments": [
+        {
+          "departureStation": "SFO",
+          "arrivalStation": "SEA",
+          "departureTime": "2026-09-10T07:00:00-07:00",
+          "arrivalTime": "2026-09-10T09:08:00-07:00",
+          "operationalDisclosure": "Operated by Alaska",
+          "publishingCarrier": {
+            "carrierCode": "AS",
+            "flightNumber": 620,
+            "carrierFullName": "Alaska Airlines"
+          }
+        }
+      ],
+      "allSegments": [
+        {
+          "slice": 0,
+          "segments": [
+            {
+              "departureStation": "SEA",
+              "arrivalStation": "SFO",
+              "departureTime": "2026-09-06T07:18:00-07:00",
+              "arrivalTime": "2026-09-06T09:37:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 725,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        },
+        {
+          "slice": 1,
+          "segments": [
+            {
+              "departureStation": "SFO",
+              "arrivalStation": "SEA",
+              "departureTime": "2026-09-10T07:00:00-07:00",
+              "arrivalTime": "2026-09-10T09:08:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 620,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        }
+      ],
+      "solutions": {
+        "FIRST": {
+          "allPaxTotal": 976.8,
+          "seatsRemaining": 7,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "MAIN": {
+          "allPaxTotal": 736.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "PREMIUM": {
+          "allPaxTotal": 761.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "REFUNDABLE_FIRST": {
+          "allPaxTotal": 1351.8,
+          "seatsRemaining": 7,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_MAIN": {
+          "allPaxTotal": 966.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_PREMIUM": {
+          "allPaxTotal": 991.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": true
+        }
+      }
+    },
+    {
+      "duration": 131,
+      "segments": [
+        {
+          "departureStation": "SFO",
+          "arrivalStation": "SEA",
+          "departureTime": "2026-09-10T18:21:00-07:00",
+          "arrivalTime": "2026-09-10T20:32:00-07:00",
+          "operationalDisclosure": "Operated by Alaska",
+          "publishingCarrier": {
+            "carrierCode": "AS",
+            "flightNumber": 758,
+            "carrierFullName": "Alaska Airlines"
+          }
+        }
+      ],
+      "allSegments": [
+        {
+          "slice": 0,
+          "segments": [
+            {
+              "departureStation": "SEA",
+              "arrivalStation": "SFO",
+              "departureTime": "2026-09-06T07:18:00-07:00",
+              "arrivalTime": "2026-09-06T09:37:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 725,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        },
+        {
+          "slice": 1,
+          "segments": [
+            {
+              "departureStation": "SFO",
+              "arrivalStation": "SEA",
+              "departureTime": "2026-09-10T18:21:00-07:00",
+              "arrivalTime": "2026-09-10T20:32:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 758,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        }
+      ],
+      "solutions": {
+        "MAIN": {
+          "allPaxTotal": 736.8,
+          "seatsRemaining": 8,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "PREMIUM": {
+          "allPaxTotal": 777.8,
+          "seatsRemaining": 8,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "REFUNDABLE_MAIN": {
+          "allPaxTotal": 966.8,
+          "seatsRemaining": 8,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_PREMIUM": {
+          "allPaxTotal": 1007.8,
+          "seatsRemaining": 8,
+          "mixedCabin": false,
+          "refundable": true
+        }
+      }
+    },
+    {
+      "duration": 138,
+      "segments": [
+        {
+          "departureStation": "SFO",
+          "arrivalStation": "SEA",
+          "departureTime": "2026-09-10T19:22:00-07:00",
+          "arrivalTime": "2026-09-10T21:40:00-07:00",
+          "operationalDisclosure": "Operated by Alaska",
+          "publishingCarrier": {
+            "carrierCode": "AS",
+            "flightNumber": 591,
+            "carrierFullName": "Alaska Airlines"
+          }
+        }
+      ],
+      "allSegments": [
+        {
+          "slice": 0,
+          "segments": [
+            {
+              "departureStation": "SEA",
+              "arrivalStation": "SFO",
+              "departureTime": "2026-09-06T07:18:00-07:00",
+              "arrivalTime": "2026-09-06T09:37:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 725,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        },
+        {
+          "slice": 1,
+          "segments": [
+            {
+              "departureStation": "SFO",
+              "arrivalStation": "SEA",
+              "departureTime": "2026-09-10T19:22:00-07:00",
+              "arrivalTime": "2026-09-10T21:40:00-07:00",
+              "operationalDisclosure": "Operated by Alaska",
+              "publishingCarrier": {
+                "carrierCode": "AS",
+                "flightNumber": 591,
+                "carrierFullName": "Alaska Airlines"
+              }
+            }
+          ]
+        }
+      ],
+      "solutions": {
+        "FIRST": {
+          "allPaxTotal": 1041.79,
+          "seatsRemaining": 3,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "MAIN": {
+          "allPaxTotal": 736.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "PREMIUM": {
+          "allPaxTotal": 768.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": false
+        },
+        "REFUNDABLE_FIRST": {
+          "allPaxTotal": 1416.8,
+          "seatsRemaining": 3,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_MAIN": {
+          "allPaxTotal": 966.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": true
+        },
+        "REFUNDABLE_PREMIUM": {
+          "allPaxTotal": 998.8,
+          "seatsRemaining": 9,
+          "mixedCabin": false,
+          "refundable": true
+        }
+      }
+    }
+  ]
+}

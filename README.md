@@ -95,3 +95,40 @@ Keep shared harness conventions on main and develop capabilities in separate
 branches and worktrees. Keep local sessions, caches, dependencies, and build output
 out of commits. Use focused tests for meaningful behavior, type checks where
 applicable, and explicit opt-in tests for live services or authenticated accounts.
+
+## Flight search
+
+The flight harness and shared skill are in `packages/flight-harness/` and
+`skills/flight-search/`. Alaska is the only implemented source. Specify the
+source and profile explicitly; there is no default source.
+
+```bash
+npm ci
+npm run flight -- sources
+npm run flight -- profile add --source alaska --profile personal
+npm run flight -- auth login --source alaska --profile personal
+npm run flight -- search --source alaska --profile personal \
+  --origin SEA --destination SFO --depart 2026-10-15 --return 2026-10-20 \
+  --stops '=0' --cabin '>=Main' --limit 10
+```
+
+Login runs in the user's interactive terminal. Complete sign-in in the dedicated
+browser, keep it open, then press Enter in the terminal. Later live requests reuse
+the saved profile headlessly. Browser data remains local and Git-ignored.
+
+Local filters support minute-inclusive and overnight time windows, stops, fare
+product comparisons, price limits, duration, connections, airlines, sorting, and
+result limits. Unfiltered results are cached for one week; `--refresh` forces a
+live request. Failed operations return a short message and a private temporary
+diagnostic-log path without raw browser or credential data.
+
+The adapter returns initial outbound candidates. Add `--outbound-flight AS725`
+and `--outbound-fare Main` to load actual return choices for that selected outbound.
+This stops before selecting a return or adding to cart; it does not enumerate every
+outbound/fare combination or verify checkout prices. Currency is not yet
+verified; currency-specific price filters exclude these amounts. Points and
+other passenger combinations need further live acceptance testing.
+
+Validate with `npm test`, `npm run check`, and `npm run build`. The opt-in
+`FLIGHT_BROWSER_TEST=1 npm test` checks browser persistence against intercepted
+test pages without accessing a live account. See `PLAN.md` for remaining work.
