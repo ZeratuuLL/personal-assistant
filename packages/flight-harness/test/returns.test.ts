@@ -37,3 +37,14 @@ test('CLI requires a round trip and both selection fields',()=>{
  const parsed=parseArgs([...base,'--return','2099-09-10','--outbound-flight','AS 725','--outbound-fare','Main']);
  assert.equal(parsed.kind,'search');if(parsed.kind==='search')assert.equal(parsed.query.outboundFlight,'AS725');
 });
+
+test('HTML challenges and error pages are distinguished from invalid flight JSON',()=>{
+ const challenge='<html><script>const challenge = "PRIVATE_TOKEN";</script><noscript>Please enable JavaScript</noscript></html>';
+ for(const parse of [(raw:string)=>parseAlaskaReturns(raw,query,selected),(raw:string)=>parseAlaskaResponse(raw,query)]) {
+  assert.throws(()=>parse(challenge),{code:'ACCESS_CHALLENGE'});
+  assert.throws(()=>parse('<html><body>Temporarily unavailable</body></html>'),{code:'NON_JSON_RESPONSE'});
+  assert.throws(()=>parse('{broken'),{code:'UNEXPECTED_RESPONSE'});
+ }
+ const response=JSON.parse(returnRaw);response.ignoredNote='enable JavaScript challenge';
+ assert.equal(parseAlaskaReturns(JSON.stringify(response),query,selected).outbound.length,4);
+});

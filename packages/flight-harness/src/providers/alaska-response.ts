@@ -1,3 +1,4 @@
+import { diagnosticStep } from '../diagnostics.js';
 import { FlightError } from '../errors.js';
 import type { Fare, FlightSearch, FlightSegment, SearchResult } from '../types.js';
 // Svelte streamed data is a reference table, not a JSON tree. Only decode fields
@@ -34,7 +35,18 @@ function segments(raw:any):FlightSegment[]{
       origin:text(s.departureStation),destination:text(s.arrivalStation),departure,arrival};
   });
 }
+// Inspect only format and fixed challenge markers; never log the response body.
+export function requireFlightData(raw:string):void {
+  if(!/^\s*</.test(raw))return;
+  diagnosticStep('response-html');
+  if(/enable javascript/i.test(raw)&&/challenge/i.test(raw) || /captcha|verify (?:that )?you(?:'re| are) human/i.test(raw)) {
+    diagnosticStep('response-access-challenge');
+    throw new FlightError('ACCESS_CHALLENGE');
+  }
+  throw new FlightError('NON_JSON_RESPONSE');
+}
 export function parseAlaskaResponse(raw:string,query:FlightSearch,searchedAt=new Date().toISOString(),currency?:string):SearchResult {
+  requireFlightData(raw);
   let chunks:any[];try{chunks=raw.trim().split('\n').map(line=>JSON.parse(line));}catch{return fail();}
   const tables=chunks.flatMap(c=>Array.isArray(c.nodes)?c.nodes.filter((n:any)=>Array.isArray(n?.data)).map((n:any)=>n.data):Array.isArray(c.data)?[c.data]:[]);
   const optionsTable=tables.find(t=>t[0]?.searchOptions!==undefined);if(!optionsTable)return fail();
@@ -83,7 +95,8 @@ function normalizeRows(rows:Obj[],query:FlightSearch,selected?: import("../types
 export function parseAlaskaReturns(raw:string, query:FlightSearch, selected:import('../types.js').FlightOption, searchedAt=new Date().toISOString(), currency?:string):SearchResult {
   if(!query.returnDate || !query.outboundFlight || !query.outboundFare)fail();
   if(selected.segments.map(s=>s.flightNumber.replace(/\s+/g,'')).join(',')!==query.outboundFlight)fail();
-  let response:Obj;try{response=JSON.parse(raw);}catch{return fail();}
+  requireFlightData(raw);
+  let response:Obj;try{response=JSON.parse(raw);}catch{diagnosticStep('response-invalid-json');return fail();}
   if(response.departureStation!==query.destination || response.arrivalStation!==query.origin || !Array.isArray(response.rows))fail();
   const outbound=normalizeRows(response.rows,query,selected);
   // normalizeRows explicitly selects fields; source session and solution IDs never escape.

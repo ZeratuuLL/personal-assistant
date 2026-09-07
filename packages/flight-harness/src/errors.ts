@@ -2,10 +2,12 @@ export const exitCodes = {
   SOURCE_REQUIRED: 14, UNSUPPORTED_SOURCE: 15, PROFILE_SOURCE_MISMATCH: 16, INVALID_INPUT: 2, PROFILE_NOT_FOUND: 3, PROFILE_BUSY: 4,
   TERMINAL_REQUIRED: 5, AUTH_FAILED: 6, AUTH_INTERACTION_REQUIRED: 7,
   SITE_CHANGED: 8, NO_RESULTS: 9, NETWORK_ERROR: 10, RATE_LIMITED: 11,
-  UNEXPECTED_RESPONSE: 12, SEARCH_NOT_IMPLEMENTED: 13,
+  UNEXPECTED_RESPONSE: 12, SEARCH_NOT_IMPLEMENTED: 13, ACCESS_CHALLENGE: 17, NON_JSON_RESPONSE: 18,
 } as const;
 export type ErrorCode = keyof typeof exitCodes;
 const messages: Record<ErrorCode, string> = {
+  ACCESS_CHALLENGE: "The flight endpoint returned an HTML access challenge instead of flight data. This does not establish an expired login. Stop automated retries; resolve the source access challenge before retrying.",
+  NON_JSON_RESPONSE: "The flight endpoint returned HTML instead of flight data. This is an unexpected response format, not evidence of an expired login or changed flight schema.",
   SEARCH_NOT_IMPLEMENTED: "Session support is ready, but live flight result extraction is not implemented yet.",
   SOURCE_REQUIRED: "Select a source explicitly with --source. Run sources to list supported sources.",
   UNSUPPORTED_SOURCE: "This source is not supported. Run sources to list supported sources.",

@@ -87,6 +87,13 @@ purchase, hold, cancellation, check-in, account changes, or challenge bypasses.
 The CLI returns a short profile/source failure message and an absolute temporary
 diagnostic-log path. Read that specific log when troubleshooting: it contains an
 error code, safe explanation, and operation steps, not raw browser state.
+An `ACCESS_CHALLENGE` means an endpoint returned HTML challenge content instead
+of flight data, even if HTTP status was 200 and login was recognized. Stop
+live retries and explain that the source access challenge is unresolved; do not assert
+credentials expired, recreate the profile, or try to bypass the challenge.
+`NON_JSON_RESPONSE` means other unexpected HTML was returned; report that format
+failure rather than inferring changed flight data or an expired login.
+
 For authentication failures, use the observed steps, not just the error code:
 
 - `session-authenticated`: saved login was recognized; diagnose any later failure
