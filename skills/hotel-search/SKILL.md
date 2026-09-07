@@ -23,7 +23,8 @@ Tools create the explicitly selected profile if missing. Private state stays in
 ignored `.data/hotels/ihg/<profile>/`, shared by harnesses in this checkout.
 Login opens a dedicated browser. The user enters credentials and completes
 verification there; never request passwords, cookies, or MFA codes. Leave the
-window open until the tool verifies sign-in. It then closes its working tab and
+window open until the tool verifies sign-in. Manual login has no time limit;
+closing the login tab cancels it. After verification it closes its working tab and
 its own browser process. Chrome session restoration preserves session cookies;
 Playwright's extra startup tab is disabled to prevent tab accumulation. Cleanup
 closes only the operation's tab, preserving other saved tabs.

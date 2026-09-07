@@ -110,3 +110,29 @@ test('repeated launches do not accumulate startup tabs or remove another saved t
     }
   } finally {await context?.close();fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+
+test('manual login stays open beyond five minutes and cancellation ignores unrelated tabs', {skip:process.env.HOTEL_BROWSER_TEST!=='1'},async(t)=>{
+ const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,chromiumSandbox:true});
+ const realNow=Date.now;let advance=0;
+ try{
+  const context=await browser.newContext();
+  await context.route('https://www.ihg.com/**',route=>route.fulfill({contentType:'text/html',body:'<a href="#">Sign in</a>'}));
+  const other=await context.newPage();
+  const page=await context.newPage();await page.goto('https://www.ihg.com/');
+  t.mock.method(Date,'now',()=>realNow()+advance);
+  let settled=false;
+  const waiting=waitForSession(context,true,undefined,20,page).finally(()=>{settled=true;});
+  const outcome=waiting.then(()=>({ok:true}),error=>({error}));
+  await new Promise(resolve=>setTimeout(resolve,60));
+  advance=10*60000;
+  await new Promise(resolve=>setTimeout(resolve,80));
+  assert.equal(settled,false,'manual login must not expire while retrieving credentials');
+  await page.setContent('<button>Sign out</button>');
+  assert.deepEqual(await outcome,{ok:true});
+  const cancelled=await context.newPage();await cancelled.goto('https://www.ihg.com/');
+  const closing=assert.rejects(waitForSession(context,true,undefined,20,cancelled),error=>(error as {code:string}).code==='BROWSER_CLOSED');
+  await cancelled.close();await closing;
+  assert.equal(other.isClosed(),false);
+ }finally{await browser.close();}
+});

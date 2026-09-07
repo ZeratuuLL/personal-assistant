@@ -35,7 +35,7 @@ const explanations = {
   NETWORK_ERROR: 'The IHG page could not be reached.',
   SIGNED_OUT: 'The browser is signed out. Run hotel auth login for this source and profile.',
   SESSION_UNKNOWN: 'Could not verify sign-in from visible controls. No authenticated session is claimed.',
-  LOGIN_TIMEOUT: 'Login was not verified within five minutes. Browser state was preserved.',
+  LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_CLOSED: 'The login browser closed before sign-in could be verified. Saved browser state was preserved; run auth check --headed to inspect the same profile.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
 } as const;
@@ -108,7 +108,7 @@ export async function sessionState(page: Page): Promise<SessionState> {
   return 'unknown';
 }
 export async function waitForSession(context: BrowserContext, login: boolean,
-  timeoutMs = login ? 300000 : 15000, intervalMs = 500, ownedPage?: Page): Promise<void> {
+  timeoutMs = login ? Infinity : 15000, intervalMs = 500, ownedPage?: Page): Promise<void> {
   let closed = false;
   const onClose = () => { closed = true; };
   context.on('close', onClose);
@@ -130,6 +130,7 @@ export async function waitForSession(context: BrowserContext, login: boolean,
           throw error;
         }
       }
+      if (ownedPage?.isClosed() && !states.length) throw new HotelError('BROWSER_CLOSED');
       state = states.includes('authenticated') ? 'authenticated' : states.includes('signed-out') ? 'signed-out' : 'unknown';
       stable = state === previous ? stable + 1 : 1;
       previous = state;
@@ -182,8 +183,8 @@ export async function connect(source: string, profile: string, login: boolean,
       if (login || headed) console.error(`IHG navigation completed: HTTP ${response?.status() ?? 'unknown'}. Checking visible account controls…`);
       if (response?.status() === 403 || response?.status() === 429) throw new HotelError('ACCESS_DENIED');
       if (response && response.status() >= 500) throw new HotelError('NETWORK_ERROR');
-      if (login) console.error('Complete sign-in in this browser and leave it open until verification finishes. Redirects and new login tabs are supported.');
-      await waitForSession(context, login, login ? 300000 : 15000, 500, page);
+      if (login) console.error('Complete sign-in when ready; there is no login time limit. Leave the window open until verification finishes, or close the login tab to cancel.');
+      await waitForSession(context, login, undefined, 500, page);
     } finally {
       process.removeListener('SIGINT', interrupt);
       process.removeListener('SIGTERM', interrupt);
