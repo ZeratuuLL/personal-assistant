@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
-    "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts",
+    "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts",
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
     "setup:credentials": "node scripts/setup.mjs --credentials",
@@ -15,7 +15,8 @@
     "build:browser-extension": "node packages/browser-extension/build.mjs",
     "test:united-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/united-search-browser.test.ts",
     "test:delta-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-dom-search-browser.test.ts",
-    "test:google": "uv run --frozen python -m unittest discover -s packages/google_workspace -p \"test_*.py\""
+    "test:google": "uv run --frozen python -m unittest discover -s packages/google_workspace -p \"test_*.py\"",
+    "hotel": "tsx packages/hotel-harness/src/cli.ts"
   },
   "dependencies": {
     "playwright-core": "^1.55.0",
