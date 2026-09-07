@@ -38,6 +38,8 @@ or hyphens. Local listing reports only source/profile bindings. There are no sav
 status flags or check timestamps. Live operations check the session; cached results
 do not. `auth check` is a live diagnostic for that invocation only.
 An existing profile for one source does not authorize its use with another.
+Live search and auth check automatically open the selected persistent profile;
+manual login is setup or recovery, not a prerequisite for each search.
 
 Have the user run manual login in their own interactive terminal:
 
@@ -84,9 +86,22 @@ purchase, hold, cancellation, check-in, account changes, or challenge bypasses.
 
 The CLI returns a short profile/source failure message and an absolute temporary
 diagnostic-log path. Read that specific log when troubleshooting: it contains an
-error code, safe explanation, and operation steps, not raw browser state. Explain
-the required recovery using that error code. Do not infer a permanently broken
-profile from one failure. Logs are private temporary files and may be removed by
+error code, safe explanation, and operation steps, not raw browser state.
+For authentication failures, use the observed steps, not just the error code:
+
+- `session-authenticated`: saved login was recognized; diagnose any later failure
+  at its reported stage instead of asking for another login.
+- `session-challenge`: stop automated attempts and ask the user to complete the
+  site's verification through manual login.
+- `session-signed-out`: the page showed signed-out controls. Recheck the same
+  source/profile once before asking for manual login if it remains signed out.
+- `http-forbidden`, or older logs with only `AUTH_INTERACTION_REQUIRED`: this
+  does not prove login expired or the saved profile was unused. Run one auth check
+  with the same source/profile. If it succeeds, resume the task; if it remains
+  ambiguous, report access as unresolved rather than asserting login is required.
+
+Do not loop retries, recreate/delete profiles, or bypass challenges. Do not infer
+a permanently broken profile from one failure. Logs are private temporary files and may be removed by
 the OS. If logging fails, the CLI says so and still preserves the error exit code.
 
 ## Retrieve actual return choices
