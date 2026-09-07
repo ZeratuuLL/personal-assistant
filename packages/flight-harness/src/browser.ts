@@ -28,6 +28,6 @@ export async function navigate(page: Page, url: string): Promise<void> {
   const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45_000 })
     .catch(() => { throw new FlightError("NETWORK_ERROR"); });
   if (response?.status() === 429) throw new FlightError("RATE_LIMITED");
-  if (response?.status() === 403) throw new FlightError("AUTH_INTERACTION_REQUIRED");
+  if (response?.status() === 403) { diagnosticStep("http-forbidden"); throw new FlightError("AUTH_INTERACTION_REQUIRED"); }
   if (response && response.status() >= 500) throw new FlightError("NETWORK_ERROR");
 }

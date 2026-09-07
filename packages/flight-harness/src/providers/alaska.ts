@@ -41,6 +41,7 @@ export async function requireSession(page: Page): Promise<void> {
   await navigate(page, SEARCH_URL);
   await page.getByRole("button", { name: "Sign-in or Profile", exact: true }).waitFor({ timeout: 20_000 }).catch(() => undefined);
   const state = await inspectSession(page);
+  diagnosticStep(`session-${state}`);
   if (state === "authenticated") return;
   if (state === "signed-out" || state === "challenge") throw new FlightError("AUTH_INTERACTION_REQUIRED");
   throw new FlightError("SITE_CHANGED");
@@ -101,7 +102,7 @@ export async function searchAlaska(search: FlightSearch): Promise<SearchResult> 
     const {value}=await settled;
     if(!value)throw new FlightError('SITE_CHANGED');
     if(value.status===429)throw new FlightError('RATE_LIMITED');
-    if(value.status===403)throw new FlightError('AUTH_INTERACTION_REQUIRED');
+    if(value.status===403){diagnosticStep('http-forbidden');throw new FlightError('AUTH_INTERACTION_REQUIRED');}
     if(value.status!==200)throw new FlightError('UNEXPECTED_RESPONSE');
     diagnosticStep('response-parse');
     const initial=parseAlaskaResponse(value.text,search);
@@ -150,7 +151,7 @@ export async function loadReturnChoices(page:Page,search:FlightSearch,initial:Se
   const {value}=await response;
   if(!value)throw new FlightError('SITE_CHANGED');
   if(value.status===429)throw new FlightError('RATE_LIMITED');
-  if(value.status===403)throw new FlightError('AUTH_INTERACTION_REQUIRED');
+  if(value.status===403){diagnosticStep('http-forbidden');throw new FlightError('AUTH_INTERACTION_REQUIRED');}
   if(value.status!==200)throw new FlightError('UNEXPECTED_RESPONSE');
   diagnosticStep('response-parse');
   return parseAlaskaReturns(value.text,search,selected);

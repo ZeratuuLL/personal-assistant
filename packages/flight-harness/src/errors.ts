@@ -15,7 +15,7 @@ const messages: Record<ErrorCode, string> = {
   PROFILE_BUSY: "This profile is in use. Close its active harness session before retrying.",
   TERMINAL_REQUIRED: "Run auth login --source SOURCE --profile NAME in your own interactive terminal to sign in.",
   AUTH_FAILED: "Alaska did not accept the login. Check your credentials before retrying.",
-  AUTH_INTERACTION_REQUIRED: "Alaska requires verification. Run auth login --source SOURCE --profile NAME in your own terminal, then retry.",
+  AUTH_INTERACTION_REQUIRED: "Alaska did not confirm access. Check diagnostic steps: session-signed-out indicates a signed-out page; session-challenge indicates verification; http-forbidden indicates an HTTP 403, which does not establish an expired login. Use auth check to reassess the saved session before requesting manual login.",
   SITE_CHANGED: "Alaska's page could not be recognized. The adapter needs updating; no fares were inferred.",
   NO_RESULTS: "Alaska reports no flights for this search.",
   NETWORK_ERROR: "Alaska could not be reached. Retry later.",
