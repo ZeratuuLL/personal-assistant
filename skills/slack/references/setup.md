@@ -13,6 +13,9 @@ in `uv.lock`. All harnesses call the same client and use the same repo-local aut
 2. Find **Client ID** under the app's **Basic Information**, then run
    `./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
    for this PKCE flow. The user's app identity stays in ignored local storage.
+   For an existing app, open **App Manifest**, set `settings.is_mcp_enabled` to
+   `true`, and save while preserving other settings. Successful OAuth alone does
+   not enable MCP access; a disabled app can return HTTP 400 after sign-in.
 3. In **OAuth & Permissions**, enable PKCE and save the exact Redirect URL printed
    by configure. The default is `http://127.0.0.1:3119/callback/slack`.
    For an existing registered callback, pass `--redirect-uri URL` to configure.
