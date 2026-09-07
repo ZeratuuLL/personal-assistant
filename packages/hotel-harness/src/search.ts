@@ -96,7 +96,7 @@ async function searchSummary(query: HotelQuery, options: {headed?: boolean; refr
     if (result.version === 3 && cacheKey(result.query) === cacheKey(query) && age >= 0 && age < 15*60000 && Array.isArray(result.hotels)) return {...result,cached:true};
   }
   const result = await new Sessions().locked(query.source,query.profile,async directory => {
-    const context = await launchBrowser(path.join(directory,'browser'), !(options.headed ?? true));
+    const context = await launchBrowser(path.join(directory,'browser'), !(options.headed ?? false));
     context.setDefaultTimeout(15000);
     try {
       return await withWorkingPage(context,async page => {
@@ -163,7 +163,7 @@ export async function searchHotels(query:HotelQuery,options:{headed?:boolean;ref
     if(hotel.availability==='OPEN')pending.push(hotel);
   }
   if(pending.length)await new Sessions().locked(query.source,query.profile,async directory=>{
-    const context=await launchBrowser(path.join(directory,'browser'),!(options.headed??true));context.setDefaultTimeout(15000);
+    const context=await launchBrowser(path.join(directory,'browser'),!(options.headed??false));context.setDefaultTimeout(15000);
     try{await withWorkingPage(context,async page=>{
       for(const hotel of pending){
         try{

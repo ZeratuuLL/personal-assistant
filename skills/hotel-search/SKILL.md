@@ -83,8 +83,11 @@ establish no availability.
 ## Access and validation limits
 
 Visible-browser login persistence and live Seattle room searches have been
-verified. The browser is visible by default. `--headless` is opt-in and previously
-received HTTP 403; `--headed` explicitly selects the default visible mode. Do not silently retry in another mode
+verified. Searches and auth checks run headlessly by default, like Alaska, and
+reuse the selected profile without opening a window. Manual login is visible;
+`--headed` explicitly opens a browser for troubleshooting. Headless IHG access
+previously received HTTP 403, so do not claim headless availability without a
+successful live result. Do not silently retry in another mode
 following a challenge. `ACCESS_DENIED` does not establish expired credentials;
 stop automated retries and explain the access failure. Never alter identity,
 network routes, fingerprints, or security controls to bypass a challenge.

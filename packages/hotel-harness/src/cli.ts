@@ -15,7 +15,7 @@ async function main(): Promise<void> {
     return;
   }
   if (values.headed && values.headless) throw new HotelError('INVALID_INPUT');
-  const headed = !values.headless;
+  const headed = values.headed === true;
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
     console.log('ihg — IHG Hotels & Resorts; saved sessions, hotel addresses, room-only refundable/non-refundable cash rates, points and fee details; one room and no children.'); return;
