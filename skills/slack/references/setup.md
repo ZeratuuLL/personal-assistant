@@ -1,0 +1,84 @@
+# Connecting Slack
+
+The shared CLI uses Slack's official hosted MCP server. Its endpoint and scopes
+are declared in `packages/slack/dependency.json`; Python dependencies are locked
+in `uv.lock`. All harnesses call the same client and use the same repo-local auth.
+
+## Setup
+
+1. Run `./bin/slack ensure`. If app settings are missing, help the user select
+   an existing approved Slack app or create an internal app at
+   https://api.slack.com/apps using **Create New App → From a manifest**.
+   Generate its manifest with `./bin/slack manifest`.
+2. Find **Client ID** under the app's **Basic Information**, then run
+   `./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
+   for this PKCE flow. The user's app identity stays in ignored local storage.
+   For an existing app, open **App Manifest**, set `settings.is_mcp_enabled` to
+   `true`, and save while preserving other settings. Successful OAuth alone does
+   not enable MCP access; a disabled app can return HTTP 400 after sign-in.
+3. In **OAuth & Permissions**, enable PKCE and save the exact Redirect URL printed
+   by configure. The default is `http://127.0.0.1:3119/callback/slack`.
+   For an existing registered callback, pass `--redirect-uri URL` to configure.
+   The callback remains fixed across login attempts and harnesses.
+4. Run `./bin/slack ensure`. Have the user follow the printed sign-in link and
+   choose the intended workspace. Do not open the callback URL directly. A
+   redirect mismatch means the app's saved URL must match exactly, including
+   port and path. Obtain workspace admin approval when Slack requires it.
+5. The helper verifies MCP tool discovery. Verify specific content access during
+   the user's task; discovery alone does not prove access to a private thread or
+   canvas. Setup never sends test messages or edits canvases.
+
+Slack supports internal and Marketplace-published apps for MCP; an arbitrary
+unlisted distributed app is not eligible. A different user connects their own
+eligible app and workspace. Setup cannot automate provider consent or approval.
+
+## Saved connection
+
+`.data/slack/config.json` contains the client ID and callback;
+`.data/slack/tokens.json` contains tokens and their absolute expiry. These are
+unencrypted JSON files with owner-only permissions in a private directory ignored
+by Git. No agent-global config or Keychain entry is needed by this client. Never
+commit, log, or put tokens in chat. A new clone requires its own setup and consent;
+do not copy the repository author's credentials.
+
+`status` reports local setup without network calls or token output. `ensure`
+verifies access and starts consent only when necessary. `login` explicitly requests
+fresh consent. Tokens are refreshed when supported; provider expiry or revocation
+can still require consent. A per-checkout lock prevents concurrent token refreshes;
+retry a busy connection after the other operation finishes.
+
+## Calling from any harness
+
+The shared skill can use the CLI directly; native MCP registration is optional:
+
+```bash
+./bin/slack status
+./bin/slack ensure
+./bin/slack tools
+./bin/slack call TOOL --arguments-file .data/slack/arguments.json
+```
+
+For an MCP-capable harness, configure a **local stdio** server whose command is the
+absolute path to this checkout's `bin/slack` and whose arguments are `["serve"]`.
+The launcher resolves its own repository, so its working directory is irrelevant.
+The adapter contains no app ID or token and does not perform OAuth itself. Run
+`ensure` through the CLI before starting the bridge when consent is needed.
+Do not configure the hosted Slack URL directly in an agent.
+
+The old `bin/slack-setup` name forwards to `bin/slack`; agent-specific flags have
+been removed. Existing native agent registrations are not consumed or overwritten
+by this tool. Remove an obsolete registration separately after checking its identity.
+
+Update app user scopes from `./bin/slack manifest` and run `login` when expanding
+permissions. Writes require an actual user-requested operation. On a timeout,
+check the destination before retrying; the client does not replay content operations.
+
+Maintainer checks:
+
+```bash
+uv run python -m unittest discover -s packages/slack -p 'test_*.py'
+```
+
+Sources: [Slack MCP](https://docs.slack.dev/ai/slack-mcp-server/),
+[Slack PKCE](https://docs.slack.dev/authentication/using-pkce/),
+[manifest fields](https://docs.slack.dev/reference/app-manifest/).
