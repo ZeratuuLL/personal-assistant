@@ -7,28 +7,31 @@ import type { FlightSearch } from "./types.js";
 export type Command =
   | { kind: "help" | "sources" }
   | { kind: "profiles"; source: SourceName }
-  | { kind: "profile-add" | "profile-delete" | "auth-check" | "auth-login"; source: SourceName; profile: string; confirmed: boolean }
+  | { kind: "profile-migrate"; source: SourceName; profile: string; from: string }
+  | { kind: "profile-add" | "profile-delete" | "auth-setup" | "auth-enroll" | "auth-authorize" | "auth-check" | "auth-login" | "browser-start" | "browser-status" | "browser-inspect" | "browser-login" | "browser-open"; source: SourceName; profile: string; confirmed: boolean; interactive?: boolean }
   | { kind: "search"; query: FlightSearch; options?: SearchOptions };
 export function parseArgs(argv: string[]): Command {
   const bad = (): never => { throw new FlightError("INVALID_INPUT"); };
   if (!argv.length || (argv.length === 1 && ["--help", "-h"].includes(argv[0]!))) return { kind: "help" };
   const words = [...argv];
   const primary = words.shift();
-  const kind = ["profile", "auth"].includes(primary ?? "") ? `${primary}-${words.shift()}` : primary;
+  const kind = ["profile", "auth", "browser"].includes(primary ?? "") ? `${primary}-${words.shift()}` : primary;
   const common = ["source", "provider", "profile"];
   const allowed: Record<string, string[]> = {
     sources: [], profiles: ["source", "provider"], "profile-add": common, "profile-delete": [...common, "confirm"],
-    "auth-check": common, "auth-login": common,
+    "auth-setup": common, "auth-enroll": common, "auth-authorize": common, "auth-check": common, "auth-login": [...common, "interactive"], "profile-migrate": [...common, "from"],
+    "browser-start": common, "browser-status": common, "browser-inspect": common, "browser-login": common, "browser-open": common,
     search: [...common, "origin", "destination", "depart", "return", "adults", "children", "points", "refresh", "outbound-flight", "outbound-fare", ...filterFlags],
   };
   if (!kind || !allowed[kind]) bad();
+  if (words.some(word => word === "--help" || word === "-h")) return {kind:"help"};
   const options = new Map<string, string>();
   while (words.length) {
     const token = words.shift()!;
     if (!token.startsWith("--")) bad();
     const key = token.slice(2);
     if (!allowed[kind!]!.includes(key) || options.has(key)) bad();
-    const value = ["points", "confirm", "refresh"].includes(key) ? "true" : words.shift();
+    const value = ["points", "confirm", "refresh", "interactive"].includes(key) ? "true" : words.shift();
     if (!value || value.startsWith("--")) bad();
     options.set(key, value!);
   }
@@ -37,7 +40,9 @@ export function parseArgs(argv: string[]): Command {
   if (options.has("source") && options.has("provider")) bad();
   const source = requireSource(options.get("source") ?? options.get("provider"));
   if (kind === "profiles") return { kind, source };
+  if (kind?.startsWith("browser-") && source !== "united") bad();
   const profile = validateProfileName(required("profile"));
+  if (kind === "profile-migrate") return {kind, source, profile, from: required("from")};
   if (kind === "search") {
     const count = (key: string, fallback: string): number => {
       const value = options.get(key) ?? fallback;
@@ -57,23 +62,31 @@ export function parseArgs(argv: string[]): Command {
     }) };
   }
   if (kind!.endsWith("-delete") && !options.has("confirm")) bad();
-  return { kind, source, profile, confirmed: options.has("confirm") } as Command;
+  return { kind, source, profile, confirmed: options.has("confirm"), ...(options.has("interactive") ? {interactive:true} : {}) } as Command;
 }
-export const usage = `Flight search harness (Alaska adapter under development)
+export const usage = `Flight search harness (run sources for current capabilities)
 
   flight sources
+  flight browser start --source united --profile NAME     (local selected-tab connection)
+  flight browser status|inspect|login|open --source united --profile NAME
   flight profiles --source alaska
+  flight profile migrate --source alaska --profile NAME --from /absolute/legacy/browser-profiles
   flight profile add --source alaska --profile NAME
   flight profile delete --source alaska --profile NAME --confirm
+  flight auth setup --source SOURCE --profile NAME          (secure credentials and verified account session)
+  flight auth enroll --source alaska --profile NAME         (native Keychain setup)
+  flight auth authorize --source alaska --profile NAME      (OS approval after a native helper upgrade)
   flight auth check --source alaska --profile NAME
-  flight auth login --source alaska --profile NAME          (visible browser, manual sign-in)
+  flight auth login --source alaska --profile NAME          (background session reuse, then Keychain recovery)
+  flight auth login --source alaska --profile NAME --interactive (explicit manual browser login)
   flight search --source alaska --profile NAME --origin SEA --destination LAX --depart YYYY-MM-DD
                 [--return YYYY-MM-DD] [--adults 1] [--children 0] [--points]
 
 No default source. All profile, auth, and search commands require --source.
+Auth setup supports alaska, delta and united; Delta/United require the device extension.
 --provider remains an explicit alias for --source; do not pass both.
 Maximum 6 passengers; at least one adult. No booking or account changes.
-Profile deletion removes its local browser session. The harness stores no passwords.
+Profile deletion removes its local browser session. Credentials are enrolled only through the native macOS Keychain helper.
 Local filters (quote comparison operators in your shell):
   --stops "<=1" --cabin ">=Main"  (Saver < Main < First; unknown tiers excluded)
   --outbound-departure HH:MM-HH:MM --outbound-arrival HH:MM-HH:MM
@@ -82,9 +95,16 @@ Local filters (quote comparison operators in your shell):
   --max-duration MINUTES --min-layover MINUTES --max-layover MINUTES
   --exclude-connections PDX,LAX --airlines AS --sort price|departure|duration --limit 5
   --refresh  (bypass the one-week local cache; no silent stale fallback)
+--airlines filters operating-carrier codes; currently supported only by Alaska.
+Delta/United cannot verify that restriction and return an explicit error.
 Times are airport-local and minute-inclusive, including overnight windows.
 Prices are per person (mixed passengers: labeled average), with explicit trip scope.
-Return choices: --outbound-flight AS725 --outbound-fare Main
+Alaska return choices: --outbound-flight AS725 --outbound-fare Main
+United (experimental; one adult, cash one-way or round trip): --outbound-flight UA677 --outbound-fare "Economy Standard"
+United fares: Economy Basic/Standard/Flexible, Economy Plus Standard/Flexible, First Standard/Flexible. Use the full exact name.
+Delta (experimental; one adult, cash one-way or round trip): --outbound-flight DL3991 --outbound-fare "Main Classic"
+Delta fares: Main/Comfort/First with Basic/Classic/Extra. Use the full exact name; changing return experience may change the outbound experience.
 For a connection, use comma-separated flight numbers, e.g. AS123,AS456.
-Choose both explicitly to retrieve return options for that outbound and fare.
+Omit --return for one-way; use two one-way searches when the return airport differs.
+Choose both selection flags explicitly to retrieve round-trip return options for that outbound and fare.
 `;

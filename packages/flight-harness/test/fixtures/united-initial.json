@@ -1,0 +1,1884 @@
+[
+  {
+    "type": "meta",
+    "origin": "SEA",
+    "destination": "SFO",
+    "departDate": "2026-11-09",
+    "tripNumber": 1,
+    "status": "success",
+    "tripSummary": [
+      {
+        "origin": "SEA",
+        "destination": "SFO",
+        "departDate": "2026-11-09"
+      },
+      {
+        "origin": "SFO",
+        "destination": "SEA",
+        "departDate": "2026-11-11"
+      }
+    ]
+  },
+  {
+    "type": "farefamilies",
+    "farefamilies": [
+      {
+        "name": "ECO-BASIC",
+        "productType": "Basic Economy",
+        "description": "(most restrictive)"
+      },
+      {
+        "name": "ECONOMY",
+        "productType": "Economy "
+      },
+      {
+        "name": "ECONOMY-UNRESTRICTED",
+        "productType": "Economy ",
+        "description": "(fully refundable)"
+      },
+      {
+        "name": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+        "productType": "Economy Plus",
+        "description": "(fully refundable)"
+      },
+      {
+        "name": "ECONOMY-MERCH-EPLUS",
+        "productType": "Economy Plus",
+        "description": "(extra legroom)"
+      },
+      {
+        "name": "MIN-BUSINESS-OR-FIRST",
+        "productType": "First ",
+        "description": "(2-cabin)"
+      },
+      {
+        "name": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+        "productType": "First ",
+        "description": "(2-cabin, fully refundable)"
+      }
+    ]
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "499",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 07:00",
+      "destinationDateTime": "2026-11-09 09:19",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 139,
+      "travelMinutesTotal": 139,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 137,
+              "amountAllPax": 137,
+              "amountBase": 136.8,
+              "amountBySlice": 69
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 217,
+                  "amountAllPax": 217,
+                  "amountBase": 216.8,
+                  "amountBySlice": 109
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 287,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 372,
+              "amountAllPax": 217,
+              "amountBase": 216.8,
+              "amountBySlice": 109
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 442,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 437,
+              "amountAllPax": 437,
+              "amountBase": 436.81,
+              "amountBySlice": 219
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 737,
+                  "amountAllPax": 737,
+                  "amountBase": 736.8,
+                  "amountBySlice": 369
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "1372",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 09:05",
+      "destinationDateTime": "2026-11-09 11:24",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 139,
+      "travelMinutesTotal": 139,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 137,
+              "amountAllPax": 137,
+              "amountBase": 136.8,
+              "amountBySlice": 69
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 217,
+                  "amountAllPax": 217,
+                  "amountBase": 216.8,
+                  "amountBySlice": 109
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 287,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 372,
+              "amountAllPax": 217,
+              "amountBase": 216.8,
+              "amountBySlice": 109
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 442,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 437,
+              "amountAllPax": 437,
+              "amountBase": 436.81,
+              "amountBySlice": 219
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 737,
+                  "amountAllPax": 737,
+                  "amountBase": 736.8,
+                  "amountBySlice": 369
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "737",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 10:40",
+      "destinationDateTime": "2026-11-09 12:59",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 139,
+      "travelMinutesTotal": 139,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 137,
+              "amountAllPax": 137,
+              "amountBase": 136.8,
+              "amountBySlice": 69
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 217,
+                  "amountAllPax": 217,
+                  "amountBase": 216.8,
+                  "amountBySlice": 109
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 287,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 372,
+              "amountAllPax": 217,
+              "amountBase": 216.8,
+              "amountBySlice": 109
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 442,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 437,
+              "amountAllPax": 437,
+              "amountBase": 436.81,
+              "amountBySlice": 219
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 737,
+                  "amountAllPax": 737,
+                  "amountBase": 736.8,
+                  "amountBySlice": 369
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "2416",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 13:16",
+      "destinationDateTime": "2026-11-09 15:31",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 135,
+      "travelMinutesTotal": 135,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 157,
+              "amountAllPax": 157,
+              "amountBase": 156.15,
+              "amountBySlice": 88
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 237,
+                  "amountAllPax": 237,
+                  "amountBase": 236.15,
+                  "amountBySlice": 128
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 307,
+                  "amountAllPax": 307,
+                  "amountBase": 306.15,
+                  "amountBySlice": 163
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 391,
+              "amountAllPax": 237,
+              "amountBase": 236.15,
+              "amountBySlice": 128
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 461,
+                  "amountAllPax": 307,
+                  "amountBase": 306.15,
+                  "amountBySlice": 163
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 1358,
+              "amountAllPax": 1358,
+              "amountBase": 1357.8,
+              "amountBySlice": 1140
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 1808,
+                  "amountAllPax": 1808,
+                  "amountBase": 1807.8,
+                  "amountBySlice": 1440
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "2478",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 15:35",
+      "destinationDateTime": "2026-11-09 17:50",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 135,
+      "travelMinutesTotal": 135,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 137,
+              "amountAllPax": 137,
+              "amountBase": 136.8,
+              "amountBySlice": 69
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 217,
+                  "amountAllPax": 217,
+                  "amountBase": 216.8,
+                  "amountBySlice": 109
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 287,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 372,
+              "amountAllPax": 217,
+              "amountBase": 216.8,
+              "amountBySlice": 109
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 442,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 437,
+              "amountAllPax": 437,
+              "amountBase": 436.81,
+              "amountBySlice": 219
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 737,
+                  "amountAllPax": 737,
+                  "amountBase": 736.8,
+                  "amountBySlice": 369
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "677",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 17:23",
+      "destinationDateTime": "2026-11-09 19:38",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 135,
+      "travelMinutesTotal": 135,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 157,
+              "amountAllPax": 157,
+              "amountBase": 156.15,
+              "amountBySlice": 88
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 237,
+                  "amountAllPax": 237,
+                  "amountBase": 236.15,
+                  "amountBySlice": 128
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 307,
+                  "amountAllPax": 307,
+                  "amountBase": 306.15,
+                  "amountBySlice": 163
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 391,
+              "amountAllPax": 237,
+              "amountBase": 236.15,
+              "amountBySlice": 128
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 461,
+                  "amountAllPax": 307,
+                  "amountBase": 306.15,
+                  "amountBySlice": 163
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 1358,
+              "amountAllPax": 1358,
+              "amountBase": 1357.8,
+              "amountBySlice": 1140
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 1808,
+                  "amountAllPax": 1808,
+                  "amountBase": 1807.8,
+                  "amountBySlice": 1440
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "1334",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 19:35",
+      "destinationDateTime": "2026-11-09 21:50",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 135,
+      "travelMinutesTotal": 135,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 137,
+              "amountAllPax": 137,
+              "amountBase": 136.8,
+              "amountBySlice": 69
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 217,
+                  "amountAllPax": 217,
+                  "amountBase": 216.8,
+                  "amountBySlice": 109
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 287,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 372,
+              "amountAllPax": 217,
+              "amountBase": 216.8,
+              "amountBySlice": 109
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 442,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 437,
+              "amountAllPax": 437,
+              "amountBase": 436.81,
+              "amountBySlice": 219
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 737,
+                  "amountAllPax": 737,
+                  "amountBase": 736.8,
+                  "amountBySlice": 369
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "5402",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "origin": "SEA",
+      "destination": "SFO",
+      "departDateTime": "2026-11-09 20:18",
+      "destinationDateTime": "2026-11-09 22:43",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 145,
+      "travelMinutesTotal": 145,
+      "connections": [],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 137,
+              "amountAllPax": 137,
+              "amountBase": 136.8,
+              "amountBySlice": 69
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 217,
+                  "amountAllPax": 217,
+                  "amountBase": 216.8,
+                  "amountBySlice": 109
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 287,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 372,
+              "amountAllPax": 217,
+              "amountBase": 216.8,
+              "amountBySlice": 109
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 442,
+                  "amountAllPax": 287,
+                  "amountBase": 286.8,
+                  "amountBySlice": 144
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 437,
+              "amountAllPax": 437,
+              "amountBase": 436.81,
+              "amountBySlice": 219
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 737,
+                  "amountAllPax": 737,
+                  "amountBase": 736.8,
+                  "amountBySlice": 369
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "progress",
+    "category": "nonstop",
+    "status": "Completed"
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "6053",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "origin": "SEA",
+      "destination": "LAX",
+      "departDateTime": "2026-11-09 06:00",
+      "destinationDateTime": "2026-11-09 09:01",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 181,
+      "travelMinutesTotal": 317,
+      "connections": [
+        {
+          "flightNumber": "1905",
+          "marketingCarrier": "UA",
+          "operatingCarrier": "UA",
+          "operatingCarrierDescription": "United Airlines",
+          "origin": "LAX",
+          "destination": "SFO",
+          "departDateTime": "2026-11-09 09:41",
+          "destinationDateTime": "2026-11-09 11:17",
+          "orgTimezoneOffset": -8,
+          "destTimezoneOffset": -8,
+          "travelMinutes": 96,
+          "connections": []
+        }
+      ],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 302,
+              "amountAllPax": 302,
+              "amountBase": 301.6,
+              "amountBySlice": 234
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 382,
+                  "amountAllPax": 382,
+                  "amountBase": 381.6,
+                  "amountBySlice": 274
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 457,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 608,
+              "amountAllPax": 382,
+              "amountBase": 381.6,
+              "amountBySlice": 274
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 683,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 602,
+              "amountAllPax": 602,
+              "amountBase": 601.6,
+              "amountBySlice": 384
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 922,
+                  "amountAllPax": 922,
+                  "amountBase": 921.59,
+                  "amountBySlice": 554
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "5955",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "origin": "SEA",
+      "destination": "LAX",
+      "departDateTime": "2026-11-09 18:30",
+      "destinationDateTime": "2026-11-09 21:28",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 178,
+      "travelMinutesTotal": 336,
+      "connections": [
+        {
+          "flightNumber": "1853",
+          "marketingCarrier": "UA",
+          "operatingCarrier": "UA",
+          "operatingCarrierDescription": "United Airlines",
+          "origin": "LAX",
+          "destination": "SFO",
+          "departDateTime": "2026-11-09 22:35",
+          "destinationDateTime": "2026-11-10 00:06",
+          "orgTimezoneOffset": -8,
+          "destTimezoneOffset": -8,
+          "travelMinutes": 91,
+          "connections": []
+        }
+      ],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 302,
+              "amountAllPax": 302,
+              "amountBase": 301.6,
+              "amountBySlice": 234
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 382,
+                  "amountAllPax": 382,
+                  "amountBase": 381.6,
+                  "amountBySlice": 274
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 457,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 608,
+              "amountAllPax": 382,
+              "amountBase": 381.6,
+              "amountBySlice": 274
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 683,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 602,
+              "amountAllPax": 602,
+              "amountBase": 601.6,
+              "amountBySlice": 384
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 922,
+                  "amountAllPax": 922,
+                  "amountBase": 921.59,
+                  "amountBySlice": 554
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "1027",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "LAX",
+      "departDateTime": "2026-11-09 12:20",
+      "destinationDateTime": "2026-11-09 15:05",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 165,
+      "travelMinutesTotal": 342,
+      "connections": [
+        {
+          "flightNumber": "1363",
+          "marketingCarrier": "UA",
+          "operatingCarrier": "UA",
+          "operatingCarrierDescription": "United Airlines",
+          "origin": "LAX",
+          "destination": "SFO",
+          "departDateTime": "2026-11-09 16:32",
+          "destinationDateTime": "2026-11-09 18:02",
+          "orgTimezoneOffset": -8,
+          "destTimezoneOffset": -8,
+          "travelMinutes": 90,
+          "connections": []
+        }
+      ],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 302,
+              "amountAllPax": 302,
+              "amountBase": 301.6,
+              "amountBySlice": 234
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 382,
+                  "amountAllPax": 382,
+                  "amountBase": 381.6,
+                  "amountBySlice": 274
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 457,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 608,
+              "amountAllPax": 382,
+              "amountBase": 381.6,
+              "amountBySlice": 274
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 683,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 887,
+              "amountAllPax": 887,
+              "amountBase": 886.6,
+              "amountBySlice": 669
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 1307,
+                  "amountAllPax": 1307,
+                  "amountBase": 1306.6,
+                  "amountBySlice": 939
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "1730",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "operatingCarrierDescription": "United Airlines",
+      "origin": "SEA",
+      "destination": "LAX",
+      "departDateTime": "2026-11-09 16:39",
+      "destinationDateTime": "2026-11-09 19:21",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 162,
+      "travelMinutesTotal": 387,
+      "connections": [
+        {
+          "flightNumber": "2056",
+          "marketingCarrier": "UA",
+          "operatingCarrier": "UA",
+          "operatingCarrierDescription": "United Airlines",
+          "origin": "LAX",
+          "destination": "SFO",
+          "departDateTime": "2026-11-09 21:35",
+          "destinationDateTime": "2026-11-09 23:06",
+          "orgTimezoneOffset": -8,
+          "destTimezoneOffset": -8,
+          "travelMinutes": 91,
+          "connections": []
+        }
+      ],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 302,
+              "amountAllPax": 302,
+              "amountBase": 301.6,
+              "amountBySlice": 234
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 382,
+                  "amountAllPax": 382,
+                  "amountBase": 381.6,
+                  "amountBySlice": 274
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 457,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 608,
+              "amountAllPax": 382,
+              "amountBase": 381.6,
+              "amountBySlice": 274
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 683,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 602,
+              "amountAllPax": 602,
+              "amountBase": 601.6,
+              "amountBySlice": 384
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 922,
+                  "amountAllPax": 922,
+                  "amountBase": 921.59,
+                  "amountBySlice": 554
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "flightOption",
+    "flight": {
+      "flightNumber": "6053",
+      "marketingCarrier": "UA",
+      "operatingCarrier": "UA",
+      "origin": "SEA",
+      "destination": "LAX",
+      "departDateTime": "2026-11-09 06:00",
+      "destinationDateTime": "2026-11-09 09:01",
+      "orgTimezoneOffset": -8,
+      "destTimezoneOffset": -8,
+      "travelMinutes": 181,
+      "travelMinutesTotal": 391,
+      "connections": [
+        {
+          "flightNumber": "2199",
+          "marketingCarrier": "UA",
+          "operatingCarrier": "UA",
+          "operatingCarrierDescription": "United Airlines",
+          "origin": "LAX",
+          "destination": "SFO",
+          "departDateTime": "2026-11-09 10:55",
+          "destinationDateTime": "2026-11-09 12:31",
+          "orgTimezoneOffset": -8,
+          "destTimezoneOffset": -8,
+          "travelMinutes": 96,
+          "connections": []
+        }
+      ],
+      "products": [
+        {
+          "fareFamily": "ECO-BASIC",
+          "isElf": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 302,
+              "amountAllPax": 302,
+              "amountBase": 301.6,
+              "amountBySlice": 234
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY",
+              "nonRefundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 382,
+                  "amountAllPax": 382,
+                  "amountBase": 381.6,
+                  "amountBySlice": 274
+                }
+              ],
+              "nestedProducts": []
+            },
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 457,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "ECONOMY-MERCH-EPLUS",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 608,
+              "amountAllPax": 382,
+              "amountBase": 381.6,
+              "amountBySlice": 274
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "ECONOMY-UNRESTRICTED-MERCH-EPLUS",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 683,
+                  "amountAllPax": 457,
+                  "amountBase": 456.6,
+                  "amountBySlice": 314
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        },
+        {
+          "fareFamily": "MIN-BUSINESS-OR-FIRST",
+          "nonRefundableIndicator": true,
+          "noChangeFeeIndicator": true,
+          "prices": [
+            {
+              "pricingType": "Fare",
+              "currency": "USD",
+              "amount": 602,
+              "amountAllPax": 602,
+              "amountBase": 601.6,
+              "amountBySlice": 384
+            }
+          ],
+          "nestedProducts": [
+            {
+              "fareFamily": "MIN-BUSINESS-OR-FIRST-UNRESTRICTED",
+              "refundableIndicator": true,
+              "noChangeFeeIndicator": true,
+              "prices": [
+                {
+                  "pricingType": "Fare",
+                  "currency": "USD",
+                  "amount": 922,
+                  "amountAllPax": 922,
+                  "amountBase": 921.59,
+                  "amountBySlice": 554
+                }
+              ],
+              "nestedProducts": []
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "type": "progress",
+    "category": "stops",
+    "status": "Completed"
+  }
+]

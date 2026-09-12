@@ -1,7 +1,8 @@
 import { requireSource } from "./sources.js";
 import fs from "node:fs";
 import path from "node:path";
-import { profilesDir } from "./config.js";
+import { profilesDir, legacyProfilesDir } from "./config.js";
+import { withProfileLock } from './profile-lock.js';
 import { FlightError } from "./errors.js";
 import type { ProviderName } from "./types.js";
 
@@ -42,6 +43,7 @@ export class ProfileStore {
   create(provider: ProviderName, name: string): void {
     const dir = this.directory(provider, name);
     this.checkParents(dir);
+    if (!fs.existsSync(dir)) this.checkLegacy(provider, name);
     if (fs.existsSync(dir)) this.readBinding(provider, name, dir);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     for (const entry of [this.root, this.providerDirectory(provider), dir]) fs.chmodSync(entry, 0o700);
@@ -51,9 +53,16 @@ export class ProfileStore {
   require(provider: ProviderName, name: string): string {
     const dir = this.directory(provider, name);
     this.checkParents(dir);
-    if (!fs.existsSync(dir)) throw new FlightError("PROFILE_NOT_FOUND");
+    if (!fs.existsSync(dir)) {
+      this.checkLegacy(provider, name);
+      throw new FlightError("PROFILE_NOT_FOUND");
+    }
     this.readBinding(provider, name, dir);
     return dir;
+  }
+  private checkLegacy(provider: ProviderName, name: string): void {
+    if (this.root === profilesDir && fs.existsSync(path.join(legacyProfilesDir, provider, name)))
+      throw new FlightError('PROFILE_MIGRATION_REQUIRED');
   }
   private readBinding(source: ProviderName, profile: string, dir: string): ProfileBinding {
     const file = path.join(dir, '.harness-profile.json');
@@ -69,26 +78,23 @@ export class ProfileStore {
     return this.readBinding(source, profile, this.require(source, profile));
   }
   async withLock<T>(provider: ProviderName, name: string, work: (directory: string) => Promise<T>): Promise<T> {
-    const dir = this.require(provider, name);
-    const lock = path.join(dir, ".harness-lock");
-    try { fs.mkdirSync(lock, { mode: 0o700 }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new FlightError("PROFILE_BUSY");
-      throw error;
-    }
-    try { return await work(dir); }
-    finally { fs.rmdirSync(lock); }
+    this.require(provider, name);
+    return withProfileLock(this.root, provider, name, async () => {
+      const dir = this.require(provider, name);
+      // An old-version process may still own this unversioned directory.
+      // Never guess that a legacy owner is dead.
+      if (fs.lstatSync(path.join(dir, '.harness-lock'), {throwIfNoEntry: false}))
+        throw new FlightError('PROFILE_BUSY');
+      return work(dir);
+    });
   }
   async remove(provider: ProviderName, name: string, confirmed: boolean, beforeRemove?: () => void): Promise<void> {
     if (!confirmed) throw new FlightError("INVALID_INPUT");
     // Hold the lock while removing contents; never remove another process's lock.
     await this.withLock(provider, name, async dir => {
       beforeRemove?.();
-      for (const entry of fs.readdirSync(dir)) {
-        if (entry !== ".harness-lock") fs.rmSync(path.join(dir, entry), { recursive: true, force: true });
-      }
+      fs.rmSync(dir, {recursive: true});
     });
-    fs.rmdirSync(this.directory(provider, name));
   }
 }
 export const profiles = new ProfileStore();

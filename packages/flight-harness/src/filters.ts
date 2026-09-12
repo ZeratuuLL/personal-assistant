@@ -1,7 +1,8 @@
+import {compare,inWindow,type Comparison,type Window} from '../../browser-extension/src/capture-scope.js';
+export {compare,inWindow};
+export type {Comparison,Window};
 import { FlightError } from './errors.js';
 import type { Fare, FlightOption, FlightSegment, SearchResult } from './types.js';
-export type Comparison = { op: '=' | '>=' | '<=' | '>' | '<'; value: number };
-export type Window = { start: number; end: number };
 export interface Filters {
   stops?: Comparison;
   product?: { op: Comparison['op']; value: 'Saver' | 'Main' | 'First' };
@@ -26,12 +27,6 @@ export function clockMinutes(text: string): number {
 export function timeWindow(text: string): Window {
   const parts=text.split('-');if(parts.length!==2)return bad();
   return {start:clockMinutes(parts[0]!),end:clockMinutes(parts[1]!)};
-}
-export function inWindow(minute: number, window: Window): boolean {
-  return window.start<=window.end ? minute>=window.start&&minute<=window.end : minute>=window.start||minute<=window.end;
-}
-export function compare(value: number, c: Comparison): boolean {
-  switch(c.op){case '=':return value===c.value;case '>':return value>c.value;case '<':return value<c.value;case '>=':return value>=c.value;case '<=':return value<=c.value;}
 }
 const rank={Saver:0,Main:1,First:2};
 export function productFilter(text:string): NonNullable<Filters['product']> {
@@ -59,18 +54,18 @@ export function parseFilters(options: Map<string,string>): Filters {
   return f;
 }
 function minute(iso:string):number|undefined { const m=/T(\d{2}:\d{2})/.exec(iso);return m?clockMinutes(m[1]!):undefined; }
-function legMatches(segments:FlightSegment[],f:Filters,dep?:Window,arr?:Window):boolean {
+function legMatches(segments:FlightSegment[],f:Filters,dep?:Window,arr?:Window,local=false,suppliedDuration?:number,layovers?:number[]):boolean {
   if(!segments.length)return false;
   if(f.stops&&!compare(segments.length-1,f.stops))return false;
   for(const [value,w]of [[segments[0]!.departure,dep],[segments.at(-1)!.arrival,arr]] as const){if(w){const m=minute(value);if(m===undefined||!inWindow(m,w))return false;}}
-  const duration=(Date.parse(segments.at(-1)!.arrival)-Date.parse(segments[0]!.departure))/60000;
-  if(f.maxDuration!==undefined&&(!Number.isFinite(duration)||duration>f.maxDuration))return false;
+  const duration=local?suppliedDuration:(Date.parse(segments.at(-1)!.arrival)-Date.parse(segments[0]!.departure))/60000;
+  if(f.maxDuration!==undefined&&(duration===undefined||!Number.isFinite(duration)||duration<0||duration>f.maxDuration))return false;
   if(f.airlines&&segments.some(s=>!s.operatingCarrier||!f.airlines!.includes(s.operatingCarrier)))return false;
   for(let i=1;i<segments.length;i++){
     if(f.excludeConnections?.includes(segments[i]!.origin))return false;
-    const layover=(Date.parse(segments[i]!.departure)-Date.parse(segments[i-1]!.arrival))/60000;
-    if(f.minLayover!==undefined&&(!Number.isFinite(layover)||layover<f.minLayover))return false;
-    if(f.maxLayover!==undefined&&(!Number.isFinite(layover)||layover>f.maxLayover))return false;
+    const layover=local?layovers?.[i-1]:(Date.parse(segments[i]!.departure)-Date.parse(segments[i-1]!.arrival))/60000;
+    if(f.minLayover!==undefined&&(layover===undefined||!Number.isFinite(layover)||layover<f.minLayover))return false;
+    if(f.maxLayover!==undefined&&(layover===undefined||!Number.isFinite(layover)||layover<0||layover>f.maxLayover))return false;
   }
   return true;
 }
@@ -80,14 +75,19 @@ export function perPerson(fare:Fare,points=false):number|undefined {
 }
 export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
   if((f.returnDeparture||f.returnArrival)&&!result.query.returnDate)bad();
+  let provisionalPriceOrder=false;
   const filter=(flights:FlightOption[],inbound=false)=>{
     const kept=flights.flatMap(option=>{
-      if(!legMatches(option.segments,f,inbound?f.returnDeparture:f.outboundDeparture,inbound?f.returnArrival:f.outboundArrival))return [];
-      if(option.returnSegments&&!legMatches(option.returnSegments,f,f.returnDeparture,f.returnArrival))return [];
+      if(!legMatches(option.segments,f,inbound?f.returnDeparture:f.outboundDeparture,inbound?f.returnArrival:f.outboundArrival,option.timeBasis==='airport-local',option.durationMinutes,option.layoverMinutes))return [];
+      if(option.returnSegments&&!legMatches(option.returnSegments,f,f.returnDeparture,f.returnArrival,option.timeBasis==='airport-local',option.returnDurationMinutes,option.returnLayoverMinutes))return [];
       if(!inbound&&!option.returnSegments&&!result.inbound&&(f.returnDeparture||f.returnArrival))return [];
       const fares=option.fares.filter(fare=>{
         if(!fare.available)return false;
-        if(f.product){if(!fare.tier||!compare(rank[fare.tier],{op:f.product.op,value:rank[f.product.value]}))return false;}
+        if(f.product){
+          const comparison={op:f.product.op,value:rank[f.product.value]};
+          if(fare.tiers!==undefined){if(!fare.tiers.length||!fare.tiers.every(tier=>Object.hasOwn(rank,tier)&&compare(rank[tier],comparison)))return false;}
+          else if(!fare.tier||!compare(rank[fare.tier],comparison))return false;
+        }
         if(f.maxCash!==undefined){const n=perPerson(fare);if(n===undefined||fare.currency!==(f.currency??'USD')||n>f.maxCash)return false;}
         if(f.maxPoints!==undefined){const n=perPerson(fare,true);if(n===undefined||n>f.maxPoints)return false;}
         return true;
@@ -98,15 +98,22 @@ export function applyFilters(result:SearchResult,f:Filters={}):SearchResult {
     const unique=new Map<string,FlightOption>();
     for(const o of kept){const key=JSON.stringify([o.segments,o.returnSegments]);const prior=unique.get(key);if(!prior)unique.set(key,o);else{const seen=new Set(prior.fares.map(x=>JSON.stringify(x)));prior.fares.push(...o.fares.filter(x=>!seen.has(JSON.stringify(x))))}}
     const out=[...unique.values()];
+    const cashFares=out.flatMap(o=>o.fares).filter(fare=>perPerson(fare)!==undefined);
+    const displayedAmountsOnly=!result.query.points&&!f.currency&&cashFares.length>0&&cashFares.every(fare=>!fare.currency);
+    if(displayedAmountsOnly&&(f.sort??'price')==='price')provisionalPriceOrder=true;
     const price=(o:FlightOption)=>Math.min(...o.fares.map(x=>{
-      if(!result.query.points&&x.currency!==(f.currency??'USD'))return Infinity;
+      if(!result.query.points&&!displayedAmountsOnly&&x.currency!==(f.currency??'USD'))return Infinity;
       return perPerson(x,result.query.points)??Infinity;
     }));
     const duration=(o:FlightOption)=>(result.query.outboundFlight?o.returnDurationMinutes:o.durationMinutes)??Infinity;
-    const departure=(o:FlightOption)=>Date.parse((result.query.outboundFlight?o.returnSegments?.[0]:o.segments[0])?.departure??'');
+    const departure=(o:FlightOption)=>{
+      const stamp=(result.query.outboundFlight?o.returnSegments?.[0]:o.segments[0])?.departure??'';
+      // UTC here is a civil-calendar sorting key, never an asserted flight offset.
+      return o.timeBasis==='airport-local'?(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00$/.test(stamp)?Date.parse(stamp+'Z'):Infinity):Date.parse(stamp);
+    };
     out.sort((a,b)=>{const fn=f.sort==='duration'?duration:f.sort==='departure'?departure:price;return (fn(a)-fn(b))||departure(a)-departure(b);});
     return out;
   };
   const outbound=filter(result.outbound),inbound=result.inbound?filter(result.inbound,true):undefined;
-  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(!outbound.length?['No captured options match these local filters. This does not mean the airline has no flights.']:[])]};
+  return {...result,outbound,inbound,displayLimit:f.limit??10,warnings:[...result.warnings,...(provisionalPriceOrder?['Sorted by displayed per-person amounts; currency is unverified, so this price order is provisional.']:[]),...(!outbound.length?['No captured options match these local filters. This does not mean the airline has no flights.']:[])]};
 }

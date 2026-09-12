@@ -1,36 +1,121 @@
+import {validReadinessDiagnostic,type ReadinessDiagnostic} from '../../browser-extension/src/account-protocol.js';
+import {validUnitedResponseComparisons,type UnitedResponseComparison} from '../../browser-extension/src/united-flight-comparison.js';
+import {validDeltaQueryDiagnostic,type DeltaQueryDiagnostic,validDeltaListDiagnostic,type DeltaListDiagnostic,validDeltaCurrencyDiagnostic,type DeltaCurrencyDiagnostic,validDeltaFarePanelDiagnostic,type DeltaFarePanelDiagnostic} from '../../browser-extension/src/delta-dom-search-protocol.js';
+import type {DeltaDomSearchFailure} from '../../browser-extension/src/delta-dom-search-protocol.js';
+import {validUnitedListDiagnostic,type UnitedListDiagnostic,validUnitedTimings,validUnitedTimingPrefix,validUnitedCost,type UnitedCost,type UnitedTiming,type UnitedExecution} from '../../browser-extension/src/united-search-protocol.js';
+import type {UnitedSearchFailure} from '../../browser-extension/src/united-search-protocol.js';
+import type {DeltaSearchFailure} from '../../browser-extension/src/delta-search-protocol.js';
+import type {AccountStage,AccountFailure,LastPageState} from '../../browser-extension/src/account-protocol.js';
+import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FlightError, renderError } from './errors.js';
-export type DiagnosticStep = 'operation-started' | 'profile-lock' | 'browser-launch' | 'navigation' | 'session-check' | 'session-authenticated' | 'session-signed-out' | 'session-challenge' | 'session-unknown' | 'http-forbidden' | 'search-submit' | 'return-search' | 'return-continue-saver' | 'return-continue-flights' | 'response-parse' | 'response-html' | 'response-access-challenge' | 'response-invalid-json' | 'cache-hit' | 'cache-miss' | 'forced-refresh';
+import { FlightError, renderError, failureReasons } from './errors.js';
+export type DiagnosticStep = `united-execution-${UnitedExecution['stage']}-${UnitedExecution['cause']}` | 'united-lock-acquired' | 'united-connect-start' | 'united-connected' | 'united-browser-result' | `delta-dom-search-${DeltaDomSearchFailure}` | 'delta-dom-search-captured' | `united-search-${UnitedSearchFailure}` | 'united-search-captured' | `delta-search-${DeltaSearchFailure}` | 'delta-search-captured' | 'account-verified' | `extension-page-${LastPageState}` | `extension-${AccountStage}-${AccountFailure}` | 'search-auth-recovery' | 'search-recovery-exhausted' | 'search-resumed' | 'search-network-retry' | 'credential-missing' | `recovery-${RecoveryEvent}` | 'credential-verification' | 'credential-enrollment' | 'credential-authorization' | 'credential-recovery' | 'session-renewal' | 'saved-session-reused' | 'manual-browser-ready' | 'browser-native-crash' | 'browser-disconnected' | 'session-login-error' | 'login-identifier-error' | 'login-password-error' | 'login-form-error' | 'network-http-400' | 'network-http-409' | 'network-http-412' | 'network-http-428' | 'network-http-4xx' | 'manual-login-confirmed' | 'session-reopen' | 'manual-browser-launch' | 'manual-browser-close' | 'login-reported-failure' | 'network-http2-error' | 'network-dns-error' | 'network-connection-reset' | 'network-timeout' | 'network-http-401' | 'network-http-403' | 'network-http-429' | 'network-http-444' | 'network-http-5xx' | 'network-request-failed' | 'operation-started' | 'profile-lock' | 'browser-launch' | 'navigation' | 'session-check' | 'session-authenticated' | 'session-signed-out' | 'session-challenge' | 'session-unknown' | 'http-forbidden' | 'search-submit' | 'return-search' | 'return-continue-saver' | 'return-continue-flights' | 'response-parse' | 'response-html' | 'response-access-challenge' | 'response-invalid-json' | 'cache-hit' | 'cache-miss' | 'forced-refresh';
 type Event = { at: string; step: DiagnosticStep };
-const traces=new AsyncLocalStorage<Event[]>();
-export function withDiagnostics<T>(work:()=>Promise<T>):Promise<T>{return traces.run([],work);}
-export function diagnosticStep(step:DiagnosticStep):void {
-  const events=traces.getStore();if(events&&events.length<100)events.push({at:new Date().toISOString(),step});
-}
 export interface FailureContext { operation?: string; source?: string; profile?: string }
-const label=(value:string|undefined)=>value&&/^[a-z0-9_-]{1,32}$/.test(value)?value:undefined;
-// Allowlisted diagnostics only: no raw exceptions/stacks, argv, URLs, account data,
-// HTML, request headers, response bodies, or browser storage enter this writer.
-export function reportFailure(error:unknown,context:FailureContext={},tmpRoot=os.tmpdir()):{text:string;exitCode:number;logPath?:string}{
-  const safe=renderError(error);
-  const source=label(context.source),profile=label(context.profile),operation=label(context.operation);
-  const code=error instanceof FlightError?error.code:'UNEXPECTED_RESPONSE';
-  const diagnostic={version:1,at:new Date().toISOString(),operation,source,profile,code,
-    explanation:renderError(new FlightError(code)).text,
-    events:traces.getStore()??[],
-    note:'Safe operation diagnostics only. Unknown exception details are intentionally omitted.'};
-  const summary=source&&profile?`Profile '${profile}' could not complete ${operation??'this operation'} with source '${source}'.`:
-    source?`Source '${source}' could not complete ${operation??'this operation'}.`:safe.text;
-  try{
-    const directory=fs.mkdtempSync(path.join(tmpRoot,'flight-harness-error-'));
-    fs.chmodSync(directory,0o700);
-    const logPath=path.join(directory,'diagnostic.json');
-    fs.writeFileSync(logPath,JSON.stringify(diagnostic,null,2)+'\n',{mode:0o600,flag:'wx'});
-    return {text:`${summary} Logs saved at ${logPath}`,exitCode:safe.exitCode,logPath};
-  }catch{
-    return {text:`${summary} Diagnostic log could not be saved. Error code: ${code}.`,exitCode:safe.exitCode};
+type Trace = { events: Event[]; readiness?:ReadinessDiagnostic; deltaQuery?:DeltaQueryDiagnostic; deltaList?:DeltaListDiagnostic; unitedList?:UnitedListDiagnostic; unitedTimings?:UnitedTiming[]; unitedCost?:UnitedCost; unitedResponseComparison?:UnitedResponseComparison[]; deltaCurrency?:DeltaCurrencyDiagnostic;deltaFarePanel?:DeltaFarePanelDiagnostic; browserPid?: number; live?: {logPath: string; context: FailureContext; status: 'running' | 'complete' | 'failed'; failure?: {code: string; explanation: string}} };
+const traces = new AsyncLocalStorage<Trace>();
+const label = (value: string | undefined) => value && /^[a-z0-9_-]{1,32}$/.test(value) ? value : undefined;
+const safeContext = (context: FailureContext): FailureContext => ({
+  operation: label(context.operation), source: label(context.source), profile: label(context.profile),
+});
+const note = 'Safe operation diagnostics only. Unknown exception details are intentionally omitted.';
+export function withDiagnostics<T>(work: () => Promise<T>): Promise<T> {
+  return traces.run({events: []}, work);
+}
+function snapshot(trace: Trace): boolean {
+  if (!trace.live) return false;
+  const {logPath, context, status, failure} = trace.live;
+  const next = logPath + '.next';
+  try {
+    const fd = fs.openSync(next, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600);
+    try {
+      fs.writeSync(fd, JSON.stringify({version: 1, at: new Date().toISOString(), ...context,
+        status, ...failure, browserPid: trace.browserPid, events: trace.events, readiness:trace.readiness,deltaQuery:trace.deltaQuery,deltaList:trace.deltaList,deltaCurrency:trace.deltaCurrency, deltaFarePanel:trace.deltaFarePanel, unitedList:trace.unitedList, unitedTimings:trace.unitedTimings, unitedCost:trace.unitedCost, unitedResponseComparison:trace.unitedResponseComparison, note}, null, 2) + '\n');
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(next, logPath);
+    return true;
+  } catch { return false; }
+}
+// Begin before launching a manual flow. Checkpoints survive a killed npm/Node
+// process; "running" is the last recorded status, never an assertion of liveness.
+export function startDiagnosticLog(context: FailureContext, tmpRoot = os.tmpdir()): string | undefined {
+  const trace = traces.getStore();
+  if (!trace) return undefined;
+  if (trace.live) return trace.live.logPath;
+  try {
+    const directory = fs.mkdtempSync(path.join(tmpRoot, 'flight-harness-run-'));
+    fs.chmodSync(directory, 0o700);
+    trace.live = {logPath: path.join(directory, 'diagnostic.json'), context: safeContext(context), status: 'running'};
+    return snapshot(trace) ? trace.live.logPath : undefined;
+  } catch { return undefined; }
+}
+export function completeDiagnosticLog(): boolean {
+  const trace = traces.getStore();
+  if (!trace?.live) return true;
+  trace.live.status = 'complete';
+  return snapshot(trace);
+}
+export function diagnosticRecorder(): (step: DiagnosticStep) => void {
+  const trace = traces.getStore();
+  return step => {
+    if (!trace || trace.events.length >= 100) return;
+    trace.events.push({at: new Date().toISOString(), step});
+    if (trace.live && !snapshot(trace)) {
+      // Preserve the operation; report logging trouble without raw filesystem errors.
+      console.error('The live diagnostic checkpoint could not be saved.');
+    }
+  };
+}
+export function diagnosticReadiness(value:unknown):void {const trace=traces.getStore();if(trace&&validReadinessDiagnostic(value))trace.readiness=JSON.parse(JSON.stringify(value));}
+export function diagnosticUnitedList(value:unknown):void {const trace=traces.getStore();if(trace&&validUnitedListDiagnostic(value))trace.unitedList=JSON.parse(JSON.stringify(value));}
+export function diagnosticUnitedTimings(value:unknown,partial=false):void {const trace=traces.getStore();if(trace&&(partial?validUnitedTimingPrefix(value):validUnitedTimings(value)))trace.unitedTimings=JSON.parse(JSON.stringify(value));}
+export function diagnosticUnitedResponseComparison(value:unknown):void {const trace=traces.getStore();if(trace&&validUnitedResponseComparisons(value))trace.unitedResponseComparison=JSON.parse(JSON.stringify(value));}
+export function diagnosticUnitedCost(value:unknown):void {const trace=traces.getStore();if(trace&&validUnitedCost(value))trace.unitedCost=JSON.parse(JSON.stringify(value));}
+export function diagnosticDeltaQuery(value:unknown):void {const trace=traces.getStore();if(trace&&validDeltaQueryDiagnostic(value))trace.deltaQuery=JSON.parse(JSON.stringify(value));}
+export function diagnosticDeltaList(value:unknown):void {const trace=traces.getStore();if(trace&&validDeltaListDiagnostic(value))trace.deltaList=JSON.parse(JSON.stringify(value));}
+export function diagnosticDeltaFarePanel(value:unknown):void {const trace=traces.getStore();if(trace&&validDeltaFarePanelDiagnostic(value))trace.deltaFarePanel=JSON.parse(JSON.stringify(value));}
+export function diagnosticDeltaCurrency(value:unknown):void {const trace=traces.getStore();if(trace&&validDeltaCurrencyDiagnostic(value))trace.deltaCurrency=JSON.parse(JSON.stringify(value));}
+export function diagnosticStep(step: DiagnosticStep): void { diagnosticRecorder()(step); }
+export function diagnosticBrowserProcess(pid: number): void {
+  const trace = traces.getStore();
+  if (!trace || !Number.isSafeInteger(pid) || pid <= 0) return;
+  trace.browserPid = pid;
+  if (trace.live && !snapshot(trace)) console.error('The browser diagnostic checkpoint could not be saved.');
+}
+// Allowlisted fields only: no raw exceptions, argv, URLs, account data, HTML,
+// request headers, response bodies, or browser storage enter these writers.
+export function reportFailure(error: unknown, context: FailureContext = {}, tmpRoot = os.tmpdir()): {text: string; exitCode: number; logPath?: string} {
+  const safe = renderError(error);
+  const filtered = safeContext(context);
+  const {source, profile, operation} = filtered;
+  const code = error instanceof FlightError ? error.code : 'UNEXPECTED_RESPONSE';
+  const explanation = renderError(new FlightError(code)).text;
+  const trace = traces.getStore();
+  const contextSummary = source && profile ? `Profile '${profile}' could not complete ${operation ?? 'this operation'} with source '${source}'.` :
+    source ? `Source '${source}' could not complete ${operation ?? 'this operation'}.` : safe.text;
+  const reason = source ? failureReasons[code] : undefined;
+  const summary = reason ? `${contextSummary} ${reason}` : contextSummary;
+  try {
+    let logPath: string;
+    if (trace?.live) {
+      trace.live.status = 'failed';
+      trace.live.failure = {code, explanation};
+      trace.live.context = filtered;
+      if (!snapshot(trace)) throw Error();
+      logPath = trace.live.logPath;
+    } else {
+      const directory = fs.mkdtempSync(path.join(tmpRoot, 'flight-harness-error-'));
+      fs.chmodSync(directory, 0o700);
+      logPath = path.join(directory, 'diagnostic.json');
+      fs.writeFileSync(logPath, JSON.stringify({version: 1, at: new Date().toISOString(),
+        ...filtered, code, explanation, browserPid: trace?.browserPid, events: trace?.events ?? [], readiness:trace?.readiness,deltaQuery:trace?.deltaQuery,deltaList:trace?.deltaList,deltaCurrency:trace?.deltaCurrency, deltaFarePanel:trace?.deltaFarePanel, unitedList:trace?.unitedList, unitedTimings:trace?.unitedTimings, unitedCost:trace?.unitedCost, unitedResponseComparison:trace?.unitedResponseComparison, note}, null, 2) + '\n',
+        {mode: 0o600, flag: 'wx'});
+    }
+    return {text: `${summary} Logs saved at ${logPath}`, exitCode: safe.exitCode, logPath};
+  } catch {
+    return {text: `${summary} Diagnostic log could not be saved. Error code: ${code}.`, exitCode: safe.exitCode};
   }
 }

@@ -1,0 +1,38 @@
+import {deltaProductTier,deltaProductTiers,validDeltaDomCapture,validDeltaDomQuery,type DeltaDomCapture,type DeltaDomOption,type DeltaDomSearchQuery} from '../../../browser-extension/src/delta-dom-search-protocol.js';
+import type {FlightSearch,FlightOption,Fare,SearchResult} from '../types.js';
+import {FlightError} from '../errors.js';
+import {normalizeAirportLocalLeg} from './airport-local.js';
+const fail=():never=>{throw new FlightError('UNEXPECTED_RESPONSE');};
+function normalizeLeg(row:DeltaDomOption,date:string,origin:string,destination:string,from:boolean,oneWay=false):FlightOption {
+ if(row.flightNumbers.join(',')!==row.segments.map(s=>s.flightNumber).join(','))fail();
+ const fares:Fare[]=row.fares.map(f=>{
+  if(f.from!==from)fail();
+  return {product:f.product,available:f.available,...(f.available?{cash:f.amount!,currency:'USD'}:{}),tier:deltaProductTier(f.product),...(f.mixedCabins?{tiers:deltaProductTiers(f.product,f.mixedCabins),indicators:['Mixed cabins: '+f.mixedCabins.join(' / ')]}:{}),priceBasis:'per-person',priceScope:oneWay?'one-way':'round-trip',priceKind:from?'starting-from':'itinerary'};
+ });
+ return normalizeAirportLocalLeg(row,row.segments,date,origin,destination,fares);
+}
+export function deltaDomQuery(query:FlightSearch):DeltaDomSearchQuery {
+ if(query.provider!=='delta')throw new FlightError('INVALID_INPUT');
+ if(query.adults!==1||query.children!==0||query.points)throw new FlightError('UNSUPPORTED_SEARCH');
+ const q={origin:query.origin,destination:query.destination,depart:query.depart,returnDate:query.returnDate??null,outboundFlight:query.outboundFlight??null,outboundFare:query.outboundFare??null};
+ if(!validDeltaDomQuery(q))throw new FlightError('INVALID_INPUT');return q;
+}
+export function normalizeDeltaDomCapture(data:DeltaDomCapture,query:FlightSearch,searchedAt=new Date().toISOString()):SearchResult {
+ const q=deltaDomQuery(query);if(!validDeltaDomCapture(data)||data.phase!==(q.outboundFlight?'return':'outbound'))fail();
+ let outbound:FlightOption[];
+ if(data.phase==='outbound')outbound=data.options.map(row=>normalizeLeg(row,q.depart,q.origin,q.destination,q.returnDate!==null,q.returnDate===null));
+ else{
+  const selected=normalizeLeg(data.selectedOutbound!,q.depart,q.origin,q.destination,true);
+  if(selected.segments.map(s=>s.flightNumber).join(',')!==q.outboundFlight||!selected.fares.some(f=>f.product===q.outboundFare&&f.available))fail();
+  outbound=data.options.map(row=>{const back=normalizeLeg(row,q.returnDate!,q.destination,q.origin,false);return {...selected,returnSegments:back.segments,returnDurationMinutes:back.durationMinutes,returnLayoverMinutes:back.layoverMinutes,fares:back.fares};});
+ }
+ return {query,outbound,searchedAt,...(data.captureFilters?{captureFilters:data.captureFilters}:{}),coverage:q.returnDate===null?'complete':data.phase==='outbound'?'initial-results':'return-results',warnings:[
+  'Delta search is experimental.',
+  `Times are local to each airport. Prices are displayed USD ${q.returnDate===null?'one-way':'round-trip'} totals per passenger including taxes and fees.`,
+  ...(q.returnDate!==null&&data.phase==='outbound'?['Outbound prices start from the cheapest compatible return. Select outbound flight numbers and an exact fare product to get return choices.']:q.returnDate===null?[]:[
+   'Outbound fare is the selection used to reach these returns, not a guarantee of the final trip experience.',
+  ]),
+  ...(q.returnDate===null?[]:['Delta applies the fare experience to the entire trip. A return in a different experience may change the outbound experience and price; confirm the final experience on Delta before booking.']),
+  'Cabin filters group Main Basic as Saver, Main Classic/Extra, Comfort and Premium Select as Main, and First as First. Mixed cabin filters must match every advertised tier, preserving the native Basic restriction. Exact names preserve experience differences.',
+ ]};
+}

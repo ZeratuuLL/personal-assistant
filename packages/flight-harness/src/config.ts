@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { fileURLToPath } from "node:url";
 
 // Find the same data directory when running source or compiled output, from any cwd.
@@ -14,5 +15,6 @@ function findRoot(): string {
   }
 }
 export const projectRoot = findRoot();
-export const profilesDir = path.join(projectRoot, ".data", "browser-profiles");
+export const profilesDir = path.join(os.homedir(), "Library", "Application Support", "Personal Assistant", "browser-profiles");
+export const legacyProfilesDir = path.join(projectRoot, ".data", "browser-profiles");
 export const chromeExecutable = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
