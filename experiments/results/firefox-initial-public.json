@@ -1,0 +1,30 @@
+{
+  "date": "2026-09-12",
+  "runtime": "Firefox 155.0.1",
+  "headed": false,
+  "fixtureSha256": "25a3f5ad5b8c2c1641de6698397db66e253643c5387e979dbf2747349a551f3d",
+  "scope": "Initial public probe ended early on search controls or completed document; no confirmed fares",
+  "isolationPass": null,
+  "airline": [
+    {
+      "source": "delta",
+      "outcome": "loaded-no-grid",
+      "mainStatus": "200",
+      "challenge": "false",
+      "searchControls": "false",
+      "ready": "complete",
+      "contentChars": "466",
+      "uaFirefox": "true"
+    },
+    {
+      "source": "united",
+      "outcome": "loaded-search-controls",
+      "mainStatus": "200",
+      "challenge": "false",
+      "searchControls": "true",
+      "ready": "complete",
+      "contentChars": "765",
+      "uaFirefox": "true"
+    }
+  ]
+}
