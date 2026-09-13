@@ -76,8 +76,8 @@ test('Hilton denied JSON is recognized even with HTTP200; unrelated failures do 
 
 test('unverified guest and room contracts cannot pretend to be empty successful search',async()=>{
  const page={} as any;
- await assert.rejects(searchHiltonPage(page,{...query,adults:2}),{code:'SITE_CHANGED',step:'hilton-guest-controls-unverified'});
- await assert.rejects(loadHiltonRooms(page,query,{} as any,query.destination),{code:'SITE_CHANGED',step:'hilton-room-contract-unverified'});
+ await assert.rejects(searchHiltonPage(page,{...query,adults:2}),{code:'PRICING_UNAVAILABLE',step:'hilton-guest-controls-unverified'});
+ await assert.rejects(loadHiltonRooms(page,query,{} as any,query.destination),{code:'PRICING_UNAVAILABLE',step:'hilton-room-contract-unverified'});
 });
 
 const browserEnabled=process.env.HOTEL_BROWSER_TEST==='1';
@@ -114,7 +114,7 @@ test('Hilton ordinary navigation reports blocked pricing and rejects unrecognize
       document.querySelector('#update').onclick=()=>{history.pushState({},'',${JSON.stringify(searchURL)});fetch('/graphql/customer',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(${JSON.stringify(payload)})});};
      </script></body></html>`});
    });
-   await assert.rejects(searchHiltonPage(page,query),status===403?{code:'ACCESS_DENIED',step:'hilton-pricing'}:{code:'SITE_CHANGED',step:'hilton-availability-contract-unverified'});
+   await assert.rejects(searchHiltonPage(page,query),status===403?{code:'ACCESS_DENIED',step:'hilton-pricing'}:{code:'PRICING_UNAVAILABLE',step:'hilton-availability-contract-unverified'});
    assert.equal(pricingRequests,1);
    await page.close();
   }

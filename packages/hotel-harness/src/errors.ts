@@ -1,4 +1,5 @@
 const explanations = {
+  PRICING_UNAVAILABLE:'Hotel rate retrieval is unfinished for this provider in this checkout. Account setup is supported, but room prices, cancellation terms, points and fees cannot yet be returned. No results are claimed.',
   PROVIDER_UNAVAILABLE:'This hotel provider is declared but its search and login adapter is not installed in this checkout.',
   LOGIN_UNCONFIRMED:'The hotel provider login could not be completed automatically. Run hotel auth login for this source/profile, then repeat the request. The saved password was not retried.',
   LOGIN_FORM_UNRECOGNIZED:'The hotel provider login controls were not recognized, so no password was submitted. Run hotel auth login for this source/profile, then repeat the request.',
@@ -24,7 +25,7 @@ const explanations = {
   ACCESS_DENIED: 'The hotel provider denied browser access. This does not establish whether login expired. Stop automated retries and check access manually.',
   NETWORK_ERROR: 'The hotel provider page could not be reached.',
   SIGNED_OUT: 'The browser is signed out. Run hotel auth login for this source and profile.',
-  SESSION_UNKNOWN: 'Could not verify sign-in from visible controls. No authenticated session is claimed.',
+  SESSION_UNKNOWN: 'The provider sign-in state could not be verified. No password retry was made. Inspect the diagnostic or use hotel auth login for this source/profile to complete sign-in manually.',
   LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_CLOSED: 'The login browser closed before sign-in could be verified. Saved browser state was preserved; run auth check --headed to inspect the same profile.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',

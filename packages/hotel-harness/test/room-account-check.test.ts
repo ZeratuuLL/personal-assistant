@@ -1,0 +1,151 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {build} from 'esbuild';
+import type {HotelResult,RoomOption} from '../src/types.js';
+
+interface FixtureResult {
+ result:HotelResult; rendered:string; roomCacheFiles:string[];
+ cached?:{rooms:RoomOption[];pointsChecked:boolean;coverage:string};
+ events:string[]; openBrowsers:number; openPages:number; credentialCalls:number;
+}
+
+async function runSearchFixture(failPostCheck:boolean):Promise<FixtureResult>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-room-account-check-'));
+ try{
+  const entry=path.resolve('packages/hotel-harness/src/search.ts');
+  const errors=path.join(path.dirname(entry),'errors.ts');
+  const outfile=path.join(root,'search-fixture.mjs');
+  const fixtures:Record<string,string>={
+   'hotel-fixture-state':`
+    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',events:[],openBrowsers:0,openPages:0,credentialCalls:0};
+    export const provenance='synthetic-account-provenance';
+    export const rooms=[{code:'KING',name:'Synthetic verified King room',description:'Room only',currency:'USD',cashRefundable:{
+     currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightlyWithFees:120,averageNightlyWithTaxes:140,stayTotalWithTaxes:280,
+     refundable:true,taxesIncluded:'included',feesIncluded:'included',charges:[],feeInformation:[]
+    }}];
+   `,
+   './browser.js':`export function resolveBackground(headed=false,background){return background??!headed;}`,
+   './session.js':`
+    import fs from 'node:fs';import path from 'node:path';
+    import {state} from 'hotel-fixture-state';
+    import {HotelError} from ${JSON.stringify(errors)};export {HotelError};
+    export function validate(source,profile){if(source!=='ihg'||profile!=='fixture')throw new HotelError('INVALID_INPUT');}
+    export class Sessions {
+     ensure(source,profile){validate(source,profile);const directory=path.join(state.root,source,profile);fs.mkdirSync(directory,{recursive:true,mode:0o700});return directory;}
+     async locked(source,profile,work){return work(this.ensure(source,profile));}
+    }
+    export function requireCleanSession(){}
+    export async function launchBrowser(){state.openBrowsers++;return {setDefaultTimeout(){}};}
+    export async function closeBrowser(){state.openBrowsers--;}
+    export async function withWorkingPage(context,work){
+     const page={phase:'new',async goto(){this.phase='home';return {status:()=>200};}};
+     state.openPages++;try{return await work(page);}finally{state.openPages--;}
+    }
+    export async function waitForHotelSession(){}
+    export async function connect(){throw new Error('Unexpected authentication setup');}
+   `,
+   './account.js':`
+    import path from 'node:path';import {state,provenance} from 'hotel-fixture-state';
+    import {HotelError} from ${JSON.stringify(errors)};
+    export function hotelBinding(){return {fixture:true};}
+    export function bindingProvenance(){return provenance;}
+    export function hotelBrowser(directory){return path.join(directory,'browser');}
+    export async function verifyHotelAccount(page){
+     if(page.phase==='room-loaded'){
+      state.events.push('post-load-account-check');
+      if(state.failPostCheck)throw new HotelError('NETWORK_ERROR');
+     }
+    }
+   `,
+   './providers/registry.js':`
+    import {state,rooms} from 'hotel-fixture-state';
+    const provider={id:'ihg',homeURL:'https://fixture.example.test/',loginURL:'https://fixture.example.test/',
+     async sessionState(){return 'authenticated';},async readIdentity(){return 'synthetic-identity';},
+     async search(page,query){
+      state.events.push('hotel-search');page.phase='search-loaded';
+      return {version:4,query,capturedAt:new Date().toISOString(),cached:false,coverage:'Synthetic hotel listing.',resolvedDestination:query.destination,
+       hotels:[{code:'TEST1',name:'Synthetic hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',priceBasis:'unverified',roomLink:'https://fixture.example.test/rooms'}]};
+     },
+     async loadRooms(page){state.events.push('room-loaded');page.phase='room-loaded';return {rooms:structuredClone(rooms),pointsChecked:true,coverage:'Synthetic complete room capture.'};}
+    };
+    export function hotelProvider(){return provider;}
+   `,
+   './credentials.js':`
+    import {state} from 'hotel-fixture-state';
+    export async function hotelCredentials(){state.credentialCalls++;throw new Error('Unexpected credential operation');}
+   `,
+  };
+  // Keep search orchestration, validation, rendering, recovery policy and cache
+  // writes real. Only external provider/session/account operations are synthetic.
+  // This is a regression fixture, not live browser or credential acceptance.
+  const driver=`
+   import fs from 'node:fs';import path from 'node:path';
+   import {searchHotels,renderHotels} from ${JSON.stringify(entry)};
+   import {state} from 'hotel-fixture-state';
+   const checkIn=new Date(Date.now()+45*86400000).toISOString().slice(0,10);
+   const checkOut=new Date(Date.parse(checkIn)+2*86400000).toISOString().slice(0,10);
+   const query={source:'ihg',profile:'fixture',destination:'Miami, FL, United States',checkIn,checkOut,adults:1};
+   const result=await searchHotels(query,{refresh:true,background:true,limit:1});
+   const directory=path.join(state.root,'ihg','fixture','.hotel-cache','room-cache');
+   const roomCacheFiles=fs.existsSync(directory)?fs.readdirSync(directory):[];
+   const cached=roomCacheFiles.length?JSON.parse(fs.readFileSync(path.join(directory,roomCacheFiles[0]),'utf8')):undefined;
+   process.stdout.write(JSON.stringify({result,rendered:renderHotels(result,{limit:1}),roomCacheFiles,cached,
+    events:state.events,openBrowsers:state.openBrowsers,openPages:state.openPages,credentialCalls:state.credentialCalls}));
+  `;
+  await build({stdin:{contents:driver,resolveDir:path.dirname(entry),sourcefile:'room-account-check-fixture.ts',loader:'ts'},outfile,bundle:true,platform:'node',format:'esm',logLevel:'silent',plugins:[{
+   name:'synthetic-hotel-boundaries',setup(b){
+    b.onResolve({filter:/.*/},args=>{
+     if(args.path===errors)return {path:errors,namespace:'file'};
+     if(Object.hasOwn(fixtures,args.path))return {path:args.path,namespace:'fixture'};
+     if(args.path==='playwright-core')return {path:args.path,namespace:'fixture'};
+    });
+    b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path==='playwright-core'?
+     'export const chromium={launch(){throw new Error("Unexpected browser");},launchPersistentContext(){throw new Error("Unexpected browser");}};':fixtures[args.path]!,loader:'js'}));
+   },
+  }]});
+  const child=spawnSync(process.execPath,[outfile,root,failPostCheck?'fail':'success'],{encoding:'utf8',timeout:10000});
+  assert.equal(child.error,undefined);assert.equal(child.status,0,child.stderr);assert.equal(child.stderr,'');
+  return JSON.parse(child.stdout) as FixtureResult;
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+}
+
+test('post-load account NETWORK_ERROR leaves no renderable room quotes or room cache',async()=>{
+ const output=await runSearchFixture(true);
+ assert.deepEqual(output.events,['hotel-search','room-loaded','post-load-account-check']);
+ const hotel=output.result.hotels[0]!;
+ assert.equal(hotel.roomsError,'NETWORK_ERROR');
+ assert.equal(hotel.rooms,undefined);
+ assert.equal(hotel.pointsChecked,undefined);
+ assert.equal(hotel.roomsCoverage,undefined);
+ assert.equal(hotel.roomsCapturedAt,undefined);
+ assert.equal(hotel.roomsCached,undefined);
+ assert.deepEqual(output.roomCacheFiles,[]);
+ assert.match(output.rendered,/Room quotes unavailable: NETWORK_ERROR/);
+ assert.doesNotMatch(output.rendered,/Synthetic verified King room|280\.00|140\.00/);
+ assert.equal(output.openBrowsers,0);assert.equal(output.openPages,0);assert.equal(output.credentialCalls,0);
+});
+
+test('successful post-load account verification permits returning and caching room quotes',async()=>{
+ const output=await runSearchFixture(false);
+ assert.deepEqual(output.events,['hotel-search','room-loaded','post-load-account-check']);
+ const hotel=output.result.hotels[0]!;
+ assert.equal(hotel.roomsError,undefined);
+ assert.equal(hotel.rooms?.length,1);
+ assert.equal(hotel.rooms?.[0]?.cashRefundable?.stayTotalWithTaxes,280);
+ assert.equal(hotel.pointsChecked,true);
+ assert.equal(hotel.roomsCoverage,'Synthetic complete room capture.');
+ assert.equal(hotel.roomsCached,false);
+ assert.ok(Number.isFinite(Date.parse(hotel.roomsCapturedAt!)));
+ assert.equal(output.roomCacheFiles.length,1);
+ assert.match(output.roomCacheFiles[0]!,/\.json$/);
+ assert.deepEqual(output.cached?.rooms,hotel.rooms);
+ assert.equal(output.cached?.pointsChecked,true);
+ assert.equal(output.cached?.coverage,hotel.roomsCoverage);
+ assert.match(output.rendered,/Synthetic verified King room/);
+ assert.match(output.rendered,/280\.00 total with taxes\/fees/);
+ assert.equal(output.openBrowsers,0);assert.equal(output.openPages,0);assert.equal(output.credentialCalls,0);
+});

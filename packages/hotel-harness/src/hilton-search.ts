@@ -15,6 +15,10 @@ const changed=(step:string,message?:string):HotelError=>{
  return error;
 };
 
+const unavailable=(step:string,message:string):HotelError=>{
+ const error=new HotelError('PRICING_UNAVAILABLE',step);error.message=message;return error;
+};
+
 export function resolveHiltonDestination(input:string,options:HiltonDestinationOption[]):{index:number; label:string}{
  const exact=options.flatMap((option,index)=>normalized(label(option))===normalized(input)?[index]:[]);
  const primary=options.flatMap((option,index)=>normalized(option.name)===normalized(input)?[index]:[]);
@@ -152,12 +156,12 @@ async function pricingResponse(response:Response,query:HotelQuery):Promise<never
  let body:unknown;
  try{body=await response.json();}catch{throw changed('hilton-pricing-response');}
  assertHiltonResponseAccessible(status,body);
- throw changed('hilton-availability-contract-unverified','Hilton returned a dated availability response, but its successful result contract has not yet been verified. No hotel availability, price or points quote is claimed.');
+ throw unavailable('hilton-availability-contract-unverified','Hilton dated availability parsing is unfinished in this checkout. No hotel availability, price or points quote is claimed.');
 }
 
 export async function searchHiltonPage(page:Page,query:HotelQuery):Promise<HotelResult>{
  if(query.source!=='hilton')throw new HotelError('INVALID_INPUT');
- if(query.adults!==1)throw changed('hilton-guest-controls-unverified','Hilton guest controls for 2–4 adults have not yet been verified. This incomplete adapter currently supports search navigation for one adult only.');
+ if(query.adults!==1)throw unavailable('hilton-guest-controls-unverified','Hilton guest controls for 2–4 adults have not yet been verified. This incomplete adapter currently supports search navigation for one adult only.');
  const response=await page.goto(hiltonSearchEntryURL,{waitUntil:'domcontentloaded',timeout:45000});
  if([403,429].includes(response?.status()??0)||hiltonErrorDocument(await page.locator('body').innerText(),await page.title()))throw new HotelError('ACCESS_DENIED');
  if(response?.status()!==200)throw new HotelError('NETWORK_ERROR');
@@ -189,5 +193,5 @@ export async function searchHiltonPage(page:Page,query:HotelQuery):Promise<Hotel
 }
 
 export async function loadHiltonRooms(_page:Page,_query:HotelQuery,_hotel:HotelOption,_destination:string):Promise<RoomResult>{
- throw changed('hilton-room-contract-unverified','Hilton room prices, cancellation rules, taxes, fees and points have not yet been verified. No room inventory or quote is claimed.');
+ throw unavailable('hilton-room-contract-unverified','Hilton room-rate parsing is unfinished in this checkout. Room prices, cancellation rules, taxes, fees and points cannot yet be returned.');
 }

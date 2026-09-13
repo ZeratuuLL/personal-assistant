@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {displayDate, selectStay} from '../src/ihg-form.js';
-import {cacheKey,filterHotels,parseHotels,resolveDestination,searchParametersMatch,waitForSearchNavigation,type HotelQuery} from '../src/search.js';
+import {cacheKey,filterHotels,hotelJSON,parseHotels,resolveDestination,searchParametersMatch,waitForSearchNavigation,type HotelQuery} from '../src/search.js';
 const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle, Washington, United States',checkIn:'2026-10-15',checkOut:'2026-10-17',adults:2};
 const offers={startDate:query.checkIn,endDate:query.checkOut,hotels:[{hotelMnemonic:'TEST1',availabilityStatus:'OPEN',propertyCurrency:'USD',lowestCashOnlyCost:{baseAmount:'171.00',amountAfterTax:'237.65'}}]};
 const details={data:{getHotels:{hotelInfo:[{hotelCode:'TEST1',profile:{name:'Example Hotel',averageReview:4.1},brandInfo:{brandName:'Kimpton'},distanceFrom:{kilometers:0.19}}]}}};
@@ -70,4 +70,22 @@ test('nearby matches are selected before distant low-price entries without mutat
  result.hotels=[{...hotel,code:'FAR01',distanceKm:46},{...hotel,code:'NEAR1',distanceKm:8},{...hotel,code:'UNK01',distanceKm:undefined}];
  assert.equal(filterHotels(result,{limit:1})[0]!.code,'NEAR1');
  assert.equal(result.hotels[0]!.code,'FAR01');
+});
+
+
+test('JSON output applies display filters and room limits while preserving full result and counts',()=>{
+ const result=parseHotels(offers,details,query),base=result.hotels[0]!;
+ const rooms=Array.from({length:5},(_,i)=>({code:'ROOM'+i,name:'Room '+i,description:'',currency:'USD'}));
+ result.hotels=[{...base,code:'OTHER',brand:'Other',distanceKm:1},
+  ...Array.from({length:5},(_,i)=>({...base,code:'HOTL'+i,name:'Airport '+i,brand:'Holiday Inn',distanceKm:10-i,rooms:structuredClone(rooms)}))];
+ const original=structuredClone(result);
+ const selected=hotelJSON(result,{name:'Airport',brand:'Holiday Inn',limit:1,roomLimit:1});
+ assert.equal(selected.totalHotelsReturned,6);
+ assert.equal(selected.hotels.length,1);assert.equal(selected.hotels[0]!.code,'HOTL4');
+ assert.equal(selected.hotels[0]!.rooms?.length,1);
+ assert.equal('totalRoomTypesReturned' in selected.hotels[0]! && selected.hotels[0]!.totalRoomTypesReturned,5);
+ const defaults=hotelJSON(result,{brand:'Holiday Inn'});
+ assert.equal(defaults.hotels.length,3);assert.equal(defaults.hotels[0]!.rooms?.length,3);
+ assert.equal(hotelJSON(result,{name:'Unmatched'}).hotels.length,0);
+ assert.deepEqual(result,original);
 });

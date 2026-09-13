@@ -10,7 +10,7 @@ export const marriottAdapter:HotelAdapter={id:'marriott',homeURL,loginURL,sessio
   if([403,429].includes(response?.status()??0))throw new HotelError('ACCESS_DENIED','marriott-search-entry');
   if(response?.status()!==200)throw new HotelError('NETWORK_ERROR','marriott-search-entry');
   await checkMarriottAccess(page);
-  throw new HotelError('SITE_CHANGED','marriott-search-contract-unverified');
+  throw new HotelError('PRICING_UNAVAILABLE','marriott-search-contract-unverified');
  },
- async loadRooms(){throw new HotelError('SITE_CHANGED','marriott-room-contract-unverified');},
+ async loadRooms(){throw new HotelError('PRICING_UNAVAILABLE','marriott-room-contract-unverified');},
 };

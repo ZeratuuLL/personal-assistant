@@ -116,9 +116,9 @@ async function searchHotelsOnce(query:HotelQuery,options:{headed?:boolean;backgr
           const loaded=await provider.loadRooms(page,query,hotel,result.resolvedDestination??query.destination);
           validateRooms(loaded.rooms);
           if(typeof loaded.pointsChecked!=='boolean')throw new HotelError('SITE_CHANGED','points-coverage');
+          await verifyHotelAccount(page,directory,query.profile,provenance,query.source);
           hotel.rooms=loaded.rooms;hotel.pointsChecked=loaded.pointsChecked;hotel.pointsError=loaded.pointsError;
           hotel.roomsCoverage=loaded.coverage;
-          await verifyHotelAccount(page,directory,query.profile,provenance,query.source);
           hotel.roomsCapturedAt=new Date().toISOString();hotel.roomsCached=false;
           const file=roomFile(hotel.code);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
           const temporary=file+'.'+randomUUID();
@@ -141,6 +141,14 @@ export function filterHotels(result: HotelResult, filters: {name?:string;brand?:
     (!filters.brand || h.brand.toLowerCase().includes(filters.brand.toLowerCase())))
     .sort((a,b)=>(a.distanceKm??Infinity)-(b.distanceKm??Infinity)||hotelName(a).localeCompare(hotelName(b))).slice(0,filters.limit ?? 10);
 }
+// Apply display limits without mutating the complete result or its cache.
+export function hotelJSON(result:HotelResult,filters:{name?:string;brand?:string;limit?:number;roomLimit?:number}={}) {
+  const hotels=filterHotels(result,{...filters,limit:filters.limit??3}).map(hotel=>hotel.rooms ? {
+    ...hotel,totalRoomTypesReturned:hotel.rooms.length,rooms:hotel.rooms.slice(0,filters.roomLimit??3),
+  } : {...hotel});
+  return {...result,totalHotelsReturned:result.hotels.length,hotels};
+}
+
 export function renderHotels(result: HotelResult, filters: {name?:string;brand?:string;limit?:number;roomLimit?:number}): string {
   const rows=filterHotels(result,{...filters,limit:filters.limit??3});
   const lines=[

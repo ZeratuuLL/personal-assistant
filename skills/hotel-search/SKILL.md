@@ -1,12 +1,12 @@
 ---
 name: hotel-search
-description: Search IHG room-only cash and points rates, compare refundable choices and fees, and reuse or recover the selected account through shared Keychain setup. Does not book rooms.
+description: Search hotel rates and fees and reuse or recover selected IHG, Hilton, or Marriott accounts through shared Keychain setup. Check provider verification status; does not book rooms.
 ---
 
 # Hotels
 
 Use `npm run hotel --` from this skill's repository root. Require explicit source
-`ihg` and profile; ask if unspecified. Never infer a personal default. Use the
+`ihg`, `hilton`, or `marriott` and profile; ask if unspecified. Never infer a personal default. Use the
 user's dates and destination. The tool owns account checks and bounded recovery;
 do not perform a separate authentication check before every search.
 
@@ -17,10 +17,11 @@ npm run hotel -- search --source ihg --profile NAME \
   --adults 1 --name 'Holiday Inn' --limit 3
 ```
 
-Hotel reads use background Chrome by default on macOS. Live Keychain recovery,
-saved-session reuse, and cash quotes passed quiet-browser acceptance in
-`docs/plans/ihg-background-search.md` revision5.1. Manual login is visible.
-Do not retry access denial by switching modes.
+Run `npm run hotel -- sources` to check the capabilities installed in this checkout.
+IHG has implemented rate retrieval. Hilton and Marriott support account setup, but
+dated hotel and room-rate parsing is unfinished; do not offer them as working rate sources. See validation status below. Hotel reads use
+background Chrome by default on macOS. Manual login is visible. Do not retry access
+denial by switching modes.
 
 ## Session and setup
 
@@ -33,7 +34,7 @@ Normal search tries its verified saved account, then at most one credential
 recovery and one resumed search. Cached results require the same account binding;
 new live work verifies the actual account again. An implicit remembered account or
 a stored cookie is not proof of full sign-in. Keychain enrollment is separate from
-proof that a password was accepted by IHG.
+proof that a password was accepted by the selected provider.
 
 The agent handles missing dependencies/setup, using the exact actionable error:
 
@@ -42,17 +43,17 @@ The agent handles missing dependencies/setup, using the exact actionable error:
   This updates the signed worker while preserving the native helper on routine
   updates. Users complete only genuine macOS approval in the native dialog.
 - For `PROFILE_MIGRATION_REQUIRED`, import the selected old browser with
-  `hotel profile migrate --source ihg --profile NAME`. This copies into a missing
+  `hotel profile migrate --source SOURCE --profile NAME`. This copies into a missing
   destination browser and preserves the original; it refuses existing targets.
-- For account setup, use `hotel auth setup --source ihg --profile NAME`. It checks
+- For account setup, use `hotel auth setup --source SOURCE --profile NAME`. It checks
   enrollment, opens the native enrollment dialog only if missing, and checks or
   recovers the account. Retain the running process while the user completes a dialog.
-- `hotel auth status --source ihg --profile NAME` checks enrollment only.
+- `hotel auth status --source SOURCE --profile NAME` checks enrollment only.
   `auth enroll` explicitly adds/updates credentials; do not update existing entries
   without a user request. `auth authorize` requests normal OS access after a native
   helper upgrade; it does not change Keychain permissions itself.
 - If actual site verification is required, explain that step and use the final
-  visible `hotel auth login --source ihg --profile NAME` flow. Keep its process
+  visible `hotel auth login --source SOURCE --profile NAME` flow. Keep its process
   running until verification or cancellation. Do not claim a window is open based
   on an old process handle. Repeat the ordinary request after completion.
 
@@ -66,7 +67,7 @@ Background launch needs an empty saved-window session. For
 in the explicitly authorized dedicated profile with:
 
 ```bash
-npm run hotel -- auth prepare --source ihg --profile NAME --clear-saved-tabs
+npm run hotel -- auth prepare --source SOURCE --profile NAME --clear-saved-tabs
 ```
 
 This is offline cleanup, preserving login data. Obtain approval for clearing
@@ -76,20 +77,25 @@ tabs. No hidden-target experiments, fingerprint changes or verification bypasses
 
 ## Results
 
-Search supports one room, no children and 1–4 adults (default one). Exact IHG
-autocomplete destinations or unambiguous city shorthand are accepted; ambiguous
+The common query supports one room, no children and 1–4 adults (default one).
+Provider navigation must confirm the requested occupancy and dates. Use exact
+provider autocomplete destinations or verified unambiguous shorthand; ambiguous
 names fail rather than select a different city. `--name`, `--brand`, `--limit`
 and `--room-limit` filter output. Name matching includes the brand; matches are
-ordered by IHG distance from the searched destination before applying the limit. Limits accept1–10, default3. `--refresh` forces
-live reads; `--json` returns structured results. Report capture time and coverage.
+ordered by returned distance from the searched destination before applying the limit when available. Limits accept1–10, default3. `--refresh` forces
+live reads; `--json` returns structured results with the same display limits.
+`totalHotelsReturned` and each hotel’s `totalRoomTypesReturned` record the complete
+returned counts before display limits. Report capture time and coverage.
 
 Compare the lowest room-only refundable and non-refundable cash offers per room,
 plus points-only nights when returned. Paid breakfast and other packages are
 excluded. Missing choices mean none returned, not proof they never exist.
 Cancellation deadlines use hotel local time and remain subject to returned terms.
 
-Cash totals include returned taxes and hotel fees. Fee breakdowns are already
-included: never add them twice. These are captured quotes, not guaranteed final
+IHG cash totals include returned taxes and hotel fees. Other quotes may expose
+only a displayed nightly rate or incomplete total: report tax/fee inclusion and
+unknown amounts explicitly. Add a mandatory fee only when its amount, basis and
+exclusion from the quoted total are established. Never add included fees twice. These are captured quotes, not guaranteed final
 checkout totals. Points show total stay and average per night. Never expose
 confidential cash amounts embedded in reward offers as guest cash prices.
 Additional reward-night cash fees remain unverified; return property fee rules
@@ -102,13 +108,30 @@ no availability. No booking, payment or account mutation is supported.
 
 ## Validation status
 
-See the reference plan/spec, `docs/plans/ihg-background-search.md` revision5.1.
-Shared credential storage, migration, one live password recovery, account binding,
+Current multi-provider requirements and evidence are in
+`docs/plans/multi-hotel-search.md` revision3.1. IHG details remain in
+`docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
 refundable and nonrefundable cash quotes without human interaction; monitored IHG
-browsers had no visible windows, focus changes or new crashes. An independent
-ordinary default-mode repeat verified points availability for three nearby Miami
-hotels; no reward offers were returned for the tested rooms and dates. Numerical
-points prices and reward-night cash fees were not exercised by that capture.
+browsers had no visible windows, focus changes or new crashes. An earlier
+ordinary repeat checked three nearby Miami hotels without returned reward offers.
+A September 13 consumer subsequently retrieved numerical reward points for Miami
+Airport East. Availability varies by capture; reward-night cash fees remain
+unverified.
 `pointsChecked=false` with `pointsError` means unverified, not unavailable.
 Never present unreturned points offers or unverified fees as zero.
+
+Hilton: one saved-password attempt was unconfirmed; a read-only session reopen
+remained signed out. Do not repeat it blindly. The real dated availability request
+returned access denial. Public directory “from” prices are not dated quotes. Human
+sign-in is pending, and dated hotel/room/rate/points/fee parsing is unfinished.
+
+Marriott: authentication implementation has passed fixture tests and independent
+review. Its single saved-password attempt was unconfirmed and reopening stayed
+signed out; use the human fallback rather than repeat the password. Anonymous
+search/property pages returned access denial. Dated hotel/room/rate/points/fee parsing is unfinished. Neither anonymous access
+denial nor stored credentials prove the outcome after authentication.
+
+`PRICING_UNAVAILABLE` means rate retrieval is unfinished in this checkout. Report
+that limitation; do not retry authentication or invent rates. `ACCESS_DENIED` is
+a real provider access refusal, and `SITE_CHANGED` indicates an unexpected contract.

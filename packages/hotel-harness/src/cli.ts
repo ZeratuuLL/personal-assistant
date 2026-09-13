@@ -5,7 +5,7 @@ import {setupHotel,withHotelRecovery} from './recovery.js';
 import {prepareQuietBrowser} from './browser.js';
 import {migrateHotelProfile} from './migration.js';
 import {hotelCredentials} from './credentials.js';
-import {searchHotels, renderHotels} from './search.js';
+import {searchHotels, renderHotels, hotelJSON} from './search.js';
 import {parseArgs} from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   if ([values.headed,values.headless,values.background].filter(Boolean).length>1) throw new HotelError('INVALID_INPUT');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points and fee details':'authentication adapter installed; hotel pricing not yet verified'):'adapter unavailable; credential enrollment supported'}.`); return;
+    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points and fee details':'authentication adapter installed; rate retrieval unfinished'):'adapter unavailable; credential enrollment supported'}.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
@@ -48,7 +48,8 @@ async function main(): Promise<void> {
     const adults=Number(values.adults ?? '1'), limit=Number(values.limit ?? '3'), roomLimit=Number(values['room-limit'] ?? '3');
     if (!Number.isInteger(limit) || limit<1 || limit>10 || !Number.isInteger(roomLimit) || roomLimit<1 || roomLimit>10) throw new HotelError('INVALID_SEARCH');
     const result=await searchHotels({source,profile:values.profile,destination:values.destination ?? '',checkIn:values['check-in'] ?? '',checkOut:values['check-out'] ?? '',adults}, {headed:values.headed,background:values.headless?false:values.background,refresh:values.refresh,name:values.name,brand:values.brand,limit});
-    console.log(values.json ? JSON.stringify(result) : renderHotels(result,{name:values.name,brand:values.brand,limit,roomLimit}));
+    const filters={name:values.name,brand:values.brand,limit,roomLimit};
+    console.log(values.json ? JSON.stringify(hotelJSON(result,filters)) : renderHotels(result,filters));
     return;
   }
   if(command==='auth setup'){await setupHotel(source,values.profile);console.log(`${label} account and session verified.`);return;}
