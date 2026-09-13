@@ -33,7 +33,7 @@ const messages: Record<ErrorCode, string> = {
   ACCOUNT_VERIFICATION_REQUIRED:"This profile needs a verified account binding. Automatic credential login establishes it before information is fetched.",
   ACCOUNT_BINDING_INVALID:"The local account binding could not be validated. Preserve the profile and repair its private configuration.",
   IDENTITY_MISMATCH:"The credentials or session belong to a different airline account than this profile. Correct its credentials or use a different profile. No account data was returned.",
-  RECOVERY_FAILED:"Automatic session recovery completed, but the source still reported signed out when search resumed. Recovery was not repeated. See the recorded steps for the unresolved session failure.",
+  RECOVERY_FAILED:"Automatic session recovery completed, but the requested account session could not be verified when search resumed. Recovery was not repeated. See the recorded steps for the unresolved session failure.",
   KEYCHAIN_SETUP_REQUIRED:"Automatic credential setup is incomplete: the native helper/worker needs setup or repair, or credentials are not enrolled for this source/profile. The credential-missing diagnostic step identifies missing enrollment. No password should be entered in chat or a terminal.",
   KEYCHAIN_LOCKED:"Keychain access is locked or requires an OS interaction. No password submission was attempted.",
   KEYCHAIN_ACCESS_DENIED:"The Keychain helper or its credential access could not be verified. No access controls were weakened.",

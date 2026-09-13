@@ -30,7 +30,8 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
  };
  const server=http.createServer((req,res)=>{req.resume();res.writeHead(404,{'Cache-Control':'no-store'});res.end();});
  server.requestTimeout=5000;server.headersTimeout=5000;
- const sockets=new WebSocketServer({noServer:true,maxPayload:1000000});
+ const maxSearchFrameBytes=1000000;
+ const sockets=new WebSocketServer({noServer:true,maxPayload:maxSearchFrameBytes});
  server.on('upgrade',(req,socket,head)=>{
   if(req.url!=='/browser'||req.headers.host!==`127.0.0.1:${connection.port}`||req.headers.origin!==`chrome-extension://${connection.extensionId}`){socket.destroy();return;}
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws));
@@ -38,8 +39,11 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
  sockets.on('connection',(ws:WebSocket)=>{
   let ready=false;const deadline=setTimeout(()=>ws.terminate(),3000);deadline.unref();
   ws.on('message',raw=>{
-   if(raw.toString().length>(ready&&pending&&['delta-search','united-search','delta-dom-search'].includes(pending.action)?800000:8192)){if(browser===ws)failure('invalid-response');ws.terminate();return;}
-   let value:unknown;try{value=JSON.parse(raw.toString());}catch{ws.terminate();return;}
+   const text=raw.toString();
+   // United reserves space for this envelope below the same 1 MB wire cap.
+   // Auth/control messages retain their smaller allowance; count UTF-8 bytes.
+   if(Buffer.byteLength(text,'utf8')>(ready&&pending&&['delta-search','united-search','delta-dom-search'].includes(pending.action)?maxSearchFrameBytes:8192)){if(browser===ws)failure('invalid-response');ws.terminate();return;}
+   let value:unknown;try{value=JSON.parse(text);}catch{ws.terminate();return;}
    if(!ready){
     const expected=binding();
     if(!value||typeof value!=='object'||Array.isArray(value)){ws.terminate();return;}

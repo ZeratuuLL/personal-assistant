@@ -463,3 +463,37 @@ retry against the website. Prior live United returns succeeded in41.8,43.5 and
 captured nonstop matches for the checked routes/dates. Alaska currency remains
 unverified, so individual fares are labeled and combined totals are withheld.
 Delta remains explicitly deferred under the user's revised scope.
+
+## U96-R1 — PR review follow-up
+
+PR #4: https://github.com/ZeratuuLL/personal-assistant/pull/4. Claude Code
+independently reviewed head6999ee9856f3f74604b39f1b814967b92ce029c5 against
+G3 and G4/R2 throughU95-R1; verdict approve, no blocking findings. Review
+spot-checked rather than exhaustively reviewed the later currency/connection
+parsers and did not rerun opt-in/live browser tests.
+
+F1: the emitter allows a900000-byte United capture and a result below990000
+UTF-8 bytes, while the host rejects search frames over800000 UTF-16 code units.
+Align the receiver with its existing1000000-byte WebSocket maximum, including
+its outer envelope; use UTF-8 byte counts consistently. Keep the smaller8192-byte
+limit for authentication/control messages and every result schema/account/scope
+check. Add an actual loopback transport regression for a valid large capture
+with escaped opaque keys above the old receive limit, and for oversized frames.
+
+F2: exhausted recovery may mean wrong identity or further verification, so the
+message must say the account session remained unverified rather than asserting
+sign-out. Behavior and retry limits do not change.
+
+Acceptance: type check, focused real-WebSocket/recovery/protocol regressions,
+standard suite, then the same independent reviewer examines the new commit.
+Existing live consumer evidence remains; these narrow transport/message fixes
+do not establish new airline/session acceptance. No changes to credential ACLs,
+Chrome profiles, Firefox experiments, search parsing or authentication actions.
+Review disposition and final head will be recorded after verification.
+
+U96 verification: the real loopback large-result regression failed before the
+fix and passes afterward. Oversized frames and wrong-profile results still fail.
+Type checking and32focused tests pass; the standard suite has299passes,89opt-in
+skips and zero failures. F1/F2 are addressed; focused independent re-review of
+the resulting commit is pending and will be recorded on PR #4. No new live
+authentication or route acceptance is claimed from these transport tests.
