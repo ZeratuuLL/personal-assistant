@@ -1,3 +1,4 @@
+import {hasHotelConnection,setupHotelBrowser,openHotelBrowser,connectHotelBrowser} from './browser-connection.js';
 import {terminalLoginConfirmation} from './manual-login.js';
 import {hotelSourceCatalog,isHotelSource,type HotelSource} from './sources.js';
 import {hotelProviderAvailable} from './providers/registry.js';
@@ -18,12 +19,13 @@ let selectedSource:HotelSource|undefined;
 async function main(): Promise<void> {
   const {values, positionals} = parseArgs({allowPositionals: true, options: {
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
-    from:{type:'string'}, source: {type: 'string'}, profile: {type: 'string'}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'},
+    'browser-directory':{type:'string'}, from:{type:'string'}, source: {type: 'string'}, profile: {type: 'string'}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'},
   }});
   if(isHotelSource(values.source))selectedSource=values.source;
   if (values.help || !positionals.length) {
     console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME | auth setup|login|check|status|enroll|authorize --source SOURCE --profile NAME [--headed]\nSearch: hotel search --source SOURCE --profile NAME --destination DESTINATION --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--headed | --headless | --background] [--refresh] [--name TEXT] [--brand TEXT] [--limit 3] [--room-limit 3] [--json]\nSearches and auth checks run in the background on macOS. --headed or --headless explicitly selects another mode. Manual login is visible.');
     console.log('SOURCE is ihg, hilton or marriott.');
+    console.log('Ordinary Chrome (Hilton): hotel browser setup --source hilton --profile NAME [--browser-directory ABSOLUTE_SAVED_DIRECTORY], then browser open and auth attach. Subsequent auth check/login reuse this configured connection and detect completion automatically.');
     console.log('Migration: hotel profile migrate --source SOURCE --profile NAME [--from ABSOLUTE_LEGACY_ROOT]. Offline saved-tab cleanup: hotel auth prepare --source SOURCE --profile NAME --clear-saved-tabs.');
     console.log('Visible setup: hotel auth login --source SOURCE --profile NAME [--clear-saved-tabs]. Use a retained interactive terminal (TTY); after completing website sign-in, send Enter to that same process for one verification. No authentication polling runs while you type. Clearing saved tabs is explicit and preserves browser login data.');
     return;
@@ -39,6 +41,19 @@ async function main(): Promise<void> {
   validate(values.source, values.profile);
   const source=values.source as HotelSource,label=hotelSourceCatalog[source].label;
   const command = positionals.join(' ');
+  if(values['browser-directory'] && command!=='browser setup')throw new HotelError('INVALID_INPUT');
+  if(command==='browser setup'){
+    const result=await setupHotelBrowser(source,values.profile,{browserDirectory:values['browser-directory'],sessions});
+    console.log(result.instructionsText+(result.changed?'Extension files are ready; load them or Reload an existing installation.':'Extension files are unchanged.'));return;
+  }
+  if(command==='browser open'){await openHotelBrowser(source,values.profile,sessions);console.log('Requested the selected ordinary Chrome profile. Install or enable its hotel extension in Chrome Extensions.');return;}
+  const extensionRoute=hasHotelConnection(source,values.profile,sessions);
+  if(command==='auth attach'||(extensionRoute&&['auth setup','auth login','auth check'].includes(command))){
+    if(values.headed||values.headless||values.background||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
+    const action=command==='auth login'?'manual':command==='auth setup'?'setup':command==='auth attach'?'attach':'check';
+    await connectHotelBrowser(source,values.profile,action,{sessions,onProgress:event=>console.error(event==='account-confirmation'?`Confirm the masked ${label} account for ${values.profile} in the connection page.`:`Complete ${label} sign-in in the owned browser tab. Completion is detected automatically.`)});
+    console.log(`${label} profile ${values.profile}: account verified; owned tabs closed.`);return;
+  }
   if(values['clear-saved-tabs'] && !['auth login','auth prepare'].includes(command))throw new HotelError('INVALID_INPUT');
   if(command==='auth prepare'){
     if(!values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');

@@ -1,4 +1,15 @@
 const explanations = {
+  HOTEL_BROWSER_SETUP_REQUIRED:'Run hotel browser setup for this source/profile, install the returned extension folder in the selected ordinary Chrome profile, then run auth attach.',
+  HOTEL_BROWSER_BUILD_REQUIRED:'Build the hotel browser extension with npm run build:hotel-browser-extension, then repeat setup.',
+  HOTEL_BROWSER_STATE_INVALID:'The selected hotel browser connection or account binding is invalid. Saved browser data was preserved; inspect setup before retrying.',
+  HOTEL_BROWSER_UNSUPPORTED:'Ordinary-Chrome hotel account connection currently supports Hilton only. Other providers retain their existing explicit transport.',
+  HOTEL_BROWSER_CONNECTION_REQUIRED:'Open the selected Chrome profile with hotel browser open for this source/profile and enable its hotel extension, then repeat this command.',
+  HOTEL_BROWSER_UPDATE_REQUIRED:'Reload the hotel extension in the selected Chrome profile and repeat the command. Its installed protocol differs from the tool.',
+  HOTEL_BROWSER_PERMISSION_REQUIRED:'Allow the hotel extension to access www.hilton.com in the selected Chrome profile, then repeat this command.',
+  HOTEL_BROWSER_OPEN_UNSUPPORTED:'Automatic ordinary-Chrome launch is currently available on macOS. Open the selected Chrome profile manually.',
+  HOTEL_ACCOUNT_CONNECT_REQUIRED:'Connect the saved account once with hotel auth attach for this source/profile. Confirm its masked identity in the browser.',
+  HOTEL_CLEANUP_FAILED:'The hotel browser did not confirm closure of all tabs owned by this operation. No successful connection was saved; unrelated tabs and browser login data were preserved.',
+
   PRICING_UNAVAILABLE:'Hotel rate retrieval is unfinished for this provider in this checkout. Account setup is supported, but room prices, cancellation terms, points and fees cannot yet be returned. No results are claimed.',
   PROVIDER_UNAVAILABLE:'This hotel provider is declared but its search and login adapter is not installed in this checkout.',
   LOGIN_UNCONFIRMED:'The hotel provider login could not be completed automatically. Run hotel auth login for this source/profile, then repeat the request. The saved password was not retried.',

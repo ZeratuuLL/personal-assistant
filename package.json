@@ -12,6 +12,7 @@
     "setup": "node scripts/setup.mjs",
     "setup:credentials": "node scripts/setup.mjs --credentials",
     "browser": "tsx packages/browser-extension/src/cli.ts",
+    "build:hotel-browser-extension": "node packages/browser-extension/build-hotel.mjs",
     "build:browser-extension": "node packages/browser-extension/build.mjs",
     "test:united-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/united-search-browser.test.ts",
     "test:delta-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-dom-search-browser.test.ts",

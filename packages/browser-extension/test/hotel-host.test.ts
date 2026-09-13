@@ -1,0 +1,369 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import net from 'node:net';
+import {WebSocket} from 'ws';
+import {createHotelHost, HotelHostError, type HotelHost} from '../src/hotel/host.js';
+import {hotelCapabilities, hotelProtocolVersion, type HotelAccountRequest, type HotelAccountResult} from '../src/hotel/protocol.js';
+
+// These tests exercise the host with real loopback HTTP/WebSocket connections.
+// Proofs and tokens below are synthetic; no installed extension or account is used.
+const token = 'a'.repeat(64);
+const extensionId = 'a'.repeat(32);
+const origin = `chrome-extension://${extensionId}`;
+const proof = {salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)};
+const attach: HotelAccountRequest = {source: 'hilton', profile: 'personal', action: 'attach', salt: proof.salt, nonce: 'd'.repeat(64)};
+const check: HotelAccountRequest = {source: 'hilton', profile: 'personal', action: 'check', expected: proof};
+const authenticated: HotelAccountResult = {status: 'authenticated', proof, confirmation: attach.nonce};
+const checked: HotelAccountResult = {status: 'authenticated', proof, confirmation: null};
+const signal = () => new AbortController().signal;
+const hello = {type: 'hello', token, version: hotelProtocolVersion, capabilities: hotelCapabilities};
+const testOptions = {timeout: 5000};
+interface Command {type: 'hotel-command'; id: string; request: HotelAccountRequest}
+
+async function unusedPort(): Promise<number> {
+ const reservation = net.createServer();
+ reservation.listen(0, '127.0.0.1');
+ await once(reservation, 'listening');
+ const address = reservation.address();
+ assert.ok(address && typeof address !== 'string');
+ await new Promise<void>((resolve, reject) => reservation.close(error => error ? reject(error) : resolve()));
+ return address.port;
+}
+async function message(client: WebSocket): Promise<Record<string, unknown>> {
+ const [raw] = await once(client, 'message', {signal: AbortSignal.timeout(2000)});
+ return JSON.parse(raw.toString()) as Record<string, unknown>;
+}
+function send(client: WebSocket, value: unknown): void {client.send(JSON.stringify(value));}
+function rejected(promise: Promise<unknown>, reason: HotelHostError['reason']): Promise<void> {
+ return assert.rejects(promise, error => error instanceof HotelHostError && error.reason === reason);
+}
+function observed<T>(promise: Promise<T>): {promise: Promise<T>; settled: () => boolean} {
+ let settled = false;
+ void promise.then(() => {settled = true;}, () => {settled = true;});
+ return {promise, settled: () => settled};
+}
+async function ping(client: WebSocket): Promise<void> {
+ const incoming = message(client);
+ send(client, {type: 'ping'});
+ assert.deepEqual(await incoming, {type: 'pong'});
+}
+function result(command: Command, outcome: HotelAccountResult = authenticated, changes: Record<string, unknown> = {}): Record<string, unknown> {
+ return {type: 'hotel-result', id: command.id, source: command.request.source, profile: command.request.profile,
+  result: outcome, cleanupComplete: true, ...changes};
+}
+async function command(host: HotelHost, client: WebSocket, request = attach, abortSignal = signal(), timeout = 2000,
+ onProgress?: (event: 'login-required' | 'account-confirmation') => void): Promise<{command: Command; answer: Promise<HotelAccountResult>}> {
+ const incoming = message(client);
+ const answer = host.run(request, abortSignal, timeout, onProgress);
+ // Install a rejection handler immediately, including for tests that inspect cancellation first.
+ void answer.catch(() => {});
+ const value = await incoming;
+ assert.equal(value.type, 'hotel-command');
+ assert.match(String(value.id), /^[a-f0-9]{32}$/);
+ assert.deepEqual(value.request, request);
+ return {command: value as unknown as Command, answer};
+}
+async function fixture(t: TestContext, cleanupTimeoutMs = 1000) {
+ const port = await unusedPort();
+ const connection = {port, token, extensionId};
+ const host = await createHotelHost(connection, {cleanupTimeoutMs});
+ const clients = new Set<WebSocket>();
+ t.after(async () => {
+  for (const client of clients) client.terminate();
+  await host.close();
+ });
+ const open = async (options: {origin?: string; path?: string; host?: string} = {}) => {
+  const client = new WebSocket(`ws://127.0.0.1:${port}${options.path ?? '/browser'}`, {
+   origin: options.origin ?? origin, ...(options.host ? {headers: {Host: options.host}} : {}),
+  });
+  clients.add(client);
+  client.on('error', () => {});
+  await once(client, 'open', {signal: AbortSignal.timeout(2000)});
+  return client;
+ };
+ const connect = async () => {
+  const client = await open();
+  const ready = message(client);
+  send(client, hello);
+  assert.deepEqual(await ready, {type: 'ready'});
+  return client;
+ };
+ return {host, port, connection, open, connect};
+}
+
+test('hotel handshake and attach/check/manual round trips preserve request scope and account proof', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const waiting = host.wait(signal(), 2000);
+ const client = await connect();
+ await waiting;
+ await host.wait(signal(), 2000);
+ const ids = new Set<string>();
+ for (const [request, outcome] of [[attach, authenticated], [check, checked], [{...check, action: 'manual'}, checked]] as const) {
+  const operation = await command(host, client, request);
+  assert.equal(ids.has(operation.command.id), false, 'each command has a fresh request ID');
+  ids.add(operation.command.id);
+  send(client, result(operation.command, outcome));
+  assert.deepEqual(await operation.answer, outcome);
+ }
+});
+
+test('wrong upgrade origin, URL or Host header cannot claim the hotel connection', testOptions, async t => {
+ const {host, open, connect} = await fixture(t);
+ for (const options of [{origin: `chrome-extension://${'b'.repeat(32)}`}, {path: '/other'}, {host: 'localhost:1234'}]) {
+  await assert.rejects(open(options));
+ }
+ await rejected(host.run(attach, signal()), 'connection-required');
+ const client = await connect();
+ await ping(client);
+});
+
+test('invalid tokens and malformed hello messages cannot authenticate or consume a connection waiter', testOptions, async t => {
+ const {host, open, connect} = await fixture(t);
+ const waiting = observed(host.wait(signal(), 2000));
+ for (const value of [{...hello, token: 'e'.repeat(64)}, {...hello, token: 'short'}, null, ['hello'], {type: 'ping'}]) {
+  const client = await open();
+  const closed = once(client, 'close', {signal: AbortSignal.timeout(2000)});
+  send(client, value);
+  await closed;
+  assert.equal(waiting.settled(), false);
+ }
+ await connect();
+ await waiting.promise;
+});
+
+test('unsupported version, capabilities and extra hello fields require an extension update', testOptions, async t => {
+ for (const changes of [{version: hotelProtocolVersion + 1}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
+  await t.test(JSON.stringify(changes), async child => {
+   const {host, open, connect} = await fixture(child);
+   const waiting = rejected(host.wait(signal(), 2000), 'update-required');
+   const client = await open();
+   const closed = once(client, 'close', {signal: AbortSignal.timeout(2000)});
+   send(client, {...hello, ...changes});
+   await waiting;
+   await closed;
+   await connect();
+   await host.wait(signal(), 2000);
+  });
+ }
+});
+
+test('duplicate peers cannot replace or fail an active browser and commands remain serialized', testOptions, async t => {
+ const {host, open, connect} = await fixture(t);
+ const client = await connect();
+ const operation = await command(host, client);
+ const answer = observed(operation.answer);
+ await rejected(host.run(check, signal()), 'busy');
+ for (const changes of [{}, {version: hotelProtocolVersion + 1}, {capabilities: []}]) {
+  const duplicate = await open();
+  const closed = once(duplicate, 'close', {signal: AbortSignal.timeout(2000)});
+  send(duplicate, {...hello, ...changes});
+  await closed;
+  await ping(client);
+  assert.equal(answer.settled(), false, 'a duplicate cannot settle the existing browser operation');
+  await rejected(host.run(check, signal()), 'busy');
+ }
+ send(client, result(operation.command));
+ assert.deepEqual(await answer.promise, authenticated);
+});
+
+test('invalid request fields fail before dispatch and leave a connected peer usable', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ for (const request of [null, {...attach, source: 'marriott'}, {...attach, profile: '../other'}, {...attach, url: 'https://example.com'},
+  {...attach, nonce: 'short'}, {...check, expected: {...proof, memberId: 'untrusted'}}]) {
+  await rejected(host.run(request as unknown as HotelAccountRequest, signal()), 'invalid-response');
+  await ping(client);
+ }
+});
+
+test('wrong response scope, confirmation, account identity and extra fields cannot authenticate', testOptions, async t => {
+ const cases: {name: string; request?: HotelAccountRequest; outcome?: HotelAccountResult; changes?: Record<string, unknown>}[] = [
+  {name: 'wrong source', changes: {source: 'marriott'}},
+  {name: 'wrong profile', changes: {profile: 'other'}},
+  {name: 'wrong attach nonce', outcome: {...authenticated, confirmation: 'e'.repeat(64)}},
+  {name: 'missing attach confirmation', outcome: {...authenticated, confirmation: null}},
+  {name: 'wrong attach salt', outcome: {...authenticated, proof: {...proof, salt: 'e'.repeat(64)}}},
+  {name: 'changed bound identity', request: check, outcome: {...checked, proof: {...proof, identityDigest: 'e'.repeat(64)}}},
+  {name: 'changed bound salt', request: check, outcome: {...checked, proof: {...proof, salt: 'e'.repeat(64)}}},
+  {name: 'unexpected check confirmation', request: check, outcome: authenticated},
+  {name: 'extra response field', changes: {identity: 'must-not-be-accepted'}},
+ ];
+ for (const scenario of cases) await t.test(scenario.name, async child => {
+  const {host, connect} = await fixture(child);
+  const client = await connect();
+  const operation = await command(host, client, scenario.request ?? attach);
+  const denied = rejected(operation.answer, 'invalid-response');
+  const closed = once(client, 'close', {signal: AbortSignal.timeout(2000)});
+  send(client, result(operation.command, scenario.outcome ?? authenticated, scenario.changes));
+  await denied;
+  await closed;
+  await rejected(host.run(check, signal()), 'connection-required');
+ });
+});
+
+test('unrelated request IDs are ignored while the matching response can complete', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ const operation = await command(host, client);
+ const answer = observed(operation.answer);
+ const wrongId = operation.command.id === 'f'.repeat(32) ? 'e'.repeat(32) : 'f'.repeat(32);
+ send(client, result(operation.command, authenticated, {id: wrongId, profile: 'other'}));
+ await ping(client);
+ assert.equal(answer.settled(), false);
+ send(client, result(operation.command));
+ assert.deepEqual(await answer.promise, authenticated);
+});
+
+test('cleanup proof is mandatory even for valid authenticated and signed-out results', testOptions, async t => {
+ for (const scenario of [
+  {name: 'authenticated without completed cleanup', outcome: authenticated, cleanup: false, reason: 'cleanup-failed'},
+  {name: 'signed-out without completed cleanup', outcome: {status: 'signed-out'} as HotelAccountResult, cleanup: false, reason: 'cleanup-failed'},
+  {name: 'missing cleanup flag', outcome: authenticated, cleanup: undefined, reason: 'invalid-response'},
+  {name: 'non-boolean cleanup flag', outcome: authenticated, cleanup: 'true', reason: 'invalid-response'},
+ ] as const) await t.test(scenario.name, async child => {
+  const {host, connect} = await fixture(child);
+  const client = await connect();
+  const operation = await command(host, client);
+  const denied = rejected(operation.answer, scenario.reason);
+  const closed = once(client, 'close', {signal: AbortSignal.timeout(2000)});
+  send(client, result(operation.command, scenario.outcome, {cleanupComplete: scenario.cleanup}));
+  await denied;
+  await closed;
+ });
+});
+
+test('abort waits for cleanup acknowledgment, suppresses later progress and never returns late authentication', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ const abort = new AbortController();
+ const progress: string[] = [];
+ const operation = await command(host, client, attach, abort.signal, 2000, event => progress.push(event));
+ const answer = observed(operation.answer);
+ send(client, {type: 'hotel-progress', id: operation.command.id, source: attach.source, profile: attach.profile, event: 'account-confirmation'});
+ await ping(client);
+ assert.deepEqual(progress, ['account-confirmation']);
+ const cancellation = message(client);
+ abort.abort();
+ assert.deepEqual(await cancellation, {type: 'hotel-cancel', id: operation.command.id});
+ send(client, {type: 'hotel-progress', id: operation.command.id, source: attach.source, profile: attach.profile, event: 'login-required'});
+ await ping(client);
+ assert.deepEqual(progress, ['account-confirmation']);
+ assert.equal(answer.settled(), false, 'abort is pending until owned-tab cleanup is acknowledged');
+ await rejected(host.run(check, signal()), 'busy');
+ const denied = rejected(answer.promise, 'cancelled');
+ send(client, result(operation.command));
+ await denied;
+ const next = await command(host, client, check);
+ send(client, result(next.command, checked));
+ assert.deepEqual(await next.answer, checked);
+});
+
+test('operation timeout requests cancellation and waits for cleanup before reporting timeout', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ const operation = await command(host, client, check, signal(), 30);
+ const answer = observed(operation.answer);
+ assert.deepEqual(await message(client), {type: 'hotel-cancel', id: operation.command.id});
+ await ping(client);
+ assert.equal(answer.settled(), false);
+ await rejected(host.run(check, signal()), 'busy');
+ const denied = rejected(answer.promise, 'timeout');
+ send(client, result(operation.command, {status: 'cancelled'}));
+ await denied;
+});
+
+test('missing cancellation cleanup acknowledgment fails and disconnects the peer', testOptions, async t => {
+ const {host, connect} = await fixture(t, 30);
+ const client = await connect();
+ const abort = new AbortController();
+ const operation = await command(host, client, attach, abort.signal);
+ const denied = rejected(operation.answer, 'cleanup-failed');
+ const cancellation = message(client);
+ const closed = once(client, 'close', {signal: AbortSignal.timeout(2000)});
+ abort.abort();
+ assert.deepEqual(await cancellation, {type: 'hotel-cancel', id: operation.command.id});
+ await denied;
+ await closed;
+ await rejected(host.run(check, signal()), 'connection-required');
+});
+
+test('disconnect during an operation is a cleanup failure and a new peer can reconnect', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ const operation = await command(host, client);
+ const denied = rejected(operation.answer, 'cleanup-failed');
+ client.terminate();
+ await denied;
+ const replacement = await connect();
+ const next = await command(host, replacement, check);
+ send(replacement, result(next.command, {status: 'signed-out'}));
+ assert.deepEqual(await next.answer, {status: 'signed-out'});
+});
+
+test('host close retains its listener until cancellation cleanup completes, then releases the port', testOptions, async t => {
+ const {host, connect, connection} = await fixture(t);
+ const client = await connect();
+ const operation = await command(host, client);
+ const denied = rejected(operation.answer, 'cancelled');
+ const cancellation = message(client);
+ const closing = observed(host.close());
+ assert.deepEqual(await cancellation, {type: 'hotel-cancel', id: operation.command.id});
+ await ping(client);
+ assert.equal(closing.settled(), false);
+ await rejected(createHotelHost(connection), 'busy');
+ await rejected(host.run(check, signal()), 'cancelled');
+ await rejected(host.wait(signal()), 'cancelled');
+ send(client, result(operation.command, {status: 'cancelled'}));
+ await denied;
+ await closing.promise;
+ await host.close();
+ const replacement = await createHotelHost(connection);
+ await replacement.close();
+});
+
+test('connection waiting distinguishes missing peers and cancellation, and close releases waiters', testOptions, async t => {
+ const {host} = await fixture(t);
+ await rejected(host.wait(signal(), 20), 'connection-required');
+ const abort = new AbortController();
+ const cancelled = rejected(host.wait(abort.signal, 2000), 'cancelled');
+ abort.abort();
+ await cancelled;
+ await rejected(host.run(attach, abort.signal), 'cancelled');
+ const waiting = rejected(host.wait(signal(), 2000), 'cancelled');
+ await host.close();
+ await waiting;
+});
+
+test('a progress callback exception cancels safely and still requires cleanup acknowledgment', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ let calls = 0;
+ const operation = await command(host, client, attach, signal(), 2000, () => {
+  calls++;
+  throw new Error('synthetic consumer failure');
+ });
+ const answer = observed(operation.answer);
+ const cancellation = message(client);
+ send(client, {type: 'hotel-progress', id: operation.command.id, source: attach.source, profile: attach.profile, event: 'account-confirmation'});
+ assert.deepEqual(await cancellation, {type: 'hotel-cancel', id: operation.command.id});
+ assert.equal(calls, 1);
+ await ping(client);
+ assert.equal(answer.settled(), false);
+ await rejected(host.run(check, signal()), 'busy');
+ const denied = rejected(answer.promise, 'cancelled');
+ send(client, result(operation.command));
+ await denied;
+ await ping(client);
+});
+
+test('malformed JSON during a request disconnects without treating absent cleanup as success', testOptions, async t => {
+ const {host, connect} = await fixture(t);
+ const client = await connect();
+ const operation = await command(host, client);
+ const denied = rejected(operation.answer, 'cleanup-failed');
+ const closed = once(client, 'close', {signal: AbortSignal.timeout(2000)});
+ client.send('{malformed');
+ await denied;
+ await closed;
+});

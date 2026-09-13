@@ -333,12 +333,7 @@ Fixtures verify parsing, validation, isolation and recovery invariants but do no
 count as provider acceptance. Access-blocked, unfinished, or untested behavior
 remains open; a useful login-required fallback alone does not establish search.
 
-Status: requirements recorded; architecture and milestone-one first-binding/browser
-routing design still under joint Codex/Claude review. No revision3.4 source changes
-or device deployment have occurred. Remaining decisions include exact occupancy
-and flexible-window bounds, payment schema, first-connection proof, bridge/profile
-routing, and the provider-independent search/transport boundary. The next aligned
-revision must resolve implementation-critical decisions before source edits.
+Status: milestones 3.4A-r1 and 3.4B-r1 are aligned below. Their implementation is in progress; live provider search acceptance remains open.
 
 Public payment research informs the new contract but does not prove live adapter
 support. Preserve each provider's native product label and refund semantics:
@@ -443,3 +438,94 @@ flight deployments; and budget filtering belongs after bounded room-price captur
 not at the summary/name-filter stage. Live Hilton SDK timing remains to be observed.
 The full milestone-B query schema/limits require their own final alignment before
 implementation; the requirements above remain authoritative meanwhile.
+
+
+### Milestone 3.4B-r1 — hotel request and comparison contract (aligned)
+
+Codex and Claude Code align on this revision, including the payment refinements
+and explicit multi-room guard below. It implements the common search contract;
+provider access and observed parser work follow separately. Unsupported capability
+is truthful intermediate behavior, not completion of the user goal.
+
+**Inputs and scope.** Keep the source/profile exact-stay CLI. Internally use one
+canonical occupancy array of `{adults, childAges}`, one entry per room. Translate
+legacy `--adults A` to a single room at the CLI boundary; do not keep parallel live
+adult/occupancy truths in HotelQuery. `--rooms N --adults A` explicitly means A
+adults per room. `--room-adults 2,1` allows unequal occupancy and conflicts with
+`--adults`; `--child-ages '[[7],[]]'` supplies ages per room. Bound input to nine
+rooms, eight adults and six children aged 0–17 per room; these are tool bounds,
+not a claim about every provider's policy. Enforce stricter observed provider
+limits before launching a search. Defaults remain one room, one adult, USD, and
+cash plus points. Payment selections are cash, points, cash_points; reward-night
+certificates may return a clear deferred capability.
+
+The compare CLI accepts repeated sources and matching profiles, or one explicitly
+supplied profile alias for all listed sources. Never choose a personal account by
+default. Exact check-in/out conflicts with an inclusive arrival-from/through window
+plus nights. Flexible expansion is shared, at most 31 stays and four providers;
+weekdays-only excludes Friday/Saturday nights. Run bounded sequential operations
+per profile and report actual dates examined without sampling or claiming a global
+optimum. Location resolution remains explicit; ambiguity is not silently resolved.
+
+**Quotes and budgets.** Cash price bounds are in the explicit query currency for
+all requested rooms and nights. Normalize only an actual provider offer for that
+occupancy, with payment kind, rate/product labels, room selections, cancellation,
+source link, capture time, cash and/or program-specific points components, and
+explicit amount scope. Cash fields preserve tax and mandatory-fee inclusion.
+Unknown mandatory charges make a hard budget unverified. Add excluded fees only
+once with proven amount and basis. Never multiply a one-room quote into multi-room
+availability, or multiply a nightly rate into a stay total when native totals or
+multi-night benefits may change it. Points budgets retain the program unit; no
+cross-program currency equivalence or invented conversion.
+
+Mixed offers must be actually quoted, never assembled from separate cash/points
+rates. Retain the provider-native mechanism and component refund rules (including
+non-refundable points purchases), and mark a sampled split as one of multiple
+possible combinations rather than the only or best split. The exact cash/points
+components must satisfy their respective supplied budgets. Existing sparse room
+payment fields may be extended additively, but the normalized facade must preserve
+these semantics and cannot claim evidence missing from an old capture.
+
+**Search pipeline and coverage.** A scan limit (default 10, maximum 30 hotels) is
+separate from the final display limit (default 3, maximum 10). Apply cheap name/brand
+filters, price up to the scan limit, then apply offer eligibility/budgets/ranking and
+finally the display limit. Directory 'from' prices cannot establish budget matches
+or cheapest hotels. Report candidate/scanned/priced counts and truncation; any
+cheapest claim is limited to the priced set. Preserve independently eligible
+refundable and nonrefundable room-only rates; paid breakfast/packages remain out
+unless requested.
+
+Per-payment coverage distinguishes available, checked-unavailable, unsupported,
+unverified/error and not-requested. Per-provider/stay outcomes retain partial
+failures instead of erasing others' results or interpreting failure as no rooms.
+Cache identity/version includes account, occupancy, currency, payment and parser
+coverage; narrow captures cannot satisfy broader criteria. Bump the result version
+when canonical occupancy changes. Explicit service dispatch selects a managed
+adapter or ordinary-browser implementation; never disguise extension calls as a
+Playwright Page. IHG's existing one-room captures can be adapted only with proven
+query/currency/price inclusion; its unextended multi-room path must reject clearly.
+
+**Implementation and verification.** Implement models, validation, expansion,
+scan-before-display orchestration, cache coverage, offer normalization and concise
+comparison projection first. CLI and rendering may proceed after the type boundary
+is fixed; provider interaction changes require observed contracts in milestone C.
+Test invalid/unequal room arrangements, flexible dates, unknown/double-counted fees,
+program-specific points, partial failures, cache coverage, pricing before display
+limits and explicitly a multi-room request against the old single-room-only IHG
+adapter (unsupported, never a one-room quote). Preserve relevant IHG regressions.
+
+A fresh subagent must use only the documented skill and ordinary tool for a live
+same-trip IHG/Hilton/Marriott comparison, then multi-room, guest, flexible-date,
+budget and payment coverage. Initial example: Miami November 23–25, followed by
+November 23–25 arrivals for two nights, two rooms/two adults per room and USD1200
+all-room cash budget. Dates/location may change to an actually available realistic
+trip with the change reported; all three core providers still need useful verified
+quotes. Blocked providers, login-only success and fixtures are not a search pass.
+Hyatt remains an additional target. Save actual acceptance evidence and remaining
+gaps before claiming completion.
+
+Critique resolution: canonicalize occupancy inside the query rather than adding a
+competing adults scalar; preserve mixed-payment mechanism/refund differences and
+multiple splits; native full-stay totals take precedence over arithmetic that could
+miss benefits; explicitly test the unsupported old multi-room path. No open design
+blocker remains for B. Live provider behavior is not inferred from this agreement.

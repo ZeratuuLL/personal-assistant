@@ -1,0 +1,121 @@
+import http from 'node:http';
+import {randomBytes,timingSafeEqual} from 'node:crypto';
+import {WebSocket,WebSocketServer} from 'ws';
+import type {Connection} from '../install.js';
+import {exactKeys} from '../protocol.js';
+import {hotelProtocolVersion,hotelCapabilities,validHotelRequest,resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelProgress} from './protocol.js';
+
+export class HotelHostError extends Error {
+ constructor(readonly reason:'busy'|'connection-required'|'update-required'|'invalid-response'|'cancelled'|'timeout'|'cleanup-failed'){super(reason);}
+}
+export interface HotelHost {
+ wait(signal:AbortSignal,timeout?:number):Promise<void>;
+ run(request:HotelAccountRequest,signal:AbortSignal,timeout?:number,onProgress?:(event:HotelProgress)=>void):Promise<HotelAccountResult>;
+ close():Promise<void>;
+}
+export async function createHotelHost(connection:Pick<Connection,'port'|'token'|'extensionId'>,
+ options:{cleanupTimeoutMs?:number}={}):Promise<HotelHost>{
+ if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||
+  !/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new HotelHostError('invalid-response');
+ let browser:WebSocket|undefined,closed=false,closing:Promise<void>|undefined;
+ type Pending={id:string;request:HotelAccountRequest;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;
+  finish:(error?:HotelHostError,result?:HotelAccountResult)=>void;done:Promise<void>;progress?:(event:HotelProgress)=>void};
+ let pending:Pending|undefined;
+ const waiters=new Set<{resolve:()=>void;reject:(error:HotelHostError)=>void}>();
+ const fail=(reason:HotelHostError['reason'])=>{
+  const error=new HotelHostError(reason);pending?.finish(error);
+  for(const waiter of [...waiters])waiter.reject(error);
+ };
+ const listener=http.createServer((request,response)=>{request.resume();response.writeHead(404,{'Cache-Control':'no-store'});response.end();});
+ listener.requestTimeout=5000;listener.headersTimeout=5000;
+ const peers=new WebSocketServer({noServer:true,maxPayload:32768});
+ listener.on('upgrade',(request,socket,head)=>{
+  if(closed||request.url!=='/browser'||request.headers.host!=='127.0.0.1:'+connection.port||
+    request.headers.origin!=='chrome-extension://'+connection.extensionId){socket.destroy();return;}
+  peers.handleUpgrade(request,socket,head,ws=>peers.emit('connection',ws));
+ });
+ peers.on('connection',(ws:WebSocket)=>{
+  let authenticated=false;const helloTimer=setTimeout(()=>ws.terminate(),3000);helloTimer.unref();
+  ws.on('error',()=>{});
+  ws.on('close',()=>{
+   clearTimeout(helloTimer);
+   if(browser===ws){browser=undefined;fail(pending?'cleanup-failed':'connection-required');}
+  });
+  ws.on('message',raw=>{
+   let value:unknown;try{value=JSON.parse(raw.toString());}catch{ws.terminate();return;}
+   if(!authenticated){
+    if(!value||typeof value!=='object'||Array.isArray(value)){ws.terminate();return;}
+    const hello=value as Record<string,unknown>;
+    if(hello.type!=='hello'||typeof hello.token!=='string'||!/^[a-f0-9]{64}$/.test(hello.token)||
+     !timingSafeEqual(Buffer.from(hello.token),Buffer.from(connection.token))){ws.terminate();return;}
+    if(browser){ws.terminate();return;}
+    if(!exactKeys(hello,['type','token','version','capabilities'])||hello.version!==hotelProtocolVersion||
+     JSON.stringify(hello.capabilities)!==JSON.stringify(hotelCapabilities)){fail('update-required');ws.terminate();return;}
+    authenticated=true;clearTimeout(helloTimer);browser=ws;ws.send(JSON.stringify({type:'ready'}));
+    for(const waiter of [...waiters])waiter.resolve();return;
+   }
+   if(browser!==ws)return;
+   if(exactKeys(value,['type'])&&value.type==='ping'){ws.send(JSON.stringify({type:'pong'}));return;}
+   const current=pending;if(!current)return;
+   if(!value||typeof value!=='object'||(value as {id?:unknown}).id!==current.id)return;
+   const message=value as Record<string,unknown>;
+   if(message.type==='hotel-progress'&&exactKeys(message,['type','id','source','profile','event'])&&
+      message.source===current.request.source&&message.profile===current.request.profile&&
+      (message.event==='login-required'||message.event==='account-confirmation')&&current.request.action!=='check'){
+    if(!current.cancelReason){try{current.progress?.(message.event);}catch{cancel('cancelled');}}return;
+   }
+   if(!exactKeys(message,['type','id','source','profile','result','cleanupComplete'])||message.type!=='hotel-result'||
+     message.source!==current.request.source||message.profile!==current.request.profile||
+     !resultMatchesRequest(message.result as HotelAccountResult,current.request)||typeof message.cleanupComplete!=='boolean'){
+    current.finish(new HotelHostError('invalid-response'));ws.terminate();return;
+   }
+   if(!message.cleanupComplete){current.finish(new HotelHostError('cleanup-failed'));ws.terminate();return;}
+   current.finish(current.cancelReason?new HotelHostError(current.cancelReason):undefined,message.result as HotelAccountResult);
+  });
+ });
+ const cancel=(reason:'cancelled'|'timeout')=>{
+  const current=pending;if(!current||current.cancelReason)return;
+  current.cancelReason=reason;
+  if(browser?.readyState!==WebSocket.OPEN){current.finish(new HotelHostError('cleanup-failed'));return;}
+  browser.send(JSON.stringify({type:'hotel-cancel',id:current.id}));
+  current.cancelTimer=setTimeout(()=>{current.finish(new HotelHostError('cleanup-failed'));browser?.terminate();},options.cleanupTimeoutMs??15000);
+ };
+ const close=()=>closing??=(async()=>{
+  if(closed)return;
+  if(pending){const done=pending.done;cancel('cancelled');await done;}
+  closed=true;fail('cancelled');
+  for(const peer of peers.clients)peer.terminate();
+  await new Promise<void>(resolve=>peers.close(()=>resolve()));
+  listener.closeAllConnections();await new Promise<void>(resolve=>listener.close(()=>resolve()));
+ })();
+ try{await new Promise<void>((resolve,reject)=>{listener.once('error',reject);listener.listen(connection.port,'127.0.0.1',()=>{listener.off('error',reject);resolve();});});}
+ catch{await close();throw new HotelHostError('busy');}
+ return {close,
+  wait:(signal,timeout=35000)=>new Promise<void>((resolve,reject)=>{
+   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
+   if(browser?.readyState===WebSocket.OPEN){resolve();return;}
+   const cleanup=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);waiters.delete(waiter);};
+   const waiter={resolve:()=>{cleanup();resolve();},reject:(error:HotelHostError)=>{cleanup();reject(error);}};
+   const abort=()=>waiter.reject(new HotelHostError('cancelled'));
+   const timer=setTimeout(()=>waiter.reject(new HotelHostError('connection-required')),timeout);
+   waiters.add(waiter);signal.addEventListener('abort',abort,{once:true});
+  }),
+  run:(request,signal,timeout,onProgress)=>new Promise<HotelAccountResult>((resolve,reject)=>{
+   if(!validHotelRequest(request)){reject(new HotelHostError('invalid-response'));return;}
+   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
+   if(pending){reject(new HotelHostError('busy'));return;}
+   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
+   const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
+   const done=new Promise<void>(r=>{finishDone=r;});
+   const abort=()=>cancel('cancelled');
+   const timer=setTimeout(()=>cancel('timeout'),timeout??(request.action==='check'?45000:15*60000+15000));
+   const current:Pending={id,request,done,progress:onProgress,finish:(error,result)=>{
+    if(pending!==current)return;
+    pending=undefined;clearTimeout(timer);clearTimeout(current.cancelTimer);signal.removeEventListener('abort',abort);
+    finishDone();if(error)reject(error);else resolve(result!);
+   }};
+   pending=current;signal.addEventListener('abort',abort,{once:true});
+   browser.send(JSON.stringify({type:'hotel-command',id,request}),error=>{if(error)current.finish(new HotelHostError('cleanup-failed'));});
+  }),
+ };
+}
