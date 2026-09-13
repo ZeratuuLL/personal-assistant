@@ -1,3 +1,4 @@
+import {recoverHiltonAccount} from './hilton-recovery.js';
 import {recoverIhgAccount} from './ihg-recovery.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
@@ -15,7 +16,7 @@ import {parseRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 // stdout contains exactly one allowlisted result; exceptions never leave here.
 async function run(): Promise<RecoveryResult> {
   const [source, profile, ...extra] = process.argv.slice(2);
-  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
+  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
   let route:RecoveryRoute|undefined;
   try{route=parseRecoveryRoute(source,extra);}catch{return 'failed';}
   const config=recoverySources.alaska;
@@ -52,7 +53,9 @@ async function run(): Promise<RecoveryResult> {
       ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain','about:blank'],
       args:['--restore-last-session'],viewport:{width:1440,height:1000},
     });
-    if(source==='ihg'){
+    if(source==='hilton'){
+      result=await recoverHiltonAccount(directory,profile,credential,{cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
+    } else if(source==='ihg'){
       result=await recoverIhgAccount(directory,profile,credential,{cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else if(source==='alaska') {
       result=await recoverManagedAccount(directory,source,profile,credential,{launch,onVerificationReady:()=>process.stdout.write('verification-ready\n'),inspectIdentity:readAlaskaIdentity,config,cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});

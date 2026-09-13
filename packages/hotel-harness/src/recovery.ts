@@ -9,9 +9,9 @@ export async function recoverHotel(profile:string):Promise<void>;
 export async function recoverHotel(sourceOrProfile:string,selectedProfile?:string):Promise<void>{
  const source=selectedProfile===undefined?'ihg':sourceOrProfile,profile=selectedProfile??sourceOrProfile;
  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
- let mismatch=false,formMissing=false;
- try{await hotelCredentials('recover',source,profile,()=>console.error(`${hotelSourceCatalog[source].label} requires human verification in its login page.`),events=>{mismatch=events.includes('account-mismatch');formMissing=events.some(event=>String(event)===`${source}-form-unrecognized`)&&!events.includes('password-form-action');});}
- catch(error){if(mismatch)throw new HotelError('IDENTITY_MISMATCH');if(formMissing)throw new HotelError('LOGIN_FORM_UNRECOGNIZED');throw error;}
+ let mismatch=false,formMissing=false,accessDenied=false;
+ try{await hotelCredentials('recover',source,profile,()=>console.error(`${hotelSourceCatalog[source].label} requires human verification in its login page.`),events=>{mismatch=events.includes('account-mismatch');accessDenied=events.includes('hotel-access-denied');formMissing=events.some(event=>event==='hotel-form-unrecognized'||String(event)===`${source}-form-unrecognized`)&&!events.includes('password-form-action');});}
+ catch(error){if(mismatch)throw new HotelError('IDENTITY_MISMATCH');if(accessDenied)throw new HotelError('ACCESS_DENIED');if(formMissing)throw new HotelError('LOGIN_FORM_UNRECOGNIZED');throw error;}
 }
 // Work closes its browser and releases the shared OS lock before recovery.
 export function withHotelRecovery<T>(source:HotelSource,profile:string,work:()=>Promise<T>,recover?:()=>Promise<void>):Promise<T>;

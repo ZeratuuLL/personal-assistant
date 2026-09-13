@@ -30,7 +30,7 @@ async function main(): Promise<void> {
   if ([values.headed,values.headless,values.background].filter(Boolean).length>1) throw new HotelError('INVALID_INPUT');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?'saved sessions, hotel addresses, room-only cash rates, points and fee details':'adapter unavailable; credential enrollment supported'}.`); return;
+    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points and fee details':'authentication adapter installed; hotel pricing not yet verified'):'adapter unavailable; credential enrollment supported'}.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
