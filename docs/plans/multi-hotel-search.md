@@ -1,4 +1,4 @@
-# Three hotel providers — revision3.1 (agreed design; acceptance fixes in progress)
+# Three hotel providers — revision3.1 (IHG verified; Hilton/Marriott pricing incomplete)
 
 Objective: this existing hotel branch supports IHG, Hilton and Marriott through one hotel tool/skill, reusing selected saved logins and the existing native Keychain service. IHG baseline8e6fb28/spec ihg-background-search revision5.1 must remain functional.
 
@@ -88,3 +88,12 @@ A fresh consumer retrieved live IHG cash and 43,000 reward points, but its ordin
 Current revision3.1 checks: typecheck and both builds pass; the full suite reports 352 passed, 118 skipped, zero failed. The changed Hilton browser fixture reports eight passed, zero skipped/failed. Real search-orchestration fixtures cover failed/successful post-load verification, and JSON regression covers filters, limits, original counts and non-mutation. These are regression evidence, not new-provider live acceptance.
 
 The fresh September 13 consumer's first request returned Miami Airport East cash totals of USD319.90 refundable and USD271.60 non-refundable, plus 43,000 reward points for November23–25, one adult. Cash tax/fee inclusion was evidenced; reward cash fees remained unknown. It used the ordinary skill/tool and no human login. Monitoring both owned Chrome processes found no on-screen windows, focus activation or new crashes. The request's JSON display-limit failure prevents calling this acceptance complete until its unchanged normal request passes after the fix.
+
+
+## Final checkpoint and handoff — September 13
+
+Code checkpoint `2cbc3f9a65d1228feb59060171ae167cedf9eb9f` was reviewed by independent Claude Code against revision3.1. Verdict: no blocking correctness or regression findings in the account-check ordering, JSON limits, unavailable-pricing errors or documentation changes. Review inspected actual code and meaningful regression tests; it does not declare the unfinished Hilton/Marriott rate adapters complete. No PR exists. The installed worker was updated using normal credential setup, which preserved the native helper and verified Keychain access across worker updates.
+
+The same independent consumer repeated its exact ordinary live IHG request after the output fix. It passed both price retrieval and usability: one Miami Airport East hotel, one room type, with original counts of 46 hotels and 20 room types. Refreshed room capture at 2026-09-13T13:31:19Z returned USD319.90 refundable, USD271.60 non-refundable and 43,000 points for November23–25, one adult. Both cache flags were false. Cash taxes/fees were included; reward-night cash charges stayed explicitly unverified. There was no human fallback, custom browser workaround or pending operation. Monitoring the two owned Chrome processes found no on-screen window, focus activation or new crash. The source listing correctly reported only IHG rate retrieval and unfinished Hilton/Marriott pricing. The initial JSON usability failure is resolved by this live retest; regression fixtures alone were not treated as acceptance.
+
+Remaining work: Hilton and Marriott each need a usable signed-in session after their single unconfirmed saved-password attempts and signed-out reopens. Human availability is pending; no visible login window or repeated password attempt is running. Once available, use the ordinary visible login one provider at a time, retain it until verification/cancellation, then observe real dated results and implement room-only cancellation, taxes/fees and points parsing. Reuse the shared session/Keychain flow, retain strict account checks, and repeat fresh normal-tool acceptance for each provider. All-three completion remains explicitly unachieved.
