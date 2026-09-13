@@ -22,7 +22,7 @@ test('private profile persists, detects wrong identity, and serializes access', 
     });
     await assert.rejects(store.locked('ihg', 'personal', async () => {throw Error('work failed');}));
     await store.locked('ihg', 'personal', async () => {});
-    fs.writeFileSync(path.join(directory, 'profile.json'), JSON.stringify({version:1,source:'ihg',profile:'different'}));
+    fs.writeFileSync(path.join(directory, '.harness-profile.json'), JSON.stringify({version:1,source:'ihg',profile:'different'}));
     assert.throws(() => store.ensure('ihg', 'personal'), /binding/);
   } finally {fs.rmSync(root, {recursive:true, force:true});}
 });

@@ -37,7 +37,7 @@ automatically. This README is for development, not ordinary user assistance.
 | Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched eight live nonstop SEA–SFO options in 15.9 seconds. Currency and automatic password recovery need separate verification. |
 | Delta | Firefox container; automatic Chrome extension fallback; website parsing | Repaired Firefox retrieval passed 12/12 uncached calls, averaging 22.9 seconds. A separate fresh routed round-trip consumer passed in 23s and 22s without human help. Controlled Firefox outages verified automatic Chrome password recovery and subsequent Chrome session reuse. |
 | United | Chrome extension; website parsing | Chrome is the selected default. Historical repeated measurement passed 15/15 Chrome calls. After renewed human login, a fresh consumer returned nine live nonstop SEA–SFO options in 92.8s without another prompt. |
-| IHG | Separate hotel worktree, saved browser session | Hotel implementation is developed separately; this branch does not yet integrate its credential recovery. |
+| IHG | Dedicated background Chrome; shared Keychain worker | Live Keychain recovery and independent saved-session reuse verified. A fresh consumer retrieved nearby Miami refundable/nonrefundable cash totals and included fees without visible windows or human help. Points availability was verified, with no reward offers returned for the tested rooms. |
 | Marriott / Hilton | Planned | No hotel accessor implemented here. |
 
 Each airline owns its access route. Alaska keeps headless Chrome, Delta tries
@@ -229,6 +229,8 @@ Use `npm run check` and `npm test`; opt-in browser fixtures use
 [Route planning guide](docs/route-planning.md) ·
 [Route planning skill](skills/route-planning/SKILL.md) ·
 [Flight skill](skills/flight-search/SKILL.md) ·
+[Hotel skill](skills/hotel-search/SKILL.md) ·
+[IHG requirements and verification](docs/plans/ihg-background-search.md) ·
 [Authentication requirements and current verification](docs/authentication-design.md) ·
 [Credential helper setup](packages/credential-helper/README.md) ·
 [Browser extension setup](packages/browser-extension/README.md)

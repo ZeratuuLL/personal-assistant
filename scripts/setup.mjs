@@ -16,7 +16,7 @@ export async function setupCredentials({root, node, run, readIdentity}) {
       typeof identity.fingerprint !== 'string' || !/^[A-F0-9]{40}$/.test(identity.fingerprint)) {
     throw new Error('Invalid signing identity metadata');
   }
-  await run('Build airline worker', node, [path.join(root, 'packages/credential-worker/build.mjs')]);
+  await run('Build credential worker', node, [path.join(root, 'packages/credential-worker/build.mjs')]);
   await run('Verify Keychain access across worker updates', '/bin/bash', [
     path.join(helper, 'scripts/keychain-acceptance.sh'), '--identity', identity.fingerprint, '--node', node,
   ]);
@@ -57,7 +57,7 @@ export function assessConnectionPreparation(result) {
 
 async function main(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
-    console.log('Repository setup: npm run setup [-- --credentials]\nInstalls npm and uv dependencies and builds the browser extension. --credentials also validates and installs macOS Keychain support.\nAirline credential enrollment is a separate native step with explicit source/profile.');
+    console.log('Repository setup: npm run setup [-- --credentials]\nInstalls npm and uv dependencies and builds the browser extension. --credentials also validates and installs macOS Keychain support.\nAccount credential enrollment is a separate native step with explicit source/profile.');
     return 0;
   }
   if (argv.length > 1 || (argv.length === 1 && argv[0] !== '--credentials')) {
@@ -134,7 +134,7 @@ async function main(argv) {
       console.log('Setup log: ' + logPath);
       return 1;
     }
-    console.log(credentials ? 'Repository and Keychain support installation is complete. Airline enrollment and login verification are separate.' : 'Repository installation is complete.');
+    console.log(credentials ? 'Repository and Keychain support installation is complete. Account enrollment and login verification are separate.' : 'Repository installation is complete.');
     if (connection.status === 'busy') {
       console.log('Slack connection checking is deferred. ' + connection.message + ' Retry ./bin/device-state migrate-slack when the other operation finishes.');
     } else console.log('Saved Slack state is prepared.');

@@ -1,6 +1,6 @@
 # Personal Assistant credential helper (native side, revision K2)
 
-A small signed macOS helper that owns the user's enrolled airline sign-in in the
+A small signed macOS helper that owns the user's enrolled sign-in in the
 login Keychain and hands it, once per recovery, to a separately packaged browser
 worker over a private pipe. The assistant and the checkout never see the
 credential. There is no get-password operation.
@@ -180,7 +180,8 @@ scripts/build-install.sh --worker DIR --dev --output DIR
   done implicitly.
 - `--dev` builds ad-hoc bundles for synthetic tests; `--install` rejects ad-hoc.
 
-The worker directory may carry `manifest.json` with `sources` and a
+The worker directory may carry a sealed `manifest.json` with enrollment `sources`,
+a separate `recovery` capability list, and a
 `helperProtocol` range; defaults are `["alaska"]` and `1..1`. The Node binary is
 copied into the worker bundle as its main executable and sealed with it. Its
 system and Homebrew shared-library dependencies remain prerequisites; nothing
@@ -248,8 +249,10 @@ TypeScript check/build and six affected tests passed after that fix.
 The signed enrollment-source declaration now includes Alaska (`alaska`), Delta
 (`delta`), United (`united`), Marriott (`marriott`), Hilton (`hilton`) and IHG (`ihg`).
 This permits storage and existence checks through the existing native dialog; it
-does not add browser recovery or search adapters. The recover worker still gates
-its executable paths to Alaska/Delta. Native helper and Keychain ACLs are unchanged.
+does not add browser recovery or search adapters. The recover worker gates its executable paths separately from enrollment. IHG now
+has an account-bound background recovery adapter alongside the flight adapters;
+its live acceptance is tracked in `docs/plans/ihg-background-search.md` revision5.1.
+Native helper and Keychain ACLs are unchanged.
 
 The agent uses the installed `PersonalAssistantHelper.app/Contents/MacOS/PersonalAssistantHelper`
 under `~/Library/Application Support/Personal Assistant` with `status SOURCE PROFILE`

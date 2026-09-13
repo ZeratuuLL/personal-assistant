@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {displayDate, selectStay} from '../src/ihg-form.js';
-import {cacheKey,filterHotels,parseHotels,type HotelQuery} from '../src/search.js';
+import {cacheKey,filterHotels,parseHotels,resolveDestination,searchParametersMatch,waitForSearchNavigation,type HotelQuery} from '../src/search.js';
 const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle, Washington, United States',checkIn:'2026-10-15',checkOut:'2026-10-17',adults:2};
 const offers={startDate:query.checkIn,endDate:query.checkOut,hotels:[{hotelMnemonic:'TEST1',availabilityStatus:'OPEN',propertyCurrency:'USD',lowestCashOnlyCost:{baseAmount:'171.00',amountAfterTax:'237.65'}}]};
 const details={data:{getHotels:{hotelInfo:[{hotelCode:'TEST1',profile:{name:'Example Hotel',averageReview:4.1},brandInfo:{brandName:'Kimpton'},distanceFrom:{kilometers:0.19}}]}}};
@@ -36,4 +36,38 @@ test('date picker clicks the day control and verifies both resulting values', {s
   await selectStay(page,query.checkIn,query.checkOut);
   assert.deepEqual(await page.locator('input').evaluateAll(es=>es.map(e=>(e as HTMLInputElement).value)),['10/15/2026','10/17/2026']);
  }finally{await browser.close();}
+});
+
+test('destination text is normalized while distinct city choices remain ambiguous',()=>{
+ assert.equal(resolveDestination('Miami, FL, United States',[' \nMiami,  FL, United States\n ']),'Miami, FL, United States');
+ assert.throws(()=>resolveDestination('Miami',[' Miami, FL, United States ',' Miami, OK, USA ']));
+});
+test('search navigation must match stay, destination, occupancy and rate after the response arrives', {skip:process.env.HOTEL_BROWSER_TEST!=='1'},async()=>{
+ const url=new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Seattle%2C+Washington%2C+United+States&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC&qCiD=15&qCoD=17&qCiMy=092026&qCoMy=092026');
+ assert.equal(searchParametersMatch(url,query.destination,query),true);
+ for(const [key,value] of [['qChld','1'],['qCiD','16'],['qRtP','OTHER'],['qDest','Different']]){const wrong=new URL(url);wrong.searchParams.set(key!,value!);assert.equal(searchParametersMatch(wrong,query.destination,query),false);}
+ const browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,chromiumSandbox:true});
+ try{
+  const page=await browser.newPage();await page.route('https://www.ihg.com/**',route=>route.fulfill({contentType:'text/html',body:'<p>Search loading</p>'}));
+  await page.goto('https://www.ihg.com/hotels/us/en/reservation');
+  await page.evaluate(destination=>{setTimeout(()=>history.pushState({},'',destination),200);},url.href);
+  await waitForSearchNavigation(page,query.destination,query,3000);
+  await assert.rejects(waitForSearchNavigation(page,'Different',query,100),{code:'SITE_CHANGED',step:'search-parameters'});
+ }finally{await browser.close();}
+});
+
+test('name filters use the displayed brand and property name, as consumer requests do',()=>{
+ const result=parseHotels(offers,details,query);
+ result.hotels[0]!.name='Miami Beach Oceanfront';result.hotels[0]!.brand='Holiday Inn';
+ assert.equal(filterHotels(result,{name:'Holiday Inn'}).length,1);
+ assert.equal(filterHotels(result,{name:'Holiday Inn Miami Beach'}).length,1);
+ assert.equal(filterHotels(result,{name:'Oceanfront'}).length,1);
+ assert.equal(filterHotels(result,{name:'Crowne Plaza'}).length,0);
+});
+
+test('nearby matches are selected before distant low-price entries without mutating the hotel list',()=>{
+ const result=parseHotels(offers,details,query),hotel=result.hotels[0]!;
+ result.hotels=[{...hotel,code:'FAR01',distanceKm:46},{...hotel,code:'NEAR1',distanceKm:8},{...hotel,code:'UNK01',distanceKm:undefined}];
+ assert.equal(filterHotels(result,{limit:1})[0]!.code,'NEAR1');
+ assert.equal(result.hotels[0]!.code,'FAR01');
 });

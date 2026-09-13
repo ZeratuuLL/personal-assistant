@@ -3,16 +3,17 @@ import path from 'node:path';
 import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {FlightError} from './errors.js';
 import type {SourceName} from './sources.js';
+export type AccountSource=SourceName|'ihg';
 
 export interface AccountBinding {
-  version:1; source:SourceName; profile:string; salt:string; identityDigest:string;
+  version:1; source:AccountSource; profile:string; salt:string; identityDigest:string;
   browserSubdir:string; establishedAt:number;
 }
 const filename='.account-binding.json';
 const subdirPattern=/^\.account-session-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const keys=['browserSubdir','establishedAt','identityDigest','profile','salt','source','version'];
 const invalid=():never=>{throw new FlightError('ACCOUNT_BINDING_INVALID');};
-export function validAccountBinding(value:unknown,source:SourceName,profile:string):value is AccountBinding {
+export function validAccountBinding(value:unknown,source:AccountSource,profile:string):value is AccountBinding {
   if(!value||typeof value!=='object'||Array.isArray(value))return false;
   const v=value as AccountBinding;
   return JSON.stringify(Object.keys(v).sort())===JSON.stringify(keys) && v.version===1 && v.source===source && v.profile===profile &&
@@ -27,7 +28,7 @@ export function accountBrowserDirectory(directory:string,subdir:string):string {
   if(!stat?.isDirectory()||stat.isSymbolicLink()||stat.uid!==process.getuid?.()||(stat.mode&0o077)!==0)return invalid();
   return selected;
 }
-export function readAccountBinding(directory:string,source:SourceName,profile:string):AccountBinding|undefined {
+export function readAccountBinding(directory:string,source:AccountSource,profile:string):AccountBinding|undefined {
   let fd:number|undefined;
   try {
     try {fd=fs.openSync(path.join(directory,filename),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}
@@ -57,7 +58,7 @@ export function newAccountCandidate(directory:string):string {
 // Caller owns the source/profile lock. Only the signed worker calls this in production,
 // after password submission or an explicit human login in a fresh private candidate,
 // identity extraction and successful browser close.
-export function establishAccountBinding(directory:string, source:SourceName,profile:string,subdir:string,identity:string,
+export function establishAccountBinding(directory:string, source:AccountSource,profile:string,subdir:string,identity:string,
   proof:{passwordSubmitted:boolean;browserClosed:boolean;humanEnrollment?:{freshCandidate:boolean;handoffRequested:boolean}},expected?:AccountBinding):AccountBinding {
   const human=proof.humanEnrollment?.freshCandidate===true&&proof.humanEnrollment.handoffRequested===true;
   if((!proof.passwordSubmitted&&!human)||!proof.browserClosed||!identity||identity.length>256)return invalid();

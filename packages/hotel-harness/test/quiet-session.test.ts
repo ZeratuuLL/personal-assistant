@@ -6,9 +6,10 @@ import path from 'node:path';
 import {hasCleanSession,forgetCleanSession,recordCleanSession} from '../src/quiet-session.js';
 import {requireCleanSession,launchBrowser} from '../src/session.js';
 
-test('quiet setup is required until a clean exit is recorded, and external session changes invalidate it',()=>{
+test('previously used profiles require quiet setup until a clean exit is recorded, and external session changes invalidate it',()=>{
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-quiet-'));
   try {
+    fs.mkdirSync(path.join(directory,'Default'));
     assert.equal(hasCleanSession(directory),false);
     assert.throws(()=>requireCleanSession(directory),{code:'BACKGROUND_SETUP_REQUIRED'});
     assert.throws(()=>requireCleanSession(directory,true),{code:'BACKGROUND_SESSION_DIRTY'});

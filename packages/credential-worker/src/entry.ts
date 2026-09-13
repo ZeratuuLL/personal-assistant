@@ -1,3 +1,4 @@
+import {recoverIhgAccount} from './ihg-recovery.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
 import {recoverManagedAccount} from './account-recovery.js';
@@ -14,7 +15,7 @@ import {parseRecoveryRoute,type RecoveryRoute} from './recovery-route.js';
 // stdout contains exactly one allowlisted result; exceptions never leave here.
 async function run(): Promise<RecoveryResult> {
   const [source, profile, ...extra] = process.argv.slice(2);
-  if ((source!=='alaska' && source!=='delta' && source!=='united') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
+  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
   let route:RecoveryRoute|undefined;
   try{route=parseRecoveryRoute(source,extra);}catch{return 'failed';}
   const config=recoverySources.alaska;
@@ -29,7 +30,7 @@ async function run(): Promise<RecoveryResult> {
   const controller=new AbortController();
   let bound=false;
   let result:RecoveryResult='failed';
-  let routedEvidence:RoutedRecoveryEvidence|undefined=route&&source!=='alaska'?{source,route,passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'unknown-error'}:undefined;
+  let routedEvidence:RoutedRecoveryEvidence|undefined=route&&(source==='delta'||source==='united')?{source,route,passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'unknown-error'}:undefined;
   const close=()=>{cancelled=true;controller.abort();process.stdin.destroy();void context?.close().catch(()=>{});};
   process.once('SIGTERM',close);process.once('SIGINT',close);
   try {
@@ -51,7 +52,9 @@ async function run(): Promise<RecoveryResult> {
       ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain','about:blank'],
       args:['--restore-last-session'],viewport:{width:1440,height:1000},
     });
-    if(source==='alaska') {
+    if(source==='ihg'){
+      result=await recoverIhgAccount(directory,profile,credential,{cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
+    } else if(source==='alaska') {
       result=await recoverManagedAccount(directory,source,profile,credential,{launch,onVerificationReady:()=>process.stdout.write('verification-ready\n'),inspectIdentity:readAlaskaIdentity,config,cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else {
       if(route){

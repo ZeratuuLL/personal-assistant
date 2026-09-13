@@ -18,6 +18,6 @@ export async function selectStay(page: Page, checkIn: string, checkOut: string):
     }
     // PrimeNG listens on the day span, not its surrounding table cell.
     await day.first().click();
-    if (await page.locator('.calendar-input').nth(index).inputValue() !== date) throw new HotelError('SITE_CHANGED');
+    if (await page.locator('.calendar-input').nth(index).inputValue() !== date) throw new HotelError('SITE_CHANGED',index===0?'check-in-value':'check-out-value');
   }
 }
