@@ -1,0 +1,170 @@
+# Ground travel planning
+
+`bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
+from a departure, or recommend a checked driving departure for an arrival deadline.
+It reports actual route distance and approximate straight-line distance separately.
+No browser is needed for routing. The reference contract is
+[plan/spec D2](plans/route-planning.md); live acceptance status is recorded there.
+
+## Setup
+
+Run the repository's normal setup (`npm run setup`) or `uv sync --frozen` for only
+Python dependencies. The wrapper uses the existing Python 3.12 environment and
+locked dependencies. No new Python package is required.
+
+Use a Google Cloud project/key authorized for **Routes API** and **Geocoding API**.
+Enable **Places API (New)** only if using named-place `query` inputs. Normal use
+requires Google billing configuration. Restrict the key to the required APIs and
+appropriate server-side restrictions, and configure quotas in the selected project.
+This tool does not create projects, accept terms, enable billing or change quotas.
+[Google setup](https://developers.google.com/maps/documentation/routes/usage-and-billing).
+A [Maps Demo Key](https://developers.google.com/maps/demo-key) can be useful for
+prototyping without billing, but its API/feature limits must be checked separately;
+do not assume it supports Places queries or all traffic/transit features.
+
+Enroll the key locally on macOS:
+
+```bash
+bin/route-plan auth enroll
+bin/route-plan auth status
+```
+
+The first command requires an interactive terminal and a hidden prompt. Never put
+the key in chat, source, environment variables, shell arguments, or request files.
+It is stored directly in macOS Keychain under service
+`personal-assistant.routes.google`, account `default`. Running enrollment again
+updates that item without deleting it first. Normal lookups do not open OS prompts;
+a locked or denied Keychain is reported separately from a missing key. Enrollment
+and status confirm only local storage/readability. A route request verifies API
+access. On other operating systems, credential setup is currently unsupported.
+
+## Ordinary requests
+
+```bash
+# Leave now, driving (the defaults).
+bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158'
+
+# Compare a chosen departure. Use a future date appropriate to the actual trip.
+bin/route-plan plan --origin-query 'Space Needle, Seattle, WA' --destination-query 'Seattle-Tacoma International Airport, SeaTac, WA' --mode drive --mode transit --depart-at '2026-10-05T08:00:00-07:00' --arrival-deadline '2026-10-05T09:15:00-07:00' --buffer-minutes 10 --time-zone America/Los_Angeles
+
+# Recommend a checked driving departure, targeting arrival 15 minutes early.
+bin/route-plan plan --origin '400 Broad St, Seattle, WA 98109' --destination '17801 International Blvd, SeaTac, WA 98158' --arrive-by '2026-10-05T09:00:00-07:00' --buffer-minutes 15 --time-zone America/Los_Angeles
+```
+
+Replace dates before running. An offset-free timestamp requires `--time-zone`.
+Ambiguous or nonexistent daylight-saving times require an explicit valid offset.
+Display defaults to UTC unless a timezone is supplied. Units default to metric;
+`--units imperial` changes distances only. Use `--transit-preference rail` to prefer
+rail, or `--rail-only` to reject any returned non-rail transit step. Both require
+`--mode transit`. Walking to/from a train remains allowed.
+
+Each endpoint independently accepts full address, qualified name (`-query`), Google
+place ID (`-place-id`), or coordinates (`-coordinates '47.6205,-122.3493'`). Named
+queries use Places; addresses/place IDs use Geocoding v4; coordinates need neither.
+The tool returns candidates instead of choosing among multiple/coarse matches.
+A precise location or entrance is preferable for airports and large venues.
+
+## Structured requests
+
+`--request-file path.json` (or `-` for stdin) accepts this shape. Do not mix a request
+file with trip flags. `--json` works with either input style.
+
+```json
+{
+  "origin": {"address": "400 Broad St, Seattle, WA 98109"},
+  "destination": {"lat_lng": {"latitude": 47.4502, "longitude": -122.3088}},
+  "modes": ["drive", "transit"],
+  "depart_at": "2026-10-05T08:00:00-07:00",
+  "arrival_deadline": "2026-10-05T09:15:00-07:00",
+  "buffer_minutes": 10,
+  "time_zone": "America/Los_Angeles",
+  "transit_preference": "rail",
+  "rail_only": false,
+  "units": "metric"
+}
+```
+
+Endpoint alternatives are `{ "query": "Space Needle, Seattle, WA" }` and
+`{ "place_id": "a known Google place ID" }`. Bare endpoint strings mean addresses.
+Replace `depart_at` and `arrival_deadline` with `arrive_by` to seek a departure.
+`earliest_departure` is optional for driving arrive-by. Unknown fields, duplicate
+JSON fields, inconsistent timing options and invalid coordinates are rejected
+before credential access. Secrets are never part of this schema.
+
+Output schema `route-plan.v1` includes a status, normalized request, resolved
+endpoints, straight-line distance, per-mode results, source and request accounting.
+JSON timestamps are UTC instants; the requested display zone is retained. Successful
+modes survive another mode's failure (`partial`). A driving route with reduced
+traffic information is also `partial`, including when it is the only requested
+mode; its deadline confidence stays unknown. `no_usable_result` means no requested
+mode produced a usable or degraded route. Exit code 0 means an ordinary
+result or enrollment; 2 means input/setup/error or no usable result. A `partial`
+result is not proof that every requested mode worked: inspect each mode's status.
+Plain text carries the same main facts; JSON additionally carries every driving
+search sample and transit timing details.
+
+## How to interpret the estimates
+
+For driving, traffic-aware duration reflects current conditions and historical
+patterns. Distant dates rely increasingly on history. Historical baseline duration
+is not guaranteed free-flow time. For “now,” dispatch ETA and an ETA adjusted for
+lookup time are shown; when a deadline lies between them, feasibility is uncertain.
+Provider traffic fallback produces a degraded route with unknown deadline feasibility.
+
+For driving arrive-by, the tool samples departure times and then verifies the exact
+recommended time again. There is no assumption that leaving later always arrives
+later. At most 10 driving HTTP attempts are made, including retries. The earliest
+search point is at least two minutes ahead, rounded to a minute, so a recommendation
+does not expire while being calculated; that effective earliest time is disclosed.
+The returned departure is the latest verified among those checked, not a proven
+global latest departure. Wide windows receive limited sampling. Failure to find a
+candidate does not prove travel is impossible; `search_incomplete` means verification
+or execution failed, distinct from no suitable checked time.
+
+Transit uses provider stop timestamps plus walking access/egress to derive journey
+start and final arrival. Requested readiness, initial wait, journey duration and
+elapsed time from readiness are different fields. Missing or inconsistent timestamps
+produce unknown timing. Rail-only checks actual returned vehicles; it does not
+establish that no other train itinerary exists. Real-time delay status, seat
+availability, parking, airport security and indoor movement are not inferred.
+
+Deadline evaluation subtracts the specified buffer (default zero). A 9:00 deadline
+with 15 minutes buffer requires predicted arrival by 8:45, with no late tolerance.
+Route selection remains an estimate, and is not a guarantee of arrival.
+
+## Cost, attribution and troubleshooting
+
+Each driving traffic query is expected to use Compute Routes Pro; transit is
+expected to use Essentials. Named-place searches use Text Search Pro fields;
+Geocoding has separate usage. These are inferred categories, not observed charges.
+Counters include failed HTTP attempts and retries, not just billable successes.
+The whole operation stops after 60 seconds or 18 HTTP attempts, with at most two
+retries overall. Requesting several modes or searching departures uses more than
+one API call. Check the current [Google pricing](https://developers.google.com/maps/billing-and-pricing/pricing)
+and your project's quota/billing metrics for actual usage.
+
+`setup_required` means local enrollment is missing. `keychain_interaction_required` or
+`keychain_access_denied` requires normal macOS access, not a new API key.
+Provider key/configuration, quota, network and malformed-response errors are
+reported separately when evidence permits. No raw error body or secret is printed.
+`no_route` is the provider's result for that query; it is not physical impossibility.
+`unsupported_time` means a transit time is outside Google's 7-day past / 100-day
+future window. `dependency_incompatible` means the HTTP dependencies differ from
+the verified lock file; run `uv sync --frozen` before retrying.
+
+Retain the Google Maps and any additional attribution when presenting results.
+No route response cache is stored by this utility. Callers must respect Google's
+applicable retention/display rules. Review URLs are for human inspection and do
+not encode the requested planning date or time.
+
+## Verification
+
+```bash
+uv run python -m unittest discover -s packages/route_planning/tests -v
+bin/route-plan --help
+```
+
+Automated provider fixtures test failure and timing semantics; they are not live
+provider acceptance. A fresh agent must use this documented interface with a real
+key and a realistic trip before retrieval is declared complete. See the reference
+spec for the current live-acceptance record.

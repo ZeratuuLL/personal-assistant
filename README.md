@@ -153,6 +153,8 @@ OS/provider verification. Node 22+, uv, Chrome and Swift tools are prerequisites
 Use `npm run check` and `npm test`; opt-in browser fixtures use
 `FLIGHT_BROWSER_TEST=1`. Develop features in separate branches/worktrees.
 
+[Route planning guide](docs/route-planning.md) ·
+[Route planning skill](skills/route-planning/SKILL.md) ·
 [Flight skill](skills/flight-search/SKILL.md) ·
 [Authentication requirements and current verification](docs/authentication-design.md) ·
 [Credential helper setup](packages/credential-helper/README.md) ·
