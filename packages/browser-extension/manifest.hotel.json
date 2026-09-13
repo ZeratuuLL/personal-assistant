@@ -1,0 +1,12 @@
+{
+ "manifest_version":3,
+ "name":"Personal Assistant — Hilton",
+ "version":"0.1.0",
+ "minimum_chrome_version":"120",
+ "description":"Connect and verify your selected Hilton account through fixed website operations.",
+ "permissions":["alarms","scripting"],
+ "host_permissions":["https://www.hilton.com/*","http://127.0.0.1/*"],
+ "background":{"service_worker":"worker.js"},
+ "action":{"default_title":"Personal Assistant hotel connection"},
+ "content_security_policy":{"extension_pages":"script-src 'self'; object-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"}
+}
