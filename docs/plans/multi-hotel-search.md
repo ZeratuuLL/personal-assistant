@@ -223,7 +223,7 @@ Chrome completion, future credential acceptance and Hilton dated pricing remain
 open regardless of this preparation result.
 
 Alignment: Codex and the existing independent Claude Code reviewer explicitly
-aligned on revision 3.3 before source edits. Review emphasized explicit directory
+aligned on revision 3.4 before source edits. Review emphasized explicit directory
 registration, proxy binding before Chrome launch, socket cleanup, and binding
 before normal-tool verification. Offline emulation alone is insufficient, as the
 observed restored request demonstrates; the proxy closes that startup gap. Raw
@@ -254,3 +254,192 @@ distinct from unverified automated reuse; the refusal does not establish that th
 saved login was lost. Automatic completion detection for the plain-Chrome path is
 still unimplemented. Preserve the candidate and do not repeat credentials or
 managed-browser launch variants in response to this refusal.
+
+## Revision 3.4 — usable hotel search and comparison (planning; supersedes auth-only goal)
+
+The user's expanded objective is working live hotel search across IHG, Hilton and
+Marriott, with Hyatt as an additional target. Authentication is a prerequisite,
+not the deliverable. The normal skill and tool must support location, stay dates,
+guest count, room count, budget and payment selection. Cash, points and mixed
+cash-plus-points offers belong in the result when the provider offers them;
+free-night certificates are lower priority and may remain explicitly unsupported.
+The goal is not complete merely because Hilton login or a browser fixture passes.
+
+Preserve session reuse first, then at most one eligible stored-credential recovery,
+and human help only when required. Do not replay passwords after network/access
+refusal or change browser modes simply to retry a refusal. Human completion must
+be detected and verified, with only owned tabs/popups closed. Existing saved
+profiles and the working IHG/flight paths must survive changes. There is no booking,
+payment, certificate redemption or account mutation in scope.
+
+Required search semantics:
+
+- Location resolves to the requested city/area/property; ambiguity stays explicit.
+  Exact check-in/check-out is the baseline. A bounded flexible-date search should
+  support a date window and stay length, including requested weekday restrictions,
+  and report the dates actually checked rather than claim an exhaustive optimum.
+- Guests and rooms describe actual occupancy. Native provider controls and returned
+  query evidence must match. Do not multiply a one-room quote and call that verified
+  multi-room availability. Adults, children/ages and distribution require explicit
+  semantics; unsupported arrangements fail before provider work.
+- Cash budgets apply to the full requested stay and rooms in an explicit currency.
+  Points use a separate points budget/unit. Mixed payment reports both components.
+  Never compare loyalty-program points as interchangeable money. Optional user
+  valuations may support labeled comparisons; cash-equivalent valuations are not
+  provider quotes.
+- Keep the prior focus on room-only refundable/nonrefundable offers, omitting paid
+  breakfast/packages unless requested. State cancellation conditions and whether
+  taxes/mandatory resort or amenity fees are included. Add excluded charges only
+  when their amount and basis are established; preserve unknown charges as unknown.
+- Filter eligible room offers before applying the final display limit. Provider
+  scan limits are distinct from display limits. Unverified summary 'from' prices
+  cannot satisfy a hard stay-total budget or establish the cheapest result.
+- Payment coverage distinguishes available, checked-but-unavailable, unsupported,
+  and failed/unverified. A missing quote is never interpreted as zero cost or proof
+  the provider universally lacks that payment option.
+- Query validation, provider routing, recovery, parsing and diagnostics stay in the
+  tool. Cache identity includes account, occupancy, dates, currency/payment scope
+  and parser version. A narrower capture cannot silently answer broader criteria.
+
+Comparison must preserve each provider's capture time, checked query, scan coverage,
+room/offer conditions, exact currency and loyalty program, fee uncertainty and
+partial failures. One provider's failure does not erase useful other results or
+become an empty-availability claim. Normal tools must expose a concise comparison
+suitable for an assistant; they must not require ad hoc browser scripts.
+
+Implementation milestones under joint design discussion:
+
+1. Establish reliable ordinary-browser access and first account connection for
+   Hilton/Marriott without discarding successful logins or automatically binding
+   an arbitrary browser peer. Existing airline extension capabilities/manual proof
+   are insufficient. Coordinate any shared extension/worker deployment with the
+   concurrent Firefox work and preserve its separate compiled/runtime paths.
+2. Define and implement the common query, offer, payment, coverage and comparison
+   contracts, then adapt the existing IHG behavior without regressing its verified
+   cash/points path.
+3. Observe actual provider search/room/payment contracts and implement Hilton,
+   Marriott, and Hyatt where access permits. Each provider operation must verify
+   the actual requested dates/occupancy and return normalized evidence.
+4. Run fresh-subagent live acceptance through the documented skill and ordinary
+   tool interface: a realistic same-trip cross-provider comparison, followed by
+   coverage for multi-room/guest/budget/payment requests and saved-session reuse.
+   Use real provider data, no injected data or implementation hints. Fix usability
+   failures and repeat the same ordinary request after required human setup.
+
+Core acceptance requires usable verified search results across IHG, Hilton and
+Marriott for a common example trip, with truthful payment/fee coverage and a fresh
+consumer comparison. Hyatt is an additional target, not silently declared working.
+Fixtures verify parsing, validation, isolation and recovery invariants but do not
+count as provider acceptance. Access-blocked, unfinished, or untested behavior
+remains open; a useful login-required fallback alone does not establish search.
+
+Status: requirements recorded; architecture and milestone-one first-binding/browser
+routing design still under joint Codex/Claude review. No revision3.4 source changes
+or device deployment have occurred. Remaining decisions include exact occupancy
+and flexible-window bounds, payment schema, first-connection proof, bridge/profile
+routing, and the provider-independent search/transport boundary. The next aligned
+revision must resolve implementation-critical decisions before source edits.
+
+Public payment research informs the new contract but does not prove live adapter
+support. Preserve each provider's native product label and refund semantics:
+[IHG Points & Cash](https://www.ihg.com/content/us/en/customer-care/member-tc)
+purchases additional points; [Hilton Points & Money](https://www.hilton.com/en/hilton-honors/terms/)
+is a selectable combination; [Marriott Cash + Points](https://help.marriott.com/s/article/marriott-cash-plus-points)
+is a property-offered award distinct from cash room upgrades; and
+[Hyatt Points + Cash](https://world.hyatt.com/content/gp/en/rewards/free-nights-upgrades.html?icamp=hpe_hycom_pay-with-points-and-cash)
+has room/product-specific online availability. Points nights and free-night
+certificates are distinct. Program fee waivers and published conversion formulas
+must not substitute for the actual quoted stay total or prove availability.
+Do not hardcode award charts from program pages. Hyatt's public form exposes the
+needed search concepts, but its live result/access contract remains unverified.
+
+### Milestone 3.4A-r1 — selected ordinary-browser account connection (aligned)
+
+Codex and the existing independent Claude Code reviewer explicitly align on this
+revision before implementation. The core goal remains search across three hotel
+providers; this milestone supplies the Hilton access prerequisite only.
+
+Use a separate hotel extension entry point/bundle within the existing browser
+extension package and a private connection root per selected hotel source/profile.
+Reuse installation, private-file, hashing and browser API types where suitable.
+Generate a distinct token, port and extension ID for that connection; do not change
+the installed flight connection, compiled entry point, capability handshake or
+Firefox runtime/cancellation semantics. This costs one installation in the intended
+Chrome profile but avoids a flight peer claiming a hotel connection. Adding hotel
+support to the sealed credential worker later still requires coordinated deployment.
+
+`hotel browser setup --source hilton --profile NAME` prepares the bundle and returns
+its concrete installation folder/instructions. A documented optional
+`--browser-directory` selects an existing dedicated browser under that source/profile,
+with directory/symlink checks; do not scan or silently adopt unknown candidates.
+Selection is device-local. The agent may select the exact existing candidate whose
+human-login provenance is recorded in local task notes. Setup can open ordinary
+installed Chrome without debugging/headless flags. Normal reads use that running
+browser and do not restart or switch its mode. The user installs/enables the
+extension and grants its narrowly scoped Hilton permission in the selected profile.
+
+`auth attach` is the first-connection operation. Open only an owned Hilton homepage
+tab and inspect full authentication plus protected member identity. If already
+signed in, do not open a password form. In an extension-owned confirmation page,
+show the requested source/profile and masked identity, and require one explicit
+account-selection click. Tie the confirmation to the current request nonce. Recheck
+full authentication and the same identity after the click, close all owned tabs,
+then return salted identity proof, confirmation evidence and explicit cleanup proof.
+Raw member identity stays in the browser. Persist a new hotel-specific binding only
+under the normal profile lock and after validating all evidence against the request,
+source/profile and pinned extension ID. Never fabricate password-submission proof,
+silently bind an arbitrary authenticated peer, or overwrite an existing binding.
+
+The configured transport determines normal `auth setup`, `auth check` and
+`auth login` routing; no transport switch occurs as a reaction to HTTP403.
+Setup detects prerequisites and enters first connection when ready. Check verifies
+an existing binding without a password. Login first reuses a matching session;
+when necessary it shows its owned provider tab and detects human completion
+within a bounded fifteen-minute window. The tool verifies the expected identity
+and closes only its own tabs/popups. Missing setup or connection is actionable.
+The managed Hilton credential recoverer must not run silently on an extension
+route; ordinary-extension credential recovery remains an explicit later milestone.
+Existing managed bindings and saved profile data remain intact.
+
+Implement a small hotel-specific typed request/result protocol, initially allowing
+only Hilton account actions. Pin localhost origin/token, protocol/capabilities,
+source/profile, request ID and document origin/ID. No arbitrary URL or script is
+accepted from callers. Reuse the established document-pinned MAIN-world injection
+pattern, but not the airline-specific AccountTab origins/fallbacks. Register owned
+tabs and opener descendants, including the extension confirmation page. Cancellation
+waits for cleanup acknowledgment before releasing the listener; absent cleanup
+proof is an error and cannot establish a binding.
+
+The Hilton probe uses the site's `getIsLoggedIn()` state before and after its
+existing `getGuestInfo()` result. While the user types, observe only local state;
+do not call refresh/fetch-guest helpers or repeatedly initiate authentication
+requests. At most one guest lookup is made when full state becomes true in a
+particular document; new navigation has its own pinned document. Unknown pages,
+transport failures and mismatched accounts are distinct from expired credentials.
+Manual flows permit correction while the owned page remains open; cancellation and
+timeout preserve login data and close only owned pages.
+
+Implementation boundaries: new hotel protocol/host/worker/page/owned-tab and
+confirmation assets, a separate build target, and hotel-side setup/binding/session
+routing. Preserve current flight runtime code and IHG managed behavior. The old
+Playwright-shaped HotelAdapter is not an ordinary-browser transport abstraction;
+new search transport dispatch will be explicit at the service boundary in later
+milestones, not hidden inside a Page identity method.
+
+Verify protocol validation, wrong peer/scope/nonce rejection, first-binding consent,
+identity changes, document navigation, cancellation/timeout cleanup, unrelated-tab
+preservation, no repeated password/guest requests, setup reuse and binding file
+protections. Use packaged-extension browser fixtures plus host/workflow regression
+tests and typecheck/build. Then a fresh consumer must use the normal attach/setup
+and later check operations with the real saved session. Human installation and
+first account confirmation are recorded. A fixture or successful manual page is
+not live acceptance; blocked real access remains open. These account tests do not
+complete the separate cross-provider search goal.
+
+Critique resolution: first binding requires actual account selection rather than
+merely widening airline source types; explicit configured auth routing makes later
+ordinary checks possible; isolated connections avoid exact-capability coupling to
+flight deployments; and budget filtering belongs after bounded room-price capture,
+not at the summary/name-filter stage. Live Hilton SDK timing remains to be observed.
+The full milestone-B query schema/limits require their own final alignment before
+implementation; the requirements above remain authoritative meanwhile.
