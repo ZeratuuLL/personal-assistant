@@ -529,3 +529,42 @@ competing adults scalar; preserve mixed-payment mechanism/refund differences and
 multiple splits; native full-stay totals take precedence over arithmetic that could
 miss benefits; explicitly test the unsupported old multi-room path. No open design
 blocker remains for B. Live provider behavior is not inferred from this agreement.
+
+### Milestone 3.4A-r2 — current cached account identity (aligned correction)
+
+Codex and Claude Code explicitly align on this refinement before browser source
+changes. It supersedes A-r1's once-per-document guest snapshot. Reviewing the
+implementation exposed that a retained response could miss an SDK account change
+while the first-account confirmation was open, defeating its identity recheck.
+
+The observed public Hilton SDK has an own `guestInfoPromise` data field;
+`getGuestInfo()` returns that promise. The site replaces it when login/refresh
+completes and clears it when invalidating a session. The tool must only observe
+that existing site-created promise. In a pinned MAIN document, require full signed-in
+state, inspect the own value descriptor (reject accessors), require a native page
+Promise, and await it with a three-second bound. Verify the same auth client,
+current promise and full sign-in state again after await. If the promise changes,
+retry a bounded local observation; do not use its old result. Rechecking after
+consent reads the current promise and rejects a changed account. Remove the
+page-global retained guest snapshot. Re-awaiting a settled native promise makes
+no requests; never invoke guest fetch, refresh or authentication methods. While
+signed out, observe only local full-state and login controls.
+
+This preserves the requirement of zero tool-initiated guest/auth requests while
+allowing same-document human completion and actual current-identity verification.
+It does not claim an indefinitely valid session or server verification that the
+site itself did not perform. Missing/unrecognized local fields remain unknown.
+Protocol, masked first-account consent, source/profile proof and owned-tab cleanup
+remain unchanged. Closing the confirmation page must cancel promptly and close
+its owned provider tab.
+
+Regression cases replace the SDK promise (not merely mutate the old response),
+change it during await, switch accounts during confirmation while logged-in stays
+true, complete same-document login, and reject failed/non-Promise/accessor state.
+Assert zero guest/auth calls and prompt confirmation-close cancellation. Packaged
+fixtures are regression evidence; real normal-tool account reuse remains required.
+
+Node review at checkpoint7472c21 plus private-root/asset-preflight fixes found no
+blocking correctness/regression issues. Real-socket host tests34 and temporary
+workflow tests23 passed (57 total); browser-side integration and live acceptance
+were not covered by that verdict. No PR has been created for this milestone.

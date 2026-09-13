@@ -1,6 +1,6 @@
 ---
 name: hotel-search
-description: Search hotel rates and fees and reuse or recover selected IHG, Hilton, or Marriott accounts through shared Keychain setup. Check provider verification status; does not book rooms.
+description: Search supported hotel rates and fees, compare requested stays, and connect or recover selected hotel accounts. Check live provider support; does not book rooms.
 ---
 
 # Hotels
@@ -20,10 +20,45 @@ npm run hotel -- search --source ihg --profile NAME \
 Run `npm run hotel -- sources` to check the capabilities installed in this checkout.
 IHG has implemented rate retrieval. Hilton and Marriott support account setup, but
 dated hotel and room-rate parsing is unfinished; do not offer them as working rate sources. See validation status below. Hotel reads use
-background Chrome by default on macOS. Manual login is visible. Do not retry access
+background Chrome by default on macOS on the managed IHG route. A configured Hilton connection uses already-running ordinary Chrome. Manual login is visible. Do not retry access
 denial by switching modes.
 
-## Session and setup
+## Ordinary Chrome connection (Hilton)
+
+Use the configured hotel connection when present; the normal auth commands route
+it automatically. The extension operates in the Chrome profile where the user
+installs it. First connection requires confirmation of the masked Hilton account
+for the requested profile alias; later checks compare its saved identity.
+
+For `HOTEL_BROWSER_SETUP_REQUIRED`, the agent runs:
+
+```bash
+npm run hotel -- browser setup --source hilton --profile NAME
+npm run hotel -- browser open --source hilton --profile NAME
+```
+
+Setup builds and prepares the extension and returns its exact installation folder.
+The user enables Developer mode in Chrome Extensions, chooses Load unpacked, and
+selects that folder; grant the requested Hilton site access. This is a one-time
+browser installation, separate from password entry. If continuing an explicitly
+known previous login candidate, the agent may pass its exact absolute directory to
+setup with `--browser-directory`. Do not scan or silently adopt other profiles.
+
+Then run `hotel auth attach --source hilton --profile NAME` and retain the process.
+It first reuses the current login, opens sign-in only if needed, and asks the user
+to confirm the masked account. Completion is detected automatically; no retained
+TTY or Enter confirmation is required on this route. `auth check` verifies a bound
+account; `auth login` lets the user complete sign-in when necessary. Successful
+commands close their owned tabs. Closing a login/confirmation tab cancels.
+
+`HOTEL_BROWSER_CONNECTION_REQUIRED` means open the selected Chrome profile and
+enable its installed hotel extension. `HOTEL_BROWSER_UPDATE_REQUIRED` means Reload
+that extension. `HOTEL_BROWSER_PERMISSION_REQUIRED` means grant the requested site
+access. Keep Chrome running. Do not fall back to a managed browser after an access
+refusal. Ordinary-extension Keychain recovery and hotel search parsing are still
+unfinished; account verification alone does not establish rate retrieval.
+
+## Managed session and Keychain setup
 
 Private browser profiles use the shared device-local Personal Assistant storage,
 independent of checkout and assistant product. Credentials use the existing native
@@ -115,7 +150,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
-`docs/plans/multi-hotel-search.md` revision3.3. IHG details remain in
+`docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A and search milestone3.4B). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
 refundable and nonrefundable cash quotes without human interaction; monitored IHG
@@ -129,8 +164,7 @@ Never present unreturned points offers or unverified fees as zero.
 
 Hilton: the user reports successful manual login in plain Chrome. The same saved
 profile was preserved and prepared successfully, but an automated background
-reopen received HTTP 403 before account verification. Automated reuse and plain
-Chrome completion detection remain unverified/unimplemented. Do not repeat the
+reopen received HTTP 403 before account verification. Ordinary-Chrome account connection and automatic completion detection are implemented with regression coverage; live reuse remains unverified until installation and a fresh normal-tool check. Do not repeat the
 earlier unconfirmed saved-password attempt blindly. Dated availability also
 returned access denial. Public directory “from” prices are not dated quotes;
 dated hotel/room/rate/points/fee parsing is unfinished.

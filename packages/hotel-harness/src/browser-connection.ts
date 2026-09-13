@@ -45,7 +45,7 @@ function readSettings(directory:string,source:HotelSource,profile:string):Settin
  browserDirectory(directory,value.browserSubdir);return value as unknown as Settings;
 }
 export function readHotelBrowserBinding(directory:string,source:HotelSource,profile:string,connection:Connection):HotelBrowserBinding|undefined {
- assertSource(source);const file=path.join(hotelConnectionRoot(directory),bindingName);
+ assertSource(source);const root=hotelConnectionRoot(directory);privateDirectory(root);const file=path.join(root,bindingName);
  if(!fs.lstatSync(file,{throwIfNoEntry:false}))return;
  let value:unknown;try{value=JSON.parse(privateRead(file,4096));}catch{invalid();}
  if(!exactKeys(value,['version','source','profile','extensionId','establishedAt','salt','identityDigest'])||value.version!==1||value.source!==source||value.profile!==profile||value.extensionId!==connection.extensionId||!Number.isSafeInteger(value.establishedAt)||Number(value.establishedAt)<=0||!validProof({salt:value.salt,identityDigest:value.identityDigest}))invalid();
@@ -76,11 +76,19 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
    if(prior&&prior.browserSubdir!==subdir&&fs.lstatSync(path.join(root,bindingName),{throwIfNoEntry:false}))invalid();
   }else if(!prior){fs.mkdirSync(path.join(directory,subdir),{mode:0o700,recursive:true});browserDirectory(directory,subdir);}
   const bundle=options.bundleDirectory??path.join(repositoryRoot(),'dist/hotel-browser-extension');
+  if(!options.bundleDirectory){
+   try{await exec(process.execPath,[path.join(repositoryRoot(),'packages/browser-extension/build-hotel.mjs')],{cwd:repositoryRoot(),timeout:60000,maxBuffer:1024*1024});}
+   catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
+  }
+  const extraAssets=new Map<string,string>();
+  for(const name of ['connect.html','connect.js']){
+   let text:string;try{text=fs.readFileSync(path.join(bundle,name),'utf8');}catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
+   if(!text||text.length>65536)throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');extraAssets.set(name,text);
+  }
   // The shared installer owns the connection identity; this installation has its own private root.
   const installed=await install(root,undefined,undefined,bundle);
   let changed=installed.changed;
-  for(const name of ['connect.html','connect.js']){
-   const text=fs.readFileSync(path.join(bundle,name),'utf8');if(!text||text.length>65536)throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');
+  for(const [name,text] of extraAssets){
    const file=path.join(installed.extension,name);
    if(!fs.lstatSync(file,{throwIfNoEntry:false})||privateRead(file,65536)!==text){writePrivate(file,text);changed=true;}
   }

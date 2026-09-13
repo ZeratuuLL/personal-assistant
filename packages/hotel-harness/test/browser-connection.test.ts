@@ -1,0 +1,410 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {connectHotelBrowser, hasHotelConnection, hotelConnectionRoot, readHotelBrowserBinding, setupHotelBrowser} from '../src/browser-connection.js';
+import {Sessions} from '../src/session.js';
+import {HotelError} from '../src/errors.js';
+import {readDeviceConnection, type Connection} from '../../browser-extension/src/install.js';
+import {createHotelHost, HotelHostError, type HotelHost} from '../../browser-extension/src/hotel/host.js';
+import type {HotelAccountRequest, HotelAccountResult} from '../../browser-extension/src/hotel/protocol.js';
+
+// Only synthetic bundle files and temporary, private Sessions roots are used.
+// Browser workflow tests inject the host; no Chrome, credentials or saved profiles are accessed.
+const source = 'hilton';
+const profile = 'personal';
+const digest = 'e'.repeat(64);
+const candidate = '.account-session-12345678-1234-1234-1234-123456789abc';
+const testOptions = {timeout: 20000};
+function fixture(t: TestContext) {
+ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-browser-workflow-')));
+ t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+ const sessions = new Sessions(path.join(root, 'sessions'));
+ const directory = sessions.ensure(source, profile);
+ const bridge = hotelConnectionRoot(directory);
+ const bundle = path.join(root, 'bundle');
+ fs.mkdirSync(bundle, {mode: 0o700});
+ for (const [name, contents] of Object.entries({
+  'manifest.json': JSON.stringify({manifest_version: 3, version: '0.0.1', permissions: ['tabs'], host_permissions: ['https://www.hilton.com/*']}),
+  'worker.js': '// synthetic worker', 'reload.html': '<script src="reload.js"></script>', 'reload.js': '// synthetic reload',
+  'connect.html': '<script src="connect.js"></script>', 'connect.js': '// synthetic confirmation',
+ })) fs.writeFileSync(path.join(bundle, name), contents, {mode: 0o600});
+ return {root, sessions, directory, bridge, bundle, bindingFile: path.join(bridge, 'account.json'), settingsFile: path.join(bridge, 'hotel.json'),
+  setup: (browserDirectory?: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory: bundle, ...(browserDirectory ? {browserDirectory} : {})})};
+}
+type Fixture = ReturnType<typeof fixture>;
+async function initialized(t: TestContext) {
+ const f = fixture(t);
+ const installed = await f.setup();
+ return {...f, installed, connection: readDeviceConnection(f.bridge)};
+}
+function writeJSON(file: string, value: unknown): void {fs.writeFileSync(file, JSON.stringify(value) + '\n', {mode: 0o600});}
+function readJSON(file: string): Record<string, unknown> {return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;}
+function success(request: HotelAccountRequest): HotelAccountResult {
+ return {status: 'authenticated', proof: request.action === 'attach' ? {salt: request.salt, identityDigest: digest} : request.expected,
+  confirmation: request.action === 'attach' ? request.nonce : null};
+}
+function double(options: {
+ run?: (request: HotelAccountRequest) => HotelAccountResult | Promise<HotelAccountResult>;
+ wait?: () => void | Promise<void>;
+ close?: () => void | Promise<void>;
+} = {}) {
+ const requests: HotelAccountRequest[] = [];
+ const connections: Pick<Connection, 'port' | 'token' | 'extensionId'>[] = [];
+ const events: string[] = [];
+ const host: HotelHost = {
+  async wait() {events.push('wait'); await options.wait?.();},
+  async run(request) {events.push('run'); requests.push(structuredClone(request)); return options.run ? options.run(request) : success(request);},
+  async close() {events.push('close'); await options.close?.();},
+ };
+ const hostFactory: typeof createHotelHost = async connection => {connections.push({...connection}); return host;};
+ return {hostFactory, requests, connections, events};
+}
+function connect(f: Fixture, action: 'setup' | 'attach' | 'check' | 'manual', host: ReturnType<typeof double>): Promise<void> {
+ return connectHotelBrowser(source, profile, action, {sessions: f.sessions, signal: new AbortController().signal, hostFactory: host.hostFactory});
+}
+function denied(promise: Promise<unknown>, code: HotelError['code']): Promise<void> {
+ return assert.rejects(promise, error => error instanceof HotelError && error.code === code);
+}
+function deferred<T = void>() {
+ let resolve!: (value: T | PromiseLike<T>) => void;
+ let reject!: (error: unknown) => void;
+ const promise = new Promise<T>((resolvePromise, rejectPromise) => {resolve = resolvePromise; reject = rejectPromise;});
+ return {promise, resolve, reject};
+}
+function binding(f: Fixture, connection: Connection) {return readHotelBrowserBinding(f.directory, source, profile, connection);}
+
+// Installation and configuration boundaries.
+test('setup creates one private connection, reuses its identity and updates only fixture bundle content', testOptions, async t => {
+ const f = fixture(t);
+ assert.equal(hasHotelConnection(source, profile, f.sessions), false);
+ const first = await f.setup();
+ const original = readDeviceConnection(f.bridge);
+ assert.equal(first.created, true);
+ assert.equal(first.changed, true);
+ assert.equal(first.browserDirectory, path.join(f.directory, '.hotel-browser-chrome'));
+ assert.deepEqual(readJSON(f.settingsFile), {version: 1, source, profile, browserSubdir: '.hotel-browser-chrome'});
+ assert.equal(hasHotelConnection(source, profile, f.sessions), true);
+ assert.equal(hasHotelConnection(source, 'other', f.sessions), false);
+ for (const directory of [f.bridge, first.browserDirectory, first.extension]) assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+ for (const file of [f.settingsFile, path.join(f.bridge, 'connection.json'), first.instructions, path.join(first.extension, 'connect.js')]) {
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+ }
+ assert.match(first.instructionsText, /auth attach --source hilton --profile personal/);
+ assert.match(first.instructionsText, /www\.hilton\.com/);
+ assert.equal(JSON.stringify(first).includes(original.token), false);
+ const again = await f.setup();
+ assert.equal(again.created, false);
+ assert.equal(again.changed, false);
+ assert.deepEqual(readDeviceConnection(f.bridge), original);
+ fs.writeFileSync(path.join(f.bundle, 'connect.js'), '// updated synthetic confirmation');
+ assert.equal((await f.setup()).changed, true);
+ assert.equal(fs.readFileSync(path.join(first.extension, 'connect.js'), 'utf8'), '// updated synthetic confirmation');
+ assert.deepEqual(readDeviceConnection(f.bridge), original);
+ const other = await setupHotelBrowser(source, 'other', {sessions: f.sessions, bundleDirectory: f.bundle});
+ const otherConnection = readDeviceConnection(hotelConnectionRoot(f.sessions.directory(source, 'other')));
+ assert.notEqual(otherConnection.token, original.token);
+ assert.notEqual(otherConnection.extensionId, original.extensionId);
+ assert.notEqual(other.extension, first.extension);
+});
+
+test('setup selects a saved browser only when its direct child path is explicitly supplied', testOptions, async t => {
+ const f = fixture(t);
+ const saved = path.join(f.directory, candidate);
+ fs.mkdirSync(saved, {mode: 0o700});
+ fs.writeFileSync(path.join(saved, 'synthetic-state.txt'), 'preserve synthetic login state');
+ const normal = await f.setup();
+ assert.notEqual(normal.browserDirectory, saved, 'setup must not scan for and adopt a saved candidate');
+ const identity = readDeviceConnection(f.bridge);
+ const selected = await f.setup(saved);
+ assert.equal(selected.browserDirectory, saved);
+ assert.equal(readJSON(f.settingsFile).browserSubdir, candidate);
+ assert.deepEqual(readDeviceConnection(f.bridge), identity);
+ assert.equal((await f.setup()).browserDirectory, saved, 'explicit selection persists without rescanning');
+ assert.equal(fs.readFileSync(path.join(saved, 'synthetic-state.txt'), 'utf8'), 'preserve synthetic login state');
+});
+
+test('relative, external, nested, unrecognized and symlink browser selections are rejected', testOptions, async t => {
+ const f = await initialized(t);
+ const external = path.join(f.root, 'browser');
+ fs.mkdirSync(external, {mode: 0o700});
+ const nested = path.join(f.directory, 'nested', 'browser');
+ fs.mkdirSync(nested, {recursive: true, mode: 0o700});
+ const unknown = path.join(f.directory, 'unknown-browser');
+ fs.mkdirSync(unknown, {mode: 0o700});
+ const linked = path.join(f.directory, 'browser');
+ fs.symlinkSync(external, linked);
+ const original = fs.readFileSync(f.settingsFile, 'utf8');
+ for (const selected of ['browser', external, nested, unknown, linked]) {
+  await denied(f.setup(selected), 'HOTEL_BROWSER_STATE_INVALID');
+  assert.equal(fs.readFileSync(f.settingsFile, 'utf8'), original);
+  assert.deepEqual(readDeviceConnection(f.bridge), f.connection);
+ }
+});
+
+test('hotel source and profile are explicit before any setup or host dispatch', testOptions, async t => {
+ const f = fixture(t);
+ for (const otherSource of ['ihg', 'marriott'] as const) {
+  await denied(setupHotelBrowser(otherSource, profile, {sessions: f.sessions, bundleDirectory: f.bundle}), 'HOTEL_BROWSER_UNSUPPORTED');
+  await denied(connectHotelBrowser(otherSource, profile, 'setup', {sessions: f.sessions, hostFactory: double().hostFactory}), 'HOTEL_BROWSER_UNSUPPORTED');
+ }
+ for (const badProfile of ['', '../other', 'Uppercase', 'a'.repeat(33)]) {
+  await denied(setupHotelBrowser(source, badProfile, {sessions: f.sessions, bundleDirectory: f.bundle}), 'INVALID_INPUT');
+  await denied(connectHotelBrowser(source, badProfile, 'check', {sessions: f.sessions, hostFactory: double().hostFactory}), 'INVALID_INPUT');
+ }
+ assert.equal(fs.existsSync(f.bridge), false);
+});
+
+test('settings enforce exact source/profile/schema and retain the configured route when state is corrupt', testOptions, async t => {
+ const f = await initialized(t);
+ const settings = readJSON(f.settingsFile);
+ const host = double();
+ for (const value of [null, {...settings, source: 'ihg'}, {...settings, profile: 'other'}, {...settings, version: 2},
+  {...settings, browserSubdir: '../browser'}, {...settings, unexpected: true}]) {
+  writeJSON(f.settingsFile, value);
+  assert.equal(hasHotelConnection(source, profile, f.sessions), true, 'corrupt configured state cannot silently route to a managed browser');
+  await denied(connect(f, 'setup', host), 'HOTEL_BROWSER_STATE_INVALID');
+  await denied(f.setup(), 'HOTEL_BROWSER_STATE_INVALID');
+ }
+ assert.equal(host.connections.length, 0);
+ writeJSON(f.settingsFile, settings);
+});
+
+test('private settings, connection and directory modes are checked before a host is created', testOptions, async t => {
+ const f = await initialized(t);
+ const host = double();
+ for (const [file, originalMode, invalidMode] of [
+  [f.settingsFile, 0o600, 0o644], [path.join(f.bridge, 'connection.json'), 0o600, 0o644],
+  [f.bridge, 0o700, 0o755], [f.installed.browserDirectory, 0o700, 0o755], [f.installed.extension, 0o700, 0o755],
+ ] as const) {
+  fs.chmodSync(file, invalidMode);
+  await denied(connect(f, 'setup', host), 'HOTEL_BROWSER_STATE_INVALID');
+  fs.chmodSync(file, originalMode);
+ }
+ assert.equal(host.connections.length, 0);
+});
+
+test('symlinked settings, connection records, bridge roots and browser directories are rejected', testOptions, async t => {
+ const f = await initialized(t);
+ const host = double();
+ for (const file of [f.settingsFile, path.join(f.bridge, 'connection.json'), f.installed.browserDirectory, f.installed.extension, f.bridge]) {
+  const saved = path.join(f.root, 'moved-' + path.basename(file));
+  fs.renameSync(file, saved);
+  fs.symlinkSync(saved, file);
+  try {
+   await denied(connect(f, 'setup', host), 'HOTEL_BROWSER_STATE_INVALID');
+   await denied(f.setup(), 'HOTEL_BROWSER_STATE_INVALID');
+  } finally {fs.unlinkSync(file); fs.renameSync(saved, file);}
+ }
+ assert.equal(host.connections.length, 0);
+});
+
+test('missing or malformed confirmation bundle files return an actionable build error', testOptions, async t => {
+ for (const scenario of ['missing-html', 'missing-js', 'empty-js', 'oversized-html']) await t.test(scenario, async child => {
+  const f = fixture(child);
+  if (scenario === 'missing-html') fs.unlinkSync(path.join(f.bundle, 'connect.html'));
+  if (scenario === 'missing-js') fs.unlinkSync(path.join(f.bundle, 'connect.js'));
+  if (scenario === 'empty-js') fs.writeFileSync(path.join(f.bundle, 'connect.js'), '');
+  if (scenario === 'oversized-html') fs.writeFileSync(path.join(f.bundle, 'connect.html'), 'x'.repeat(65537));
+  await denied(f.setup(), 'HOTEL_BROWSER_BUILD_REQUIRED');
+  assert.equal(fs.existsSync(f.bindingFile), false);
+  assert.equal(hasHotelConnection(source, profile, f.sessions), false, 'bundle preflight must precede publishing connection state');
+ });
+});
+
+// Account workflow boundaries with an injected host.
+test('missing setup or binding provides actionable guidance without starting a host', testOptions, async t => {
+ const f = fixture(t);
+ const host = double();
+ await assert.rejects(connect(f, 'setup', host), error => error instanceof HotelError && error.code === 'HOTEL_BROWSER_SETUP_REQUIRED' && /browser setup/.test(error.message));
+ await f.setup();
+ await assert.rejects(connect(f, 'check', host), error => error instanceof HotelError && error.code === 'HOTEL_ACCOUNT_CONNECT_REQUIRED' && /auth attach/.test(error.message));
+ assert.equal(host.connections.length, 0);
+ assert.equal(fs.existsSync(f.bindingFile), false);
+});
+
+test('first setup sends a fresh attach nonce and persists only salted proof after successful close', testOptions, async t => {
+ const f = await initialized(t);
+ const host = double({
+  run(request) {
+   assert.equal(request.action, 'attach');
+   assert.equal(fs.existsSync(f.bindingFile), false);
+   return success(request);
+  },
+  close() {assert.equal(fs.existsSync(f.bindingFile), false, 'binding must still be absent while the host closes');},
+ });
+ await connect(f, 'setup', host);
+ assert.deepEqual(host.events, ['wait', 'run', 'close']);
+ assert.deepEqual(host.connections, [f.connection]);
+ const request = host.requests[0]!;
+ assert.equal(request.action, 'attach');
+ if (request.action !== 'attach') throw new Error('expected attach');
+ assert.match(request.salt, /^[a-f0-9]{64}$/);
+ assert.match(request.nonce, /^[a-f0-9]{64}$/);
+ assert.notEqual(request.nonce, request.salt);
+ const established = binding(f, f.connection)!;
+ assert.deepEqual(Object.keys(established).sort(), ['establishedAt', 'extensionId', 'identityDigest', 'profile', 'salt', 'source', 'version']);
+ assert.equal(established.salt, request.salt);
+ assert.equal(established.identityDigest, digest);
+ assert.equal(established.extensionId, f.connection.extensionId);
+ assert.equal(established.source, source);
+ assert.equal(established.profile, profile);
+ assert.ok(established.establishedAt > 0);
+ assert.equal(fs.statSync(f.bindingFile).mode & 0o777, 0o600);
+ assert.equal(fs.readFileSync(f.bindingFile, 'utf8').includes(request.nonce), false);
+});
+
+test('a pending close keeps both the binding absent and the profile locked', testOptions, async t => {
+ const f = await initialized(t);
+ const enteredClose = deferred();
+ const releaseClose = deferred();
+ const host = double({close: async () => {enteredClose.resolve(); await releaseClose.promise;}});
+ const pending = connect(f, 'attach', host);
+ void pending.catch(() => {});
+ try {
+  await enteredClose.promise;
+  assert.equal(fs.existsSync(f.bindingFile), false);
+  const competing = double();
+  await denied(connect(f, 'attach', competing), 'PROFILE_BUSY');
+  assert.equal(competing.connections.length, 0);
+ } finally {releaseClose.resolve();}
+ await pending;
+ assert.ok(binding(f, f.connection));
+});
+
+test('host close failure prevents an otherwise valid authentication from establishing a binding', testOptions, async t => {
+ const f = await initialized(t);
+ const host = double({close: () => {throw new HotelHostError('cleanup-failed');}});
+ await denied(connect(f, 'attach', host), 'HOTEL_CLEANUP_FAILED');
+ assert.deepEqual(host.events, ['wait', 'run', 'close']);
+ assert.equal(fs.existsSync(f.bindingFile), false);
+});
+
+test('wrong or missing confirmation, invalid salt and extra proof fields cannot establish a binding', testOptions, async t => {
+ const f = await initialized(t);
+ const requests: HotelAccountRequest[] = [];
+ for (const scenario of ['nonce', 'confirmation', 'salt', 'digest', 'extra-proof', 'extra-result']) {
+  const host = double({run(request) {
+   requests.push(request);
+   const outcome = success(request);
+   assert.equal(outcome.status, 'authenticated');
+   if (outcome.status !== 'authenticated') throw new Error('expected authenticated');
+   if (scenario === 'nonce') outcome.confirmation = 'f'.repeat(64);
+   if (scenario === 'confirmation') outcome.confirmation = null;
+   if (scenario === 'salt') outcome.proof.salt = 'f'.repeat(64);
+   if (scenario === 'digest') outcome.proof.identityDigest = 'not-a-digest';
+   if (scenario === 'extra-proof') return {...outcome, proof: {...outcome.proof, rawIdentity: 'synthetic'}} as HotelAccountResult;
+   if (scenario === 'extra-result') return {...outcome, rawIdentity: 'synthetic'} as HotelAccountResult;
+   return outcome;
+  }});
+  await denied(connect(f, 'attach', host), 'UNEXPECTED_RESPONSE');
+  assert.equal(fs.existsSync(f.bindingFile), false);
+  assert.equal(host.events.at(-1), 'close');
+ }
+ const nonces = requests.map(request => request.action === 'attach' ? request.nonce : '');
+ assert.equal(new Set(nonces).size, requests.length, 'each unbound attempt uses a new confirmation nonce');
+});
+
+test('existing bindings route attach/setup/check to check and manual to manual without overwriting', testOptions, async t => {
+ const f = await initialized(t);
+ await connect(f, 'attach', double());
+ const existing = fs.readFileSync(f.bindingFile, 'utf8');
+ const established = binding(f, f.connection)!;
+ for (const action of ['attach', 'setup', 'check', 'manual'] as const) {
+  const host = double();
+  await connect(f, action, host);
+  assert.deepEqual(host.requests, [{source, profile, action: action === 'manual' ? 'manual' : 'check', expected: {salt: established.salt, identityDigest: established.identityDigest}}]);
+  assert.equal(fs.readFileSync(f.bindingFile, 'utf8'), existing);
+ }
+ const saved = path.join(f.directory, candidate);
+ fs.mkdirSync(saved, {mode: 0o700});
+ await denied(f.setup(saved), 'HOTEL_BROWSER_STATE_INVALID');
+ assert.equal(fs.readFileSync(f.bindingFile, 'utf8'), existing);
+ assert.equal(readJSON(f.settingsFile).browserSubdir, '.hotel-browser-chrome');
+});
+
+test('changed account proof or unexpected confirmation on a bound check never replaces the binding', testOptions, async t => {
+ const f = await initialized(t);
+ await connect(f, 'attach', double());
+ const existing = fs.readFileSync(f.bindingFile, 'utf8');
+ for (const changed of ['digest', 'salt', 'confirmation']) {
+  const host = double({run(request) {
+   const outcome = success(request);
+   if (outcome.status !== 'authenticated') throw new Error('expected authenticated');
+   return {...outcome, proof: {...outcome.proof, ...(changed === 'digest' ? {identityDigest: 'f'.repeat(64)} : changed === 'salt' ? {salt: 'f'.repeat(64)} : {})},
+    confirmation: changed === 'confirmation' ? 'f'.repeat(64) : null};
+  }});
+  await denied(connect(f, 'attach', host), 'UNEXPECTED_RESPONSE');
+  assert.equal(fs.readFileSync(f.bindingFile, 'utf8'), existing);
+ }
+});
+
+test('binding publication is exclusive even if another binding appears during the operation', testOptions, async t => {
+ const f = await initialized(t);
+ const competing = {version: 1, source, profile, extensionId: f.connection.extensionId, establishedAt: Date.now(), salt: 'a'.repeat(64), identityDigest: 'b'.repeat(64)};
+ const host = double({close: () => writeJSON(f.bindingFile, competing)});
+ await denied(connect(f, 'attach', host), 'HOTEL_BROWSER_STATE_INVALID');
+ assert.deepEqual(readJSON(f.bindingFile), competing);
+ assert.equal(fs.readdirSync(f.bridge).filter(name => name.startsWith('account.json.')).length, 0, 'failed exclusive publish removes its temporary file');
+});
+
+test('binding fields, private mode and symlink boundaries are checked before dispatch', testOptions, async t => {
+ const f = await initialized(t);
+ await connect(f, 'attach', double());
+ const original = readJSON(f.bindingFile);
+ const host = double();
+ for (const changed of [{source: 'ihg'}, {profile: 'other'}, {extensionId: 'a'.repeat(32)}, {version: 2}, {establishedAt: 0}, {establishedAt: 1.5},
+  {salt: 'short'}, {identityDigest: 'short'}, {rawIdentity: 'synthetic'}]) {
+  writeJSON(f.bindingFile, {...original, ...changed});
+  await denied(connect(f, 'check', host), 'HOTEL_BROWSER_STATE_INVALID');
+ }
+ writeJSON(f.bindingFile, original);
+ fs.chmodSync(f.bindingFile, 0o644);
+ await denied(connect(f, 'check', host), 'HOTEL_BROWSER_STATE_INVALID');
+ fs.chmodSync(f.bindingFile, 0o600);
+ const moved = path.join(f.root, 'saved-binding.json');
+ fs.renameSync(f.bindingFile, moved);
+ fs.symlinkSync(moved, f.bindingFile);
+ await denied(connect(f, 'check', host), 'HOTEL_BROWSER_STATE_INVALID');
+ assert.deepEqual(readJSON(moved), original);
+ assert.equal(host.connections.length, 0);
+});
+
+test('host and provider failures stay distinct, always close and never establish a binding', testOptions, async t => {
+ const f = await initialized(t);
+ for (const [reason, code] of [
+  ['connection-required', 'HOTEL_BROWSER_CONNECTION_REQUIRED'], ['update-required', 'HOTEL_BROWSER_UPDATE_REQUIRED'],
+  ['cancelled', 'LOGIN_CANCELLED'], ['timeout', 'LOGIN_TIMEOUT'], ['cleanup-failed', 'HOTEL_CLEANUP_FAILED'],
+ ] as const) {
+  const host = double({wait: () => {throw new HotelHostError(reason);}});
+  await denied(connect(f, 'attach', host), code);
+  assert.deepEqual(host.events, ['wait', 'close']);
+  assert.equal(fs.existsSync(f.bindingFile), false);
+ }
+ for (const [status, code] of [
+  ['signed-out', 'SIGNED_OUT'], ['identity-mismatch', 'IDENTITY_MISMATCH'], ['access-denied', 'ACCESS_DENIED'],
+  ['permission-required', 'HOTEL_BROWSER_PERMISSION_REQUIRED'], ['site-changed', 'SESSION_UNKNOWN'],
+  ['network-error', 'NETWORK_ERROR'], ['cleanup-failed', 'HOTEL_CLEANUP_FAILED'],
+ ] as const) {
+  const host = double({run: () => ({status})});
+  await denied(connect(f, 'attach', host), code);
+  assert.deepEqual(host.events, ['wait', 'run', 'close']);
+  assert.equal(fs.existsSync(f.bindingFile), false);
+ }
+});
+
+test('the exported binding reader rejects a public or symlinked connection root on its own', testOptions, async t => {
+ const f = await initialized(t);
+ await connect(f, 'attach', double());
+ const original = binding(f, f.connection);
+ assert.ok(original);
+ fs.chmodSync(f.bridge, 0o755);
+ assert.throws(() => binding(f, f.connection), error => error instanceof HotelError && error.code === 'HOTEL_BROWSER_STATE_INVALID');
+ fs.chmodSync(f.bridge, 0o700);
+ const moved = path.join(f.root, 'saved-bridge');
+ fs.renameSync(f.bridge, moved);
+ fs.symlinkSync(moved, f.bridge);
+ assert.throws(() => binding(f, f.connection), error => error instanceof HotelError && error.code === 'HOTEL_BROWSER_STATE_INVALID');
+ assert.deepEqual(readJSON(path.join(moved, 'account.json')), original);
+});
