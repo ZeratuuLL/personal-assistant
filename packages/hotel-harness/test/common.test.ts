@@ -1,0 +1,104 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {Page,BrowserContext} from 'playwright-core';
+import {hotelSourceCatalog,isHotelSource,type HotelSource} from '../src/sources.js';
+import {hotelProvider,hotelProviderAvailable} from '../src/providers/registry.js';
+import {Sessions} from '../src/session.js';
+import {hotelBinding,hotelBrowser} from '../src/account.js';
+import {newAccountCandidate,establishAccountBinding,isAccountSource} from '../../flight-harness/src/account-binding.js';
+import {cacheKey,roomCacheKey,renderHotels,validateHotelResult} from '../src/search.js';
+import {validateCashQuote,validateRooms,renderCashQuote} from '../src/quotes.js';
+import {hotelRecoveryInstalled} from '../src/credentials.js';
+import {withHotelRecovery} from '../src/recovery.js';
+import {withObservedHotelPage,waitForSessionState} from '../src/provider-session.js';
+import {HotelError} from '../src/errors.js';
+import type {CashQuote,HotelQuery,HotelResult} from '../src/types.js';
+
+const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:1};
+const partial:CashQuote={currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightly:180,refundable:true,taxesIncluded:'unverified',feesIncluded:'unverified',charges:[],feeInformation:[]};
+
+test('catalog validation and account bindings isolate the same profile across hotel sources',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-sources-'));
+ try{
+  const sessions=new Sessions(root),directories:string[]=[];
+  for(const source of Object.keys(hotelSourceCatalog) as HotelSource[]){
+   assert.equal(isHotelSource(source),true);assert.equal(isAccountSource(source),true);
+   const directory=sessions.ensure(source,'fixture');directories.push(directory);
+   const subdir=newAccountCandidate(directory);
+   establishAccountBinding(directory,source,'fixture',subdir,'synthetic-member',{passwordSubmitted:true,browserClosed:true});
+   assert.equal(hotelBinding(directory,'fixture',source).source,source);
+   assert.equal(hotelBrowser(directory,'fixture',undefined,source),path.join(directory,subdir));
+   assert.deepEqual(sessions.list(source),['fixture']);
+   const other=source==='ihg'?'hilton':'ihg';
+   assert.throws(()=>hotelBinding(directory,'fixture',other),{code:'PROFILE_MISMATCH'});
+   assert.notEqual(cacheKey({...query,source}),cacheKey({...query,source:other}));
+  }
+  assert.equal(new Set(directories).size,3);
+  for(const source of ['__proto__','constructor','bogus','../ihg']){assert.equal(isHotelSource(source),false);assert.equal(isAccountSource(source),false);assert.throws(()=>sessions.ensure(source,'fixture'));}
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('provider registry distinguishes a known pending adapter from invalid input',()=>{
+ assert.equal(hotelProvider('ihg').id,'ihg');
+ for(const source of ['hilton','marriott'] as const)if(!hotelProviderAvailable(source))assert.throws(()=>hotelProvider(source),{code:'PROVIDER_UNAVAILABLE'});
+ assert.throws(()=>hotelProvider('other'),{code:'INVALID_INPUT'});
+});
+
+test('hotel IDs cannot become room-cache path components and provenance remains part of the key',()=>{
+ const key=roomCacheKey(query,'account-a','../../provider/hotel?x=1');
+ assert.match(key,/^[a-f0-9]{64}-[a-f0-9]{64}$/);
+ assert.notEqual(key,roomCacheKey(query,'account-b','../../provider/hotel?x=1'));
+ assert.notEqual(key,roomCacheKey({...query,source:'hilton'},'account-a','../../provider/hotel?x=1'));
+});
+
+test('unknown price components remain unverified; missing amounts, currency and cancellation evidence fail',()=>{
+ validateCashQuote(partial,'USD',true);
+ const text=renderCashQuote(partial);
+ assert.match(text,/USD 180.00\/night as displayed/);assert.match(text,/taxes unverified; fees unverified/);assert.match(text,/final total with taxes\/fees unverified/);
+ assert.doesNotMatch(text,/\b0\.00\b|including fees/);
+ assert.match(renderCashQuote({...partial,averageNightly:undefined,stayTotalWithTaxes:400,taxesIncluded:'included',feesIncluded:'included'}),/^USD 400.00 total/);
+ for(const quote of [{...partial,averageNightly:undefined},{...partial,averageNightly:NaN},{...partial,currency:'EUR'},{...partial,refundable:undefined},{...partial,taxesIncluded:undefined}])assert.throws(()=>validateCashQuote(quote as CashQuote,'USD',true),{code:'SITE_CHANGED'});
+ assert.throws(()=>validateRooms([{code:'KING',name:'King',description:'',currency:'USD',cashNonRefundable:partial}]),{code:'SITE_CHANGED'});
+});
+
+test('rendering keeps provider coverage and fee inclusion separate from unknown amounts',()=>{
+ const quote:CashQuote={...partial,charges:[{name:'Resort fee',kind:'FEE',includedInStayTotal:'unverified',rules:[]}],feeInformation:[{name:'Resort fee',description:'Resort fee paid at hotel',values:[]}]};
+ const result:HotelResult={version:4,query:{...query,source:'hilton'},capturedAt:'2026-09-12T00:00:00Z',cached:false,coverage:'Listing limited to the first page.',hotels:[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',availability:'OPEN',priceBasis:'unverified',rooms:[{code:'KING',name:'King',description:'',currency:'USD',cashRefundable:quote,coverage:'Offers with unknown cancellation were omitted.'}],roomsCoverage:'Some rates were unavailable.',pointsChecked:false}]};
+ const text=renderHotels(result,{});
+ assert.match(text,/^Hilton \|/);assert.match(text,/Listing limited to the first page/);assert.match(text,/Offers with unknown cancellation were omitted/);assert.match(text,/Resort fee: amount unverified, total inclusion unverified/);assert.match(text,/Points: availability unverified/);assert.doesNotMatch(text,/IHG|already included/);
+ validateHotelResult(result,result.query);
+ assert.throws(()=>validateHotelResult(result,{...result.query,adults:2}),{code:'SITE_CHANGED'});
+ assert.throws(()=>validateHotelResult(result,{...result.query,source:'marriott'}),{code:'SITE_CHANGED'});
+});
+
+test('recovery support uses the installed manifest independently for each enrolled source',()=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-manifest-')),file=path.join(root,'manifest.json');
+ try{
+  fs.writeFileSync(file,JSON.stringify({sources:['ihg','hilton','marriott'],recovery:['ihg']}));
+  assert.equal(hotelRecoveryInstalled('ihg',file),true);assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),false);
+  fs.writeFileSync(file,JSON.stringify({recovery:['hilton','marriott']}));
+  assert.equal(hotelRecoveryInstalled('hilton',file),true);assert.equal(hotelRecoveryInstalled('marriott',file),true);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('each selected source gets one recovery attempt and never recovers access denial',async()=>{
+ for(const source of ['ihg','hilton','marriott'] as const){
+  let calls=0,recoveries=0;
+  assert.equal(await withHotelRecovery(source,'fixture',async()=>{if(!calls++)throw new HotelError('SIGNED_OUT');return source;},async()=>{recoveries++;}),source);
+  assert.equal(calls,2);assert.equal(recoveries,1);
+  await assert.rejects(withHotelRecovery(source,'fixture',async()=>{throw new HotelError('ACCESS_DENIED');},async()=>{recoveries++;}),{code:'ACCESS_DENIED'});
+  assert.equal(recoveries,1);
+ }
+});
+
+test('response observer starts before navigation and always cleans up; body access denial propagates',async()=>{
+ const events:string[]=[],page={} as Page;
+ const provider={observePage:()=>{events.push('observe');return()=>{events.push('cleanup');};}};
+ await assert.rejects(withObservedHotelPage(provider,page,async()=>{events.push('navigate');throw new HotelError('ACCESS_DENIED');}),{code:'ACCESS_DENIED'});
+ assert.deepEqual(events,['observe','navigate','cleanup']);
+ const context={on(){},off(){},pages:()=>[{isClosed:()=>false}]} as unknown as BrowserContext;
+ await assert.rejects(waitForSessionState(async()=>{throw new HotelError('ACCESS_DENIED');},context,false,100,1),{code:'ACCESS_DENIED'});
+});

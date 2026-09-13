@@ -1,28 +1,8 @@
-import type {HotelQuery} from './search.js';
-import {HotelError} from './session.js';
+import type {HotelQuery} from './types.js';
+import {HotelError} from './errors.js';
 
-export interface FeeInformation {
-  name: string; description?: string; frequency?: string; unit?: string;
-  computation?: string; values: string[]; currency?: string; paidAtHotel?: boolean;
-}
-export interface Charge {
-  name: string; kind: 'FEE'|'TAX'; stayAmount: number;
-  includedInBase: boolean; includedInStayTotal: true; rules: FeeInformation[];
-}
-export interface CashQuote {
-  rateCode: string; rateName: string; averageNightlyBase: number; averageNightlyWithFees: number;
-  averageNightlyWithTaxes: number; stayTotalWithTaxes: number; refundable: boolean;
-  memberRate: boolean; charges: Charge[]; cancellation?: string; cancellationDeadline?: string;
-}
-export interface PointsQuote {
-  rateCode: string; rateName: string; totalPoints: number; averageNightlyPoints: number;
-  refundable?: boolean; cancellation?: string; cancellationDeadline?: string;
-  additionalCashCharges: 'unverified'; feeInformation: FeeInformation[];
-}
-export interface RoomOption {
-  code: string; name: string; description: string; currency: string;
-  cashRefundable?: CashQuote; cashNonRefundable?: CashQuote; points?: PointsQuote;
-}
+export type {FeeInformation, Charge, CashQuote, PointsQuote, RoomOption} from './types.js';
+import type {FeeInformation, Charge, CashQuote, RoomOption} from './types.js';
 function money(value: unknown): number {
   if ((typeof value !== 'string' && typeof value !== 'number') || !/^\d+(?:\.\d+)?$/.test(String(value)) || !Number.isFinite(Number(value))) throw new HotelError('SITE_CHANGED');
   return Number(value);
@@ -99,9 +79,9 @@ export function parseRooms(payload: any, hotelCode: string, query: HotelQuery): 
         withFees=Math.round((base+fees/nights)*100)/100;
       }
       if(Math.abs(stay-afterTax*nights)>0.02*nights||withFees<base||afterTax+0.02<withFees)throw new HotelError('SITE_CHANGED');
-      const quote:CashQuote={rateCode:offer.ratePlanCode,rateName,averageNightlyBase:base,averageNightlyWithFees:withFees,averageNightlyWithTaxes:afterTax,stayTotalWithTaxes:stay,charges:charges(total,definitions),memberRate:plan.isLoyaltyIdRequired===true,refundable,cancellation,cancellationDeadline};
+      const quote:CashQuote={currency:hotel.propertyCurrency,taxesIncluded:'included',feesIncluded:'included',feeInformation:definitions.filter(d=>d.otaCodeType==='FEE'||d.parentTaxIds?.length).map(feeInformation),rateCode:offer.ratePlanCode,rateName,averageNightlyBase:base,averageNightlyWithFees:withFees,averageNightlyWithTaxes:afterTax,stayTotalWithTaxes:stay,charges:charges(total,definitions),memberRate:plan.isLoyaltyIdRequired===true,refundable,cancellation,cancellationDeadline};
       const key=refundable?'cashRefundable':'cashNonRefundable';
-      if(!room[key]||stay<room[key]!.stayTotalWithTaxes)room[key]=quote;
+      if(!room[key]||stay<(room[key]!.stayTotalWithTaxes??Infinity))room[key]=quote;
     }
     rooms.set(room.code,room);
   }

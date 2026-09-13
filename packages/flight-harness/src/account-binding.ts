@@ -2,8 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomBytes, randomUUID, timingSafeEqual} from 'node:crypto';
 import {FlightError} from './errors.js';
-import type {SourceName} from './sources.js';
-export type AccountSource=SourceName|'ihg';
+import {sourceCatalog, type SourceName} from './sources.js';
+import {isHotelSource, type HotelSource} from '../../hotel-harness/src/sources.js';
+export type AccountSource=SourceName|HotelSource;
+export function isAccountSource(value:unknown):value is AccountSource {
+  return typeof value==='string'&&(Object.hasOwn(sourceCatalog,value)||isHotelSource(value));
+}
 
 export interface AccountBinding {
   version:1; source:AccountSource; profile:string; salt:string; identityDigest:string;
@@ -14,7 +18,7 @@ const subdirPattern=/^\.account-session-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f
 const keys=['browserSubdir','establishedAt','identityDigest','profile','salt','source','version'];
 const invalid=():never=>{throw new FlightError('ACCOUNT_BINDING_INVALID');};
 export function validAccountBinding(value:unknown,source:AccountSource,profile:string):value is AccountBinding {
-  if(!value||typeof value!=='object'||Array.isArray(value))return false;
+  if(!isAccountSource(source)||!value||typeof value!=='object'||Array.isArray(value))return false;
   const v=value as AccountBinding;
   return JSON.stringify(Object.keys(v).sort())===JSON.stringify(keys) && v.version===1 && v.source===source && v.profile===profile &&
     typeof v.salt==='string' && /^[a-f0-9]{64}$/.test(v.salt) && typeof v.identityDigest==='string' && /^[a-f0-9]{64}$/.test(v.identityDigest) &&
@@ -29,6 +33,7 @@ export function accountBrowserDirectory(directory:string,subdir:string):string {
   return selected;
 }
 export function readAccountBinding(directory:string,source:AccountSource,profile:string):AccountBinding|undefined {
+  if(!isAccountSource(source))return invalid();
   let fd:number|undefined;
   try {
     try {fd=fs.openSync(path.join(directory,filename),fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);}

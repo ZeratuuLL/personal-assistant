@@ -1,5 +1,5 @@
 import type {Page} from 'playwright-core';
-import {HotelError} from './session.js';
+import {HotelError} from './errors.js';
 
 export function displayDate(iso: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || !Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0,10) !== iso) throw new HotelError('INVALID_SEARCH');

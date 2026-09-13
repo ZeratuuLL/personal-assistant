@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {callCredentialHelper,CredentialClientError,type HelperOperation,type HelperResult} from '../../credential-client/src/client.js';
 import {Sessions} from './session.js';
+import {isHotelSource, type HotelSource} from './sources.js';
 import {HotelError} from './errors.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 
@@ -15,17 +16,26 @@ export function helperFailure(result:HelperResult):never{
   } as const;
   throw new HotelError(code[result as keyof typeof code]??'UNEXPECTED_RESPONSE');
 }
-export function ihgRecoveryInstalled():boolean{
-  const file=path.join(os.userInfo().homedir,'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
+export function hotelRecoveryInstalled(source:HotelSource,manifestFile?:string):boolean{
+  const file=manifestFile??path.join(os.userInfo().homedir,'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
   try{const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return false;
-    const manifest=JSON.parse(fs.readFileSync(file,'utf8'));return Array.isArray(manifest.recovery)&&manifest.recovery.includes('ihg');
+    const manifest=JSON.parse(fs.readFileSync(file,'utf8'));return Array.isArray(manifest.recovery)&&manifest.recovery.includes(source);
   }catch{return false;}
 }
-export async function hotelCredentials(operation:HelperOperation,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void):Promise<HelperResult>{
-  const directory=new Sessions().ensure('ihg',profile);
-  if(operation==='recover'&&!ihgRecoveryInstalled())throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE');
+// Legacy IHG form retained for existing direct consumers. CLI always passes source.
+export function ihgRecoveryInstalled():boolean{return hotelRecoveryInstalled('ihg');}
+export function hotelCredentials(operation:HelperOperation,source:HotelSource,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void):Promise<HelperResult>;
+export function hotelCredentials(operation:HelperOperation,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void):Promise<HelperResult>;
+export async function hotelCredentials(operation:HelperOperation,sourceOrProfile:string,profileOrVerification?:string|(()=>void),verificationOrEvidence?:(()=>void)|((events:RecoveryEvent[])=>void),evidence?:(events:RecoveryEvent[])=>void):Promise<HelperResult>{
+  const explicit=typeof profileOrVerification==='string';
+  const source=explicit?sourceOrProfile:'ihg', profile=explicit?profileOrVerification:sourceOrProfile;
+  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
+  const onVerification=(explicit?verificationOrEvidence:profileOrVerification) as (()=>void)|undefined;
+  const onEvidence=(explicit?evidence:verificationOrEvidence) as ((events:RecoveryEvent[])=>void)|undefined;
+  const directory=new Sessions().ensure(source,profile);
+  if(operation==='recover'&&!hotelRecoveryInstalled(source))throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE');
   try{
-    const result=await callCredentialHelper(operation,'ihg',profile,directory,onVerification,onEvidence);
+    const result=await callCredentialHelper(operation,source,profile,directory,onVerification,onEvidence);
     if(result==='authenticated'||result==='enrolled'||operation==='status'&&result==='not-enrolled')return result;
     return helperFailure(result);
   }catch(error){

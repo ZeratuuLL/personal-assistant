@@ -1,6 +1,10 @@
 import {verifyHotelAccount,hotelBinding} from './account.js';
 import {accountBrowserDirectory,newAccountCandidate,readAccountBinding,establishAccountBinding} from '../../flight-harness/src/account-binding.js';
-import {readIhgIdentity} from './identity.js';
+import {hotelProvider} from './providers/registry.js';
+import type {HotelAdapter} from './providers/provider.js';
+import {hotelSourceCatalog,isHotelSource} from './sources.js';
+import type {Page,BrowserContext} from 'playwright-core';
+import {waitForSessionState} from './provider-session.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -13,12 +17,11 @@ export {launchBrowser,closeBrowser,workingPage,withWorkingPage,browserOptions,re
 import {hasCleanSession} from './quiet-session.js';
 
 export const profilesRoot=path.join(os.userInfo().homedir,'Library','Application Support','Personal Assistant','browser-profiles');
-import {homeURL,waitForSession} from './ihg-session.js';
 export {homeURL,sessionState,waitForSession,type SessionState} from './ihg-session.js';
 export {HotelError} from './errors.js';
 import {HotelError} from './errors.js';
 export function validate(source: string | undefined, profile: string | undefined): asserts profile is string {
-  if (source !== 'ihg' || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) throw new HotelError('INVALID_INPUT');
+  if (!isHotelSource(source) || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) throw new HotelError('INVALID_INPUT');
 }
 export class Sessions {
   constructor(readonly root = profilesRoot) {}
@@ -50,7 +53,7 @@ export class Sessions {
     return directory;
   }
   list(source: string): string[] {
-    if (source !== 'ihg') throw new HotelError('INVALID_INPUT');
+    if (!isHotelSource(source)) throw new HotelError('INVALID_INPUT');
     const directory = path.join(this.root, source);
     this.safe(directory);
     if (!fs.existsSync(directory)) return [];
@@ -67,14 +70,18 @@ export class Sessions {
 }
 export async function connect(source: string, profile: string, login: boolean,
   store = new Sessions(), headed = false, background = resolveBackground(headed), clearSavedTabs = false): Promise<void> {
+  validate(source,profile);
+  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
+  const provider=hotelProvider(source),label=hotelSourceCatalog[source].label;
   if(clearSavedTabs && !login)throw new HotelError('INVALID_INPUT');
   await store.locked(source, profile, async directory => {
-    const expected=login?readAccountBinding(directory,'ihg',profile):hotelBinding(directory,profile);
+    const expected=login?readAccountBinding(directory,source,profile):hotelBinding(directory,profile,source);
     const subdir=login?(expected?.browserSubdir??newAccountCandidate(directory)):expected!.browserSubdir;
     const selected=accountBrowserDirectory(directory,subdir);
     if(background && !login)requireCleanSession(selected);
     let identity:string|null=null;
     const context = await launchBrowser(selected, !(login || headed),!login && background);
+    let stopObserving:(()=>void)|undefined;
     let closeOwned:(()=>Promise<void>) | undefined;
     let interrupted = false;
     const interrupt = () => { interrupted = true; void closeBrowser(context).catch(()=>{process.exitCode=1;}); };
@@ -87,6 +94,7 @@ export async function connect(source: string, profile: string, login: boolean,
       const blank=login ? startupPages.get(context) ?? (startup.length===1 && ['about:blank','chrome://newtab/','chrome://new-tab-page/'].includes(startup[0]!.url()) ? startup[0] : undefined) : undefined;
       const page = blank ?? await workingPage(context);
       closeOwned=ownPage(page);
+      stopObserving=provider.observePage?.(page);
       if(clearSavedTabs){
         // Explicit setup action only. Keep our login tab open while closing the
         // old session, so Chrome cannot trigger another zero-window restore.
@@ -99,30 +107,34 @@ export async function connect(source: string, profile: string, login: boolean,
           if(Date.now()>deadline)throw new HotelError('BROWSER_ERROR');
           await new Promise(resolve=>setTimeout(resolve,100));
         }
-        console.error(`Cleared saved tabs in the dedicated IHG ${profile} profile; browser login data was preserved.`);
+        console.error(`Cleared saved tabs in the dedicated ${label} ${profile} profile; browser login data was preserved.`);
       }
       if (login || headed) {
         await page.bringToFront();
-        console.error(`Opening IHG in the dedicated ${profile} browser…`);
+        console.error(`Opening ${label} in the dedicated ${profile} browser…`);
       }
-      const response = await page.goto(homeURL, {waitUntil: 'domcontentloaded', timeout: 45000})
+      const response = await page.goto(login?provider.loginURL:provider.homeURL, {waitUntil: 'domcontentloaded', timeout: 45000})
         .catch(() => {throw new HotelError(interrupted || page.isClosed() ? 'BROWSER_CLOSED' : 'NETWORK_ERROR');});
-      if (login || headed) console.error(`IHG navigation completed: HTTP ${response?.status() ?? 'unknown'}. Checking visible account controls…`);
+      if (login || headed) console.error(`${label} navigation completed: HTTP ${response?.status() ?? 'unknown'}. Checking visible account controls…`);
       if (response?.status() === 403 || response?.status() === 429) throw new HotelError('ACCESS_DENIED');
       if (response && response.status() >= 500) throw new HotelError('NETWORK_ERROR');
       if (login) console.error('Complete sign-in when ready; there is no login time limit. Leave the window open until verification finishes, or close the login tab to cancel.');
-      await waitForSession(context, login, undefined, 500, page);
-      if(login){identity=await readIhgIdentity(page);if(!identity)throw new HotelError("IDENTITY_UNVERIFIED");if(expected)await verifyHotelAccount(page,directory,profile);}
-      else await verifyHotelAccount(page,directory,profile);
+      await waitForHotelSession(provider,context, login, undefined, 500, page);
+      if(login){identity=await provider.readIdentity(page);if(!identity)throw new HotelError("IDENTITY_UNVERIFIED");if(expected)await verifyHotelAccount(page,directory,profile,undefined,source);}
+      else await verifyHotelAccount(page,directory,profile,undefined,source);
     } finally {
-      process.removeListener('SIGINT', interrupt);
-      process.removeListener('SIGTERM', interrupt);
-      // Close only our tab before shutting down the browser process we launched.
-      // Other restored tabs remain part of the saved Chrome session.
-      await closeOwned?.();
-      await closeBrowser(context);
+      try{stopObserving?.();}finally{
+        process.removeListener('SIGINT', interrupt);
+        process.removeListener('SIGTERM', interrupt);
+        // Close only our tab, then the launched browser even if cleanup fails.
+        try{await closeOwned?.();}finally{await closeBrowser(context);}
+      }
     }
-    if(login && identity && !expected)establishAccountBinding(directory,'ihg',profile,subdir,identity,{passwordSubmitted:false,browserClosed:true,humanEnrollment:{freshCandidate:!expected,handoffRequested:true}},expected);
+    if(login && identity && !expected)establishAccountBinding(directory,source,profile,subdir,identity,{passwordSubmitted:false,browserClosed:true,humanEnrollment:{freshCandidate:!expected,handoffRequested:true}},expected);
     if(login && !hasCleanSession(selected))throw new HotelError('SAVED_TABS_PRESENT');
   });
+}
+
+export async function waitForHotelSession(provider:HotelAdapter,context:BrowserContext,login:boolean,timeoutMs?:number,intervalMs=500,ownedPage?:Page):Promise<void> {
+  return waitForSessionState(page=>provider.sessionState(page),context,login,timeoutMs,intervalMs,ownedPage);
 }

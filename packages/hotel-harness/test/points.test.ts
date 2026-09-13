@@ -29,7 +29,7 @@ test('an empty points response requires the exact message in the pressed Points 
  }finally{await browser.close();}
 });
 test('partial points failure stays explicit while confirmed absence can be reported',()=>{
- const result:HotelResult={version:3,query:{source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:1},capturedAt:'2026-09-12T22:00:00Z',coverage:'fixture',cached:false,
+ const result:HotelResult={version:4,query:{source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:1},capturedAt:'2026-09-12T22:00:00Z',coverage:'fixture',cached:false,
  hotels:[{code:'TEST1',name:'Fixture',address:'',brand:'Holiday Inn',currency:'USD',availability:'OPEN',priceBasis:'unverified',rooms:[room],pointsChecked:false,pointsError:'POINTS_DATA_UNVERIFIED'}]};
  assert.match(renderHotels(result,{}),/Points: availability unverified/);
  assert.doesNotMatch(renderHotels(result,{}),/no reward-night offer/);
