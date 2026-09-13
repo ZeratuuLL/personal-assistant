@@ -1,6 +1,6 @@
 # Route planning tool — combined plan and reference spec
 
-Revision: D2. Status: implemented locally and source-reviewed; live acceptance pending.
+Revision: D2. Status: implemented locally and source-reviewed; three live retrieval scenarios passed.
 Date: 2026-09-13 UTC. Supersedes research revision C because the user explicitly
 included driving arrive-by and authorized implementation in a separate worktree.
 
@@ -283,7 +283,7 @@ Codex critique, acknowledged the fixed-point-first correction, and found no
 remaining material blocker. The independent Codex planner explicitly aligned with
 exact D2 and confirmed all three requested corrections. Parent Codex also aligns.
 Both planning sessions completed successfully; no source files were modified by
-reviewers. Live provider acceptance remains pending.
+reviewers. Live provider acceptance was pending at planning completion.
 
 ## Implementation and acceptance evidence
 
@@ -303,12 +303,11 @@ Normal execution approval resolved the environment's initial uv-cache restrictio
 No browser, credential improvisation or mock provider was used in this acceptance.
 The interface was judged clear. This is a PASS for missing-key fallback only.
 
-Live route retrieval is BLOCKED pending user-owned Google Maps API-key enrollment.
-No distance, traffic prediction, transit itinerary or recommended departure has
-passed real-provider acceptance. After secure enrollment, repeat both ordinary
-commands with an appropriate future date, and also exercise current driving.
-Raw commands/output/latency and session metadata remain in local scratch. Feature
-completion and production-readiness claims remain withheld while this gate is open.
+At the initial acceptance attempt, live route retrieval was blocked pending
+user-owned Google Maps API-key enrollment. No distance, traffic prediction,
+transit itinerary or recommended departure had passed real-provider acceptance.
+The follow-up after enrollment is recorded below. Raw commands/output/latency and
+session metadata remain in local scratch; the tool stores no route-response cache.
 
 The final HTTP boundary enforces the operation deadline during socket/TLS reads,
 slow raw/compressed streams and DNS. DNS runs in a short-lived process receiving
@@ -328,8 +327,8 @@ partial data while withholding deadline confidence, with a CLI regression. A new
 fresh consumer ran the ordinary current-drive request using named Places queries;
 it returned the expected setup_required response in about 0.113 seconds after
 normal execution approval. This covers input/setup fallback only: no Places request
-can execute before key enrollment. Comparison, arrive-by and current-drive retrieval
-all remain blocked until a key is enrolled and the actual calls are repeated.
+can execute before key enrollment. At that point comparison, arrive-by and
+current-drive retrieval remained blocked until enrollment and repeated actual calls.
 
 Parent review additionally reproduced malformed transit vehicle metadata raising an
 unhandled TypeError, which could discard another mode's successful response. Strict
@@ -351,6 +350,48 @@ This record-only update does not change the reviewed runtime or test code.
 No PR exists and no source was published. Publishing remains pending explicit
 permission after automatic approval review rejected the remote push. A future PR
 must receive the required post-creation review for its exact head and spec revision.
-No native Keychain enrollment or Google API retrieval has been live-tested. After
-the user enrolls a suitable key through the documented hidden prompt, repeat all
-three fresh-consumer route scenarios before declaring the feature complete.
+At that review, native Keychain enrollment and Google API retrieval had not been
+live-tested; the required post-enrollment follow-up is recorded below.
+
+## Live acceptance after key enrollment
+
+On 2026-09-13, the user reported enrollment, and the ordinary auth-status command
+confirmed that the device Keychain key was readable without exposing its value.
+A fresh independent consumer read only the skill and tool guide, then used the
+documented CLI for all three required scenarios with actual Google responses.
+All commands completed with exit 0. No source changes, alternate provider, mock
+data, credential changes or endpoint guesses were needed. The initial uv-cache
+sandbox restriction was resolved through normal execution approval for the same
+ordinary command.
+
+| Scenario | Observed result | HTTP attempts |
+| --- | --- | --- |
+| Current driving, named Space Needle to named SEA | Both Places resolved; drive ok; 22.1 km road, 19.4 km approximate straight-line, 20.7-minute traffic estimate | 3: two Places, one drive |
+| Full-address comparison, September 14 at 08:00 PDT; 09:15 deadline, 10-minute buffer | Both modes ok; drive arrives 08:23:15, rail-preferred transit 09:02:52; both meet the 09:05 cutoff | 4: two Geocoding, one drive, one transit |
+| Same full addresses, September 14 arrival by 09:00 PDT, 15-minute buffer | verified_candidate: depart 08:20, estimated arrival 08:44:20; explicit requery matches and meets the 08:45 cutoff by 40 seconds | 7: two Geocoding, five drive |
+
+Source: [Google Maps](https://maps.google.com/). The comparison and arrive-by calls
+reported 1.206 and 0.761 seconds of operation time, respectively, with no retries.
+Those times exclude orchestration/approval overhead and are observations, not a
+latency guarantee. The current plain-text call did not expose an exact operation
+elapsed time, so no precise latency claim is made for it.
+
+Parent independently checked UTC/PDT conversions, buffer cutoffs, per-mode
+feasibility, transit readiness versus waiting/journey time, and the exact driving
+verification sample. Transit elapsed from 08:00 readiness was 62m52s, including
+7m38s initial waiting; the derived journey was 55m14s. Its one-second difference
+from provider duration was visible, without changing the arrival or cutoff check.
+The named airport and literal street-address inputs resolved to different provider
+points; results retain their respective resolved endpoints. These tests do not
+establish airport-terminal access, regional coverage, strict rail-only behavior,
+live transit delays, a globally latest departure, or guaranteed arrival.
+
+The three required live retrieval gates are passed. Claude Code independently
+cross-checked the actual consumer evidence against D2, re-derived the timing and
+buffer arithmetic, and verified the checked-departure search trace. Verdict:
+all three scenarios PASS, with no blocking discrepancies. This acceptance applies
+to execution head `7cae277976291495e887e3168981febd7f030114`. Runtime and tests
+remain unchanged from source-reviewed head `97c3d9238e849ac7f5c0a4ce93b7fc75b5b755ee`;
+the prior source approval and 86-test regression result still apply. This final
+record-only update changes no runtime, test or skill behavior. Publication and
+post-PR review remain separate pending steps as recorded above.
