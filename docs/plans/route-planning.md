@@ -1,6 +1,6 @@
 # Route planning tool — combined plan and reference spec
 
-Revision: D2. Status: jointly aligned; implementation authorized, live acceptance pending.
+Revision: D2. Status: implemented locally and source-reviewed; live acceptance pending.
 Date: 2026-09-13 UTC. Supersedes research revision C because the user explicitly
 included driving arrive-by and authorized implementation in a separate worktree.
 
@@ -338,3 +338,19 @@ regressions retain the other mode and validate overnight transit timing. The HTT
 private hook now rejects unverified dependency versions before constructing the
 transport; supported versions match uv.lock. Source-level corrections stay within
 D2; the degraded/partial wording resolves the review's status-contract ambiguity.
+
+Final local review record (2026-09-13 UTC): Claude Code reviewed source head
+`97c3d9238e849ac7f5c0a4ce93b7fc75b5b755ee` against base
+`2402657accf7e1642890459061f3fe95acfd634f` and spec D2. Verdict: source-review
+approved, with no remaining blocking source findings. The reviewer inspected the
+actual fixes and regressions, confirmed all six reported resolutions, and retained
+the live-acceptance blocker. The full suite passed: 86 tests, including real
+loopback network and resolver-process checks; diff whitespace checks passed.
+This record-only update does not change the reviewed runtime or test code.
+
+No PR exists and no source was published. Publishing remains pending explicit
+permission after automatic approval review rejected the remote push. A future PR
+must receive the required post-creation review for its exact head and spec revision.
+No native Keychain enrollment or Google API retrieval has been live-tested. After
+the user enrolls a suitable key through the documented hidden prompt, repeat all
+three fresh-consumer route scenarios before declaring the feature complete.
