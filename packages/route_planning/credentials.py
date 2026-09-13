@@ -20,8 +20,8 @@ def _status_error(status: int, operation: str) -> RouteError:
     if status == ERR_NOT_FOUND and operation == "read":
         return RouteError("setup_required", "No Google Maps API key is enrolled. Run bin/route-plan auth enroll in a terminal.")
     errors = {
-        -25308: ("keychain_interaction_required", "Keychain needs authorization or unlocking. Run bin/route-plan auth enroll interactively, then retry."),
-        -25293: ("keychain_access_denied", "Keychain denied this process access. Review the item's Keychain access permissions or run bin/route-plan auth enroll interactively."),
+        -25308: ("keychain_interaction_required", "Keychain needs authorization or unlocking. Unlock your login Keychain in Keychain Access and review this process's access to the saved item, then retry."),
+        -25293: ("keychain_access_denied", "Keychain denied this process access. Open Keychain Access and review this process's permissions for the saved item, then retry."),
         -128: ("keychain_cancelled", "Keychain authorization was cancelled; run bin/route-plan auth enroll when ready."),
         -25291: ("keychain_unavailable", "macOS Keychain is unavailable. Sign in to a macOS desktop session and retry."),
         -25299: ("keychain_conflict", "The Keychain item changed during enrollment; retry bin/route-plan auth enroll."),

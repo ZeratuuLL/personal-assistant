@@ -1,6 +1,10 @@
 """Boundary regressions use only synthetic responses, never provider credentials."""
 from datetime import datetime, timedelta, timezone
+import gzip
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -284,6 +288,68 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(18, summary["total_attempts"])
         self.assertEqual("Compute Routes Essentials", summary["by_category"]["transit"]["expected_sku"])
         self.assertEqual("Compute Routes Pro", summary["by_category"]["drive"]["expected_sku"])
+
+    def test_candidate_clarification_keeps_safe_attributions(self):
+        client = self.make_client(lambda _: httpx.Response(200, json={"places": [
+            place(attributions=[{"displayName": "Venue source", "uri": "https://example.com/credit"}]),
+            place(id="second", attributions=[{"displayName": "Other source", "uri": "javascript:bad"}])]}))
+        error = self.assert_error("needs_clarification", client.resolve, {"query": "Needle"})
+        self.assertEqual([{"displayName": "Venue source", "uri": "https://example.com/credit"}],
+                         error.details["candidates"][0]["attributions"])
+        self.assertEqual([{"displayName": "Other source"}], error.details["candidates"][1]["attributions"])
+
+    def test_raw_chunk_deadline_before_compression_yields_data(self):
+        class Trickle(httpx.SyncByteStream):
+            def __iter__(stream):
+                for byte in gzip.compress(b"{}"):
+                    self.clock.value += 1
+                    yield bytes([byte])
+        client = self.make_client(lambda _: httpx.Response(200, stream=Trickle(), headers={"content-encoding": "gzip"}), deadline_seconds=3)
+        self.assert_error("deadline_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
+        self.assertEqual(3, self.clock.value)
+        self.assertEqual(1, self.budget.attempts_for("drive"))
+
+    def test_real_local_http_header_and_body_trickles_obey_total_deadline(self):
+        # Real sockets + the locked httpcore parser exercise the backend hook.
+        # Only loopback is used; no Google endpoint or credential is contacted.
+        for stage in ("headers", "body"):
+            with self.subTest(stage=stage):
+                class SlowHandler(BaseHTTPRequestHandler):
+                    def log_message(handler, *_):
+                        pass
+
+                    def do_POST(handler):
+                        handler.rfile.read(int(handler.headers.get("Content-Length", "0")))
+                        header = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n"
+                        try:
+                            if stage == "headers":
+                                for byte in header:
+                                    handler.connection.sendall(bytes([byte]))
+                                    time.sleep(0.02)
+                            else:
+                                handler.connection.sendall(header)
+                                for _ in range(100):
+                                    handler.connection.sendall(b" ")
+                                    time.sleep(0.02)
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            pass
+
+                server = ThreadingHTTPServer(("127.0.0.1", 0), SlowHandler)
+                serving = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+                serving.start()
+                try:
+                    budget = Budget(deadline_seconds=0.18)
+                    with GoogleClient("synthetic-unit-test-secret", budget=budget) as client:
+                        start = time.monotonic()
+                        with patch("packages.route_planning.client.ROUTES_URL", f"http://127.0.0.1:{server.server_port}/route"):
+                            self.assert_error("deadline_exceeded", client.compute, ENDPOINT, ENDPOINT, "drive")
+                        elapsed = time.monotonic() - start
+                    self.assertLess(elapsed, 0.8, "A slow stream must not keep resetting the total deadline")
+                    self.assertEqual(1, budget.attempts_for("drive"))
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    serving.join(timeout=1)
 
     def test_environment_proxies_disabled(self):
         with patch("packages.route_planning.client.httpx.Client") as constructor:

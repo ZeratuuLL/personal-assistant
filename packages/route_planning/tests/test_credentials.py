@@ -88,7 +88,10 @@ class CredentialsTests(unittest.TestCase):
                              (-26275, "keychain_invalid_item"), (-11111, "keychain_error")):
             binding = self.fake()
             binding.read_status = status
-            self.assert_error(code, credentials.get_key)
+            error = self.assert_error(code, credentials.get_key)
+            if status in (-25308, -25293):
+                self.assertIn("Keychain Access", error.message)
+                self.assertNotIn("auth enroll", error.message)
             self.assertTrue(binding.allowed)
 
     def test_restore_after_unexpected_exception(self):

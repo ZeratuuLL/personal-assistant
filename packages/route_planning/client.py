@@ -74,6 +74,90 @@ class Budget:
                 "retries": self.retries, "elapsed_seconds": round(max(0, self.clock() - self.started), 3)}
 
 
+class _DeadlineNetworkStream:
+    """Recompute the timeout before each socket operation, including headers."""
+    def __init__(self, stream, budget):
+        self.stream, self.budget = stream, budget
+
+    def _timeout(self, timeout):
+        return min(10, self.budget.remaining(), timeout if timeout is not None else 10)
+
+    def read(self, max_bytes, timeout=None):
+        data = self.stream.read(max_bytes, timeout=self._timeout(timeout))
+        self.budget.check()
+        return data
+
+    def write(self, buffer, timeout=None):
+        self.stream.write(buffer, timeout=self._timeout(timeout))
+        self.budget.check()
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        stream = self.stream.start_tls(ssl_context, server_hostname=server_hostname, timeout=self._timeout(timeout))
+        self.budget.check()
+        return _DeadlineNetworkStream(stream, self.budget)
+
+    def get_extra_info(self, info):
+        return self.stream.get_extra_info(info)
+
+    def close(self):
+        self.stream.close()
+
+
+class _DeadlineNetworkBackend:
+    def __init__(self, backend, budget):
+        self.backend, self.budget = backend, budget
+
+    def _connect(self, operation, **kwargs):
+        kwargs["timeout"] = min(10, self.budget.remaining(), kwargs.get("timeout") or 10)
+        stream = operation(**kwargs)
+        try:
+            self.budget.check()
+        except RouteError:
+            stream.close()
+            raise
+        return _DeadlineNetworkStream(stream, self.budget)
+
+    def connect_tcp(self, **kwargs):
+        return self._connect(self.backend.connect_tcp, **kwargs)
+
+    def connect_unix_socket(self, **kwargs):
+        return self._connect(self.backend.connect_unix_socket, **kwargs)
+
+    def sleep(self, seconds):
+        if seconds >= self.budget.remaining():
+            raise RouteError("deadline_exceeded", "There is not enough time left to retry the connection.")
+        self.backend.sleep(seconds)
+        self.budget.check()
+
+
+class _DeadlineTransport(httpx.HTTPTransport):
+    def __init__(self, budget):
+        super().__init__(trust_env=False, retries=0)
+        # httpx 0.28/httpcore 1.0 (uv.lock) expose no transport constructor
+        # argument for this documented httpcore backend hook. Keep the one
+        # private integration here and cover it through the real HTTP parser.
+        self._pool._network_backend = _DeadlineNetworkBackend(self._pool._network_backend, budget)
+
+
+class _DeadlineByteStream(httpx.SyncByteStream):
+    def __init__(self, stream, budget):
+        self.stream, self.budget = stream, budget
+
+    def __iter__(self):
+        iterator = iter(self.stream)
+        while True:
+            self.budget.check()
+            try:
+                chunk = next(iterator)
+            except StopIteration:
+                return
+            self.budget.check()
+            yield chunk
+
+    def close(self):
+        self.stream.close()
+
+
 def _invalid() -> RouteError:
     return RouteError("provider_invalid_response", "Google returned incomplete or malformed location or route data; try again.")
 
@@ -202,7 +286,8 @@ class GoogleClient:
         if not isinstance(api_key, str) or not api_key or not api_key.isascii() or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in api_key):
             raise RouteError("invalid_key", "The saved API key is malformed; replace it with bin/route-plan auth enroll.")
         self.budget = budget or Budget()
-        self._http = httpx.Client(transport=transport, follow_redirects=False, trust_env=False,
+        self._http = httpx.Client(transport=transport if transport is not None else _DeadlineTransport(self.budget),
+                                  follow_redirects=False, trust_env=False,
                                   headers={"X-Goog-Api-Key": api_key, "Accept": "application/json"})
 
     def __enter__(self):
@@ -244,8 +329,9 @@ class GoogleClient:
                     content_length = response.headers.get("content-length")
                     if content_length and content_length.isdigit() and (len(content_length) > 10 or int(content_length) > MAX_RESPONSE_BYTES):
                         raise _invalid()
+                    response.stream = _DeadlineByteStream(response.stream, self.budget)
                     chunks, size = [], 0
-                    for chunk in response.iter_bytes(chunk_size=65536):
+                    for chunk in response.iter_bytes():
                         self.budget.check()
                         size += len(chunk)
                         if size > MAX_RESPONSE_BYTES:
@@ -311,7 +397,8 @@ class GoogleClient:
         candidates = [_candidate(row, places, allow_center="address" not in location) for row in rows[:3]]
         if len(rows) != 1 or more or (candidates and not candidates[0]["_precise"]):
             raise RouteError("needs_clarification", "Provide a precise full address, entrance coordinates, or choose a labeled place ID.",
-                             {"candidates": [{"label": c["label"], "place_id": c["place_id"]} for c in candidates]})
+                             {"candidates": [{"label": c["label"], "place_id": c["place_id"],
+                                              "attributions": c["attributions"]} for c in candidates]})
         result = candidates[0]
         result.pop("_precise")
         return result
