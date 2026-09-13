@@ -140,7 +140,7 @@ retries overall. Requesting several modes or searching departures uses more than
 one API call. Check the current [Google pricing](https://developers.google.com/maps/billing-and-pricing/pricing)
 and your project's quota/billing metrics for actual usage.
 
-`setup_required` means local enrollment is missing. `keychain_locked` or
+`setup_required` means local enrollment is missing. `keychain_interaction_required` or
 `keychain_access_denied` requires normal macOS access, not a new API key.
 Provider key/configuration, quota, network and malformed-response errors are
 reported separately when evidence permits. No raw error body or secret is printed.

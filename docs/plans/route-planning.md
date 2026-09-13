@@ -306,3 +306,13 @@ passed real-provider acceptance. After secure enrollment, repeat both ordinary
 commands with an appropriate future date, and also exercise current driving.
 Raw commands/output/latency and session metadata remain in local scratch. Feature
 completion and production-readiness claims remain withheld while this gate is open.
+
+The final HTTP boundary enforces the operation deadline during socket/TLS reads,
+slow raw/compressed streams and DNS. DNS runs in a short-lived process receiving
+only fixed public Google hostname/port; timeout kills and reaps it. Numeric TCP
+connections preserve the original Google TLS hostname. A small isolated private
+httpx transport backend hook is covered against the existing locked httpx 0.28.1 /
+httpcore 1.0.9; dependency upgrades must rerun those checks. Real loopback header/body
+trickle tests and a sleeping resolver-process cleanup test pass. No Google key or
+private location enters the DNS process. These are network regression checks, not
+real Maps acceptance.

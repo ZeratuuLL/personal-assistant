@@ -58,8 +58,7 @@ def driving_result(response: dict, departure: datetime | None, request: Request)
         return {"status": "no_route", "message": "Google returned no driving route for the checked departure.",
                 "queried_at": response["queried_at"], "completed_at": response["completed_at"]}
     basic = route_basics(routes[0])
-    fallback = response["data"].get("fallbackInfo")
-    reliable = not fallback
+    reliable = "fallbackInfo" not in response["data"]
     effective = departure or response["queried_at"]
     arrival = effective + timedelta(seconds=basic["duration_seconds"])
     adjusted = response["completed_at"] + timedelta(seconds=basic["duration_seconds"]) if departure is None else None

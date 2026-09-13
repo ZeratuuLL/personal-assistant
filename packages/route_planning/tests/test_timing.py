@@ -83,3 +83,8 @@ class TimingTests(unittest.TestCase):
         result = driving_result(response, None, request)
         self.assertEqual(result["status"], "degraded")
         self.assertEqual(result["deadline"]["status"], "unknown")
+
+    def test_empty_fallback_metadata_does_not_certify_traffic(self):
+        request = parse_request({"origin": "A", "destination": "B"}, START)
+        response = {"data": {"routes": [{"duration": "1s", "distanceMeters": 10}], "fallbackInfo": {}}, "queried_at": START, "completed_at": START}
+        self.assertFalse(driving_result(response, None, request)["traffic_reliable"])
