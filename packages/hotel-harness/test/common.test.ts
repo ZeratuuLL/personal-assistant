@@ -64,6 +64,41 @@ test('unknown price components remain unverified; missing amounts, currency and 
  assert.throws(()=>validateRooms([{code:'KING',name:'King',description:'',currency:'USD',cashNonRefundable:partial}]),{code:'SITE_CHANGED'});
 });
 
+test('named all-in amounts require complete inclusion evidence while IHG complete quotes remain unchanged',()=>{
+ for(const field of ['stayTotalWithTaxes','averageNightlyWithTaxes'] as const){
+  for(const taxesIncluded of ['included','excluded','unverified'] as const){
+   for(const feesIncluded of ['included','excluded','unverified'] as const){
+    const quote:CashQuote={...partial,averageNightly:undefined,[field]:360,taxesIncluded,feesIncluded};
+    if(taxesIncluded==='included'&&feesIncluded==='included')validateCashQuote(quote,'USD',true);
+    else assert.throws(()=>validateCashQuote(quote,'USD',true),{code:'SITE_CHANGED',step:'cash-inclusion'});
+   }
+  }
+ }
+ for(const feesIncluded of ['excluded','unverified'] as const)assert.throws(()=>validateCashQuote({...partial,averageNightly:undefined,averageNightlyWithFees:170,feesIncluded},'USD',true),{code:'SITE_CHANGED',step:'cash-inclusion'});
+ validateCashQuote({...partial,averageNightly:undefined,averageNightlyWithFees:170,feesIncluded:'included'},'USD',true);
+ const complete:CashQuote={...partial,averageNightly:undefined,averageNightlyBase:150,averageNightlyWithFees:170,averageNightlyWithTaxes:180,stayTotalWithTaxes:360,taxesIncluded:'included',feesIncluded:'included'};
+ validateCashQuote(complete,'USD',true);
+ assert.equal(renderCashQuote(complete),'USD 170.00/night including fees before taxes; 360.00 total with taxes/fees.');
+});
+
+test('generic stay totals are verified only when both taxes and fees are included',()=>{
+ const verified:CashQuote={...partial,averageNightly:undefined,stayTotal:360,taxesIncluded:'included',feesIncluded:'included'};
+ validateCashQuote(verified,'USD',true);
+ assert.match(renderCashQuote(verified),/USD 360.00 total with taxes\/fees/);
+ assert.doesNotMatch(renderCashQuote(verified),/unverified/);
+ for(const taxesIncluded of ['included','excluded','unverified'] as const){
+  for(const feesIncluded of ['included','excluded','unverified'] as const){
+   if(taxesIncluded==='included'&&feesIncluded==='included')continue;
+   const quote={...verified,taxesIncluded,feesIncluded};
+   validateCashQuote(quote,'USD',true);
+   const text=renderCashQuote(quote);
+   assert.match(text,/USD 360.00 per stay as displayed/);
+   assert.match(text,/final total with taxes\/fees unverified/);
+  }
+ }
+ assert.match(renderCashQuote({...verified,stayTotal:undefined,averageNightly:180}),/final total with taxes\/fees unverified/);
+});
+
 test('rendering keeps provider coverage and fee inclusion separate from unknown amounts',()=>{
  const quote:CashQuote={...partial,charges:[{name:'Resort fee',kind:'FEE',includedInStayTotal:'unverified',rules:[]}],feeInformation:[{name:'Resort fee',description:'Resort fee paid at hotel',values:[]}]};
  const result:HotelResult={version:4,query:{...query,source:'hilton'},capturedAt:'2026-09-12T00:00:00Z',cached:false,coverage:'Listing limited to the first page.',hotels:[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',availability:'OPEN',priceBasis:'unverified',rooms:[{code:'KING',name:'King',description:'',currency:'USD',cashRefundable:quote,coverage:'Offers with unknown cancellation were omitted.'}],roomsCoverage:'Some rates were unavailable.',pointsChecked:false}]};
