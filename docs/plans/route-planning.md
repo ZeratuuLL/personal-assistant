@@ -281,3 +281,28 @@ remaining material blocker. The independent Codex planner explicitly aligned wit
 exact D2 and confirmed all three requested corrections. Parent Codex also aligns.
 Both planning sessions completed successfully; no source files were modified by
 reviewers. Live provider acceptance remains pending.
+
+## Implementation and acceptance evidence
+
+Implementation follows D2 in isolated worktrees: Python CLI/skill, typed API
+resolver, bounded traffic-aware search, stop-anchored transit timing, consistent
+text/JSON output and separate Keychain storage. No dependency or shared TypeScript
+integration changes. Automated fixture tests validate timing, request formation,
+partial results, budgets and credential boundaries; these do not establish live
+provider correctness. The skill validator passed using the system Python runtime.
+
+Fresh consumer acceptance on 2026-09-13 UTC: an independent agent read only the
+skill/tool guide and ran ordinary documented trip commands for Seattle full
+addresses. The drive/transit departure comparison (08:00 Monday September14,
+09:15 deadline, 10-minute buffer) and driving arrive-by (09:00, 15-minute buffer)
+both returned setup_required, exit2, with the expected hidden-enrollment guidance.
+Normal execution approval resolved the environment's initial uv-cache restriction.
+No browser, credential improvisation or mock provider was used in this acceptance.
+The interface was judged clear. This is a PASS for missing-key fallback only.
+
+Live route retrieval is BLOCKED pending user-owned Google Maps API-key enrollment.
+No distance, traffic prediction, transit itinerary or recommended departure has
+passed real-provider acceptance. After secure enrollment, repeat both ordinary
+commands with an appropriate future date, and also exercise current driving.
+Raw commands/output/latency and session metadata remain in local scratch. Feature
+completion and production-readiness claims remain withheld while this gate is open.

@@ -24,7 +24,7 @@ def utc_iso(value: datetime) -> str:
 
 
 def number(value, label: str, low: float, high: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not low <= value <= high:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high or not math.isfinite(value):
         raise RouteError("invalid_input", f"{label} must be a finite number from {low} to {high}.")
     return float(value)
 
@@ -61,7 +61,7 @@ def time_zone(value: str | None):
 
 
 def parse_time(value, zone_name: str | None = None) -> datetime:
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:[Zz]|[+-]\d{2}:\d{2})?", value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:[Zz]|[+-]\d{2}:\d{2})?", value):
         raise RouteError("invalid_input", "Times need an ISO date and time with an explicit offset, or a time_zone.")
     try:
         dt = datetime.fromisoformat(value.replace("z", "+00:00").replace("Z", "+00:00"))
