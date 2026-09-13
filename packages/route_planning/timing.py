@@ -85,6 +85,14 @@ def _steps(route: dict) -> list[dict]:
     return steps
 
 
+def _label(value, default="") -> str:
+    if value is None:
+        return default
+    if not isinstance(value, str) or len(value) > 1000:
+        raise RouteError("provider_invalid_response", "Google returned invalid transit names or vehicle details.")
+    return " ".join(value.split()) or default
+
+
 def _transit_route(route: dict, response: dict, request: Request) -> dict:
     basic = route_basics(route)
     steps = _steps(route)
@@ -99,7 +107,7 @@ def _transit_route(route: dict, response: dict, request: Request) -> dict:
         line = details.get("transitLine", {})
         if not isinstance(line, dict) or not isinstance(line.get("vehicle", {}), dict):
             raise RouteError("timing_unknown", "Transit vehicle details are invalid.")
-        vehicles.append(line.get("vehicle", {}).get("type"))
+        vehicles.append(_label(line.get("vehicle", {}).get("type"), "UNKNOWN"))
     if request.rail_only and any(v not in RAIL_TYPES for v in vehicles):
         raise RouteError("no_matching_itinerary", "No checked rail-only itinerary: a returned step uses a non-rail or unknown vehicle.")
     walk = {}
@@ -129,8 +137,8 @@ def _transit_route(route: dict, response: dict, request: Request) -> dict:
         dep_stop, arr_stop = stop.get("departureStop", {}), stop.get("arrivalStop", {})
         if not isinstance(dep_stop, dict) or not isinstance(arr_stop, dict):
             raise RouteError("timing_unknown", "Transit stop names are invalid.")
-        summary.append({"line": line.get("nameShort") or line.get("name") or "Unnamed line", "vehicle": vehicle or "UNKNOWN",
-                        "departure_stop": dep_stop.get("name", "Unknown stop"), "arrival_stop": arr_stop.get("name", "Unknown stop"),
+        summary.append({"line": _label(line.get("nameShort")) or _label(line.get("name"), "Unnamed line"), "vehicle": vehicle,
+                        "departure_stop": _label(dep_stop.get("name"), "Unknown stop"), "arrival_stop": _label(arr_stop.get("name"), "Unknown stop"),
                         "departure": depart, "arrival": arrive,
                         "transfer_walk_seconds": transfer_walk, "transfer_wait_seconds": transfer_wait})
         previous_arrival, previous_index = arrive, index

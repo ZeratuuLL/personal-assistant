@@ -108,3 +108,15 @@ class CommandTests(unittest.TestCase):
         code, output, _, reads = self.invoke(["auth", "enroll", "--json"])
         self.assertEqual(json.loads(output)["status"], "setup_required")
         self.assertEqual(reads, 0)
+
+    def test_malformed_transit_vehicle_preserves_other_mode(self):
+        def handler(body):
+            route = {"duration": "60s", "distanceMeters": 100}
+            if body["travelMode"] == "TRANSIT":
+                route["legs"] = [{"steps": [{"travelMode": "TRANSIT", "transitDetails": {"transitLine": {"vehicle": {"type": {}}}}}]}]
+            return httpx.Response(200, json={"routes": [route]})
+        code, output, _, _ = self.invoke(["plan", "--json", *POINTS, "--mode", "drive", "--mode", "transit", "--rail-only"], handler)
+        result = json.loads(output)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["modes"][0]["status"], "ok")
+        self.assertEqual(result["modes"][1]["status"], "provider_invalid_response")
