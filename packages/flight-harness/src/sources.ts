@@ -1,10 +1,12 @@
 import { FlightError } from './errors.js';
 export interface SourceSearchFlow {
-  roundTrip: 'outbound-then-return' | 'complete-itineraries';
-  initialRoundTripPrice: 'starting-from' | 'itinerary';
+  roundTrip: 'outbound-then-return' | 'complete-itineraries' | 'unverified';
+  initialRoundTripPrice: 'starting-from' | 'itinerary' | 'unverified';
 }
 export const sourceCatalog = {
-  alaska: { name: 'Alaska Airlines', authentication: 'manual-browser-session', coverage: 'initial-and-selected-outbound-returns', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
+  alaska: { name: 'Alaska Airlines', authentication: 'background-session-and-keychain', coverage: 'initial-and-selected-outbound-returns', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
+  delta: { name: 'Delta Air Lines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'experimental: cash-one-way-and-round-trip-one-adult', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
+  united: { name: 'United Airlines', authentication: 'background-session-and-keychain; final-human-fallback', coverage: 'experimental: cash-one-way-and-round-trip-one-adult', flow: { roundTrip: 'outbound-then-return', initialRoundTripPrice: 'starting-from' } },
 } as const;
 export type SourceName = keyof typeof sourceCatalog;
 export function requireSource(value: string | undefined): SourceName {

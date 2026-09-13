@@ -1,3 +1,4 @@
+import type {CaptureScope} from '../../browser-extension/src/capture-scope.js';
 export type { SourceName as ProviderName } from "./sources.js";
 import type { SourceName as ProviderName } from "./sources.js";
 export interface FlightSearch {
@@ -11,7 +12,7 @@ export interface FlightSearch {
   children: number;
   points: boolean;
   outboundFlight?: string;
-  outboundFare?: "Saver" | "Main" | "Premium" | "First";
+  outboundFare?: string;
 }
 export interface FlightSegment {
   marketingAirline: string;
@@ -27,6 +28,7 @@ export interface Fare {
   product: string;
   priceKind?: "starting-from" | "itinerary";
   tier?: "Saver" | "Main" | "First";
+  tiers?: ("Saver" | "Main" | "First")[];
   priceBasis?: "per-person" | "average-per-person" | "unknown";
   priceScope?: "one-way" | "round-trip" | "unknown";
   available: boolean;
@@ -36,6 +38,9 @@ export interface Fare {
   indicators?: string[];
 }
 export interface FlightOption {
+  timeBasis?: "airport-local";
+  layoverMinutes?: number[];
+  returnLayoverMinutes?: number[];
   segments: FlightSegment[];
   duration: string;
   durationMinutes?: number;
@@ -45,6 +50,7 @@ export interface FlightOption {
   fares: Fare[];
 }
 export interface SearchResult {
+  captureFilters?: CaptureScope;
   query: FlightSearch;
   outbound: FlightOption[];
   inbound?: FlightOption[];

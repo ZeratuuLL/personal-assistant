@@ -59,7 +59,8 @@ export function parseAlaskaResponse(raw:string,query:FlightSearch,searchedAt=new
   const rows=decode(t,root.rows);if(!Array.isArray(rows))return fail();
   const outbound=normalizeRows(rows,query,undefined,currency);
   return {query,outbound,searchedAt,coverage:'initial-results',warnings:[
-    'Initial search candidates only; return alternatives and final selected-itinerary prices are not verified.',
+    query.returnDate ? 'Initial search candidates only; return alternatives and final selected-itinerary prices are not verified.' :
+      'Search candidates only; final selected-itinerary prices are not verified.',
     ...(!currency?['The response does not specify currency; cash amounts are unverified currency and excluded by currency-specific price filters.']:[]),
     ...(query.adults+query.children>1?['Prices are group totals divided by passenger count, labeled average per person; individual passenger fares may differ.']:[]),
   ]};

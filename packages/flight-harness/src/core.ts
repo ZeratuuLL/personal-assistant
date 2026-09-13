@@ -1,5 +1,8 @@
-import fs from 'node:fs';
+import type {CaptureScope} from '../../browser-extension/src/capture-scope.js';
 import path from 'node:path';
+import {searchWithRecovery} from './search-recovery.js';
+import {FlightError} from './errors.js';
+import type { LoginOptions } from './providers/airline-session.js';
 import { SearchCache, cachedSearch } from './cache.js';
 import type { SearchOptions } from './filters.js';
 import { profiles } from './profile.js';
@@ -15,16 +18,33 @@ export const checkAuthentication = (source:SourceName,profile:string) => {
   profiles.require(source,profile);
   return adapterFor(source).checkAuthentication(profile);
 };
-export const login = (source:SourceName,profile:string,ready:()=>Promise<void>) => {
-  const dir=profiles.require(source,profile);
-  // Clear old identity-dependent offers before manual reauthentication.
-  fs.rmSync(path.join(dir,'.flight-cache'),{recursive:true,force:true});
-  return adapterFor(source).login(profile,ready);
+export const login = (source:SourceName,profile:string,options?:LoginOptions) => {
+  profiles.require(source,profile);
+  return adapterFor(source).login(profile,options);
 };
-export const searchFlights = (query:FlightSearch,options:SearchOptions={}) => {
-  validateSearch(query);
-  const source=requireSource(query.provider);
-  const dir=profiles.require(source,query.profile);
-  return cachedSearch(query,options,new SearchCache(path.join(dir,'.flight-cache')),
-    q=>adapterFor(source).search(q));
-};
+// Dependencies are library seams for controlled integration tests, never CLI flags.
+export function createSearchService(store=profiles, resolveAdapter=adapterFor) {
+  return async (query:FlightSearch,options:SearchOptions={}):Promise<import('./types.js').SearchResult> => {
+    validateSearch(query);
+    if(!query.returnDate&&(options.filters?.returnDeparture||options.filters?.returnArrival))throw new FlightError('INVALID_INPUT');
+    const source=requireSource(query.provider);
+    const adapter=resolveAdapter(source);
+    if (!adapter.supportsSearch) throw new FlightError('SEARCH_NOT_IMPLEMENTED');
+    adapter.validateSearch?.(query);
+    adapter.validateFilters?.(options.filters??{});
+    const dir=store.require(source,query.profile);
+    const provenance=()=>adapter.cacheProvenance(dir,query.profile);
+    const cache=new SearchCache(path.join(dir,'.flight-cache'),Date.now,provenance);
+    const guarded={...adapter,search:async(q:FlightSearch,capture?:CaptureScope)=>{
+      const before=provenance();
+      const result=await adapter.search(q,capture);
+      const after=provenance();
+      if(!before||after!==before)throw new FlightError('ACCOUNT_VERIFICATION_REQUIRED');
+      cache.expectedWriteProvenance=after;
+      return result;
+    }};
+    return cachedSearch(query,options,cache,
+      (q,capture)=>searchWithRecovery(q,{...guarded,search:q=>guarded.search(q,capture)},()=>cache.clear()));
+  };
+}
+export const searchFlights = createSearchService();

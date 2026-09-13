@@ -61,3 +61,8 @@ test("renderer distinguishes points, cash, unavailable and missing prices", () =
   const text=renderResults({query,searchedAt:"2099-01-01T00:00:00Z",warnings:[],outbound:[{segments:[{marketingAirline:"Alaska",flightNumber:"AS 123",origin:"SEA",destination:"LAX",departure:"8:00 AM",arrival:"10:45 AM"}],duration:"2h 45m",stops:0,fares:[{product:"Main",available:true,points:7500,cash:5.6,currency:"USD"},{product:"First",available:false},{product:"Premium",available:true}]}]});
   assert.match(text,/7,500 points \+ \$5\.60/); assert.match(text,/First: unavailable/);assert.match(text,/Premium: price not displayed/);
 });
+
+test('recognized subcommands support help without requiring a source or profile',()=>{
+  for(const args of [['search','--help'],['auth','login','--help'],['profile','delete','-h']])
+    assert.deepEqual(parseRawArgs(args),{kind:'help'});
+});

@@ -33,6 +33,7 @@ test('return leg windows, stops, connection and airline restrictions',()=>{
   r.outbound[0]!.returnSegments=[{marketingAirline:'Alaska',operatingCarrier:'AS',flightNumber:'AS 1',origin:'SFO',destination:'SEA',departure:'2099-09-10T17:04:00-07:00',arrival:'2099-09-10T19:04:00-07:00'}];
   assert.equal(applyFilters(r,{returnDeparture:timeWindow('17:03-17:05'),stops:comparison('=0')}).outbound.length,1);
   assert.equal(applyFilters(r,{returnDeparture:timeWindow('18:00-19:00')}).outbound.length,0);
+  assert.equal(applyFilters(r,{airlines:['AS']}).outbound.length,1);
   assert.equal(applyFilters(r,{airlines:['UA']}).outbound.length,0);
   assert.throws(()=>applyFilters(sample(),{returnDeparture:timeWindow('17:00-18:00')}));
 });
@@ -43,7 +44,7 @@ test('CLI maps filters and rejects malformed comparisons or limits',()=>{
   for(const tail of [['--limit','0'],['--limit','2.5'],['--max-price','NaN'],['--return-arrival','17:00-18:00'],['--cabin','>=Business']])assert.throws(()=>parseArgs([...base,...tail]));
 });
 test('cache reuses broad raw results for narrower and broader local filters; isolates upstream inputs',async()=>{
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'flight-cache-'));let now=Date.parse(sample().searchedAt);const cache=new SearchCache(dir,()=>now);let calls=0;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'flight-cache-'));let now=Date.parse(sample().searchedAt);const cache=new SearchCache(dir,()=>now,()=>'synthetic-account');let calls=0;
   const fetch=async()=>{calls++;return sample();};const q=sample().query;
   try{
     const first=await cachedSearch(q,{filters:{maxCash:100}},cache,fetch);assert.equal(first.outbound.length,1);
@@ -54,4 +55,17 @@ test('cache reuses broad raw results for narrower and broader local filters; iso
     now+=RETENTION_MS;assert.equal(cache.read(q),undefined);
     fs.writeFileSync(path.join(dir,cacheKey(q)+'.json'),'not json');assert.equal(cache.read(q),undefined);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('price sorting orders uniformly unverified amounts with an explicit provisional warning',()=>{
+ const raw=sample();for(const flight of raw.outbound)delete flight.fares[0]!.currency;
+ const before=JSON.stringify(raw),sorted=applyFilters(raw,{sort:'price',limit:3});
+ assert.deepEqual(sorted.outbound.map(o=>o.fares[0]!.cash),[100,150,200,300,400]);
+ assert.match(sorted.warnings.join(' '),/currency is unverified.*provisional/);assert.equal(JSON.stringify(raw),before);
+ assert.equal(applyFilters(raw,{maxCash:1000}).outbound.length,0);
+ assert.doesNotMatch(applyFilters(raw,{sort:'departure'}).warnings.join(' '),/provisional/);
+ assert.doesNotMatch(applyFilters(raw,{sort:'price',currency:'USD'}).warnings.join(' '),/provisional/);
+ raw.outbound[3]!.fares[0]!.currency='USD';
+ const mixed=applyFilters(raw,{sort:'price'});assert.equal(mixed.outbound[0]!.fares[0]!.cash,400);
+ assert.doesNotMatch(mixed.warnings.join(' '),/provisional/);
 });

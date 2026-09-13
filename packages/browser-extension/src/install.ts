@@ -1,0 +1,203 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import {createHash, createPublicKey, generateKeyPairSync, randomBytes} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {BridgeError} from './errors.js';
+import {requestContext, exactKeys} from './protocol.js';
+export interface LegacyConnection {
+  version: 1; source: string; profile: string; token: string; port: number; publicKey: string; extensionId: string;
+}
+export interface Connection {
+  version: 2; token: string; port: number; publicKey: string; extensionId: string; extensionDirectory: string;
+}
+export function repositoryRoot(): string {
+  let dir = path.dirname(fileURLToPath(import.meta.url));
+  while (true) {
+    const file = path.join(dir, 'package.json');
+    if (fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).name === 'personal-assistant') return dir;
+    const parent = path.dirname(dir); if (parent === dir) throw new BridgeError('BRIDGE_BUILD_REQUIRED'); dir = parent;
+  }
+}
+export function defaultStateRoot(): string {
+  const home = os.homedir();
+  const base = process.platform === 'darwin' ? path.join(home,'Library','Application Support') :
+    process.platform === 'win32' ? process.env.LOCALAPPDATA || path.join(home,'AppData','Local') :
+    process.env.XDG_DATA_HOME || path.join(home,'.local','share');
+  return path.join(base, 'Personal Assistant', 'browser-bridge');
+}
+function outsideCheckout(root: string): void {
+  if (!path.isAbsolute(root)) throw new BridgeError('INVALID_INPUT');
+  let current = root;
+  while (!fs.existsSync(current)) current = path.dirname(current);
+  current = fs.realpathSync(current);
+  while (true) {
+    if (fs.existsSync(path.join(current, '.git'))) throw new BridgeError('BRIDGE_STATE_IN_REPOSITORY');
+    const parent = path.dirname(current); if (parent === current) break; current = parent;
+  }
+}
+function directory(file: string, create = false): void {
+  if (create) fs.mkdirSync(file, {recursive:true, mode:0o700});
+  const stat = fs.lstatSync(file, {throwIfNoEntry:false});
+  if (!stat) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
+  if (!stat.isDirectory() || stat.isSymbolicLink() || (process.getuid && stat.uid !== process.getuid()) ||
+      (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o700)) throw new BridgeError('BRIDGE_STATE_INVALID');
+}
+export function privateRead(file: string, limit = 32768): string {
+  let fd: number | undefined;
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) throw new BridgeError('BRIDGE_STATE_INVALID');
+    fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > limit || (process.getuid && stat.uid !== process.getuid()) ||
+        (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o600)) throw new BridgeError('BRIDGE_STATE_INVALID');
+    return fs.readFileSync(fd, 'utf8');
+  } catch (error) { if (error instanceof BridgeError) throw error; throw new BridgeError('BRIDGE_STATE_INVALID'); }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+function atomicWrite(file: string, contents: string): void {
+  if (fs.lstatSync(file, {throwIfNoEntry:false})?.isSymbolicLink()) throw new BridgeError('BRIDGE_STATE_INVALID');
+  const temp = file + '.' + randomBytes(8).toString('hex');
+  try { fs.writeFileSync(temp, contents, {mode:0o600, flag:'wx'}); fs.renameSync(temp, file); }
+  finally { fs.rmSync(temp, {force:true}); }
+}
+export function extensionId(key: string): string {
+  try {
+    const bytes = Buffer.from(key, 'base64');
+    const parsed = createPublicKey({key:bytes, format:'der', type:'spki'});
+    if (parsed.asymmetricKeyType !== 'rsa' || (parsed.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) throw Error();
+    return [...createHash('sha256').update(bytes).digest('hex').slice(0,32)].map(c => String.fromCharCode(97 + parseInt(c,16))).join('');
+  } catch { throw new BridgeError('BRIDGE_STATE_INVALID'); }
+}
+function validIdentity(value: Record<string, unknown>): boolean {
+  return typeof value.token === 'string' && /^[a-f0-9]{64}$/.test(value.token) &&
+    Number.isInteger(value.port) && Number(value.port) >= 1024 && Number(value.port) <= 65535 &&
+    typeof value.publicKey === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(value.publicKey) &&
+    value.extensionId === extensionId(value.publicKey);
+}
+function exists(file: string): boolean { return !!fs.lstatSync(file,{throwIfNoEntry:false}); }
+function extensionDirectory(root: string, relative: string, create = false): string {
+  if (!/^(?:extension|delta\/[a-z0-9_-]{1,32}\/extension)$/.test(relative)) throw new BridgeError('BRIDGE_STATE_INVALID');
+  let current = root;
+  for (const component of relative.split('/')) { current = path.join(current,component); directory(current,create); }
+  return current;
+}
+function readLegacy(root: string, source: string, profile: string): LegacyConnection {
+  requestContext(source,profile);
+  for (const dir of [root,path.join(root,source),path.join(root,source,profile)]) directory(dir);
+  const file=path.join(root,source,profile,'connection.json');
+  if (!exists(file)) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
+  let value: unknown;
+  try { value=JSON.parse(privateRead(file)); } catch { throw new BridgeError('BRIDGE_STATE_INVALID'); }
+  if (!exactKeys(value,['version','source','profile','token','port','publicKey','extensionId']) ||
+      value.version !== 1 || value.source !== source || value.profile !== profile || !validIdentity(value)) throw new BridgeError('BRIDGE_STATE_INVALID');
+  extensionDirectory(root,source+'/'+profile+'/extension');
+  return value as unknown as LegacyConnection;
+}
+export function readDeviceConnection(root: string): Connection {
+  outsideCheckout(root); directory(root);
+  const file=path.join(root,'connection.json');
+  if (!exists(file)) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
+  let value: unknown;
+  try { value=JSON.parse(privateRead(file)); } catch { throw new BridgeError('BRIDGE_STATE_INVALID'); }
+  if (!exactKeys(value,['version','token','port','publicKey','extensionId','extensionDirectory']) ||
+      value.version !== 2 || !validIdentity(value) || typeof value.extensionDirectory !== 'string') throw new BridgeError('BRIDGE_STATE_INVALID');
+  extensionDirectory(root,value.extensionDirectory);
+  return value as unknown as Connection;
+}
+export function readConnection(root: string, source: string, profile: string): Connection | LegacyConnection {
+  requestContext(source,profile); outsideCheckout(root); directory(root);
+  // Transitional compatibility is selected from local state, never from a peer's hello.
+  if (exists(path.join(root,'connection.json'))) return readDeviceConnection(root);
+  return readLegacy(root,source,profile);
+}
+function legacyCandidates(root: string): LegacyConnection[] {
+  const delta=path.join(root,'delta');
+  if (!exists(delta)) return [];
+  directory(delta);
+  const values: LegacyConnection[]=[];
+  for (const profile of fs.readdirSync(delta)) {
+    if (!/^[a-z0-9_-]{1,32}$/.test(profile)) continue;
+    directory(path.join(delta,profile));
+    if (exists(path.join(delta,profile,'connection.json'))) values.push(readLegacy(root,'delta',profile));
+  }
+  return values;
+}
+async function unusedPort(): Promise<number> {
+  const server = net.createServer();
+  await new Promise<void>((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
+  const port = (server.address() as net.AddressInfo).port;
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  return port;
+}
+function bundleFiles(bundleDir: string): {worker: string; manifest: Record<string,unknown>; reloadHtml:string; reloadJs:string} {
+  try {
+    const worker=fs.readFileSync(path.join(bundleDir,'worker.js'),'utf8');
+    const manifest=JSON.parse(fs.readFileSync(path.join(bundleDir,'manifest.json'),'utf8'));
+    if (manifest.manifest_version !== 3 || !worker || worker.length > 2*1024*1024) throw Error();
+    const reloadHtml=fs.readFileSync(path.join(bundleDir,'reload.html'),'utf8');
+    const reloadJs=fs.readFileSync(path.join(bundleDir,'reload.js'),'utf8');
+    if(!reloadHtml||!reloadJs||reloadHtml.length>65536||reloadJs.length>65536)throw Error();
+    return {worker,manifest,reloadHtml,reloadJs};
+  } catch { throw new BridgeError('BRIDGE_BUILD_REQUIRED'); }
+}
+function writeExtension(root: string, state: Connection, bundle: ReturnType<typeof bundleFiles>): boolean {
+  const extension=extensionDirectory(root,state.extensionDirectory,true);
+  const files = [
+    ['worker.js',bundle.worker],
+    ['reload.html',bundle.reloadHtml],['reload.js',bundle.reloadJs],
+    ['config.js','const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+state.port+'/browser',token:state.token})+';\n'],
+    ['manifest.json',JSON.stringify({...bundle.manifest,key:state.publicKey,name:'Personal Assistant — Browser'},null,2)+'\n'],
+  ];
+  let changed=false;
+  for (const [name,contents] of files) {
+    const file=path.join(extension,name!);
+    if (!exists(file) || privateRead(file,2*1024*1024) !== contents) { atomicWrite(file,contents!); changed=true; }
+  }
+  return changed;
+}
+// Publish a complete connection once, even if concurrent setup generated another candidate.
+function publishConnection(root: string, state: Connection): boolean {
+  const target=path.join(root,'connection.json'), temp=target+'.'+randomBytes(8).toString('hex');
+  try {
+    fs.writeFileSync(temp,JSON.stringify(state)+'\n',{mode:0o600,flag:'wx'});
+    try { fs.linkSync(temp,target); return true; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; return false; }
+  } finally { fs.rmSync(temp,{force:true}); }
+}
+export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension')) {
+  if (source !== undefined || profile !== undefined) requestContext(source ?? '',profile ?? '');
+  outsideCheckout(root); const bundle=bundleFiles(bundleDir); directory(root,true);
+  let created=false,migrated=false;
+  if (!exists(path.join(root,'connection.json'))) {
+    const candidates=source && profile ? [readLegacy(root,source,profile)] : legacyCandidates(root);
+    if (candidates.length > 1) throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
+    const legacy=candidates[0]; let next: Connection;
+    if (legacy) {
+      next={version:2,token:legacy.token,port:legacy.port,publicKey:legacy.publicKey,extensionId:legacy.extensionId,
+        extensionDirectory:legacy.source+'/'+legacy.profile+'/extension'};
+    } else {
+      const key=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}});
+      const publicKey=key.publicKey.toString('base64'); key.privateKey.fill(0);
+      next={version:2,token:randomBytes(32).toString('hex'),port:await unusedPort(),publicKey,
+        extensionId:extensionId(publicKey),extensionDirectory:'extension'};
+    }
+    extensionDirectory(root,next.extensionDirectory,true);
+    const published=publishConnection(root,next);
+    created=published && !legacy; migrated=published && !!legacy;
+  }
+  const state=readDeviceConnection(root);
+  if (source && profile && state.extensionDirectory !== source+'/'+profile+'/extension') throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
+  const changed=writeExtension(root,state,bundle);
+  const extension=extensionDirectory(root,state.extensionDirectory);
+  const instructions=path.join(root,'instructions.txt');
+  atomicWrite(instructions,'Install Personal Assistant once in the intended ordinary Chrome profile on this device.\n'+
+    'Open chrome://extensions, enable Developer mode, choose Load unpacked.\n'+
+    'Use Command+Shift+G on macOS to select this folder:\n'+extension+'\n'+
+    'One extension serves all requested account aliases. Each command selects its source/profile.\n'+
+    'Keep Chrome running for background operations. The agent runs setup and commands.\n'+
+    'Do not copy connection files to another device; run repository setup there.\n'+
+    'Code updates may require Chrome Reload; normal repeated commands do not.\n');
+  return {created,migrated,changed,extension,instructions};
+}

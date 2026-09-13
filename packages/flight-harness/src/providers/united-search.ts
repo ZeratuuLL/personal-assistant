@@ -1,0 +1,44 @@
+import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
+import {profiles,type ProfileStore} from '../profile.js';
+import {readExtensionBinding} from '../extension-binding.js';
+import {FlightError,IdentityRequiredError} from '../errors.js';
+import {readDeviceConnection,defaultStateRoot,type Connection} from '../../../browser-extension/src/install.js';
+import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
+import {validUnitedCapture,validUnitedExecution,type UnitedCapture} from '../../../browser-extension/src/united-search-protocol.js';
+import {mapExtensionTransport,requireVerifiedAccount} from './extension-session.js';
+import {diagnosticStep,startDiagnosticLog,diagnosticUnitedTimings,diagnosticUnitedCost,diagnosticUnitedResponseComparison,diagnosticUnitedList,diagnosticReadiness} from '../diagnostics.js';
+import {unitedQuery,normalizeUnitedCapture} from './united-normalize.js';
+import type {FlightSearch,SearchResult} from '../types.js';
+export async function searchUnited(query:FlightSearch,store:ProfileStore=profiles,dependencies:{connection?:()=>Connection;host?:typeof createAccountHost}={},capture?:CaptureScope):Promise<SearchResult> {
+ const criteria=unitedQuery(query);
+ if(capture!==undefined&&!validCaptureScope(capture))throw new FlightError('INVALID_INPUT');
+ // Initial outbound results cannot honor return-leg windows yet.
+ const scope=effectiveCaptureScope(capture,!!query.outboundFlight);
+ startDiagnosticLog({operation:'search',source:'united',profile:query.profile});
+ const progress=setTimeout(()=>console.error('United request is still running.'),30000);
+ try{return await store.withLock('united',query.profile,async directory=>{
+  diagnosticStep('united-lock-acquired');
+  const connection=(dependencies.connection??(()=>readDeviceConnection(defaultStateRoot())))();
+  const binding=readExtensionBinding(directory,'united',query.profile,connection.extensionId);
+  if(!binding)throw new IdentityRequiredError();
+  const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
+  let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
+  try{
+   diagnosticStep('united-connect-start');host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);diagnosticStep('united-connected');
+   const result=await host.run({action:'united-search',source:'united',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
+   if(result.status==='captured'||result.status==='search-error'){diagnosticUnitedTimings(result.timings,result.status==='search-error');diagnosticUnitedCost(result.cost);diagnosticUnitedResponseComparison(result.responseComparison);}
+   diagnosticStep('united-browser-result');
+   if(result.status==='account-required'){requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}
+   if(result.status==='search-error'){
+    diagnosticReadiness(result.readiness);diagnosticUnitedList(result.list);diagnosticStep(`united-search-${result.reason}`);
+    if(validUnitedExecution(result.execution))diagnosticStep(`united-execution-${result.execution.stage}-${result.execution.cause}`);
+    // Only the observed read-only injection failure uses the existing transient retry.
+    // Parser rejections and selection/auth stages retain their original error handling.
+    const transientStateRead=result.reason==='page-unrecognized'&&validUnitedExecution(result.execution)&&result.execution.stage==='outbound-state-run'&&result.execution.cause==='injection-failed';
+    throw new FlightError(transientStateRead?'NETWORK_ERROR':result.reason==='timed-out'?'SEARCH_TIMEOUT':result.reason==='browser-required'?'BROWSER_CONNECTION_REQUIRED':result.reason==='cancelled'?'LOGIN_CANCELLED':result.reason==='network-error'?'NETWORK_ERROR':result.reason==='no-results'?'NO_RESULTS':'UNEXPECTED_RESPONSE');
+   }
+   if(!validUnitedCapture(result.data)||serializeCaptureScope(result.data.captureFilters)!==serializeCaptureScope(scope))throw new FlightError('UNEXPECTED_RESPONSE');
+   const normalized=normalizeUnitedCapture(result.data,query);diagnosticStep('united-search-captured');return normalized;
+  }finally{await host?.close();process.off('SIGINT',cancel);process.off('SIGTERM',cancel);}
+ });}catch(error){mapExtensionTransport(error);}finally{clearTimeout(progress);}
+}
