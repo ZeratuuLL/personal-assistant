@@ -1,3 +1,4 @@
+import {assertProviderQuerySupported} from './request.js';
 import type {HotelQuery} from './types.js';
 import {HotelError} from './errors.js';
 
@@ -33,10 +34,12 @@ function charges(total:any, definitions:any[]): Charge[] {
   });
 }
 export function parseRooms(payload: any, hotelCode: string, query: HotelQuery): RoomOption[] {
+  assertProviderQuerySupported(query);
   if (payload?.startDate !== query.checkIn || payload?.endDate !== query.checkOut || !Array.isArray(payload.hotels)) throw new HotelError('SITE_CHANGED');
   const hotels = payload.hotels.filter((h:any)=>h.hotelMnemonic === hotelCode);
   if (hotels.length !== 1) throw new HotelError('SITE_CHANGED');
   const hotel = hotels[0];
+  if(hotel.propertyCurrency!==query.currency)throw new HotelError('SITE_CHANGED','quote-currency');
   if (!Array.isArray(hotel.productDefinitions) || !Array.isArray(hotel.rateDetails?.offers) || !Array.isArray(hotel.ratePlanDefinitions) || !/^[A-Z]{3}$/.test(hotel.propertyCurrency ?? '')) throw new HotelError('SITE_CHANGED');
   const products = new Map<string,any>(hotel.productDefinitions.map((p:any)=>[p.inventoryTypeCode,p]));
   const plans = new Map<string,any>(hotel.ratePlanDefinitions.map((p:any)=>[p.code,p]));
@@ -51,7 +54,7 @@ export function parseRooms(payload: any, hotelCode: string, query: HotelQuery): 
     const product = main[0], definition = products.get(product.inventoryTypeCode);
     if (!definition?.isAvailable || !definition.isDisplayable || definition.productCode !== 'SR') continue;
     if (product.period?.start !== query.checkIn || product.period?.end !== query.checkOut || product.quantity !== 1 ||
-        product.guestCounts?.filter((g:any)=>g.guestType==='ADULT').reduce((sum:number,g:any)=>sum+g.count,0) !== query.adults ||
+        product.guestCounts?.filter((g:any)=>g.guestType==='ADULT').reduce((sum:number,g:any)=>sum+g.count,0) !== query.occupancy[0]!.adults ||
         product.guestCounts?.some((g:any)=>g.guestType!=='ADULT' && g.count>0) || typeof definition.inventoryTypeName!=='string') throw new HotelError('SITE_CHANGED');
     const room: RoomOption = rooms.get(product.inventoryTypeCode) ?? {code:product.inventoryTypeCode,name:definition.inventoryTypeName.trim(),description:definition.description ?? '',currency:hotel.propertyCurrency};
     const rateName=plan.additionalDescriptions?.longRateName ?? plan.name ?? offer.ratePlanCode;

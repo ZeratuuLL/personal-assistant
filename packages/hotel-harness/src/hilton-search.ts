@@ -1,3 +1,4 @@
+import {assertProviderQuerySupported} from './request.js';
 import type {Page, Response} from 'playwright-core';
 import {HotelError} from './errors.js';
 import type {HotelOption, HotelQuery, HotelResult, RoomResult} from './types.js';
@@ -92,7 +93,7 @@ export async function selectHiltonStay(page:Page,query:HotelQuery):Promise<void>
 export function hiltonSearchParametersMatch(url:URL,destination:string,query:HotelQuery,placeId?:string):boolean{
  const params=url.searchParams;
  const expected:Record<string,string>={query:destination,arrivalDate:query.checkIn,departureDate:query.checkOut,
-  flexibleDates:'false',numRooms:'1',numAdults:String(query.adults),numChildren:'0',room1ChildAges:'',room1AdultAges:'',specialRateTokens:'',sortBy:'DISTANCE'};
+  flexibleDates:'false',numRooms:'1',numAdults:String(query.occupancy[0]!.adults),numChildren:'0',room1ChildAges:'',room1AdultAges:'',specialRateTokens:'',sortBy:'DISTANCE'};
  return url.origin==='https://www.hilton.com'&&url.pathname==='/en/search/'&&
   !!params.get('placeId')&&(!placeId||params.get('placeId')===placeId)&&
   Object.entries(expected).every(([key,value])=>params.getAll(key).length===1&&params.get(key)===value)&&params.getAll('placeId').length===1;
@@ -102,7 +103,7 @@ export function validateHiltonAvailabilityRequest(request:any,query:HotelQuery):
  const variables=request?.variables,input=variables?.input;
  const empty=(value:unknown)=>Array.isArray(value)&&value.length===0;
  if(request?.operationName!=='shopMultiPropAvail'||variables?.language!=='en'||
-   input?.arrivalDate!==query.checkIn||input?.departureDate!==query.checkOut||input?.numAdults!==query.adults||
+   input?.arrivalDate!==query.checkIn||input?.departureDate!==query.checkOut||input?.numAdults!==query.occupancy[0]!.adults||
    input?.numRooms!==1||input?.numChildren!==0||!empty(input?.childAges)||!empty(input?.ratePlanCodes)||!empty(input?.rateCategoryTokens)||
    !Array.isArray(variables?.ctyhocns)||!variables.ctyhocns.length||variables.ctyhocns.some((code:unknown)=>typeof code!=='string'||!code)||
    new Set(variables.ctyhocns).size!==variables.ctyhocns.length)throw changed('hilton-availability-query');
@@ -161,7 +162,7 @@ async function pricingResponse(response:Response,query:HotelQuery):Promise<never
 
 export async function searchHiltonPage(page:Page,query:HotelQuery):Promise<HotelResult>{
  if(query.source!=='hilton')throw new HotelError('INVALID_INPUT');
- if(query.adults!==1)throw unavailable('hilton-guest-controls-unverified','Hilton guest controls for 2–4 adults have not yet been verified. This incomplete adapter currently supports search navigation for one adult only.');
+ assertProviderQuerySupported(query);
  const response=await page.goto(hiltonSearchEntryURL,{waitUntil:'domcontentloaded',timeout:45000});
  if([403,429].includes(response?.status()??0)||hiltonErrorDocument(await page.locator('body').innerText(),await page.title()))throw new HotelError('ACCESS_DENIED');
  if(response?.status()!==200)throw new HotelError('NETWORK_ERROR');

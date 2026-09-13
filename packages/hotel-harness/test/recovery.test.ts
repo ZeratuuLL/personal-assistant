@@ -17,7 +17,7 @@ test('ordinary work recovers once, resumes once, and never retries operational o
  work=0;recover=0;await assert.rejects(withHotelRecovery('fixture',async()=>{work++;throw new HotelError('SIGNED_OUT');},async()=>{recover++;}),{code:'RECOVERY_FAILED'});assert.equal(work,2);assert.equal(recover,1);
 });
 test('account provenance separates hotel caches',()=>{
- const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:1};
+ const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
  assert.notEqual(cacheKey(query,'account-a'),cacheKey(query,'account-b'));
  assert.notEqual(cacheKey(query,''),cacheKey(query,'account-a'));
 });

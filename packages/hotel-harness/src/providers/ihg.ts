@@ -1,3 +1,4 @@
+import {assertProviderQuerySupported} from '../request.js';
 import type {Page, Response} from 'playwright-core';
 import type {HotelQuery, HotelOption, HotelResult, RoomResult} from '../types.js';
 import type {HotelAdapter} from './provider.js';
@@ -14,6 +15,7 @@ const amount = (value: unknown): number | undefined => {
   const number = Number(value); return Number.isFinite(number) ? number : undefined;
 };
 export function parseHotels(offers: any, details: any, query: HotelQuery): HotelResult {
+  assertProviderQuerySupported(query);
   if (offers?.startDate !== query.checkIn || offers?.endDate !== query.checkOut || !Array.isArray(offers?.hotels) ||
       !Array.isArray(details?.data?.getHotels?.hotelInfo)) throw new HotelError('SITE_CHANGED');
   const info = new Map<string, any>(details.data.getHotels.hotelInfo.map((h:any) => [h.hotelCode, h]));
@@ -28,7 +30,7 @@ export function parseHotels(offers: any, details: any, query: HotelQuery): Hotel
       baseAmount: amount(hotel.lowestCashOnlyCost?.baseAmount), amountAfterTax: amount(hotel.lowestCashOnlyCost?.amountAfterTax),
       roomLink:roomURL(query,hotel.hotelMnemonic),distanceKm: amount(h.distanceFrom?.kilometers), rating: amount(h.profile?.averageReview), priceBasis:'unverified'};
   });
-  return {version:4,query,capturedAt:new Date().toISOString(),hotels,cached:false,
+  return {version:5,query,capturedAt:new Date().toISOString(),hotels,cached:false,
     coverage:'Initial hotel availability returned by IHG; one room, no children, cash Best Available search. No room selected. Price period and final checkout totals are unverified.'};
 }
 async function readJSON(response: Response): Promise<any> {
@@ -37,6 +39,7 @@ async function readJSON(response: Response): Promise<any> {
   return response.json();
 }
 export async function searchPage(page: Page, query: HotelQuery): Promise<HotelResult> {
+  assertProviderQuerySupported(query);
   const destination = page.locator('#dest-input');
   await destination.fill('');
   await destination.pressSequentially(query.destination, {delay:50});
@@ -47,7 +50,7 @@ export async function searchPage(page: Page, query: HotelQuery): Promise<HotelRe
   await selectStay(page,query.checkIn,query.checkOut);
   const guestToggle = page.locator('[data-testid="roomAndGuestModal"]');
   await guestToggle.click();
-  for (const [name,value] of [['rooms',1],['adults',query.adults],['children',0]] as const) {
+  for (const [name,value] of [['rooms',1],['adults',query.occupancy[0]!.adults],['children',0]] as const) {
     const control = page.getByRole('textbox',{name,exact:true});
     await control.fill(String(value)); await control.press('Tab');
     if (await control.inputValue() !== String(value)) throw new HotelError('SITE_CHANGED','guest-'+name);
@@ -68,10 +71,11 @@ export async function searchPage(page: Page, query: HotelQuery): Promise<HotelRe
   return {...result,resolvedDestination:resolved};
 }
 export function searchParametersMatch(url:URL,destination:string,query:HotelQuery):boolean{
+  if(query.occupancy.length!==1||query.occupancy[0]!.childAges.length)return false;
   const p=url.searchParams;
   const month=(date:string)=>String(Number(date.slice(5,7))-1).padStart(2,'0')+date.slice(0,4);
   return url.origin==='https://www.ihg.com' && url.pathname==='/hotels/us/en/find-hotels/hotel-search' &&
-    p.get('qDest')===destination && p.get('qAdlt')===String(query.adults) && p.get('qRms')==='1' &&
+    p.get('qDest')===destination && p.get('qAdlt')===String(query.occupancy[0]!.adults) && p.get('qRms')==='1' &&
     p.get('qChld')==='0' && p.get('qRtP')==='6CBARC' && p.get('qCiD')===String(Number(query.checkIn.slice(8))) &&
     p.get('qCoD')===String(Number(query.checkOut.slice(8))) && p.get('qCiMy')===month(query.checkIn) && p.get('qCoMy')===month(query.checkOut);
 }
@@ -93,10 +97,11 @@ export function resolveDestination(input: string, labels: string[]): string {
 }
 
 export function roomURL(query: HotelQuery, code: string, destination=query.destination): string {
+  assertProviderQuerySupported(query);
   if(!/^[A-Z0-9]{5}$/.test(code))throw new HotelError('SITE_CHANGED');
   const url=new URL('https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate');
   const month=(date:string)=>String(Number(date.slice(5,7))-1).padStart(2,'0')+date.slice(0,4);
-  for(const [key,value] of Object.entries({qDest:destination,qCiD:String(Number(query.checkIn.slice(8))),qCoD:String(Number(query.checkOut.slice(8))),qCiMy:month(query.checkIn),qCoMy:month(query.checkOut),qAdlt:String(query.adults),qChld:'0',qRms:'1',qAAR:'6CBARC',qSlH:code,srb_u:'1'}))url.searchParams.set(key,value);
+  for(const [key,value] of Object.entries({qDest:destination,qCiD:String(Number(query.checkIn.slice(8))),qCoD:String(Number(query.checkOut.slice(8))),qCiMy:month(query.checkIn),qCoMy:month(query.checkOut),qAdlt:String(query.occupancy[0]!.adults),qChld:'0',qRms:'1',qAAR:'6CBARC',qSlH:code,srb_u:'1'}))url.searchParams.set(key,value);
   return url.href;
 }
 async function loadRooms(page: Page, query: HotelQuery, hotel:HotelOption, destination:string): Promise<RoomResult> {
@@ -113,7 +118,7 @@ async function loadRooms(page: Page, query: HotelQuery, hotel:HotelOption, desti
   const result=await pending;
   if('error' in result)throw result.error;
   const rooms=parseRooms(result.value,code,query);
-  return {rooms,...await verifyPointsAvailability(page,rooms),coverage:'Cash offers with unverified cancellation terms are excluded.'};
+  return {rooms,...(query.payments.includes('points')?await verifyPointsAvailability(page,rooms):{pointsChecked:false}),coverage:'Cash offers with unverified cancellation terms are excluded.'};
 }
 
 export const ihgAdapter: HotelAdapter = {

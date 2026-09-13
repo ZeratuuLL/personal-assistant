@@ -8,12 +8,12 @@ import {build} from 'esbuild';
 import type {HotelResult,RoomOption} from '../src/types.js';
 
 interface FixtureResult {
- result:HotelResult; rendered:string; roomCacheFiles:string[];
+ result:HotelResult; blocked?:{code:string;step?:string}; expanded?:HotelResult; projected?:HotelResult; rendered:string; roomCacheFiles:string[];
  cached?:{rooms:RoomOption[];pointsChecked:boolean;coverage:string};
  events:string[]; openBrowsers:number; openPages:number; credentialCalls:number;
 }
 
-async function runSearchFixture(failPostCheck:boolean):Promise<FixtureResult>{
+async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false):Promise<FixtureResult>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-room-account-check-'));
  try{
   const entry=path.resolve('packages/hotel-harness/src/search.ts');
@@ -21,19 +21,20 @@ async function runSearchFixture(failPostCheck:boolean):Promise<FixtureResult>{
   const outfile=path.join(root,'search-fixture.mjs');
   const fixtures:Record<string,string>={
    'hotel-fixture-state':`
-    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',events:[],openBrowsers:0,openPages:0,credentialCalls:0};
+    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',scan:process.argv[4]==='scan',extension:process.argv[5]==='extension',events:[],openBrowsers:0,openPages:0,credentialCalls:0};
     export const provenance='synthetic-account-provenance';
     export const rooms=[{code:'KING',name:'Synthetic verified King room',description:'Room only',currency:'USD',cashRefundable:{
      currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightlyWithFees:120,averageNightlyWithTaxes:140,stayTotalWithTaxes:280,
      refundable:true,taxesIncluded:'included',feesIncluded:'included',charges:[],feeInformation:[]
     }}];
    `,
+   './browser-connection.js':`import {state} from 'hotel-fixture-state';export function hasHotelConnection(){return state.extension;}`,
    './browser.js':`export function resolveBackground(headed=false,background){return background??!headed;}`,
    './session.js':`
     import fs from 'node:fs';import path from 'node:path';
     import {state} from 'hotel-fixture-state';
     import {HotelError} from ${JSON.stringify(errors)};export {HotelError};
-    export function validate(source,profile){if(source!=='ihg'||profile!=='fixture')throw new HotelError('INVALID_INPUT');}
+    export function validate(source,profile){if(!['ihg','hilton'].includes(source)||profile!=='fixture')throw new HotelError('INVALID_INPUT');}
     export class Sessions {
      ensure(source,profile){validate(source,profile);const directory=path.join(state.root,source,profile);fs.mkdirSync(directory,{recursive:true,mode:0o700});return directory;}
      async locked(source,profile,work){return work(this.ensure(source,profile));}
@@ -67,10 +68,10 @@ async function runSearchFixture(failPostCheck:boolean):Promise<FixtureResult>{
      async sessionState(){return 'authenticated';},async readIdentity(){return 'synthetic-identity';},
      async search(page,query){
       state.events.push('hotel-search');page.phase='search-loaded';
-      return {version:4,query,capturedAt:new Date().toISOString(),cached:false,coverage:'Synthetic hotel listing.',resolvedDestination:query.destination,
-       hotels:[{code:'TEST1',name:'Synthetic hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',priceBasis:'unverified',roomLink:'https://fixture.example.test/rooms'}]};
+      return {version:5,query,capturedAt:new Date().toISOString(),cached:false,coverage:'Synthetic hotel listing.',resolvedDestination:query.destination,
+       hotels:Array.from({length:state.scan?3:1},(_,i)=>({code:'TEST'+(i+1),name:'Synthetic hotel '+(i+1),brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',distanceKm:i,priceBasis:'unverified',roomLink:'https://fixture.example.test/rooms'}))};
      },
-     async loadRooms(page){state.events.push('room-loaded');page.phase='room-loaded';return {rooms:structuredClone(rooms),pointsChecked:true,coverage:'Synthetic complete room capture.'};}
+     async loadRooms(page,query,hotel){state.events.push(state.scan?'room-loaded-'+hotel.code:'room-loaded');page.phase='room-loaded';const captured=structuredClone(rooms);if(state.scan){const quote=captured[0].cashRefundable;quote.stayTotalWithTaxes={TEST1:700,TEST2:400,TEST3:200}[hotel.code];quote.averageNightlyWithTaxes=quote.stayTotalWithTaxes/2;}return {rooms:captured,pointsChecked:true,coverage:'Synthetic complete room capture.'};}
     };
     export function hotelProvider(){return provider;}
    `,
@@ -84,17 +85,21 @@ async function runSearchFixture(failPostCheck:boolean):Promise<FixtureResult>{
   // This is a regression fixture, not live browser or credential acceptance.
   const driver=`
    import fs from 'node:fs';import path from 'node:path';
-   import {searchHotels,renderHotels} from ${JSON.stringify(entry)};
+   import {searchHotels,renderHotels,hotelJSON} from ${JSON.stringify(entry)};
    import {state} from 'hotel-fixture-state';
    const checkIn=new Date(Date.now()+45*86400000).toISOString().slice(0,10);
    const checkOut=new Date(Date.parse(checkIn)+2*86400000).toISOString().slice(0,10);
-   const query={source:'ihg',profile:'fixture',destination:'Miami, FL, United States',checkIn,checkOut,adults:1};
-   const result=await searchHotels(query,{refresh:true,background:true,limit:1});
+   const query={source:state.extension?'hilton':'ihg',profile:'fixture',destination:'Miami, FL, United States',checkIn,checkOut,occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
+   if(state.extension){let blocked;try{await searchHotels(query);}catch(error){blocked={code:error.code,step:error.step};}process.stdout.write(JSON.stringify({blocked,events:state.events,credentialCalls:state.credentialCalls,openBrowsers:state.openBrowsers}));}
+   else {
+   const result=await searchHotels(query,{refresh:true,background:true,limit:1,...(state.scan?{scanLimit:2,budgets:{cash:{max:500}}}:{})});
+   const expanded=state.scan?await searchHotels(query,{background:true,limit:1,scanLimit:3,budgets:{cash:{max:250}}}):undefined;
    const directory=path.join(state.root,'ihg','fixture','.hotel-cache','room-cache');
    const roomCacheFiles=fs.existsSync(directory)?fs.readdirSync(directory):[];
    const cached=roomCacheFiles.length?JSON.parse(fs.readFileSync(path.join(directory,roomCacheFiles[0]),'utf8')):undefined;
-   process.stdout.write(JSON.stringify({result,rendered:renderHotels(result,{limit:1}),roomCacheFiles,cached,
+   process.stdout.write(JSON.stringify({result,expanded,projected:hotelJSON(result,{limit:1}),rendered:renderHotels(result,{limit:1}),roomCacheFiles,cached,
     events:state.events,openBrowsers:state.openBrowsers,openPages:state.openPages,credentialCalls:state.credentialCalls}));
+   }
   `;
   await build({stdin:{contents:driver,resolveDir:path.dirname(entry),sourcefile:'room-account-check-fixture.ts',loader:'ts'},outfile,bundle:true,platform:'node',format:'esm',logLevel:'silent',plugins:[{
    name:'synthetic-hotel-boundaries',setup(b){
@@ -107,7 +112,7 @@ async function runSearchFixture(failPostCheck:boolean):Promise<FixtureResult>{
      'export const chromium={launch(){throw new Error("Unexpected browser");},launchPersistentContext(){throw new Error("Unexpected browser");}};':fixtures[args.path]!,loader:'js'}));
    },
   }]});
-  const child=spawnSync(process.execPath,[outfile,root,failPostCheck?'fail':'success'],{encoding:'utf8',timeout:10000});
+  const child=spawnSync(process.execPath,[outfile,root,failPostCheck?'fail':'success',scan?'scan':'single',extension?'extension':'managed'],{encoding:'utf8',timeout:10000});
   assert.equal(child.error,undefined);assert.equal(child.status,0,child.stderr);assert.equal(child.stderr,'');
   return JSON.parse(child.stdout) as FixtureResult;
  }finally{fs.rmSync(root,{recursive:true,force:true});}
@@ -124,7 +129,7 @@ test('post-load account NETWORK_ERROR leaves no renderable room quotes or room c
  assert.equal(hotel.roomsCapturedAt,undefined);
  assert.equal(hotel.roomsCached,undefined);
  assert.deepEqual(output.roomCacheFiles,[]);
- assert.match(output.rendered,/Room quotes unavailable: NETWORK_ERROR/);
+ assert.match(output.rendered,/Partial failures: .*NETWORK_ERROR/);
  assert.doesNotMatch(output.rendered,/Synthetic verified King room|280\.00|140\.00/);
  assert.equal(output.openBrowsers,0);assert.equal(output.openPages,0);assert.equal(output.credentialCalls,0);
 });
@@ -148,4 +153,27 @@ test('successful post-load account verification permits returning and caching ro
  assert.match(output.rendered,/Synthetic verified King room/);
  assert.match(output.rendered,/280\.00 total with taxes\/fees/);
  assert.equal(output.openBrowsers,0);assert.equal(output.openPages,0);assert.equal(output.credentialCalls,0);
+});
+
+
+test('scan prices beyond display limit and reuses complete room captures with broader scan and different budgets',async()=>{
+ const output=await runSearchFixture(false,true);
+ assert.deepEqual(output.events.filter(event=>event.startsWith('room-loaded')),['room-loaded-TEST1','room-loaded-TEST2','room-loaded-TEST3']);
+ assert.deepEqual(output.result.scan,{candidateHotels:3,scannedHotels:2,pricedHotels:2,eligibleHotels:1,scanLimit:2,truncated:true,ranking:'cash total within priced set',budgetUnverifiedOffers:0});
+ assert.equal(output.projected?.hotels.length,1);assert.equal(output.projected?.hotels[0]?.code,'TEST2');
+ assert.equal(output.result.hotels[0]?.offers?.[0]?.eligibility,'over-budget');
+ assert.equal(output.result.hotels[2]?.offers,undefined);
+ assert.equal(output.expanded?.cached,true);assert.equal(output.expanded?.scan?.scannedHotels,3);
+ assert.equal(output.expanded?.hotels[2]?.offers?.[0]?.eligibility,'eligible');
+ assert.equal(output.expanded?.hotels[1]?.offers?.[0]?.eligibility,'over-budget');
+ assert.equal(output.expanded?.hotels[0]?.roomsCached,true);assert.equal(output.expanded?.hotels[1]?.roomsCached,true);
+ assert.equal(output.expanded?.hotels[2]?.roomsCached,false);
+ assert.equal(output.openBrowsers,0);assert.equal(output.credentialCalls,0);
+});
+
+
+test('configured Hilton ordinary-browser search stops before managed browser or Keychain recovery',async()=>{
+ const output=await runSearchFixture(false,false,true);
+ assert.deepEqual(output.blocked,{code:'PRICING_UNAVAILABLE',step:'ordinary-browser-search-unimplemented'});
+ assert.deepEqual(output.events,[]);assert.equal(output.openBrowsers,0);assert.equal(output.credentialCalls,0);
 });

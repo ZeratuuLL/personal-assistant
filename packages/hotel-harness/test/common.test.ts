@@ -17,7 +17,7 @@ import {withObservedHotelPage,waitForSessionState} from '../src/provider-session
 import {HotelError} from '../src/errors.js';
 import type {CashQuote,HotelQuery,HotelResult} from '../src/types.js';
 
-const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:1};
+const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 const partial:CashQuote={currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightly:180,refundable:true,taxesIncluded:'unverified',feesIncluded:'unverified',charges:[],feeInformation:[]};
 
 test('catalog validation and account bindings isolate the same profile across hotel sources',()=>{
@@ -101,11 +101,11 @@ test('generic stay totals are verified only when both taxes and fees are include
 
 test('rendering keeps provider coverage and fee inclusion separate from unknown amounts',()=>{
  const quote:CashQuote={...partial,charges:[{name:'Resort fee',kind:'FEE',includedInStayTotal:'unverified',rules:[]}],feeInformation:[{name:'Resort fee',description:'Resort fee paid at hotel',values:[]}]};
- const result:HotelResult={version:4,query:{...query,source:'hilton'},capturedAt:'2026-09-12T00:00:00Z',cached:false,coverage:'Listing limited to the first page.',hotels:[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',availability:'OPEN',priceBasis:'unverified',rooms:[{code:'KING',name:'King',description:'',currency:'USD',cashRefundable:quote,coverage:'Offers with unknown cancellation were omitted.'}],roomsCoverage:'Some rates were unavailable.',pointsChecked:false}]};
+ const result:HotelResult={version:5,query:{...query,source:'hilton'},capturedAt:'2026-09-12T00:00:00Z',cached:false,coverage:'Listing limited to the first page.',hotels:[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',availability:'OPEN',priceBasis:'unverified',rooms:[{code:'KING',name:'King',description:'',currency:'USD',cashRefundable:quote,coverage:'Offers with unknown cancellation were omitted.'}],roomsCoverage:'Some rates were unavailable.',pointsChecked:false}]};
  const text=renderHotels(result,{});
  assert.match(text,/^Hilton \|/);assert.match(text,/Listing limited to the first page/);assert.match(text,/Offers with unknown cancellation were omitted/);assert.match(text,/Resort fee: amount unverified, total inclusion unverified/);assert.match(text,/Points: availability unverified/);assert.doesNotMatch(text,/IHG|already included/);
  validateHotelResult(result,result.query);
- assert.throws(()=>validateHotelResult(result,{...result.query,adults:2}),{code:'SITE_CHANGED'});
+ assert.throws(()=>validateHotelResult(result,{...result.query,occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']}),{code:'SITE_CHANGED'});
  assert.throws(()=>validateHotelResult(result,{...result.query,source:'marriott'}),{code:'SITE_CHANGED'});
 });
 

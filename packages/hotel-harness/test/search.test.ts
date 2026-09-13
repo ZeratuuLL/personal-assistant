@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {displayDate, selectStay} from '../src/ihg-form.js';
 import {cacheKey,filterHotels,hotelJSON,parseHotels,resolveDestination,searchParametersMatch,waitForSearchNavigation,type HotelQuery} from '../src/search.js';
-const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle, Washington, United States',checkIn:'2026-10-15',checkOut:'2026-10-17',adults:2};
+const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle, Washington, United States',checkIn:'2026-10-15',checkOut:'2026-10-17',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 const offers={startDate:query.checkIn,endDate:query.checkOut,hotels:[{hotelMnemonic:'TEST1',availabilityStatus:'OPEN',propertyCurrency:'USD',lowestCashOnlyCost:{baseAmount:'171.00',amountAfterTax:'237.65'}}]};
 const details={data:{getHotels:{hotelInfo:[{hotelCode:'TEST1',profile:{name:'Example Hotel',averageReview:4.1},brandInfo:{brandName:'Kimpton'},distanceFrom:{kilometers:0.19}}]}}};
 
@@ -22,7 +22,7 @@ test('filters retain unfiltered response; cache isolates identity, occupancy, de
  assert.equal(filterHotels(result,{brand:'kimpton'}).length,1);
  assert.equal(filterHotels(result,{name:'unmatched'}).length,0);
  assert.equal(result.hotels.length,1);
- for(const delta of [{profile:'other'},{adults:1},{destination:'Elsewhere'},{checkOut:'2026-10-18'}])assert.notEqual(cacheKey(query),cacheKey({...query,...delta}));
+ for(const delta of [{profile:'other'},{occupancy:[{adults:1,childAges:[]}]},{destination:'Elsewhere'},{checkOut:'2026-10-18'}])assert.notEqual(cacheKey(query),cacheKey({...query,...delta}));
 });
 test('invalid calendar dates are rejected',()=>{
  assert.throws(()=>displayDate('2026-02-30'));

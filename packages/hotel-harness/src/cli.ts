@@ -1,3 +1,6 @@
+import {parseOccupancy,parsePayments,boundedInteger,expandStays,comparisonTargets,validateCriteria} from './request.js';
+import {compareHotels,comparisonJSON,renderComparison} from './comparison.js';
+import type {SearchCriteria} from './types.js';
 import {hasHotelConnection,setupHotelBrowser,openHotelBrowser,connectHotelBrowser} from './browser-connection.js';
 import {terminalLoginConfirmation} from './manual-login.js';
 import {hotelSourceCatalog,isHotelSource,type HotelSource} from './sources.js';
@@ -17,14 +20,21 @@ import {BackgroundBrowserError} from './background-browser.js';
 
 let selectedSource:HotelSource|undefined;
 async function main(): Promise<void> {
-  const {values, positionals} = parseArgs({allowPositionals: true, options: {
+  const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: {
+    rooms:{type:'string'},'room-adults':{type:'string'},'child-ages':{type:'string'},currency:{type:'string'},payments:{type:'string'},'scan-limit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
-    'browser-directory':{type:'string'}, from:{type:'string'}, source: {type: 'string'}, profile: {type: 'string'}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'},
+    'browser-directory':{type:'string'}, from:{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'},
   }});
+  const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   if (values.help || !positionals.length) {
     console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME | auth setup|login|check|status|enroll|authorize --source SOURCE --profile NAME [--headed]\nSearch: hotel search --source SOURCE --profile NAME --destination DESTINATION --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--headed | --headless | --background] [--refresh] [--name TEXT] [--brand TEXT] [--limit 3] [--room-limit 3] [--json]\nSearches and auth checks run in the background on macOS. --headed or --headless explicitly selects another mode. Manual login is visible.');
     console.log('SOURCE is ihg, hilton or marriott.');
+    console.log('Compare: hotel compare --source ihg --source hilton --source marriott --profile NAME --destination Miami --check-in YYYY-MM-DD --check-out YYYY-MM-DD. Repeat --profile in source order for different aliases. An explicit profile is required.');
+    console.log("Guests: --rooms 2 --adults 2 means two adults per room. --room-adults 2,1 instead allows unequal adults; --child-ages '[[7],[]]' supplies ages per room. Current IHG native support is one room, 1–4 adults, no children, USD.");
+    console.log('Dates: exact check-in/out OR --arrival-from YYYY-MM-DD --arrival-through YYYY-MM-DD --nights 2 (inclusive, at most 31 stays). --weekdays-only excludes Friday/Saturday nights.');
+    console.log('Prices: --currency USD --payments cash,points,cash_points --cash-min AMOUNT --cash-max AMOUNT --points-program "IHG One Rewards" --points-max POINTS. Cash budgets cover all rooms and nights; unknown mandatory fees cannot pass a hard budget. Mixed products and certificates are not yet implemented.');
+    console.log('Coverage: --scan-limit 10 (max 30) prices candidates before --limit 3 (max 10) displays eligible hotels; --room-limit 3 bounds displayed room types. Cheapest ranking covers only the priced set. Hilton/Marriott retrieval remains unfinished.');
     console.log('Ordinary Chrome (Hilton): hotel browser setup --source hilton --profile NAME [--browser-directory ABSOLUTE_SAVED_DIRECTORY], then browser open and auth attach. Subsequent auth check/login reuse this configured connection and detect completion automatically.');
     console.log('Migration: hotel profile migrate --source SOURCE --profile NAME [--from ABSOLUTE_LEGACY_ROOT]. Offline saved-tab cleanup: hotel auth prepare --source SOURCE --profile NAME --clear-saved-tabs.');
     console.log('Visible setup: hotel auth login --source SOURCE --profile NAME [--clear-saved-tabs]. Use a retained interactive terminal (TTY); after completing website sign-in, send Enter to that same process for one verification. No authentication polling runs while you type. Clearing saved tabs is explicit and preserves browser login data.');
@@ -38,6 +48,35 @@ async function main(): Promise<void> {
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
   }
+  const searchCommand=positionals.join(' ');
+  if(searchCommand==='search'||searchCommand==='compare'){
+    if(values['browser-directory']||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
+    if(searchCommand==='search'&&((parsed.source?.length??0)!==1||(parsed.profile?.length??0)!==1))throw new HotelError('INVALID_COMPARISON');
+    const targets=comparisonTargets(parsed.source??[],parsed.profile??[]);
+    const occupancy=parseOccupancy({rooms:values.rooms,adults:values.adults,roomAdults:values['room-adults'],childAges:values['child-ages']});
+    const payments=parsePayments(values.payments),currency=values.currency??'USD';
+    const amount=(value:string|undefined):number|undefined=>{if(value===undefined)return;if(!/^\d+(?:\.\d+)?$/.test(value))throw new HotelError('INVALID_BUDGET');return Number(value);};
+    const cashMin=amount(values['cash-min']),cashMax=amount(values['cash-max']),pointsMin=amount(values['points-min']),pointsMax=amount(values['points-max']);
+    const criteria:SearchCriteria={name:values.name,brand:values.brand,scanLimit:boundedInteger(values['scan-limit']??'10',1,30),limit:boundedInteger(values.limit??'3',1,10),roomLimit:boundedInteger(values['room-limit']??'3',1,10),budgets:{
+      cash:cashMin!==undefined||cashMax!==undefined?{min:cashMin,max:cashMax}:undefined,
+      points:pointsMin!==undefined||pointsMax!==undefined?{program:values['points-program']??'',min:pointsMin,max:pointsMax}:undefined,
+    }};
+    if(values['points-program']!==undefined&&!criteria.budgets?.points)throw new HotelError('INVALID_BUDGET');
+    validateCriteria(criteria);
+    const stays={checkIn:values['check-in'],checkOut:values['check-out'],arrivalFrom:values['arrival-from'],arrivalThrough:values['arrival-through'],nights:values.nights===undefined?undefined:boundedInteger(values.nights,1,365),weekdaysOnly:values['weekdays-only']};
+    const options={headed:values.headed,background:values.headless?false:values.background,refresh:values.refresh};
+    if(searchCommand==='search'&&stays.checkIn!==undefined){
+      const stay=expandStays(stays)[0]!;
+      const result=await searchHotels({...targets[0]!,...stay,destination:values.destination??'',occupancy,currency,payments},{...criteria,...options});
+      console.log(values.json?JSON.stringify(hotelJSON(result,criteria)):renderHotels(result,criteria));
+    }else {
+      const result=await compareHotels({targets,destination:values.destination??'',occupancy,currency,payments,stays,criteria},options);
+      console.log(values.json?JSON.stringify(comparisonJSON(result)):renderComparison(result));
+      if(result.outcomes.every(outcome=>outcome.status!=='success'))process.exitCode=1;
+    }
+    return;
+  }
+  if((parsed.source?.length??0)>1||(parsed.profile?.length??0)>1)throw new HotelError('INVALID_INPUT');
   validate(values.source, values.profile);
   const source=values.source as HotelSource,label=hotelSourceCatalog[source].label;
   const command = positionals.join(' ');
@@ -59,14 +98,6 @@ async function main(): Promise<void> {
     if(!values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
     await sessions.locked(values.source!,values.profile,directory=>prepareQuietBrowser(hotelPreparationBrowser(directory,values.profile!,source)));
     console.log(`${label} saved-window state is ready for background use; login data was preserved.`);return;
-  }
-  if (command === 'search') {
-    const adults=Number(values.adults ?? '1'), limit=Number(values.limit ?? '3'), roomLimit=Number(values['room-limit'] ?? '3');
-    if (!Number.isInteger(limit) || limit<1 || limit>10 || !Number.isInteger(roomLimit) || roomLimit<1 || roomLimit>10) throw new HotelError('INVALID_SEARCH');
-    const result=await searchHotels({source,profile:values.profile,destination:values.destination ?? '',checkIn:values['check-in'] ?? '',checkOut:values['check-out'] ?? '',adults}, {headed:values.headed,background:values.headless?false:values.background,refresh:values.refresh,name:values.name,brand:values.brand,limit});
-    const filters={name:values.name,brand:values.brand,limit,roomLimit};
-    console.log(values.json ? JSON.stringify(hotelJSON(result,filters)) : renderHotels(result,filters));
-    return;
   }
   if(command==='auth setup'){await setupHotel(source,values.profile);console.log(`${label} account and session verified.`);return;}
   if(command==='profile migrate'){

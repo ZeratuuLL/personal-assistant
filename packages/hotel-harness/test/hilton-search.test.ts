@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {assertHiltonResponseAccessible,hiltonErrorDocument,hiltonSearchParametersMatch,loadHiltonRooms,parseHiltonCatalog,resolveHiltonDestination,searchHiltonPage,validateHiltonAvailabilityRequest} from '../src/hilton-search.js';
 import type {HotelQuery} from '../src/types.js';
-const query:HotelQuery={source:'hilton',profile:'synthetic',destination:'Miami, Florida, USA',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:1};
+const query:HotelQuery={source:'hilton',profile:'synthetic',destination:'Miami, Florida, USA',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 const searchURL='https://www.hilton.com/en/search/?query=Miami%2C%20Florida%2C%20USA&placeId=dx-location%3A%3Alocality%3A%3Aus%3A%3Afl%3A%3Amiami&arrivalDate=2026-11-23&departureDate=2026-11-25&flexibleDates=false&numRooms=1&numAdults=1&numChildren=0&room1ChildAges=&room1AdultAges=&specialRateTokens=&sortBy=DISTANCE';
 // Reduced public data structure. Rates are intentional traps: directory lead
 // prices describe the next30 days, not the selected November stay.
@@ -76,7 +76,7 @@ test('Hilton denied JSON is recognized even with HTTP200; unrelated failures do 
 
 test('unverified guest and room contracts cannot pretend to be empty successful search',async()=>{
  const page={} as any;
- await assert.rejects(searchHiltonPage(page,{...query,adults:2}),{code:'PRICING_UNAVAILABLE',step:'hilton-guest-controls-unverified'});
+ await assert.rejects(searchHiltonPage(page,{...query,occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']}),{code:'OCCUPANCY_UNSUPPORTED',step:'hilton-guest-controls-unverified'});
  await assert.rejects(loadHiltonRooms(page,query,{} as any,query.destination),{code:'PRICING_UNAVAILABLE',step:'hilton-room-contract-unverified'});
 });
 

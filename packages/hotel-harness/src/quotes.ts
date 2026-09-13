@@ -19,12 +19,13 @@ export function validateCashQuote(quote:CashQuote,currency:string,refundable:boo
      ![true,false,'unverified'].includes(charge.includedInStayTotal)||
      charge.stayAmount!==undefined && (!Number.isFinite(charge.stayAmount)||charge.stayAmount<0)))throw new HotelError('SITE_CHANGED','cash-charges');
 }
-export function validateRooms(rooms:RoomOption[]):void {
+export function validateRooms(rooms:RoomOption[],currency?:string):void {
   if(!Array.isArray(rooms))throw new HotelError('SITE_CHANGED','rooms');
   const seen=new Set<string>();
   for(const room of rooms){
     if(!room||typeof room.code!=='string'||!room.code||seen.has(room.code)||typeof room.name!=='string'||!/^[A-Z]{3}$/.test(room.currency))throw new HotelError('SITE_CHANGED','rooms');
     seen.add(room.code);
+    if(currency!==undefined&&room.currency!==currency)throw new HotelError('SITE_CHANGED','quote-currency');
     if(room.cashRefundable)validateCashQuote(room.cashRefundable,room.currency,true);
     if(room.cashNonRefundable)validateCashQuote(room.cashNonRefundable,room.currency,false);
     if(room.points && (!Number.isSafeInteger(room.points.totalPoints)||room.points.totalPoints<=0||!Number.isFinite(room.points.averageNightlyPoints)||room.points.averageNightlyPoints<0||!Array.isArray(room.points.feeInformation)))throw new HotelError('SITE_CHANGED','points-quote');
@@ -42,3 +43,6 @@ export function renderCashQuote(quote:CashQuote):string {
   if(quote.stayTotalWithTaxes===undefined&&!(quote.stayTotal!==undefined&&allIncluded(quote)))prices.push('final total with taxes/fees unverified');
   return prices.join('; ')+`.${quote.memberRate?' Member rate.':''}${quote.refundable&&quote.cancellationDeadline?` Cancel by ${quote.cancellationDeadline} hotel local time.`:''}`;
 }
+
+// These adapters do not establish exchange values between loyalty programs.
+export const loyaltyPrograms={ihg:'IHG One Rewards',hilton:'Hilton Honors',marriott:'Marriott Bonvoy'} as const;

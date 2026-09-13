@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseRooms} from '../src/rooms.js';
 import {resolveDestination,roomURL,type HotelQuery} from '../src/search.js';
-const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle',checkIn:'2026-10-15',checkOut:'2026-10-17',adults:2};
+const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle',checkIn:'2026-10-15',checkOut:'2026-10-17',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 function offer(code:string,plan:string,price:number){return {ratePlanCode:plan,availableStatus:'AVAILABLE',productUses:[{inventoryTypeCode:code,isMainProduct:true,quantity:1,period:{start:query.checkIn,end:query.checkOut},guestCounts:[{guestType:'ADULT',count:2}],rates:{pricingFrequency:'PER_NIGHT',pricingMethod:'PER_PRODUCT'}}],totalRate:{average:{baseAmount:String(price),basePlusExcludedFeesAmount:String(price+20),amountAfterTax:String(price+40)},amountAfterTax:String((price+40)*2)},policies:{isRefundable:false}};}
 function fixture(){return {startDate:query.checkIn,endDate:query.checkOut,hotels:[{hotelMnemonic:'TEST1',propertyCurrency:'USD',productDefinitions:[{inventoryTypeCode:'KING',inventoryTypeName:'1 King Essential',productCode:'SR',isAvailable:true,isDisplayable:true},{inventoryTypeCode:'QUEEN',inventoryTypeName:'2 Queen Premium',productCode:'SR',isAvailable:true,isDisplayable:true}],ratePlanDefinitions:[{code:'CASH',name:'Advance Saver',isLoyaltyIdRequired:true},{code:'REWARD',name:'Reward Nights',isRewardNight:true}],rateDetails:{offers:[offer('KING','CASH',120),offer('KING','CASH',100),offer('QUEEN','CASH',130),offer('KING','REWARD',0)]}}]};}
 
@@ -19,7 +19,7 @@ test('returns distinct room types with cheapest cash prices and explicit period/
 test('rejects a different hotel, dates, occupancy, or inconsistent price period',()=>{
  assert.throws(()=>parseRooms(fixture(),'OTHER',query));
  assert.throws(()=>parseRooms(fixture(),'TEST1',{...query,checkOut:'2026-10-18'}));
- assert.throws(()=>parseRooms(fixture(),'TEST1',{...query,adults:1}));
+ assert.throws(()=>parseRooms(fixture(),'TEST1',{...query,occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']}));
  const bad=fixture();bad.hotels[0]!.rateDetails.offers[0]!.totalRate.amountAfterTax='1';
  assert.throws(()=>parseRooms(bad,'TEST1',query));
 });
