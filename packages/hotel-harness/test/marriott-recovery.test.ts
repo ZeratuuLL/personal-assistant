@@ -2,7 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
 import {recoverMarriottOnPage, marriottLoginForm} from '../../credential-worker/src/marriott-recovery.js';
-import {sessionState, readIdentity, observePage} from '../src/marriott-session.js';
+import {sessionState, readIdentity} from '../src/marriott-session.js';
+
+const gated = {skip: process.env.HOTEL_BROWSER_TEST !== '1'};
+const chromeOptions = {executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true} as const;
 
 // A structurally faithful stand-in for the live sign-in.mi form observed
 // 2026-09-13: one form, one visible text input, one visible password input, one
@@ -13,7 +16,8 @@ const loginHtml = `<form><input type="text"><input type="password"><button type=
 document.querySelector('form').onsubmit=async e=>{e.preventDefault();window.submissions++;
   await fetch('/fake-submit',{method:'POST'});document.querySelector('form').remove();};</script>`;
 
-function fakeMarriott(context: import('playwright-core').BrowserContext, state: {authenticated: boolean; memberNumber: string; rememberedOnly?: boolean}) {
+interface FakeState {authenticated: boolean; memberNumber: string; rememberedOnly?: boolean}
+function fakeMarriott(context: import('playwright-core').BrowserContext, state: FakeState) {
   return Promise.all([
     context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html', body: loginHtml})),
     context.route('https://www.marriott.com/mi/phoenix-gateway/session', route => route.fulfill({contentType: 'application/json', body: JSON.stringify({authenticated: state.authenticated})})),
@@ -24,11 +28,11 @@ function fakeMarriott(context: import('playwright-core').BrowserContext, state: 
   ]);
 }
 
-test('anonymous session reports signed-out and proves no identity', {skip: process.env.HOTEL_BROWSER_TEST !== '1'}, async () => {
-  const browser = await chromium.launch({executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true});
+test('anonymous session reports signed-out and proves no identity', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
   try {
     const context = await browser.newContext();
-    const state = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
     await fakeMarriott(context, state);
     const page = await context.newPage();
     await page.goto('https://www.marriott.com/sign-in.mi');
@@ -38,13 +42,13 @@ test('anonymous session reports signed-out and proves no identity', {skip: proce
   } finally { await browser.close(); }
 });
 
-test('a remembered member number without an authenticated session is never treated as identity', {skip: process.env.HOTEL_BROWSER_TEST !== '1'}, async () => {
-  const browser = await chromium.launch({executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true});
+test('a remembered member number without an authenticated session is never treated as identity', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
   try {
     const context = await browser.newContext();
     // Simulates the sign-in form pre-filling a "remember me" email/member number
     // for a returning visitor who is not actually logged in.
-    const state = {authenticated: false, memberNumber: 'synthetic-member-001', rememberedOnly: true};
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001', rememberedOnly: true};
     await fakeMarriott(context, state);
     const page = await context.newPage();
     await page.goto('https://www.marriott.com/sign-in.mi');
@@ -54,14 +58,105 @@ test('a remembered member number without an authenticated session is never treat
   } finally { await browser.close(); }
 });
 
-test('the login form submits exactly once and the resulting session yields the authenticated identity', {skip: process.env.HOTEL_BROWSER_TEST !== '1', timeout: 60000}, async () => {
-  const browser = await chromium.launch({executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true});
+test('an authenticated session never survives a subsequent live check that turns signed-out, even with a still-remembered member number', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
   try {
     const context = await browser.newContext();
-    const state = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    const state: FakeState = {authenticated: true, memberNumber: 'synthetic-member-001', rememberedOnly: true};
     await fakeMarriott(context, state);
     const page = await context.newPage();
-    const stopObserving = observePage(page);
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    assert.equal(await sessionState(page), 'authenticated');
+    assert.equal(await readIdentity(page), 'synthetic-member-001');
+    state.authenticated = false; // live session now reports signed-out; userDetails still has the remembered number
+    assert.equal(await sessionState(page), 'signed-out');
+    assert.equal(await readIdentity(page), null);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('a failed live session probe never reports a previously observed authenticated state', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: true, memberNumber: 'synthetic-member-001', rememberedOnly: true};
+    await fakeMarriott(context, state);
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    assert.equal(await sessionState(page), 'authenticated');
+    await context.route('https://www.marriott.com/mi/phoenix-gateway/session', route => route.abort('failed'));
+    assert.equal(await sessionState(page), 'unknown');
+    assert.equal(await readIdentity(page), null);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('a malformed live session probe never reports a previously observed authenticated state', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: true, memberNumber: 'synthetic-member-001', rememberedOnly: true};
+    await fakeMarriott(context, state);
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    assert.equal(await sessionState(page), 'authenticated');
+    await context.route('https://www.marriott.com/mi/phoenix-gateway/session', route => route.fulfill({status: 200, contentType: 'application/json', body: 'not-json'}));
+    assert.equal(await sessionState(page), 'unknown');
+    assert.equal(await readIdentity(page), null);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('an explicit HTTP 403/429 on the session endpoint is reported as a typed access-denied error, not signed-out', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    await context.route('https://www.marriott.com/mi/phoenix-gateway/session', route => route.fulfill({status: 403, contentType: 'application/json', body: '{}'}));
+    await assert.rejects(sessionState(page), (error: unknown) => (error as {code?: string}).code === 'ACCESS_DENIED');
+    await assert.rejects(readIdentity(page), (error: unknown) => (error as {code?: string}).code === 'ACCESS_DENIED');
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('an HTTP 200 "Access Denied" edge document on the session endpoint is also reported as access-denied', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    await context.route('https://www.marriott.com/mi/phoenix-gateway/session', route => route.fulfill({status: 200, contentType: 'text/html', body: 'Access Denied\nYou don\'t have permission to access this server.'}));
+    await assert.rejects(sessionState(page), (error: unknown) => (error as {code?: string}).code === 'ACCESS_DENIED');
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('an access-denied userDetails probe is reported even while the session itself is authenticated', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: true, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    await context.route('https://www.marriott.com/mi/phoenix-account-auth/v2/userDetails', route => route.fulfill({status: 429, contentType: 'application/json', body: '{}'}));
+    await assert.rejects(readIdentity(page), (error: unknown) => (error as {code?: string}).code === 'ACCESS_DENIED');
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('the login form submits exactly once and the resulting session yields the authenticated identity', {...gated, timeout: 60000}, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    const page = await context.newPage();
     await page.goto('https://www.marriott.com/sign-in.mi');
     assert.ok(await marriottLoginForm(page));
     const events: string[] = [];
@@ -71,16 +166,15 @@ test('the login form submits exactly once and the resulting session yields the a
     assert.equal(events.filter(e => e === 'password-form-action').length, 1);
     assert.equal(events.filter(e => e === 'password-submitted').length, 1);
     assert.equal(await readIdentity(page), 'synthetic-member-001');
-    stopObserving();
     await context.close();
   } finally { await browser.close(); }
 });
 
-test('a structurally unsafe form is never filled and never submitted', {skip: process.env.HOTEL_BROWSER_TEST !== '1'}, async () => {
-  const browser = await chromium.launch({executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true});
+test('a structurally unsafe form is never filled and never submitted', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
   try {
     const context = await browser.newContext();
-    const state = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
     await fakeMarriott(context, state);
     // Two password fields: never a recognizable single-account login form.
     await context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html',
@@ -97,11 +191,84 @@ test('a structurally unsafe form is never filled and never submitted', {skip: pr
   } finally { await browser.close(); }
 });
 
-test('a verification challenge is reported without ever filling the password field', {skip: process.env.HOTEL_BROWSER_TEST !== '1'}, async () => {
-  const browser = await chromium.launch({executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true});
+test('two candidate forms on the same page are never trusted', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
   try {
     const context = await browser.newContext();
-    const state = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    await context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html',
+      body: `<form id="a"><input type="text"><input type="password"><button type="submit">Sign In</button></form>
+      <form id="b"><input type="text"><input type="password"><button type="submit">Sign In</button></form><script>window.submissions=0;</script>`}));
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    assert.equal(await marriottLoginForm(page), null);
+    const result = await recoverMarriottOnPage(page, {username: 'fixture@example.test', password: 'fixture-secret'}, () => {}, 600);
+    assert.equal(result, 'unknown-page');
+    for (const field of await page.locator('input[type="password"]').all()) assert.equal(await field.inputValue(), '');
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('a foreign form action is never trusted, and nothing is filled or submitted', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    await context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html',
+      body: `<form action="https://evil.test/login"><input type="text"><input type="password"><button type="submit">Sign In</button></form><script>window.submissions=0;</script>`}));
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    assert.equal(await marriottLoginForm(page), null);
+    const result = await recoverMarriottOnPage(page, {username: 'fixture@example.test', password: 'fixture-secret'}, () => {}, 600);
+    assert.equal(result, 'unknown-page');
+    assert.equal(await page.locator('input[type="password"]').inputValue(), '');
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('a submit button formaction/formtarget override is never trusted', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    await context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html',
+      body: `<form><input type="text"><input type="password"><button type="submit" formaction="https://evil.test/login">Sign In</button></form><script>window.submissions=0;</script>`}));
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/sign-in.mi');
+    assert.equal(await marriottLoginForm(page), null);
+    const result = await recoverMarriottOnPage(page, {username: 'fixture@example.test', password: 'fixture-secret'}, () => {}, 600);
+    assert.equal(result, 'unknown-page');
+    assert.equal(await page.locator('input[type="password"]').inputValue(), '');
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('an unrelated same-origin page is never treated as the login form, even with an identically shaped form', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    await fakeMarriott(context, state);
+    await context.route('https://www.marriott.com/some-other-page.mi', route => route.fulfill({contentType: 'text/html', body: loginHtml}));
+    const page = await context.newPage();
+    await page.goto('https://www.marriott.com/some-other-page.mi');
+    assert.equal(await marriottLoginForm(page), null);
+    const result = await recoverMarriottOnPage(page, {username: 'fixture@example.test', password: 'fixture-secret'}, () => {}, 600);
+    assert.equal(result, 'unknown-page');
+    assert.equal(await page.locator('input[type="password"]').inputValue(), '');
+    assert.equal(await page.evaluate('window.submissions'), 0);
+    await context.close();
+  } finally { await browser.close(); }
+});
+
+test('a verification challenge is reported without ever filling the password field', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
+  try {
+    const context = await browser.newContext();
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
     await fakeMarriott(context, state);
     await context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html',
       body: `<p>Enter the verification code sent to your device.</p><form><input type="text"><input type="password"><button type="submit">Sign In</button></form><script>window.submissions=0;</script>`}));
@@ -115,11 +282,11 @@ test('a verification challenge is reported without ever filling the password fie
   } finally { await browser.close(); }
 });
 
-test('a rejected credential is reported once with no further submission attempts', {skip: process.env.HOTEL_BROWSER_TEST !== '1'}, async () => {
-  const browser = await chromium.launch({executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, chromiumSandbox: true});
+test('a rejected credential is reported once with no further submission attempts', gated, async () => {
+  const browser = await chromium.launch(chromeOptions);
   try {
     const context = await browser.newContext();
-    const state = {authenticated: false, memberNumber: 'synthetic-member-001'};
+    const state: FakeState = {authenticated: false, memberNumber: 'synthetic-member-001'};
     await fakeMarriott(context, state);
     await context.route('https://www.marriott.com/sign-in.mi', route => route.fulfill({contentType: 'text/html',
       body: `<form><input type="text"><input type="password"><button type="submit">Sign In</button></form>
