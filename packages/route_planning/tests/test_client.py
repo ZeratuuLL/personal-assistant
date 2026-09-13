@@ -3,14 +3,15 @@ from datetime import datetime, timedelta, timezone
 import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import subprocess
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 
-from packages.route_planning.client import Budget, GoogleClient, MAX_RESPONSE_BYTES
+from packages.route_planning.client import Budget, GoogleClient, MAX_RESPONSE_BYTES, _DeadlineNetworkBackend, _DeadlineTransport
 from packages.route_planning.models import RouteError
 
 NOW = datetime(2030, 1, 1, tzinfo=timezone.utc)
@@ -350,6 +351,110 @@ class ClientTests(unittest.TestCase):
                     server.shutdown()
                     server.server_close()
                     serving.join(timeout=1)
+
+    def test_dns_child_only_receives_fixed_host_and_is_cached(self):
+        clock = FakeClock()
+        budget = Budget(clock=clock, sleep=clock.sleep)
+        backend = _DeadlineNetworkBackend(Mock(), budget)
+        process = Mock()
+        process.communicate.return_value = (b'["192.0.2.1", "2001:db8::1"]', None)
+        process.returncode = 0
+        process.poll.return_value = 0
+        with patch("packages.route_planning.client.subprocess.Popen", return_value=process) as spawn:
+            expected = ["192.0.2.1", "2001:db8::1"]
+            self.assertEqual(expected, backend._resolve("routes.googleapis.com", 443, 10))
+            self.assertEqual(expected, backend._resolve("routes.googleapis.com", 443, 10))
+        spawn.assert_called_once()
+        argv = spawn.call_args.args[0]
+        self.assertEqual(["routes.googleapis.com", "443"], argv[-2:])
+        self.assertEqual(["-I", "-c"], argv[1:3])
+        self.assertNotIn("synthetic-unit-test-secret", " ".join(argv))
+        self.assertEqual(subprocess.DEVNULL, spawn.call_args.kwargs["stdin"])
+        process.stdout.close.assert_called_once()
+
+    def test_dns_unexpected_hostname_rejected_without_subprocess(self):
+        backend = _DeadlineNetworkBackend(Mock(), Budget())
+        with patch("packages.route_planning.client.subprocess.Popen") as spawn:
+            self.assert_error("provider_error", backend._resolve, "private-address.example", 443, 10)
+        spawn.assert_not_called()
+
+    def test_dns_timeout_kills_and_reaps_actual_child(self):
+        processes = []
+        real_popen = subprocess.Popen
+        def spawn(*args, **kwargs):
+            child = real_popen(*args, **kwargs)
+            processes.append(child)
+            return child
+        backend = _DeadlineNetworkBackend(Mock(), Budget(deadline_seconds=0.15))
+        started = time.monotonic()
+        with patch("packages.route_planning.client._DNS_PROGRAM", "import time; time.sleep(30)"), \
+             patch("packages.route_planning.client.subprocess.Popen", side_effect=spawn):
+            self.assert_error("deadline_exceeded", backend._resolve, "routes.googleapis.com", 443, 10)
+        self.assertLess(time.monotonic() - started, 0.8)
+        self.assertEqual(1, len(processes))
+        self.assertIsNotNone(processes[0].poll())
+        self.assertLess(processes[0].returncode, 0)
+        self.assertTrue(processes[0].stdout.closed)
+
+    def test_dns_timeout_before_operation_deadline_is_retryable(self):
+        backend = _DeadlineNetworkBackend(Mock(), Budget())
+        process = Mock()
+        process.communicate.side_effect = [subprocess.TimeoutExpired("resolver", 0.1), (b"", None)]
+        process.poll.return_value = -9
+        with patch("packages.route_planning.client.subprocess.Popen", return_value=process):
+            with self.assertRaises(httpx.ConnectTimeout):
+                backend._resolve("routes.googleapis.com", 443, 0.1)
+        process.kill.assert_called_once()
+        self.assertEqual(2, process.communicate.call_count)
+
+    def test_dns_bad_output_is_safe_and_never_used_for_tcp(self):
+        for raw in (b"not-json", b"[]", b'["synthetic-unit-test-secret"]', b"{}", b"x" * 4097):
+            with self.subTest(raw=raw[:20]):
+                backend = _DeadlineNetworkBackend(Mock(), Budget())
+                process = Mock()
+                process.communicate.return_value = (raw, None)
+                process.returncode = 0
+                process.poll.return_value = 0
+                with patch("packages.route_planning.client.subprocess.Popen", return_value=process):
+                    with self.assertRaises(httpx.ConnectError) as error:
+                        backend._resolve("routes.googleapis.com", 443, 10)
+                    self.assertNotIn("synthetic-unit-test-secret", str(error.exception))
+                backend.backend.connect_tcp.assert_not_called()
+
+    def test_resolved_ip_keeps_original_tls_hostname_through_httpcore(self):
+        class Stream:
+            def __init__(stream):
+                stream.response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                stream.tls_hostname = None
+            def read(stream, max_bytes, timeout=None):
+                data, stream.response = stream.response, b""
+                return data
+            def write(stream, buffer, timeout=None):
+                pass
+            def start_tls(stream, ssl_context, server_hostname=None, timeout=None):
+                stream.tls_hostname = server_hostname
+                return stream
+            def get_extra_info(stream, info):
+                return None
+            def close(stream):
+                pass
+        wire = Stream()
+        socket_backend = Mock()
+        socket_backend.connect_tcp.return_value = wire
+        budget = Budget()
+        transport = _DeadlineTransport(budget)
+        transport._pool._network_backend = _DeadlineNetworkBackend(socket_backend, budget)
+        with patch.object(transport._pool._network_backend, "_resolve", return_value=["192.0.2.1"]):
+            with GoogleClient("synthetic-unit-test-secret", transport=transport, budget=budget) as client:
+                client.compute(ENDPOINT, ENDPOINT, "drive")
+        self.assertEqual("192.0.2.1", socket_backend.connect_tcp.call_args.kwargs["host"])
+        self.assertEqual("routes.googleapis.com", wire.tls_hostname)
+
+    def test_injected_transport_never_starts_dns_child(self):
+        client = self.make_client(lambda _: httpx.Response(200, json={}))
+        with patch("packages.route_planning.client.subprocess.Popen") as spawn:
+            client.compute(ENDPOINT, ENDPOINT, "drive")
+        spawn.assert_not_called()
 
     def test_environment_proxies_disabled(self):
         with patch("packages.route_planning.client.httpx.Client") as constructor:

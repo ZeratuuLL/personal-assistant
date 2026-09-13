@@ -2,8 +2,11 @@
 from collections import Counter
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+import ipaddress
 import json
 import math
+import subprocess
+import sys
 import time
 import unicodedata
 from urllib.parse import quote, urlsplit
@@ -16,6 +19,14 @@ ROUTES_URL = "https://routes.googleapis.com/directions/v2:computeRoutes"
 GEOCODE_URL = "https://geocode.googleapis.com/v4/geocode/"
 PLACES_URL = "https://places.googleapis.com/v1/places:searchText"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_GOOGLE_HOSTS = {"routes.googleapis.com", "geocode.googleapis.com", "places.googleapis.com"}
+# Only a fixed public hostname and port enter this isolated, short-lived child.
+# It never receives request paths, private locations, or the API key.
+_DNS_PROGRAM = """import json, socket, sys
+addresses = list(dict.fromkeys(row[4][0] for row in socket.getaddrinfo(
+    sys.argv[1], int(sys.argv[2]), type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)))[:16]
+sys.stdout.write(json.dumps(addresses))
+"""
 SKUS = {"drive": "Compute Routes Pro", "transit": "Compute Routes Essentials",
         "geocoding": "Geocoding", "places": "Text Search Pro"}
 GEOCODE_FIELDS = ("location", "formattedAddress", "placeId", "granularity", "types")
@@ -106,6 +117,7 @@ class _DeadlineNetworkStream:
 class _DeadlineNetworkBackend:
     def __init__(self, backend, budget):
         self.backend, self.budget = backend, budget
+        self._dns_cache = {}
 
     def _connect(self, operation, **kwargs):
         kwargs["timeout"] = min(10, self.budget.remaining(), kwargs.get("timeout") or 10)
@@ -117,8 +129,69 @@ class _DeadlineNetworkBackend:
             raise
         return _DeadlineNetworkStream(stream, self.budget)
 
+    def _resolve(self, host, port, timeout):
+        try:
+            ipaddress.ip_address(host)
+            return [host]
+        except ValueError:
+            pass
+        if host not in _GOOGLE_HOSTS:
+            raise RouteError("provider_error", "The route client only resolves its fixed Google API hosts.")
+        if host in self._dns_cache:
+            return self._dns_cache[host]
+        self.budget.check()
+        try:
+            process = subprocess.Popen([sys.executable, "-I", "-c", _DNS_PROGRAM, host, str(port)],
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                       close_fds=True)
+        except OSError:
+            raise httpx.ConnectError("Could not start the bounded DNS resolver.") from None
+        try:
+            try:
+                raw, _ = process.communicate(timeout=min(timeout, self.budget.remaining()))
+            except (subprocess.TimeoutExpired, RouteError) as failure:
+                process.kill()
+                process.communicate()
+                self.budget.check()
+                if isinstance(failure, RouteError):
+                    raise failure
+                raise httpx.ConnectTimeout("DNS resolution exceeded the connection timeout.") from None
+            self.budget.check()
+            if process.returncode != 0 or len(raw) > 4096:
+                raise ValueError("Resolver failure")
+            addresses = json.loads(raw)
+            if (not isinstance(addresses, list) or not 0 < len(addresses) <= 16
+                    or any(not isinstance(value, str) for value in addresses)):
+                raise ValueError("Invalid resolver addresses")
+            addresses = list(dict.fromkeys(str(ipaddress.ip_address(value)) for value in addresses))
+        except (ValueError, UnicodeError):
+            raise httpx.ConnectError("DNS resolution did not return usable addresses.") from None
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            if process.stdout:
+                process.stdout.close()
+        self._dns_cache[host] = addresses
+        return addresses
+
     def connect_tcp(self, **kwargs):
-        return self._connect(self.backend.connect_tcp, **kwargs)
+        import httpcore
+        expires = min(self.budget.deadline, self.budget.clock() + min(10, kwargs.get("timeout") or 10))
+        addresses = self._resolve(kwargs["host"], kwargs["port"], expires - self.budget.clock())
+        # httpcore retains the original origin separately and supplies its host
+        # to start_tls(), so using these addresses changes no TLS/SNI identity.
+        for address in addresses:
+            self.budget.check()
+            remaining = expires - self.budget.clock()
+            if remaining <= 0:
+                raise httpx.ConnectTimeout("The connection timeout was reached.")
+            try:
+                return self._connect(self.backend.connect_tcp, **{**kwargs, "host": address, "timeout": remaining})
+            except (httpcore.ConnectError, httpcore.ConnectTimeout):
+                continue
+        self.budget.check()
+        raise httpx.ConnectError("Could not connect to the resolved Google API addresses.")
 
     def connect_unix_socket(self, **kwargs):
         return self._connect(self.backend.connect_unix_socket, **kwargs)
