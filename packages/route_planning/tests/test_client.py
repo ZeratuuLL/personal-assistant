@@ -465,3 +465,12 @@ class ClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DependencyGuardTests(unittest.TestCase):
+    def test_unverified_http_versions_fail_before_transport_creation(self):
+        from packages.route_planning.client import _DeadlineTransport
+        with patch("packages.route_planning.client.version", return_value="future-unverified-version"):
+            with self.assertRaises(RouteError) as caught:
+                _DeadlineTransport(Budget())
+        self.assertEqual(caught.exception.code, "dependency_incompatible")

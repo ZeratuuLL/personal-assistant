@@ -120,3 +120,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["modes"][0]["status"], "ok")
         self.assertEqual(result["modes"][1]["status"], "provider_invalid_response")
+
+    def test_single_degraded_drive_is_partial_with_unknown_deadline(self):
+        handler = lambda _: httpx.Response(200, json={"routes": [{"duration": "1800s", "distanceMeters": 26000}], "fallbackInfo": {"routingMode": "FALLBACK_TRAFFIC_UNAWARE"}})
+        deadline = utc_iso(utc_now() + timedelta(hours=1))
+        code, output, _, _ = self.invoke(["plan", "--json", *POINTS, "--arrival-deadline", deadline], handler)
+        result = json.loads(output)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["modes"][0]["status"], "degraded")
+        self.assertEqual(result["modes"][0]["distance_meters"], 26000)
+        self.assertEqual(result["modes"][0]["deadline"]["status"], "unknown")

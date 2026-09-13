@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime
 from email.utils import parsedate_to_datetime
+from importlib.metadata import PackageNotFoundError, version
 import ipaddress
 import json
 import math
@@ -205,6 +206,14 @@ class _DeadlineNetworkBackend:
 
 class _DeadlineTransport(httpx.HTTPTransport):
     def __init__(self, budget):
+        # This hook is deliberately tied to the versions tested in uv.lock.
+        # Upgrades must re-verify real socket/DNS deadlines before changing it.
+        try:
+            compatible = version("httpx") == "0.28.1" and version("httpcore") == "1.0.9"
+        except PackageNotFoundError:
+            compatible = False
+        if not compatible:
+            raise RouteError("dependency_incompatible", "Route planning needs the repository's locked HTTP dependencies. Run uv sync --frozen, then retry.")
         super().__init__(trust_env=False, retries=0)
         # httpx 0.28/httpcore 1.0 (uv.lock) expose no transport constructor
         # argument for this documented httpcore backend hook. Keep the one

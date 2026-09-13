@@ -60,6 +60,7 @@ def plan(request: Request, client) -> dict:
         result["modes"].append({"mode": mode, **outcome, "source": "Google Maps", "review_url": review_url(origin, destination, mode),
                                 "http_attempts": client.budget.attempts_for(mode)})
     success = sum(m["status"] in ("ok", "verified_candidate") for m in result["modes"])
-    result["status"] = "ok" if success == len(request.modes) else "partial" if success else "no_usable_result"
+    displayable = success or any(m["status"] == "degraded" for m in result["modes"])
+    result["status"] = "ok" if success == len(request.modes) else "partial" if displayable else "no_usable_result"
     result["request_accounting"] = client.budget.summary()
     return serializable(result)

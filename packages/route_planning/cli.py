@@ -94,6 +94,7 @@ def main(argv=None):
     as_json = "--json" in argv
     try:
         args = parser().parse_args(argv)
+        as_json = getattr(args, "json", False)
         from .credentials import get_key, store_key
         if args.command == "auth":
             if args.action == "status":

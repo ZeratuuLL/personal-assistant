@@ -94,7 +94,10 @@ before credential access. Secrets are never part of this schema.
 Output schema `route-plan.v1` includes a status, normalized request, resolved
 endpoints, straight-line distance, per-mode results, source and request accounting.
 JSON timestamps are UTC instants; the requested display zone is retained. Successful
-modes survive another mode's failure (`partial`). Exit code 0 means an ordinary
+modes survive another mode's failure (`partial`). A driving route with reduced
+traffic information is also `partial`, including when it is the only requested
+mode; its deadline confidence stays unknown. `no_usable_result` means no requested
+mode produced a usable or degraded route. Exit code 0 means an ordinary
 result or enrollment; 2 means input/setup/error or no usable result. A `partial`
 result is not proof that every requested mode worked: inspect each mode's status.
 Plain text carries the same main facts; JSON additionally carries every driving
@@ -145,6 +148,9 @@ and your project's quota/billing metrics for actual usage.
 Provider key/configuration, quota, network and malformed-response errors are
 reported separately when evidence permits. No raw error body or secret is printed.
 `no_route` is the provider's result for that query; it is not physical impossibility.
+`unsupported_time` means a transit time is outside Google's 7-day past / 100-day
+future window. `dependency_incompatible` means the HTTP dependencies differ from
+the verified lock file; run `uv sync --frozen` before retrying.
 
 Retain the Google Maps and any additional attribution when presenting results.
 No route response cache is stored by this utility. Callers must respect Google's

@@ -207,7 +207,10 @@ and indoor venue movement are only covered by the user's buffer, not invented le
 
 Version route-plan.v1 JSON: status, normalized request, resolved endpoints,
 straight_line_distance_meters, per-mode results, request_accounting, source and
-warnings. Top-level partial preserves successful mode results. Plain text is short
+warnings. Top-level partial preserves successful mode results and displayable degraded
+routes; a sole degraded driving route is partial with unknown deadline feasibility.
+This resolves the status ambiguity identified in code review without labeling
+traffic fallback as a fully reliable success. Plain text is short
 and uses the same facts, with resolved labels, distances, departure/arrival, timing
 basis, deadline buffer/slack and request count. Always include Google Maps textual
 attribution and provider attribution returned by Places, plus a review link. Maps
@@ -272,7 +275,7 @@ implicit 24-hour truncation, latency-adjusted ETA is an estimate rather than a
 conservative bound, and explicit failed-search status criteria. Claude aligned D1
 and accepted the credential/timing decisions, but described a grid not present in
 D1; D2 review explicitly reiterates fixed-point-first plus two coarse fallback
-probes, not a five-point initial grid. Source remains unchanged pending D2 alignment.
+probes, not a five-point initial grid. Source remained unchanged until the D2 alignment recorded below.
 
 D2 alignment completed before source implementation: Claude Code explicitly
 aligned with exact D2 after reading the integrated revision and the independent
@@ -316,3 +319,22 @@ httpcore 1.0.9; dependency upgrades must rerun those checks. Real loopback heade
 trickle tests and a sleeping resolver-process cleanup test pass. No Google key or
 private location enters the DNS process. These are network regression checks, not
 real Maps acceptance.
+
+Local Claude code review of implementation snapshot bee8bb0 (no PR, publishing
+blocked by automatic approval review) found two follow-ups: a sole degraded driving
+route should remain a displayable partial result, and a fresh current-driving /
+named-place scenario was missing. The first is resolved by explicitly retaining
+partial data while withholding deadline confidence, with a CLI regression. A new
+fresh consumer ran the ordinary current-drive request using named Places queries;
+it returned the expected setup_required response in about 0.113 seconds after
+normal execution approval. This covers input/setup fallback only: no Places request
+can execute before key enrollment. Comparison, arrive-by and current-drive retrieval
+all remain blocked until a key is enrolled and the actual calls are repeated.
+
+Parent review additionally reproduced malformed transit vehicle metadata raising an
+unhandled TypeError, which could discard another mode's successful response. Strict
+bounded text validation now turns this into a per-mode provider_invalid_response;
+regressions retain the other mode and validate overnight transit timing. The HTTP
+private hook now rejects unverified dependency versions before constructing the
+transport; supported versions match uv.lock. Source-level corrections stay within
+D2; the degraded/partial wording resolves the review's status-contract ambiguity.
