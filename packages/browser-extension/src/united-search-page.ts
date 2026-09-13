@@ -1,7 +1,7 @@
 import type {UnitedPageAction,UnitedPageInput,UnitedPageResult,UnitedRow,UnitedSegment,UnitedFare,UnitedProduct,UnitedCabin,UnitedSearchFailure,UnitedListDiagnostic} from './united-search-protocol.js';
 // Serialized into the owned United document. Every selector and action is fixed
 // here; only validated flight criteria and previously observed row keys enter.
-export function unitedSearchPage(action:UnitedPageAction,input:UnitedPageInput):UnitedPageResult|Promise<UnitedPageResult> {
+export function unitedSearchPage(action:UnitedPageAction,input:UnitedPageInput,observeTiming=false):UnitedPageResult|Promise<UnitedPageResult> {
  let targetedRow:HTMLElement|undefined;
  let beforeOpen:((row:HTMLElement)=>void)|undefined;
  const parse=(action:UnitedPageAction):UnitedPageResult=>{
@@ -229,7 +229,7 @@ export function unitedSearchPage(action:UnitedPageAction,input:UnitedPageInput):
    if(row.parentElement)observer.observe(row.parentElement,{childList:true});
   };
   window.addEventListener('pagehide',pagehide,{once:true});
-  timer=setTimeout(()=>finish({state:'error',reason:'timed-out'}),5000);
+  if(!observeTiming)timer=setTimeout(()=>finish({state:'error',reason:'timed-out'}),5000);
   const opened=parse(details?'open-details':'open-fares');
   beforeOpen=undefined;
   if(opened.state!=='acted')finish(opened.state==='error'?opened:{state:'error',reason:'page-unrecognized'});

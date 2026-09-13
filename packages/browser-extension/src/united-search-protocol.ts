@@ -35,17 +35,17 @@ export interface UnitedTiming {stage:typeof unitedTimingStages[number];elapsedMs
 export function validUnitedTimings(value:unknown,phase?:UnitedCapture['phase']):value is UnitedTiming[] {
  if(!Array.isArray(value)||(value.length!==4&&value.length!==5))return false;
  const expected=(phase??(value.length===5?'return':'outbound'))==='return'?unitedTimingStages:unitedTimingStages.filter(s=>s!=='return-capture');
- return value.length===expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&Number(v.elapsedMs)<=300000&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs));
+ return value.length===expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs));
 }
 // Failed operations retain only completed milestones, never a fabricated final mark.
 export function validUnitedTimingPrefix(value:unknown):value is UnitedTiming[] {
  if(!Array.isArray(value)||value.length>5)return false;
  const sequences=[unitedTimingStages,unitedTimingStages.filter(s=>s!=='return-capture')];
- return sequences.some(expected=>value.length<=expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&Number(v.elapsedMs)<=300000&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs)));
+ return sequences.some(expected=>value.length<=expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs)));
 }
 export interface UnitedCost {calls:number;readyMs:number;runMs:number;pollMs:number}
 export function validUnitedCost(value:unknown):value is UnitedCost {
- return exactKeys(value,['calls','readyMs','runMs','pollMs'])&&Number.isInteger(value.calls)&&Number(value.calls)>=0&&Number(value.calls)<=10000&&['readyMs','runMs','pollMs'].every(k=>Number.isInteger(value[k])&&Number(value[k])>=0&&Number(value[k])<=300000);
+ return exactKeys(value,['calls','readyMs','runMs','pollMs'])&&Number.isSafeInteger(value.calls)&&Number(value.calls)>=0&&['readyMs','runMs','pollMs'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>=0);
 }
 function keysWithOptional(v:unknown,required:string[],optional:string[]):v is Record<string,unknown> {
  return !!v&&typeof v==='object'&&!Array.isArray(v)&&required.every(k=>Object.hasOwn(v,k))&&Object.keys(v).every(k=>required.includes(k)||optional.includes(k));

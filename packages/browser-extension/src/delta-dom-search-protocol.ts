@@ -61,7 +61,7 @@ export function validDeltaFarePanelState(v:unknown):v is DeltaFarePanelState {
 }
 export function validDeltaFareOpen(v:unknown):v is DeltaFareOpen {return exactKeys(v,['disposition','before'])&&['clicked','skipped-loading','skipped-ready'].includes(String(v.disposition))&&validDeltaFarePanelState(v.before);}
 export function validDeltaFarePanelDiagnostic(v:unknown):v is DeltaFarePanelDiagnostic {
- return exactKeys(v,['phase','rowIndex','rowCount','cabin','open','last','pollAttempts','elapsedMs'])&&['outbound','return'].includes(String(v.phase))&&integer(v.rowCount,1,50)&&integer(v.rowIndex,0,49)&&Number(v.rowIndex)<Number(v.rowCount)&&deltaDomCabins.includes(v.cabin as DeltaDomCabin)&&(v.open===null||validDeltaFareOpen(v.open))&&(v.last===null||validDeltaFarePanelState(v.last))&&integer(v.pollAttempts,0,10000)&&integer(v.elapsedMs,0,300000);
+ return exactKeys(v,['phase','rowIndex','rowCount','cabin','open','last','pollAttempts','elapsedMs'])&&['outbound','return'].includes(String(v.phase))&&integer(v.rowCount,1,50)&&integer(v.rowIndex,0,49)&&Number(v.rowIndex)<Number(v.rowCount)&&deltaDomCabins.includes(v.cabin as DeltaDomCabin)&&(v.open===null||validDeltaFareOpen(v.open))&&(v.last===null||validDeltaFarePanelState(v.last))&&Number.isSafeInteger(v.pollAttempts)&&Number(v.pollAttempts)>=0&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0;
 }
 export const deltaQueryChecks=['path','search-route-control','trip-control','passenger-control','travel-dates','phase-label','phase-date','route-codes','selected-summary','selected-times','selected-product','row-route','details-flight'] as const;
 export interface DeltaQueryDiagnostic {phase:'outbound'|'return';action:DeltaDomPageAction;check:typeof deltaQueryChecks[number]}
@@ -75,7 +75,14 @@ const validCurrencyError=(v:unknown,kind:'state'|'status')=>{
  if(!record||!exactKeys(record,[kind,'reason',...(Object.hasOwn(record,'query')?['query']:[]),...(Object.hasOwn(record,'currency')?['currency']:[]),...(kind==='status'&&Object.hasOwn(record,'farePanel')?['farePanel']:[]),...(kind==='status'&&Object.hasOwn(record,'list')?['list']:[])]))return false;
  return deltaDomSearchFailures.includes(record.reason as DeltaDomSearchFailure)&&(!Object.hasOwn(record,'query')||record.reason==='query-mismatch'&&validDeltaQueryDiagnostic(record.query))&&(!Object.hasOwn(record,'currency')||String(record.reason).startsWith('fare-currency')&&validDeltaCurrencyDiagnostic(record.currency)&&(!record.currency.match||record.reason==='fare-currency-response-mismatch'))&&(!Object.hasOwn(record,'farePanel')||kind==='status'&&String(record.reason).startsWith('fare-panel-')&&validDeltaFarePanelDiagnostic(record.farePanel))&&(!Object.hasOwn(record,'list')||kind==='status'&&record.reason==='row-count-mismatch'&&validDeltaListDiagnostic(record.list));
 };
-export type DeltaDomSearchResult={status:'captured';data:DeltaDomCapture}|{status:'account-required';account:Exclude<AccountCheck,{status:'authenticated'}>}|{status:'search-error';reason:DeltaDomSearchFailure;currency?:DeltaCurrencyDiagnostic;farePanel?:DeltaFarePanelDiagnostic;list?:DeltaListDiagnostic;query?:DeltaQueryDiagnostic};
+export const deltaTimingStages=['account-before','search-navigation','form-ready','outbound-capture','return-capture','account-after'] as const;
+export interface DeltaDomTiming {stage:typeof deltaTimingStages[number];elapsedMs:number}
+export function validDeltaDomTimings(value:unknown,complete=false,phase?:DeltaDomCapture['phase']):value is DeltaDomTiming[] {
+ if(!Array.isArray(value)||value.length>6)return false;
+ const sequences=phase?[phase==='return'?deltaTimingStages:deltaTimingStages.filter(s=>s!=='return-capture')]:[deltaTimingStages,deltaTimingStages.filter(s=>s!=='return-capture')];
+ return sequences.some(expected=>(complete?value.length===expected.length:value.length<=expected.length)&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs)));
+}
+export type DeltaDomSearchResult=({status:'captured';data:DeltaDomCapture}|{status:'account-required';account:Exclude<AccountCheck,{status:'authenticated'}>}|{status:'search-error';reason:DeltaDomSearchFailure;currency?:DeltaCurrencyDiagnostic;farePanel?:DeltaFarePanelDiagnostic;list?:DeltaListDiagnostic;query?:DeltaQueryDiagnostic})&{timings?:DeltaDomTiming[]};
 export type DeltaDomPageAction='show-more-results'|'state'|'open-filter'|'close-filter'|'open-details'|'read-details'|'close-details'|'open-fares'|'read-fares'|'select';
 export interface DeltaDomPageInput {query:DeltaDomSearchQuery;phase:'outbound'|'return';expectedRows?:number;key?:string;cabin?:DeltaDomCabin;product?:DeltaDomProduct;selected?:DeltaDomRow;currencyRows?:string[];currencyKeys?:string[];retainedKeys?:string[]}
 export type DeltaDomPageResult={state:'acted';fareOpen?:DeltaFareOpen}|{state:'waiting';reason?:DeltaDomSearchFailure;farePanel?:DeltaFarePanelState;list?:DeltaListDiagnostic}|{state:'error';reason:DeltaDomSearchFailure;currency?:DeltaCurrencyDiagnostic;query?:DeltaQueryDiagnostic}|{state:'rows';rows:DeltaDomRow[]}|{state:'details';segments:DeltaDomSegment[]}|{state:'fares';fares:DeltaDomFare[]};
@@ -123,6 +130,10 @@ export function validDeltaDomCapture(v:unknown):v is DeltaDomCapture {
  return scopedKeys(v,['phase','options','selectedOutbound'])&&['outbound','return'].includes(String(v.phase))&&arr(v.options,50,validDeltaDomOption,'captureFilters' in v?0:1)&&new Set((v.options as DeltaDomOption[]).map(o=>o.key)).size===(v.options as DeltaDomOption[]).length&&(v.phase==='outbound'?v.selectedOutbound===null:validDeltaDomOption(v.selectedOutbound));
 }
 export function validDeltaDomSearchResult(v:unknown):v is DeltaDomSearchResult {
+ if(v&&typeof v==='object'&&!Array.isArray(v)&&Object.hasOwn(v,'timings')){
+  const {timings,...rest}=v as Record<string,unknown>;
+  return validDeltaDomSearchResult(rest)&&validDeltaDomTimings(timings,rest.status==='captured',rest.status==='captured'?rest.data.phase:undefined);
+ }
  if(exactKeys(v,['status','data'])&&v.status==='captured')return validDeltaDomCapture(v.data);
  if(exactKeys(v,['status','account'])&&v.status==='account-required')return validAccountCheck(v.account)&&v.account.status!=='authenticated';
  return validCurrencyError(v,'status')&&(v as {status?:unknown}).status==='search-error';

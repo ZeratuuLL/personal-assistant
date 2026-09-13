@@ -1,7 +1,7 @@
 import {exactKeys} from './protocol.js';
 export type AccountSource='delta'|'united';
 export interface ReadinessDiagnostic {status:'unobserved'|'loading'|'complete'|'unloaded'|'other';frozen:boolean|null;discarded:boolean|null;autoDiscardable:boolean|null;attempts:number;probeTimeouts:number;loadingResults:number;readyResults:number;elapsedMs:number}
-export function validReadinessDiagnostic(v:unknown):v is ReadinessDiagnostic {return exactKeys(v,['status','frozen','discarded','autoDiscardable','attempts','probeTimeouts','loadingResults','readyResults','elapsedMs'])&&['unobserved','loading','complete','unloaded','other'].includes(String(v.status))&&['frozen','discarded','autoDiscardable'].every(k=>v[k]===null||typeof v[k]==='boolean')&&['attempts','probeTimeouts','loadingResults','readyResults'].every(k=>Number.isInteger(v[k])&&Number(v[k])>=0&&Number(v[k])<=10000)&&Number.isInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&Number(v.elapsedMs)<=300000;}
+export function validReadinessDiagnostic(v:unknown):v is ReadinessDiagnostic {return exactKeys(v,['status','frozen','discarded','autoDiscardable','attempts','probeTimeouts','loadingResults','readyResults','elapsedMs'])&&['unobserved','loading','complete','unloaded','other'].includes(String(v.status))&&['frozen','discarded','autoDiscardable'].every(k=>v[k]===null||typeof v[k]==='boolean')&&['attempts','probeTimeouts','loadingResults','readyResults'].every(k=>Number.isSafeInteger(v[k])&&Number(v[k])>=0)&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0;}
 export interface AccountScope {source:AccountSource;profile:string}
 export interface AccountProof {salt:string;identityDigest:string}
 export interface LoginCredential {username:string;password:string}

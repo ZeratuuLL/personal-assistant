@@ -35,3 +35,23 @@ for(const mode of ['large','oversize','wrong-profile'] as const)test('private fl
   assert.ok(sentBytes>800000);assert.ok(mode==='oversize'?sentBytes>1000000:sentBytes<990000);
  }finally{ws.terminate();await host.close();}
 });
+
+for(const mode of ['observe','cancel','bounded'] as const)test('search host handles explicit absence of a deadline: '+mode,async()=>{
+ const server=net.createServer();await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const port=(server.address() as net.AddressInfo).port;await new Promise<void>(r=>server.close(()=>r()));
+ const connection={port,token:'c'.repeat(64),extensionId:'c'.repeat(32),...(mode==='bounded'?{}:{origin:'moz-extension://12345678-1234-1234-1234-123456789abc'})},host=await createAccountHost(connection);
+ const ws=new WebSocket(`ws://127.0.0.1:${port}/browser`,{origin:connection.origin??'chrome-extension://'+connection.extensionId});
+ const controller=new AbortController();let replyTimer:ReturnType<typeof setTimeout>|undefined;
+ ws.on('error',()=>{});ws.on('open',()=>ws.send(JSON.stringify({type:'hello',token:connection.token,...binding()})));
+ ws.on('message',raw=>{
+  const message=JSON.parse(raw.toString());if(message.type!=='account-command')return;
+  replyTimer=setTimeout(()=>{
+   if(mode==='cancel'){controller.abort();return;}
+   if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify({type:'account-result',id:message.id,source:'united',profile:'fixture',ok:true,result:{status:'search-error',reason:'no-results'}}));
+  },100);
+ });
+ try{
+  await host.wait(controller.signal,2000);const operation=host.run(request,controller.signal,mode==='bounded'?20:null);
+  if(mode==='observe')assert.deepEqual(await operation,{status:'search-error',reason:'no-results'});
+  else await assert.rejects(operation,{reason:mode==='bounded'?'timeout':'cancelled'});
+ }finally{clearTimeout(replyTimer);ws.terminate();await host.close();}
+});

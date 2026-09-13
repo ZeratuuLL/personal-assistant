@@ -22,3 +22,17 @@ test('extension account bindings require password proof, stay immutable, and nev
   assert.throws(()=>readExtensionBinding(directory,'delta','a',id),{code:'ACCOUNT_BINDING_INVALID'});
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 });
+
+test('Firefox proof uses a verified identity anchor without adopting a different account or Chrome session',()=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'firefox-binding-'));const chromeId='a'.repeat(32),firefoxId='b'.repeat(32);
+ try{
+  const chrome=establishExtensionBinding(directory,'united','alice',chromeId,'SYNTHETIC_A',{passwordAttempted:true});
+  const anchor={salt:chrome.salt,identityDigest:chrome.identityDigest};
+  assert.equal(readExtensionBinding(directory,'united','alice',firefoxId,'firefox'),undefined);
+  assert.throws(()=>establishExtensionBinding(directory,'united','alice',firefoxId,'SYNTHETIC_B',{passwordAttempted:false,identityAnchor:anchor},undefined,'firefox'),{code:'IDENTITY_MISMATCH'});
+  const firefox=establishExtensionBinding(directory,'united','alice',firefoxId,'SYNTHETIC_A',{passwordAttempted:false,identityAnchor:anchor},undefined,'firefox');
+  assert.deepEqual(readExtensionBinding(directory,'united','alice',firefoxId,'firefox'),firefox);
+  assert.deepEqual(readExtensionBinding(directory,'united','alice',chromeId),chrome);
+  assert.notEqual(firefox.salt,chrome.salt);
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+});

@@ -64,6 +64,9 @@ export class AccountTab {
    await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id,documentIds:[probe.documentId]},injectImmediately:true,world:'MAIN',func:initialize,args:[this.source,'install']}),2500,'injection-failed',false);
   }
  }
+ // Enabled only during the Firefox search experiment, after account verification.
+ private observingSearch=false;
+ observeSearchTiming(enabled:boolean):void{this.observingSearch=enabled;}
  private documentId:string|undefined;
  // Private authorization token for one remembered-target probe; never a page global.
  currentDocument():string|undefined{return this.signal.aborted||this.closing?undefined:this.documentId;}
@@ -124,8 +127,9 @@ export class AccountTab {
  async openLogin():Promise<void>{await this.navigate(loginUrls[this.source]);}
  private async navigate(url:string):Promise<void>{
   if(this.signal.aborted||this.closing)throw new AccountTabError('cancelled');
+  const previousDocument=this.documentId;
   this.documentId=undefined;
-  await this.api.tabs.update(this.id,{url});await this.ready();
+  await this.api.tabs.update(this.id,{url});await this.ready(20000,previousDocument);
  }
  private async bounded<T>(operation:Promise<T>,timeout:number,reason:'ready-timeout'|'injection-failed',closeOnFailure=true):Promise<T> {
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -133,7 +137,7 @@ export class AccountTab {
   try {
    return await Promise.race([operation,new Promise<never>((_,reject)=>{
     cancel=()=>reject(new AccountTabError('cancelled'));
-    timer=setTimeout(()=>reject(new AccountTabError(reason)),timeout);
+    if(!this.observingSearch)timer=setTimeout(()=>reject(new AccountTabError(reason)),timeout);
     this.signal.addEventListener('abort',cancel,{once:true});if(this.signal.aborted)cancel();
    })]);
   }catch(error){
@@ -142,11 +146,11 @@ export class AccountTab {
    if(closeOnFailure&&!this.human)await this.close();throw error instanceof AccountTabError?error:new AccountTabError('injection-failed');
   }finally{clearTimeout(timer);this.signal.removeEventListener('abort',cancel);}
  }
- async ready(timeout=20000):Promise<void> {
+ async ready(timeout=20000,previousDocument?:string):Promise<void> {
   this.documentId=undefined;
-  const began=Date.now(),end=began+timeout;let readinessCause:ReadinessCause='unobserved';
+  const began=Date.now(),end=this.observingSearch?Infinity:began+timeout;let readinessCause:ReadinessCause='unobserved';
   const readiness:ReadinessDiagnostic={status:'unobserved',frozen:null,discarded:null,autoDiscardable:null,attempts:0,probeTimeouts:0,loadingResults:0,readyResults:0,elapsedMs:0};
-  const increment=(key:'attempts'|'probeTimeouts'|'loadingResults'|'readyResults')=>{readiness[key]=Math.min(10000,readiness[key]+1);};
+  const increment=(key:'attempts'|'probeTimeouts'|'loadingResults'|'readyResults')=>{readiness[key]++;};
   try {
    while(Date.now()<end){
     if(this.signal.aborted||this.closing)throw new AccountTabError('cancelled');
@@ -167,13 +171,24 @@ export class AccountTab {
       increment('attempts');
       results=await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id},injectImmediately:true,world:'ISOLATED',func:documentReadiness,args:[this.source]}),Math.max(1,Math.min(2500,end-Date.now())),'ready-timeout',false);
      }catch(error){
-      if(!(error instanceof AccountTabError)||error.reason!=='ready-timeout')throw error;
-      increment('probeTimeouts');
+      if(!(error instanceof AccountTabError)||!['ready-timeout','injection-failed'].includes(error.reason))throw error;
+      if(error.reason==='ready-timeout')increment('probeTimeouts');
       this.documentId=undefined;
       const remaining=end-Date.now();if(remaining<=0)break;
       await pause(Math.min(100,remaining),this.signal);continue;
      }
+     // A document can disappear between the metadata read and this read-only
+     // probe. No form action has run; re-observe within the same deadline.
+     if(results.length===0){
+      await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);continue;
+     }
      if(results.length!==1||!results[0]?.documentId)throw new AccountTabError('injection-failed');
+     // Firefox can resolve tabs.update before replacing the current document,
+     // without exposing pendingUrl. A requested navigation must not adopt it.
+     if(results[0].documentId===previousDocument){
+      readinessCause='pending-navigation';
+      await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);continue;
+     }
      if(results[0].result==='untrusted')throw new AccountTabError('contract-unobserved');
      if(results[0].result!=='ready'&&results[0].result!=='loading')throw new AccountTabError('injection-failed');
      increment(results[0].result==='ready'?'readyResults':'loadingResults');
@@ -201,7 +216,7 @@ export class AccountTab {
     await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);
    }
    throw new AccountTabError('ready-timeout');
-  }catch(error){readiness.elapsedMs=Math.min(300000,Math.max(0,Date.now()-began));if(!this.human)await this.close();if(error instanceof AccountTabError&&error.reason==='ready-timeout')throw new AccountTabError('ready-timeout',readinessCause,readiness);throw error;}
+  }catch(error){readiness.elapsedMs=Math.max(0,Date.now()-began);if(!this.human)await this.close();if(error instanceof AccountTabError&&error.reason==='ready-timeout')throw new AccountTabError('ready-timeout',readinessCause,readiness);throw error;}
  }
  // Neither observation operation adopts a document or closes a healthy tab.
  async readUnitedFlightObservation(phase:'outbound'|'return'):Promise<unknown>{return this.unitedObservation(phase,'read',1500);}

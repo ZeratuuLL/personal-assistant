@@ -1,3 +1,5 @@
+import {localBridgeAvailable} from './local-bridge-probe.js';
+import {backgroundFirefox,firefoxAccountApi,type FirefoxBrowser} from './firefox-tabs.js';
 import {performDeltaDomSearch} from './delta-dom-search-flow.js';
 import {validDeltaDomSearchRequest} from './delta-dom-search-protocol.js';
 import {performUnitedSearch} from './united-search-flow.js';
@@ -18,12 +20,22 @@ declare const chrome: TabsApi & {
   action: {setBadgeText(value: {text: string}): Promise<void>};
   alarms: {get(name: string): Promise<unknown>; create(name: string, options: {periodInMinutes: number}): Promise<void>; onAlarm: Event<(alarm: {name: string}) => void>};
 };
-importScripts('config.js');
+declare const PA_FIREFOX:boolean;
+declare const browser:FirefoxBrowser & Omit<typeof chrome,'action'> & {browserAction:typeof chrome.action};
+const platform=PA_FIREFOX?browser:chrome;
+const action=PA_FIREFOX?browser.browserAction:chrome.action;
+if(!PA_FIREFOX)importScripts('config.js');
 let socket: WebSocket | undefined, heartbeat: ReturnType<typeof setInterval> | undefined;
-let fastReconnect=0;
+let fastReconnect=0,probing=false;
 let active: AbortController | undefined, ready = false;
-const badge = (text: string) => { void chrome.action.setBadgeText({text}).catch(() => {}); };
+const badge = (text: string) => { void action.setBadgeText({text}).catch(() => {}); };
 function connect(): void {
+  if (probing || socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
+  if (!PA_FIREFOX) { openConnection(); return; }
+  probing=true;
+  void localBridgeAvailable(BRIDGE.url).then(available=>{probing=false;if(available)openConnection();});
+}
+function openConnection(): void {
   if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
   const current = new WebSocket(BRIDGE.url); socket = current; ready = false;
   current.onopen = () => {
@@ -47,7 +59,8 @@ function connect(): void {
       if(active){current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false}));return;}
       const controller=new AbortController();active=controller;badge('RUN');
       try {
-        const result=request.action==='delta-dom-search'?await performDeltaDomSearch(request,chrome,controller.signal):request.action==='united-search'?await performUnitedSearch(request,chrome,controller.signal):request.action==='delta-search'?await performDeltaSearch(request,chrome,controller.signal):await performAccount(request,chrome,controller.signal,(request.action==='recover'||request.action==='manual')?()=>{
+        const api=PA_FIREFOX?await firefoxAccountApi(browser,request.source,request.profile):chrome;
+        const result=request.action==='delta-dom-search'?await performDeltaDomSearch(request,api,controller.signal,undefined,PA_FIREFOX):request.action==='united-search'?await performUnitedSearch(request,api,controller.signal,undefined,{observeTiming:PA_FIREFOX}):request.action==='delta-search'?await performDeltaSearch(request,api,controller.signal):await performAccount(request,api,controller.signal,(request.action==='recover'||request.action==='manual')?()=>{
           if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');
           current.send(JSON.stringify({type:'account-progress',id:message.id,...scope,event:'verification-ready'}));badge('USER');
         }:undefined);
@@ -75,10 +88,11 @@ function connect(): void {
   };
 }
 async function activate(): Promise<void> {
-  if (!await chrome.alarms.get('local-reconnect')) await chrome.alarms.create('local-reconnect', {periodInMinutes:0.5});
+  if (!await platform.alarms.get('local-reconnect')) await platform.alarms.create('local-reconnect', {periodInMinutes:0.5});
   connect();
 }
-chrome.runtime.onInstalled.addListener(() => { void activate().catch(() => badge('ERR')); });
-chrome.runtime.onStartup.addListener(() => { void activate().catch(() => badge('ERR')); });
-chrome.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'local-reconnect') connect(); });
-void activate().catch(() => badge('ERR'));
+platform.runtime.onInstalled.addListener(() => { void activate().catch(() => badge('ERR')); });
+platform.runtime.onStartup.addListener(() => { void activate().catch(() => badge('ERR')); });
+platform.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'local-reconnect') connect(); });
+if(PA_FIREFOX)setInterval(connect,1000);
+void (async()=>{if(PA_FIREFOX)await backgroundFirefox(browser);await activate();})().catch(()=>badge('ERR'));

@@ -1,3 +1,4 @@
+import {validDeltaDomTimings,type DeltaDomTiming} from '../../browser-extension/src/delta-dom-search-protocol.js';
 import {validReadinessDiagnostic,type ReadinessDiagnostic} from '../../browser-extension/src/account-protocol.js';
 import {validUnitedResponseComparisons,type UnitedResponseComparison} from '../../browser-extension/src/united-flight-comparison.js';
 import {validDeltaQueryDiagnostic,type DeltaQueryDiagnostic,validDeltaListDiagnostic,type DeltaListDiagnostic,validDeltaCurrencyDiagnostic,type DeltaCurrencyDiagnostic,validDeltaFarePanelDiagnostic,type DeltaFarePanelDiagnostic} from '../../browser-extension/src/delta-dom-search-protocol.js';
@@ -15,7 +16,7 @@ import { FlightError, renderError, failureReasons } from './errors.js';
 export type DiagnosticStep = `united-execution-${UnitedExecution['stage']}-${UnitedExecution['cause']}` | 'united-lock-acquired' | 'united-connect-start' | 'united-connected' | 'united-browser-result' | `delta-dom-search-${DeltaDomSearchFailure}` | 'delta-dom-search-captured' | `united-search-${UnitedSearchFailure}` | 'united-search-captured' | `delta-search-${DeltaSearchFailure}` | 'delta-search-captured' | 'account-verified' | `extension-page-${LastPageState}` | `extension-${AccountStage}-${AccountFailure}` | 'search-auth-recovery' | 'search-recovery-exhausted' | 'search-resumed' | 'search-network-retry' | 'credential-missing' | `recovery-${RecoveryEvent}` | 'credential-verification' | 'credential-enrollment' | 'credential-authorization' | 'credential-recovery' | 'session-renewal' | 'saved-session-reused' | 'manual-browser-ready' | 'browser-native-crash' | 'browser-disconnected' | 'session-login-error' | 'login-identifier-error' | 'login-password-error' | 'login-form-error' | 'network-http-400' | 'network-http-409' | 'network-http-412' | 'network-http-428' | 'network-http-4xx' | 'manual-login-confirmed' | 'session-reopen' | 'manual-browser-launch' | 'manual-browser-close' | 'login-reported-failure' | 'network-http2-error' | 'network-dns-error' | 'network-connection-reset' | 'network-timeout' | 'network-http-401' | 'network-http-403' | 'network-http-429' | 'network-http-444' | 'network-http-5xx' | 'network-request-failed' | 'operation-started' | 'profile-lock' | 'browser-launch' | 'navigation' | 'session-check' | 'session-authenticated' | 'session-signed-out' | 'session-challenge' | 'session-unknown' | 'http-forbidden' | 'search-submit' | 'return-search' | 'return-continue-saver' | 'return-continue-flights' | 'response-parse' | 'response-html' | 'response-access-challenge' | 'response-invalid-json' | 'cache-hit' | 'cache-miss' | 'forced-refresh';
 type Event = { at: string; step: DiagnosticStep };
 export interface FailureContext { operation?: string; source?: string; profile?: string }
-type Trace = { events: Event[]; readiness?:ReadinessDiagnostic; deltaQuery?:DeltaQueryDiagnostic; deltaList?:DeltaListDiagnostic; unitedList?:UnitedListDiagnostic; unitedTimings?:UnitedTiming[]; unitedCost?:UnitedCost; unitedResponseComparison?:UnitedResponseComparison[]; deltaCurrency?:DeltaCurrencyDiagnostic;deltaFarePanel?:DeltaFarePanelDiagnostic; browserPid?: number; live?: {logPath: string; context: FailureContext; status: 'running' | 'complete' | 'failed'; failure?: {code: string; explanation: string}} };
+type Trace = { events: Event[]; deltaTimings?:DeltaDomTiming[]; readiness?:ReadinessDiagnostic; deltaQuery?:DeltaQueryDiagnostic; deltaList?:DeltaListDiagnostic; unitedList?:UnitedListDiagnostic; unitedTimings?:UnitedTiming[]; unitedCost?:UnitedCost; unitedResponseComparison?:UnitedResponseComparison[]; deltaCurrency?:DeltaCurrencyDiagnostic;deltaFarePanel?:DeltaFarePanelDiagnostic; browserPid?: number; live?: {logPath: string; context: FailureContext; status: 'running' | 'complete' | 'failed'; failure?: {code: string; explanation: string}} };
 const traces = new AsyncLocalStorage<Trace>();
 const label = (value: string | undefined) => value && /^[a-z0-9_-]{1,32}$/.test(value) ? value : undefined;
 const safeContext = (context: FailureContext): FailureContext => ({
@@ -33,7 +34,7 @@ function snapshot(trace: Trace): boolean {
     const fd = fs.openSync(next, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW, 0o600);
     try {
       fs.writeSync(fd, JSON.stringify({version: 1, at: new Date().toISOString(), ...context,
-        status, ...failure, browserPid: trace.browserPid, events: trace.events, readiness:trace.readiness,deltaQuery:trace.deltaQuery,deltaList:trace.deltaList,deltaCurrency:trace.deltaCurrency, deltaFarePanel:trace.deltaFarePanel, unitedList:trace.unitedList, unitedTimings:trace.unitedTimings, unitedCost:trace.unitedCost, unitedResponseComparison:trace.unitedResponseComparison, note}, null, 2) + '\n');
+        status, ...failure, browserPid: trace.browserPid, events: trace.events, readiness:trace.readiness,deltaQuery:trace.deltaQuery,deltaList:trace.deltaList,deltaCurrency:trace.deltaCurrency, deltaFarePanel:trace.deltaFarePanel, deltaTimings:trace.deltaTimings, unitedList:trace.unitedList, unitedTimings:trace.unitedTimings, unitedCost:trace.unitedCost, unitedResponseComparison:trace.unitedResponseComparison, note}, null, 2) + '\n');
     } finally { fs.closeSync(fd); }
     fs.renameSync(next, logPath);
     return true;
@@ -71,6 +72,7 @@ export function diagnosticRecorder(): (step: DiagnosticStep) => void {
 }
 export function diagnosticReadiness(value:unknown):void {const trace=traces.getStore();if(trace&&validReadinessDiagnostic(value))trace.readiness=JSON.parse(JSON.stringify(value));}
 export function diagnosticUnitedList(value:unknown):void {const trace=traces.getStore();if(trace&&validUnitedListDiagnostic(value))trace.unitedList=JSON.parse(JSON.stringify(value));}
+export function diagnosticDeltaTimings(value:unknown):void {const trace=traces.getStore();if(trace&&validDeltaDomTimings(value))trace.deltaTimings=JSON.parse(JSON.stringify(value));}
 export function diagnosticUnitedTimings(value:unknown,partial=false):void {const trace=traces.getStore();if(trace&&(partial?validUnitedTimingPrefix(value):validUnitedTimings(value)))trace.unitedTimings=JSON.parse(JSON.stringify(value));}
 export function diagnosticUnitedResponseComparison(value:unknown):void {const trace=traces.getStore();if(trace&&validUnitedResponseComparisons(value))trace.unitedResponseComparison=JSON.parse(JSON.stringify(value));}
 export function diagnosticUnitedCost(value:unknown):void {const trace=traces.getStore();if(trace&&validUnitedCost(value))trace.unitedCost=JSON.parse(JSON.stringify(value));}
@@ -111,7 +113,7 @@ export function reportFailure(error: unknown, context: FailureContext = {}, tmpR
       fs.chmodSync(directory, 0o700);
       logPath = path.join(directory, 'diagnostic.json');
       fs.writeFileSync(logPath, JSON.stringify({version: 1, at: new Date().toISOString(),
-        ...filtered, code, explanation, browserPid: trace?.browserPid, events: trace?.events ?? [], readiness:trace?.readiness,deltaQuery:trace?.deltaQuery,deltaList:trace?.deltaList,deltaCurrency:trace?.deltaCurrency, deltaFarePanel:trace?.deltaFarePanel, unitedList:trace?.unitedList, unitedTimings:trace?.unitedTimings, unitedCost:trace?.unitedCost, unitedResponseComparison:trace?.unitedResponseComparison, note}, null, 2) + '\n',
+        ...filtered, code, explanation, browserPid: trace?.browserPid, events: trace?.events ?? [], readiness:trace?.readiness,deltaQuery:trace?.deltaQuery,deltaList:trace?.deltaList,deltaCurrency:trace?.deltaCurrency, deltaFarePanel:trace?.deltaFarePanel, deltaTimings:trace?.deltaTimings, unitedList:trace?.unitedList, unitedTimings:trace?.unitedTimings, unitedCost:trace?.unitedCost, unitedResponseComparison:trace?.unitedResponseComparison, note}, null, 2) + '\n',
         {mode: 0o600, flag: 'wx'});
     }
     return {text: `${summary} Logs saved at ${logPath}`, exitCode: safe.exitCode, logPath};

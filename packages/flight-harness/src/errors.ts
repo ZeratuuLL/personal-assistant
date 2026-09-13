@@ -43,7 +43,7 @@ const messages: Record<ErrorCode, string> = {
   PROFILE_ALREADY_EXISTS: "The destination profile already exists. No browser data was overwritten or merged.",
   PROFILE_MIGRATION_REQUIRED: "A legacy profile exists in this checkout. The agent should migrate it with profile migrate --from the absolute legacy browser-profiles directory, then verify auth check. Do not create a replacement or delete the original.",
   BROWSER_CLOSED: "The dedicated browser closed before login verification. Its saved profile was preserved; sign-in is not verified.",
-  BROWSER_CONNECTION_REQUIRED: "Chrome must be running with a normal window and the Personal Assistant extension enabled. This does not establish a login failure.",
+  BROWSER_CONNECTION_REQUIRED: "The configured browser must be running with a normal window and the Personal Assistant extension enabled. This does not establish a login failure.",
   BROWSER_NOT_INSTALLED: "The selected browser engine is not installed. Install WebKit with the repository\'s Playwright CLI into ignored local storage before retrying.",
   LOGIN_FLOW_FAILED: "A website sign-in error was detected or reported. Review the login stage and network diagnostics; this does not establish invalid credentials. The browser profile was preserved.",
   LOGIN_CANCELLED: "Login was cancelled. The browser profile was preserved; authentication was not verified.",

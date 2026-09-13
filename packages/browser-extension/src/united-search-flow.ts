@@ -12,13 +12,14 @@ import {unitedProductTier,unitedProductCabin,validUnitedSearchRequest,validUnite
 class SearchFailure extends Error {constructor(readonly reason:UnitedSearchFailure,readonly pending?:UnitedPending,readonly list?:UnitedListDiagnostic){super(reason);}}
 // This operation accepts criteria and an account proof only. Authentication
 // recovery stays in the outer ordinary search request, never inside the parser.
-export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsApi,signal:AbortSignal,timeout=120000,policy:{useResponse?:boolean}={useResponse:false}):Promise<UnitedSearchResult> {
+export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsApi,signal:AbortSignal,timeout=120000,policy:{useResponse?:boolean;observeTiming?:boolean}={useResponse:false}):Promise<UnitedSearchResult> {
  if(!validUnitedSearchRequest(request))return {status:'search-error',reason:'query-mismatch'};
+ const observing=policy.observeTiming===true;
  const scope=request.captureFilters;
  const keepFares=(o:UnitedOption):UnitedOption=>({...o,fares:o.fares.filter(f=>matchesCaptureTier(scope,unitedProductTier(f.product)))});
  const allowedCabin=(c:UnitedCabin)=>(Object.keys(unitedProducts) as (keyof typeof unitedProducts)[]).some(p=>unitedProductCabin(p)===c&&matchesCaptureTier(scope,unitedProductTier(p)));
  const controller=new AbortController(),cancel=()=>controller.abort();signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
- let timedOut=false;const timer=setTimeout(()=>{timedOut=true;controller.abort();},timeout);
+ let timedOut=false;const timer=observing?undefined:setTimeout(()=>{timedOut=true;controller.abort();},timeout);
  const started=performance.now(),timings:UnitedTiming[]=[],responseComparison:UnitedResponseComparison[]=[];
  const cost:UnitedCost={calls:0,readyMs:0,runMs:0,pollMs:0};
  const measure=async<T>(key:'readyMs'|'runMs'|'pollMs',work:()=>Promise<T>):Promise<T>=>{
@@ -36,12 +37,12 @@ export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsAp
    beforePassword:async()=>{throw new AccountTabError('contract-unobserved');},wait:()=>pause(400,controller.signal),
   },controller.signal);
   if(check.status!=='authenticated')return {status:'account-required',account:{status:check.status,stage:check.stage,lastPageState:check.lastPageState}};
-  mark('account-before');executionStage='search-navigation';await owned.openUnitedSearch(request.query);mark('search-navigation');
+  mark('account-before');owned.observeSearchTiming(observing);executionStage='search-navigation';await owned.openUnitedSearch(request.query);mark('search-navigation');
   const call=async(action:UnitedPageAction,input:UnitedPageInput):Promise<UnitedPageResult>=>{
    cost.calls++;executionStage=`${input.phase}-${action}-ready`;await measure('readyMs',()=>owned.ready());
    executionStage=`${input.phase}-${action}-run`;const result=await measure('runMs',async()=>{
-    const execution=owned.run('ISOLATED',unitedSearchPage,action,input);
-    if(action!=='capture-details'&&action!=='capture-fares')return execution;
+    const execution=owned.run('ISOLATED',unitedSearchPage,action,input,observing);
+    if(observing||action!=='capture-details'&&action!=='capture-fares')return execution;
     // The background page's cleanup timer may be delayed. Enforce the same
     // panel allowance here, independently of its rendering/timer schedule.
     // Keep late execution rejection inert even after the owned tab is closed.
@@ -54,7 +55,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsAp
    if(!validUnitedPageResult(result))throw new SearchFailure('invalid-response');return result;
   };
   const read=async(action:UnitedPageAction,input:UnitedPageInput,expected:'rows'|'details'|'fares',loading=false):Promise<UnitedPageResult>=>{
-   let end=Date.now()+(loading?20000:5000);let last:UnitedSearchFailure='timed-out';let pending:UnitedPending|undefined;
+   const readStarted=Date.now();let end=observing?Infinity:readStarted+(loading?20000:5000);let last:UnitedSearchFailure='timed-out';let pending:UnitedPending|undefined;
    let showAllAttempted=false,list:UnitedListDiagnostic|undefined;
    while(Date.now()<end){
     const result=await call(action,input);pending=result.state==='waiting'?result.pending:undefined;
@@ -69,13 +70,19 @@ export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsAp
        if(shown.state!=='acted')throw new SearchFailure(shown.state==='error'?shown.reason:'invalid-response',undefined,shown.state==='error'&&shown.reason==='results-count-partial'?(shown.list??list):undefined);
        // Expansion needs a confirmation read even when the successful click
        // used the initial loading allowance. The overall operation cap remains.
-       end=Date.now()+20000;
+       end=observing?Infinity:Date.now()+20000;
       }
      }else if(!loading||!['query-mismatch','page-unrecognized'].includes(result.reason))throw new SearchFailure(result.reason,undefined,result.list);
     }else if(result.state!=='waiting')throw new SearchFailure('invalid-response');
     await poll();
    }
-   throw new SearchFailure(last,pending,last==='results-count-partial'?list:undefined);
+   // A transient query-mismatch/page-unrecognized recorded earlier (both tolerated
+   // mid-load at the throw above) must not become the surfaced reason when the read
+   // actually timed out while still loading: report timed-out and let `pending`
+   // carry the results-loading detail. A genuine mismatch ends on an error (no
+   // pending) and is still reported; results-count-partial keeps its reason/list.
+   const stalePending=pending!==undefined&&(last==='query-mismatch'||last==='page-unrecognized');
+   throw new SearchFailure(stalePending?'timed-out':last,pending,last==='results-count-partial'?list:undefined);
   };
   // Combined panel calls own their bounded wait. Never replay the click after
   // timeout, a lost injection or an unexpected response.
@@ -172,7 +179,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsAp
   }
   const data={phase:selectedOutbound?'return' as const:'outbound' as const,options,selectedOutbound,...(scope?{captureFilters:scope}:{})};
   executionStage='validate-capture';if(!unitedCaptureFitsTransport(data))throw new SearchFailure('results-limit');if(!validUnitedCapture(data))throw new SearchFailure('invalid-response');
-  executionStage='account-after';await owned.openHome();const identity=await initialAccountIdentity(owned,'united',controller.signal);
+  executionStage='account-after';owned.observeSearchTiming(false);await owned.openHome();const identity=await initialAccountIdentity(owned,'united',controller.signal);
   if(identity.state!=='authenticated')return {status:'account-required',account:{status:identity.state==='signed-out'?'signed-out':'contract-unobserved',stage:'identity',lastPageState:'unobserved'}};
   if(!await matchesAccount(request.expected,identity.identity))return {status:'account-required',account:{status:'identity-mismatch',stage:'identity',lastPageState:'unobserved'}};
   mark('account-after');const result={status:'captured' as const,data,timings,cost:costSnapshot(),...(responseComparison.length?{responseComparison}:{})};

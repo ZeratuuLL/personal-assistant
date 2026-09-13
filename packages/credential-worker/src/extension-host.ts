@@ -14,13 +14,15 @@ type BrowserRequest=DeltaDomSearchRequest|AccountRequest|DeltaSearchRequest|Unit
 type BrowserResult=DeltaDomSearchResult|AccountResult|AccountCheck|AccountDiagnostic|DeltaSearchResult|UnitedSearchResult;
 export interface AccountHost {
  wait(signal:AbortSignal,timeout?:number):Promise<void>;
- run<R extends BrowserRequest>(request:R,signal:AbortSignal,timeout?:number,onVerificationReady?:()=>void):Promise<R extends {action:'delta-dom-search'}?DeltaDomSearchResult:R extends {action:'united-search'}?UnitedSearchResult:R extends {action:'delta-search'}?DeltaSearchResult:R extends {action:'diagnose'}?AccountDiagnostic:AccountResult|AccountCheck>;
+ run<R extends BrowserRequest>(request:R,signal:AbortSignal,timeout?:number|null,onVerificationReady?:()=>void):Promise<R extends {action:'delta-dom-search'}?DeltaDomSearchResult:R extends {action:'united-search'}?UnitedSearchResult:R extends {action:'delta-search'}?DeltaSearchResult:R extends {action:'diagnose'}?AccountDiagnostic:AccountResult|AccountCheck>;
  close():Promise<void>;
 }
 // The signed worker owns this listener. There is no HTTP API and no relay process
 // between the Keychain helper's stdin pipe and the pinned browser extension.
-export async function createAccountHost(connection:Pick<Connection,'port'|'token'|'extensionId'>):Promise<AccountHost> {
+export async function createAccountHost(connection:Pick<Connection,'port'|'token'|'extensionId'> & {origin?:string}):Promise<AccountHost> {
  if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||!/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new AccountHostError('invalid-response');
+ const origin=connection.origin??`chrome-extension://${connection.extensionId}`;
+ if(connection.origin&&!/^moz-extension:\/\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(origin))throw new AccountHostError('invalid-response');
  let browser:WebSocket|undefined,closed=false;
  let pending:{id:string;source:string;profile:string;action:BrowserRequest['action'];progress?:()=>void;resolve(value:BrowserResult):void;reject(error:AccountHostError):void}|undefined;
  const waiters=new Set<{resolve():void;reject(error:AccountHostError):void}>();
@@ -33,7 +35,7 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
  const maxSearchFrameBytes=1000000;
  const sockets=new WebSocketServer({noServer:true,maxPayload:maxSearchFrameBytes});
  server.on('upgrade',(req,socket,head)=>{
-  if(req.url!=='/browser'||req.headers.host!==`127.0.0.1:${connection.port}`||req.headers.origin!==`chrome-extension://${connection.extensionId}`){socket.destroy();return;}
+  if(req.url!=='/browser'||req.headers.host!==`127.0.0.1:${connection.port}`||req.headers.origin!==origin){socket.destroy();return;}
   sockets.handleUpgrade(req,socket,head,ws=>sockets.emit('connection',ws));
  });
  sockets.on('connection',(ws:WebSocket)=>{
@@ -96,7 +98,7 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
    const id=randomBytes(16).toString('hex');
    const cleanup=()=>{clearTimeout(timer);signal.removeEventListener('abort',abort);};
    const abort=()=>{const current=pending;if(current?.id===id){pending=undefined;current.reject(new AccountHostError('cancelled'));browser?.terminate();}};
-   const timer=setTimeout(()=>{const current=pending;if(current?.id===id){pending=undefined;current.reject(new AccountHostError('timeout'));browser?.terminate();}},timeout);
+   const timer=timeout===null?undefined:setTimeout(()=>{const current=pending;if(current?.id===id){pending=undefined;current.reject(new AccountHostError('timeout'));browser?.terminate();}},timeout);
    signal.addEventListener('abort',abort,{once:true});
    pending={id,source:request.source,profile:request.profile,action:request.action,progress:['recover','manual'].includes(request.action)&&onVerificationReady?()=>{clearTimeout(timer);onVerificationReady();}:undefined,resolve:v=>{cleanup();resolve(v as never);},reject:e=>{cleanup();reject(e);}};
    browser.send(JSON.stringify({type:'account-command',id,request}),error=>{if(error)failure('connection-required');});

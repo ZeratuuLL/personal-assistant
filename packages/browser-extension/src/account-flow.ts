@@ -1,9 +1,10 @@
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
-import {accountPage,airlineIdentity,unitedAccountMenu,type PageAction,type PageState,type PageInspection} from './account-page.js';
+import {accountPage,airlineIdentity,unitedAccountMenu,deltaLoginEntryUnavailable,type PageAction,type PageState,type PageInspection} from './account-page.js';
 import {diagnoseUnitedSummary,observeUnitedSummary,unitedAccountSummaryIdentity} from './united-account-summary.js';
 import {matchesAccount,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type AccountCheck,type LoginCredential} from './account-protocol.js';
 export interface AccountDriver {
  observeIdentity?():Promise<{state:'authenticated';identity:string}|{state:'signed-out'|'unavailable'}>;
+ recoveryEntryUnavailable?():Promise<boolean>;
  identity():Promise<{state:'authenticated';identity:string}|{state:'signed-out'|'unavailable'}>;
  page(action:PageAction,credential?:LoginCredential):Promise<PageState>;
  formShape?():FormShape|null;
@@ -61,6 +62,7 @@ export async function runAccountFlow(request:Exclude<AccountRequest,{action:'dia
    }
    if(state==='login-entry')return fail('login-required');
    if(state==='identifier'||state==='password'||state==='credentials'||identity.state==='signed-out')return fail('signed-out');
+   if(request.source==='delta'&&identity.state==='unavailable'&&state==='unknown'&&await driver.recoveryEntryUnavailable?.())return fail('login-required');
    return fail('contract-unobserved');
   }
   // The cookie jar is shared by all aliases. A positive existing session must
@@ -173,9 +175,12 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
   let rememberedDocument:string|undefined;
   const driver:AccountDriver={
    observeIdentity:request.source==='delta'?()=>owned.run('MAIN',airlineIdentity,'delta','observe'):undefined,
+   recoveryEntryUnavailable:request.source==='delta'?()=>owned.run('ISOLATED',deltaLoginEntryUnavailable):undefined,
    identity:async()=>{
     if(!initialIdentityRead)return readAccountIdentity(owned,request.source);
-    initialIdentityRead=false;return initialAccountIdentity(owned,request.source,signal);
+    initialIdentityRead=false;
+    const identity=await initialAccountIdentity(owned,request.source,signal);
+    return request.source==='delta'?restoreDeltaAccountEntry(owned,identity,request.action):identity;
    },
    page:async(action,credential)=>{
     // Refresh only at inspection. Subsequent form actions/hooks must stay on
@@ -187,6 +192,10 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
     }
     if(request.source==='united'&&action==='sign-out')return signOutUnited(owned,signal);
     if(request.source==='united'&&action==='open-login'){await owned.openLogin();return 'submitted';}
+    if(request.source==='delta'&&request.action==='recover'&&action==='open-login'&&
+       await owned.run('ISOLATED',accountPage,'delta','inspect')==='login-entry'){
+     await owned.openLogin();return 'submitted';
+    }
     return owned.run('ISOLATED',accountPage,request.source,action,credential) as Promise<PageState>;
    },
    rememberedAccount:async proof=>{
@@ -313,4 +322,13 @@ async function signOutUnited(owned:AccountTab,signal:AbortSignal):Promise<PageSt
   if(result!=='unknown')return result;
  }
  return 'unknown';
+}
+
+export async function restoreDeltaAccountEntry(owned:AccountTab,identity:Awaited<ReturnType<AccountDriver['identity']>>,action:AccountRequest['action']):ReturnType<AccountDriver['identity']> {
+ // Unavailable identity is not sign-out evidence. A check must not visit the
+ // login route, which can perform guest-state cleanup. Only recovery may do so.
+ if(action!=='recover'&&action!=='manual')return identity;
+ if(identity.state!=='unavailable'||!await owned.run('ISOLATED',deltaLoginEntryUnavailable))return identity;
+ await owned.openLogin();
+ return readAccountIdentity(owned,'delta');
 }

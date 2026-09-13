@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {firefoxAccountApi,type FirefoxBrowser} from '../src/firefox-tabs.js';
+
+function fixture(){
+ const containers=new Map<string,string>(),creates:{cookieStoreId:string}[]=[],windows:unknown[]=[];
+ const tabs=new Map<number,{id:number;windowId:number}>();let next=1;
+ const browser={
+  contextualIdentities:{query:async({name}:{name:string})=>containers.has(name)?[{name,cookieStoreId:containers.get(name)!}]:[],create:async({name}:{name:string})=>{const cookieStoreId='firefox-container-'+(containers.size+1);containers.set(name,cookieStoreId);return {name,cookieStoreId};}},
+  permissions:{contains:async()=>true},
+  windows:{getAll:async()=>[{id:1,type:'normal'}],update:async(id:number,options:unknown)=>{windows.push({id,options});}},
+  tabs:{create:async(options:{cookieStoreId:string})=>{creates.push(options);const tab={id:next++,windowId:1};tabs.set(tab.id,tab);return tab;},get:async(id:number)=>tabs.get(id)!,update:async(id:number)=>tabs.get(id)!,remove:async(id:number)=>{tabs.delete(id);}},
+  scripting:{executeScript:async(options:{target:{documentIds?:string[]}})=>{if(options.target.documentIds?.[0]==='stale')throw Error('stale document');return [{result:'ok',documentId:'current'}];}},
+ } as unknown as FirefoxBrowser;
+ return {browser,containers,creates,windows};
+}
+test('Firefox assigns stable distinct source/profile containers before tab creation',async()=>{
+ const f=fixture();
+ for(const [source,profile] of [['united','alice'],['united','bob'],['delta','alice'],['united','alice']]){
+  const api=await firefoxAccountApi(f.browser,source!,profile!);await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ }
+ assert.equal(f.containers.size,3);
+ assert.deepEqual(f.creates.map(c=>c.cookieStoreId),['firefox-container-1','firefox-container-2','firefox-container-3','firefox-container-1']);
+});
+test('Firefox rejects ambiguous containers and actions on another request tab',async()=>{
+ const f=fixture(),a=await firefoxAccountApi(f.browser,'united','alice'),b=await firefoxAccountApi(f.browser,'united','bob');
+ const tab=await a.tabs.create({windowId:1,url:'about:blank',active:false});
+ await assert.rejects(b.tabs.update(tab.id!,{active:true}));await assert.rejects(b.tabs.remove(tab.id!));
+ f.browser.contextualIdentities.query=async()=>[{name:'pa:united:alice',cookieStoreId:'firefox-container-1'},{name:'pa:united:alice',cookieStoreId:'firefox-container-2'}];
+ await assert.rejects(firefoxAccountApi(f.browser,'united','alice'));
+});
+test('human fallback restores the owned window and closes back into background',async()=>{
+ const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');const tab=await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ assert.deepEqual(f.windows,[]);await api.windows.update(1,{focused:true});await api.tabs.remove(tab.id!);
+ assert.deepEqual(f.windows,[{id:1,options:{focused:true,state:'normal'}},{id:1,options:{state:'minimized'}}]);
+});
+test('Firefox preserves stale-document rejection without a retry',async()=>{
+ const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');const tab=await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ await assert.rejects(api.scripting.executeScript({target:{tabId:tab.id!,documentIds:['stale']},injectImmediately:true,world:'ISOLATED',func:()=>true,args:[]}));
+});
+
+test('a managed Firefox with no windows creates a background window before the account tab',async()=>{
+ const f=fixture();let created=0;f.browser.windows.getAll=async()=>[];
+ f.browser.windows.create=async options=>{created++;assert.deepEqual(options,{url:'about:blank',type:'normal',focused:false,state:'minimized'});return {id:9,type:'normal'};};
+ const api=await firefoxAccountApi(f.browser,'united','alice');
+ assert.deepEqual(await api.windows.getAll({windowTypes:['normal']}),[{id:9,type:'normal'}]);assert.equal(created,1);assert.deepEqual(f.windows,[]);
+});
+test('an existing normal Firefox window is reused without creating or focusing another',async()=>{
+ const f=fixture();f.browser.windows.create=async()=>{assert.fail('unexpected window creation');};
+ const api=await firefoxAccountApi(f.browser,'united','alice');assert.deepEqual(await api.windows.getAll({windowTypes:['normal']}),[{id:1,type:'normal'}]);assert.deepEqual(f.windows,[]);
+});

@@ -1,27 +1,29 @@
+import {accountBrowser,readAccountConnection,readAccountBinding,ensureAccountBrowser} from '../browser-transport.js';
 import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
 import {profiles,type ProfileStore} from '../profile.js';
-import {readExtensionBinding} from '../extension-binding.js';
 import {FlightError,IdentityRequiredError} from '../errors.js';
-import {readDeviceConnection,defaultStateRoot,type Connection} from '../../../browser-extension/src/install.js';
+import {type Connection} from '../../../browser-extension/src/install.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
 import {validDeltaDomCapture} from '../../../browser-extension/src/delta-dom-search-protocol.js';
 import {mapExtensionTransport,requireVerifiedAccount} from './extension-session.js';
-import {diagnosticStep,diagnosticDeltaQuery,diagnosticDeltaCurrency,diagnosticDeltaFarePanel,diagnosticDeltaList} from '../diagnostics.js';
+import {startDiagnosticLog,diagnosticDeltaTimings,diagnosticStep,diagnosticDeltaQuery,diagnosticDeltaCurrency,diagnosticDeltaFarePanel,diagnosticDeltaList} from '../diagnostics.js';
 import {deltaDomQuery,normalizeDeltaDomCapture} from './delta-normalize.js';
 import type {FlightSearch,SearchResult} from '../types.js';
 export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profiles,dependencies:{connection?:()=>Connection;host?:typeof createAccountHost}={},capture?:CaptureScope):Promise<SearchResult> {
  const criteria=deltaDomQuery(query);
+ startDiagnosticLog({operation:'search',source:'delta',profile:query.profile});
  if(capture!==undefined&&!validCaptureScope(capture))throw new FlightError('INVALID_INPUT');
  const scope=effectiveCaptureScope(capture,!!query.outboundFlight);
  try{return await store.withLock('delta',query.profile,async directory=>{
-  const connection=(dependencies.connection??(()=>readDeviceConnection(defaultStateRoot())))();
-  const binding=readExtensionBinding(directory,'delta',query.profile,connection.extensionId);
+  const connection=(dependencies.connection??(()=>readAccountConnection(directory)))();
+  const binding=readAccountBinding(directory,'delta',query.profile,connection);
   if(!binding)throw new IdentityRequiredError();
   const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
   try{
-   host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);
-   const result=await host.run({action:'delta-dom-search',source:'delta',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
+   await ensureAccountBrowser(connection);host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);
+   const result=await host.run({action:'delta-dom-search',source:'delta',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,accountBrowser(connection)==='firefox'?null:150000);
+   diagnosticDeltaTimings(result.timings);
    if(result.status==='account-required'){requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}
    if(result.status==='search-error'){
     diagnosticDeltaQuery(result.query);diagnosticDeltaList(result.list);diagnosticDeltaCurrency(result.currency);diagnosticDeltaFarePanel(result.farePanel);

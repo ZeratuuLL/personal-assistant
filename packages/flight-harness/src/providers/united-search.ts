@@ -1,8 +1,8 @@
+import {accountBrowser,readAccountConnection,readAccountBinding,ensureAccountBrowser} from '../browser-transport.js';
 import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
 import {profiles,type ProfileStore} from '../profile.js';
-import {readExtensionBinding} from '../extension-binding.js';
 import {FlightError,IdentityRequiredError} from '../errors.js';
-import {readDeviceConnection,defaultStateRoot,type Connection} from '../../../browser-extension/src/install.js';
+import {type Connection} from '../../../browser-extension/src/install.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
 import {validUnitedCapture,validUnitedExecution,type UnitedCapture} from '../../../browser-extension/src/united-search-protocol.js';
 import {mapExtensionTransport,requireVerifiedAccount} from './extension-session.js';
@@ -18,14 +18,14 @@ export async function searchUnited(query:FlightSearch,store:ProfileStore=profile
  const progress=setTimeout(()=>console.error('United request is still running.'),30000);
  try{return await store.withLock('united',query.profile,async directory=>{
   diagnosticStep('united-lock-acquired');
-  const connection=(dependencies.connection??(()=>readDeviceConnection(defaultStateRoot())))();
-  const binding=readExtensionBinding(directory,'united',query.profile,connection.extensionId);
+  const connection=(dependencies.connection??(()=>readAccountConnection(directory)))();
+  const binding=readAccountBinding(directory,'united',query.profile,connection);
   if(!binding)throw new IdentityRequiredError();
   const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
   try{
-   diagnosticStep('united-connect-start');host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);diagnosticStep('united-connected');
-   const result=await host.run({action:'united-search',source:'united',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,150000);
+   diagnosticStep('united-connect-start');await ensureAccountBrowser(connection);host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);diagnosticStep('united-connected');
+   const result=await host.run({action:'united-search',source:'united',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,accountBrowser(connection)==='firefox'?null:150000);
    if(result.status==='captured'||result.status==='search-error'){diagnosticUnitedTimings(result.timings,result.status==='search-error');diagnosticUnitedCost(result.cost);diagnosticUnitedResponseComparison(result.responseComparison);}
    diagnosticStep('united-browser-result');
    if(result.status==='account-required'){requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}

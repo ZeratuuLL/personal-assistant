@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {AccountTab,AccountTabError,type TabsApi} from '../src/account-tabs.js';
-import {runAccountFlow,performAccount,initialAccountIdentity,diagnoseAccount,waitForHumanVerification,type AccountDriver} from '../src/account-flow.js';
+import {runAccountFlow,performAccount,initialAccountIdentity,restoreDeltaAccountEntry,diagnoseAccount,waitForHumanVerification,type AccountDriver} from '../src/account-flow.js';
 import {validAccountDiagnostic,validAccountRequest,validAccountResult} from '../src/account-protocol.js';
 function fakeBrowser() {
  let removed=0,created=0,documentId='document-a';
@@ -468,4 +468,53 @@ test('production remembered driver sends minimal arguments and never retargets o
   assert.ok('status' in result);assert.equal(result.status,mode==='success'?'authenticated':mode==='untrusted'?'contract-unobserved':'injection-failed');
   assert.equal(actions,mode==='success'||mode==='lost-reply'?1:0);assert.equal(f.removed(),1);
  }
+});
+
+test('Delta fallback preserves positive identity and signed-out evidence; unknown pages do not navigate',async()=>{
+ for(const state of ['authenticated','signed-out','unavailable'] as const){
+  let probes=0,navigations=0;const identity=state==='authenticated'?{state,identity:'SYNTHETIC'}:{state};
+  const owned={run:async()=>{probes++;return false;},openLogin:async()=>{navigations++;}} as unknown as AccountTab;
+  assert.deepEqual(await restoreDeltaAccountEntry(owned,identity,'recover'),identity);
+  assert.equal(probes,state==='unavailable'?1:0);assert.equal(navigations,0);
+ }
+});
+test('observed Delta empty homepage uses one existing login navigation before a fresh identity read',async()=>{
+ const calls:string[]=[];
+ const owned={run:async(world:string,_fn:unknown,...args:unknown[])=>{calls.push(world);return world==='ISOLATED'?true:{state:'signed-out'};},openLogin:async()=>{calls.push('navigate');}} as unknown as AccountTab;
+ assert.deepEqual(await restoreDeltaAccountEntry(owned,{state:'unavailable'},'recover'),{state:'signed-out'});
+ assert.deepEqual(calls,['ISOLATED','navigate','MAIN']);
+});
+
+test('explicit navigation waits for a new document even when Firefox omits pendingUrl',async()=>{
+ const f=fakeBrowser(),tab=await AccountTab.open(f.api,'delta',new AbortController().signal);
+ let navigationRequested=false;
+ f.api.tabs.update=async()=>{navigationRequested=true;setTimeout(()=>f.setDocument('document-b'),40);return {id:2};};
+ await tab.openLogin();
+ assert.equal(navigationRequested,true);assert.equal(tab.currentDocument(),'document-b');
+ await tab.run('ISOLATED',()=> 'inspected-new-page');
+ assert.deepEqual(f.targets.at(-1),['document-b']);await tab.close();
+});
+
+for(const transient of ['rejected','empty'] as const)test('read-only readiness tolerates document replacement: '+transient,async()=>{
+ const f=fakeBrowser(),tab=await AccountTab.open(f.api,'delta',new AbortController().signal),original=f.api.scripting.executeScript;let reads=0;
+ f.api.scripting.executeScript=async options=>{if(!options.target.documentIds&&++reads===1){if(transient==='rejected')throw Error('document replaced');return [];}return original(options);};
+ await tab.ready(1000);assert.equal(reads,2);assert.equal(f.removed(),0);await tab.close();
+});
+
+for(const action of ['check','diagnose'] as const)test('Delta '+action+' never navigates an unavailable identity to login',async()=>{
+ const owned={run:async()=>{assert.fail('observational check must not trigger login fallback');},openLogin:async()=>{assert.fail('observational check navigated to login');}} as unknown as AccountTab;
+ assert.deepEqual(await restoreDeltaAccountEntry(owned,{state:'unavailable'},action),{state:'unavailable'});
+});
+
+test('only the known Delta unavailable entry permits recovery without navigating or asserting sign-out',async()=>{
+ for(const [source,known,identity,expected] of [['delta',true,'unavailable','login-required'],['delta',false,'unavailable','contract-unobserved'],['united',true,'unavailable','contract-unobserved'],['delta',true,'signed-out','signed-out']] as const){
+  let probes=0;const driver:AccountDriver={identity:async()=>({state:identity}),page:async action=>{assert.equal(action,'inspect');return 'unknown';},beforePassword:async()=>{assert.fail('check submitted password');},wait:async()=>{},recoveryEntryUnavailable:async()=>{probes++;return known;}};
+  const result=await runAccountFlow({action:'check',source,profile:'fixture',expected:null},driver,new AbortController().signal);
+  assert.equal(result.status,expected);assert.ok('lastPageState' in result);assert.equal(result.lastPageState,'unknown');assert.equal(probes,source==='delta'&&identity==='unavailable'?1:0);
+ }
+});
+test('late Delta account evidence wins before unavailable-entry recovery classification',async()=>{
+ const driver:AccountDriver={identity:async()=>({state:'unavailable'}),observeIdentity:async()=>({state:'authenticated',identity:'SYNTHETIC'}),page:async()=> 'unknown',beforePassword:async()=>{assert.fail('password forbidden');},wait:async()=>{},recoveryEntryUnavailable:async()=>{assert.fail('late identity ignored');}};
+ const result=await runAccountFlow({action:'check',source:'delta',profile:'fixture',expected:null},driver,new AbortController().signal);
+ assert.equal(result.status,'account-unbound');
 });

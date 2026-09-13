@@ -82,3 +82,20 @@ test('verification progress is correlated and extends only its recover request u
   }finally{clearTimeout(final);ws.terminate();await host.close();}
  }
 });
+
+test('Firefox account channel requires the exact pinned extension origin and token',async()=>{
+ const connection={port:await port(),token:'e'.repeat(64),extensionId:'e'.repeat(32),origin:'moz-extension://11111111-2222-3333-4444-555555555555'};
+ const host=await createAccountHost(connection);let ws:WebSocket|undefined;
+ try{
+  for(const origin of ['moz-extension://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee','chrome-extension://'+connection.extensionId]){
+   const rejected=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin});
+   await new Promise<void>((resolve,reject)=>{rejected.once('error',()=>resolve());rejected.once('open',()=>{rejected.terminate();reject(Error('wrong origin accepted'));});});
+  }
+  ws=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin:connection.origin});
+  ws.on('open',()=>ws!.send(JSON.stringify({type:'hello',token:connection.token,...binding()})));
+  ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.type==='account-command')ws!.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,result:{status:'authenticated',verified:true}}));});
+  const signal=new AbortController().signal;await host.wait(signal,2000);
+  assert.equal((await host.run({action:'check',source:'united',profile:'fixture',expected:null},signal)).status,'authenticated');
+ }finally{ws?.terminate();await host.close();}
+ await assert.rejects(createAccountHost({...connection,origin:'moz-extension://*'}),{reason:'invalid-response'});
+});

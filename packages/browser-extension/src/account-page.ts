@@ -326,3 +326,11 @@ export function unitedAccountMenu():AccountMenuDiagnostic {
  if(button.getAttribute('aria-expanded')==='true'||[...document.querySelectorAll('button,a,[role="button"]')].some(e=>visible(e)&&/^(?:sign out|log out)$/i.test(text(e))))return 'already-open';
  button.click();return 'menu-opened';
 }
+
+// Delta's observed homepage can finish loading with an empty login component.
+// This is a broken entry point, never evidence that the account is signed out.
+export function deltaLoginEntryUnavailable():boolean {
+ if(location.origin!=='https://www.delta.com'||location.pathname!=='/'||document.readyState!=='complete')return false;
+ const entry=document.querySelector('idp-root idp-login-wrapper idp-login');
+ return !!entry&&entry.children.length===0&&!(entry.textContent??'').trim();
+}

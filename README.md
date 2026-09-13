@@ -72,6 +72,22 @@ using the stored session without human help; United setup still needs live accep
 Credentials can be stored independently of an accessor once enrollment supports
 that source. Stored credentials do not mean its password or login was verified.
 
+The Firefox container experiment keeps source/profile sessions isolated inside one
+managed browser. Both United and Delta needed another human login within hours;
+longer sessions have not been demonstrated. The experiment now focuses on actual
+flight-search time through the ordinary tool. A live United search returned
+three nonstop Main-fare choices in about 32 seconds of harness execution, but a
+fresh-date consumer request timed out after 29 seconds. Delta
+reached account verification but then failed while executing the search form; no
+fares were returned. A matched Chrome control also needed human verification, so
+a speed advantage remains unproven. The flight skill and public commands are
+unchanged; installation packaging is deferred. Firefox searches now run without
+search deadlines so slow completions can be measured. Cancellation and account
+verification remain in place; login recovery is measured separately. A fresh
+skill consumer returned United Main/nonstop fares in 77.9 seconds; its next Delta
+request reached human verification. This small pilot does not establish a timing
+distribution or a Firefox speed advantage.
+
 ## What we tried and learned
 
 - **Checkout-local profiles** caused repeated setup across worktrees. Device-local
