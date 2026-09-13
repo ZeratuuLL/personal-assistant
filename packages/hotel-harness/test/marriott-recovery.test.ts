@@ -312,3 +312,35 @@ test('an identity digest mismatch is detectable before any password action', asy
     assert.equal(accountMatches(binding, 'synthetic-member-002'), false);
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });
+
+test('failed HTTP probes, denied page bodies and successful same-origin login redirects are distinguished', {...gated,timeout:45000}, async()=>{
+ const browser=await chromium.launch(chromeOptions);
+ try{
+  const context=await browser.newContext();
+  const state:FakeState={authenticated:true,memberNumber:'synthetic-member-001'};
+  await fakeMarriott(context,state);
+  const page=await context.newPage();await page.goto('https://www.marriott.com/sign-in.mi');
+  await context.route('https://www.marriott.com/mi/phoenix-gateway/session',r=>r.fulfill({status:500,contentType:'application/json',body:'{"authenticated":true}'}));
+  assert.equal(await sessionState(page),'unknown');assert.equal(await readIdentity(page),null);
+  await context.unroute('https://www.marriott.com/mi/phoenix-gateway/session');
+  await context.route('https://www.marriott.com/mi/phoenix-gateway/session',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({authenticated:state.authenticated})}));
+  await context.route('https://www.marriott.com/mi/phoenix-account-auth/v2/userDetails',r=>r.fulfill({status:500,contentType:'application/json',body:'{"memberNumber":"synthetic-member-001"}'}));
+  assert.equal(await readIdentity(page),null);
+  await context.unroute('https://www.marriott.com/mi/phoenix-account-auth/v2/userDetails');
+  await context.route('https://www.marriott.com/mi/phoenix-account-auth/v2/userDetails',r=>r.fulfill({contentType:'application/json',body:JSON.stringify({memberNumber:state.memberNumber})}));
+  await page.setContent('<h1>Access Denied</h1>');
+  await assert.rejects(sessionState(page),{code:'ACCESS_DENIED'});
+  const deniedEvents:string[]=[];
+  assert.equal(await recoverMarriottOnPage(page,{username:'fixture@example.test',password:'fixture-secret'},e=>deniedEvents.push(e),2000),'network-error');
+  assert.ok(deniedEvents.includes('hotel-access-denied'));assert.ok(!deniedEvents.includes('password-form-action'));
+  state.authenticated=false;
+  await context.route('https://www.marriott.com/sign-in.mi',r=>r.fulfill({contentType:'text/html',body:loginHtml.replace("document.querySelector('form').remove();","location.assign('/account/profile.mi');")}));
+  await context.route('https://www.marriott.com/account/profile.mi',r=>r.fulfill({contentType:'text/html',body:'<h1>Account</h1>'}));
+  await page.goto('https://www.marriott.com/sign-in.mi');
+  const events:string[]=[];
+  assert.equal(await recoverMarriottOnPage(page,{username:'fixture@example.test',password:'fixture-secret'},e=>events.push(e),6000),'authenticated');
+  assert.equal(events.filter(e=>e==='password-form-action').length,1);
+  assert.equal(new URL(page.url()).pathname,'/account/profile.mi');
+  await context.close();
+ }finally{await browser.close();}
+});

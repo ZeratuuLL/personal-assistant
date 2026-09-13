@@ -19,6 +19,11 @@ function pinned(page: Page): boolean {
   try { return new URL(page.url()).origin === marriottOrigin; } catch { return false; }
 }
 
+export async function checkMarriottAccess(page: Page): Promise<void> {
+  if (!pinned(page)) throw new HotelError('SITE_CHANGED');
+  if (await page.getByText(/^Access Denied$/i).filter({visible:true}).count()) throw new HotelError('ACCESS_DENIED');
+}
+
 const PROBE_TIMEOUT_MS = 8000;
 // Defense in depth on top of the in-page AbortController: if the page/context is
 // itself wedged, page.evaluate can hang past its own signal. Never let either
@@ -47,6 +52,7 @@ async function probe(page: Page, pathname: ProbePath): Promise<Probe> {
     const timer = setTimeout(() => controller.abort(), ${PROBE_TIMEOUT_MS});
     try {
       const res = await fetch(${JSON.stringify(pathname)}, {credentials: 'include', signal: controller.signal});
+      if (new URL(res.url).origin !== 'https://www.marriott.com') return {status:0};
       const contentType = res.headers.get('content-type') || '';
       let authenticated = null, memberNumber = null, looksDenied = false;
       if (contentType.includes('json')) {
@@ -69,8 +75,8 @@ async function probe(page: Page, pathname: ProbePath): Promise<Probe> {
   const status = typeof r.status === 'number' ? r.status : 0;
   return {
     blocked: status === 403 || status === 429 || (status === 200 && r.looksDenied === true),
-    authenticated: typeof r.authenticated === 'boolean' ? r.authenticated : undefined,
-    memberNumber: typeof r.memberNumber === 'string' ? r.memberNumber : undefined,
+    authenticated: status === 200 && typeof r.authenticated === 'boolean' ? r.authenticated : undefined,
+    memberNumber: status === 200 && typeof r.memberNumber === 'string' ? r.memberNumber : undefined,
   };
 }
 
@@ -79,7 +85,9 @@ async function probe(page: Page, pathname: ProbePath): Promise<Probe> {
 // passive cross-navigation cache here — every call re-proves the current state.
 export async function sessionState(page: Page): Promise<SessionState> {
   if (!pinned(page)) return 'unknown';
+  await checkMarriottAccess(page);
   const result = await probe(page, '/mi/phoenix-gateway/session');
+  await checkMarriottAccess(page);
   if (result.blocked) throw new HotelError('ACCESS_DENIED');
   if (result.authenticated === true) return 'authenticated';
   if (result.authenticated === false) return 'signed-out';

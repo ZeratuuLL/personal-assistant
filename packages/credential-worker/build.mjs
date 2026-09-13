@@ -10,7 +10,7 @@ fs.mkdirSync(output,{recursive:true});
 await build({entryPoints:[path.join(root,'packages/credential-worker/src/entry.ts')],outfile:path.join(output,'entry.js'),bundle:true,platform:'node',format:'esm',target:'node22',external:['playwright-core','ws'],logLevel:'silent'});
 fs.writeFileSync(path.join(output,'package.json'),JSON.stringify({type:'module',private:true}));
 // Enrollment is source-agnostic. Recovery remains explicitly gated in entry.ts.
-fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','ihg','hilton'],helperProtocol:{minimum:2,maximum:2}}));
+fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','ihg','hilton','marriott'],helperProtocol:{minimum:2,maximum:2}}));
 const dependency=path.join(root,'node_modules','playwright-core');
 fs.cpSync(dependency,path.join(output,'node_modules','playwright-core'),{recursive:true});
 fs.cpSync(path.join(root,'node_modules','ws'),path.join(output,'node_modules','ws'),{recursive:true});

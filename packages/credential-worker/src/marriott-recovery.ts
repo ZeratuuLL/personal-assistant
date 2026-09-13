@@ -62,7 +62,7 @@ export async function recoverMarriottOnPage(page: Page, credential: Credential, 
     if (await readIdentity(page)) { emit('session-authenticated'); return 'authenticated'; }
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (page.isClosed() || !onLoginPage(page)) return 'unknown-page';
+      if (page.isClosed() || !pinned(page)) return 'unknown-page';
       if (await challenge(page)) { emit('verification-ready'); return 'verification-required'; }
       if (await rejected(page)) { emit('credential-rejected'); return 'credential-rejected'; }
       if (submitted && await readIdentity(page)) { emit('session-authenticated'); return 'authenticated'; }
@@ -85,11 +85,11 @@ export async function recoverMarriottOnPage(page: Page, credential: Credential, 
       // as a pure-DOM poll would.
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    emit('unknown-page');
+    emit(submitted?'hotel-login-unconfirmed':'hotel-form-unrecognized');
     return 'unknown-page';
   } catch (error) {
-    if (accessDenied(error)) return 'network-error';
-    emit('unknown-page'); return 'unknown-page';
+    if (accessDenied(error)) { emit('hotel-access-denied'); return 'network-error'; }
+    emit(submitted?'hotel-login-unconfirmed':'hotel-form-unrecognized'); return 'unknown-page';
   }
 }
 export async function recoverMarriottAccount(directory: string, profile: string, credential: Credential, runtime: {cancelled: () => boolean; onContext: (c: BrowserContext | undefined) => void; onEvent: (e: RecoveryEvent) => void}): Promise<RecoveryResult> {
@@ -106,15 +106,14 @@ export async function recoverMarriottAccount(directory: string, profile: string,
       if (runtime.cancelled()) return 'failed';
       try {
         const response = await page.goto(homeURL, {waitUntil: 'domcontentloaded', timeout: 30000});
-        if (response?.status() === 403 || response?.status() === 429) return 'network-error';
-        if (response?.status() !== 200) return 'network-error';
+        if (response?.status() !== 200) {if([403,429].includes(response?.status()??0))emit('hotel-access-denied');return 'network-error';}
         emit('login-page-loaded');
         if (expected) { const before = await readIdentity(page); if (before && !accountMatches(expected, before)) { emit('account-mismatch'); return 'failed'; } }
         const outcome = await recoverMarriottOnPage(page, credential, emit);
         if (outcome === 'authenticated') identity = await readIdentity(page);
         return outcome;
       } catch (error) {
-        if (accessDenied(error)) return 'network-error';
+        if (accessDenied(error)) { emit('hotel-access-denied'); return 'network-error'; }
         throw error;
       }
     });
