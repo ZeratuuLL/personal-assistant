@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium, type Page, type BrowserContext } from 'playwright-core';
+import {launchBackgroundBrowser,backgroundPage,closeBrowser as shutdownBrowser} from './background-browser.js';
+import {hasCleanSession,forgetCleanSession,recordCleanSession} from './quiet-session.js';
 
 function findRoot(): string {
   let dir = path.dirname(fileURLToPath(import.meta.url));
@@ -38,9 +40,13 @@ const explanations = {
   LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_CLOSED: 'The login browser closed before sign-in could be verified. Saved browser state was preserved; run auth check --headed to inspect the same profile.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
+  BACKGROUND_BROWSER_ERROR: 'The background Chrome operation failed. No visible fallback was opened; inspect the private diagnostic for the failed step.',
+  BACKGROUND_SETUP_REQUIRED: 'This profile has no verified empty saved-window session. Run visible auth login to prepare it; clearing existing saved tabs requires explicit --clear-saved-tabs. No background browser was started.',
+  BACKGROUND_SESSION_DIRTY: 'The previous operation did not leave this browser session ready for background reuse. Browser-session cleanup is needed; this does not establish that IHG authentication expired. Saved login data was preserved.',
+  SAVED_TABS_PRESENT: 'Sign-in was verified, but other saved tabs remain in the dedicated profile. Background search needs them closed. Run auth login --clear-saved-tabs only after approving removal of those saved tabs; browser login data is preserved.',
 } as const;
 export class HotelError extends Error {
-  constructor(readonly code: keyof typeof explanations) { super(explanations[code]); }
+  constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(explanations[code]); }
 }
 export function validate(source: string | undefined, profile: string | undefined): asserts profile is string {
   if (source !== 'ihg' || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) throw new HotelError('INVALID_INPUT');
@@ -143,37 +149,105 @@ export async function waitForSession(context: BrowserContext, login: boolean,
   } finally { context.off('close', onClose); }
 }
 
-export async function launchBrowser(directory: string, headless: boolean): Promise<BrowserContext> {
+const browserDirectories=new WeakMap<BrowserContext,string>();
+const browserClosures=new WeakMap<BrowserContext,Promise<void>>();
+const startupPages=new WeakMap<BrowserContext,Page>();
+
+export function requireCleanSession(directory:string,previouslyReady=false):void {
+  if(!hasCleanSession(directory))throw new HotelError(previouslyReady?'BACKGROUND_SESSION_DIRTY':'BACKGROUND_SETUP_REQUIRED');
+}
+
+export async function launchBrowser(directory: string, headless: boolean, background=false): Promise<BrowserContext> {
+  for(const component of [directory,path.join(directory,'Default')]){
+    const stat=fs.lstatSync(component,{throwIfNoEntry:false});
+    if(stat && (!stat.isDirectory() || stat.isSymbolicLink()))throw new HotelError('PROFILE_MISMATCH');
+  }
+  // A verified empty or entirely fresh profile has no tabs to restore. Its sole
+  // startup page belongs to this launch even before Chrome gives it a URL.
+  const cleanBeforeLaunch=hasCleanSession(directory) || !fs.existsSync(path.join(directory,'Default'));
+  forgetCleanSession(directory);
   const options = browserOptions(headless);
-  return chromium.launchPersistentContext(directory, {
+  const context=background ? await launchBackgroundBrowser(directory) : await chromium.launchPersistentContext(directory, {
     ...options,
     // Restore the existing session without Playwright appending another blank tab.
     ignoreDefaultArgs: [...options.ignoreDefaultArgs, 'about:blank'],
   });
+  browserDirectories.set(context,directory);
+  if(!background && cleanBeforeLaunch && context.pages().length===1)startupPages.set(context,context.pages()[0]!);
+  return context;
+}
+
+export async function closeBrowser(context:BrowserContext):Promise<void> {
+  let closing=browserClosures.get(context);
+  if(!closing){
+    closing=(async()=>{
+      const directory=browserDirectories.get(context);
+      const startup=startupPages.get(context);
+      if(startup && !startup.isClosed())await startup.close().catch(()=>undefined);
+      const empty=context.browser()?.isConnected() && context.pages().length===0;
+      await shutdownBrowser(context);
+      if(directory && empty)recordCleanSession(directory);
+    })();
+    browserClosures.set(context,closing);
+  }
+  await closing;
 }
 
 export async function workingPage(context: BrowserContext): Promise<Page> {
-  return context.newPage();
+  return await backgroundPage(context) ?? context.newPage();
 }
 
 export async function withWorkingPage<T>(context: BrowserContext, work: (page: Page) => Promise<T>): Promise<T> {
   const page = await workingPage(context);
+  const closeOwned=ownPage(page);
   try { return await work(page); }
-  finally { await page.close().catch(() => undefined); }
+  finally {await closeOwned();}
+}
+
+function ownPage(page:Page):()=>Promise<void> {
+  const owned=new Set<Page>();
+  const track=(created:Page)=>{owned.add(created);created.on('popup',track);};
+  track(page);
+  return async()=>{
+    for (const created of [...owned].reverse()) {
+      created.off('popup',track);
+      await created.close().catch(()=>undefined);
+    }
+  };
 }
 
 export async function connect(source: string, profile: string, login: boolean,
-  store = new Sessions(), headed = false): Promise<void> {
+  store = new Sessions(), headed = false, background = false, clearSavedTabs = false): Promise<void> {
+  if(clearSavedTabs && !login)throw new HotelError('INVALID_INPUT');
   await store.locked(source, profile, async directory => {
-    const context = await launchBrowser(path.join(directory, 'browser'), !(login || headed));
-    let ownedPage: Page | undefined;
+    if(background && !login)requireCleanSession(path.join(directory,'browser'));
+    const context = await launchBrowser(path.join(directory, 'browser'), !(login || headed),!login && background);
+    let closeOwned:(()=>Promise<void>) | undefined;
     let interrupted = false;
-    const interrupt = () => { interrupted = true; void context.close(); };
+    const interrupt = () => { interrupted = true; void closeBrowser(context).catch(()=>{process.exitCode=1;}); };
     process.once('SIGINT', interrupt);
     process.once('SIGTERM', interrupt);
     try {
-      const page = await workingPage(context);
-      ownedPage = page;
+      const startup=context.pages();
+      // A lone startup blank belongs to this dedicated browser invocation. Reuse
+      // it for manual login so setup does not leave another blank tab to restore.
+      const blank=login ? startupPages.get(context) ?? (startup.length===1 && ['about:blank','chrome://newtab/','chrome://new-tab-page/'].includes(startup[0]!.url()) ? startup[0] : undefined) : undefined;
+      const page = blank ?? await workingPage(context);
+      closeOwned=ownPage(page);
+      if(clearSavedTabs){
+        // Explicit setup action only. Keep our login tab open while closing the
+        // old session, so Chrome cannot trigger another zero-window restore.
+        // Restoration can add tabs asynchronously after launch returns. Drain
+        // that startup activity before navigating our tab to the login page.
+        let stableSince=Date.now();const deadline=Date.now()+10000;
+        while(Date.now()-stableSince<500){
+          const old=context.pages().filter(candidate=>candidate!==page);
+          if(old.length){for(const candidate of old)await candidate.close();stableSince=Date.now();}
+          if(Date.now()>deadline)throw new HotelError('BROWSER_ERROR');
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        console.error(`Cleared saved tabs in the dedicated IHG ${profile} profile; browser login data was preserved.`);
+      }
       if (login || headed) {
         await page.bringToFront();
         console.error(`Opening IHG in the dedicated ${profile} browser…`);
@@ -190,8 +264,9 @@ export async function connect(source: string, profile: string, login: boolean,
       process.removeListener('SIGTERM', interrupt);
       // Close only our tab before shutting down the browser process we launched.
       // Other restored tabs remain part of the saved Chrome session.
-      await ownedPage?.close().catch(() => undefined);
-      await context.close();
+      await closeOwned?.();
+      await closeBrowser(context);
     }
+    if(login && !hasCleanSession(path.join(directory,'browser')))throw new HotelError('SAVED_TABS_PRESENT');
   });
 }

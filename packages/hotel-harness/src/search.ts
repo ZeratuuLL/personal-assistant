@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import type {Page, Response} from 'playwright-core';
-import {HotelError, Sessions, dataRoot, homeURL, launchBrowser, withWorkingPage, waitForSession, validate} from './session.js';
+import {HotelError, Sessions, dataRoot, homeURL, launchBrowser, closeBrowser, requireCleanSession, withWorkingPage, waitForSession, validate} from './session.js';
 import {displayDate, selectStay} from './ihg-form.js';
 
 export interface HotelQuery {
@@ -87,7 +87,7 @@ export async function searchPage(page: Page, query: HotelQuery): Promise<HotelRe
       parameters.get('qRms') !== '1' || parameters.get('qChld') !== '0' || parameters.get('qRtP') !== '6CBARC') throw new HotelError('SITE_CHANGED');
   return {...parseHotels(a.value,b.value,query),resolvedDestination:resolved};
 }
-async function searchSummary(query: HotelQuery, options: {headed?: boolean; refresh?: boolean} = {}): Promise<HotelResult> {
+async function searchSummary(query: HotelQuery, options: {headed?: boolean; background?: boolean; refresh?: boolean} = {}): Promise<HotelResult> {
   validateQuery(query);
   const file = path.join(dataRoot,'cache',cacheKey(query)+'.json');
   if (!options.refresh && fs.existsSync(file)) {
@@ -96,7 +96,8 @@ async function searchSummary(query: HotelQuery, options: {headed?: boolean; refr
     if (result.version === 3 && cacheKey(result.query) === cacheKey(query) && age >= 0 && age < 15*60000 && Array.isArray(result.hotels)) return {...result,cached:true};
   }
   const result = await new Sessions().locked(query.source,query.profile,async directory => {
-    const context = await launchBrowser(path.join(directory,'browser'), !(options.headed ?? false));
+    if(options.background)requireCleanSession(path.join(directory,'browser'));
+    const context = await launchBrowser(path.join(directory,'browser'), !options.headed,!!options.background);
     context.setDefaultTimeout(15000);
     try {
       return await withWorkingPage(context,async page => {
@@ -106,7 +107,7 @@ async function searchSummary(query: HotelQuery, options: {headed?: boolean; refr
         await waitForSession(context,false,15000,500,page);
         return searchPage(page,query);
       });
-    } finally {await context.close();}
+    } finally {await closeBrowser(context);}
   });
   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   const temporary=file+'.'+randomUUID();
@@ -145,7 +146,7 @@ async function loadRooms(page: Page, query: HotelQuery, code:string, destination
   if('error' in result)throw result.error;
   return parseRooms(result.value,code,query);
 }
-export async function searchHotels(query:HotelQuery,options:{headed?:boolean;refresh?:boolean;name?:string;brand?:string;limit?:number}={}):Promise<HotelResult>{
+export async function searchHotels(query:HotelQuery,options:{headed?:boolean;background?:boolean;refresh?:boolean;name?:string;brand?:string;limit?:number}={}):Promise<HotelResult>{
   const result=await searchSummary(query,options);
   const selected=filterHotels(result,{...options,limit:options.limit??3});
   const pending:HotelOption[]=[];
@@ -163,7 +164,8 @@ export async function searchHotels(query:HotelQuery,options:{headed?:boolean;ref
     if(hotel.availability==='OPEN')pending.push(hotel);
   }
   if(pending.length)await new Sessions().locked(query.source,query.profile,async directory=>{
-    const context=await launchBrowser(path.join(directory,'browser'),!(options.headed??false));context.setDefaultTimeout(15000);
+    if(options.background)requireCleanSession(path.join(directory,'browser'),!result.cached);
+    const context=await launchBrowser(path.join(directory,'browser'),!options.headed,!!options.background);context.setDefaultTimeout(15000);
     try{await withWorkingPage(context,async page=>{
       for(const hotel of pending){
         try{
@@ -175,7 +177,7 @@ export async function searchHotels(query:HotelQuery,options:{headed?:boolean;ref
           finally{if(fs.existsSync(temporary))fs.unlinkSync(temporary);}
         }catch(error){if(error instanceof HotelError && error.code==='ACCESS_DENIED')throw error;hotel.roomsError=error instanceof HotelError?error.code:'ROOMS_UNVERIFIED';}
       }
-    });}finally{await context.close();}
+    });}finally{await closeBrowser(context);}
   });
   result.coverage=`Initial IHG hotel results; room-only cash/points offers checked for ${selected.filter(h=>h.rooms).length} of ${selected.length} displayed hotels. One room, no children. Lowest refundable and non-refundable room-only cash offers, plus reward nights; prices can change before booking.`;
   return result;

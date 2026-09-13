@@ -15,9 +15,24 @@ requires Google Chrome on macOS.
 
 ```bash
 npm run hotel -- profiles --source ihg
+npm run hotel -- auth check --source ihg --profile NAME
 npm run hotel -- auth login --source ihg --profile NAME
-npm run hotel -- auth check --source ihg --profile NAME --headed
 ```
+
+Reuse the selected saved session first. A live search checks authentication during
+the operation; a separate manual auth check is not required before every request.
+If IHG requires authentication, try an explicitly configured credential source
+through the normal login flow before asking the user to sign in. This version has
+no password-provider integration: do not claim it can recover a password from
+saved cookies or that a credential fallback exists without configuration. Human
+sign-in is the fallback when credentials are unavailable or user verification is
+required. Do not ask the user to paste credentials into chat.
+
+Browser locks, cleanup failures, and missing background readiness are operational
+errors, not evidence that authentication expired. Diagnose those separately while
+preserving saved login data. A stored SSO cookie proves session data exists; the
+site must still accept it. A recognized account can still require a password for
+full sign-in.
 
 Tools create the explicitly selected profile if missing. Private state stays in
 ignored `.data/hotels/ihg/<profile>/`, shared by harnesses in this checkout.
@@ -26,8 +41,26 @@ verification there; never request passwords, cookies, or MFA codes. Leave the
 window open until the tool verifies sign-in. Manual login has no time limit;
 closing the login tab cancels it. After verification it closes its working tab and
 its own browser process. Chrome session restoration preserves session cookies;
-Playwright's extra startup tab is disabled to prevent tab accumulation. Cleanup
-closes only the operation's tab, preserving other saved tabs.
+Playwright's extra startup tab is disabled and a lone blank startup tab is reused
+for manual login. Cleanup closes the operation's tab and its login popups,
+preserving other saved tabs unless clearing them was explicitly requested.
+
+Background setup requires an empty saved window session: Chrome otherwise
+restores old windows when the first background page is created. The tool records
+that prerequisite only after a connected browser exits cleanly with zero tabs.
+This local record checks session-file metadata, not credentials or auth status;
+changes made by another browser use invalidate it. `BACKGROUND_SETUP_REQUIRED`
+stops before launching a background browser. Normal visible login prepares a
+new or already-empty profile. `SAVED_TABS_PRESENT` means sign-in succeeded but old
+tabs prevent quiet startup. Ask before clearing them, then run:
+
+```bash
+npm run hotel -- auth login --source ihg --profile NAME --clear-saved-tabs
+```
+
+This explicit setup action clears saved tabs only in the selected dedicated
+profile, preserves browser login data, and opens visible login. Other browser
+profiles are untouched. Never clear other sessions' tabs as an automatic retry.
 
 Login checks follow redirects and immediate login popups. Closing the window
 before verification gives `BROWSER_CLOSED`, not proof of failed authentication.
@@ -91,6 +124,30 @@ successful live result. Do not silently retry in another mode
 following a challenge. `ACCESS_DENIED` does not establish expired credentials;
 stop automated retries and explain the access failure. Never alter identity,
 network routes, fingerprints, or security controls to bypass a challenge.
+
+An opt-in `--background` mode is under validation. It launches Chrome hidden on
+macOS, uses background pages, and reuses the same local profile. A Dock icon and a
+localhost debugging port exist while it runs. It needs no extension or
+agent-specific setup. Three synthetic restarts verified session-cookie retention,
+same-tab navigation, form interaction, owned-tab cleanup and process shutdown
+without observed windows or focus changes. **Live acceptance has not passed**:
+the saved-profile check showed signed-out controls and Chrome became visible.
+An instrumented run localized that visibility to deferred saved-window restoration
+before any IHG navigation. The setup prerequisite now blocks that unprepared
+profile before a browser starts. A later saved-session retry loaded the existing
+SSO cookie in ordinary and background Chrome, with no observed windows, focus
+changes, crashes, or leftover processes. IHG showed signed-out controls and its
+normal Sign In flow required a password. That verifies browser reuse mechanics,
+not authenticated search; real account acceptance remains pending.
+Site-created popups can also unhide Chrome and steal focus. Do not use this mode
+as a proven quiet-search solution or automatically retry it after a failure.
+Manual login remains visible. `--background`, `--headed`, and `--headless` are
+mutually exclusive.
+
+The opt-in local regression is
+`HOTEL_BACKGROUND_TEST=1 node --import tsx --test packages/hotel-harness/test/background-browser.test.ts`.
+It uses a temporary profile and macOS window observation (requires the Swift
+compiler for the test helper); ordinary operation does not require Swift.
 
 Errors include a private diagnostic-log path; inspect only that log, not raw
 browser storage, account page dumps, or credentials. A busy profile must wait for
