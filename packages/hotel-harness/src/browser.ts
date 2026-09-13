@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {chromium,type BrowserContext,type Page} from 'playwright-core';
 import {HotelError} from './errors.js';
+import {offlineProxy} from './offline-proxy.js';
 import {launchBackgroundBrowser,backgroundPage,closeBrowser as shutdownBrowser} from './background-browser.js';
 import {hasCleanSession,forgetCleanSession,recordCleanSession} from './quiet-session.js';
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -23,11 +24,15 @@ export function requireCleanSession(directory:string,previouslyReady=false):void
   if(!hasCleanSession(directory))throw new HotelError(previouslyReady?'BACKGROUND_SESSION_DIRTY':'BACKGROUND_SETUP_REQUIRED');
 }
 
-export async function launchBrowser(directory: string, headless: boolean, background=false): Promise<BrowserContext> {
+function validateBrowserDirectory(directory:string):void {
   for(const component of [directory,path.join(directory,'Default')]){
     const stat=fs.lstatSync(component,{throwIfNoEntry:false});
     if(stat && (!stat.isDirectory() || stat.isSymbolicLink()))throw new HotelError('PROFILE_MISMATCH');
   }
+}
+
+export async function launchBrowser(directory: string, headless: boolean, background=false): Promise<BrowserContext> {
+  validateBrowserDirectory(directory);
   // A verified empty or entirely fresh profile has no tabs to restore. Its sole
   // startup page belongs to this launch even before Chrome gives it a URL.
   const cleanBeforeLaunch=hasCleanSession(directory) || !fs.existsSync(path.join(directory,'Default'));
@@ -87,16 +92,28 @@ export function ownPage(page:Page):(()=>Promise<void>) & {pages:()=>Page[]} {
 // Explicit setup repair for a dedicated profile whose saved tabs may be closed.
 // Local/offline only: no login, site navigation or credential operation.
 export async function prepareQuietBrowser(directory:string):Promise<void>{
-  const context=await launchBrowser(directory,true);
+  validateBrowserDirectory(directory);
+  forgetCleanSession(directory);
+  const proxy=await offlineProxy();
+  let context:BrowserContext|undefined;
   try{
-    await context.setOffline(true);
+    // Keep the startup blank so a restored page cannot block persistent launch.
+    // The rejecting proxy applies before restored navigation; DevTools offline
+    // emulation alone is applied too late to prevent the initial request.
+    context=await chromium.launchPersistentContext(directory,{
+      ...browserOptions(true),offline:true,timeout:15000,
+      proxy:{server:proxy.server,bypass:'<-loopback>'},
+    });
+    browserDirectories.set(context,directory);
     let stable=Date.now();const deadline=Date.now()+10000;
     while(Date.now()-stable<500){
       const pages=context.pages();if(pages.length){for(const page of pages)await page.close();stable=Date.now();}
       if(Date.now()>deadline)throw new HotelError('BROWSER_ERROR');
       await new Promise(resolve=>setTimeout(resolve,100));
     }
-  }finally{await closeBrowser(context);}
+  }finally{
+    try{if(context)await closeBrowser(context);}finally{await proxy.close();}
+  }
   requireCleanSession(directory);
 }
 

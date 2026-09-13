@@ -115,7 +115,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
-`docs/plans/multi-hotel-search.md` revision3.2. IHG details remain in
+`docs/plans/multi-hotel-search.md` revision3.3. IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
 refundable and nonrefundable cash quotes without human interaction; monitored IHG
@@ -127,10 +127,13 @@ unverified.
 `pointsChecked=false` with `pointsError` means unverified, not unavailable.
 Never present unreturned points offers or unverified fees as zero.
 
-Hilton: one saved-password attempt was unconfirmed; a read-only session reopen
-remained signed out. Do not repeat it blindly. The real dated availability request
-returned access denial. Public directory “from” prices are not dated quotes. Human
-sign-in is pending, and dated hotel/room/rate/points/fee parsing is unfinished.
+Hilton: the user reports successful manual login in plain Chrome. The same saved
+profile was preserved and prepared successfully, but an automated background
+reopen received HTTP 403 before account verification. Automated reuse and plain
+Chrome completion detection remain unverified/unimplemented. Do not repeat the
+earlier unconfirmed saved-password attempt blindly. Dated availability also
+returned access denial. Public directory “from” prices are not dated quotes;
+dated hotel/room/rate/points/fee parsing is unfinished.
 
 Marriott: authentication implementation has passed fixture tests and independent
 review. Its single saved-password attempt was unconfirmed and reopening stayed

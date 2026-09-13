@@ -1,4 +1,4 @@
-# Three hotel providers — revision3.2 (IHG verified; Hilton/Marriott pricing incomplete)
+# Three hotel providers — revision3.3 (IHG verified; Hilton/Marriott pricing incomplete)
 
 Objective: this existing hotel branch supports IHG, Hilton and Marriott through one hotel tool/skill, reusing selected saved logins and the existing native Keychain service. IHG baseline8e6fb28/spec ihg-background-search revision5.1 must remain functional.
 
@@ -117,3 +117,140 @@ Alignment: Codex and the existing independent Claude Code planner explicitly ali
 
 
 Revision3.2 verification: typecheck/build pass; nine isolated browser/input regressions pass with no skips or failures. The full suite reports354passed/120skipped/0failed. Independent Claude Code inspected the actual tracked diff and new files against this revision and reported no blocking findings. The code review is not live acceptance. The current Marriott check used a scoped diagnostic with the production browser/provider utilities, not a fresh consumer's ordinary tool call: its exact saved Chrome candidate returned main-frame HTTP403 on the homepage, and closed cleanly without an account binding or password replay. A single check of the already-open Firefox session reported signed-out; its profile remains separate. No further provider retries were made to manufacture an acceptance result. A fresh normal-tool manual-login test and successful Marriott account/search reuse remain pending.
+
+## Marriott access investigation — September 13, 2026
+
+The user reports that Marriott opens and accepts login in another ordinary Chrome
+profile. Our dedicated candidate has returned homepage access denial under visible
+Playwright Chrome, background LaunchServices/CDP Chrome, and headless Chrome.
+Changing from direct sign-in to the homepage did not resolve it. These sequential
+observations do not isolate a particular browser flag, cookie, server-side state,
+or account issue, and do not establish incorrect credentials or a global outage.
+
+A sanitized live trace with installed Chrome 153.0.8010.37 and Playwright 1.63.0
+showed an HTTPS redirect from `/` to `/default.mi`, followed by HTTP 403 from
+`AkamaiGHost` over HTTP/2 and TLS 1.3. The response was a 384-byte Access Denied
+document, not a disk-cache or service-worker response. No login controls loaded.
+Headless reported its normal HeadlessChrome user agent and webdriver state; these
+observations do not prove why the server denied access. No credentials or account
+probes were submitted during the trace, and no cookie/token values were logged.
+The owned process exited; the saved candidate is preserved. Saved-tab cleanliness
+was not certified, so later quiet operations must retain the existing setup check.
+
+Codex and independent Claude Code reviewed the launch paths and evidence. No
+specific invalid launch option was identified. The preferred next diagnostic is
+a fixed, read-only Marriott operation through the existing ordinary-Chrome
+extension, in the browser profile the user already reports working. Repeated
+managed-browser login attempts are not the next step. This is a prospective path,
+not implemented Marriott extension support or a successful authentication claim.
+
+Before implementation, establish the current extension baseline with the concurrent
+flight work and update the joint plan. The hotel checkout's extension lacks Marriott
+permissions and provider dispatch. Preserve newer Chrome/Firefox routing and the
+combined installed credential worker. Users may need to grant Marriott site access
+or enable the extension in the working Chrome profile; the diagnostic itself must
+not require another password attempt. Gate the diagnostic explicitly: adding a
+provider must not enable incomplete recovery, manual-login or search operations,
+or send Marriott requests through an existing airline fallback.
+
+First distinguish successful page access from authentication. A login-reuse proof
+requires explicit full-authentication state plus a protected, nonempty member
+identity, with consistent authentication checks. An accessible origin or a remembered
+member number alone is insufficient. Current-browser authentication is distinct from
+binding it to the requested tool profile. Do not force a new password attempt merely
+to reuse the existing flight binding function; first-binding behavior needs its own
+reviewed design. After a successful fixed read, continue with account binding, session
+reuse, credential recovery and dated pricing. An ambiguous or denied result remains
+unverified and should guide the next investigation rather than trigger blind retries.
+
+The diagnostic and collaborator transcripts are local ignored evidence. This addition
+updates investigation status only; revision 3.2 implementation and live-acceptance gaps
+above remain unchanged.
+
+
+## Revision 3.3 — bounded offline browser preparation (implemented; preparation accepted)
+
+The user reports successful Hilton login in plain Chrome using the same dedicated
+profile that failed under the visible Playwright launcher. The plain diagnostic
+had no page observer, so automatic completion/closure remains an unmet product
+requirement. The immediate saved-session check failed during browser preparation,
+before any deliberate homepage or identity check; it does not disprove the login.
+
+A disposable local page with a never-finishing resource reproduced the startup
+hang. Preparation removes Playwright's startup blank, so persistent launch can wait
+for a restored page's full load before returning. Enabling offline emulation from
+context construction and keeping the blank allowed startup, but one restored
+request reached the local server before emulation applied. Preserve the offline
+requirement rather than treating that request as acceptable. A further local
+prototype with a rejecting loopback proxy completed in 900 ms, sent zero requests
+to the fixture, and retained the synthetic session cookie on a subsequent ordinary
+launch. This is regression evidence, not Hilton authentication acceptance.
+
+Chosen design: limit the correction to explicit saved-tab preparation. Reuse the
+existing directory/symlink validation, invalidate old clean proof, and start a
+loopback proxy on an OS-selected port before launching Chrome. The proxy rejects
+HTTP and CONNECT with a fixed response, never forwards traffic or logs requests,
+and destroys its own sockets/listener on every exit. Pass its URL through the
+public Playwright proxy option with loopback bypass disabled. Launch headless with
+the existing credential protection/session-restore options, a startup blank,
+construction-time offline emulation, and a 15-second launch timeout. Register the
+context with existing browser-directory bookkeeping, drain only the explicitly
+authorized dedicated profile, then retain the existing connected + empty pages +
+clean close requirement before recording readiness. Do not relax that proof.
+
+General search/manual launch defaults, provider identity/recovery rules, account
+binding, the shared signed worker, and installed browser extensions are unchanged.
+The proxy is preparation-only and must not affect the subsequent ordinary launch.
+No raw cookie/session-file editing, fingerprint changes, hidden targets, or new
+credential attempts are involved. Startup failure leaves readiness unverified.
+
+Implementation: add a small rejecting-proxy helper; reuse directory validation in
+the preparation-specific launch; add local browser and failure-cleanup regressions.
+Acceptance requires bounded completion with a hanging restored page, no requests
+reaching the local fixture during preparation, zero remaining proxy connections,
+no owned Chrome processes, a valid clean-session marker, and retained session
+cookies on a later ordinary launch. Verify symlink rejection and proxy teardown
+after launch failure. Run typecheck/build, focused browser tests, then the normal
+regression suite. A fresh consumer must exercise the documented ordinary tool
+before calling the utility complete; local fixtures are not live E2E acceptance.
+
+Next live step: prepare the known Hilton human-enrollment candidate, reopen through
+the current background browser, verify protected identity, close cleanly, and only
+then establish its binding if verified. Only after binding exists may the ordinary
+authentication check run; it otherwise invokes credential recovery. Access denial,
+unknown identity or startup failures remain distinct outcomes. Automatic plain
+Chrome completion, future credential acceptance and Hilton dated pricing remain
+open regardless of this preparation result.
+
+Alignment: Codex and the existing independent Claude Code reviewer explicitly
+aligned on revision 3.3 before source edits. Review emphasized explicit directory
+registration, proxy binding before Chrome launch, socket cleanup, and binding
+before normal-tool verification. Offline emulation alone is insufficient, as the
+observed restored request demonstrates; the proxy closes that startup gap. Raw
+collaboration records and synthetic diagnostics remain in ignored local scratch.
+
+
+Revision 3.3 verification: typecheck and build pass. The regression suite has
+356 passing tests, 121 skips and no failures. Six focused preparation/quiet-session
+tests pass, including real Chrome against a disposable hanging localhost page:
+no restored site requests, retained synthetic session cookie, clean marker and no
+remaining owned process. The existing independent Claude reviewer inspected the
+actual source diff and new files and returned no blocking findings. No worker or
+extension was deployed.
+
+A fresh consumer used the hotel skill and ordinary command
+`npm run hotel -- auth prepare --source ihg --profile lifeng_wei --clear-saved-tabs`.
+After an initial sandbox IPC denial and normal escalation, it exited 0 and returned
+that IHG saved-window state was ready and login data preserved. This accepts the
+preparation utility; it does not prove Hilton authentication or rate retrieval.
+
+The known Hilton human-enrollment candidate was then prepared successfully using
+the actual helper: clean-session proof was true and no Chrome owner remained.
+A scoped background reopen reached the Hilton Honors homepage but received HTTP
+403 before protected identity verification. Its owned page/browser closed with
+clean-session proof true and no owner remaining. No password was submitted and no
+account binding was created. User-reported successful plain-Chrome login remains
+distinct from unverified automated reuse; the refusal does not establish that the
+saved login was lost. Automatic completion detection for the plain-Chrome path is
+still unimplemented. Preserve the candidate and do not repeat credentials or
+managed-browser launch variants in response to this refusal.
