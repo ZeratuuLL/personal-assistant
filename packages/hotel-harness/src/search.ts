@@ -18,6 +18,10 @@ import {hasHotelConnection} from './browser-connection.js';
 import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,rankHotels,renderOffer} from './offers.js';
 
 const parserVersion=7;
+// Authentication adapters and observed navigation do not establish rate retrieval.
+// Keep search capability explicit at this service boundary until a provider has a
+// working dated-result/room parser; incomplete providers must not recover login.
+const searchImplemented:Record<HotelQuery['source'],boolean>={ihg:true,hilton:false,marriott:false};
 export function roomCacheKey(query:HotelQuery,provenance:string,hotelCode:string):string {
   return cacheKey(query,provenance)+'-'+createHash('sha256').update(hotelCode).digest('hex');
 }
@@ -219,7 +223,9 @@ export function renderHotels(result: HotelResult, filters: {name?:string;brand?:
 }
 
 export async function searchHotels(query:HotelQuery,options:Parameters<typeof searchHotelsOnce>[1]={}):Promise<HotelResult>{
- validateQuery(query);validateCriteria(options);assertProviderQuerySupported(query);
+ validateQuery(query);validateCriteria(options);
+ if(!searchImplemented[query.source])throw new HotelError('PRICING_UNAVAILABLE',query.source+'-search-unimplemented');
+ assertProviderQuerySupported(query);
  // Explicit service dispatch: configured ordinary-browser searches must never
  // enter a managed Page adapter or trigger its Keychain recovery.
  if(hasHotelConnection(query.source,query.profile))throw new HotelError('PRICING_UNAVAILABLE','ordinary-browser-search-unimplemented');
