@@ -347,9 +347,11 @@ the live-acceptance blocker. The full suite passed: 86 tests, including real
 loopback network and resolver-process checks; diff whitespace checks passed.
 This record-only update does not change the reviewed runtime or test code.
 
-No PR exists and no source was published. Publishing remains pending explicit
-permission after automatic approval review rejected the remote push. A future PR
-must receive the required post-creation review for its exact head and spec revision.
+At that local review, no PR existed: automatic approval review had rejected
+publishing without explicit permission. The user subsequently authorized creating
+the PR and requesting Claude Code review. The post-creation verdict and any
+finding dispositions will be recorded in the PR discussion for the exact head
+commit and spec revision; earlier local reviews do not replace that review.
 At that review, native Keychain enrollment and Google API retrieval had not been
 live-tested; the required post-enrollment follow-up is recorded below.
 
@@ -393,5 +395,11 @@ all three scenarios PASS, with no blocking discrepancies. This acceptance applie
 to execution head `7cae277976291495e887e3168981febd7f030114`. Runtime and tests
 remain unchanged from source-reviewed head `97c3d9238e849ac7f5c0a4ce93b7fc75b5b755ee`;
 the prior source approval and 86-test regression result still apply. This final
-record-only update changes no runtime, test or skill behavior. Publication and
-post-PR review remain separate pending steps as recorded above.
+record-only update changes no runtime, test or skill behavior. The user-authorized
+publication and post-creation review are tracked separately as recorded above.
+
+Pre-publication repository checks passed: `npm run check`, and `npm test` with
+299 passed and 89 skipped. The first standard-suite attempt stopped two setup
+tests because this fresh worktree lacked the generated browser-extension bundle;
+building it with `npm run build:browser-extension` resolved that prerequisite and
+the full suite passed. No shared source or dependency lock file changed.
