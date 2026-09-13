@@ -1,3 +1,4 @@
+import {terminalLoginConfirmation} from './manual-login.js';
 import {hotelSourceCatalog,isHotelSource,type HotelSource} from './sources.js';
 import {hotelProviderAvailable} from './providers/registry.js';
 import {hotelPreparationBrowser} from './account.js';
@@ -24,7 +25,7 @@ async function main(): Promise<void> {
     console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME | auth setup|login|check|status|enroll|authorize --source SOURCE --profile NAME [--headed]\nSearch: hotel search --source SOURCE --profile NAME --destination DESTINATION --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--headed | --headless | --background] [--refresh] [--name TEXT] [--brand TEXT] [--limit 3] [--room-limit 3] [--json]\nSearches and auth checks run in the background on macOS. --headed or --headless explicitly selects another mode. Manual login is visible.');
     console.log('SOURCE is ihg, hilton or marriott.');
     console.log('Migration: hotel profile migrate --source SOURCE --profile NAME [--from ABSOLUTE_LEGACY_ROOT]. Offline saved-tab cleanup: hotel auth prepare --source SOURCE --profile NAME --clear-saved-tabs.');
-    console.log('Visible setup: hotel auth login --source SOURCE --profile NAME [--clear-saved-tabs]. Clearing saved tabs is explicit and preserves browser login data.');
+    console.log('Visible setup: hotel auth login --source SOURCE --profile NAME [--clear-saved-tabs]. Use a retained interactive terminal (TTY); after completing website sign-in, send Enter to that same process for one verification. No authentication polling runs while you type. Clearing saved tabs is explicit and preserves browser login data.');
     return;
   }
   if ([values.headed,values.headless,values.background].filter(Boolean).length>1) throw new HotelError('INVALID_INPUT');
@@ -65,9 +66,11 @@ async function main(): Promise<void> {
     console.log(`${label} profile ${values.profile} is ready; login has not been verified.`); return;
   }
   if (command !== 'auth login' && command !== 'auth check') throw new HotelError('INVALID_INPUT');
-  if(command==='auth login' && values.background)throw new HotelError('INVALID_INPUT');
-  const run=()=>connect(values.source!, values.profile!, command === 'auth login', sessions, values.headed,values.headless?false:values.background,values['clear-saved-tabs']);
-  if(command==='auth check')await withHotelRecovery(source,values.profile,run);else await run();
+  if(command==='auth login' && (values.background || values.headless))throw new HotelError('INVALID_INPUT');
+  const confirmation=command==='auth login'?terminalLoginConfirmation(process.stdin):undefined;
+  const run=()=>connect(values.source!, values.profile!, command === 'auth login', sessions, values.headed,values.headless?false:values.background,values['clear-saved-tabs'],confirmation);
+  try{if(command==='auth check')await withHotelRecovery(source,values.profile,run);else await run();}
+  finally{confirmation?.close();}
   console.log(`${label} profile ${values.profile}: signed-in browser session verified for this invocation.`);
 }
 main().catch(error => {

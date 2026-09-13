@@ -1,5 +1,6 @@
+import {navigateManualLogin,waitForManualIdentity,type LoginConfirmation} from './manual-login.js';
 import {verifyHotelAccount,hotelBinding} from './account.js';
-import {accountBrowserDirectory,newAccountCandidate,readAccountBinding,establishAccountBinding} from '../../flight-harness/src/account-binding.js';
+import {accountBrowserDirectory,accountMatches,newAccountCandidate,readAccountBinding,establishAccountBinding} from '../../flight-harness/src/account-binding.js';
 import {hotelProvider} from './providers/registry.js';
 import type {HotelAdapter} from './providers/provider.js';
 import {hotelSourceCatalog,isHotelSource} from './sources.js';
@@ -69,8 +70,9 @@ export class Sessions {
   }
 }
 export async function connect(source: string, profile: string, login: boolean,
-  store = new Sessions(), headed = false, background = resolveBackground(headed), clearSavedTabs = false): Promise<void> {
+  store = new Sessions(), headed = false, background = resolveBackground(headed), clearSavedTabs = false, confirmation?:LoginConfirmation): Promise<void> {
   validate(source,profile);
+  if(login && !confirmation)throw new HotelError('LOGIN_INPUT_UNAVAILABLE');
   if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
   const provider=hotelProvider(source),label=hotelSourceCatalog[source].label;
   if(clearSavedTabs && !login)throw new HotelError('INVALID_INPUT');
@@ -82,7 +84,7 @@ export async function connect(source: string, profile: string, login: boolean,
     let identity:string|null=null;
     const context = await launchBrowser(selected, !(login || headed),!login && background);
     let stopObserving:(()=>void)|undefined;
-    let closeOwned:(()=>Promise<void>) | undefined;
+    let closeOwned:ReturnType<typeof ownPage>|undefined;
     let interrupted = false;
     const interrupt = () => { interrupted = true; void closeBrowser(context).catch(()=>{process.exitCode=1;}); };
     process.once('SIGINT', interrupt);
@@ -113,15 +115,20 @@ export async function connect(source: string, profile: string, login: boolean,
         await page.bringToFront();
         console.error(`Opening ${label} in the dedicated ${profile} browser…`);
       }
-      const response = await page.goto(login?provider.loginURL:provider.homeURL, {waitUntil: 'domcontentloaded', timeout: 45000})
-        .catch(() => {throw new HotelError(interrupted || page.isClosed() ? 'BROWSER_CLOSED' : 'NETWORK_ERROR');});
-      if (login || headed) console.error(`${label} navigation completed: HTTP ${response?.status() ?? 'unknown'}. Checking visible account controls…`);
-      if (response?.status() === 403 || response?.status() === 429) throw new HotelError('ACCESS_DENIED');
-      if (response && response.status() >= 500) throw new HotelError('NETWORK_ERROR');
-      if (login) console.error('Complete sign-in when ready; there is no login time limit. Leave the window open until verification finishes, or close the login tab to cancel.');
-      await waitForHotelSession(provider,context, login, undefined, 500, page);
-      if(login){identity=await provider.readIdentity(page);if(!identity)throw new HotelError("IDENTITY_UNVERIFIED");if(expected)await verifyHotelAccount(page,directory,profile,undefined,source);}
-      else await verifyHotelAccount(page,directory,profile,undefined,source);
+      if(login){
+        await navigateManualLogin(page,provider.loginURL);
+        identity=await waitForManualIdentity(context,closeOwned.pages,current=>provider.readIdentity(current),confirmation!,value=>{
+          if(expected && !accountMatches(expected,value))throw new HotelError('IDENTITY_MISMATCH');
+        });
+      }else{
+        const response=await page.goto(provider.homeURL,{waitUntil:'domcontentloaded',timeout:45000})
+          .catch(()=>{throw new HotelError(interrupted || page.isClosed()?'BROWSER_CLOSED':'NETWORK_ERROR');});
+        if(headed)console.error(`${label} navigation completed: HTTP ${response?.status()??'unknown'}. Checking account controls…`);
+        if(response?.status()===403 || response?.status()===429)throw new HotelError('ACCESS_DENIED');
+        if(response && response.status()>=500)throw new HotelError('NETWORK_ERROR');
+        await waitForHotelSession(provider,context,false,undefined,500,page);
+        await verifyHotelAccount(page,directory,profile,undefined,source);
+      }
     } finally {
       try{stopObserving?.();}finally{
         process.removeListener('SIGINT', interrupt);

@@ -70,16 +70,17 @@ export async function withWorkingPage<T>(context: BrowserContext, work: (page: P
   finally {await closeOwned();}
 }
 
-export function ownPage(page:Page):()=>Promise<void> {
+export function ownPage(page:Page):(()=>Promise<void>) & {pages:()=>Page[]} {
   const owned=new Set<Page>();
   const track=(created:Page)=>{owned.add(created);created.on('popup',track);};
   track(page);
-  return async()=>{
+  const close=async()=>{
     for (const created of [...owned].reverse()) {
       created.off('popup',track);
       await created.close().catch(()=>undefined);
     }
   };
+  return Object.assign(close,{pages:()=>[...owned]});
 }
 
 

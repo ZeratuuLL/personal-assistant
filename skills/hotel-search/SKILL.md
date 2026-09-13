@@ -53,9 +53,15 @@ The agent handles missing dependencies/setup, using the exact actionable error:
   without a user request. `auth authorize` requests normal OS access after a native
   helper upgrade; it does not change Keychain permissions itself.
 - If actual site verification is required, explain that step and use the final
-  visible `hotel auth login --source SOURCE --profile NAME` flow. Keep its process
-  running until verification or cancellation. Do not claim a window is open based
-  on an old process handle. Repeat the ordinary request after completion.
+  visible `hotel auth login --source SOURCE --profile NAME` flow. Start it in a retained interactive terminal (`tty: true` for an exec tool).
+  Keep the process handle. After the user says website sign-in is complete, send
+  one newline/Enter to that same process; it checks once and saves only verified
+  identity after clean closure. It makes no authentication requests while the user
+  types. A failed check leaves the page open and needs another explicit user
+  completion before another Enter. Closing the tab cancels. Missing/closed stdin
+  returns `LOGIN_INPUT_UNAVAILABLE`; reopen with a retained TTY rather than using
+  `auth check` as a completion signal. Do not claim a window is open based on an
+  old handle. Repeat the ordinary request after successful completion.
 
 A browser lock, missing quiet-session proof, wrong account, network failure or
 unknown page is not evidence of an expired credential. Do not retry passwords on
@@ -109,7 +115,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
-`docs/plans/multi-hotel-search.md` revision3.1. IHG details remain in
+`docs/plans/multi-hotel-search.md` revision3.2. IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
 refundable and nonrefundable cash quotes without human interaction; monitored IHG
