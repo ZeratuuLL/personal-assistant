@@ -1,0 +1,48 @@
+# Three hotel providers — revision2 (agreed; implementation in progress)
+
+Objective: this existing hotel branch supports IHG, Hilton and Marriott through one hotel tool/skill, reusing selected saved logins and the existing native Keychain service. IHG baseline8e6fb28/spec ihg-background-search revision5.1 must remain functional.
+
+Scope: explicit source/profile; one room/no children/1–4 adults; destination and dates; room-only cash refundable/nonrefundable, points, and fees. No booking, identity guessing, new vault, fingerprint spoofing, challenge bypass, launch experiments or automatic visible windows. Saved sessions precede one credential recovery; bounded typed human fallback last. Authentication storage, actual password acceptance, saved-session reuse and information access are separately evidenced.
+
+Evidence so far: both the selected device profiles exist and native status says enrolled. Both normal public login URLs returned HTTP200 and actual username/password forms in existing quiet Chrome. Both homepages later returned access-denied/error documents despite HTTP200. Those failures are not expired-login proof. No passwords submitted. Do not blindly retry or change fingerprint; use observed ordinary website navigation for exploration. Search/auth mechanism not yet proven.
+
+Architecture: small provider registry keyed by standalone HotelSource ihg|hilton|marriott in hotel-harness/src/sources.ts; AccountSource imports that type, runtime allowlist expanded explicitly. No flow field. Website-specific modules own session/identity/navigation/results/room/points/form contracts. Use existing background Chrome where accepted; different existing transport remains possible only with evidence and revised agreement. No speculative new transport work now.
+
+Stable contract:
+- HotelAdapter id, homeURL, loginURL (may equal home); sessionState(Page), readIdentity(Page); search(Page,HotelQuery):HotelResult; loadRooms(Page,HotelQuery,HotelOption,resolvedDestination): {rooms,pointsChecked,pointsError?}. The HotelOption includes an observed roomLink. Source chooses/validates room navigation; no fabricated URL convention generalized across providers.
+- Common layer owns explicit source/profile validation, OS lock, selected account binding, clean browser lifecycle, before/after protected identity checks, one recovery envelope, account-provenance-bound caches, filtering/ranking/limits and plain-text rendering.
+- Shared query/result/quote types move out of IHG parser. Existing IHG exports remain compatible where helpful. Cash amount fields become optional where source does not prove them; quote must contain at least one evidenced amount and currency, with explicit taxes/fees inclusion status and raw fee information. Never fill unknown taxes/fees with zero or force an unverified quote into refundable/nonrefundable bucket. Unknown cancellation offers can be omitted with coverage note. Points absence only proven by actual UI/data covering selected query, otherwise unverified. Existing IHG complete totals remain unchanged and fees already included are never added twice.
+- Generic cache serial revision increases; source and account provenance remain hashed; provider hotel IDs hashed for filenames; parser version included; filters applied before room reads. Wrong date/occupancy/destination/currency/account/challenge invalidates relevant data rather than stale fallback. Truncated listing/room/rate coverage is explicit.
+- Worker adapters recoverHiltonAccount/recoverMarriottAccount mirror IHG outer signature, own independent strict login recognition. Secrets only native helper -> sealed worker stdin -> observed same-origin form. Validate origin/form before fill and submit, one password action, verify protected stable identity, close cleanly before binding. First bind requires submitted password plus success or explicit human enrollment on fresh candidate. No raw account payloads in transcripts. Credential enrollment never proves acceptance.
+- Source-specific finite errors and labels replace IHG text in generic CLI. One canonical skill documents three sources and honest support maturity.
+
+Sequence / ownership:
+1. Agree and track this spec before source edits. Continue read-only site exploration, using isolated anonymous profiles. Record observed selectors and safe schemas; no credentials exposed. Public login contract can inform auth adapter but successful identity contract still needs protected observation.
+2. Land common infrastructure with stable interface and IHG adapter; unimplemented providers explicitly fail unavailable. Review and test IHG regression before workers use it.
+3. Codex implements Hilton. Separate Claude worker in isolated temporary worktree implements Marriott against the common commit and this spec; existing Claude planner remains review-only. Different source/profile/browser directories avoid concurrent writers or profile collisions. Worker owns provider modules, recovery module, source-specific tests only; Codex owns registry/worker dispatch/build/skill/spec integration. Worker can explore Marriott website, but never access raw Keychain secrets or mutate accounts/bookings. Coordinate any live credential attempt through installed helper.
+4. Integrate both adapters, build/install sealed worker preserving native helper identity, test actual ordinary credential recovery once per provider; stop on rejection/verification and continue independent provider work. If identity or form ambiguous, improve from evidence before any further password action; no blind repeats. Human login only if final actual fallback requires it.
+5. Unit/browser checks for source/profile isolation, wrong identity/query, date/occupancy/currency, taxes+fees, points presence/absence/unverified, restore cleanup, one-password recovery bound. Full typecheck/build/tests; fresh independent consumer uses only skill+ordinary tool for each provider and realistic November Miami stay. Repeat after genuine fixes/human verification. Monitor owned processes/windows/focus/crashes. Recheck IHG ordinary search after integration. Existing reviewer examines final diff against spec, finding dispositions recorded. No PR/push yet requested.
+
+Acceptance: three adapters implemented; IHG regression retained; live provider results and recovery/reuse evidence separately recorded. Access denial/human fallback is actionable handling, not successful hotel retrieval. Complete live acceptance requires useful comparable cash/points/fee evidence per provider, with any unsupported quote field explicitly unverified. If site blocks progress, retain implementation and evidence but do not claim completed live support. No remaining owned tabs/processes after completed operations, no visible popup/focus stealing in ordinary background requests.
+
+Risks/recovery: provider challenges or MFA may require user; incomplete quote contracts need honest partial fields/coverage; avoid moving interface during parallel work. Preserve failed candidates and existing bindings; no native helper ACL changes. Revert individual provider commits if integration breaks IHG. Unknown provider mechanism/identity/search schemas resolved by observation; significant architectural changes reopen joint planning.
+
+Codex response to critique: agree on provider-specific internals, no flow metadata, shared AccountSource type and staged stable interface before writer split. Correct one assertion: current CashQuote requires all tax/fee totals, so it is not yet fully provider-neutral; explicit unknown fields are necessary. We should not assume visible/manual is needed merely because a provider is new; preserve user’s quiet requirement and only invoke human after real fallback evidence.
+
+## Alignment and exploration handoff
+
+Codex and Claude Code explicitly aligned on revision2 before implementation. Claude’s substantive critiques resolved: provider-specific internals rather than shared parsing/login, standalone HotelSource in AccountSource, stable common commit before parallel writers, and separate evidence for credential storage, password acceptance and retrieval. Codex corrected the existing quote type’s required-total assumption; both agreed unknown amounts must remain unknown.
+
+Marriott React-generated IDs must not become fixed selectors. Use observed stable labels and form structure. Anonymous homepage edge-error documents require explicit detection even on HTTP200. Verify access through the selected profile after authenticating before committing to substantial search parsing; blocked homepages do not themselves prove the whole provider inaccessible. Hilton’s ordinary public Miami directory has since loaded its complete search UI in the same anonymous background profile. Treat cause of homepage failures as unknown, not a proven fingerprint cause.
+
+## Verification commands
+
+- `npm run check` and `npm run build`
+- `npm test`
+- `HOTEL_BROWSER_TEST=1 node --import tsx --test packages/hotel-harness/test/*.test.ts` (isolated browser fixtures)
+- `npm run build:credential-worker` and `npm run setup:credentials` after reviewed worker changes
+- A fresh consumer’s ordinary `npm run hotel -- search --source SOURCE --profile PROFILE --destination DESTINATION --check-in DATE --check-out DATE --adults 1 --refresh`, repeated for all three sources with current future dates and observed destination labels.
+
+## Current progress
+
+Planning and anonymous login exploration complete. Common infrastructure, provider implementation, review and live consumer acceptance pending. IHG baseline remains verified at the parent commit; new providers are not yet claimed working.
