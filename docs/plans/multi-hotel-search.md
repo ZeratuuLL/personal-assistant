@@ -2206,3 +2206,104 @@ diagnostic plumbing and event implementation with no blockers; root inspected
 the subsequently integrated event-faithful fixtures (`52e00a6`) and their actual
 results. These are synthetic regression results, not live rate acceptance.
 The developer command now reports validated phase/control directly in its output.
+
+### `3.6-Hilton-booking-assets-r1` — aligned public booking contract discovery
+
+Status: Codex and Claude explicitly aligned before execution. The fresh developer
+consumer on Hotels0.1.9 passed account checks but failed at `destination-input`
+with no price evidence. Stop unchanged form retries. The next step is public
+booking-application contract discovery, to determine a fixed native room reader
+using the existing verified ordinary browser session. Static documents are not
+live quotes; final ordinary-tool four-source acceptance remains required.
+
+The observed `bookUriBuilder` and `generateCTAFunnelUrl` construct
+`/en/book/reservation/rooms/` with `ctyhocn`, `arrivalDate`, `departureDate`,
+`room1NumAdults` and `displayCurrency`. Use the actual catalog property MIABVHX,
+Miami November23–26 2026, one adult, USD. Perform one ordinary no-cookie HTTPS GET
+on www.hilton.com, following at most three HTTPS same-host redirects. No browser,
+credentials or user-agent override. HTTP403,429 or a challenge is terminal; no
+retry, mode change or alternate entry. Classify any successful document before
+harvesting: a sign-in shell, date stub or unrelated app is a distinct outcome.
+
+For a normal booking document, fetch only literal same-origin JavaScript src
+references, at most40,4MiB each,16MiB total, concurrency4; keep a hash/index and
+sanitized contract report in local scratch. Inspect native query documents,
+variables, room/rate identity, amount scope, fees, cancellation and native mixed
+payment. No arbitrary endpoint/body interface, login mutation or guessed query.
+The next compiled reader requires evidence and a separately aligned design.
+
+The earlier web-tool client validation error supplied no HTTP status or Hilton
+content; it is not provider refusal and that tool is not retried. Property
+`localization.currencyCode` is distinct from the selected pricing currency.
+Undated catalog lead rates cannot become quotes. A catalog-only reader is deferred
+because it cannot satisfy room totals or cancellation requirements. Recovery from
+this read-only step needs no source/device rollback. Source implementation stays
+unchanged until the resulting contract is reviewed.
+
+Public booking outcome: the single actual no-cookie HTTPS request returned403,
+zero redirects. It stopped with no body/asset harvest and no further request.
+A prior sandbox DNS failure returned no provider response. This does not establish
+whether the existing ordinary saved browser session can access its booking page.
+The IHG fresh two-room consumer also returned OCCUPANCY_UNSUPPORTED before browser
+work; existing single-room success does not satisfy multi-room acceptance.
+
+### `3.6-Hilton-booking-session-r1` — aligned saved-session booking contract probe
+
+Status: Codex and Claude explicitly align, including Claude's120-second total
+budget with named segment deadlines. This is one temporary compiled probe in local
+scratch, not a new product interface. Test the ordinary saved session's booking
+page through the existing Hotels connection before building summary-only output.
+Only Hotels worker/manifest are temporarily replaced; retain exact originals and
+restore byte-for-byte with a fresh production handshake and scoped state audit.
+No shared helper, Flights extension, profile/binding or credential changes.
+
+The fixed command carries expected account proof and exact dates; propertyMIABVHX,
+one adult/room and USD are compiled constants. Use one owned inactive tab. Verify
+its bound identity on the existing home/login document, navigate once to the
+observed booking rooms URL, then inspect only after pinning the same-origin
+returned document. Return to home for final account verification because the
+booking application may have a distinct app name unsupported by the current
+account classifier. Refusal/challenge is terminal and discards evidence without
+another account request. Sign-in shell is a distinct outcome with no login attempt.
+No focus, new Chrome process, UI submission, token refresh or pricing fetch.
+
+Use120seconds total,20seconds initial identity,30seconds booking readiness,
+15seconds collection and20seconds final identity. Timeouts identify their phase.
+The self-contained collector returns bounded public APP_NAME, finite config
+classifications, up to40 literal same-origin static JS src URLs without queries or
+fragments, and hydration schema only. Parse at most2MiB of __NEXT_DATA__ inside
+the page; export up to40 operation/original-operation names and variable key names,
+plus at most256 schema paths/types globally, depth5 and1000nodes. No scalar data,
+amounts, identifiers, headers, cookies or storage values leave the page. Skip
+account/guest/auth/token/personal branches before traversing. Invalid/dynamic
+keys are omitted with a truncation marker; they are not path segments. Output is
+bounded to24KiB. Raw page and hydration remain inside the page.
+
+Validate serialized collector on normal booking, sign-in/refusal, malformed and
+oversized hydration, private values and branches, dynamic keys and script bounds.
+Test before/after identity mismatch, phase timeout and owned cleanup. Verify runner
+syntax and production identity/version guards before one live invocation. All
+cleanup/restore checks must finish before the operation is reported. Live success
+is contract evidence only; room quotes and full four-provider acceptance remain.
+
+Saved-session booking probe result: in28.290seconds it reached the reservation
+application's document with hotel/shopAvailOptions schema and25 literal
+`dx_reservation_app` JavaScript URLs. The collector conservatively returned
+`other-app` because APP_NAME was absent and its exact static Next route check did
+not identify the dynamic `[flow]` route. Both bound-account checks passed;
+cleanup completed. Original Hotels0.1.9 bytes and modes, fresh production
+connection and scoped state/shared-file hashes were verified restored/unchanged.
+This is metadata evidence, not a quote or proof of complete hydration coverage.
+Intentional privacy/depth omissions set the truncation marker.
+
+Continue read-only discovery from those actual script URLs using the previously
+agreed public static-asset bounds: no credentials, cookies, UA override or browser;
+one GET per literal URL, HTTPS same origin,4MiB each/16MiB total, concurrency4.
+A refusal/rate limit ends remaining requests; no retry of the refused HTML route.
+The resulting observed room query and input construction determine the next
+compiled native reader. No source pricing implementation is yet approved by this
+probe alone, and the all-four-source goal remains active.
+
+### 3.6-Hilton-native-prices-r2 — implementation
+
+Codex and Claude explicitly aligned the self-contained [native Hilton price spec](hilton-native-prices.md) before implementation. The saved-session booking path and native room/rate/payment contracts now support a fixed reader. Public static contracts and internal smoke tests do not satisfy ordinary-tool acceptance. All-four-provider and multi-room requirements remain unchanged.
