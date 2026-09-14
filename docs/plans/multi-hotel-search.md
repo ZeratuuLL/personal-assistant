@@ -1071,3 +1071,17 @@ update and would hide evidence from the CLI. MAIN-result mismatches map to
 `document-discovery`; new value-free SDK conditionals preserve existing pending
 versus terminal behavior and do not add method calls. Pending inspection itself
 carries its last stage. No material design disagreement remains.
+
+### Flight extension label — revision3.4E-label-r1
+
+The user's subsequent request also names the other Chrome extension
+`Personal Assistant - Flights`, after confirming it serves only airline account
+access and flight search. This supersedes the earlier naming-only milestone's
+requirement to retain the flight label. The flight session owns its source and
+installed update. It has applied source0.6.76.1 and installed0.6.75.1 metadata
+revisions, preserving the installed0.6.75 runtime; the temporary benchmark0.6.77
+is not a release baseline. This hotel branch mirrors name/version0.6.75.1 on its
+main0.6.75 flight baseline. No toolbar title, Firefox bundle, runtime, capability,
+connection identity, browser profile or shared credential worker changes are
+included. Verification compares the installed manifest's name/version with the
+request and checks every other flight file against the prior verified snapshot.
