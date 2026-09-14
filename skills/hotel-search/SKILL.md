@@ -131,9 +131,10 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
 
 This interface reports partial failures; it does not mean all listed providers
 already return rates. IHG currently supports one room, 1–4 adults, no children and
-USD. Hilton/Marriott rate retrieval is unfinished. Multi-room, children, mixed
-payment and certificate requests return explicit unsupported/deferred outcomes
-until native provider coverage is implemented. Do not multiply a one-room quote.
+USD, including native Points & Cash splits when returned. Hilton/Marriott rate
+retrieval is unfinished. Multi-room, children and certificate requests return
+explicit unsupported/deferred outcomes until native provider coverage is
+implemented. Do not multiply a one-room quote.
 
 - `--rooms 2 --adults 2` means **two adults per room**. For unequal rooms use
   `--room-adults 2,1`; `--child-ages '[[7],[]]'` supplies ages per room.
@@ -146,6 +147,12 @@ until native provider coverage is implemented. Do not multiply a one-room quote.
   `--points-max` / `--points-min` require `--points-program` such as
   `'IHG One Rewards'`. Program units are not interchangeable money. Mixed products
   need both native components and their refund conditions; never synthesize a split.
+  IHG supports `--payments cash_points` alone or alongside cash and points. Each
+  native split shows the full-stay points and cash purchase amount. The cash buys
+  points and is nonrefundable; eligible reservation cancellation returns points.
+  Additional reward-stay cash fees remain unverified, so a hard cash budget cannot
+  qualify these offers. Preserve the offered splits; do not rank their cash
+  components as though they were cash-only stay prices.
 - `--scan-limit` bounds hotel pricing (default 10, maximum 30); `--limit` bounds
   displayed eligible hotels (default 3, maximum 10). Price ranking is only within
   the priced set. `--room-limit` bounds displayed room types (default 3, maximum 10).
@@ -183,7 +190,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
-`docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A and search milestone3.4B). IHG details remain in
+`docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
 refundable and nonrefundable cash quotes without human interaction; monitored IHG
@@ -194,6 +201,11 @@ Airport East. Availability varies by capture; reward-night cash fees remain
 unverified.
 `pointsChecked=false` with `pointsError` means unverified, not unavailable.
 Never present unreturned points offers or unverified fees as zero.
+
+Native IHG Points & Cash parsing has focused regression coverage; its fresh live
+consumer acceptance is pending. Missing mixed data stays unverified even when
+pure-points availability was checked. Invalid mixed data produces explicit error
+coverage while independently verified cash and pure-points quotes remain usable.
 
 Hilton: the user reports successful manual login in plain Chrome. The same saved
 profile was preserved and prepared successfully, but an automated background

@@ -34,7 +34,7 @@ async function main(): Promise<void> {
     console.log("Guests: --rooms 2 --adults 2 means two adults per room. --room-adults 2,1 instead allows unequal adults; --child-ages '[[7],[]]' supplies ages per room. Current IHG native support is one room, 1–4 adults, no children, USD.");
     console.log('Dates: exact check-in/out OR --arrival-from YYYY-MM-DD --arrival-through YYYY-MM-DD --nights 2 (inclusive, at most 31 stays). --weekdays-only excludes Friday/Saturday nights.');
     console.log('JSON: exact-date search returns one hotel result; flexible-date search and compare return per-provider/per-stay outcomes.');
-    console.log('Prices: --currency USD --payments cash,points,cash_points --cash-min AMOUNT --cash-max AMOUNT --points-program "IHG One Rewards" --points-max POINTS. Cash budgets cover all rooms and nights; unknown mandatory fees cannot pass a hard budget. Mixed products and certificates are not yet implemented.');
+    console.log('Prices: --currency USD --payments cash,points,cash_points --cash-min AMOUNT --cash-max AMOUNT --points-program "IHG One Rewards" --points-max POINTS. Cash budgets cover all rooms and nights; unknown mandatory fees cannot pass a hard budget. IHG supports native Points & Cash with separate refund rules; additional reward-stay fees remain unverified. Certificates are deferred.');
     console.log('Coverage: --scan-limit 10 (max 30) prices candidates before --limit 3 (max 10) displays eligible hotels; --room-limit 3 bounds displayed room types. Cheapest ranking covers only the priced set. Hilton/Marriott retrieval remains unfinished.');
     console.log('Ordinary Chrome (Hilton): hotel browser setup --source hilton --profile NAME [--browser-directory ABSOLUTE_SAVED_DIRECTORY], then browser open and auth attach. Subsequent auth check/login reuse this configured connection and detect completion automatically.');
     console.log('Migration: hotel profile migrate --source SOURCE --profile NAME [--from ABSOLUTE_LEGACY_ROOT]. Offline saved-tab cleanup: hotel auth prepare --source SOURCE --profile NAME --clear-saved-tabs.');
@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   if ([values.headed,values.headless,values.background].filter(Boolean).length>1) throw new HotelError('INVALID_INPUT');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points and fee details':'authentication adapter installed; rate retrieval unfinished'):'adapter unavailable; credential enrollment supported'}.`); return;
+    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points, native Points & Cash and fee details':'authentication adapter installed; rate retrieval unfinished'):'adapter unavailable; credential enrollment supported'}.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;

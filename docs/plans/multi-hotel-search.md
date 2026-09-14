@@ -1,6 +1,25 @@
 # Hotel search and comparison — revision3.4 (implementation and live acceptance in progress)
 
-Objective: this existing hotel branch supports IHG, Hilton and Marriott through one hotel tool/skill, reusing selected saved logins and the existing native Keychain service. IHG baseline8e6fb28/spec ihg-background-search revision5.1 must remain functional.
+Current objective: make IHG, Hilton and Marriott search work through one tool and
+skill, with Hyatt as an additional target. Support destination, exact dates or an
+arrival range, guest and room counts, price limits, cash, points and native mixed
+payment where available; reward-night certificates are lower priority. Reuse the
+selected saved login before credential recovery and human fallback. Completion
+requires a fresh subagent's live comparison through the documented interface,
+including the requested input and payment coverage. Login success, fixtures and
+explicit unsupported results alone do not meet that goal.
+
+Current status: IHG has live one-room cash and points results. Its native mixed
+payment support is implemented with live acceptance pending. Multi-room combined pricing, Hilton and
+Marriott dated retrieval, and the three-provider acceptance comparison remain
+open. The detailed expanded requirements are in revision3.4 below; earlier
+one-room limits describe implementation stages, not the final scope. Preserve the
+working IHG baseline and the shared flight/Firefox credential service.
+
+## Initial design and earlier verification
+
+The following records the initial narrower scope and the evidence that led to
+revision3.4. Later identified revisions supersede it where explicitly stated.
 
 Scope: explicit source/profile; one room/no children/1–4 adults; destination and dates; room-only cash refundable/nonrefundable, points, and fees. No booking, identity guessing, new vault, fingerprint spoofing, challenge bypass, launch experiments or automatic visible windows. Saved sessions precede one credential recovery; bounded typed human fallback last. Authentication storage, actual password acceptance, saved-session reuse and information access are separately evidenced.
 
@@ -255,7 +274,7 @@ saved login was lost. Automatic completion detection for the plain-Chrome path i
 still unimplemented. Preserve the candidate and do not repeat credentials or
 managed-browser launch variants in response to this refusal.
 
-## Revision 3.4 — usable hotel search and comparison (planning; supersedes auth-only goal)
+## Revision 3.4 — usable hotel search and comparison (implementation in progress; supersedes auth-only goal)
 
 The user's expanded objective is working live hotel search across IHG, Hilton and
 Marriott, with Hyatt as an additional target. Authentication is a prerequisite,
@@ -716,3 +735,18 @@ The consumer correctly reported those as unfinished retrieval and made no
 authentication workaround. This verifies normal interface use and partial failure
 handling, not successful three-provider comparison. No flexible-date, multi-room,
 mixed-payment or Hyatt live acceptance is established by this request.
+
+
+### Milestone 3.4C-IHG-r1 implementation checkpoint
+
+Commit60fddcc adds native one-room IHG Points & Cash parsing and normalization.
+Focused regressions cover actual offered splits, independent refund conditions,
+unknown additional fees, program-specific budgets and cache rejection/refetch.
+The parser and room-cache versions increased to8 and7 respectively. All service
+cache/live validation uses the actual requested dates and currency. Defaults and
+the one-room occupancy boundary remain unchanged.
+
+Worker typecheck passed. Focused parser/quote/points regressions passed29tests
+with one opt-in browser test skipped; the overlapping cache/mixed run passed19
+with zero skips or failures. Independent code review and fresh normal-tool live
+acceptance are pending. No booking or credential operation was added.
