@@ -84,8 +84,8 @@ test('packaged observer serializes one fixed page operation, preserves focus and
    scenario=value;const operation=randomBytes(16).toString('hex'),prior=posts;
    socket!.send(JSON.stringify({type:'hotel-command',id:operation,request}));await wait(()=>results.has(operation));
    const outcome=results.get(operation)!;assert.equal(outcome.cleanupComplete,true);assert.equal(observationMatchesRequest(outcome.result,request),true);
-   if(value==='captured'){assert.equal(outcome.result.outcome,'captured');assert.equal(outcome.result.evidence!.dom.bookingLinks.length,1);assert.equal(posts-prior,1);}
-   else{assert.equal(outcome.result.evidence,null);assert.ok(value==='changed-account'?outcome.result.outcome==='identity-mismatch':['capture-unavailable','site-changed'].includes(outcome.result.outcome));assert.equal(posts-prior,value==='changed-account'?1:0);}
+   if(value==='captured'){assert.equal(outcome.result.outcome,'captured');assert.equal(outcome.result.phase,'completed');assert.equal(Object.hasOwn(outcome.result,'stage'),false);assert.equal(outcome.result.evidence!.dom.bookingLinks.length,1);assert.equal(posts-prior,1);}
+   else{assert.equal(outcome.result.evidence,null);assert.equal(outcome.result.phase,value==='changed-account'?'final-account':'controls-capture');assert.ok(value==='changed-account'?outcome.result.outcome==='identity-mismatch':['capture-unavailable','site-changed'].includes(outcome.result.outcome));assert.equal(posts-prior,value==='changed-account'?1:0);}
    assert.deepEqual(context.pages(),baseline);assert.deepEqual(await activeTabs(),before);
   }
   assert.equal(guestReads,0);assert.deepEqual(unexpected,[]);const serialized=JSON.stringify(messages);for(const secret of [member,'987654321','guestId','MUST_NOT_EXPORT'])assert.equal(serialized.includes(secret),false);

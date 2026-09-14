@@ -1,5 +1,6 @@
 import {exactKeys} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
+import {hotelAccountStages,type HotelAccountStage} from './protocol.js';
 
 export const observationAction='dev-observe-hilton-search-v1' as const;
 export const observationKind='hilton-search-evidence-v1' as const;
@@ -8,6 +9,8 @@ export interface HiltonObservationStay {destination:string;checkIn:string;checkO
 export interface HiltonObservationRequest {source:'hilton';profile:string;action:typeof observationAction;expected:AccountProof;stay:HiltonObservationStay}
 export const observationOutcomes=['captured','capture-unavailable','interaction-unavailable','query-unverified','schema-unrecognized','oversized','signed-out','identity-mismatch','access-denied','site-changed','browser-required','permission-required','cancelled','timeout','network-error','cleanup-failed'] as const;
 export type HiltonObservationOutcome=typeof observationOutcomes[number];
+export const observationPhases=['initialization','home-navigation','initial-account','entry-navigation','entry-account','document-pinning','search-account','controls-capture','final-account','final-proof','cleanup','completed'] as const;
+export type HiltonObservationPhase=typeof observationPhases[number];
 type Scalar=string|number|boolean|null;
 export interface HiltonNativeSample {
  ctyhocn:string;currencyCode:string;statusCode?:Scalar;lengthOfStay:number;
@@ -22,7 +25,7 @@ export interface HiltonSearchEvidence {
  response:{httpStatus:number;bodyFormat:'json';propertyCount:number;samplesTruncated:boolean;nativePayloadSamples:HiltonNativeSample[]};
  dom:{destinationText:string;dateText:string;bookingLinks:{label:string;ctyhocn:string;arrivalDate:string;departureDate:string;room1NumAdults:'1';flexibleDates:'true'|'false'}[]};
 }
-export interface HiltonObservationResult {kind:typeof observationKind;stay:HiltonObservationStay;proof:AccountProof;observedAt:number;outcome:HiltonObservationOutcome;evidence:HiltonSearchEvidence|null}
+export interface HiltonObservationResult {kind:typeof observationKind;stay:HiltonObservationStay;proof:AccountProof;observedAt:number;outcome:HiltonObservationOutcome;phase:HiltonObservationPhase;stage?:HotelAccountStage;evidence:HiltonSearchEvidence|null}
 export interface HiltonObservationPageResult {outcome:HiltonObservationOutcome;evidence:HiltonSearchEvidence|null}
 export const jsonBytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -69,9 +72,16 @@ export function validObservationEvidence(value:unknown):value is HiltonSearchEvi
  if(d.bookingLinks.some(link=>!exactKeys(link,['label','ctyhocn','arrivalDate','departureDate','room1NumAdults','flexibleDates'])||!text(link.label)||!code(link.ctyhocn)||!codes.includes(String(link.ctyhocn))||link.arrivalDate!==n.checkIn||link.departureDate!==n.checkOut||link.room1NumAdults!=='1'||!['true','false'].includes(String(link.flexibleDates))))return false;
  return true;
 }
-export function validObservationResult(value:unknown):value is HiltonObservationResult {
- return exactKeys(value,['kind','stay','proof','observedAt','outcome','evidence'])&&value.kind===observationKind&&validObservationStay(value.stay)&&validProof(value.proof)&&Number.isSafeInteger(value.observedAt)&&Number(value.observedAt)>0&&observationOutcomes.includes(value.outcome as HiltonObservationOutcome)&&
+export function validObservationPageResult(value:unknown):value is HiltonObservationPageResult {
+ return exactKeys(value,['outcome','evidence'])&&observationOutcomes.includes(value.outcome as HiltonObservationOutcome)&&
   (value.outcome==='captured'?validObservationEvidence(value.evidence):value.evidence===null)&&jsonBytes(value)<=observationLimit;
+}
+export function validObservationResult(value:unknown):value is HiltonObservationResult {
+ if(!record(value)||!exactKeys(value,['kind','stay','proof','observedAt','outcome','phase','evidence',...(Object.hasOwn(value,'stage')?['stage']:[])])||value.kind!==observationKind||!validObservationStay(value.stay)||!validProof(value.proof)||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||!observationPhases.includes(value.phase as HiltonObservationPhase))return false;
+ if(Object.hasOwn(value,'stage')&&!hotelAccountStages.includes(value.stage as HotelAccountStage))return false;
+ if(value.outcome==='captured'?(value.phase!=='completed'||Object.hasOwn(value,'stage')):value.phase==='completed')return false;
+ if((value.outcome==='cleanup-failed')!==(value.phase==='cleanup'))return false;
+ return validObservationPageResult({outcome:value.outcome,evidence:value.evidence})&&jsonBytes(value)<=observationLimit;
 }
 export function observationMatchesRequest(result:unknown,request:HiltonObservationRequest):result is HiltonObservationResult {
  if(!validObservationRequest(request)||!validObservationResult(result)||result.proof.salt!==request.expected.salt||result.proof.identityDigest!==request.expected.identityDigest||Object.keys(request.stay).some(key=>result.stay[key as keyof HiltonObservationStay]!==request.stay[key as keyof HiltonObservationStay]))return false;

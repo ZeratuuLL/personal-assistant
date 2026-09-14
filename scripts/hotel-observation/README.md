@@ -1,6 +1,7 @@
 # Fixed Hilton developer observation
 
-Implements development milestone `3.4C-Hilton-observe-r1` in
+Implements development milestone `3.4C-Hilton-observe-r1` and the observer
+diagnostics in plan revision `3.5-four-source-pricing-r2` in
 `docs/plans/multi-hotel-search.md`. It is not a supported hotel search or quote.
 
 Prerequisites: the selected ordinary Chrome hotel connection is already prepared,
@@ -24,6 +25,24 @@ directory. No whole-page, app/account payload, request headers, tokens, raw erro
 messages or unrelated GraphQL responses are exported. Location-to-property binding
 remains explicitly unverified. Native amount fields carry no interpreted price
 scope, tax/fee inclusion, cancellation or availability claim.
+
+Every result has a finite `phase`: `initialization`, `home-navigation`,
+`initial-account`, `entry-navigation`, `entry-account`, `document-pinning`,
+`search-account`, `controls-capture`, `final-account`, `final-proof`, `cleanup`
+or `completed`. The account phases are separate checks at the initial page,
+search entry, pinned search document and after capture. `final-proof` validates
+the captured evidence against the requested stay and bound proof. A failure keeps
+the phase where it occurred even when its outcome is `site-changed`, `timeout`
+or `capture-unavailable`; `evidence` is null. This identifies the failing step
+without treating an unknown page shape as a provider refusal.
+
+An optional `stage` retains an existing finite hotel account stage, such as
+`native-config-unsupported` or `native-request-failed`. Pending-account expiry,
+timeout and cancellation retain the last stage for that account check; a later
+successful check clears it. No identity, account value or raw error text is a
+diagnostic field. Cleanup failure returns `cleanup-failed` at `cleanup`, retains
+any preceding account stage, and discards evidence. Successful capture uses
+`completed` with no account failure stage, after owned-tab cleanup succeeds.
 
 `captured` means bounded developer evidence passed query/document/account checks
 and owned-tab cleanup; it does not prove successful hotel retrieval. Other outcomes
