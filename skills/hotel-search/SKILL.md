@@ -7,9 +7,8 @@ description: Search supported hotel rates and fees, compare requested stays, and
 
 Use `npm run hotel --` from this skill's repository root. Require explicit source
 `ihg`, `hilton`, or `marriott` and profile; ask if unspecified. Never infer a personal default. Use the
-user's dates and destination. Prefer the default plain-text response for ordinary
-questions; use `--json` only when structured data is requested or needed by a
-program. The tool owns account checks and bounded recovery;
+user's dates and destination. Use the default plain-text response for ordinary questions. Add `--json`
+only when the user requests structured data or a program consumes the result. The tool owns account checks and bounded recovery;
 do not perform a separate authentication check before every search.
 
 ```bash
@@ -201,7 +200,10 @@ confidential cash amounts embedded in reward offers as guest cash prices.
 In normalized offers, a `points` payment may also have a `cash.amount` or
 `cash.total`: report it as cash payable **in addition to** the points, not a
 conversion value. Provider-confidential amounts are filtered before these offers
-are returned. A zero returned cash component does not prove unknown fees are zero.
+are returned. For mixed offers, `points.amount` is the points cost from the
+account; `mixed.pointsPurchased` describes points bought with cash and must not
+replace that cost. Use the normalized offer amounts when reading structured data.
+A zero returned cash component does not prove unknown fees are zero.
 Additional reward-night cash fees remain unverified; return property fee rules
 and links so the assistant can explain or calculate a labeled estimate. Do not
 assume cash-rate fees apply to reward nights or that unverified fees are zero.

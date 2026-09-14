@@ -285,3 +285,13 @@ Codex accepted all three. Both explicitly aligned this amended r4, including the
 separate nonempty-quote constraint for r3 reason and unchanged shared credentials.
 Recovery: retain the previous Hotels extension files for rollback; preserve
 validation rather than relaxing it if new provider evidence remains ambiguous.
+
+The fresh JSON-readability retest made one live comparison and paginated the
+multiline result with ordinary file reads, with no denied tool calls. Both
+providers returned rates and reward cash was interpreted correctly. Its final
+summary nevertheless confused IHG purchased points with the points cost and
+called unverified reward cash zero. These are consumer interpretation failures,
+not evidence to change the validated amounts. The skill now explicitly selects
+default text for ordinary questions and names normalized points.amount as the
+account cost, distinct from points purchased. Full consumer comparison acceptance
+remains pending a correct retest.
