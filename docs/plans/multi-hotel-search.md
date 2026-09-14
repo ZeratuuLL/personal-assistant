@@ -1396,3 +1396,235 @@ next proposed diagnostic; its final joint clarification/implementation is pendin
 An earlier retained public-login DOM capture used same-origin
 www.hilton.com/dx_auth2_app/_next/static/ assets; that observation does not prove
 current resource delivery status.
+
+
+### Temporary Hilton resource test — revision 3.4D-Hilton-resource-probe-r1
+
+Status: Codex and Claude Code explicitly aligned. This scratch-only experiment
+supersedes the pending permanent resources-r1 diagnostic proposal. The prior
+foreground comparison did not resolve the missing SDK; inspect resource delivery
+in one background owned login document next. No production protocol, CLI,
+authentication, search or visible fallback behavior changes.
+
+Reuse the authenticated scratch transport, Hilton/profile OS lock and exact
+Hotels worker/manifest restoration from the visibility experiment. Temporarily
+activate version0.1.4.2 with hotel-resource-probe-v1, observe the existing readiness
+phase, then collect fixed metadata only if the SDK is absent. Close owned tabs and
+restore version0.1.4 with a verified production handshake, including handled
+interruptions. Preserve device identity/configuration; no shared worker writes.
+
+Return only bounded script counts: distinct matching scripts, same-origin,
+classic/module/other type, observed script resource entries, HTTP success/error/
+unknown status, and truncation. Inspect the first128 raw matching DOM script
+nodes before deduplication, and first1024 retained resource entries in returned
+order before filtering. Match script initiators by full internal URL and choose
+the latest start time within that prefix; last tie wins. Status200–399 is success,
+400–599 error, and absent/zero/other status unknown. Export no URLs, paths, timings,
+page contents or account identity. Counts are integers0–128 with exact shape and
+sum checks; collection failure preserves the original account stage.
+
+Verification: nine scratch collector tests passed, including serialization,
+status classes, deduplication, prefix caps, script types and failure handling;
+bundle and host syntax checks passed. One live resource observation remains.
+Resource delivery does not prove execution or account authentication. Record the
+result and exact restoration, then use evidence to choose the next implementation.
+No permanent probe source ships. Claude accepted the explicit scan order and the
+historical same-origin asset evidence; no material disagreement remains.
+
+
+Resource experiment result: all23 distinct matching application scripts were
+classic, same-origin, and had retained HTTP200–399 resource entries. Zero HTTP
+errors, unknown statuses or truncation. The account stage remained
+sdk-missing-login-app after27.644seconds; total27.739seconds, no foreground or
+password action. Successful resource delivery alone does not prove execution.
+Owned cleanup was acknowledged. Original Hotels0.1.4bytes and production handshake
+were verified after restoration; four hotel identity/settings hashes were
+unchanged. Next investigation concerns initialization or a changed detector
+contract. The first invocation failed before any mutation because of a scratch
+runner syntax error; after correcting and actually checking it, the live run
+completed. The earlier claimed runner syntax validation was incomplete.
+
+
+### Current Hilton public assets — revision 3.4D-Hilton-current-assets-r1
+
+Status: Codex and Claude explicitly aligned. A normal anonymous GET of the known
+login document returned403, so current script references must come from an owned
+ordinary-Chrome document. Previously observed hashed URLs do not establish the
+current deployment. SDK descriptor reads add no evidence beyond the existing
+missing stage; no basic serialization/injection bug was found in code review.
+
+Reuse the temporary host/lock/restore workflow, with0.1.4.3 and
+hotel-assets-probe-v1. After existing background readiness, read at most128 raw
+script elements and deduplicate validated public script paths: exact Hilton
+origin, /dx_auth2_app/_next/static/ prefix, .js suffix, ASCII path characters,
+length at most256, no query/hash/credentials. Return only paths, rejected count,
+truncation and the existing fixed stage/timing/cleanup fields. The list reflects
+currently present DOM elements, not a complete historical inventory. No account,
+password, document content or token is exported. Restore production0.1.4 exactly.
+
+Anonymous follow-up reads may retrieve only those observed static assets with
+bounded bytes/deadlines, no cookies, authentication, UA modification or retries;
+stop on denial. Compare their actual code with the saved public auth startup.
+No permanent code/protocol changes. Runtime error listeners remain deferred until
+owned-tab scope and startup capture timing are resolved; caught errors would
+remain invisible to a global listener. This inspection is not login acceptance.
+
+
+Current-assets plan revision3.4D-Hilton-current-assets-r2 adds four startup
+markers grounded in the saved public bundle assignments: TURBOPACK absent/array/
+dispatcher/other, nextGlobal, nextDataGlobal, and pageChunkLoader. Read only own
+data descriptors; never invoke accessors or return application objects. The
+three latter markers are fixed booleans. They identify observed assignment
+points only, not authenticated state or completed hydration; code-version and
+missing-value limitations remain explicit. R1 has not run live; combine the
+additional checks into the same planned run/version.
+
+Claude explicitly aligned conditional on dropping router, whose real public
+implementation is a getter and therefore incompatible with this diagnostic's
+own-data-only reads. Codex accepts and drops router; both agree on r2 with that
+condition resolved. An independent code audit identified unbounded initial
+Next.js entrypoint waits as a hypothesis, not a proven cause. The historical
+DOM also contained23 scripts; the19 downloaded source files were a partial
+subset, so differing earlier counts did not establish a deployment change.
+
+
+Current-assets-r2 live result: missing SDK after21.909seconds, with TURBOPACK
+dispatcher, nextGlobal, nextDataGlobal and pageChunkLoader observed. The last
+marker places execution after initialize resolved; nextDataGlobal alone is
+only an object-type check and cannot prove a parsed data object. All23 returned
+public script paths match the earlier DOM inventory. The128-script raw prefix
+was capped and rejected105 other references, so it is not a complete script
+inventory. Separate anonymous GETs retrieved the23 validated static assets;
+the first20 are byte-for-byte identical to the earlier saved public sources.
+This provides no evidence of a changed deployment or missing static response.
+
+Seven compiled-collector serialization tests pass. Testing the TypeScript
+function through the tsx loader first exposed name-helper instrumentation;
+verification now uses the actual esbuild compilation shape used by the extension.
+Owned cleanup, exact production0.1.4restoration/handshake, and four saved hotel
+settings hashes were verified. Authentication remains unresolved. An offline
+review and possible temporary startup trace will inspect the post-initialize
+rendering path; no permanent detector change has been made.
+
+
+### Temporary initialization trace — revision3.4D-Hilton-init-trace-r2
+
+Status: Codex and Claude explicitly aligned with the review corrections below.
+The earlier foreground experiment verified activation/focus API completion,
+not actual page visibility. It therefore did not rule out suspension of the
+website's requestAnimationFrame startup gate. No runtime-error listener has run
+yet, so there is no evidence that this page has no uncaught/CSP errors.
+
+One owned login tab receives a generated fragment nonce. A temporary MAIN-world
+document_start listener on the known login route activates only for that exact
+nonce in the top frame. Fragments do not reach the server but can affect client
+routing; this remains a diagnostic perturbation. Observe window errors, rejected
+promises and CSP violations, and wrap console.error with preserved pass-through
+behavior because the inspected bootstrap catches and logs exceptions. Retain
+at most32 categorical observations and numeric React codes. Never export raw
+messages, stacks, URLs, page contents, form values, cookies or storage. Read
+string arguments or own data Error.message only. Restore the console descriptor
+only if the wrapper is still owned. The listener lasts75seconds; the operation
+aborts at65seconds and reserves10seconds for cleanup, covering both phases.
+
+Sample15seconds background and up to20seconds after requesting focus on the same
+owned tab. If its window is minimized, set normal before requesting focus; do
+not alter other window sizes/states. In both phases record actual document
+visibility/hasFocus, tab active and window state/focused; aggregate visible
+samples as never/intermittent/sustained with counts. Include the earlier startup
+markers, the observed __NEXT_P dispatcher and __NEXT_PRELOADREADY function,
+middleware global types, React root key presence and bounded counts of the
+exact Next.js-hydration measure. These are assignment/render observations, not
+account proof. No SDK, framework, password or network interception.
+
+Interpretation is fixed in advance: background SDK absence, verified visible
+samples after activation, a render-marker transition and subsequent SDK presence
+would support the visibility mechanism. Elapsed time remains a confound. If the
+page never becomes visibly sampled, the focus intervention is inconclusive;
+clean categorical logs cannot rule out caught or unlogged errors. Middleware
+matcher presence alone is not causal evidence.
+
+Use the existing authenticated scratch host and Hilton/profile lock, temporary
+Hotels0.1.4.4, then restore original0.1.4worker/manifest exactly, remove only the
+new listener file, and verify production handshake plus saved settings hashes.
+Close only owned tabs. Restore a window changed from minimized only if its state
+still matches normal and it still has the owned active tab/focus; otherwise
+preserve intervening user state. Never close the window. Flight owner confirmed
+no active human verification and permits the brief focus test; no shared runtime
+writes or browser restart. The permanent tool remains unchanged.
+
+
+Trace-r2 live result: all6 background visibility samples were hidden over
+25.188seconds. After activation/focus API completion, all3 subsequent samples
+were still hidden over21.331seconds. The window was maximized and reported
+focused:false in both checkpoints; the tab changed from inactive to active,
+while document.hasFocus changed false to true. There was no React root, hydration
+measure or exposed SDK in either phase; initialize, entry dispatcher and preload
+markers were present. Actual visibility was never established, so this is an
+inconclusive foreground intervention and does not refute an animation-frame wait.
+
+The early trace was active throughout: one script-resource error and seven other
+window error events; these latter events can include non-script resource errors,
+so they must not all be called JavaScript exceptions. No classified console,
+CSP or rejection events were recorded. Unknown/caught errors remain possible.
+All temporary code was removed, original0.1.4bytes/handshake verified and saved
+hotel settings unchanged. Total46.690seconds. Two earlier scratch attempts
+aborted before observations due test-code lifecycle problems; they supply no
+provider evidence. The successful version used direct Chrome API access and
+waited for the owned tab's navigation before inspecting its document.
+
+Next proposed correction is normal macOS activation of the already-running
+Chrome application before the focus phase, retaining actual visibility checks.
+No permanent background/fallback behavior has changed.
+
+
+Initialization trace revision3.4D-Hilton-init-trace-r3 is jointly aligned.
+The authenticated temporary extension requests one host-side activation of the
+already-running Chrome application through normal macOS LaunchServices. A live
+authenticated extension socket is required immediately before activation. After
+its acknowledgement, re-issue both tab activation and window focus, then record
+windowFocusedAfterActivation and actual visibility/render/SDK samples. No new
+browser/profile/debugging launch configuration is used. Chrome remains in its
+resulting user-visible state after owned-tab cleanup; do not hide the whole app.
+
+Classify the prior script-resource error as tracked Hilton static chunk versus
+other/unknown without exporting its URL. This addresses an independent possible
+load failure; visibility alone remains insufficient to diagnose the cause.
+The temporary listener lasts90seconds, with a65second operation abort and bounded
+cleanup. Use temporary0.1.4.5/capabilityhotel-init-trace-v2; restore0.1.4exactly.
+Claude's three corrections—repeat both focus calls, require the live connection,
+and classify tracked-chunk errors—are accepted by Codex. No claim is made about
+occlusion or Spaces from the prior values alone; actual page visibility remains
+the decisive measurement for whether the intervention was established.
+
+
+Trace-r3 result:7 background samples over22.025seconds and8 samples after normal
+Chrome application activation over25.453seconds all remained hidden. The window
+continued to report focused:false; the tab became active and document.hasFocus
+became true. There was still no React root, hydration measure or SDK. The one
+script error was not a tracked Hilton application chunk. No categorical console,
+CSP or rejection events appeared; seven other window error events remain
+unclassified resource/exception events. Total47.855seconds. Original0.1.4bytes,
+production handshake, removal of the temporary listener, owned-tab cleanup and
+four saved hotel settings hashes were verified.
+
+A subsequent read-only device-status check reported the console and screen
+locked. That establishes the current desktop state; it does not retroactively
+prove every earlier attempt was locked or establish the SDK failure's sole cause.
+No verified visible phase has occurred. Further foreground tests pause until the
+user unlocks the desktop and the concurrent flight Firefox verification finishes.
+The next control must verify actual visible samples and render/SDK transitions.
+The requirement for useful quiet access while the user is away remains unchanged;
+we have not adopted a permanent foreground fallback or claimed hotel acceptance.
+All temporary code is outside the shipped source and has been removed from the
+installed extension. Only this plan/evidence record changed in the worktree.
+
+
+Claude reviewed the final measurements and restoration; both providers agree
+that no account/search success or verified visible control has been established.
+The scratch runner now checks current console/screen lock state before any
+extension or browser mutation and stops when locked or unknown. This guard was
+verified against the currently locked device with no browser action. It applies
+to the temporary visible-control test, not ordinary background searches. The
+single classified script error is only evidence about that recorded event, not
+a blanket exclusion of all possible chunk/registration failures.
