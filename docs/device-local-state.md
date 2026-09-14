@@ -6,6 +6,11 @@ setup also prepares/migrates the Slack connection; it does not start new consent
 An unresolved connection conflict stops setup explicitly. It never reports the
 saved connection ready while silently selecting another login.
 
+Old inactive browser profiles may remain in a worktree. What matters is that
+current tools use the device store and do not silently fall back to those copies.
+Archiving retained originals is optional maintenance, separate from verifying
+which saved connection a tool actually uses.
+
 On macOS, the application directory is
 `~/Library/Application Support/Personal Assistant/`. Slack uses its `slack/`
 directory, browser profiles use `browser-profiles/`, and preserved originals use
@@ -61,4 +66,4 @@ Use updated code after promotion. Old code will no longer find its checkout-loca
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
 
-Implementation and acceptance contract: [D1 plan/spec](plans/device-local-state.md).
+Implementation and acceptance contract: [D2 plan/spec](plans/device-local-state.md).

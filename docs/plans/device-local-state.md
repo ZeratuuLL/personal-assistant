@@ -1,7 +1,8 @@
 # Device-local saved state
 
-Revision: D1. Status: implemented and code-reviewed; device migration and
-fresh-consumer live Slack acceptance passed.
+Revision: D2. Status: intended outcomes clarified after D1 implementation;
+device migration and fresh-consumer live Slack acceptance passed. Independent
+post-PR review is recorded separately below.
 
 ## Objective and scope
 
@@ -11,11 +12,37 @@ worktree. Defaults should do this automatically; setup may migrate old data.
 Deleting a worktree must not delete a connection. No new user configuration is
 required for an ordinary installation on this Mac.
 
-Slack is the current exception: `packages/slack/client.py` derives its config,
+### Intended user experience
+
+- An agent using an updated checkout, linked worktree or new clone on the same
+  device can reuse the user's saved connection without copying private files or
+  repeating account enrollment because the checkout changed.
+- Switching or deleting checkouts does not remove the active saved connection.
+  Concurrent agents cannot corrupt shared state or replace a newer valid token
+  with an old checkout's copy.
+- Existing authorization is preserved during migration. Ambiguous accounts,
+  interrupted writes, busy state and unavailable storage produce useful errors
+  while keeping recoverable originals. Missing setup or actual provider-expired
+  consent remains distinct from a change of checkout.
+- Ordinary tools read and update device-owned state. Old inactive browser profiles
+  may remain in worktrees: their mere presence is not a failure. They must not
+  become a silent fallback or the active source of credentials/session state.
+- Status clearly separates saved configuration from verified live access. No
+  promise is made that providers will keep a session signed in indefinitely.
+
+D2 incorporates the user's explicit clarification that retained old profiles
+are acceptable when current code uses device storage. D1's selected archival
+implementation and completed cleanup remain valid; removal of every historical
+copy in other development worktrees is not a completion requirement. This is a
+clarification of the desired outcome, not a change to implementation or permission
+to mutate other active worktrees.
+
+At the baseline, Slack is the exception: `packages/slack/client.py` derives its config,
 tokens and connection lock from `.data/slack` in the invoking checkout. Flights,
 the browser bridge, the native credential helper, Maps and Google Workspace
 already have device-local defaults. Flight migration deliberately preserves old
-profiles; these and cleanup backups still need relocation outside checkouts.
+profiles; selected dormant originals and cleanup backups can be archived outside
+checkouts without changing live sessions.
 
 Change Slack's location, migration, locking and documentation. Add a small
 maintenance interface and setup integration. Guard the Google Workspace config
@@ -190,6 +217,11 @@ automatic browser authentication or session-lifetime guarantee is part of this f
 
 ## Joint review record
 
+The D1 alignment below records the original design discussion. D2 preserves that
+implementation design and adds the user's clarified acceptance criterion above.
+The independent PR review must assess these intended outcomes and the whole tool
+surface, rather than assume the existing implementation inventory is exhaustive.
+
 - Codex: explicitly supports D1 as written. Investigated current code and metadata;
   identified main-discovery, stale-token, legacy-copy and lock-inode failures.
 - Claude: independent investigation and three review rounds completed. Explicitly
@@ -249,7 +281,8 @@ with no blockers. The reviewer inspected the actual code and regression tests,
 verified the prior blocker was fixed, and traced the affected archive/transaction
 paths; tests were run by the implementing agent, not by the reviewer. No source
 changes follow that reviewed commit; subsequent updates record evidence only.
-No PR has been created for this change.
+The independent post-PR review record is added when the PR is opened. Earlier
+approval is historical evidence and does not replace that new review.
 
 One non-blocking suggestion remains: the read-only status scan excludes any file
 named `MIGRATED`, so it could under-report an unrelated lone file with that name.
