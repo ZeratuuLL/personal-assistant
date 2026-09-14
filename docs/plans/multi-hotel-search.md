@@ -1274,3 +1274,22 @@ authenticated protocol4/account-v3 connection appeared. All 10 scoped preserved
 file fingerprints (hotel connection/settings/binding/config, installed flight
 files and shared worker) remained unchanged. Live account reuse is still pending
 a fresh normal-tool attachment; diagnostic delivery alone is not acceptance.
+
+
+Fresh live consumer after 5f0f0ba and Hotels 0.1.4: the ordinary attachment
+returned SESSION_UNKNOWN / sdk-missing-login-app at
+2026-09-14T04:10:08.169Z and exited1. No login/confirmation progress or password
+retry occurred. Exact login title, an existing visible sign-in control and a Next
+script marker were present, but the expected global SDK remained absent. This
+proves diagnostic delivery in real ordinary Chrome; it does not prove hydration,
+account reuse or hotel retrieval. Do not repeat the unchanged command.
+
+Read-only IHG audit confirmed the mixed-coverage scope defect: 59 mixed-quote
+validation failures across eight hotels plus eight pure-points-prerequisite
+failures at another hotel. One undisplayed hotel supplied all successful mixed
+quotes, so the aggregate availability is supported but does not describe the
+displayed subset. Both text renderers omit per-hotel failed-payment coverage,
+and the JSON partialFailures projection excludes these nested failures. Failed
+quote fields were discarded, so the exact validation predicate is unknown; do
+not relax arithmetic or terms checks based on this evidence alone. Explicit
+coverage scope and bounded predicate diagnostics are the next IHG corrections.
