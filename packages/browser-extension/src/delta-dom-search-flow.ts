@@ -59,8 +59,10 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
   const formQuery={origin:request.query.origin,destination:request.query.destination,depart:request.query.depart,returnDate:request.query.returnDate,adults:1};
   owned.observeSearchTiming(observeTiming);executionStage='open-search';await owned.openDeltaSearch(formQuery);mark('search-navigation');executionStage='form';
   await submitDeltaSearchForm(owned,formQuery,controller.signal,Date.now,observeTiming);mark('form-ready');
+  const summaryGuards=new Map<'outbound'|'return',Pick<DeltaDomPageInput,'expectedSummaryKeys'|'cabinSummaryKeys'>>();
   const call=async(action:DeltaDomPageAction,input:DeltaDomPageInput,selectionEvidence?:Pick<DeltaDomPageInput,'currencyKeys'|'currencyRows'>):Promise<DeltaDomPageResult>=>{
    executionStage=action;
+   input={...input,...summaryGuards.get(input.phase)};
    if(action==='open-fares'){const row=panelRows.get(input.phase+':'+input.key);panelKey=input.phase+':'+input.key+':'+input.cabin;farePanel=row&&input.cabin?{phase:input.phase,...row,cabin:input.cabin,open:null,last:null,pollAttempts:0,elapsedMs:0}:undefined;}
    await owned.ready();
    const observed=await owned.run('MAIN',deltaSearchObserver,'delta','read');
@@ -108,10 +110,11 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
    const result=await call(action,input);if(result.state!=='acted')throw new SearchFailure(result.state==='error'?result.reason:'invalid-response',undefined,undefined,result.state==='error'?result.query:undefined,result.state==='error'?result.layout:undefined);
   };
   let selectedOutbound:DeltaDomOption|null=null;
-  const rows=async(phase:'outbound'|'return',loading=false,retainedKeys?:string[]):Promise<DeltaDomRow[]>=>{
-   const r=await read('state',{query:request.query,phase,...(retainedKeys?{retainedKeys}:{}),...(selectedOutbound?{selected:selectedOutbound}:{})},'rows',loading);if(r.state!=='rows')throw new SearchFailure('invalid-response');return r.rows;
+  const rows=async(phase:'outbound'|'return',loading=false,retainedKeys?:string[],summaryOnly=false):Promise<DeltaDomRow[]>=>{
+   const r=await read('state',{query:request.query,phase,...(summaryOnly?{summaryOnly:true as const}:{}),...(retainedKeys?{retainedKeys}:{}),...(selectedOutbound?{selected:selectedOutbound}:{})},'rows',loading);if(r.state!=='rows')throw new SearchFailure('invalid-response');return r.rows;
   };
   const capture=async(phase:'outbound'|'return'):Promise<DeltaDomOption[]>=>{
+   summaryGuards.delete(phase);
    const filterInput={query:request.query,phase,...(selectedOutbound?{selected:selectedOutbound}:{})};
    // Open the source's filter panel to obtain its explicit unfiltered count.
    const end=observeTiming?Infinity:Date.now()+20000;let last=new SearchFailure('timed-out');
@@ -120,16 +123,20 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
     if(r.state==='error'){last=new SearchFailure(r.reason,r.currency,undefined,r.query,r.layout);if(!pendingResults(r.reason))throw last;}
     if(Date.now()>=end)throw last;await pause(150,controller.signal);
    }
-   const initial=await rows(phase,true),options:DeltaDomOption[]=[];
+   const summaries=await rows(phase,true,undefined,true),options:DeltaDomOption[]=[];
    const control=phase==='outbound'&&!!request.query.outboundFlight;
-   const candidates=control?initial.filter(row=>row.flightNumbers.join(',')===request.query.outboundFlight):[];
-   if(control&&candidates.length!==1)throw new SearchFailure('selection-unavailable');
+   const relevant=(list:DeltaDomRow[])=>{
+    const chosen=list.filter(row=>control?row.flightNumbers.join(',')===request.query.outboundFlight:matchesCaptureLeg(scope,phase,row));
+    if(control&&chosen.length!==1)throw new SearchFailure('selection-unavailable');return chosen;
+   };
+   summaryGuards.set(phase,{expectedSummaryKeys:summaries.map(row=>row.key),cabinSummaryKeys:relevant(summaries).map(row=>row.key)});
+   const initial=await rows(phase),relevantKeys=new Set(relevant(initial).map(row=>row.key));
    initial.forEach((row,rowIndex)=>panelRows.set(phase+':'+row.key,{rowIndex,rowCount:initial.length}));
    // Inventory every required cabin before any secondary reads. A supported
    // cabin earlier in the row must not hide a later unquotable family.
    const requiredCabins=new Map<string,DeltaDomCabin[]>();
    const retainedRows=initial.filter(row=>{
-    if(control?row.key!==candidates[0]!.key:!matchesCaptureLeg(scope,phase,row))return false;
+    if(!relevantKeys.has(row.key))return false;
     const required=row.cabins.filter(cabin=>control?deltaCabinProducts(cabin,'outbound').includes(request.query.outboundFare!):allowedCabin(cabin,phase,row));
     if(required.some(cabin=>deltaDomNativeCatalog[cabin].product===null))throw new SearchFailure('unsupported-products');
     requiredCabins.set(row.key,required);return control||required.length>0;

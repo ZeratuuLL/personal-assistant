@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {performDeltaDomSearch} from '../src/delta-dom-search-flow.js';
-import {deltaDomNativeCatalog,deltaDomProducts,deltaDomCabins,deltaCabinProducts,deltaFamilyTiers,deltaProductFamily,deltaProductTiers,validDeltaDomRow,validDeltaDomFare,validDeltaDomQuery,validDeltaDomSearchResult,type DeltaDomRow,type DeltaDomSearchRequest} from '../src/delta-dom-search-protocol.js';
+import {deltaDomNativeCatalog,deltaDomProducts,deltaDomCabins,deltaCabinProducts,deltaFamilyTiers,deltaProductFamily,deltaProductTiers,validDeltaDomRow,validDeltaDomFare,validDeltaDomQuery,validDeltaDomSearchResult,type DeltaDomRow,type DeltaDomSearchRequest,type DeltaDomPageInput} from '../src/delta-dom-search-protocol.js';
 import type {CaptureScope} from '../src/capture-scope.js';
 import type {TabsApi} from '../src/account-tabs.js';
 const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:null,outboundFlight:null,outboundFare:null};
@@ -25,9 +25,14 @@ async function run(rows:DeltaDomRow[],scope?:CaptureScope,drift=false){
   let result:unknown;
   if(!o.target.documentIds)result='ready';else if(o.func.name==='airlineIdentity')result={state:'authenticated',identity};else if(o.func.name==='deltaSearchObserver')result={state:'unavailable'};else if(o.func.name==='deltaSearchForm')result='submitted';
   else if(o.func.name==='deltaDomSearchPage'){
-   assert.deepEqual(o.args[2],deltaDomNativeCatalog,'Serialized parser receives the shared catalog');const action=o.args[0] as string,input=o.args[1] as {key:string;cabin:keyof typeof deltaDomNativeCatalog};
+   assert.deepEqual(o.args[2],deltaDomNativeCatalog,'Serialized parser receives the shared catalog');const action=o.args[0] as string,input=o.args[1] as DeltaDomPageInput;
    if(action==='open-filter')result={state:'acted'};
-   else if(action==='state'){states++;result={state:'rows',rows:drift&&states>1?rows.map(r=>({...r,cabins:['BMAIN']})):rows};}
+   else if(action==='state'){
+    states++;
+    const inventory=drift&&states>2?rows.map(r=>({...r,cabins:['BMAIN']})):rows;
+    const summaries=rows.map(({key,mixedCabins,...r})=>{const row={...r,cabins:[]};return {key:JSON.stringify(row),...row};});
+    result={state:'rows',rows:input.summaryOnly?summaries:inventory.map((r,i)=>input.cabinSummaryKeys?.includes(summaries[i]!.key)?r:summaries[i])};
+   }
    else {reads.push(action+':'+input.key+(input.cabin?':'+input.cabin:''));const row=rows.find(r=>r.key===input.key)!;
     if(action==='read-details')result={state:'details',segments:row.flightNumbers.map((flightNumber,i)=>({origin:i===0?row.origin:'LAX',destination:i===row.flightNumbers.length-1?row.destination:'LAX',departureDate:query.depart,arrivalDate:row.arrivalDate,departureTime:row.departureTime,arrivalTime:row.arrivalTime,durationMinutes:row.durationMinutes,connectionMinutes:i?0:null,flightNumber,operatingAirline:null}))};
     else if(action==='read-fares')result={state:'fares',fares:[{product:'Main Classic',available:true,amount:100,from:false}]};else result={state:'acted'};
@@ -51,6 +56,6 @@ test('leg restrictions exclude unsupported rows before cabin preflight; mixed fa
  for(const tiers of [['Main'],['First']] as CaptureScope['tiers'][]){const {result,reads}=await run([{...excluded,cabins:['CD1'],mixedCabins:{CD1:['Main','One']}}],{tiers});assert.equal(result.status,'captured');assert.deepEqual(reads,[]);}
  const {result,reads}=await run([{...excluded,cabins:['CD1'],mixedCabins:{CD1:['Main','One']}}],{tiers:['Main','First']});assert.deepEqual(result,{status:'search-error',reason:'unsupported-products'});assert.deepEqual(reads,[]);
 });
-test('excluded native inventory still participates in the complete final row checkpoint',async()=>{
+test('retained native inventory still participates in the complete final row checkpoint',async()=>{
  const {result}=await run([base],{tiers:['Main']},true);assert.deepEqual(result,{status:'search-error',reason:'results-changed'});
 });

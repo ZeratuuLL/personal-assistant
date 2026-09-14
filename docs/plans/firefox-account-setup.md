@@ -1676,3 +1676,91 @@ Firefox 0.7.3 activated with fresh v17 connections and the matching signed worke
 preserving the native helper, all six recoverers and protected profile metadata.
 A fresh skill consumer is now testing ORD and HNL through the ordinary interface.
 Retrieval acceptance and the repeated matched benchmark remain pending.
+
+## P1 — Filter flight summaries before fare parsing, revision 7 final
+
+Status: Codex and Claude explicitly aligned on P1r7-final before implementation.
+P1r5/r6 fresh-consumer evidence: ORD–SEA January 12 returned real Main fares,
+including nonstop and connecting choices, after automatic human-login continuation.
+The next HNL nonstop request reused that session but failed fare-brand-name.
+A bounded read-only diagnostic found valid nonstop rows alongside excluded
+connections with unfamiliar partner labels and a registered Delta One mark.
+The defect is that all cabin labels were parsed before the shared hard-leg filter.
+This repair completes P1r5's intended filter order; it does not redefine unknown
+fare products as supported.
+
+Use two internal page passes. First validate the complete ordered flight summaries
+(route/date/time/duration/stops/flight numbers/count/index/uniqueness, current query,
+active filters and currency-navigation evidence), returning cabins:[] before fare
+parsing. The existing shared matchesCaptureLeg in the flow chooses relevant
+summaries; selected-outbound control uses its unique flight sequence as before.
+The second pass parses cabins only for those summaries. Excluded flights retain
+complete summaries with empty cabins and never become emitted fare options.
+
+Preserve the existing full row.key, including cabins/mixedCabins. A separate
+summary-key domain is JSON of the fixed-order summary with cabins:[] and no mixed
+cabins. Internal expectedSummaryKeys is the complete unique ordered summary list;
+cabinSummaryKeys is its unique allowed subset. Empty means none; missing both
+preserves the old direct-parser behavior. Recompute and compare the whole summary
+list before every subsequent state/action/checkpoint/select, before any mutation.
+Refuse unknown/duplicate allowed keys, reorder/rename/disappearance or summary
+changes. Never compare summary keys to full key/retainedKeys/panel/currency-fare
+proofs. Full parsed rows continue through those existing interfaces. Final full-row
+comparison still detects retained cabin drift. Excluded cabin changes may be ignored;
+excluded flight-summary changes may not. Reset both summary sets for return phase.
+Summary-only mutation is prohibited except explicit guarded show-more pagination.
+
+Every relevant cabin still undergoes P1r5 classification, mixed-tier checks and
+quotability preflight before secondary reads. Currency navigation remains tied to
+the complete summaries; each quoted/action fare retains full-key response proof.
+Recognize only the observed optional registered mark in Delta One family labels,
+including proper mixed-list comma placement. Never infer Classic/Extra, normalize
+arbitrary punctuation or invent partner fare mappings. In-scope unfamiliar labels
+still fail. Preserve selected Main control, cache/capture scope provenance and
+empty filtered results. A narrow capture cannot serve a broader request.
+
+Alternatives rejected: duplicating matchesCaptureLeg inside serialized page code
+risks drift; mapping every irrelevant partner label expands unsupported behavior.
+The two domains preserve the earlier complete-key contract. DeltaDomPageInput is
+extension-internal; validDeltaDomRow already permits empty cabins for state rows,
+while emitted options require cabins/fares. No wire/capability or signed-worker
+change is needed. Deploy distinct extension versions preserving helper, worker,
+all six recoverers, bindings, preferences and stable extension identities.
+
+Verification: compiled and packaged eight-row HNL shape; excluded partner/marked
+labels with successful Main nonstops; precise time/duration/stops and zero matches;
+relevant/unfiltered unknown refusal; selected return and scope reset; malformed
+subset and both key domains; summary/count/query/currency drift at reads and
+selection; retained cabin drift; existing P1r5 broad CD1 refusal and cache coverage.
+Run typecheck and affected regressions, then a fresh skill-only consumer for HNL
+initial plus actual selected return. Run the repeated matched L2 cohort only after
+live retrieval acceptance. Fixture success is not live acceptance.
+
+Session-frequency investigation remains unresolved: the previous deployment used
+the normal session-preserving quit, but a restart and elapsed time were confounded.
+Bracket the next required update with read-only account checks in the same runtime
+mode, no credential recovery/human prompt. Only an authenticated pre-check makes
+the restart observation interpretable. Record actual elapsed/results; one sample
+cannot establish session lifetime. Other no-restart evidence comes from ordinary
+searches rather than extra login loops.
+
+P1r7 implementation checkpoint: shared summary filtering now precedes fare parsing;
+full fare/action keys remain separate. Typecheck and whitespace checks pass.
+The full suite passed 495 enabled tests (99 opt-in skips in that run); 19 focused
+nonbrowser cases, nine compiled browser cases and three packaged ordinary-tool
+cases pass separately. The new fixture initially rendered the registered mark
+with the wrong encoding; specifying UTF-8 fixed the fixture without broadening
+production parsing. These synthetic checks do not establish live acceptance.
+
+Chrome 0.6.80 and Firefox 0.7.4 activated with fresh v17 connections, retaining the
+shared worker, native helper, all six recoverers and protected profile metadata.
+The private updater first refused the existing Firefox staging difference before
+any installed writes; its guard was corrected narrowly against stageBundle.
+A fresh skill-only consumer is testing HNL initial/selected returns and ORD.
+
+The pre-update read-only Delta auth check reached a password page after about
+48 seconds. The prior successful headless request was about 25 minutes earlier,
+and auth check switched to headed mode. Because pre-check authentication was not
+established, this observation cannot distinguish provider expiry from mode-change
+or restart effects. No credentials were submitted by that check. Session lifetime
+and the repeated matched latency comparison remain unresolved.
