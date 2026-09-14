@@ -216,7 +216,7 @@ no availability. No booking, payment or account mutation is supported.
 
 Current multi-provider requirements and evidence are in
 `docs/plans/hilton-extension-recovery.md` revision3.7-Hilton-extension-recovery-r2,
-`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r3 and
+`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r5 and
 `docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1, with Hilton account recovery revision3.4D-Hilton-missing-session-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only

@@ -147,3 +147,18 @@ test('normalized single and comparison text retain named fee amounts, inclusion 
  }
  assert.deepEqual(result,before);
 });
+
+
+test('IHG included tax details render without adding them again or implying unknown fees are complete',()=>{
+ const includedTax={name:'Room tax',kind:'TAX' as const,stayAmount:40,amountScope:'all_rooms_stay' as const,includedInStayTotal:true as const,rules:[]};
+ const offer=normalizeHotelOffers(query,hotel({...cash,charges:[includedTax]}))[0]!;
+ const before=JSON.stringify(offer),rendered=renderOffer(offer);
+ assert.equal(offer.cash?.total,400);
+ assert.match(rendered,/USD 400.00 total with taxes\/fees/);
+ assert.match(rendered,/Room tax: USD 40.00 per stay; already included in total/);
+ assert.equal(JSON.stringify(offer),before);
+ const uncertain=normalizeHotelOffers(query,hotel({...cash,stayTotalWithTaxes:undefined,stayTotal:400,feesIncluded:'unverified',charges:[includedTax]}))[0]!;
+ assert.equal(uncertain.cash?.total,undefined);
+ assert.match(renderOffer(uncertain),/USD 400.00 as quoted; final total unverified/);
+ assert.match(renderOffer(uncertain),/Room tax: USD 40.00 per stay; already included in total/);
+});

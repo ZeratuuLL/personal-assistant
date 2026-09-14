@@ -140,7 +140,7 @@ function renderMoney(amount:number,currency:string):string {
 function renderOfferFees(offer:HotelOffer):string[]{
  const cash=offer.cash;if(!cash)return [];
  const lines:string[]=[],represented=new Set<string>();
- for(const charge of cash.charges.filter(charge=>charge.kind==='FEE'||charge.rules.some(rule=>/on fee/i.test(rule.description??'')))){
+ for(const charge of cash.charges.filter(charge=>charge.kind==='FEE'||charge.kind==='TAX'||charge.rules.some(rule=>/on fee/i.test(rule.description??'')))){
   const amount=charge.stayAmount===undefined?'amount unverified':`${renderMoney(charge.stayAmount,cash.currency)} per stay`;
   const inclusion=charge.includedInStayTotal===true?'already included in total':charge.includedInStayTotal===false?
    `excluded from provider stay amount${cash.total!==undefined?'; included in displayed total':''}`:'total inclusion unverified';

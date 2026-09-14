@@ -383,3 +383,26 @@ and explicit IHG render coverage. Both aligned on r5's unchanged quote boundary,
 privacy limits and single normal followup. All-four search, Marriott/Hyatt access,
 IHG multiroom, unknown fees and renewal reliability remain open. Recovery keeps
 original extension bytes for rollback; ambiguous evidence leaves rates unverified.
+
+
+R4 live retest: a fresh consumer made one documented ordinary request for Hampton
+Miami, November23–26, two adult rooms with counts2 and1. It returned the same
+USD1192.66 native all-room cash quote; diagnostic categories were cancellation
+for refundable cash, room-selection for points, base-award-unverified for mixed.
+No human intervention or extra provider probe occurred. This verifies diagnostics,
+not missing reward prices. R5's bounded evidence remains under implementation.
+
+An independent flexible-date/hard-budget consumer used one ordinary comparison
+for November25–29 arrivals, two nights, no Friday/Saturday nights, two adults,
+USD600 cash limit and one priced hotel per provider/stay. It planned and attempted
+only November25–27 and November29–December1, for both sources. Hilton returned
+refundable and nonrefundable cash for both dates, correctly excluded for unknown
+mandatory fees. IHG priced the first stay with no eligible offer; the cross-month
+second stay failed SITE_CHANGED/search-parameters. Date exclusion and honest
+budget handling passed; full flexible-date retrieval and a positive budget
+example remain open. This failure is being investigated, not counted as sold out.
+
+Known-tax rendering is implemented: the38 affected IHG/Hilton/offer tests and
+npm run check pass. Included tax details appear without changing the total or
+promoting unknown mandatory fees; live display verification accompanies r5's next
+ordinary request. No browser/credential/protocol change belongs to this render fix.

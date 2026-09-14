@@ -60,6 +60,8 @@ test('uncertain fees preserve quote amount but cannot pass or exclude against ca
   const offer=normalize(native,{budgets:{cash}});assert.equal(offer.cash?.amount,345.67);assert.equal(offer.cash?.total,undefined);assert.equal(offer.eligibility,'budget-unverified');
  }
  assert.match(renderOffer(normalize(native)),/USD 345.67 as quoted; final total unverified/);
+ assert.match(renderOffer(normalize(native)),/Taxes: USD 10.00 per stay; already included in total/);
+ assert.equal(normalize(native).cash?.amount,345.67,'rendered included taxes do not change the native amount');
  assert.equal(normalize(quote(),{budgets:{cash:{max:300}}}).eligibility,'over-budget');
  assert.equal(normalize(quote(),{budgets:{cash:{min:400}}}).eligibility,'under-budget');
  assert.equal(normalize(quote(),{budgets:{cash:{min:300,max:400}}}).eligibility,'eligible');
