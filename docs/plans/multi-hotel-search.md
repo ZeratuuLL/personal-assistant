@@ -1376,3 +1376,23 @@ Inspect scratch code and syntax before execution, then record actual evidence
 and restoration. No permanent probe code ships. Claude's alignment called out
 explicit identity stripping, transition-relative timing and signal-safe
 restoration; these were checked in the scratch implementation before execution.
+
+
+Visibility experiment result: background inspection remained pending /
+sdk-missing-login-app after21.588seconds. The same owned tab was shown once and
+remained at the same stage after28.576seconds foreground. Total50.338seconds;
+no exception, password or account-binding action. Each phase stopped between
+existing bounded inspection calls, so actual phase durations exceeded their
+20-second polling target; no stricter20-second wall-clock bound is claimed.
+The foreground intervention did not resolve the observed missing SDK. It does
+not establish that timing/visibility can never matter on another run.
+
+Owned cleanup was acknowledged. Original Hotels0.1.4 worker and manifest bytes
+were restored exactly and its production handshake was verified. The ten
+scoped hotel identity/settings and flight/shared-worker file hashes were also
+unchanged. No temporary probe source or behavior was added to shipped code.
+Hotel account reuse remains unresolved. Resource-loading evidence remains the
+next proposed diagnostic; its final joint clarification/implementation is pending.
+An earlier retained public-login DOM capture used same-origin
+www.hilton.com/dx_auth2_app/_next/static/ assets; that observation does not prove
+current resource delivery status.
