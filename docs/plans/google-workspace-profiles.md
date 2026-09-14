@@ -1,6 +1,6 @@
 # Google Workspace profiles, Gmail reading, and Calendar editing
 
-Revision: GWP-4 (implemented; final review and live validation pending).
+Revision: GWP-4 (implemented and code-reviewed; live validation pending).
 This file serves as both implementation plan and reference spec.
 
 ## Objective and context
@@ -300,7 +300,9 @@ the error response, the same fresh consumer repeated both exact calls and
 confirmed they now supply the complete profile setup command and explain the
 required primary Google email. Missing-profile fallback usability passes; this is
 not a live retrieval pass. No profile was created and no login or Google mutation
-was attempted. A selected primary Google email and consent are still required.
+was attempted. The same consumer repeated both commands against committed
+implementation `ce75fb0` and confirmed the same actionable fallback. A selected
+primary Google email and consent are still required.
 
 Live gaps: search/read/thread and event list/get, real second-account isolation,
 and an authorized test-event edit remain untested. After consent, repeat the same
@@ -315,7 +317,20 @@ against GWP-4. It found one blocking malformed-HTML case that could omit trailin
 text without warning. The decoder now reports incomplete HTML when hidden sections
 are unclosed or mismatched, with a regression preserving the visible prefix.
 The optional auth usage wording and missing-etag response test were also corrected.
-Infrastructure and final fix review are pending. No PR has been created.
+Claude Code then reviewed the completed infrastructure and follow-up fixes at
+commit `ce75fb0bf541837ed0d7385241a6ad577cbb4691` against GWP-4 on 2026-09-14.
+Verdict: approved, no blocking issues; no file/tool access was blocked. The prior
+HTML finding is resolved. Final review confirmed account verification, lock
+discipline, private credential handling, conditional update headers, pinned
+transport dependencies, and consent URL streaming. No PR has been created.
+
+Two non-blocking suggestions remain: keep the raw auth-command guard aligned with
+the pinned gws service parser if upstream global flags change, and add an explicit
+depth bound to the transport's provider-error reason walker. The pinned 0.22.5
+parser was checked and rejects the hypothetical bypass; no current bypass was
+found. Neither suggestion was classified as a blocker. Review approval applies
+to the recorded implementation commit and spec revision; this later documentation
+update records evidence without changing implementation behavior.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser
