@@ -314,6 +314,131 @@ class StorageTests(unittest.TestCase):
                     pass
         self.assertTrue((self.legacy / 'tokens.json').exists())
 
+    def test_ordinary_permissions_on_initial_extras_are_archived_privately(self):
+        self.seed()
+        argument = self.legacy / 'arguments.json'
+        argument.write_bytes(b'{"synthetic":true}')
+        argument.chmod(0o644)
+        with self.store().open() as directory:
+            self.assertEqual(read_json(directory / 'tokens.json'), tokens())
+        archived = next((self.device / 'archives/slack').glob('*/arguments.json'))
+        self.assertEqual(archived.read_bytes(), b'{"synthetic":true}')
+        self.assertEqual(archived.stat().st_mode & 0o777, 0o600)
+        self.assertFalse(argument.exists())
+
+    def test_later_extras_do_not_affect_ordinary_reuse_or_grow_archives(self):
+        self.seed()
+        with self.store().open():
+            pass
+        archives = list((self.device / 'archives/slack').iterdir())
+        argument = self.legacy / 'arguments.json'
+        argument.write_bytes(b'new artifact after migration')
+        argument.chmod(0o644)
+        # Ordinary calls do not even read oversized or symlinked later artifacts.
+        large = self.legacy / 'large-extra'
+        with large.open('wb') as stream:
+            stream.truncate(17 * 1024 * 1024)
+        (self.legacy / 'extra-link').symlink_to(large)
+        for _ in range(2):
+            with self.store().open() as directory:
+                self.assertEqual(read_json(directory / 'tokens.json'), tokens())
+        self.assertEqual(argument.read_bytes(), b'new artifact after migration')
+        self.assertTrue((self.legacy / 'extra-link').is_symlink())
+        self.assertEqual(list((self.device / 'archives/slack').iterdir()), archives)
+
+    def test_explicit_extras_maintenance_preserves_credential_receipt_and_rotation(self):
+        self.seed()
+        original = snapshot(self.legacy)
+        argument = self.legacy / 'arguments.json'
+        atomic_write(argument, b'first version')
+        store = self.store()
+        with store.open() as directory:
+            write_json(directory / 'tokens.json', tokens('rotated'))
+        receipt_path = store.receipt_path(self.legacy)
+        receipt_bytes = receipt_path.read_bytes()
+        original_archive = Path(read_json(receipt_path)['archive'])
+        original_bytes = snapshot(original_archive, extras=True)
+        argument.write_bytes(b'new version')
+        argument.chmod(0o644)
+        atomic_write(self.legacy / 'MIGRATED', b'unrelated new marker contents')
+        with self.store().open():
+            pass
+        self.assertEqual(argument.read_bytes(), b'new version')
+        with DeviceStore(self.repo, self.device, migrate_extras=True).open():
+            pass
+        self.assertEqual(receipt_path.read_bytes(), receipt_bytes)
+        self.assertEqual(snapshot(original_archive, extras=True), original_bytes)
+        self.assertFalse(argument.exists())
+        self.assertEqual((self.legacy / 'MIGRATED').read_bytes(), storage.NOTICE_DATA)
+        self.assertTrue(any(p.read_bytes() == b'new version' for p in (self.device / 'archives/slack').glob('*/arguments.json')))
+        for name, value in original.items():
+            atomic_write(self.legacy / name, value)
+        with self.store().open() as directory:
+            self.assertEqual(read_json(directory / 'tokens.json'), tokens('rotated'))
+
+    def test_changed_extra_during_pending_recovery_is_left_for_explicit_maintenance(self):
+        self.seed()
+        argument = self.legacy / 'arguments.json'
+        atomic_write(argument, b'old artifact')
+        with patch.object(storage.DeviceStore, 'cleanup', side_effect=OSError('interrupted')):
+            with self.assertRaises(OSError):
+                with self.store().open():
+                    pass
+        atomic_write(argument, b'new artifact')
+        atomic_write(self.legacy / 'later.json', b'later artifact')
+        with self.store().open() as directory:
+            self.assertEqual(read_json(directory / 'tokens.json'), tokens())
+        self.assertEqual(argument.read_bytes(), b'new artifact')
+        self.assertTrue((self.legacy / 'later.json').exists())
+        self.assertFalse((self.device / 'slack/migration.json').exists())
+
+    def test_extra_archive_failure_preserves_source_and_ordinary_access(self):
+        self.seed()
+        with self.store().open():
+            pass
+        argument = self.legacy / 'arguments.json'
+        atomic_write(argument, b'later artifact')
+        with patch.object(storage.DeviceStore, 'archive_files', side_effect=OSError('archive failed')):
+            with self.assertRaises(OSError):
+                with DeviceStore(self.repo, self.device, migrate_extras=True).open():
+                    pass
+        self.assertEqual(argument.read_bytes(), b'later artifact')
+        with self.store().open():
+            pass
+        with DeviceStore(self.repo, self.device, migrate_extras=True).open():
+            pass
+        self.assertFalse(argument.exists())
+
+    def test_extra_changed_after_archive_verification_is_not_deleted(self):
+        self.seed()
+        with self.store().open():
+            pass
+        argument = self.legacy / 'arguments.json'
+        atomic_write(argument, b'before')
+        original_archive = storage.DeviceStore.archive_files
+        def change_after_archive(store, source, files):
+            result = original_archive(store, source, files)
+            atomic_write(argument, b'after')
+            return result
+        with patch.object(storage.DeviceStore, 'archive_files', change_after_archive):
+            with self.assertRaisesRegex(StateError, 'changed during archival'):
+                with DeviceStore(self.repo, self.device, migrate_extras=True).open():
+                    pass
+        self.assertEqual(argument.read_bytes(), b'after')
+        self.assertTrue(any(p.read_bytes() == b'before' for p in (self.device / 'archives/slack').glob('*/arguments.json')))
+
+    def test_archive_permissions_remain_strict_after_extra_permission_relaxation(self):
+        self.seed()
+        atomic_write(self.legacy / 'arguments.json', b'original')
+        store = self.store()
+        with store.open():
+            pass
+        archive = Path(read_json(store.receipt_path(self.legacy))['archive'])
+        (archive / 'arguments.json').chmod(0o644)
+        with self.assertRaisesRegex(StateError, 'owner-only'):
+            with DeviceStore(self.repo, self.device, migrate_extras=True).open():
+                pass
+
 
 if __name__ == '__main__':
     unittest.main()

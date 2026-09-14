@@ -1,4 +1,8 @@
 import asyncio
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -7,8 +11,11 @@ from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+from filelock import FileLock
 from mcp.shared.auth import OAuthClientMetadata, OAuthToken
 import client
+from packages.device_state import files
+from packages.slack import storage
 
 CONFIG = {'client_id': '123.456', 'redirect_uri': client.DEFAULT_CALLBACK}
 
@@ -56,7 +63,7 @@ class PersistenceTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'tokens.json'
             client.private_write(path, {'old': True})
-            with patch.object(client.os, 'replace', side_effect=OSError('failed')):
+            with patch('packages.device_state.files.os.replace', side_effect=OSError('failed')):
                 with self.assertRaises(OSError):
                     client.private_write(path, {'new': True})
             self.assertEqual(path.read_text().strip(), '{\n  "old": true\n}')
@@ -89,6 +96,14 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
             await callback.redirect('https://slack.com/oauth?state=s')
         self.assertIsNone(callback.server)
 
+    async def test_discovery_consent_block_prevents_browser_and_callback_server(self):
+        callback = client.Callback(CONFIG, True, 'Discovery unavailable; choose explicit login.')
+        with patch.object(client.webbrowser, 'open') as browser:
+            with self.assertRaisesRegex(client.SlackError, 'explicit login'):
+                await callback.redirect('https://slack.com/oauth?state=synthetic')
+        browser.assert_not_called()
+        self.assertIsNone(callback.server)
+
     def test_config_rejects_missing_id_and_non_loopback(self):
         for config in ({}, {**CONFIG, 'client_id': None}, {**CONFIG, 'redirect_uri': 'https://example.com/callback/slack'}):
             with self.assertRaises(client.SlackError):
@@ -96,6 +111,32 @@ class CallbackTests(unittest.IsolatedAsyncioTestCase):
 
 
 class OAuthTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unavailable_discovery_allows_explicit_login_but_blocks_automatic_consent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / 'repo'
+            repo.mkdir()
+            (repo / '.git').write_text('gitdir: unavailable\n')
+            with patch.object(files.subprocess, 'run', side_effect=FileNotFoundError):
+                store = storage.DeviceStore(repo, root / 'device')
+            with store.open() as directory:
+                client.private_write(directory / 'config.json', CONFIG)
+            class StopBeforeNetwork(Exception):
+                pass
+            for explicit in (False, True):
+                with patch.object(storage, 'DeviceStore', return_value=store), \
+                     patch.object(client, 'Callback', wraps=client.Callback) as callback, \
+                     patch.object(client, 'streamable_http_client', side_effect=StopBeforeNetwork), \
+                     redirect_stderr(io.StringIO()):
+                    with self.assertRaises(StopBeforeNetwork):
+                        async with client.session(interactive=True, force_login=explicit):
+                            self.fail('must stop before network')
+                    block = callback.call_args.args[2]
+                    if explicit:
+                        self.assertIsNone(block)
+                    else:
+                        self.assertIn('Automatic Slack consent is paused', block)
+
     async def test_discovery_pkce_exact_scopes_and_saved_reuse(self):
         redirects = []
         async def redirect(url):
@@ -154,13 +195,66 @@ class OAuthTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             client.private_write(directory / 'config.json', CONFIG)
-            with client.FileLock(directory / 'connection.lock'):
+            with FileLock(directory / 'connection.lock'):
                 with self.assertRaises(client.SlackError):
                     async with client.session(directory=directory):
                         self.fail('should not connect')
 
     def test_error_does_not_expose_raw_token(self):
         self.assertNotIn('secret-token', client.safe_error(ValueError('secret-token')))
+
+
+class LocalInterfaceTests(unittest.TestCase):
+    def test_configure_manifest_and_status_work_with_unavailable_discovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / 'repo'
+            repo.mkdir()
+            (repo / '.git').write_text('gitdir: unavailable\n')
+            with patch.object(files.subprocess, 'run', side_effect=FileNotFoundError):
+                store = storage.DeviceStore(repo, root / 'device')
+            def invoke(*args):
+                output, error = io.StringIO(), io.StringIO()
+                with patch.object(storage, 'DeviceStore', return_value=store), \
+                     patch.object(client.sys, 'argv', ['slack', *args]), \
+                     redirect_stdout(output), redirect_stderr(error):
+                    code = client.main()
+                return code, output.getvalue(), error.getvalue()
+            code, output, _ = invoke('status')
+            self.assertEqual(code, 0)
+            value = json.loads(output)
+            self.assertFalse(value['configured'])
+            self.assertEqual(value['legacy_discovery']['status'], 'incomplete')
+            with patch.object(client.httpx, 'AsyncClient') as http:
+                code, _, error = invoke('tools')
+            self.assertEqual(code, 1)
+            self.assertIn('setup is incomplete', error)
+            http.assert_not_called()
+            self.assertEqual(invoke('configure', '--client-id', CONFIG['client_id'])[0], 0)
+            self.assertEqual(invoke('manifest')[0], 0)
+            code, output, _ = invoke('status')
+            self.assertEqual(code, 0)
+            self.assertTrue(json.loads(output)['configured'])
+            self.assertFalse(json.loads(output)['live_access_verified'])
+
+    def test_argument_file_errors_are_local_and_do_not_expose_contents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'arguments.json'
+            with self.assertRaises(client.SlackError) as caught:
+                client.read_arguments(path)
+            self.assertIn(str(path), str(caught.exception))
+            self.assertNotIn('consent', str(caught.exception))
+            path.write_text('secret-invalid-json')
+            with self.assertRaises(client.SlackError) as caught:
+                client.read_arguments(path)
+            self.assertNotIn('secret-invalid-json', str(caught.exception))
+            path.write_text('{"synthetic": true}')
+            previous = Path.cwd()
+            try:
+                os.chdir(tmp)
+                self.assertEqual(client.read_arguments(Path('arguments.json')), {'synthetic': True})
+            finally:
+                os.chdir(previous)
 
 
 if __name__ == '__main__':

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .archive import archive_legacy, rebuildable_cache, walk_error
-from .files import StateError, checkout_roots, device_root, outside_checkout, owned
+from .files import BusyStateError, StateError, checkout_roots, discover_checkouts, device_root, outside_checkout, owned
 from packages.slack.storage import DeviceStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,7 +27,8 @@ def status(repository=ROOT, root=None):
         if path.exists():
             owned(path, directory=True)
     legacy = []
-    for checkout in checkout_roots(repository):
+    discovery = discover_checkouts(repository)
+    for checkout in discovery.roots:
         data = checkout / '.data'
         if data.exists():
             owned(data, directory=True)
@@ -39,7 +40,7 @@ def status(repository=ROOT, root=None):
                 legacy.append(str(path))
     return {'status': 'ok', 'device_directory': str(root), 'slack_directory': str(root / 'slack'),
             'slack_configured': (root / 'slack' / 'config.json').is_file(),
-            'legacy_locations': legacy, 'live_access_verified': False}
+            'legacy_locations': legacy, 'legacy_discovery': discovery.report(), 'live_access_verified': False}
 
 
 def main(argv=None):
@@ -53,14 +54,19 @@ def main(argv=None):
                 parser.error('--from applies only to migration/archive actions')
             value = status()
         elif args.action == 'migrate-slack':
-            with DeviceStore(extra=args.old_checkout).open() as directory:
+            store = DeviceStore(extra=args.old_checkout, migrate_extras=True)
+            with store.open() as directory:
                 value = {'status': 'complete', 'storage': 'device', 'directory': str(directory),
-                         'configured': (directory / 'config.json').exists(), 'live_access_verified': False}
+                         'configured': (directory / 'config.json').exists(), 'legacy_discovery': store.discovery.report(),
+                         'live_access_verified': False}
         else:
             paths = archive_legacy(checkout_roots(ROOT, args.old_checkout), device_root())
             value = {'status': 'complete', 'archives_created': len(paths), 'archives': paths}
         print(json.dumps(value))
         return 0
+    except BusyStateError as error:
+        print(json.dumps({'status': 'busy', 'message': str(error)}), file=sys.stderr)
+        return 2
     except StateError as error:
         print(json.dumps({'status': 'error', 'message': str(error)}), file=sys.stderr)
         return 1

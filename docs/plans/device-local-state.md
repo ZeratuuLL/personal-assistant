@@ -1,8 +1,8 @@
 # Device-local saved state
 
-Revision: D3. Status: jointly agreed corrections to independent PR review;
-implementation and renewed verification in progress. Earlier D1/D2 evidence is
-historical and does not establish acceptance of the corrected implementation.
+Revision: D3. Status: corrections implemented and regression/live reuse acceptance
+passed; independent review of the corrected PR is pending. Earlier D1/D2 evidence
+is historical and does not establish acceptance of the corrected implementation.
 
 ## Objective and scope
 
@@ -99,6 +99,13 @@ must be explicit rather than silently selecting another account.
    resolve unavailable maintenance scope. Missing/old Git, timeout, nonzero output
    and unsafe derived metadata report unavailable; invalid explicit paths fail.
    Never scan arbitrary device directories or mutate unrelated worktrees.
+   Empirical D3 clarification, explicitly aligned with Claude: some separate Git
+   directories do not record their non-bare primary's location. Their primary
+   resolves when invoked directly; a linked worker reports incomplete discovery
+   unless a verified primary entry or absolute `core.worktree` supplies that path.
+   Existing device reuse still works and explicit `--from` supplies maintenance
+   scope. A non-bare entry equal to the common Git directory is never treated as
+   a checkout or mistaken for a bare primary. No filesystem search is performed.
 3. Under the device lock, acquire every discovered legacy `connection.lock` in
    stable sorted order before reading/classifying candidate contents. Keep these
    legacy lock files and their inodes in place. Busy locks return an actionable
@@ -255,7 +262,8 @@ must not be used to create a second Slack login after the one-way migration.
   the migration outcome without implementation hints or private file reads.
 
 Commands: `uv run --frozen python -m unittest discover -s packages/slack -p 'test_*.py'`,
-maintenance tests as added, `node --test tools/google-workspace/harness.test.mjs`,
+`uv run --frozen python -m unittest packages.device_state.test_archive packages.device_state.test_discovery`,
+`node --test tools/google-workspace/harness.test.mjs`,
 `npm run check`, `npm run build:browser-extension`, `npm test`. No provider writes,
 messages, new consent, sign-outs or profile resets for tests.
 
@@ -340,17 +348,18 @@ documentation changed. Claude's requested follow-up review is pending. Setup
 intentionally stops on a genuine connection conflict. Resumed archival may create
 another external archive for remaining items; manifests preserve the source map.
 
-### Final code review
+### D1 final code review (historical)
 
 Claude reviewed corrected source commit
 `9338ca3903bf466a4c1d813d79a2127ce1a82eeb` against D1 and explicitly approved
 with no blockers. The reviewer inspected the actual code and regression tests,
 verified the prior blocker was fixed, and traced the affected archive/transaction
 paths; tests were run by the implementing agent, not by the reviewer. No source
-changes follow that reviewed commit; subsequent updates record evidence only.
+changes followed that reviewed commit until the independent PR review prompted
+the D3 corrections. Its approval does not cover those later changes.
 Independent post-PR review:
 [PR #7](https://github.com/ZeratuuLL/personal-assistant/pull/7). The PR description
-records the reviewed head, D2 revision, Claude verdict, findings/disposition and
+records the reviewed head, spec revision, Claude verdict, findings/disposition and
 remaining blockers. Earlier approval is historical evidence and does not replace
 that new review. Review transcripts and session metadata remain local, outside Git.
 
@@ -410,3 +419,33 @@ Workspace 11 passed; TypeScript check and extension build passed; repository
 tests 300 passed, 89 optional fixtures skipped, zero failures. Main source remains
 unchanged. Use this updated branch for Slack until the change is merged, because
 older code still looks for the removed checkout-local connection files.
+
+### D3 corrections and renewed verification
+
+The independent PR review found three blockers: ordinary-permission legacy
+arguments prevented reuse, new post-migration extras created false account
+conflicts, and unsupported/unavailable Git discovery gated a working device
+connection. D3 implements the jointly agreed corrections above. Adjacent fixes
+cover home-dotfiles storage, both capture entry points, setup sequencing and
+typed failures, caller-relative argument paths, and actionable local errors.
+Immediate busy remains a documented policy, not a promise of automatic waiting.
+
+Slack/storage: 44 tests passed. Maintenance/archive/discovery: 15 passed, including
+real disposable Git repositories for bare and separate metadata layouts. Google
+Workspace: 12 passed. TypeScript check and extension build passed. Full repository
+suite: 311 passed, 89 optional fixtures skipped, zero failures. Setup fixtures use
+actual subprocess stderr/exit codes for busy and error handling. An initial full
+test attempt overlapped dependency reinstallation and failed module resolution;
+the suite passed after setup finished. No failure scenario touched live credentials.
+
+A fresh consumer, given only a realistic setup-and-connection request and the
+documentation, completed ordinary repository setup and Slack status/tool discovery.
+Setup reported installation complete and saved state prepared; status identified
+the device store and complete legacy discovery; live tool discovery exited0 with
+tool schemas. Normal runtime-cache execution permissions were required. No new
+login, consent, credential inspection or provider content/write operation occurred.
+This establishes current-checkout setup and live saved-connection reuse, not future
+session validity, password recovery or all-provider access. Exact commands and
+raw output remain in local scratch. The PR description is the durable final
+review record for the corrected head and D3, including finding dispositions and
+any remaining blockers; prior approval does not cover this correction.

@@ -4,9 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
-import os
 from pathlib import Path
-import re
 import secrets
 import sys
 import time
@@ -14,7 +12,6 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 
 import httpx
-from filelock import FileLock, Timeout
 from mcp import ClientSession
 from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
@@ -126,14 +123,17 @@ def callback_result(target, expected_path, expected_state):
 
 
 class Callback:
-    def __init__(self, config, interactive):
+    def __init__(self, config, interactive, consent_block=None):
         self.config, self.interactive = config, interactive
+        self.consent_block = consent_block
         self.server = None
         self.future = None
         self.state = None
         self.started = False
 
     async def redirect(self, url):
+        if self.consent_block:
+            raise SlackError(self.consent_block)
         if not self.interactive or self.started:
             raise SlackError('Slack sign-in is required. Run ./bin/slack login, complete consent, then resume the task. No operation has been replayed by the harness.')
         self.started = True
@@ -184,10 +184,15 @@ class Callback:
 
 @asynccontextmanager
 async def session(interactive=False, force_login=False, directory=DATA):
-    with connection_directory(directory) as selected:
+    info = {}
+    with connection_directory(directory, info=info) as selected:
         directory = selected
         config = load_config(directory)
-        callback = Callback(config, interactive)
+        incomplete = info.get('legacy_discovery', {}).get('status') == 'incomplete'
+        consent_block = ('Automatic Slack consent is paused because legacy checkout discovery is unavailable. '
+                         'Repair Git access or use bin/device-state migrate-slack --from OLD_CHECKOUT for known old state; '
+                         'if a new sign-in is intended, run ./bin/slack login explicitly.') if incomplete and not force_login else None
+        callback = Callback(config, interactive, consent_block)
         try:
             store = Store(directory, config, force_login)
             auth = OAuth(
@@ -270,6 +275,18 @@ def configure(client_id, redirect_uri):
     print('Slack app settings saved on this device. Register Redirect URL: ' + redirect_uri)
 
 
+def read_arguments(path):
+    try:
+        arguments = json.loads(path.read_text())
+    except (OSError, UnicodeError):
+        raise SlackError(f'Cannot read Slack argument file at {path.resolve()}. Supply a readable JSON file; relative paths use the invoking directory.') from None
+    except ValueError:
+        raise SlackError(f'Slack argument file at {path.resolve()} is not valid JSON. Correct the file before retrying.') from None
+    if not isinstance(arguments, dict):
+        raise SlackError(f'Slack argument file at {path.resolve()} must contain a JSON object.')
+    return arguments
+
+
 def main():
     logging.disable(logging.CRITICAL)  # SDK/HTTP debug logs can include OAuth parameters.
     parser = argparse.ArgumentParser(description=__doc__)
@@ -283,15 +300,16 @@ def main():
         if args.action == 'configure':
             configure(args.client_id, args.redirect_uri)
         elif args.action == 'status':
-            with connection_directory() as directory:
+            info = {}
+            with connection_directory(info=info) as directory:
                 if not (directory / 'config.json').exists():
                     print(json.dumps({'configured': False, 'saved_credentials': False, 'live_access_verified': False,
-                                      'next_step': 'configure', 'storage': 'device', 'directory': str(directory)}))
+                                      'next_step': 'configure', 'storage': 'device', 'directory': str(directory), **info}))
                     return 0
                 config = load_config(directory)
                 print(json.dumps({'configured': True, 'redirect_uri': config['redirect_uri'],
                                   'saved_credentials': (directory / 'tokens.json').exists(),
-                                  'live_access_verified': False, 'storage': 'device', 'directory': str(directory)}))
+                                  'live_access_verified': False, 'storage': 'device', 'directory': str(directory), **info}))
         elif args.action == 'manifest':
             with connection_directory() as directory:
                 callback = load_config(directory)['redirect_uri'] if (directory / 'config.json').exists() else DEFAULT_CALLBACK
@@ -303,9 +321,7 @@ def main():
         elif args.action == 'call':
             if not args.tool or not args.arguments_file:
                 raise SlackError('Use call TOOL --arguments-file PATH; write exact tool arguments as JSON without shell interpolation.')
-            arguments = json.loads(args.arguments_file.read_text())
-            if not isinstance(arguments, dict):
-                raise SlackError('Tool arguments must be a JSON object.')
+            arguments = read_arguments(args.arguments_file)
             value = asyncio.run(call_tool(args.tool, arguments))
             print(value.model_dump_json(exclude_none=True))
             return 1 if value.isError else 0
