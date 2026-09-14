@@ -7,7 +7,9 @@ description: Search supported hotel rates and fees, compare requested stays, and
 
 Use `npm run hotel --` from this skill's repository root. Require explicit source
 `ihg`, `hilton`, or `marriott` and profile; ask if unspecified. Never infer a personal default. Use the
-user's dates and destination. The tool owns account checks and bounded recovery;
+user's dates and destination. Prefer the default plain-text response for ordinary
+questions; use `--json` only when structured data is requested or needed by a
+program. The tool owns account checks and bounded recovery;
 do not perform a separate authentication check before every search.
 
 ```bash

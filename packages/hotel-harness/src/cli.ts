@@ -35,7 +35,7 @@ async function main(): Promise<void> {
     console.log('Dates: exact check-in/out OR --arrival-from YYYY-MM-DD --arrival-through YYYY-MM-DD --nights 2 (inclusive, at most 31 stays). --weekdays-only excludes Friday/Saturday nights.');
     console.log('JSON: exact-date search returns one hotel result; flexible-date search and compare return per-provider/per-stay outcomes.');
     console.log('Prices: --currency USD --payments cash,points,cash_points --cash-min AMOUNT --cash-max AMOUNT --points-program "IHG One Rewards" --points-max POINTS. Cash budgets cover all rooms and nights; unknown mandatory fees cannot pass a hard budget. IHG supports native Points & Cash with separate refund rules; additional reward-stay fees remain unverified. Certificates are deferred.');
-    console.log('Coverage: --scan-limit defaults to IHG10/max30, Hilton3/max10 (further bounded by request budget) prices candidates before --limit 3 (max 10) displays eligible hotels; --room-limit 3 bounds displayed room types. Cheapest ranking covers only the priced set. Hilton native pricing is implemented but live acceptance is pending; Marriott pricing remains unfinished.');
+    console.log('Coverage: --scan-limit defaults to IHG10/max30, Hilton3/max10 (further bounded by request budget) prices candidates before --limit 3 (max 10) displays eligible hotels; --room-limit 3 bounds displayed room types. Cheapest ranking covers only the priced set. Hilton has live one-room cash/points/Points & Money and one two-room cash example; multiroom rewards and complete fees remain unverified. Marriott pricing remains unfinished.');
     console.log('Ordinary Chrome (Hilton): hotel browser setup --source hilton --profile NAME [--browser-directory ABSOLUTE_SAVED_DIRECTORY], then browser open and auth attach. Subsequent auth check/login reuse this configured connection and detect completion automatically.');
     console.log('Migration: hotel profile migrate --source SOURCE --profile NAME [--from ABSOLUTE_LEGACY_ROOT]. Offline saved-tab cleanup: hotel auth prepare --source SOURCE --profile NAME --clear-saved-tabs.');
     console.log('Visible setup: hotel auth login --source SOURCE --profile NAME [--clear-saved-tabs]. Use a retained interactive terminal (TTY); after completing website sign-in, send Enter to that same process for one verification. No authentication polling runs while you type. Clearing saved tabs is explicit and preserves browser login data.');
@@ -44,7 +44,7 @@ async function main(): Promise<void> {
   if ([values.headed,values.headless,values.background].filter(Boolean).length>1) throw new HotelError('INVALID_INPUT');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points, native Points & Cash and fee details':id==='hilton'?'ordinary-Chrome native cash/points/Points & Money pricing implemented; live price acceptance pending; children unsupported':'authentication adapter installed; rate retrieval unfinished'):'adapter unavailable; credential enrollment supported'}.`); return;
+    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points, native Points & Cash and fee details':id==='hilton'?'ordinary-Chrome one-room cash/points/Points & Money and one two-room cash example verified live; complete fees and multiroom rewards unverified; children unsupported':'authentication adapter installed; rate retrieval unfinished'):'adapter unavailable; credential enrollment supported'}.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
@@ -69,10 +69,10 @@ async function main(): Promise<void> {
     if(searchCommand==='search'&&stays.checkIn!==undefined){
       const stay=expandStays(stays)[0]!;
       const result=await searchHotels({...targets[0]!,...stay,destination:values.destination??'',occupancy,currency,payments},{...criteria,...options});
-      console.log(values.json?JSON.stringify(hotelJSON(result,criteria)):renderHotels(result,criteria));
+      console.log(values.json?JSON.stringify(hotelJSON(result,criteria),null,2):renderHotels(result,criteria));
     }else {
       const result=await compareHotels({targets,destination:values.destination??'',occupancy,currency,payments,stays,criteria},options);
-      console.log(values.json?JSON.stringify(comparisonJSON(result)):renderComparison(result));
+      console.log(values.json?JSON.stringify(comparisonJSON(result),null,2):renderComparison(result));
       if(result.outcomes.every(outcome=>outcome.status!=='success'))process.exitCode=1;
     }
     return;

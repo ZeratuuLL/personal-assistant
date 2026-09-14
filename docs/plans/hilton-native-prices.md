@@ -192,3 +192,13 @@ Reward-cash wording correction:26 focused Hilton offer/IHG mixed regressions and
 typecheck passed; native pricing and installed extension remain unchanged. The
 next fresh consumer compares IHG/Hilton for two adults and checks normal reward
 cash interpretation.
+
+Comparison usability finding: the fresh two-adult IHG/Hilton call retrieved both
+sources but emitted83.7KB as one JSON line. The consumer could not read that line,
+attempted denied shell processing/replays, then made a second cached plain-text
+comparison. This is live retrieval evidence but not a passed one-call consumer
+task. Default skill use must prefer ordinary text unless structured output is
+requested; requested JSON must use multiline formatting so standard file reads
+can paginate it. Preserve the data schema and limits. Repeat a fresh same-trip
+consumer after this narrow output correction. The later cached plain output
+correctly treated Hilton reward cash as payable alongside points.
