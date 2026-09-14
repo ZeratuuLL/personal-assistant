@@ -14,3 +14,9 @@ test('credential-free scoped result matching rejects unknown or private response
  assert.equal(validHiltonRecoveryResult({status:'budget-insufficient'}),true);
  assert.deepEqual(input.credential,{username:'',password:''});
 });
+
+test('failure diagnostics are finite and account stages cannot leak into other phases or successes',()=>{
+ assert.equal(validHiltonRecoveryResult({status:'unknown-page',phase:'form'}),true);
+ assert.equal(validHiltonRecoveryResult({status:'site-changed',phase:'initial-account',stage:'native-session-missing'}),true);
+ for(const value of [{status:'unknown-page',phase:'private text'},{status:'unknown-page',phase:'form',stage:'native-session-missing'},{status:'site-changed',stage:'native-session-missing'},{status:'site-changed',phase:'initial-account',stage:'private text'},{status:'authenticated',proof,phase:'final-account'},{status:'unknown-page',phase:'form',detail:'private'}])assert.equal(validHiltonRecoveryResult(value),false);
+});

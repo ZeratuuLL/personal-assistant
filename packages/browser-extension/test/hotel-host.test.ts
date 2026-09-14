@@ -496,13 +496,21 @@ test('genuine recovery progress extends only once and cancellation still waits f
  send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:{status:'cancelled'},cleanupComplete:true});await rejected(answer.promise,'cancelled');
 });
 
-test('duplicate or mismatched recovery verification progress cannot extend the operation',testOptions,async t=>{
- for(const kind of ['duplicate','scope','event'] as const)await t.test(kind,async child=>{
+test('mismatched recovery verification progress cannot extend the operation',testOptions,async t=>{
+ for(const kind of ['scope','event'] as const)await t.test(kind,async child=>{
   const {host,connect}=await fixture(child),client=await connect(),incoming=message(client);let calls=0;
   const answer=host.recover(recoveryRequest(),signal(),()=>{calls++;});void answer.catch(()=>{});const sent=await incoming;
   const progress={type:'hotel-progress',id:sent.id,source:'hilton',profile:'synthetic',event:'verification-ready'};
-  if(kind==='duplicate'){send(client,progress);await ping(client);assert.equal(calls,1);}
   send(client,{...progress,...(kind==='scope'?{profile:'other'}:kind==='event'?{event:'login-required'}:{})});
-  await rejected(answer,'invalid-response');assert.equal(calls,kind==='duplicate'?1:0);
+  await rejected(answer,'invalid-response');assert.equal(calls,0);
  });
+});
+
+ test('an exact duplicate recovery progress frame neither notifies again nor interrupts the human',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),incoming=message(client);let calls=0;
+ const answer=host.recover(recoveryRequest(),signal(),()=>{calls++;});void answer.catch(()=>{});const sent=await incoming;
+ const progress={type:'hotel-progress',id:sent.id,source:'hilton',profile:'synthetic',event:'verification-ready'};
+ send(client,progress);await ping(client);send(client,progress);await ping(client);assert.equal(calls,1);
+ send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:{status:'authenticated',proof},cleanupComplete:true});
+ assert.deepEqual(await answer,{status:'authenticated',proof});
 });

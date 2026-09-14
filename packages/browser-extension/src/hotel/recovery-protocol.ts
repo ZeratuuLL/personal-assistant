@@ -1,13 +1,15 @@
 import {exactKeys} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
-import {hotelFailures} from './protocol.js';
+import {hotelFailures,hotelAccountStages,type HotelAccountStage} from './protocol.js';
 
 export interface HiltonRecoveryScope {source:'hilton';profile:string;expected:AccountProof}
 export interface HiltonRecoveryRequest extends HiltonRecoveryScope {
  action:'recover';credential:{username:string;password:string};automaticTimeoutMs:number;
 }
 export const recoveryFailures=[...hotelFailures,'credential-rejected','unknown-page','budget-insufficient'] as const;
-export type HiltonRecoveryResult={status:'authenticated';proof:AccountProof}|{status:typeof recoveryFailures[number]};
+export const recoveryPhases=['initialization','initial-account','login-document','form','submission','response','fresh-document','final-account','verification','cleanup'] as const;
+export type HiltonRecoveryPhase=typeof recoveryPhases[number];
+export type HiltonRecoveryResult={status:'authenticated';proof:AccountProof}|{status:typeof recoveryFailures[number];phase?:HiltonRecoveryPhase;stage?:HotelAccountStage};
 export type HiltonRecoveryProgress='verification-ready';
 export const recoveryHumanTimeoutMs=15*60*1000;
 export function validHiltonRecoveryRequest(value:unknown):value is HiltonRecoveryRequest {
@@ -18,7 +20,10 @@ export function validHiltonRecoveryRequest(value:unknown):value is HiltonRecover
 export function validHiltonRecoveryResult(value:unknown):value is HiltonRecoveryResult {
  if(!value||typeof value!=='object')return false;
  const v=value as Record<string,unknown>;
- return v.status==='authenticated'?exactKeys(v,['status','proof'])&&validProof(v.proof):exactKeys(v,['status'])&&recoveryFailures.includes(v.status as typeof recoveryFailures[number]);
+ if(v.status==='authenticated')return exactKeys(v,['status','proof'])&&validProof(v.proof);
+ const hasPhase=Object.hasOwn(v,'phase'),hasStage=Object.hasOwn(v,'stage');
+ return exactKeys(v,['status',...(hasPhase?['phase']:[]),...(hasStage?['stage']:[])])&&recoveryFailures.includes(v.status as typeof recoveryFailures[number])&&
+  (!hasPhase||recoveryPhases.includes(v.phase as HiltonRecoveryPhase))&&(!hasStage||hasPhase&&['initial-account','final-account','verification'].includes(String(v.phase))&&hotelAccountStages.includes(v.stage as HotelAccountStage));
 }
 // This matcher deliberately needs no credential or serialized request.
 export function recoveryResultMatchesRequest(value:unknown,scope:HiltonRecoveryScope):value is HiltonRecoveryResult {

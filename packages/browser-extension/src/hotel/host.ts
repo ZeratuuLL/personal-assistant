@@ -69,8 +69,8 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    if(!value||typeof value!=='object'||(value as {id?:unknown}).id!==current.id)return;
    const message=value as Record<string,unknown>;
    if(current.kind==='recovery'&&message.type==='hotel-progress'&&exactKeys(message,['type','id','source','profile','event'])&&
-     message.source===current.request.source&&message.profile===current.request.profile&&message.event==='verification-ready'&&!current.verificationSeen){
-    if(!current.cancelReason){current.verificationSeen=true;current.renewDeadline(recoveryHumanTimeoutMs+10000);try{current.progress?.('verification-ready');}catch{cancel('cancelled');}}return;
+     message.source===current.request.source&&message.profile===current.request.profile&&message.event==='verification-ready'){
+    if(!current.cancelReason&&!current.verificationSeen){current.verificationSeen=true;current.renewDeadline(recoveryHumanTimeoutMs+10000);try{current.progress?.('verification-ready');}catch{cancel('cancelled');}}return;
    }
    if(message.type==='hotel-progress'&&exactKeys(message,['type','id','source','profile','event'])&&
       message.source===current.request.source&&message.profile===current.request.profile&&
@@ -118,7 +118,8 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
     finishDone();if(error)reject(error);else resolve(result!);
    }};
    pending=current;signal.addEventListener('abort',abort,{once:true});
-   browser.send(JSON.stringify({type:'hotel-command',id,request}),error=>{if(error)current.finish(new HotelHostError('cleanup-failed'));});
+   try{browser.send(JSON.stringify({type:'hotel-command',id,request}),error=>{if(error)current.finish(new HotelHostError('cleanup-failed'));});}
+   catch{current.finish(new HotelHostError('cleanup-failed'));}
   });
  return {close,
   wait:(signal,timeout=35000)=>new Promise<void>((resolve,reject)=>{
