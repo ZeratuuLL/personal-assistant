@@ -19,10 +19,9 @@ from .errors import GoogleError
 
 SOURCE = "google"
 PROFILE_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
-MANIFEST_VERSION = 1
+MANIFEST_VERSION = 2
 CLIENT_FILE = "client_secret.json"
 MAX_CLIENT_BYTES = 128 * 1024
-MAX_ENCRYPTED_CREDENTIAL_BYTES = 1024 * 1024
 
 
 def validate_source(source: str) -> str:
@@ -114,6 +113,7 @@ class Binding:
     mode: str | None
     generation: str | None
     expected: dict[str, str] = field(repr=False)
+    version: int = MANIFEST_VERSION
 
     def matches(self, account: str) -> bool:
         return secrets.compare_digest(self.expected["digest"], _digest(account, self.expected["salt"]))
@@ -126,7 +126,7 @@ class Candidate:
 
 
 class ProfileStore:
-    """Owns public binding metadata; gws continues to own credential contents."""
+    """Owns salted binding metadata and private Desktop client generations."""
 
     def __init__(self, root: Path | None = None, *, legacy_root: Path | None = None):
         try:
@@ -193,13 +193,13 @@ class ProfileStore:
         )
         if not (
             type(value["version"]) is int
-            and value["version"] == MANIFEST_VERSION
+            and value["version"] in {1, MANIFEST_VERSION}
             and value["source"] == SOURCE
             and value["profile"] == profile
             and isinstance(value["state"], str)
             and value["state"] in {"pending", "established"}
             and (value["mode"] is None or isinstance(value["mode"], str))
-            and value["mode"] in {None, "isolated", "legacy"}
+            and value["mode"] in ({None, "isolated", "legacy"} if value["version"] == 1 else {None, "keychain"})
             and valid_generation
             and valid_expected
         ):
@@ -208,11 +208,11 @@ class ProfileStore:
             raise _state_error()
         if value["state"] == "established" and value["mode"] is None:
             raise _state_error()
-        if value["mode"] == "isolated" and generation is None:
+        if value["mode"] in {"isolated", "keychain"} and generation is None:
             raise _state_error()
         if value["mode"] == "legacy" and generation is not None:
             raise _state_error()
-        return Binding(SOURCE, profile, value["state"], value["mode"], generation, dict(expected))
+        return Binding(SOURCE, profile, value["state"], value["mode"], generation, dict(expected), value["version"])
 
     def read(self, profile: str) -> Binding | None:
         profile = validate_profile(profile)
@@ -236,6 +236,8 @@ class ProfileStore:
             raise GoogleError("PROFILE_NOT_FOUND", "The selected Google profile is not set up.")
         if established and binding.state != "established":
             raise GoogleError("LOGIN_REQUIRED", "This Google profile has no verified saved login; run auth login for it.")
+        if established and binding.version == 1:
+            raise GoogleError("REAUTHORIZATION_REQUIRED", "This profile uses retired gws credentials; run auth login for the same profile to authorize the official Google client. Existing credentials and account binding are preserved.")
         return binding
 
     def list_bindings(self) -> list[Binding]:
@@ -310,7 +312,11 @@ class ProfileStore:
         identifier = secrets.token_hex(16)
         path = directory / identifier
         try:
-            files.private_directory(path, boundary=self.root)
+            self._check_dir(directory)
+            if os.path.lexists(self._profile_dir(profile) / "generations" / identifier):
+                raise files.StateError("Credential generation collision.")
+            path.mkdir(mode=0o700)  # Exclusive creation establishes cleanup ownership.
+            self._check_dir(path)
         except (files.StateError, OSError):
             raise _state_error() from None
         return Candidate(identifier, path)
@@ -320,9 +326,13 @@ class ProfileStore:
         if candidate.path != expected or not re.fullmatch(r"[0-9a-f]{32}", candidate.identifier):
             raise _state_error()
         try:
-            if os.path.lexists(expected):
-                self._check_dir(expected)
-                shutil.rmtree(expected)
+            selected = self.read(profile)
+            if selected is not None and selected.generation == candidate.identifier:
+                return  # A post-replace fsync failure must not delete selected data.
+            for path in (expected, self._profile_dir(profile) / "generations" / candidate.identifier):
+                if os.path.lexists(path):
+                    self._check_dir(path)
+                    shutil.rmtree(path)
         except (files.StateError, OSError):
             raise _state_error() from None
 
@@ -340,11 +350,9 @@ class ProfileStore:
         try:
             self._check_dir(expected)
             self._check_dir(destination.parent)
-            if not self.has_saved_credentials(expected):
-                raise GoogleError(
-                    "LOGIN_REQUIRED",
-                    "The candidate Google login did not save usable encrypted credentials; run auth login again.",
-                )
+            # This method selects metadata only. The caller must write the
+            # verified candidate to secure storage before selecting it.
+            files.read_private(expected / CLIENT_FILE, limit=MAX_CLIENT_BYTES)
             if os.path.lexists(destination):
                 raise _state_error()
             os.replace(expected, destination)
@@ -354,7 +362,7 @@ class ProfileStore:
                 "source": SOURCE,
                 "profile": profile,
                 "state": "established",
-                "mode": "isolated",
+                "mode": "keychain",
                 "generation": candidate.identifier,
                 "expected": binding.expected,
             }
@@ -362,54 +370,6 @@ class ProfileStore:
             return self._parse(profile, value)
         except GoogleError:
             raise
-        except (files.StateError, OSError):
-            raise _state_error() from None
-
-    def adopt_legacy(self, profile: str, account: str, actual_account: str) -> Binding:
-        for other in self.list_bindings():
-            if other.profile != profile and other.state == "established" and other.mode == "legacy":
-                raise GoogleError(
-                    "LEGACY_ALREADY_ADOPTED",
-                    "The legacy Google credential store is already assigned to another profile alias.",
-                )
-        binding = self.reserve(profile, account)
-        if not binding.matches(actual_account):
-            raise GoogleError(
-                "ACCOUNT_MISMATCH",
-                "The legacy Google login belongs to a different account and was not adopted.",
-            )
-        if binding.state == "established":
-            if binding.mode == "legacy":
-                return binding
-            raise GoogleError("PROFILE_ALREADY_ESTABLISHED", "That profile already uses an isolated Google login.")
-        value = {
-            "version": MANIFEST_VERSION,
-            "source": SOURCE,
-            "profile": profile,
-            "state": "established",
-            "mode": "legacy",
-            "generation": None,
-            "expected": binding.expected,
-        }
-        try:
-            files.write_json(self._manifest_path(profile), value)
-        except (files.StateError, OSError):
-            raise _state_error() from None
-        return self._parse(profile, value)
-
-    @staticmethod
-    def has_saved_credentials(config: Path) -> bool:
-        encrypted = Path(config) / "credentials.enc"
-        if not os.path.lexists(encrypted):
-            return False
-        try:
-            info = files.owned(encrypted)
-            if (
-                not 0 < info.st_size <= MAX_ENCRYPTED_CREDENTIAL_BYTES
-                or (os.name != "nt" and info.st_mode & 0o077)
-            ):
-                raise files.StateError("Unsafe encrypted credential metadata.")
-            return True
         except (files.StateError, OSError):
             raise _state_error() from None
 
@@ -450,7 +410,7 @@ class ProfileStore:
             ):
                 raise ValueError
             # Canonicalize the downloaded Desktop client document so only the
-            # configuration fields gws needs, never account credentials or
+            # configuration fields OAuth needs, never account credentials or
             # caller-selected endpoints, enter a profile generation.
             canonical = {
                 "installed": {
