@@ -324,7 +324,7 @@ HTML finding is resolved. Final review confirmed account verification, lock
 discipline, private credential handling, conditional update headers, pinned
 transport dependencies, and consent URL streaming. No PR has been created.
 
-Two non-blocking suggestions remain: keep the raw auth-command guard aligned with
+The initial review made two non-blocking suggestions: keep the raw auth-command guard aligned with
 the pinned gws service parser if upstream global flags change, and add an explicit
 depth bound to the transport's provider-error reason walker. The pinned 0.22.5
 parser was checked and rejects the hypothetical bypass; no current bypass was
@@ -351,6 +351,25 @@ found that `schema --help` was treated as a schema path by upstream and returned
 an error. Add local schema help, including method/type syntax and `--resolve-refs`,
 then repeat those ordinary commands. This is public schema inspection only;
 account read/edit acceptance remains pending.
+
+The schema-help fix was committed at
+`aa0688bd75297fc076d7a7037a64f15e61b4b6df`. Claude Code approved this head against
+GWP-4 with no new issues or guard bypass and no blocked access. The current Google
+suite passes 61 Python tests and 3 Node wrapper tests; `git diff --check` passes.
+The fresh consumer repeated `bin/gws schema calendar.events.insert`,
+`bin/gws schema --help`, and `bin/gws schema calendar.events.insert --resolve-refs`.
+All exited successfully. Help now exposes method/type syntax and expansion; the
+expanded schema includes the event time structure. The large expanded response
+may be truncated by an agent's tool-output display, but the inspected start/end
+details were visible. No authentication or Google account operation occurred.
+
+Current handoff: local implementation, regression tests, public-schema acceptance,
+and code review are complete. The goal remains active for live Gmail/Calendar
+validation. The normal profile inventory is empty, and the user has been asked
+for a Google profile alias and expected primary email. Once supplied, perform
+the documented setup/consent flow, then have a fresh consumer repeat the account
+read tests. An actual edit requires a concrete authorized test event. Do not
+label these untested account operations as passed or infer an account binding.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser
