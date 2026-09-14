@@ -29,6 +29,7 @@ function fixture(t: TestContext) {
   'manifest.json': JSON.stringify({manifest_version: 3, name: 'Personal Assistant — Hotels', version: '0.0.1', permissions: ['tabs'], host_permissions: ['https://www.hilton.com/*']}),
   'worker.js': '// synthetic worker', 'reload.html': '<script src="reload.js"></script>', 'reload.js': '// synthetic reload',
   'connect.html': '<script src="connect.js"></script>', 'connect.js': '// synthetic confirmation',
+  'sites.html':'<script src="sites.js"></script>','sites.js':'// synthetic sites',
  })) fs.writeFileSync(path.join(bundle, name), contents, {mode: 0o600});
  return {root, sessions, directory, bridge, bundle, bindingFile: path.join(bridge, 'account.json'), settingsFile: path.join(bridge, 'hotel.json'),
   setup: (browserDirectory?: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory: bundle, ...(browserDirectory ? {browserDirectory} : {})})};
@@ -54,6 +55,7 @@ function double(options: {
  const connections: Pick<Connection, 'port' | 'token' | 'extensionId'>[] = [];
  const events: string[] = [];
  const host: HotelHost = {
+  async discover(){throw new Error('Account fixture must not discover entries');},
   async observe(){throw new Error('Account fixture must not observe searches');},
   async wait() {events.push('wait'); await options.wait?.();},
   async run(request) {events.push('run'); requests.push(structuredClone(request)); return options.run ? options.run(request) : success(request);},
@@ -436,4 +438,16 @@ test('missing native session yields login guidance while preserving the establis
   assert.match(error.message,/auth login/);assert.doesNotMatch(error.message,/expired|rejected|incorrect/);return true;
  });
  assert.deepEqual(host.events,['wait','run','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+});
+
+test('developer entry discovery uses selected installation without attaching or changing account state',testOptions,async t=>{
+ const {discoverHotelEntry}=await import('../src/hotel-discovery.js');
+ const {emptyDiscovery}=await import('../../browser-extension/src/hotel/discovery-flow.js');
+ const f=await initialized(t),events:string[]=[];
+ const previous=process.env.HOTEL_DEV_OBSERVATION;process.env.HOTEL_DEV_OBSERVATION='1';t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ assert.equal(fs.existsSync(f.bindingFile),false);
+ const host:HotelHost={wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not check or attach target account');},observe:async()=>{throw Error('Must not perform Hilton search');},discover:async request=>{events.push('discover');return emptyDiscovery(request,'permission-required');},close:async()=>{events.push('close');}};
+ const result=await discoverHotelEntry('hyatt','synthetic',{source,profile},{sessions:f.sessions,hostFactory:async()=>host});
+ assert.equal(result.source,'hyatt');assert.equal(result.context,'unverified-browser');assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','discover','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ await assert.rejects(connect(f,'check',double()),(error:any)=>error.code==='HOTEL_ACCOUNT_CONNECT_REQUIRED');
 });

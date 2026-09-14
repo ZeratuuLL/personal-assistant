@@ -63,3 +63,43 @@ Run browser fixtures only within a coordinated browser testing window. This test
 does not replace the fresh consumer's real future-dated developer invocation after
 installation, attachment and bound check. The existing account package fixture
 remains `FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/hotel-packaged.test.ts`.
+
+## Fixed Marriott and Hyatt entry discovery
+
+Plan revision `3.5-four-source-pricing-r2` also provides a passive entry collector.
+It uses the existing installed Hotels connection, selected separately from the
+provider being inspected; it does not attach an account or claim that the browser
+is signed out. The result context is `unverified-browser`, and it is not a quote.
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
+  --source marriott --profile PROFILE \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE
+```
+
+Use `--source hyatt` for Hyatt. These are the only four data flags. Marriott opens
+its fixed official search entry; Hyatt opens its official homepage. Each request
+uses one inactive owned tab and returns only bounded search-control descriptors,
+relevant public links and static script URLs, with no form values or account data.
+It performs no clicks, submissions, password actions or programmatic site requests.
+The browser's ordinary navigation still loads the provider's page resources.
+
+The installed Hotels bundle must support protocol 7. Marriott and Hyatt access is
+optional so updating the bundle preserves Hilton access. A `permission-required`
+result opens no provider tab. Grant the specific site through the installed Hotels
+extension icon's site-access popup, backed by packaged `sites.html` (Chrome displays its normal permission
+prompt), then repeat the same developer command. The tool does not auto-grant site
+permissions. An unavailable browser connection requires Chrome with the existing
+Hotels extension enabled; the collector never launches or repairs a browser.
+
+`ready` returns nonempty sanitized search metadata after owned cleanup. A zero-signal page returns `entry-unrecognized` with null evidence and a nonzero exit; this does not classify a provider refusal. Provider refusal, challenge,
+rate limit, timeout, document changes and cleanup failures return finite outcomes
+with null evidence. No visible fallback or repeated navigation follows a refusal.
+
+Packaged discovery regression (temporary browser with local synthetic routes):
+
+```sh
+npm run build:hotel-browser-extension
+HOTEL_DISCOVERY_BROWSER_TEST=1 node --import tsx --test \
+  packages/browser-extension/test/hotel-discovery-packaged.test.ts
+```

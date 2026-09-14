@@ -1,8 +1,8 @@
 import {exactKeys} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
 export type {AccountProof};
-export const hotelProtocolVersion=6;
-export const hotelCapabilities=['hotel-account-v5','hotel-hilton-search-observation-v1'] as const;
+export const hotelProtocolVersion=7;
+export const hotelCapabilities=['hotel-account-v5','hotel-hilton-search-observation-v2','hotel-entry-discovery-v1'] as const;
 export type HotelBrowserSource='hilton';
 export type HotelAccountRequest={source:HotelBrowserSource;profile:string}&(
  {action:'attach';salt:string;nonce:string}|{action:'check'|'manual';expected:AccountProof});

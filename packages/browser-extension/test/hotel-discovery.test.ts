@@ -1,0 +1,53 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {discoveryAction,discoveryEntries,validDiscoveryRequest,validDiscoveryResult,discoveryMatchesRequest,type HotelDiscoveryRequest} from '../src/hotel/discovery-protocol.js';
+import {emptyDiscovery,performHotelDiscovery} from '../src/hotel/discovery-flow.js';
+import {hotelEntryDocument,HotelTabs,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
+import {validHotelRequest} from '../src/hotel/protocol.js';
+import {hotelDiscoveryPage,type HotelEntryEvidence,type HotelEntryPageResult} from '../src/hotel/discovery-page.js';
+const request:HotelDiscoveryRequest={source:'marriott',profile:'synthetic',step:'entry',action:discoveryAction};
+const evidence=():HotelEntryEvidence=>({readyState:'complete',controls:[{tag:'input',type:'text',name:'destination',id:null,role:null,testId:null,label:'Destination'}],links:[{label:'Find a hotel',path:'/search/default.mi'}],scripts:['https://www.marriott.com/assets/search.js'],config:{nextData:false,nextRoot:false,envKeys:[]}});
+function fixture(){
+ const tabs=new Map<number,HotelTab>([[1,{id:1,windowId:1,url:'https://unrelated.example/'}]]),updates:unknown[]=[],injections:unknown[]=[],created=new Set<(tab:HotelTab)=>void>();let next=2;
+ const hooks={allowed:true,read:():HotelEntryPageResult=>({state:'ready',evidence:evidence()}),remove:async(id:number)=>{tabs.delete(id);}};
+ const api:HotelBrowserApi={permissions:{contains:async options=>{assert.deepEqual(options.origins,['https://www.marriott.com/*']);return hooks.allowed;}},windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>{throw Error('Must remain background');}},tabs:{onCreated:{addListener:fn=>{created.add(fn);},removeListener:fn=>{created.delete(fn);}},create:async options=>{assert.equal(options.active,false);const tab={id:next++,...options};tabs.set(tab.id,tab);return tab;},update:async(id,options)=>{updates.push(options);assert.equal(options.active,undefined);Object.assign(tabs.get(id)!,options);return {...tabs.get(id)!};},get:async id=>{if(!tabs.has(id))throw Error('Closed');return {...tabs.get(id)!};},query:async()=>[...tabs.values()],remove:id=>hooks.remove(id)},scripting:{executeScript:async options=>{injections.push(options);assert.equal(options.world,'ISOLATED');assert.ok(options.func===hotelEntryDocument||options.func===hotelDiscoveryPage);return [{documentId:'doc-a',result:(options.func===hotelEntryDocument?'ready':hooks.read()) as any}];}},runtime:{id:'synthetic',getURL:name=>'chrome-extension://synthetic/'+name,onMessage:{addListener:()=>{},removeListener:()=>{}}}};
+ return {api,hooks,tabs,updates,injections,created,run:(signal=new AbortController().signal)=>performHotelDiscovery(request,api,signal)};
+}
+test('fixed discovery requests cannot carry account proof or browser control arguments',()=>{
+ assert.ok(validDiscoveryRequest(request));assert.ok(validDiscoveryRequest({...request,source:'hyatt'}));
+ for(const extra of ['url','script','selector','tabId','origin','expected'])assert.equal(validDiscoveryRequest({...request,[extra]:'untrusted'}),false);
+ for(const source of ['hilton','ihg','unknown'])assert.equal(validDiscoveryRequest({...request,source}),false);
+ assert.equal(validHotelRequest({...request,action:'attach',salt:'a'.repeat(64),nonce:'b'.repeat(64)}),false);
+});
+test('results require exact unverified context, matching scope, bounded safe metadata and finite phases',()=>{
+ const result={...emptyDiscovery(request,'ready','completed'),evidence:evidence()};assert.ok(discoveryMatchesRequest(result,request));
+ for(const bad of [{...result,context:'authenticated'},{...result,proof:{salt:'a'}},{...result,phase:'inspection'},{...result,source:'hyatt'},{...result,evidence:{...evidence(),controls:[{...evidence().controls[0],label:'person@example.com'}]}},{...result,evidence:{...evidence(),links:[{label:'Account',path:'/account/123456789'}]}},{...result,evidence:{...evidence(),scripts:['https://evil.example/assets/search.js']}},{...result,evidence:{...evidence(),scripts:['https://www.marriott.com/assets/search.js?token=secret']}}])assert.equal(discoveryMatchesRequest(bad,request),false);
+ assert.equal(validDiscoveryResult({...emptyDiscovery(request,'cleanup-failed'),phase:'inspection'}),false);
+ for(const control of ['password','hidden','email'])assert.equal(validDiscoveryResult({...result,evidence:{...evidence(),controls:[{...evidence().controls[0],type:control}]}}),false);
+ assert.equal(validDiscoveryResult({...result,evidence:{...evidence(),config:{...evidence().config,extra:'x'.repeat(30000)}}}),false);
+});
+test('discovery reads one fixed owned inactive page then acknowledges cleanup',async()=>{
+ const f=fixture(),result=await f.run();assert.equal(result.result.outcome,'ready');assert.equal(result.result.phase,'completed');assert.equal(result.cleanupComplete,true);assert.deepEqual(f.updates,[{url:discoveryEntries.marriott}]);assert.deepEqual([...f.tabs.keys()],[1]);assert.equal(f.created.size,0);assert.ok(discoveryMatchesRequest(result.result,request));
+});
+test('missing optional site grant opens no tab and does not run account inspection',async()=>{
+ const f=fixture();f.hooks.allowed=false;const result=await f.run();assert.equal(result.result.outcome,'permission-required');assert.equal(result.result.phase,'initialization');assert.deepEqual(f.updates,[]);assert.deepEqual(f.injections,[]);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+test('refusal and challenge end the operation after one navigation without retry or evidence',async()=>{
+ for(const state of ['access-denied','challenge','rate-limited'] as const){const f=fixture();f.hooks.read=()=>({state,evidence:null});const result=await f.run();assert.equal(result.result.outcome,state);assert.equal(result.result.evidence,null);assert.equal(result.result.phase,'inspection');assert.equal(f.updates.length,1);assert.deepEqual([...f.tabs.keys()],[1]);}
+});
+test('cleanup failure overrides usable evidence; cancellation is finite and has no focus',async()=>{
+ const f=fixture();f.hooks.remove=async()=>{throw Error('Cannot remove synthetic tab');};const result=await f.run();assert.equal(result.cleanupComplete,false);assert.equal(result.result.outcome,'cleanup-failed');assert.equal(result.result.phase,'cleanup');assert.equal(result.result.evidence,null);
+ const cancelled=fixture(),abort=new AbortController();abort.abort();const stopped=await cancelled.run(abort.signal);assert.equal(stopped.result.outcome,'cancelled');assert.deepEqual([...cancelled.tabs.keys()],[1]);
+});
+
+test('zero-signal discovery is unrecognized rather than successful or refused',async()=>{
+ const f=fixture();const empty={...evidence(),controls:[],links:[],scripts:[]};f.hooks.read=()=>({state:'ready',evidence:empty});
+ const {result,cleanupComplete}=await f.run();assert.equal(result.outcome,'entry-unrecognized');assert.equal(result.phase,'inspection');assert.equal(result.evidence,null);assert.equal(cleanupComplete,true);assert.equal(f.updates.length,1);
+ assert.equal(validDiscoveryResult({...emptyDiscovery(request,'ready','completed'),evidence:empty}),false);
+ assert.equal(validDiscoveryResult(emptyDiscovery(request,'network-error','cleanup')),false);
+});
+test('discovery tabs cannot call account, confirmation or focus operations',async()=>{
+ const f=fixture(),tabs=new HotelTabs(f.api,new AbortController().signal,'marriott');await tabs.initialize();const id=await tabs.open('home');
+ await assert.rejects(tabs.inspect(id));await assert.rejects(tabs.searchDocument(id));await assert.rejects(tabs.show(id));await assert.rejects(tabs.confirmation(id,'a'.repeat(64)));await assert.rejects(tabs.open('confirmation','a'.repeat(64)));
+ assert.equal(f.injections.length,0);assert.equal(await tabs.close(),true);
+});

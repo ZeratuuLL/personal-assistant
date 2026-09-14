@@ -81,7 +81,7 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
    catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
   }
   const extraAssets=new Map<string,string>();
-  for(const name of ['connect.html','connect.js']){
+  for(const name of ['connect.html','connect.js','sites.html','sites.js']){
    let text:string;try{text=fs.readFileSync(path.join(bundle,name),'utf8');}catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
    if(!text||text.length>65536)throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');extraAssets.set(name,text);
   }
@@ -148,3 +148,8 @@ export function readBoundHotelConnection(directory:string,source:HotelSource,pro
  return {connection,binding};
 }
 export {mapError as hotelBrowserError};
+
+// Developer discovery selects an existing installation without asserting a target account.
+export function readHotelDevelopmentConnection(directory:string,source:HotelSource,profile:string){
+ readSettings(directory,source,profile);return readDeviceConnection(hotelConnectionRoot(directory));
+}

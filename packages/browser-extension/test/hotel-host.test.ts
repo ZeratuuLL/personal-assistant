@@ -413,3 +413,27 @@ test('an installed account-only hotel bundle requires Reload for observation cap
  const {host,open}=await fixture(t),client=await open(),waiting=rejected(host.wait(signal(),2000),'update-required');
  send(client,{...hello,version:1,capabilities:['hotel-account-v1']});await waiting;
 });
+
+test('provider discovery uses the existing single slot and exact source/result scope',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect();
+ const {discoveryAction}=await import('../src/hotel/discovery-protocol.js');
+ const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
+ const request={source:'hyatt' as const,profile:'synthetic',action:discoveryAction,step:'entry'} as const;
+ const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});
+ const command=await incoming;
+ await rejected(host.run(check,signal()),'busy');await rejected(host.observe(observationRequest,signal()),'busy');
+ send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:emptyDiscovery(request,'permission-required'),cleanupComplete:true});
+ const received=await answer;assert.equal(received.outcome,'permission-required');assert.equal(received.context,'unverified-browser');assert.equal(received.evidence,null);
+ const account=await commandAfterDiscovery();assert.equal(account.status,'authenticated');
+ async function commandAfterDiscovery(){const ready=message(client),next=host.run(check,signal());const sent=await ready;send(client,{type:'hotel-result',id:sent.id,source:check.source,profile:check.profile,result:checked,cleanupComplete:true});return next;}
+});
+
+test('a discovery result cannot accept a bound account proof',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect();
+ const {discoveryAction}=await import('../src/hotel/discovery-protocol.js');
+ const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
+ const request={source:'marriott' as const,profile:'synthetic',action:discoveryAction,step:'entry'} as const;
+ const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const command=await incoming;
+ send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:{...emptyDiscovery(request,'permission-required'),proof},cleanupComplete:true});
+ await rejected(answer,'invalid-response');
+});

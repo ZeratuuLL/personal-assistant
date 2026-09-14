@@ -1,3 +1,5 @@
+import {hotelDiscoveryPage,type HotelEntryPageResult} from './discovery-page.js';
+import {discoveryEntries,type HotelDiscoverySource} from './discovery-protocol.js';
 import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from './native-account.js';
 import {hiltonObservationPage} from './observation-page.js';
 import type {HiltonObservationPageResult,HiltonObservationStay} from './observation-protocol.js';
@@ -16,6 +18,11 @@ export interface HotelBrowserApi {
  scripting:{executeScript<T>(options:{target:{tabId:number;documentIds?:string[]};injectImmediately:true;world:'MAIN'|'ISOLATED';func:(...args:any[])=>T|Promise<T>;args:any[]}):Promise<{result?:T;documentId?:string}[]>};
  runtime:{id:string;getURL(path:string):string;onMessage:{addListener(callback:HotelMessageListener):void;removeListener(callback:HotelMessageListener):void}};
 }
+export function hotelEntryDocument(source:HotelDiscoverySource):'ready'|'loading'|'untrusted' {
+ const origin=source==='marriott'?'https://www.marriott.com':source==='hyatt'?'https://www.hyatt.com':null;
+ if(!origin||location.origin!==origin)return 'untrusted';
+ return document.readyState==='interactive'||document.readyState==='complete'?'ready':'loading';
+}
 export class HotelFlowError extends Error {constructor(readonly reason:HotelBrowserFailure,readonly stage?:HotelAccountStage){super(reason);}}
 export function hotelPause(ms:number,signal:AbortSignal):Promise<void>{return hotelBounded(new Promise(resolve=>setTimeout(resolve,ms)),ms+1000,signal);}
 export async function hotelBounded<T>(operation:Promise<T>,ms:number,signal?:AbortSignal):Promise<T>{
@@ -31,17 +38,17 @@ export class HotelTabs {
  private readonly nativeDocuments=new Set<string>();
  private humanNativeChecks=0;
  private readonly created=(tab:HotelTab)=>{if(Number.isInteger(tab.id)&&this.owned.has(tab.openerTabId??-1)){this.owned.add(tab.id!);if(this.closing)void this.api.tabs.remove(tab.id!).catch(()=>{});}};
- constructor(readonly api:HotelBrowserApi,readonly signal:AbortSignal){api.tabs.onCreated.addListener(this.created);}
+ constructor(readonly api:HotelBrowserApi,readonly signal:AbortSignal,readonly entrySource:'hilton'|HotelDiscoverySource='hilton'){api.tabs.onCreated.addListener(this.created);}
  async initialize():Promise<void>{
   this.check();
-  if(!await hotelBounded(this.api.permissions.contains({permissions:['scripting'],origins:['https://www.hilton.com/*']}),5000,this.signal))throw new HotelFlowError('permission-required');
+  if(!await hotelBounded(this.api.permissions.contains({permissions:['scripting'],origins:[this.entrySource==='hilton'?'https://www.hilton.com/*':new URL(discoveryEntries[this.entrySource]).origin+'/*']}),5000,this.signal))throw new HotelFlowError('permission-required');
   const normal=(await hotelBounded(this.api.windows.getAll({windowTypes:['normal']}),5000,this.signal)).find(window=>window.type==='normal'&&Number.isInteger(window.id));
   if(!normal)throw new HotelFlowError('browser-required');this.windowId=normal.id;
  }
  check():void{if(this.signal.aborted||this.closing)throw new HotelFlowError('cancelled');}
  async open(kind:'home'|'confirmation',nonce?:string):Promise<number>{
   this.check();if(this.windowId===undefined)throw new HotelFlowError('browser-required');
-  if(kind==='confirmation'&&!/^[a-f0-9]{64}$/.test(nonce??''))throw new HotelFlowError('site-changed');
+  if(kind==='confirmation'&&(this.entrySource!=='hilton'||!/^[a-f0-9]{64}$/.test(nonce??'')))throw new HotelFlowError('site-changed');
   // Register a blank tab before it can create any opener descendants.
   const opening=this.api.tabs.create({windowId:this.windowId,url:'about:blank',active:false}).then(async tab=>{
    if(!Number.isInteger(tab.id))throw new HotelFlowError('browser-required');
@@ -54,6 +61,10 @@ export class HotelTabs {
  }
  async navigate(id:number,kind:'home'|'login'|'search-entry'):Promise<void>{
   this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');
+  if(this.entrySource!=='hilton'){
+   if(kind!=='home')throw new HotelFlowError('site-changed');
+   await hotelBounded(this.api.tabs.update(id,{url:discoveryEntries[this.entrySource]}),5000,this.signal);return;
+  }
   if(kind==='login'){
    const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
    let current:URL|undefined;try{current=new URL(tab.url??'');}catch{}
@@ -62,10 +73,10 @@ export class HotelTabs {
   }
   await hotelBounded(this.api.tabs.update(id,{url:kind==='home'?hiltonHomeURL:kind==='login'?hiltonLoginURL:'https://www.hilton.com/en/locations/usa/florida/miami/'}),5000,this.signal);
  }
- async confirmation(id:number,nonce:string):Promise<void>{this.check();if(!this.owned.has(id)||!/^[a-f0-9]{64}$/.test(nonce))throw new HotelFlowError('site-changed');await hotelBounded(this.api.tabs.update(id,{url:this.api.runtime.getURL('connect.html')+'?nonce='+nonce}),5000,this.signal);await this.show(id);}
- async show(id:number):Promise<void>{this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();if(!Number.isInteger(tab.windowId))throw new HotelFlowError('cancelled');await hotelBounded(this.api.tabs.update(id,{active:true}),5000,this.signal);this.check();await hotelBounded(this.api.windows.update(tab.windowId!,{focused:true}),5000,this.signal);}
+ async confirmation(id:number,nonce:string):Promise<void>{this.check();if(this.entrySource!=='hilton'||!this.owned.has(id)||!/^[a-f0-9]{64}$/.test(nonce))throw new HotelFlowError('site-changed');await hotelBounded(this.api.tabs.update(id,{url:this.api.runtime.getURL('connect.html')+'?nonce='+nonce}),5000,this.signal);await this.show(id);}
+ async show(id:number):Promise<void>{this.check();if(this.entrySource!=='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();if(!Number.isInteger(tab.windowId))throw new HotelFlowError('cancelled');await hotelBounded(this.api.tabs.update(id,{active:true}),5000,this.signal);this.check();await hotelBounded(this.api.windows.update(tab.windowId!,{focused:true}),5000,this.signal);}
  async inspect(id:number,options:{human?:boolean}={}):Promise<HiltonInspection>{
-  this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');
+  this.check();if(this.entrySource!=='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');
   let tab:HotelTab;try{tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);}catch(error){if(error instanceof HotelFlowError)throw error;throw new HotelFlowError('cancelled');}
   if(tab.pendingUrl||tab.url==='about:blank'||(!tab.url&&tab.status!=='complete'))return {state:'pending',stage:'document-changing'};
   if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
@@ -126,7 +137,7 @@ export class HotelTabs {
  }
  // Observation-only document pinning; no generic script/navigation primitive.
  async searchDocument(id:number,expected?:string):Promise<string>{
-  this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');
+  this.check();if(this.entrySource!=='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');
   const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
   let url:URL;try{url=new URL(tab.url??'');}catch{throw new HotelFlowError('site-changed');}
   if(tab.pendingUrl||url.origin!=='https://www.hilton.com'||!['/en/locations/usa/florida/miami/','/en/search/'].includes(url.pathname))throw new HotelFlowError('site-changed');
@@ -142,6 +153,26 @@ export class HotelTabs {
    if(found.length!==1||found[0]?.documentId!==documentId||!found[0]?.result)return {outcome:'capture-unavailable',evidence:null};
    await this.searchDocument(id,documentId);return found[0].result;
   }catch(error){if(error instanceof HotelFlowError&&['cancelled','timeout'].includes(error.reason))throw error;return {outcome:'capture-unavailable',evidence:null};}
+ }
+ async discoverEntry(id:number):Promise<HotelEntryPageResult>{
+  this.check();if(this.entrySource==='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');
+  const pending:HotelEntryPageResult={state:'pending',evidence:null};
+  const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(tab.pendingUrl||tab.url==='about:blank'||(!tab.url&&tab.status!=='complete'))return pending;
+  if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
+  let origin='';try{origin=new URL(tab.url??'').origin;}catch{}
+  if(origin!==new URL(discoveryEntries[this.entrySource]).origin)throw new HotelFlowError('site-changed');
+  const found=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id},injectImmediately:true,world:'ISOLATED',func:hotelEntryDocument,args:[this.entrySource]}),2500,this.signal);
+  const doc=found.length===1?found[0]:undefined;
+  if(!doc?.documentId||!['ready','loading'].includes(doc.result??''))throw new HotelFlowError('site-changed');
+  if(doc.result==='loading')return pending;
+  const read=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[doc.documentId]},injectImmediately:true,world:'ISOLATED',func:hotelDiscoveryPage,args:[this.entrySource]}),4000,this.signal);
+  this.check();if(read.length!==1||read[0]?.documentId!==doc.documentId||!read[0].result)throw new HotelFlowError('site-changed');
+  const current=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(current.pendingUrl||current.url!==tab.url)return pending;
+  const final=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[doc.documentId]},injectImmediately:true,world:'ISOLATED',func:hotelEntryDocument,args:[this.entrySource]}),2500,this.signal);
+  if(final.length!==1||final[0]?.documentId!==doc.documentId||final[0].result!=='ready')return pending;
+  return read[0].result;
  }
  async close():Promise<boolean>{
   this.closing=true;

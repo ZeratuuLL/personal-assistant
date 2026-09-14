@@ -2027,3 +2027,10 @@ of forcing providers into IHG purchase records. Codex selected the24KiB bound an
 Hyatt homepage from the reviewed alternatives. Remaining uncertainty is actual
 Marriott/Hyatt entry and native room-rate contracts, plus Hilton's failed phase;
 these are the first implementation observations, not fabricated parser contracts.
+
+Implementation review clarification for revision3.5-four-source-pricing-r2:
+site access is available from the Hotels extension icon using fixed optional-origin
+grants. Discovery reports `entry-unrecognized` with null evidence/nonzero exit when
+controls, relevant links and static scripts are all empty. Empty metadata is neither
+a useful discovery result nor evidence of refusal. Existing strict operation
+deadlines remain enforced even if a result arrives after expiry.

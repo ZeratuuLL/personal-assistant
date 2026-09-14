@@ -8,5 +8,5 @@ fs.mkdirSync(output,{recursive:true});
 await build({entryPoints:[path.join(directory,'src/hotel/worker.ts')],outfile:path.join(output,'worker.js'),bundle:true,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'});
 fs.copyFileSync(path.join(directory,'manifest.hotel.json'),path.join(output,'manifest.json'));
 for(const name of ['reload.html','reload.js'])fs.copyFileSync(path.join(directory,'assets',name),path.join(output,name));
-for(const name of ['connect.html','connect.js'])fs.copyFileSync(path.join(directory,'assets/hotel',name),path.join(output,name));
+for(const name of ['connect.html','connect.js','sites.html','sites.js'])fs.copyFileSync(path.join(directory,'assets/hotel',name),path.join(output,name));
 console.log('Hotel browser extension built.');
