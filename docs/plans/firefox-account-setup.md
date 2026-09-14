@@ -1813,3 +1813,47 @@ reports validated under both profile locks without profile writes or content
 logging. The original observations and backups remain unchanged. Collection resumed
 at the next United Firefox position; its ordinary tool reached human verification.
 No new product code or public tool behavior is introduced by this control repair.
+
+### L2 repeated-cohort outcome and recheck
+
+Status: the P1r7 cohort processed all72maximum positions:22attempted,1unattempted
+infrastructure gap,49not-run,0unresolved. All18Delta Chrome calls completed with
+fares; two one-way calls required automatic credential recovery without a human
+prompt. Delta Firefox completed one warm search, then its human window expired;
+United's human windows expired in both browsers. No failed/absent call is counted
+as a successful search or silently replaced.
+
+| Delta Chrome category | Warm sample count | Mean seconds | Range seconds |
+| --- | ---: | ---: | ---: |
+| One-way, pooled S1/S2 | 4 of6attempts | 73.416 | 49.809–98.492 |
+| Round-trip candidates, pooled S3/S4 | 6 of6 | 53.301 | 30.831–62.769 |
+| Selected returns, pooled S3/S4 | 6 of6 | 46.812 | 45.814–47.681 |
+| Initial plus selected return, active tool time | 6workflows | 100.113 | 76.645–109.828 |
+
+The two recovery calls took162.236 and172.481seconds in full and are excluded
+from warm means. All six return/workflow samples are conditional and unpaired
+because their Firefox initial counterpart was unavailable. The lone Firefox warm
+result is17.277seconds. There are zero matched warm pairs; no comparative average
+or Firefox advantage is supported. Per-kind means pool two scenarios; the
+one-way warm set contains repetitions2–3 only. Three repetitions and recorded
+background hotel activity/uncertain device-lock intervals limit generalization.
+The cohort aligned search deadlines and account observation for measurement, so
+these are not production Chrome latency figures.
+
+Claude independently recomputed the redacted timing table's arithmetic, coverage
+and classifications and approved these bounded claims. Raw-log transmission was
+rejected by automatic approval review for possible profile/travel disclosure;
+this review therefore does not independently establish private-log provenance.
+Root retained and checked the actual rows/cleanup/diagnostics locally. One review
+sentence incorrectly implied the73.416-second mean included recovery; Claude
+retracted it. That mean contains only warm calls; comparison fails because the
+scenario/repetition coverage does not overlap, not because recovery is included.
+
+Normal Chrome0.6.80 and Firefox0.7.4 bundles were restored with fresh connections
+and unchanged protected metadata, selectors, shared worker and helper. Separate
+morning ordinary Delta and United Firefox searches completed after renewed account
+verification; they are outside this cohort. A new identified follow-up cohort may
+repeat the same L2r2/L2r2a schedule and rules using the approved guard. Keep all
+prior results and coverage gaps; do not rewrite the original cohort or combine
+unmatched observations into a comparative mean. No product or policy change is
+introduced by this recheck.
