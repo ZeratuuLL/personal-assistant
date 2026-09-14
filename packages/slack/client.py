@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import secrets
 import sys
-import tempfile
 import time
 from urllib.parse import parse_qs, urlsplit
 import webbrowser
@@ -21,51 +20,24 @@ from mcp.client.auth import OAuthClientProvider
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
-ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / '.data' / 'slack'
+from packages.slack.storage import DATA, SlackError, connection_directory, validate_config
+from packages.device_state.files import private_directory, read_json, write_json
 DEPENDENCY = json.loads(Path(__file__).with_name('dependency.json').read_text())
 ENDPOINT = DEPENDENCY['url']
 SCOPES = DEPENDENCY['scopes']
 DEFAULT_CALLBACK = 'http://127.0.0.1:3119/callback/slack'
 
 
-class SlackError(Exception):
-    pass
-
-
 def private_write(path, data):
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if path.parent.is_symlink() or path.is_symlink():
-        raise SlackError('Slack private files must not be symlinks.')
-    os.chmod(path.parent, 0o700)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.pending-')
-    try:
-        with os.fdopen(descriptor, 'w') as stream:
-            os.fchmod(stream.fileno(), 0o600)
-            json.dump(data, stream, indent=2)
-            stream.write('\n')
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-
-
-def validate_config(config):
-    if not isinstance(config, dict) or not isinstance(config.get('client_id'), str) or not re.fullmatch(r'[0-9]+\.[0-9]+', config['client_id']):
-        raise SlackError('A Slack client ID is required, not a client secret or token.')
-    callback = urlsplit(config.get('redirect_uri', ''))
-    if (callback.scheme != 'http' or callback.hostname != '127.0.0.1'
-            or not callback.port or not callback.path.startswith('/callback/')
-            or callback.query or callback.fragment or callback.username or callback.password):
-        raise SlackError('Use a fixed loopback callback: http://127.0.0.1:PORT/callback/NAME.')
-    return config
+    private_directory(path.parent)
+    write_json(path, data)
 
 
 def load_config(directory=DATA):
     path = directory / 'config.json'
     if not path.exists():
         raise SlackError('Slack setup is incomplete. Guide the user to create or choose an approved Slack app, then run ./bin/slack configure --client-id ID. See skills/slack/references/setup.md.')
-    return validate_config(json.loads(path.read_text()))
+    return validate_config(read_json(path))
 
 
 class Store:
@@ -77,7 +49,7 @@ class Store:
         path = self.directory / 'tokens.json'
         if self.force_login or not path.exists():
             return None
-        saved = json.loads(path.read_text())
+        saved = read_json(path)
         if saved.get('client_id') != self.config['client_id']:
             raise SlackError('Saved Slack credentials belong to another app; preserve them and resolve the intended connection.')
         self.expires_at = saved.get('expires_at')
@@ -212,34 +184,30 @@ class Callback:
 
 @asynccontextmanager
 async def session(interactive=False, force_login=False, directory=DATA):
-    config = load_config(directory)
-    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = FileLock(directory / 'connection.lock', timeout=0)
-    try:
-        lock.acquire()
-    except Timeout as error:
-        raise SlackError('Another agent is using this Slack connection. Retry after that operation finishes.') from error
-    callback = Callback(config, interactive)
-    try:
-        store = Store(directory, config, force_login)
-        auth = OAuth(
-            server_url=ENDPOINT, storage=store,
-            client_metadata=OAuthClientMetadata(
-                client_name='Personal Assistant', redirect_uris=[config['redirect_uri']],
-                grant_types=['authorization_code', 'refresh_token'], response_types=['code'],
-                token_endpoint_auth_method='none', scope=' '.join(SCOPES)),
-            redirect_handler=callback.redirect, callback_handler=callback.receive,
-        )
-        async with httpx.AsyncClient(auth=auth, timeout=60) as http:
-            async with streamable_http_client(ENDPOINT, http_client=http) as (read, write, _):
-                async with ClientSession(read, write) as connected:
-                    await connected.initialize()
-                    # SDK auth retries include 403 responses. Never replay content operations.
-                    auth.allow_reauthorization = False
-                    yield connected
-    finally:
-        await callback.close()
-        lock.release()
+    with connection_directory(directory) as selected:
+        directory = selected
+        config = load_config(directory)
+        callback = Callback(config, interactive)
+        try:
+            store = Store(directory, config, force_login)
+            auth = OAuth(
+                server_url=ENDPOINT, storage=store,
+                client_metadata=OAuthClientMetadata(
+                    client_name='Personal Assistant', redirect_uris=[config['redirect_uri']],
+                    grant_types=['authorization_code', 'refresh_token'], response_types=['code'],
+                    token_endpoint_auth_method='none', scope=' '.join(SCOPES)),
+                redirect_handler=callback.redirect, callback_handler=callback.receive,
+            )
+            async with httpx.AsyncClient(auth=auth, timeout=60) as http:
+                async with streamable_http_client(ENDPOINT, http_client=http) as (read, write, _):
+                    async with ClientSession(read, write) as connected:
+                        await connected.initialize()
+                        # SDK auth retries include 403 responses. Never replay content operations.
+                        auth.allow_reauthorization = False
+                        yield connected
+        finally:
+            await callback.close()
+
 
 
 async def list_tools(interactive=False, force_login=False):
@@ -295,10 +263,11 @@ async def serve():
 
 def configure(client_id, redirect_uri):
     config = validate_config({'client_id': client_id, 'redirect_uri': redirect_uri})
-    if (DATA / 'config.json').exists() and load_config() != config:
-        raise SlackError('Different Slack settings already exist in this checkout. Preserve them and resolve the intended app before replacing them.')
-    private_write(DATA / 'config.json', config)
-    print('Slack app settings saved in .data/slack/config.json. Register Redirect URL: ' + redirect_uri)
+    with connection_directory() as directory:
+        if (directory / 'config.json').exists() and load_config(directory) != config:
+            raise SlackError('Different Slack settings already exist on this device. Preserve them and resolve the intended app before replacing them.')
+        private_write(directory / 'config.json', config)
+    print('Slack app settings saved on this device. Register Redirect URL: ' + redirect_uri)
 
 
 def main():
@@ -314,14 +283,18 @@ def main():
         if args.action == 'configure':
             configure(args.client_id, args.redirect_uri)
         elif args.action == 'status':
-            if not (DATA / 'config.json').exists():
-                print(json.dumps({'configured': False, 'saved_credentials': False, 'live_access_verified': False, 'next_step': 'configure'}))
-                return 0
-            config = load_config()
-            print(json.dumps({'configured': True, 'redirect_uri': config['redirect_uri'],
-                              'saved_credentials': (DATA / 'tokens.json').exists(), 'live_access_verified': False}))
+            with connection_directory() as directory:
+                if not (directory / 'config.json').exists():
+                    print(json.dumps({'configured': False, 'saved_credentials': False, 'live_access_verified': False,
+                                      'next_step': 'configure', 'storage': 'device', 'directory': str(directory)}))
+                    return 0
+                config = load_config(directory)
+                print(json.dumps({'configured': True, 'redirect_uri': config['redirect_uri'],
+                                  'saved_credentials': (directory / 'tokens.json').exists(),
+                                  'live_access_verified': False, 'storage': 'device', 'directory': str(directory)}))
         elif args.action == 'manifest':
-            callback = load_config()['redirect_uri'] if (DATA / 'config.json').exists() else DEFAULT_CALLBACK
+            with connection_directory() as directory:
+                callback = load_config(directory)['redirect_uri'] if (directory / 'config.json').exists() else DEFAULT_CALLBACK
             print(json.dumps({'display_information': {'name': 'Personal Assistant'},
                 'oauth_config': {'redirect_urls': [callback], 'scopes': {'user': SCOPES}, 'pkce_enabled': True},
                 'settings': {'is_mcp_enabled': True}}, indent=2))
@@ -341,7 +314,7 @@ def main():
             if args.action == 'tools':
                 print(json.dumps([tool.model_dump(mode='json', exclude_none=True) for tool in tools]))
             else:
-                print(f'Slack MCP access verified; {len(tools)} tools available. Credentials belong to this checkout, not an agent framework.')
+                print(f'Slack MCP access verified; {len(tools)} tools available. The saved connection is shared across this device’s checkouts.')
         return 0
     except KeyboardInterrupt:
         print('Slack sign-in cancelled; saved files were preserved.', file=sys.stderr)

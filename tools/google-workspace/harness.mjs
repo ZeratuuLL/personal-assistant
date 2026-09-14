@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const scopes = [
@@ -44,7 +44,28 @@ export async function ensureReady({ inspect, login }) {
 const toolDir = dirname(fileURLToPath(import.meta.url));
 const binary = join(toolDir, 'node_modules', '.bin', 'gws');
 
+export function configurationDirectory() {
+  const directory = process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR || join(homedir(), '.config', 'gws');
+  if (!isAbsolute(directory)) throw new Error('GOOGLE_DEVICE_STORAGE: Use an absolute configuration directory outside Git checkouts.');
+  let existing = directory;
+  while (!existsSync(existing)) {
+    if (lstatSync(existing, {throwIfNoEntry: false})?.isSymbolicLink())
+      throw new Error('GOOGLE_DEVICE_STORAGE: Resolve the broken storage symlink before using saved credentials.');
+    existing = dirname(existing);
+  }
+  let current = realpathSync(existing);
+  while (true) {
+    if (lstatSync(join(current, '.git'), {throwIfNoEntry: false}))
+      throw new Error('GOOGLE_DEVICE_STORAGE: Saved Google credentials must live outside Git checkouts. Preserve existing files and choose a device directory.');
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return directory;
+}
+
 function invoke(args, capture = false) {
+  configurationDirectory();
   const result = spawnSync(binary, args, {
     stdio: capture ? ['inherit', 'pipe', 'inherit'] : 'inherit',
     encoding: 'utf8',
@@ -68,7 +89,7 @@ function importClient(path) {
   if (!client?.client_id || !client?.client_secret) {
     throw new Error('Expected a Desktop app OAuth client JSON. No credentials were written.');
   }
-  const configDir = process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR || join(homedir(), '.config', 'gws');
+  const configDir = configurationDirectory();
   const destination = join(configDir, 'client_secret.json');
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
   try {
@@ -99,6 +120,7 @@ async function ready() {
 }
 
 export async function main(args) {
+  configurationDirectory();
   installIfMissing();
   if (args[0] === '--ensure-setup') {
     if (args.length > 2) throw new Error('Usage: ./bin/google-auth setup [client-json-path]');

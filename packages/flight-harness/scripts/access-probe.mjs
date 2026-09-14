@@ -1,4 +1,5 @@
 import { chromium } from 'playwright-core';
+import { writePrivateCapture } from './private-capture.mjs';
 const browser = await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,chromiumSandbox:true,ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain']});
 try {
  const page=await browser.newPage();
@@ -14,6 +15,6 @@ try {
  console.log('Dates filled');
  const capture=page.waitForResponse(r=>new URL(r.url()).pathname==='/search/results/__data.json',{timeout:45000});
  await page.getByRole('button',{name:'Search flights',exact:true}).click();
- const response=await capture; const body=await response.text(); const fs=await import('node:fs'); fs.writeFileSync('.data/flight-captures/search-stream.txt',body,{mode:0o600}); console.log('Stream captured',response.status(),body.length,'bytes'); await page.getByRole('button',{name:/Passengers/}).first().click(); console.log('Passenger controls',await page.getByRole('dialog').ariaSnapshot().catch(()=> 'No dialog'));
+ const response=await capture; const body=await response.text(); const file=writePrivateCapture(body); console.log('Stream captured',response.status(),body.length,'bytes at',file); await page.getByRole('button',{name:/Passengers/}).first().click(); console.log('Passenger controls',await page.getByRole('dialog').ariaSnapshot().catch(()=> 'No dialog'));
  console.log((await page.locator('main').last().innerText()).slice(0,2500));
 } catch(e) {console.log('Probe failed:',e.name, String(e.message).split('\n')[0]);} finally {await browser.close();}

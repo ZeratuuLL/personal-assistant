@@ -1,0 +1,217 @@
+# Device-local saved state
+
+Revision: D1. Status: jointly agreed; implementation in progress.
+
+## Objective and scope
+
+The user wants saved credentials, authenticated browser profiles, and reusable
+private tool data to belong to the OS user/device, independently of a clone or
+worktree. Defaults should do this automatically; setup may migrate old data.
+Deleting a worktree must not delete a connection. No new user configuration is
+required for an ordinary installation on this Mac.
+
+Slack is the current exception: `packages/slack/client.py` derives its config,
+tokens and connection lock from `.data/slack` in the invoking checkout. Flights,
+the browser bridge, the native credential helper, Maps and Google Workspace
+already have device-local defaults. Flight migration deliberately preserves old
+profiles; these and cleanup backups still need relocation outside checkouts.
+
+Change Slack's location, migration, locking and documentation. Add a small
+maintenance interface and setup integration. Guard the Google Workspace config
+override against checkout-local storage, and relocate the development flight
+capture default. Preserve existing provider APIs, credential formats, scope and
+consent. Do not modify other active worktrees, provider sessions, the native
+helper, Maps Keychain code, or already-correct live profile locations.
+
+Build outputs, dependencies, synthetic fixtures and task-selected output
+artifacts are not reusable authentication state and may remain checkout-local.
+Multiple independently selected Slack accounts are outside this change; conflicts
+must be explicit rather than silently selecting another account.
+
+## Storage policy and inventory
+
+- macOS application data: `~/Library/Application Support/Personal Assistant/`.
+  Slack settings, OAuth tokens and locks use its `slack/` child; private retained
+  originals use its `archives/` child. Linux/Windows Slack defaults follow the
+  existing browser bridge's XDG/LocalAppData conventions.
+- Slack keeps its existing JSON token format, owner-only directories (0700) and
+  files (0600). This is an explicit exception to the README's general Keychain
+  recommendation, preserving the existing Slack contract for this location-only
+  request. Keychain can store structured data; inability to do so is not the
+  reason for this choice. No new plaintext exposure is introduced.
+- Flight browser profiles/caches, browser bridge state and native signing/helper
+  state remain in their existing application-data locations. Airline passwords
+  and the Maps API key remain in their existing Keychain namespaces.
+- Google Workspace retains its provider-managed user credential store and format.
+  Reject a configured storage override inside any Git checkout before launching
+  the provider or importing a client. Do not merely guard client import.
+- New state and archive paths must be absolute, outside any Git checkout (including
+  linked worktrees and resolved symlink targets), owned by the OS user, and real
+  directories. Reject symlinks in the managed subtree, foreign ownership and
+  unexpected file types. Missing private directories are created safely.
+- The development flight response capture uses an owner-only, unique device-local
+  diagnostic file; it must not write new raw responses into `.data`.
+
+## Slack discovery, transaction and locking
+
+1. One stable device `slack/connection.lock` serializes migration, configuration,
+   status, token reads/writes and each authenticated operation, including refresh.
+   A stdio server holds it per operation, not for its entire lifetime. Preserve
+   the existing injected-directory interface for isolated tests.
+2. Discover only the invoking checkout and the conventional main checkout derived
+   from `git rev-parse --path-format=absolute --git-common-dir`. Validate the common
+   directory is a real `.git` directory and deduplicate roots. An explicit old
+   checkout may be supplied to the migration maintenance command for unrelated
+   clones. Never scan arbitrary device directories or mutate unrelated worktrees.
+3. Under the device lock, acquire every discovered legacy `connection.lock` in
+   stable sorted order before reading/classifying candidate contents. Keep these
+   legacy lock files and their inodes in place. Busy locks return an actionable
+   error; no stale-lock eviction.
+4. Validate all candidates and device config/token bindings before mutation.
+   Different app/callback settings or different nonempty token records are a hard
+   migration conflict, even for the same Slack app. Do not choose main, newest
+   timestamp, or first writer. Identical candidates may be consolidated; a
+   config-only source may accompany an otherwise matching connection. A saved
+   token must belong to its config's client ID. Malformed/partial ambiguous state
+   stops safely rather than requesting new consent.
+5. Archive original private files outside the checkout, verify the copied bytes,
+   then install the device config/token. A private journal is written *before*
+   modifying device files and records the source, archive, expected hashes, and
+   allowed target state. Every ordinary operation recovers/validates a pending
+   transaction before using credentials. A per-file rename without a journal is
+   insufficient: a crash between config and token publication must be recoverable.
+6. After destination verification, persist a receipt of the original source
+   hashes, then remove only unchanged, verified source files. Retain unrelated
+   files unless separately archived; private argument/request files may be
+   archived as well. Leave a nonsecret migration notice and the stable legacy
+   lock. Never delete a changed source or overwrite unexpected device contents.
+7. Receipts let cleanup resume after a later legitimate token rotation: compare
+   stale source files with recorded migration hashes, not the current device
+   token. Never import those stale files again. Partial source deletion and
+   interrupted destination installation must be retryable; conflicts preserve
+   originals/archives and produce a safe error.
+8. No unlocked config-exists shortcut may bypass pending transaction recovery or
+   explicit legacy conflict checks. Only static Git common-directory/root path
+   resolution may be cached within a process. Pending-journal recovery and legacy
+   content classification are re-evaluated under the device lock on every
+   operation, including every request in a long-lived `bin/slack serve` process.
+
+All source-derived errors are sanitized. Never print tokens, OAuth parameters,
+raw JSON exceptions, account contents, or secret hashes. Status distinguishes
+saved configuration from live access and reports the device location.
+
+## Maintenance, setup and legacy browser archives
+
+Provide `bin/device-state status`, `migrate-slack [--from OLD_CHECKOUT]`, and
+`archive-legacy [--from OLD_CHECKOUT]`. Help and output are short, stable and
+actionable. Default roots are current+main as above; the archive action is
+separate so an ordinary Slack operation never relocates browser profiles.
+
+`npm run setup` calls Slack preparation after locked Python dependencies are ready.
+Ordinary Slack operations also prepare their device store, so running setup is
+not a prerequisite for the default. A missing connection retains the existing
+setup guidance; migration reuses existing consent.
+
+Archive only known legacy `.data/browser-profiles`, `.data/browser-profile-backups`,
+and `.data/cleanup-backups` private data under selected roots. Move individual
+stopped source/profile directories while holding their existing profile flocks;
+leave stable `.locks` files in place. Refuse active flock owners, Chrome
+`SingletonLock`, unversioned `.harness-lock`, unsafe links, or ambiguous types.
+Preflight retained backups for those same live-state hazards before relocation.
+Preserve original bytes under unique private external archive paths. Never
+import them over live device profiles or delete existing device data. Report
+busy/unhandled items explicitly; partial progress must be resumable and cannot
+be reported as complete. Cross-filesystem moves need verified private staging
+before deleting a source; a same-filesystem rename is preferred.
+
+This task includes safe relocation of the previously preserved cleanup backup
+and dormant main-checkout originals after fixture verification, using the new
+maintenance interface. Read file metadata or process/lock state as needed, never
+print private file contents. Main remains unmodified source-wise; older code
+must not be used to create a second Slack login after the one-way migration.
+
+## Implementation sequence
+
+1. Agree D1 between Codex and Claude and persist this reference before source edits.
+2. Implement private paths, Slack storage/migration and shared locking; update the
+   ordinary CLI and focused regression tests.
+3. Add the separate maintenance/archive action and setup integration, provider
+   path guard, diagnostic location, and user/developer docs.
+4. Run focused failure/recovery tests and repository checks. Independently review
+   the actual diff against this spec with Claude; resolve/review corrections.
+5. Perform controlled device migration and fresh-agent ordinary-interface
+   acceptance. Keep actual credentials and raw logs outside Git. Record outcomes
+   and any remaining limits here before declaring completion.
+
+## Acceptance and verification
+
+- Two linked worktrees find the same device connection, including first migration
+  from main; deleting either disposable checkout leaves saved state usable.
+- A fresh unrelated clone reuses the populated device connection without copying
+  private files or asking for consent again.
+- Shared locking prevents simultaneous migration/configuration/refresh; legacy
+  lock inodes survive, busy profiles/clients remain untouched.
+- Migration is idempotent. Test interruption before/after every publication and
+  cleanup phase, malformed/partial files, write failures, symlinks, permissions,
+  distinct apps and same-app/different-token candidates.
+- After migration/receipt, rotate the device token then resume cleanup of an
+  unchanged old source: preserve the rotated token. Unexpected source changes
+  or destination changes fail without loss.
+- Archives and diagnostics are outside checkout and private; source removal only
+  follows verification. Active live profile contents remain unchanged.
+- Google Workspace rejects in-checkout overrides, including symlink targets,
+  before subprocess launch; its existing readiness and replay behavior still pass.
+- Fresh subagent uses the documented Slack skill and ordinary CLI for a realistic
+  read-only task with real provider data. Separate fixture tests establish failure
+  recovery; simulated credentials do not count as live acceptance. A clear actual
+  login-required fallback is reported as such, not as successful saved-login reuse.
+- Fresh subagent uses the documented maintenance status/action interface to verify
+  the migration outcome without implementation hints or private file reads.
+
+Commands: `uv run --frozen python -m unittest discover -s packages/slack -p 'test_*.py'`,
+maintenance tests as added, `node --test tools/google-workspace/harness.test.mjs`,
+`npm run check`, `npm run build:browser-extension`, `npm test`. No provider writes,
+messages, new consent, sign-outs or profile resets for tests.
+
+## Alternatives, risks and recovery
+
+Rejected: keeping legacy secret copies inside worktrees; default-only migration
+that misses main from a new worktree; first-writer/newest-token selection; per-file
+publication without recovery; changing the already-working Maps/native vault.
+Existing private Slack JSON was chosen over a new Keychain backend to keep this
+request focused on device ownership and preserve the provider's working format.
+
+An older checkout still runs older code. Real promotion removes its local config;
+use the updated code after migration. Archives preserve recovery data, but do not
+restore an old refresh token after a provider has rotated it. Busy or conflicting
+state is an actionable limitation, never permission to delete or reset it. No
+automatic browser authentication or session-lifetime guarantee is part of this fix.
+
+## Joint review record
+
+- Codex: explicitly supports D1 as written. Investigated current code and metadata;
+  identified main-discovery, stale-token, legacy-copy and lock-inode failures.
+- Claude: independent investigation and three review rounds completed. Explicitly
+  aligned on D1 with one requested wording correction limiting caching to static
+  root resolution. That correction is incorporated in item 8 above. Agreed the
+  location-only Slack format, bounded main discovery, external archives, explicit
+  conflicts, stable locks, receipts and per-operation recovery/classification.
+- Resolution: same-app/different-token state is a hard conflict; no human decision
+  is required to choose that preservation policy. Config-exists shortcuts cannot
+  skip migration recovery/conflict checks. Journal precedes device publication.
+- Implementation, test, fresh-consumer and final review results: pending.
+
+## Implementation verification
+
+Initial implementation is complete; independent code review and live acceptance
+are pending. Slack/storage regression tests: 29 passed. Browser archive tests:
+6 passed. Google Workspace launcher tests: 11 passed. TypeScript check passed.
+After building the browser extension, repository tests passed: 300 passed,
+89 optional browser/live fixtures skipped, zero failures. The first restricted
+repository-test run could not open localhost test servers; rerunning with local
+server permissions passed. No real saved state has been migrated at this point.
+
+Additional recovery coverage: a different clone can complete a recorded pending
+migration even if the initiating checkout was subsequently deleted. Recovery
+follows only the private transaction journal's validated source and archive,
+reacquires source locks when present, and never searches arbitrary directories.

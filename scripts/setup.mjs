@@ -83,6 +83,7 @@ async function main(argv) {
     }
     await run('Install JavaScript dependencies', 'npm', ['ci']);
     await run('Install Python environment with uv', 'uv', ['sync','--frozen']);
+    await run('Prepare device-local saved connections', 'uv', ['run','--frozen','python','-m','packages.device_state.cli','migrate-slack']);
     await run('Build browser extension', node, [path.join(repository, 'packages/browser-extension/build.mjs')]);
     if (credentials) {
       console.log('First device setup may require macOS approval for “Personal Assistant Local Code Signing”. Enter any Mac password only in the macOS dialog.');

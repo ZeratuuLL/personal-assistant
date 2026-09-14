@@ -1,15 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ensureReady, scopes } from './harness.mjs';
+import { ensureReady, scopes, configurationDirectory } from './harness.mjs';
 
 const saved = {
   auth_method: 'oauth2', client_config_exists: true,
   encryption_valid: true, has_refresh_token: true, scopes,
 };
+
+test('Google configuration overrides cannot store credentials inside linked or symlinked checkouts', t => {
+  const root=mkdtempSync(join(tmpdir(),'gws-device-path-'));
+  const original=process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR;
+  t.after(()=>{
+    if(original===undefined)delete process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR;
+    else process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR=original;
+    rmSync(root,{recursive:true,force:true});
+  });
+  const checkout=join(root,'checkout');mkdirSync(checkout);writeFileSync(join(checkout,'.git'),'gitdir: fixture');
+  const link=join(root,'linked');symlinkSync(checkout,link);
+  for(const target of [join(checkout,'private'),join(link,'private'),'relative-state']){
+    process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR=target;
+    assert.throws(configurationDirectory,/GOOGLE_DEVICE_STORAGE/);
+  }
+  process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR=join(root,'device','gws');
+  assert.equal(configurationDirectory(),join(root,'device','gws'));
+});
 
 test('saved refresh token is reused even when the access token expired', async () => {
   await ensureReady({
@@ -62,10 +80,21 @@ if (args[0] === 'auth' && args[1] === 'status') console.log(${JSON.stringify(JSO
 else { console.log('operation-result'); process.exitCode = ${result}; }
 `, { mode: 0o700 });
   return {
-    run: args => spawnSync(process.execPath, [join(root, 'harness.mjs'), ...args], { encoding: 'utf8' }),
-    calls: () => readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)),
+    run: (args, env = process.env) => spawnSync(process.execPath, [join(root, 'harness.mjs'), ...args], { encoding: 'utf8', env }),
+    calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
   };
 }
+
+test('unsafe config override blocks the actual launcher before any provider call', t => {
+  const f=fixture(t);
+  const checkout=mkdtempSync(join(tmpdir(),'gws-unsafe-checkout-'));
+  t.after(()=>rmSync(checkout,{recursive:true,force:true}));
+  writeFileSync(join(checkout,'.git'),'gitdir: fixture');
+  const result=f.run(['auth','status'],{...process.env,GOOGLE_WORKSPACE_CLI_CONFIG_DIR:join(checkout,'saved')});
+  assert.equal(result.status,1);
+  assert.match(result.stderr,/GOOGLE_DEVICE_STORAGE/);
+  assert.deepEqual(f.calls(),[]);
+});
 
 test('ready launcher executes the original command exactly once with intact arguments', t => {
   const f = fixture(t);
