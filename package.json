@@ -7,7 +7,7 @@
     "build": "tsc -p tsconfig.json",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
-    "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts",
+    "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts",
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
     "setup:credentials": "node scripts/setup.mjs --credentials",

@@ -6,7 +6,7 @@ import http from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
 import {binding,exactKeys} from '../../browser-extension/src/protocol.js';
-import {validAccountRequest,validAccountCheck,validAccountResult,validAccountDiagnostic,type AccountDiagnostic,type AccountRequest,type AccountResult,type AccountCheck} from '../../browser-extension/src/account-protocol.js';
+import {validAccountRequest,validAccountCheck,validAccountResultForRequest,validAccountDiagnostic,type AccountDiagnostic,type AccountRequest,type AccountResult,type AccountCheck} from '../../browser-extension/src/account-protocol.js';
 import type {Connection} from '../../browser-extension/src/install.js';
 export class AccountHostError extends Error {
  constructor(readonly reason:'busy'|'connection-required'|'reload-required'|'invalid-response'|'timeout'|'cancelled'){super(reason);}
@@ -20,16 +20,17 @@ export interface AccountHost {
 }
 // The signed worker owns this listener. There is no HTTP API and no relay process
 // between the Keychain helper's stdin pipe and the pinned browser extension.
-export interface AccountHostOptions {prepare?:()=>Promise<void>;firefoxMode?:FirefoxRuntimeMode;onUncleanDisconnect?:()=>void;cleanupTimeoutMs?:number}
+export interface AccountHostOptions {prepare?:()=>Promise<void>;firefoxMode?:FirefoxRuntimeMode;onUncleanDisconnect?:()=>void;cleanupTimeoutMs?:number;routed?:true}
 export async function createAccountHost(connection:Pick<Connection,'port'|'token'|'extensionId'> & {origin?:string},options:AccountHostOptions={}):Promise<AccountHost> {
  if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||!/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new AccountHostError('invalid-response');
  const origin=connection.origin??`chrome-extension://${connection.extensionId}`;
  if(connection.origin&&!/^moz-extension:\/\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(origin))throw new AccountHostError('invalid-response');
  const firefoxMode=connection.origin?(options.firefoxMode??'headed'):undefined;
+ const routed=options.routed===true,requiresCleanup=!!firefoxMode||routed;
  if((options.firefoxMode!==undefined&&!connection.origin)||(firefoxMode!==undefined&&!validFirefoxMode(firefoxMode)))throw new AccountHostError('invalid-response');
  let browser:WebSocket|undefined,closed=false,prepared=false;
  let lastFailure:AccountHostError|undefined;
- let pending:{id:string;source:string;profile:string;action:BrowserRequest['action'];stopReason?:'cancelled'|'timeout';cancel():void;settled:Promise<void>;progress?:()=>void;resolve(value:BrowserResult):void;reject(error:AccountHostError):void}|undefined;
+ let pending:{id:string;source:string;profile:string;action:BrowserRequest['action'];request:BrowserRequest;verificationSeen?:boolean;stopReason?:'cancelled'|'timeout';cancel():void;settled:Promise<void>;progress?:()=>void;resolve(value:BrowserResult):void;reject(error:AccountHostError):void}|undefined;
  const markUnclean=()=>{if(firefoxMode){try{options.onUncleanDisconnect?.();}catch{/* The operation still fails; no cleanup success is reported. */}}};
  const waiters=new Set<{resolve():void;reject(error:AccountHostError):void}>();
  const failure=(reason:AccountHostError['reason'])=>{
@@ -74,14 +75,15 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
     if(r.type==='account-progress'){
      if(current.stopReason)return;
      if(!exactKeys(r,['type','id','source','profile','event'])||r.source!==current.source||r.profile!==current.profile||r.event!=='verification-ready'||!['recover','manual'].includes(current.action)||!current.progress)throw new AccountHostError('invalid-response');
-     const progress=current.progress;current.progress=undefined;progress();return;
+     const progress=current.progress;current.progress=undefined;current.verificationSeen=true;progress();return;
     }
-    if(firefoxMode&&r.type==='account-result'&&r.cleanupComplete!==true)throw new AccountHostError('invalid-response');
-    if(current.stopReason&&exactKeys(r,['type','id','source','profile','ok',...(firefoxMode?['cleanupComplete']:[]),...(r.ok===true?['result']:[])])&&r.type==='account-result'&&r.source===current.source&&r.profile===current.profile){
+    if(requiresCleanup&&r.type==='account-result'&&r.cleanupComplete!==true)throw new AccountHostError('invalid-response');
+    if(current.stopReason&&exactKeys(r,['type','id','source','profile','ok',...(requiresCleanup?['cleanupComplete']:[]),...(r.ok===true?['result']:[])])&&r.type==='account-result'&&r.source===current.source&&r.profile===current.profile){
      pending=undefined;current.reject(new AccountHostError(current.stopReason));return;
     }
-    if(!exactKeys(r,['type','id','source','profile','ok',...(firefoxMode?['cleanupComplete']:[]),...(r.ok===true?['result']:[])])||r.type!=='account-result'||r.source!==current.source||r.profile!==current.profile||r.ok!==true||
-      !(current.action==='delta-dom-search'?validDeltaDomSearchResult(r.result):current.action==='united-search'?validUnitedSearchResult(r.result):current.action==='delta-search'?validDeltaSearchResult(r.result):current.action==='diagnose'?validAccountDiagnostic(r.result):(current.action==='check'||current.action==='manual')?validAccountCheck(r.result):validAccountResult(r.result)))throw new AccountHostError('invalid-response');
+    if(!exactKeys(r,['type','id','source','profile','ok',...(requiresCleanup?['cleanupComplete']:[]),...(r.ok===true?['result']:[])])||r.type!=='account-result'||r.source!==current.source||r.profile!==current.profile||r.ok!==true||
+      !(current.action==='delta-dom-search'?validDeltaDomSearchResult(r.result):current.action==='united-search'?validUnitedSearchResult(r.result):current.action==='delta-search'?validDeltaSearchResult(r.result):current.action==='diagnose'?validAccountDiagnostic(r.result):(current.action==='check'||current.action==='manual')?validAccountCheck(r.result):validAccountResultForRequest(r.result,current.request as AccountRequest)))throw new AccountHostError('invalid-response');
+    if(routed&&current.action==='recover'&&current.verificationSeen&&(r.result as {human?:unknown}).human==='none')throw new AccountHostError('invalid-response');
     pending=undefined;current.resolve(r.result as BrowserResult);
    }catch{markUnclean();pending=undefined;current.reject(new AccountHostError('invalid-response'));ws.terminate();}
   });
@@ -90,7 +92,7 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
  });
  const close=async()=>{
   if(closed)return;
-  if(firefoxMode&&pending){const finishing=pending;finishing.cancel();await finishing.settled;}
+  if(requiresCleanup&&pending){const finishing=pending;finishing.cancel();await finishing.settled;}
   closed=true;failure('cancelled');for(const socket of sockets.clients)socket.terminate();
   await new Promise<void>(resolve=>sockets.close(()=>resolve()));server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));
  };
@@ -112,6 +114,8 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
   run:(request,signal,timeout=75000,onVerificationReady)=>new Promise((resolve,reject)=>{
    if(!validAccountRequest(request)&&!validDeltaSearchRequest(request)&&!validUnitedSearchRequest(request)&&!validDeltaDomSearchRequest(request)){reject(new AccountHostError('invalid-response'));return;}
    if(signal.aborted||closed){reject(new AccountHostError('cancelled'));return;}
+   if(request.action==='recover'&&request.humanPolicy!==undefined&&!routed){reject(new AccountHostError('invalid-response'));return;}
+   if(request.action==='recover'&&routed&&request.humanPolicy===undefined){reject(new AccountHostError('invalid-response'));return;}
    if(firefoxMode&&!firefoxModeAllows(firefoxMode,request)){reject(new AccountHostError('invalid-response'));return;}
    if(pending){reject(new AccountHostError('busy'));return;}
    if(browser?.readyState!==WebSocket.OPEN){reject(new AccountHostError('connection-required'));return;}
@@ -119,12 +123,12 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
    let cleanupTimer:ReturnType<typeof setTimeout>|undefined;
    const cleanup=()=>{clearTimeout(timer);clearTimeout(cleanupTimer);signal.removeEventListener('abort',abort);};
    const stop=(reason:'cancelled'|'timeout')=>{const current=pending;if(current?.id!==id)return;
-    if(firefoxMode&&browser?.readyState===WebSocket.OPEN){
+    if(requiresCleanup&&browser?.readyState===WebSocket.OPEN){
      // The final response follows awaited owned-tab cleanup. Keep the listener
      // (and caller's promise) until then, so the next operation cannot restart it.
      if(current.stopReason)return;current.stopReason=reason;clearTimeout(timer);
      cleanupTimer=setTimeout(()=>{if(pending?.id===id){failure('connection-required');browser?.terminate();}},options.cleanupTimeoutMs??15000);
-     browser.send(JSON.stringify({type:'account-cancel',id,source:request.source,profile:request.profile,runtimeMode:firefoxMode}),error=>{if(error)failure('connection-required');});return;
+     browser.send(JSON.stringify({type:'account-cancel',id,source:request.source,profile:request.profile,...(firefoxMode?{runtimeMode:firefoxMode}:{})}),error=>{if(error)failure('connection-required');});return;
     }
     pending=undefined;current.reject(new AccountHostError(reason));browser?.terminate();
    };
@@ -132,8 +136,8 @@ export async function createAccountHost(connection:Pick<Connection,'port'|'token
    const timer=timeout===null?undefined:setTimeout(()=>stop('timeout'),timeout);
    signal.addEventListener('abort',abort,{once:true});
    let finish!:()=>void;const settled=new Promise<void>(resolve=>{finish=resolve;});
-   pending={id,cancel:abort,settled,source:request.source,profile:request.profile,action:request.action,progress:['recover','manual'].includes(request.action)&&onVerificationReady?()=>{clearTimeout(timer);onVerificationReady();}:undefined,resolve:v=>{cleanup();finish();resolve(v as never);},reject:e=>{cleanup();finish();reject(e);}};
-   browser.send(JSON.stringify({type:'account-command',id,request,...(firefoxMode?{runtimeMode:firefoxMode}:{})}),error=>{if(error)failure('connection-required');});
+   pending={id,cancel:abort,settled,source:request.source,profile:request.profile,action:request.action,request,progress:['recover','manual'].includes(request.action)&&onVerificationReady?()=>{clearTimeout(timer);onVerificationReady();}:undefined,resolve:v=>{cleanup();finish();resolve(v as never);},reject:e=>{cleanup();finish();reject(e);}};
+   browser.send(JSON.stringify({type:'account-command',id,request,...(firefoxMode?{runtimeMode:firefoxMode}:{}),...(routed?{routingVersion:1}:{})}),error=>{if(error)failure('connection-required');});
   }),
  };
 }

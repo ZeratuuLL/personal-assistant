@@ -153,8 +153,10 @@ public enum Operations {
 
     /// Holds the profile lock from before the credential read until the worker
     /// has exited, including through cancellation. Never interactive.
-    public static func recover(source: String, profile: String, context: Context = Context()) -> HelperStatus {
+    public static func recover(source: String, profile: String, route: RecoveryRoute? = nil, context: Context = Context()) -> HelperStatus {
         run(context) {
+            // Validate again for direct callers, before any credential access.
+            _ = try RecoveryRoute.parse(source: source, arguments: route?.arguments ?? [])
             let target = try resolve(source: source, profile: profile, context: context)
             KeychainStore.disableInteraction()
             let (worker, _) = try validatedWorker(for: target.layout.source, context: context)
@@ -177,7 +179,7 @@ public enum Operations {
             defer { line.resetBytes(in: 0..<line.count) }
             let launch = WorkerLaunch(
                 executable: worker.nodeExecutable, entry: worker.entry, workingDirectory: worker.workerDirectory,
-                arguments: [target.layout.source, target.layout.profile],
+                arguments: [target.layout.source, target.layout.profile] + (route?.arguments ?? []),
                 environment: WorkerRunner.environment(home: target.home),
                 timeout: context.workerTimeout, grace: context.workerGrace, onProgress: context.onProgress)
             return WorkerRunner.run(launch, input: line).helperStatus

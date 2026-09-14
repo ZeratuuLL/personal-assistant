@@ -101,7 +101,7 @@ build_helper() {  # build_helper <copy-name> [swiftc flags]
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleName</key><string>AcceptanceHelper</string>
 <key>CFBundleVersion</key><string>1</string>
-<key>PAHelperProtocolVersion</key><integer>1</integer>
+<key>PAHelperProtocolVersion</key><integer>2</integer>
 </dict></plist>
 EOF
   codesign --force --sign "$IDENTITY" --identifier "$HELPER_ID" --timestamp=none "$HELPER_APP"

@@ -17,6 +17,7 @@ for(const reason of ['details-modal-unsupported','details-segment-card-extra'] a
   else if(o.func.name==='airlineIdentity')result={state:'authenticated',identity};
   else if(o.func.name==='deltaSearchObserver')result={state:'unavailable'};
   else if(o.func.name==='deltaSearchForm')result='submitted';
+  else if(o.func.name==='deltaResultsLocation')result='ready';
   else if(o.func.name==='deltaDomSearchPage'){
    if(o.args[0]==='open-filter')result={state:'acted'};
    else if(o.args[0]==='state')result={state:'rows',rows:[row]};

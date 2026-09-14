@@ -3,7 +3,7 @@ import {matchUnitedResponse} from './united-flight-candidate.js';
 import {selectUnitedPhaseObservation} from './united-flight-selection.js';
 import {unitedFlightObserver} from './united-flight-observer.js';
 import {compareUnitedFlightObservation,type UnitedResponseComparison,type UnitedComparisonRow} from './united-flight-comparison.js';
-import {matchesAccount} from './account-protocol.js';
+import {classifyAccountProofs} from './account-protocol.js';
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
 import {airlineIdentity,accountPage,type PageState} from './account-page.js';
 import {initialAccountIdentity,runAccountFlow} from './account-flow.js';
@@ -31,7 +31,7 @@ export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsAp
  let tab:AccountTab|undefined;let executionStage:UnitedExecution['stage']='account-before';
  try{
   tab=await AccountTab.open(api,'united',controller.signal,request.query.returnDate===null?[airlineIdentity]:[airlineIdentity,unitedFlightObserver]);const owned=tab;
-  const check=await runAccountFlow({action:'check',source:'united',profile:request.profile,expected:request.expected},{
+  const check=await runAccountFlow({action:'check',source:'united',profile:request.profile,expected:request.expected,...(request.secondaryExpected?{secondaryExpected:request.secondaryExpected}:{})},{
    identity:()=>initialAccountIdentity(owned,'united',controller.signal),
    page:async action=>{if(action!=='inspect')throw new AccountTabError('contract-unobserved');await owned.ready();return owned.run('ISOLATED',accountPage,'united','inspect') as Promise<PageState>;},
    beforePassword:async()=>{throw new AccountTabError('contract-unobserved');},wait:()=>pause(400,controller.signal),
@@ -181,10 +181,18 @@ export async function performUnitedSearch(request:UnitedSearchRequest,api:TabsAp
   executionStage='validate-capture';if(!unitedCaptureFitsTransport(data))throw new SearchFailure('results-limit');if(!validUnitedCapture(data))throw new SearchFailure('invalid-response');
   executionStage='account-after';owned.observeSearchTiming(false);await owned.openHome();const identity=await initialAccountIdentity(owned,'united',controller.signal);
   if(identity.state!=='authenticated')return {status:'account-required',account:{status:identity.state==='signed-out'?'signed-out':'contract-unobserved',stage:'identity',lastPageState:'unobserved'}};
-  if(!await matchesAccount(request.expected,identity.identity))return {status:'account-required',account:{status:'identity-mismatch',stage:'identity',lastPageState:'unobserved'}};
+  const proof=await classifyAccountProofs(request.expected,request.secondaryExpected,identity.identity);
+  if(proof!=='match')return {status:'account-required',account:{status:proof,stage:'identity',lastPageState:'unobserved'}};
   mark('account-after');const result={status:'captured' as const,data,timings,cost:costSnapshot(),...(responseComparison.length?{responseComparison}:{})};
   if(!unitedResultFitsTransport(result))throw new SearchFailure('results-limit');return result;
  }catch(error){
+  if(error instanceof SearchFailure&&error.reason==='no-results'&&tab&&!controller.signal.aborted){
+   tab.observeSearchTiming(false);await tab.openHome();
+   const identity=await initialAccountIdentity(tab,'united',controller.signal);
+   if(identity.state!=='authenticated')return {status:'account-required',account:{status:identity.state==='signed-out'?'signed-out':'contract-unobserved',stage:'identity',lastPageState:'unobserved'}};
+   const proof=await classifyAccountProofs(request.expected,request.secondaryExpected,identity.identity);
+   if(proof!=='match')return {status:'account-required',account:{status:proof,stage:'identity',lastPageState:'unobserved'}};
+  }
   const reason=timedOut?'timed-out':error instanceof SearchFailure?error.reason:error instanceof AccountTabError&&['browser-required','cancelled','network-error'].includes(error.reason)?error.reason as 'browser-required'|'cancelled'|'network-error':'page-unrecognized';
   const rawCause=timedOut?'timed-out':error instanceof SearchFailure?(error.pending??error.reason):error instanceof AccountTabError?(error.reason==='ready-timeout'&&error.readinessCause?`ready-timeout-${error.readinessCause}`:error.reason):'unexpected-error';
   const cause=unitedExecutionCauses.includes(rawCause as UnitedExecution['cause'])?rawCause as UnitedExecution['cause']:'unexpected-error';

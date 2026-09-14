@@ -37,7 +37,7 @@ function fixture(t:{after(fn:()=>void):void},source:Source){
   segments:[{marketingAirline:source==='united'?'United':'Delta',flightNumber:source==='united'?'UA 900':'DL 900',origin:'SEA',destination:'SFO',departure:query.depart+'T17:30:00-08:00',arrival:query.depart+'T19:40:00-08:00'}],
   duration:'2h 10m',durationMinutes:130,stops:0,fares:[{product:'Synthetic Standard',available:true,cash:amount,currency:'USD',priceKind:'starting-from',priceBasis:'per-person',priceScope:'round-trip'}],
  }]});
- const adapter:SourceAdapter={...adapterFor(source),...session,supportsSearch:true,search:async query=>{searches++;return data(query);},login:async()=>{logins++;throw Error('Unexpected login');}};
+ const adapter:SourceAdapter={...adapterFor(source),routeAdapters:undefined,...session,supportsSearch:true,search:async query=>{searches++;return data(query);},login:async()=>{logins++;throw Error('Unexpected login');}};
  const search=createSearchService(store,()=>adapter);
  const rotate=()=>{fs.unlinkSync(file);amount=289;return bind('SYNTHETIC_ACCOUNT_B');};
  return {source,root,stateRoot,connection,connectionFile,directory,file,binding,store,q,adapter,search,rotate,data,counts:()=>({searches,logins})};

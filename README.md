@@ -33,10 +33,18 @@ automatically. This README is for development, not ordinary user assistance.
 | Source | Access method | Observed support |
 | --- | --- | --- |
 | Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched November SEA–LAX outbound and selected-return choices live in 27 and 21 seconds. Currency and automatic password recovery need separate verification. |
-| Delta | Chrome extension; experimental Firefox containers; website parsing | Fresh Firefox consumer verified Hawaii candidates/returns and Chicago connections. Latest repeated measurement: Chrome18/18 calls succeeded; Firefox9/15. |
-| United | Chrome extension; experimental Firefox containers; website parsing | Latest repeated measurement: Chrome15/15 calls succeeded; Firefox12/15, including valid zero-match responses. Speed and long Firefox failures remain unresolved. |
+| Delta | Firefox container; automatic Chrome extension fallback; website parsing | Repaired Firefox retrieval passed 12/12 uncached calls, averaging 22.9 seconds. The route coordinator is implemented; matched deployment and live fallback acceptance are pending. |
+| United | Chrome extension; website parsing | Chrome is the selected default. Historical repeated measurement passed 15/15 Chrome calls; the new routing contract still needs live acceptance. |
 | IHG | Separate hotel worktree, saved browser session | Hotel implementation is developed separately; this branch does not yet integrate its credential recovery. |
 | Marriott / Hilton | Planned | No hotel accessor implemented here. |
+
+Each airline owns its access route. Alaska keeps headless Chrome, Delta tries
+Firefox then Chrome, and United uses Chrome. The tool considers reusable sessions
+before Keychain recovery, verifies the selected profile on each route, and keeps
+browser caches separate. Confirmed empty results finish normally. Unknown cleanup,
+conflicting account proofs or an uncertain password submission stop recovery;
+these conditions cannot justify another password attempt. Browser choice stays
+inside the tool and does not change the public search command.
 
 One fresh subagent completed a live SEA–LAX November 16–19 comparison through the
 skill and ordinary tools: five selected-return recommendations, with Alaska, Delta
@@ -89,7 +97,7 @@ selected returns took25 seconds with session reuse. ORD–SEA January12 returned
 Main Classic nonstop and connecting options in26 seconds with reuse. These are
 successful examples, not a timing distribution or proof of longer sessions.
 
-The latest four-scenario, three-repeat measurement completed63 calls:54 successes,
+Before the Firefox navigation repair, a four-scenario, three-repeat measurement completed63 calls:54 successes,
 eight natural failures and one operator-censored call. Nine conditional return
 positions were not run. Chrome succeeded33/33; Firefox21/30. Five successful United
 queries returned zero matching nonstops. The following averages include only
@@ -107,8 +115,7 @@ aligned; these are not production Chrome latency figures.
 
 Round-trip sums are active tool time. United round trips cover only the San
 Francisco scenario; Delta pools San Francisco and Hawaii. No category completed
-all six matched warm pairs, so Firefox remains experimental with no established
-overall speed or session-lifetime advantage. The existing
+all six matched warm pairs, so those observations alone did not establish an overall speed or session-lifetime advantage. The repaired Delta cohort below is separate. The existing
 [Firefox experiment plan](docs/plans/firefox-account-setup.md) records medians,
 ranges, failure durations, recovery and both cohorts separately. Normal browser
 bundles were restored after measurement.
@@ -248,3 +255,6 @@ continuation is optional. A working login fallback alone does not prove retrieva
   regressions pass; a fresh ordinary-tool consumer returned three United nonstop
   Economy Standard options in35.8seconds without human verification. This does
   not establish the cause of earlier live failures.
+
+- **Delta Firefox navigation timing** let a read reach the previous document after a successful search or fare selection. A read-only results-readiness gate now waits for the expected results document before reading filters or fares. It never repeats the selection. A fresh consumer then completed 12/12 uncached one-way, initial and selected-return searches without human help or retries (mean 22.9s, range 17.7–30.9s). This supports the repair for those scenarios; it does not prove longer sessions.
+- **Cross-browser recovery** needs explicit route, cleanup and password-submission evidence. Legacy boolean results could not safely authorize another credential attempt. The new route contract preserves account identity across independent browser proofs and stops on contradictory or missing evidence. Deployment and live fallback acceptance remain pending.

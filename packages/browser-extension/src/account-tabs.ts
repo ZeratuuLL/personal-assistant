@@ -2,6 +2,8 @@ import {unitedFlightObserver} from './united-flight-observer.js';
 import {unitedSearchUrl,type UnitedSearchQuery} from './united-search-protocol.js';
 import {deltaSearchUrl,type DeltaSearchQuery} from './delta-search-protocol.js';
 import type {AccountSource,ReadinessDiagnostic} from './account-protocol.js';
+import {nativeInjectionKind,type InjectionFailure} from './injection-diagnostic.js';
+import {deltaResultsLocation,type DeltaResultsLocation} from './delta-results-location.js';
 export const loginUrls={delta:'https://www.delta.com/skymiles/login',united:'https://www.united.com/en/us/myunited'} as const;
 export const accountOrigins={delta:['https://www.delta.com','https://signin.delta.com'],united:['https://www.united.com']} as const;
 export interface BrowserTab {id?:number;windowId?:number;url?:string;pendingUrl?:string;status?:string;active?:boolean;frozen?:boolean;discarded?:boolean;autoDiscardable?:boolean}
@@ -14,7 +16,7 @@ export interface TabsApi {
 }
 export type ReadinessCause='pending-navigation'|'document-loading'|'probe-timeout'|'initializer-pending'|'unobserved';
 export class AccountTabError extends Error {
- constructor(readonly reason:'browser-required'|'cancelled'|'network-error'|'ready-timeout'|'flow-timeout'|'injection-failed'|'permission-required'|'contract-unobserved'|'identity-mismatch',readonly readinessCause?:ReadinessCause,readonly readiness?:ReadinessDiagnostic){super(reason);}
+ constructor(readonly reason:'browser-required'|'cancelled'|'network-error'|'ready-timeout'|'flow-timeout'|'injection-failed'|'permission-required'|'contract-unobserved'|'identity-mismatch',readonly readinessCause?:ReadinessCause,readonly readiness?:ReadinessDiagnostic,readonly injection?:InjectionFailure){super(reason);}
 }
 export function pause(ms:number,signal:AbortSignal):Promise<void> {
  return new Promise((resolve,reject)=>{
@@ -125,28 +127,68 @@ export class AccountTab {
   await this.navigate(unitedSearchUrl(query));
  }
  async openLogin():Promise<void>{await this.navigate(loginUrls[this.source]);}
+ // A submitted form can remain interactive while its navigation is pending.
+ // Move only this read-only location probe across that race, never a UI action.
+ async waitForDeltaResults(phase:'outbound'|'return',timeout=20000):Promise<Exclude<DeltaResultsLocation,'waiting'|'untrusted'>> {
+  if(this.source!=='delta')throw new AccountTabError('contract-unobserved');
+  const end=this.observingSearch?Infinity:Date.now()+timeout;
+  try {
+   while(Date.now()<end){
+    await this.ready(Math.max(1,Math.min(20000,end-Date.now())),undefined,'delta-results');
+    const documentId=this.documentId;
+    if(!documentId)throw new AccountTabError('injection-failed');
+    try {
+     const values=await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id,documentIds:[documentId]},injectImmediately:true,world:'ISOLATED',func:deltaResultsLocation,args:[phase]}),Math.max(1,Math.min(2500,end-Date.now())),'injection-failed',false,'readiness');
+     if(values.length!==1||!values[0]?.documentId||values[0].documentId!==documentId||values[0].result===undefined)throw new AccountTabError('injection-failed',undefined,undefined,{point:'readiness',kind:values.length===0?'empty-results':values.length!==1?'multiple-results':!values[0]?.documentId?'missing-document':values[0].documentId!==documentId?'document-mismatch':'missing-result',native:'none'});
+     const state=values[0].result;
+     if(state==='untrusted')throw new AccountTabError('contract-unobserved');
+     if(state==='ready'||state==='provider-error'||state==='unrecognized')return state;
+     if(state!=='waiting')throw new AccountTabError('injection-failed',undefined,undefined,{point:'readiness',kind:'invalid-readiness',native:'none'});
+    } catch(error) {
+     await this.validateDeltaReadOnlyRetry(error);
+    }
+    this.documentId=undefined;
+    await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);
+   }
+   throw new AccountTabError('ready-timeout');
+  }catch(error){if(!this.human)await this.close();throw error;}
+ }
  private async navigate(url:string):Promise<void>{
   if(this.signal.aborted||this.closing)throw new AccountTabError('cancelled');
   const previousDocument=this.documentId;
   this.documentId=undefined;
   await this.api.tabs.update(this.id,{url});await this.ready(20000,previousDocument);
  }
- private async bounded<T>(operation:Promise<T>,timeout:number,reason:'ready-timeout'|'injection-failed',closeOnFailure=true):Promise<T> {
+ private async bounded<T>(operation:Promise<T>,timeout:number,reason:'ready-timeout'|'injection-failed',closeOnFailure=true,point?:InjectionFailure['point']):Promise<T> {
   let timer:ReturnType<typeof setTimeout>|undefined;
   let cancel:()=>void=()=>{};
   try {
    return await Promise.race([operation,new Promise<never>((_,reject)=>{
     cancel=()=>reject(new AccountTabError('cancelled'));
-    if(!this.observingSearch)timer=setTimeout(()=>reject(new AccountTabError(reason)),timeout);
+    if(!this.observingSearch)timer=setTimeout(()=>reject(new AccountTabError(reason,undefined,undefined,{point,kind:'deadline',native:'none'})),timeout);
     this.signal.addEventListener('abort',cancel,{once:true});if(this.signal.aborted)cancel();
    })]);
   }catch(error){
    // Cancel the owned document before returning. No later command can use it,
    // including when an executeScript promise outlives its deadline.
-   if(closeOnFailure&&!this.human)await this.close();throw error instanceof AccountTabError?error:new AccountTabError('injection-failed');
+   if(closeOnFailure&&!this.human)await this.close();
+   if(error instanceof AccountTabError){
+    if(point&&error.injection)throw new AccountTabError(error.reason,error.readinessCause,error.readiness,{...error.injection,point});
+    throw error;
+   }
+   throw new AccountTabError('injection-failed',undefined,undefined,{point,kind:'native-rejected',native:nativeInjectionKind(error)});
   }finally{clearTimeout(timer);this.signal.removeEventListener('abort',cancel);}
  }
- async ready(timeout=20000,previousDocument?:string):Promise<void> {
+ private async validateDeltaReadOnlyRetry(error:unknown):Promise<void> {
+  if(error instanceof AccountTabError&&error.reason==='ready-timeout')return;
+  const native=error instanceof AccountTabError?error.injection:undefined;
+  if(!(error instanceof AccountTabError)||error.reason!=='injection-failed'||native?.kind!=='native-rejected'||!['host-permission','invalid-document'].includes(native.native))throw error;
+  // A revoked grant is not navigation. Check all gate read-only boundaries,
+  // including the general readiness probe and its document initializer.
+  if(!await this.api.permissions.contains({permissions:['scripting'],origins:accountOrigins.delta.map(origin=>origin+'/*')}))throw new AccountTabError('permission-required');
+ }
+ async ready(timeout=20000,previousDocument?:string,policy?:'delta-results'):Promise<void> {
+  if(policy&&this.source!=='delta')throw new AccountTabError('contract-unobserved');
   this.documentId=undefined;
   const began=Date.now(),end=this.observingSearch?Infinity:began+timeout;let readinessCause:ReadinessCause='unobserved';
   const readiness:ReadinessDiagnostic={status:'unobserved',frozen:null,discarded:null,autoDiscardable:null,attempts:0,probeTimeouts:0,loadingResults:0,readyResults:0,elapsedMs:0};
@@ -169,8 +211,9 @@ export class AccountTab {
       // A stalled read-only probe must not consume the whole readiness allowance.
       // Its late result is ignored; only this awaited attempt may adopt a document.
       increment('attempts');
-      results=await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id},injectImmediately:true,world:'ISOLATED',func:documentReadiness,args:[this.source]}),Math.max(1,Math.min(2500,end-Date.now())),'ready-timeout',false);
+      results=await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id},injectImmediately:true,world:'ISOLATED',func:documentReadiness,args:[this.source]}),Math.max(1,Math.min(2500,end-Date.now())),'ready-timeout',false,'readiness');
      }catch(error){
+      if(policy==='delta-results')await this.validateDeltaReadOnlyRetry(error);
       if(!(error instanceof AccountTabError)||!['ready-timeout','injection-failed'].includes(error.reason))throw error;
       if(error.reason==='ready-timeout')increment('probeTimeouts');
       this.documentId=undefined;
@@ -182,7 +225,7 @@ export class AccountTab {
      if(results.length===0){
       await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);continue;
      }
-     if(results.length!==1||!results[0]?.documentId)throw new AccountTabError('injection-failed');
+     if(results.length!==1||!results[0]?.documentId)throw new AccountTabError('injection-failed',undefined,undefined,{point:'readiness',kind:results.length!==1?'multiple-results':'missing-document',native:'none'});
      // Firefox can resolve tabs.update before replacing the current document,
      // without exposing pendingUrl. A requested navigation must not adopt it.
      if(results[0].documentId===previousDocument){
@@ -190,7 +233,7 @@ export class AccountTab {
       await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);continue;
      }
      if(results[0].result==='untrusted')throw new AccountTabError('contract-unobserved');
-     if(results[0].result!=='ready'&&results[0].result!=='loading')throw new AccountTabError('injection-failed');
+     if(results[0].result!=='ready'&&results[0].result!=='loading')throw new AccountTabError('injection-failed',undefined,undefined,{point:'readiness',kind:'invalid-readiness',native:'none'});
      increment(results[0].result==='ready'?'readyResults':'loadingResults');
      this.documentId=results[0].documentId;
      if(this.initializedDocument!==this.documentId){this.initializedDocument=this.documentId;this.initializationCount=0;}
@@ -200,10 +243,11 @@ export class AccountTab {
       // Try once per document; losing this read-only race must not close the tab.
       const initialize=initializers[this.initializationCount++]!;readinessCause='initializer-pending';
       try{
-       const initialized=await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id,documentIds:[this.documentId]},injectImmediately:true,world:'MAIN',func:initialize,args:[this.source,'install']}),Math.max(1,Math.min(2500,end-Date.now())),'injection-failed',false);
+       const initialized=await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id,documentIds:[this.documentId]},injectImmediately:true,world:'MAIN',func:initialize,args:[this.source,'install']}),Math.max(1,Math.min(2500,end-Date.now())),'injection-failed',false,'initializer');
        if(initialized.length!==1||initialized[0]?.result===undefined||initialized[0].documentId!==this.documentId)throw new AccountTabError('injection-failed');
       }catch(error){
        this.documentId=undefined;
+       if(policy==='delta-results')await this.validateDeltaReadOnlyRetry(error);
        if(!(error instanceof AccountTabError)||!['injection-failed','ready-timeout'].includes(error.reason))throw error;
        // Re-read metadata/readiness before adopting the page for later actions.
        await pause(Math.max(1,Math.min(100,end-Date.now())),this.signal);continue;
@@ -231,10 +275,13 @@ export class AccountTab {
  }
  async run<T,A extends unknown[]>(world:'MAIN'|'ISOLATED',func:(...args:A)=>T|Promise<T>,...args:A):Promise<T> {
   if(this.signal.aborted||this.closing)throw new AccountTabError('cancelled');
-  if(!this.documentId)throw new AccountTabError('injection-failed');
+  if(!this.documentId)throw new AccountTabError('injection-failed',undefined,undefined,{point:'run',kind:'missing-document',native:'none'});
   while(args.length&&args[args.length-1]===undefined)args.pop();
-  const results=await this.bounded(this.api.scripting.executeScript<T>({target:{tabId:this.id,documentIds:[this.documentId]},injectImmediately:true,world,func,args}),6000,'injection-failed');
-  if(results.length!==1||results[0]?.result===undefined||results[0].documentId!==this.documentId){if(!this.human)await this.close();throw new AccountTabError('injection-failed');}
+  const results=await this.bounded(this.api.scripting.executeScript<T>({target:{tabId:this.id,documentIds:[this.documentId]},injectImmediately:true,world,func,args}),6000,'injection-failed',true,'run');
+  if(results.length!==1||results[0]?.result===undefined||results[0].documentId!==this.documentId){
+   const kind=results.length===0?'empty-results':results.length!==1?'multiple-results':results[0]?.result===undefined?'missing-result':'document-mismatch';
+   if(!this.human)await this.close();throw new AccountTabError('injection-failed',undefined,undefined,{point:'run',kind,native:'none'});
+  }
   return results[0].result;
  }
  close():Promise<void>{

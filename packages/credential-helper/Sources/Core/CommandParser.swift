@@ -3,7 +3,7 @@ import Foundation
 public enum HelperCommand: Equatable {
     case enroll(source: String, profile: String)
     case status(source: String, profile: String, verifyAccess: Bool)
-    case recover(source: String, profile: String)
+    case recover(source: String, profile: String, route: RecoveryRoute? = nil)
     case authorize(source: String, profile: String)
 }
 
@@ -13,7 +13,7 @@ public enum CommandParser {
     public static let usage = """
     usage: PersonalAssistantHelper enroll SOURCE PROFILE
            PersonalAssistantHelper status SOURCE PROFILE [--verify-access]
-           PersonalAssistantHelper recover SOURCE PROFILE
+           PersonalAssistantHelper recover SOURCE PROFILE [--browser chrome|firefox --human-policy allow|after-password]
            PersonalAssistantHelper authorize SOURCE PROFILE
     Exactly one status line is written to stdout. Supported sources are declared by
     the installed worker bundle. authorize is a maintenance step after a native
@@ -28,8 +28,9 @@ public enum CommandParser {
             guard rest.count == 2 else { throw HelperFailure(.invalidInput) }
             return .enroll(source: rest[0], profile: rest[1])
         case "recover":
-            guard rest.count == 2 else { throw HelperFailure(.invalidInput) }
-            return .recover(source: rest[0], profile: rest[1])
+            guard rest.count >= 2 else { throw HelperFailure(.invalidInput) }
+            let route = try RecoveryRoute.parse(source: rest[0], arguments: Array(rest.dropFirst(2)))
+            return .recover(source: rest[0], profile: rest[1], route: route)
         case "authorize":
             guard rest.count == 2 else { throw HelperFailure(.invalidInput) }
             return .authorize(source: rest[0], profile: rest[1])

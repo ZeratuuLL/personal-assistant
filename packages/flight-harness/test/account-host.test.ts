@@ -100,3 +100,16 @@ test('Firefox account channel requires the exact pinned extension origin and tok
  }finally{ws?.terminate();await host.close();}
  await assert.rejects(createAccountHost({...connection,origin:'moz-extension://*'}),{reason:'invalid-response'});
 });
+
+test('ordinary Firefox search host carries exact injection diagnostics after verified cleanup',async()=>{
+ const connection={port:await port(),token:'e'.repeat(64),extensionId:'e'.repeat(32),origin:'moz-extension://11111111-2222-3333-4444-555555555555'};
+ const host=await createAccountHost(connection,{firefoxMode:'headless'});
+ const ws=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin:connection.origin});
+ const result={status:'search-error',reason:'execution-open-filter-injection-failed',injection:{phase:'outbound',action:'open-filter',substep:'observer-read',point:'run',kind:'native-error',native:'script-type',actionEffect:'not-attempted'}};
+ ws.on('open',()=>ws.send(JSON.stringify({type:'hello',token:connection.token,...binding(),capabilities:[...binding().capabilities,firefoxModeCapability]})));
+ ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.type==='account-command')ws.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,cleanupComplete:true,result}));});
+ try{
+  const signal=new AbortController().signal;await host.wait(signal,2000);
+  assert.deepEqual(await host.run({action:'delta-dom-search',source:'delta',profile:'fixture',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{origin:'SEA',destination:'LAX',depart:'2027-01-12',returnDate:null,outboundFlight:null,outboundFare:null}},signal),result);
+ }finally{ws.terminate();await host.close();}
+});

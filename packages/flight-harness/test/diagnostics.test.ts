@@ -127,3 +127,16 @@ test('Delta layout evidence is validated and cloned in both live and final priva
   const raw=fs.readFileSync(result.logPath!,'utf8');assert.doesNotMatch(raw,/PRIVATE/);assert.deepEqual(JSON.parse(raw).deltaLayout,expected);assert.equal(fs.statSync(result.logPath!).mode&0o777,0o600);
  });}finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+
+test('Delta injection diagnostics preserve safe enums and omit native exception details',async()=>{
+ const {diagnosticDeltaInjection}=await import('../src/diagnostics.js');
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'flight-injection-log-'));
+ const observation={phase:'outbound',action:'open-filter',substep:'observer-read',point:'run',kind:'native-error',native:'script-type',actionEffect:'not-attempted'};
+ try{for(const live of [false,true])await withDiagnostics(async()=>{
+  if(live)startDiagnosticLog({source:'delta',profile:'fixture',operation:'search'},root);
+  diagnosticDeltaInjection(observation);diagnosticDeltaInjection({...observation,message:'PRIVATE'});
+  const result=reportFailure(new FlightError('UNEXPECTED_RESPONSE'),{},root);
+  const raw=fs.readFileSync(result.logPath!,'utf8');assert.doesNotMatch(raw,/PRIVATE/);
+  assert.deepEqual(JSON.parse(raw).deltaInjection,observation);assert.equal(fs.statSync(result.logPath!).mode&0o777,0o600);
+ });}finally{fs.rmSync(root,{recursive:true,force:true});}
+});

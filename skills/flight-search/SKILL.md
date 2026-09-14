@@ -9,9 +9,11 @@ Run `npm run flight --` from this repository's root. The harness handles browser
 navigation, parsing, local filtering, caching, and concise text rendering. Never
 inspect authenticated browser storage, credentials, page dumps, or screenshots.
 Operations use semantic controls and plain-text results. Alaska uses headless
-Chrome. Delta/United account operations use inactive owned tabs in an existing
-normal Chrome window through the extension; they never activate a tab or create
-a window during routine operation. Those tabs may appear in the tab strip. A visible
+Chrome. Delta searches default to Firefox, with automatic Chrome fallback;
+United searches use Chrome. Browser routes, account checks, local cache partitions
+and recovery are handled inside the same tool. Do not change profile browser
+selectors or manually switch browsers to recover a search. Chrome uses inactive
+owned tabs, which may appear in the tab strip. A visible
 human login is allowed as the final fallback after session reuse and automatic
 credential recovery cannot finish. For recognized Delta/United verification, login errors or stalled login forms,
 the tool shows its existing page and resumes after the human finishes.
@@ -36,17 +38,13 @@ or its own freshly opened, completed human-login fallback.
   Points and other passenger combinations need further live testing.
   Currency is currently unverified in the parsed response.
 
-- `delta` — Delta Air Lines. Uses the shared extension account workflow.
-  Live Keychain recovery and subsequent session reuse passed. Experimental cash
-  round-trip search for one adult passes packaged tests. A fresh consumer's
-  ordinary live request returned initial outbound options without human help.
-  A fresh ordinary selected-return request also passed in 107 seconds. With early
-  filtering, a fresh consumer's initial search returned matching options in 206
-  seconds including automatic credential recovery. Its identical follow-up failed
-  query validation in 69 seconds; occasional fare-panel stalls also remain unresolved.
-  Cached matching options previously returned in 1.36 seconds. Live speed and
-  multi-account switching remain unverified. Preserve tool errors; do not work
-  around query validation with manual browsing or silently use stale results.
+- `delta` — Delta Air Lines. Cash one-way and round-trip searches for one adult.
+  The repaired Firefox path passed 12 fresh uncached one-way, initial and selected-
+  return searches without human help or consumer retries, averaging 22.9 seconds.
+  Chrome is its automatic fallback. The new fallback route still needs live
+  acceptance; preserve reported errors rather than improvising browser operations.
+  Initial round-trip prices are starting-from quotes; choose an outbound flight
+  and fare for priced return choices. Multi-account switching remains unverified live.
 - `united` — United Airlines. Uses the shared extension with exact account
   verification. A fresh consumer's ordinary live cash round-trip search for one
   adult returned initial outbound options without human help. After the latest

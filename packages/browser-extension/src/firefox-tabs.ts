@@ -1,6 +1,7 @@
 import type {FirefoxRuntimeMode} from './firefox-mode.js';
 import type {TabsApi} from './account-tabs.js';
 import {AccountTabError} from './account-tabs.js';
+import {nativeInjectionKind} from './injection-diagnostic.js';
 import {validScope} from './account-protocol.js';
 
 interface Container {cookieStoreId:string;name:string}
@@ -84,7 +85,8 @@ export async function firefoxAccountApi(browser:FirefoxBrowser,source:string,pro
   scripting:{executeScript:async options=>{
    if(!owned.has(options.target.tabId))throw new AccountTabError('browser-required');
    const values=await browser.scripting.executeScript(options);
-   if(values.some(value=>'error' in value))throw new AccountTabError('injection-failed');
+   const failed=values.find(value=>'error' in value);
+   if(failed)throw new AccountTabError('injection-failed',undefined,undefined,{kind:'native-error',native:nativeInjectionKind((failed as {error?:unknown}).error)});
    return values;
   }},
  };

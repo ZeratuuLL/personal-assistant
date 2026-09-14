@@ -47,7 +47,7 @@ WORKER_ID="com.personal-assistant.credential-worker"
 HELPER_APP="PersonalAssistantHelper.app"
 WORKER_APP="PersonalAssistantWorker.app"
 HELPER_EXE="PersonalAssistantHelper"
-HELPER_PROTOCOL=1
+HELPER_PROTOCOL=2
 
 fail() { echo "build-install: $*" >&2; exit 1; }
 say() { echo "build-install: $*" >&2; }

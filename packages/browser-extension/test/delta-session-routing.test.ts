@@ -24,6 +24,7 @@ function fixture(advance:()=>void,initiallySignedOut=false){
   }else if(o.func.name==='accountPage'){if(o.args[1]==='open-login'){opened++;result='submitted';}else{assert.equal(o.args[1],'inspect');result='login-entry';}}
   else if(o.func.name==='deltaSearchObserver')result={state:'watching'};
   else if(o.func.name==='deltaSearchForm')result='submitted';
+  else if(o.func.name==='deltaResultsLocation')result='ready';
   else if(o.func.name==='deltaDomSearchPage'){
    result=o.args[0]==='open-filter'?{state:'acted'}:o.args[0]==='state'?{state:'rows',rows:[row]}:assert.fail('Excluded flights must not open fare panels');
   }else assert.fail('Unexpected or credential-changing function '+o.func.name);

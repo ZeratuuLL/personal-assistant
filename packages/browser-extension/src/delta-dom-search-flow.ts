@@ -1,11 +1,11 @@
-import type {DeltaDomTiming} from './delta-dom-search-protocol.js';
+import type {DeltaDomTiming,DeltaInjectionDiagnostic} from './delta-dom-search-protocol.js';
 import {matchesCaptureLeg,matchesCaptureTier} from './capture-scope.js';
 import {deltaExecutionCauses,type deltaExecutionStages,type DeltaExecutionFailure} from './delta-dom-search-protocol.js';
 import {deltaResponseSegments} from './delta-response-segments.js';
 import {deltaCurrencyRows,deltaCurrencyIdentities} from './delta-currency-proof.js';
 import {deltaSearchForm,deltaSearchObserver,deltaSearchFormDiagnostic} from './delta-search-page.js';
 import {validDeltaCapture,deltaCaptureMatches} from './delta-search-protocol.js';
-import {matchesAccount} from './account-protocol.js';
+import {classifyAccountProofs} from './account-protocol.js';
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
 import {airlineIdentity} from './account-page.js';
 import {initialAccountIdentity,checkDeltaSession} from './account-flow.js';
@@ -51,29 +51,52 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
  let timedOut=false;const timer=observeTiming?undefined:setTimeout(()=>{timedOut=true;controller.abort();},timeout);
  let farePanel:DeltaFarePanelDiagnostic|undefined,panelKey:string|undefined;const panelRows=new Map<string,{rowIndex:number;rowCount:number}>();
  let tab:AccountTab|undefined;let executionStage:typeof deltaExecutionStages[number]='account-before';
+ let injection:DeltaInjectionDiagnostic|undefined;
  try{
   tab=await AccountTab.open(api,'delta',controller.signal,[airlineIdentity,deltaSearchObserver]);const owned=tab;
-  const check=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,observeTiming);
+  const check=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,observeTiming,request.secondaryExpected);
   if(check.status!=='authenticated')return measured({status:'account-required',account:{status:check.status,stage:check.stage,lastPageState:check.lastPageState}});
   mark('account-before');
   const formQuery={origin:request.query.origin,destination:request.query.destination,depart:request.query.depart,returnDate:request.query.returnDate,adults:1};
   owned.observeSearchTiming(observeTiming);executionStage='open-search';await owned.openDeltaSearch(formQuery);mark('search-navigation');executionStage='form';
   await submitDeltaSearchForm(owned,formQuery,controller.signal,Date.now,observeTiming);mark('form-ready');
+  const resultsGate=async(phase:'outbound'|'return')=>{
+   if(!observeTiming)return;
+   const action=phase==='outbound'?'results-gate':'return-gate';executionStage=action;
+   try {
+    const state=await owned.waitForDeltaResults(phase);
+    if(state!=='ready')throw new SearchFailure(state==='provider-error'?'provider-error':'results-gate-unrecognized');
+   }catch(error){
+    if(error instanceof AccountTabError&&error.reason==='injection-failed'&&error.injection?.point)injection={...error.injection,point:error.injection.point,phase,action,substep:'ready',actionEffect:'not-attempted'};
+    throw error;
+   }
+  };
+  await resultsGate('outbound');
   const summaryGuards=new Map<'outbound'|'return',Pick<DeltaDomPageInput,'expectedSummaryKeys'|'cabinSummaryKeys'>>();
   const call=async(action:DeltaDomPageAction,input:DeltaDomPageInput,selectionEvidence?:Pick<DeltaDomPageInput,'currencyKeys'|'currencyRows'>):Promise<DeltaDomPageResult>=>{
    executionStage=action;
+   let substep:DeltaInjectionDiagnostic['substep']='ready';
+   try{
    input={...input,...summaryGuards.get(input.phase)};
    if(action==='open-fares'){const row=panelRows.get(input.phase+':'+input.key);panelKey=input.phase+':'+input.key+':'+input.cabin;farePanel=row&&input.cabin?{phase:input.phase,...row,cabin:input.cabin,open:null,last:null,pollAttempts:0,elapsedMs:0}:undefined;}
    await owned.ready();
+   substep='observer-read';
    const observed=await owned.run('MAIN',deltaSearchObserver,'delta','read');
    const bridge=action==='select'&&input.phase==='outbound'&&observed.state==='watching'?selectionEvidence:undefined;
    const currencyKeys=observed.state==='captured'?deltaCurrencyIdentities(observed.data,formQuery,input.phase):bridge?.currencyKeys;
    const currencyRows=observed.state==='captured'?deltaCurrencyRows(observed.data,formQuery,input.phase):bridge?.currencyRows;
+   substep='page-action';
    let result=await owned.run('ISOLATED',deltaDomSearchPage,action,{...input,...(currencyKeys?{currencyKeys}:{}),...(currencyRows?{currencyRows}:{})},deltaDomNativeCatalog);
    if(!validDeltaDomPageResult(result))throw new SearchFailure('invalid-response');
    if(action==='open-fares'&&farePanel&&result.state==='acted'&&result.fareOpen)farePanel.open=result.fareOpen;
    if(action==='read-fares'&&farePanel&&result.state==='waiting'&&result.farePanel)farePanel.last=result.farePanel;
    return result;
+   }catch(error){
+    if(error instanceof AccountTabError&&error.reason==='injection-failed'&&error.injection?.point){
+     injection={...error.injection,point:error.injection.point,phase:input.phase,action,substep,actionEffect:substep==='page-action'?'unknown':'not-attempted'};
+    }
+    throw error;
+   }
   };
   const read=async(action:DeltaDomPageAction,input:DeltaDomPageInput,expected:'rows'|'details'|'fares',loading=false):Promise<DeltaDomPageResult>=>{
    const started=Date.now(),end=observeTiming?Infinity:started+(loading||expected==='fares'?20000:5000);let last=new SearchFailure('timed-out');
@@ -193,7 +216,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
    const selection=await call('select',input,selectionEvidence);
    if(selection.state==='waiting'){await pause(150,controller.signal);const final=await call('select',input,selectionEvidence);if(final.state!=='acted')throw new SearchFailure(final.state==='error'?final.reason:'selection-unavailable');}
    else if(selection.state!=='acted')throw new SearchFailure(selection.state==='error'?selection.reason:'selection-unavailable',undefined,undefined,selection.state==='error'?selection.query:undefined,selection.state==='error'?selection.layout:undefined);
-   options=await capture('return');
+   await resultsGate('return');options=await capture('return');
    }
    mark('return-capture');
   }
@@ -202,15 +225,23 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
   if(!validDeltaDomCapture(data))throw new SearchFailure('invalid-response');
   executionStage='account-after';owned.observeSearchTiming(false);await owned.openHome();
   if(observeTiming){
-   const final=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,true);
+   const final=await checkDeltaSession(owned,request.profile,request.expected,controller.signal,true,request.secondaryExpected);
    if(final.status!=='authenticated')return measured({status:'account-required',account:{status:final.status,stage:final.stage,lastPageState:final.lastPageState}});
   }else{
    const identity=await initialAccountIdentity(owned,'delta',controller.signal);
    if(identity.state!=='authenticated')return measured({status:'account-required',account:{status:identity.state==='signed-out'?'signed-out':'contract-unobserved',stage:'identity',lastPageState:'unobserved'}});
-   if(!await matchesAccount(request.expected,identity.identity))return measured({status:'account-required',account:{status:'identity-mismatch',stage:'identity',lastPageState:'unobserved'}});
+   const proof=await classifyAccountProofs(request.expected,request.secondaryExpected,identity.identity);
+   if(proof!=='match')return measured({status:'account-required',account:{status:proof,stage:'identity',lastPageState:'unobserved'}});
   }
   mark('account-after');return measured({status:'captured',data});
  }catch(error){
+  // A genuine zero-result response is a successful routed search. Recheck the
+  // account before releasing that response, just as for a nonempty capture.
+  if(error instanceof SearchFailure&&error.reason==='no-results'&&tab&&!controller.signal.aborted){
+   tab.observeSearchTiming(false);await tab.openHome();
+   const final=await checkDeltaSession(tab,request.profile,request.expected,controller.signal,observeTiming,request.secondaryExpected);
+   if(final.status!=='authenticated')return measured({status:'account-required',account:{status:final.status,stage:final.stage,lastPageState:final.lastPageState}});
+  }
   if(error instanceof SearchFailure&&error.currency&&tab&&!controller.signal.aborted){
    let response:DeltaCurrencyDiagnostic['response']='unavailable';
    try{
@@ -224,6 +255,6 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
   }
   const reason=timedOut?'timed-out':error instanceof SearchFailure?error.reason:error instanceof AccountTabError?(error.reason==='ready-timeout'&&error.readinessCause?`ready-timeout-${error.readinessCause}`:error.reason):'page-unrecognized';
   const failure=deltaExecutionCauses.includes(reason as typeof deltaExecutionCauses[number])?`execution-${executionStage}-${reason}` as DeltaExecutionFailure:reason as DeltaDomSearchFailure;
-  return measured({status:'search-error',...(error instanceof SearchFailure&&error.layout?{layout:error.layout}:{}),...(failure==='query-mismatch'&&error instanceof SearchFailure&&error.query?{query:error.query}:{}),...(failure==='row-count-mismatch'&&error instanceof SearchFailure&&error.list?{list:error.list}:{}),...(error instanceof SearchFailure&&error.currency?{currency:error.currency}:{}),...(farePanel&&String(failure).startsWith('fare-panel-')?{farePanel}:{}),reason:failure});}
+  return measured({status:'search-error',...(injection&&failure===`execution-${injection.action}-injection-failed`?{injection}:{}),...(error instanceof SearchFailure&&error.layout?{layout:error.layout}:{}),...(failure==='query-mismatch'&&error instanceof SearchFailure&&error.query?{query:error.query}:{}),...(failure==='row-count-mismatch'&&error instanceof SearchFailure&&error.list?{list:error.list}:{}),...(error instanceof SearchFailure&&error.currency?{currency:error.currency}:{}),...(farePanel&&String(failure).startsWith('fare-panel-')?{farePanel}:{}),reason:failure});}
  finally{clearTimeout(timer);signal.removeEventListener('abort',cancel);await tab?.close();}
 }

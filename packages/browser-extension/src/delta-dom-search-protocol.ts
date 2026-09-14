@@ -1,5 +1,6 @@
 import {validCaptureScope,type CaptureScope,type Tier} from './capture-scope.js';
 import {exactKeys} from './protocol.js';
+import {injectionPoints,injectionKinds,injectionNativeKinds,type InjectionFailure} from './injection-diagnostic.js';
 import {validScope,validProof,validAccountCheck,type AccountProof,type AccountCheck} from './account-protocol.js';
 export const deltaDomProducts={
  'Main Basic':'BMAIN','Main Classic':'CMAIN','Main Extra':'EMAIN',
@@ -38,20 +39,39 @@ export function deltaCabinProducts(cabin:DeltaDomCabin,phase:'outbound'|'return'
  return (Object.keys(deltaDomProducts) as DeltaDomProduct[]).filter(product=>phase==='return'?deltaDomProducts[product]===cabin:deltaDomProducts[product].slice(1)===cabin.slice(1));
 }
 export interface DeltaDomSearchQuery {origin:string;destination:string;depart:string;returnDate:string|null;outboundFlight:string|null;outboundFare:DeltaDomProduct|null}
-export interface DeltaDomSearchRequest {action:'delta-dom-search';source:'delta';profile:string;expected:AccountProof;query:DeltaDomSearchQuery;captureFilters?:CaptureScope}
+export interface DeltaDomSearchRequest {action:'delta-dom-search';source:'delta';profile:string;expected:AccountProof;secondaryExpected?:AccountProof;query:DeltaDomSearchQuery;captureFilters?:CaptureScope}
 export interface DeltaDomRow {key:string;origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDate:string;durationMinutes:number;stops:number;flightNumbers:string[];cabins:DeltaDomCabin[];mixedCabins?:Partial<Record<DeltaDomCabin,DeltaCabinFamily[]>>}
 export interface DeltaDomSegment {origin:string;destination:string;departureTime:string;arrivalTime:string;departureDate:string;arrivalDate:string;durationMinutes:number;connectionMinutes:number|null;flightNumber:string;operatingAirline:string|null}
 export interface DeltaDomFare {product:DeltaDomProduct;available:boolean;amount:number|null;from:boolean;mixedCabins?:DeltaCabinFamily[]}
 export interface DeltaDomOption extends DeltaDomRow {segments:DeltaDomSegment[];fares:DeltaDomFare[]}
 export interface DeltaDomCapture {captureFilters?:CaptureScope;phase:'outbound'|'return';options:DeltaDomOption[];selectedOutbound:DeltaDomOption|null}
-export const deltaExecutionStages=['account-before','open-search','form','open-filter','close-filter','show-more-results','state','open-details','read-details','close-details','open-fares','read-fares','select','account-after'] as const;
+export interface DeltaInjectionDiagnostic extends Required<InjectionFailure> {
+ phase:'outbound'|'return';action:DeltaDomPageAction|'results-gate'|'return-gate';
+ substep:'ready'|'observer-read'|'page-action';
+ actionEffect:'not-attempted'|'confirmed'|'unknown';
+}
+export function validDeltaInjectionDiagnostic(v:unknown):v is DeltaInjectionDiagnostic {
+ if(!exactKeys(v,['phase','action','substep','point','kind','native','actionEffect'])||!Object.values(v).every(value=>typeof value==='string')||!['outbound','return'].includes(String(v.phase))||
+  !['results-gate','return-gate','state','open-filter','close-filter','show-more-results','open-details','read-details','close-details','open-fares','read-fares','select'].includes(String(v.action))||
+  !injectionPoints.includes(v.point as typeof injectionPoints[number])||!injectionKinds.includes(v.kind as typeof injectionKinds[number])||!injectionNativeKinds.includes(v.native as typeof injectionNativeKinds[number]))return false;
+ if(String(v.kind).startsWith('native-')?(v.native==='none'):(v.native!=='none'))return false;
+ if(v.action==='results-gate'||v.action==='return-gate'){
+  if(v.phase!==(v.action==='results-gate'?'outbound':'return')||v.substep!=='ready')return false;
+ }
+ // A lost injection cannot positively acknowledge its page action. Earlier
+ // substeps describe only this invocation, not actions from preceding calls.
+ if(v.substep==='ready')return ['readiness','initializer'].includes(String(v.point))&&v.actionEffect==='not-attempted';
+ if(v.substep==='observer-read')return v.point==='run'&&v.actionEffect==='not-attempted';
+ return v.substep==='page-action'&&v.point==='run'&&v.actionEffect==='unknown';
+}
+export const deltaExecutionStages=['account-before','open-search','form','results-gate','return-gate','open-filter','close-filter','show-more-results','state','open-details','read-details','close-details','open-fares','read-fares','select','account-after'] as const;
 export const deltaExecutionCauses=['page-unrecognized','ready-timeout','ready-timeout-pending-navigation','ready-timeout-document-loading','ready-timeout-probe-timeout','ready-timeout-initializer-pending','ready-timeout-unobserved','injection-failed','permission-required','contract-unobserved','identity-mismatch','flow-timeout'] as const;
 export type DeltaExecutionFailure=`execution-${typeof deltaExecutionStages[number]}-${typeof deltaExecutionCauses[number]}`;
 const deltaExecutionFailures=deltaExecutionStages.flatMap(stage=>deltaExecutionCauses.map(cause=>`execution-${stage}-${cause}` as DeltaExecutionFailure));
 export type DeltaPickerFailure=`form-picker-${'origin'|'destination'}-origin-${'committed'|'unresolved'}-destination-${'committed'|'unresolved'}-choice-${'unpicked'|'picked'|'reopened'}`;
 const deltaPickerFailures=(['origin','destination'] as const).flatMap(picker=>(['committed','unresolved'] as const).flatMap(origin=>(['committed','unresolved'] as const).flatMap(destination=>(['unpicked','picked','reopened'] as const).map(choice=>`form-picker-${picker}-origin-${origin}-destination-${destination}-choice-${choice}` as DeltaPickerFailure))));
 const deltaAirportFailures=(['origin','destination'] as const).flatMap(field=>(['absent','hidden','multiple','mismatch'] as const).map(reason=>`form-${field}-${reason}` as const));
-export const deltaDomSearchFailures=[...deltaAirportFailures,...deltaExecutionFailures,...deltaPickerFailures,'details-response-invalid','details-response-query-currency','details-response-flight-set','details-response-trip-match','details-response-trip-time','details-response-segment-time','details-response-segment-duration','details-response-leg-count','details-response-leg-duration-missing','details-response-leg-duration-mismatch','details-response-leg-route-time','details-response-segment-invalid','details-response-normalization','details-response-conflict','details-response-partial','details-response-unavailable','details-segment-card-missing','details-segment-card-hidden','details-segment-card-partial','details-segment-card-extra','results-filter-missing','row-count-mismatch','details-dialog-missing','details-modal-unsupported','fare-panel-count','fare-panel-skeleton','fare-panel-list-absent','fare-panel-list-hidden','fare-panel-list-multiple','fare-panel-item-count','fare-panel-card-count','fare-panel-item-host','fare-panel-item-card','fare-panel-host-containment','fare-panel-family','form-airport-picker-label','form-airport-picker-unprimed','form-airport-picker-input','form-airport-picker-empty','form-airport-picker-ambiguous','form-airport-picker-pending','form-airport-picker-committed','results-count-label','results-active-filters','results-limit','row-index','row-flight-numbers','row-cabins','row-duplicates','details-segment-count','fare-cell-missing','results-changed','form-location','form-origin','form-destination','form-trip','form-passengers','form-dates','form-submit','form-checkboxes','form-airport-picker','form-unresolved-airport','form-discount','form-ready','browser-required','cancelled','network-error','query-mismatch','page-unrecognized','incomplete-results','unsupported-products','date-unrecognized','fare-price-disclaimer','fare-currency','fare-currency-widget-absent','fare-currency-widget-hidden','fare-currency-widget-multiple','fare-currency-tabs-absent','fare-currency-response-mismatch','fare-currency-selection-absent','fare-currency-selection-multiple','fare-currency-text-empty','fare-currency-usd-spacing','fare-currency-usd-decoration','fare-currency-miles','fare-brand-name','fare-amount-format','fare-drawer-card','fare-return-cell','selection-unavailable','timed-out','invalid-response','no-results','provider-error'] as const;
+export const deltaDomSearchFailures=[...deltaAirportFailures,...deltaExecutionFailures,...deltaPickerFailures,'results-gate-unrecognized','details-response-invalid','details-response-query-currency','details-response-flight-set','details-response-trip-match','details-response-trip-time','details-response-segment-time','details-response-segment-duration','details-response-leg-count','details-response-leg-duration-missing','details-response-leg-duration-mismatch','details-response-leg-route-time','details-response-segment-invalid','details-response-normalization','details-response-conflict','details-response-partial','details-response-unavailable','details-segment-card-missing','details-segment-card-hidden','details-segment-card-partial','details-segment-card-extra','results-filter-missing','row-count-mismatch','details-dialog-missing','details-modal-unsupported','fare-panel-count','fare-panel-skeleton','fare-panel-list-absent','fare-panel-list-hidden','fare-panel-list-multiple','fare-panel-item-count','fare-panel-card-count','fare-panel-item-host','fare-panel-item-card','fare-panel-host-containment','fare-panel-family','form-airport-picker-label','form-airport-picker-unprimed','form-airport-picker-input','form-airport-picker-empty','form-airport-picker-ambiguous','form-airport-picker-pending','form-airport-picker-committed','results-count-label','results-active-filters','results-limit','row-index','row-flight-numbers','row-cabins','row-duplicates','details-segment-count','fare-cell-missing','results-changed','form-location','form-origin','form-destination','form-trip','form-passengers','form-dates','form-submit','form-checkboxes','form-airport-picker','form-unresolved-airport','form-discount','form-ready','browser-required','cancelled','network-error','query-mismatch','page-unrecognized','incomplete-results','unsupported-products','date-unrecognized','fare-price-disclaimer','fare-currency','fare-currency-widget-absent','fare-currency-widget-hidden','fare-currency-widget-multiple','fare-currency-tabs-absent','fare-currency-response-mismatch','fare-currency-selection-absent','fare-currency-selection-multiple','fare-currency-text-empty','fare-currency-usd-spacing','fare-currency-usd-decoration','fare-currency-miles','fare-brand-name','fare-amount-format','fare-drawer-card','fare-return-cell','selection-unavailable','timed-out','invalid-response','no-results','provider-error'] as const;
 export type DeltaDomSearchFailure=typeof deltaDomSearchFailures[number];
 export interface DeltaCurrencyNode {parent:number;tag:'button'|'span'|'div'|'label'|'input'|'other';role:'tab'|'tablist'|'radio'|'radiogroup'|'button'|'none'|'other';selected:'true'|'false'|'none'|'other';pressed:'true'|'false'|'none'|'other';checked:'true'|'false'|'none'|'other';inputChecked:boolean|null;disabled:boolean;visible:boolean;display:'none'|'contents'|'other';text:'usd'|'miles'|'usd-and-miles'|'usd-decorated'|'empty'|'other';selectedClass:boolean;ariaLabel:'usd'|'miles'|'usd-and-miles'|'usd-decorated'|'empty'|'other';ariaHidden:'true'|'false'|'none'|'other'}
 export const deltaResponseCurrencies=['watching','provider-error','invalid-response','capture-too-large','query-mismatch','usd','non-usd','mixed','empty','unavailable'] as const;
@@ -109,7 +129,7 @@ export function validDeltaDomTimings(value:unknown,complete=false,phase?:DeltaDo
  const sequences=phase?[phase==='return'?deltaTimingStages:deltaTimingStages.filter(s=>s!=='return-capture')]:[deltaTimingStages,deltaTimingStages.filter(s=>s!=='return-capture')];
  return sequences.some(expected=>(complete?value.length===expected.length:value.length<=expected.length)&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs)));
 }
-export type DeltaDomSearchResult=({status:'captured';data:DeltaDomCapture}|{status:'account-required';account:Exclude<AccountCheck,{status:'authenticated'}>}|{status:'search-error';reason:DeltaDomSearchFailure;layout?:DeltaLayoutDiagnostic;currency?:DeltaCurrencyDiagnostic;farePanel?:DeltaFarePanelDiagnostic;list?:DeltaListDiagnostic;query?:DeltaQueryDiagnostic})&{timings?:DeltaDomTiming[]};
+export type DeltaDomSearchResult=({status:'captured';data:DeltaDomCapture}|{status:'account-required';account:Exclude<AccountCheck,{status:'authenticated'}>}|{status:'search-error';reason:DeltaDomSearchFailure;layout?:DeltaLayoutDiagnostic;currency?:DeltaCurrencyDiagnostic;farePanel?:DeltaFarePanelDiagnostic;list?:DeltaListDiagnostic;query?:DeltaQueryDiagnostic;injection?:DeltaInjectionDiagnostic})&{timings?:DeltaDomTiming[]};
 export type DeltaDomPageAction='show-more-results'|'state'|'open-filter'|'close-filter'|'open-details'|'read-details'|'close-details'|'open-fares'|'read-fares'|'select';
 export interface DeltaDomPageInput {query:DeltaDomSearchQuery;phase:'outbound'|'return';summaryOnly?:true;expectedSummaryKeys?:string[];cabinSummaryKeys?:string[];expectedRows?:number;key?:string;cabin?:DeltaDomCabin;product?:DeltaDomProduct;selected?:DeltaDomRow;currencyRows?:string[];currencyKeys?:string[];retainedKeys?:string[]}
 export type DeltaDomPageResult={state:'acted';fareOpen?:DeltaFareOpen}|{state:'waiting';reason?:DeltaDomSearchFailure;farePanel?:DeltaFarePanelState;list?:DeltaListDiagnostic}|{state:'error';reason:DeltaDomSearchFailure;layout?:DeltaLayoutDiagnostic;currency?:DeltaCurrencyDiagnostic;query?:DeltaQueryDiagnostic}|{state:'rows';rows:DeltaDomRow[]}|{state:'details';segments:DeltaDomSegment[]}|{state:'fares';fares:DeltaDomFare[]};
@@ -128,7 +148,10 @@ function scopedKeys(v:unknown,required:string[]):v is Record<string,unknown> {
  const scoped=!!v&&typeof v==='object'&&Object.hasOwn(v,'captureFilters');
  return exactKeys(v,[...required,...(scoped?['captureFilters']:[])])&&(!scoped||validCaptureScope(v.captureFilters));
 }
-export function validDeltaDomSearchRequest(v:unknown):v is DeltaDomSearchRequest {return scopedKeys(v,['action','source','profile','expected','query'])&&v.action==='delta-dom-search'&&v.source==='delta'&&validScope(v)&&validProof(v.expected)&&validDeltaDomQuery(v.query);}
+export function validDeltaDomSearchRequest(v:unknown):v is DeltaDomSearchRequest {
+ const secondary=!!v&&typeof v==='object'&&Object.hasOwn(v,'secondaryExpected');
+ return scopedKeys(v,['action','source','profile','expected','query',...(secondary?['secondaryExpected']:[])])&&(!secondary||validProof(v.secondaryExpected))&&v.action==='delta-dom-search'&&v.source==='delta'&&validScope(v)&&validProof(v.expected)&&validDeltaDomQuery(v.query);
+}
 const rowKeys=['key','origin','destination','departureTime','arrivalTime','arrivalDate','durationMinutes','stops','flightNumbers','cabins'];
 function validMix(v:unknown,family:DeltaCabinFamily,max=4):v is DeltaCabinFamily[] {
  return arr(v,max,f=>deltaCabinFamilies.includes(f as DeltaCabinFamily),2)&&new Set(v as unknown[]).size===(v as unknown[]).length&&(v as string[]).includes(family);
@@ -157,6 +180,10 @@ export function validDeltaDomCapture(v:unknown):v is DeltaDomCapture {
  return scopedKeys(v,['phase','options','selectedOutbound'])&&['outbound','return'].includes(String(v.phase))&&arr(v.options,50,validDeltaDomOption,'captureFilters' in v?0:1)&&new Set((v.options as DeltaDomOption[]).map(o=>o.key)).size===(v.options as DeltaDomOption[]).length&&(v.phase==='outbound'?v.selectedOutbound===null:validDeltaDomOption(v.selectedOutbound));
 }
 export function validDeltaDomSearchResult(v:unknown):v is DeltaDomSearchResult {
+ if(v&&typeof v==='object'&&!Array.isArray(v)&&Object.hasOwn(v,'injection')){
+  const {injection,...rest}=v as Record<string,unknown>;
+  return validDeltaInjectionDiagnostic(injection)&&rest.status==='search-error'&&rest.reason===`execution-${injection.action}-injection-failed`&&validDeltaDomSearchResult(rest);
+ }
  if(v&&typeof v==='object'&&!Array.isArray(v)&&Object.hasOwn(v,'timings')){
   const {timings,...rest}=v as Record<string,unknown>;
   return validDeltaDomSearchResult(rest)&&validDeltaDomTimings(timings,rest.status==='captured',rest.status==='captured'?rest.data.phase:undefined);

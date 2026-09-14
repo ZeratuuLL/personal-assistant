@@ -5,7 +5,7 @@ for(const mode of ['observed-slow','all-sold-out','complete','stalled','second-p
  const row={key:'fixture',origin:'SEA',destination:'SFO',departureTime:'17:54',arrivalTime:'20:17',arrivalDate:'2026-11-09',durationMinutes:143,stops:0,flightNumbers:['DL3991'],cabins:mode==='all-sold-out'?[]:['BMAIN']};
  const api:TabsApi={permissions:{contains:async()=>true},windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>({})},tabs:{create:async()=>({id:2}),update:async(_id,o)=>{if(o.url){url=o.url;document++;}return {id:2};},get:async()=>({id:2,url}),remove:async()=>{removed++;}},scripting:{executeScript:async<T>(o:Parameters<TabsApi['scripting']['executeScript']>[0])=>{
  let result:unknown;
- if(!o.target.documentIds)result='ready';else if(o.func.name==='airlineIdentity')result={state:'authenticated',identity};else if(o.func.name==='deltaSearchObserver')result={state:'unavailable'};else if(o.func.name==='deltaSearchForm')result='submitted';else if(o.func.name==='deltaDomSearchPage'){
+ if(!o.target.documentIds)result='ready';else if(o.func.name==='airlineIdentity')result={state:'authenticated',identity};else if(o.func.name==='deltaSearchObserver')result={state:'unavailable'};else if(o.func.name==='deltaSearchForm')result='submitted';else if(o.func.name==='deltaResultsLocation')result='ready';else if(o.func.name==='deltaDomSearchPage'){
  const action=o.args[0];
  if(action==='show-more-results'){shows++;if(mode==='injection')throw Error('PRIVATE');result=mode==='refused'?{state:'error',reason:'query-mismatch'}:{state:'acted'};}
  else if(action==='open-filter')result={state:'acted'};

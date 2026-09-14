@@ -2028,3 +2028,352 @@ failure. Additional safe cleanup diagnostics remain deferred; query failure stil
 preserves the original removal error. Live absence-path activation and the causes
 of the recorded Delta/United failures remain unproven. Review of any record-only
 successor is identified separately in the PR description.
+
+### P1r9 — Delta stability and airline-owned routes
+
+Status: active. The user now chooses Alaska's existing headless accessor, Firefox
+as Delta's primary with Chrome fallback, and Chrome for United. This supersedes
+the earlier experiment's recommendation to leave both airlines on Chrome. The
+historical measurements remain unchanged; a Chrome rescue cannot count as Firefox
+success or establish Firefox latency. This plan also serves as the reference spec.
+
+#### A1 revision2 — localize Delta injection failures
+
+Status: Codex and Claude explicitly aligned on A1 revision2 before implementation.
+The pure actual-producer/native-adapter matrix reproduces the same coarse
+`execution-open-filter-injection-failed` result from nine different failures.
+Readiness, MAIN observer reads and ISOLATED page actions can all produce it.
+Some variants dispatch no page action; another can lose a result after an action.
+This demonstrates ambiguity, not the cause of the five live failures. Document
+turnover after form submission is a hypothesis, not an established diagnosis.
+
+Retain finite injection failure information at the native adapter/AccountTab
+boundary: readiness/initializer/run point, native rejection versus error-result,
+empty/multiple results, absent document/result, document mismatch, invalid readiness
+and deadline. Classify native exceptions only into finite known categories such
+as invalid-document, host-permission, script-reference, script-type, clone-error
+and other. Never retain raw exception messages/stacks, page data, URLs or IDs.
+The Delta producer records phase, action, ready/observer-read/page-action substep
+and current invocation's action effect: not-attempted, confirmed or unknown.
+Once a page-action injection starts, a lost result is unknown. Metadata cannot
+authorize a retry. Keep execution targets, attempts, readiness, timeout, identity,
+cleanup and parsing behavior unchanged in this diagnostic stage.
+
+Add an optional exact-key, closed-enum `injection` diagnostic only when the
+unchanged reason identifies an injection failure, and
+validate it in the ordinary search host before the harness writes its private
+diagnostic log. Normal tool output remains concise. The ordinary CLI imports the
+host directly; the installed signed credential worker uses only its unchanged
+recovery action/result. Therefore A1 updates the Firefox bundle and ordinary CLI
+validator, preserving the handshake, capabilities, auth schema, shared worker,
+native helper and installed Chrome bundle. Unknown diagnostic fields fail safely.
+Deploy the updated CLI validator and Firefox bundle together: an old validator
+would safely reject but lose the more precise failure information.
+
+Verify the actual-producer matrix, exact diagnostic validation, absence of raw
+exception material, unchanged action counts and cleanup, ordinary host acceptance,
+diagnostic-file output and typechecking. Activate a versioned Firefox build through
+normal managed shutdown with exact bundle backups; preserve device connections,
+bindings, selectors and shared installation. Recovery restores only owned changed
+extension files. No Chrome restart or shared worker deployment is needed for A1.
+
+A1 live acceptance localizes a formerly observed failure using ordinary uncached
+searches. Non-recurrence alone is recorded as unexplained, not fixed. A2 will apply
+only an evidence-supported repair after the affected design is jointly aligned.
+Read-only re-observation may be appropriate; replay of an uncertain page action
+is prohibited. Final stability acceptance requires at least twelve consecutive
+uncached retrievals across four varied one-way/round-trip scenarios, including
+initial and selected-return capture, plus warm reuse and a normal runtime restart.
+Use shipped settings, not an altered benchmark build or new short time limits.
+Firefox currently ships with search observation enabled and unbounded search
+waits. If read-only evidence demonstrates a stuck operation, interrupt it and
+record operator censoring; that attempt never counts toward twelve successes.
+Retain failures, empty results, recovery, cancellations and human time separately.
+A fresh skill-only subagent must complete the ordinary consumer task; fixtures are
+regression evidence, not live acceptance. Human-verification expiry is a separate
+failure track and does not prove a parser defect or bad password.
+
+#### B revision3 — routing contract
+
+Status: Codex and Claude aligned at the interface level. Verify the described
+seams against local code before integrating; material discrepancies reopen the
+affected discussion. Offline interface/regression work may proceed while A2
+awaits live evidence. Activation requires A2 evidence and a validated complete
+deployment. Claude reviewed non-sensitive interface summaries for B, not the
+authentication source. Independent review of the actual implementation remains
+required before completion.
+
+Keep one public flight tool. Providers own ordered access routes: Alaska headless,
+Delta Firefox then Chrome, United Chrome. Session checks, credential recovery,
+search and cache provenance must consistently use the actual route for the same
+source/profile. Do not mutate a persistent browser selector between attempts or
+compare independently salted browser identity digests. Preserve the account
+anchor and verify the selected account on every route. A return attempt reopens
+the search and selects exact flight/fare values, never browser-specific IDs.
+
+Try supported automatic paths before one final human-login handoff. Preserve
+cancellation, trust/identity errors and busy/locked profiles; do not retry a
+rejected password on another browser. Empty results are valid results. A fallback
+requires the previous operation to be closed with verified cleanup. Record each
+route's outcome and duration, including Firefox failure followed by Chrome rescue;
+cache writes belong to the verified route that actually served the result.
+Alaska behavior and United's Chrome parsing stay
+unchanged. Cross-route regression tests and fresh ordinary-tool live acceptance
+must cover default selection, fallback, account isolation and final human recovery.
+
+Place the route coordinator outside fixed-route cache/search attempts. Each route
+has its own cache partition and unchanged before/after binding guard; no mutable
+route change can occur inside that guard. Delta/United cannot invoke the existing
+nested recovery loop before trying a usable secondary session. Keep typed failure
+context until final rendering: browser, phase, reason, eligibility and positive
+cleanup confirmation. A validated Firefox result has passed its cleanup gate;
+host disconnect or invalid response has not. Missing browser/setup before an owned
+command can permit fallback. Unknown exceptions remain terminal. Cache/result
+metadata records the route actually used, including Firefox failure/Chrome rescue.
+
+Credential recovery receives an explicit non-secret browser and human policy
+through the native helper and worker. Add optional `--browser` and
+`--human-policy allow|after-password` for supported airline routes, validated in
+both components. Legacy calls without flags retain their existing behavior;
+Alaska and hotel calls do not acquire route flags. United's ordinary route is
+Chrome. Firefox's first credential attempt uses `after-password`: a failure before
+any password dispatch returns for a safe Chrome attempt, while a submitted or
+uncertain password permits only the existing same-tab human continuation. The
+final Chrome candidate uses `allow`. Both reusable sessions are considered before
+any Keychain access. Never submit another password after rejection or uncertainty.
+
+The existing `passwordAttempted` boolean acknowledges a returned submission; it
+does not prove absence of a submission after a lost reply. Add a separate
+`passwordSubmission: false|true|unknown` state. Set unknown immediately before
+either password-capable driver call and true only after a positive acknowledgment;
+never infer false from missing events. Preserve this evidence across exceptions
+and cleanup failures. Unknown plus no existing account proof cannot establish a
+new account or authorize another password. Human readiness remains an actual
+opened page, never a timer-extension signal.
+
+An atomic, private, bounded version2 recovery outcome records the actual route,
+submission state, cleanup confirmation and final disposition for the exact helper
+PID/start/result. Only an explicitly validated false submission and confirmed
+cleanup can authorize secondary credential recovery. Missing, stale or legacy
+version1 reports cannot authorize replay; continue accepting version1 for existing
+Alaska/hotel method reports. Keep attempts separate rather than merging their
+capped event lists or selecting the first historical failure. Native90second and
+caller110second automatic bounds are per helper invocation, not the whole ladder.
+Only real human readiness clears the current candidate's automatic bound.
+
+Identity anchoring must work in both browser directions. Verify the observed
+account against the selected-route proof and any other-route alias anchor using
+each proof's own salt; conflicting trusted bindings stop the operation. A browser
+currently displaying another account requires the existing intended-profile
+login flow. Missing route bindings require submitted-credential proof or a verified
+other-route anchor, never unverified account adoption.
+
+Route/human-policy protocol changes require matched CLI, Firefox and Chrome flight
+bundles, composed worker and native helper. Version the helper/worker and browser
+capability contracts so partial installations fail clearly. Preserve the composed
+hotel recoverers and their extension protocol; verify legacy calls and worker
+startup outside the repository before installation. Native helper upgrades use
+the existing deliberate upgrade/OS authorization path, without re-enrolling
+credentials. Preserve exact rollback artifacts and coordinate shared installation
+with other work. Do not activate a fragmented protocol/trust set.
+
+Regression acceptance covers flag/source legality and legacy calls, worker parity,
+strict PID-bound outcomes, lost password reply without replay, both sessions before
+Keychain, cache partition/provenance changes, unknown cleanup refusal, unchanged
+filters and selected-return values, account conflicts and original Alaska/United
+behavior. Live acceptance includes healthy Firefox, Chrome session rescue, Chrome
+credential recovery when Firefox is unavailable, and one actual human handoff when
+needed. Record these separately from the twelve-success Firefox stability gate.
+
+#### A1 revision2 — implementation checkpoint
+
+The Firefox0.7.6 diagnostic build and matching ordinary CLI validator are active.
+Fifty-two focused regressions passed without skips, covering actual producer
+failure variants, native tab lifecycle, result validation, the ordinary WebSocket
+host and private diagnostic files. Typechecking and diff checks passed. A source
+review caught string coercion accepting array-valued enums; actual-string checks
+and array/nested-array negatives now pass. The follow-up review found no remaining
+blocking issue in the affected diff. These tests preserve action counts and
+cleanup; no retry or parser repair has been introduced.
+
+Normal Firefox restart and fresh connection were verified. The installed Chrome
+bundle, shared signed worker/native helper, connections, bindings and selectors
+were unchanged. This preserves the separately composed hotel recovery support.
+
+The first ordinary uncached live repro (SEA–LAX, December22,2026, Main, nonstop,
+06:00–12:00 departure) observed a signed-out Firefox session. The tool's existing
+recovery flow then reported a real verification-ready page. Retrieval has not
+completed at this checkpoint; it is not a parser-stability pass and does not yet
+localize the historic injection failures. A2 and airline routing remain unfinished.
+
+The running request subsequently detected human completion without a chat signal,
+verified the account again and returned two Main Classic nonstop options at
+USD289. A fresh skill-only consumer then repeated SEA–LAX successfully in27.724s
+and reproduced a failure on ORD–SEA in8.186s. The new diagnostic localizes it to
+the outbound open-filter page-action injection: native rejection, host-permission
+category, effect unknown. The only completed stages were account-before1074ms,
+search-navigation1969ms and form-ready4697ms. No credential recovery was requested;
+owned cleanup completed. This is a retrieval failure, not an empty result or
+evidence of expired authentication. The consumer stopped without retry and did
+not attempt the remaining round trips.
+
+B contract scaffolding now includes matching pure Swift/TypeScript parsers for
+the complete non-secret browser/human-policy flag pair; the production entry
+points do not use it yet. Legacy invocations remain unchanged. Three TypeScript
+contract tests and all308 native helper assertions pass, without skips, Keychain
+access or browser use. Typechecking passed. A separate synthetic reproduction
+confirmed that both password-capable driver paths can report the legacy false
+boolean after a lost reply; cleanup can also overwrite evidence. The planned
+explicit unknown state must survive both boundaries before fallback is enabled.
+
+#### B revision4a — proof and routing refinements
+
+Status: Codex and Claude explicitly aligned at interface level; local exact-code
+verification and final independent review remain required. This refines B3 without
+changing its activation gates or acceptance requirements.
+
+Use each fixed-route search's own read-only account-before check as its session
+probe; do not add redundant auth preflights. A validated account-required result
+may advance to another route only after confirmed owned-tab cleanup. Route errors
+remain typed until final rendering.
+
+A route lacking its own binding may use the other route's validated account proof
+for a read-only search without writing a new binding or accessing Keychain. Cache
+provenance includes actual browser/connection identity, proof origin and binding
+provenance, checked before and after retrieval. Later native binding establishment
+or connection changes invalidate anchor-backed entries. Missing all proofs needs
+recovery; a malformed trusted proof is terminal.
+
+When both proofs exist, the browser verifies each against actual identity with its
+own salt: both match permits results; exactly one match returns binding-conflict;
+neither match requires intended-profile recovery. No independently salted digests
+are compared. Search/check requests carry an optional secondary proof; recovery
+already returns identity privately to the signed worker, which verifies both
+proofs locally. No raw identity leaves that boundary. Route/submission contracts
+still require the composed worker and helper upgrade described in B3.
+
+Explicit recovery routing uses the complete --browser/--human-policy pair in either
+order. Duplicate, partial, unsupported-source and invalid values fail before any
+credential read. United explicit routing permits Chrome only. Absence preserves
+legacy Alaska/hotel behavior. Submission unknown survives exceptions and cleanup;
+only false plus positively confirmed cleanup permits a secondary credential call.
+
+#### A2 revision2 — wait for the results document before filter actions
+
+Status: Codex and Claude explicitly aligned before implementation. The observed
+native host-permission rejection occurs in open-filter after form submission.
+Navigation invalidating the script target is a hypothesis supported by source
+ordering and Mozilla bug2047009, not a directly recorded live navigation event.
+
+In the Firefox Delta observation path, insert a read-only results-document gate
+after acknowledged Find Flights and after acknowledged outbound fare selection,
+before the response observer and filter action. Reuse the parser's live-validated
+www.delta.com paths: /flightsearch/search-results for outbound, and its /return
+suffix for returns. Query strings are ignored. Accept same-document SPA changes;
+do not require a new documentId. Existing query/date/passenger/currency checks
+still authorize every result and action.
+
+The tiny fixed predicate is targeted to the adopted documentId. Expected path is
+ready; known preceding form/outbound path is waiting; recognized SFAF is a terminal
+provider error; other allowed-origin complete paths are terminal unrecognized;
+untrusted origins stop. Read-only invalid-document/host-permission re-observation
+is allowed, with positive permission loss terminal. No credential, form or fare
+action is replayed; an unknown open-filter effect remains terminal. Normal Chrome
+behavior is unchanged. Preserve existing bounded allowances and unbounded Firefox
+observation; do not invent a short experimental timeout. Demonstrated stuck runs
+remain eligible for explicit operator censoring, never success.
+
+Regressions cover the old interactive form before delayed document replacement,
+native rejection during the read-only gate, same-document changes, exact outbound
+and return paths, unknown/error/untrusted pages, cancellation and no duplicated
+form/selection actions. Retain A1 diagnostics. Live acceptance still requires12
+consecutive uncached retrievals across the four scenarios and a fresh skill-only
+consumer. Recurrence after the gate reopens the navigation hypothesis; fallback
+rescues and censored/expired runs never count as Firefox stability passes.
+
+#### A2 revision2 — implementation checkpoint
+
+Firefox0.7.7 is active with the results gate. Seventy-one focused and92 adjacent
+account/search tests pass without skips; typechecking and diff checks pass. Review
+found that the gate's preliminary readiness/initializer could bypass its revoked
+permission check. A gate-specific readiness policy now covers all three read-only
+boundaries; additional tests pass and the follow-up source review is clear.
+
+Activation confirmed a fresh Firefox connection while preserving ordinary Chrome,
+the composed shared worker/helper, browser connections, bindings and selectors.
+A fresh skill-only live consumer is testing the four scenarios. No live stability
+pass is claimed yet. The pure B route coordinator has separate regression coverage
+but is not connected to production adapters; helper flags, submission evidence,
+dual proofs, cache partitions and atomic compatible deployment remain unfinished.
+
+The fresh skill-only consumer then completed12 consecutive uncached retrievals
+across SEA–LAX and ORD–SEA one-way searches, and SEA–SFO and SEA–HNL initial and
+selected-return searches. All12 passed without human help or consumer retries.
+The mean was22.891s, range17.680–30.870s; total active tool time274.693s. The six
+repeated responses matched apart from capture timestamps. Main Classic fares were
+USD289 SEA–LAX one-way, USD191 ORD–SEA one-way, USD317 SEA–SFO round trip and
+USD647 SEA–HNL round trip per adult. This satisfies the A2 retrieval acceptance
+gate for these scenarios, without proving session longevity or Chrome fallback.
+Restricted-shell help/recorder compatibility errors occurred before provider
+access and are recorded separately from the retrieval denominator. B integration
+and its independent review remain outstanding.
+
+#### B revision5 — recovery proof and cleanup corrections
+
+Status: Codex and Claude aligned before implementing these refinements. B4a's
+remaining requirements continue unchanged. Review exposed three gaps:
+
+- Routed recovery also receives the optional secondary account proof. When a
+  current identity is observable, classify it against both proofs before any
+  account mutation: both match permits reuse, exactly one match is terminal
+  binding-conflict, neither match permits intended-profile recovery. A signed-out
+  entry has no identity to classify; require the same dual check after login or
+  human completion. The worker retains its final private dual verification.
+- Choose the human policy after both session routes. Firefox uses after-password
+  while a Chrome credential candidate remains. When Chrome is positively absent
+  or unavailable during setup and Firefox is the only credential candidate, it
+  uses allow as the final route. Do not infer Chrome credential ineligibility
+  from an unknown or soft failure. No secondary password follows a true/unknown
+  submission or any human handoff.
+- Routed Chrome search/check, including ordinary United requests, must return
+  positive owned-tab cleanup evidence. Tolerant close plus failed lookup is not
+  absence proof. Track creation and acknowledged removal; rejected creation or
+  ambiguous removal stays unknown. Require cleanupComplete in the matching
+  routed envelope. Legacy envelopes retain their exact shape; Firefox keeps its
+  existing positive native-absence check.
+
+These are part of the matched route protocol deployment. Neither the new helper
+nor a partial browser/worker combination is installed before compatibility tests
+and preservation of the composed hotel recoverers. New regressions must cover
+dual-proof conflicts before password dispatch, final-candidate human policy,
+lost create/remove replies, and terminal/progress evidence consistency.
+
+#### B revision5 — implementation checkpoint
+
+The ordinary search and authentication entry points now select fixed provider
+routes: Alaska retains its headless adapter, Delta uses Firefox then Chrome,
+and United uses Chrome. Each route owns its cache partition and verifies both
+available profile proofs. Empty search results require the same final account
+verification as returned fares. Cancellation while acquiring a profile lock stops
+before opening a browser. An explicit manual login performs a dual-proof precheck,
+one human handoff, and a final dual-proof check; it never advances to another
+browser after that handoff starts. Missing credentials return secure-setup guidance
+instead of starting enrollment from an ordinary search.
+
+The helper/worker protocol2 and matching browser recovery contract are implemented.
+The version2 outcome binds explicit route, password dispatch, human progress and
+cleanup evidence to the exact invocation. Chrome owned-tab cleanup and Firefox
+native-absence checks are required before eligible fallback. A composed worker
+candidate preserves all existing hotel recovery inputs; activation and rollback
+are coordinated with the separate hotel work and preserve its browser state.
+
+The final integrated regression run passed 763 tests, with 100 optional browser
+fixtures skipped and no failures or cancellations. Focused checks cover 22 routed-auth
+cases, 38 actual browser search dual-proof cases, 6 setup cases, cancellation and
+the signed-worker receipt contract; all passed. The native helper passed 325
+assertions, and the matched browser bundles and signed native candidate build.
+The ordinary `npm test` command now includes the worker protocol tests.
+Matched activation, new ordinary-tool live route
+acceptance and independent review remain pending. The earlier12/12 Firefox
+retrieval cohort remains separate evidence and does not establish Chrome fallback
+or automatic password recovery for this new routing contract.

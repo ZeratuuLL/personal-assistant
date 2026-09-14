@@ -50,6 +50,7 @@ export interface FlightOption {
   fares: Fare[];
 }
 export interface SearchResult {
+  accessRoute?: 'firefox'|'chrome';
   captureFilters?: CaptureScope;
   query: FlightSearch;
   outbound: FlightOption[];

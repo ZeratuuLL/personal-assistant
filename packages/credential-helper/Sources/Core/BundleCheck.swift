@@ -3,7 +3,7 @@ import Security
 
 /// Protocol between the immutable native helper and the replaceable worker bundle.
 public enum HelperProtocol {
-    public static let version = 1
+    public static let version = 2
 }
 
 public enum BundleVerdict: Equatable {

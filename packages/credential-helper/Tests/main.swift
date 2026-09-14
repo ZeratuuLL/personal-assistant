@@ -53,6 +53,42 @@ func testStatusCodes() {
     TestRun.check(HelperFailure(.helperInvalid, note: "why").note == "why" && HelperFailure(.failed).note == nil, "failure notes are optional")
 }
 
+func testRecoveryRoute() {
+    for source in ["alaska", "delta", "united", "ihg", "hilton"] {
+        do { TestRun.check(try RecoveryRoute.parse(source: source, arguments: []) == nil, "legacy route \(source)") }
+        catch { TestRun.check(false, "legacy route rejected") }
+    }
+    for (source, browser) in [("delta", "firefox"), ("delta", "chrome"), ("united", "chrome")] {
+        for policy in ["allow", "after-password"] {
+            let args = ["--browser", browser, "--human-policy", policy]
+            do {
+                let route = try RecoveryRoute.parse(source: source, arguments: args)
+                TestRun.check(route?.arguments == args, "explicit route roundtrip")
+                TestRun.check(try CommandParser.parse(["recover", source, "fixture"] + args) == .recover(source: source, profile: "fixture", route: route), "command carries complete route")
+                TestRun.check(try RecoveryRoute.parse(source: source, arguments: ["--human-policy", policy, "--browser", browser]) == route, "route flag order")
+            } catch { TestRun.check(false, "valid route rejected") }
+        }
+    }
+    for source in ["alaska", "ihg", "hilton", "Delta"] {
+        TestRun.expectFailure(.invalidInput, "wrong source route") {
+            _ = try RecoveryRoute.parse(source: source, arguments: ["--browser", "chrome", "--human-policy", "allow"])
+        }
+    }
+    for args in [["--browser", "firefox", "--human-policy", "allow"], ["--browser", "chrome"],
+                 ["--human-policy", "allow"], ["--browser", "chrome", "--browser", "chrome"],
+                 ["--browser", "chrome", "--human-policy", "allow", "extra"],
+                 ["--browser", "webkit", "--human-policy", "allow"],
+                 ["--browser", "chrome", "--human-policy", "never"],
+                 ["--browser", "chrome", "--profile", "other"]] {
+        TestRun.expectFailure(.invalidInput, "invalid route shape or United browser") {
+            _ = try RecoveryRoute.parse(source: "united", arguments: args)
+        }
+        TestRun.expectFailure(.invalidInput, "invalid command route rejected before operations") {
+            _ = try CommandParser.parse(["recover", "united", "fixture"] + args)
+        }
+    }
+}
+
 func testKeychainClassification() {
     func kind(_ outcome: KeychainOutcome) -> HelperStatus? { outcome.failureStatus }
     TestRun.check(kind(KeychainStore.classify(errSecItemNotFound, keychainLocked: false)) == .notEnrolled, "not found")
@@ -320,12 +356,12 @@ func helperPlist(executable: String, identifier: String = CodeSigning.helperIden
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleName</key><string>\(executable)</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>PAHelperProtocolVersion</key><integer>1</integer>
+    <key>PAHelperProtocolVersion</key><integer>2</integer>
     </dict></plist>
     """
 }
 
-func workerPlist(executable: String = "node", sources: [String] = ["alaska"], minimum: Int = 1, maximum: Int = 1) -> String {
+func workerPlist(executable: String = "node", sources: [String] = ["alaska"], minimum: Int = 2, maximum: Int = 2) -> String {
     let list = sources.map { "<string>\($0)</string>" }.joined()
     return """
     <?xml version="1.0" encoding="UTF-8"?>
@@ -391,9 +427,10 @@ func testSignerComparison() {
     TestRun.check(!CodeSigning.sameSigner(nil, b, allowAdHoc: true), "ad-hoc helper with certificate worker rejected")
     TestRun.check(!CodeSigning.sameSigner(nil, nil, allowAdHoc: false), "two ad-hoc signatures rejected in production")
     TestRun.check(CodeSigning.sameSigner(nil, nil, allowAdHoc: true), "two ad-hoc signatures accepted only in test mode")
-    TestRun.check(WorkerManifest(sources: alaskaOnly, minimumProtocol: 1, maximumProtocol: 1).supportsThisHelper, "protocol 1 supported")
-    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 2, maximumProtocol: 3).supportsThisHelper, "future protocol range rejected")
-    TestRun.check(HelperProtocol.version == 1, "helper protocol is 1")
+    TestRun.check(WorkerManifest(sources: alaskaOnly, minimumProtocol: 2, maximumProtocol: 2).supportsThisHelper, "protocol 2 supported")
+    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 1, maximumProtocol: 1).supportsThisHelper, "old worker cannot receive route flags")
+    TestRun.check(!WorkerManifest(sources: alaskaOnly, minimumProtocol: 3, maximumProtocol: 3).supportsThisHelper, "future protocol range rejected")
+    TestRun.check(HelperProtocol.version == 2, "helper protocol is 2")
 }
 
 func testHelperBundle() {
@@ -417,11 +454,11 @@ func testHelperBundle() {
 func testWorkerBundle() {
     guard let pair = syntheticPair(name: "Split") else { TestRun.check(false, "own executable"); return }
     let worker = pair.worker
-    TestRun.check((try? worker.manifest()) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 1, maximumProtocol: 1), "manifest parsed")
+    TestRun.check((try? worker.manifest()) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 2, maximumProtocol: 2), "manifest parsed")
     TestRun.check(worker.declaredSources() == alaskaOnly, "declared sources readable without a signature")
     TestRun.expectFailure(.helperInvalid, "unsigned worker refused") { _ = try worker.validate(signer: nil, allowAdHoc: true) }
     guard pair.signBoth() else { TestRun.skip("codesign unavailable; worker bundle checks not run"); return }
-    TestRun.check((try? worker.validate(signer: nil, allowAdHoc: true)) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 1, maximumProtocol: 1), "valid worker accepted in test mode")
+    TestRun.check((try? worker.validate(signer: nil, allowAdHoc: true)) == WorkerManifest(sources: alaskaOnly, minimumProtocol: 2, maximumProtocol: 2), "valid worker accepted in test mode")
     TestRun.expectFailure(.helperInvalid, "ad-hoc worker refused in production") { _ = try worker.validate(signer: nil) }
     TestRun.expectFailure(.helperInvalid, "certificate helper rejects ad-hoc worker") { _ = try worker.validate(signer: Data([1, 2, 3]), allowAdHoc: true) }
 
@@ -434,7 +471,7 @@ func testWorkerBundle() {
     _ = pair.signWorker()
     TestRun.check((try? worker.validate(signer: nil, allowAdHoc: true)) != nil, "re-sealed worker accepted")
 
-    pair.writeWorkerPlist(workerPlist(minimum: 2, maximum: 3))
+    pair.writeWorkerPlist(workerPlist(minimum: 3, maximum: 3))
     _ = pair.signWorker()
     var notes: [String] = []
     do { _ = try worker.validate(signer: nil, allowAdHoc: true); TestRun.check(false, "future protocol accepted") }
@@ -513,7 +550,7 @@ func testOperationPreflight() {
     guard let unitedHeld = try? ProfileLock.acquire(united) else { TestRun.check(false, "hold united lock"); return }
     TestRun.check(Operations.recover(source: "united", profile: "fixture", context: unitedContext) == .profileBusy, "newly declared source reaches the lock without a native change")
     unitedHeld.release()
-    pair.writeWorkerPlist(workerPlist(minimum: 2, maximum: 2))
+    pair.writeWorkerPlist(workerPlist(minimum: 1, maximum: 1))
     _ = pair.signWorker()
     notes.removeAll()
     TestRun.check(Operations.recover(source: "alaska", profile: "fixture", context: context) == .helperInvalid, "incompatible worker protocol refused at runtime")
@@ -585,8 +622,24 @@ func testOperationRecovery() {
     WorkerRunner.resetCancellation()
 }
 
+func testRoutedOperationRecovery() {
+    let layout = Scratch.profileLayout(source: "delta", profile: "routed")
+    // A synthetic sealed worker checks the actual argument vector. No real
+    // credential, website or browser is involved.
+    let entry = "read -r line; if [ \"$#\" = 6 ] && [ \"$1\" = delta ] && [ \"$2\" = routed ] && [ \"$3\" = --browser ] && [ \"$4\" = firefox ] && [ \"$5\" = --human-policy ] && [ \"$6\" = after-password ]; then echo authenticated; else echo failed; fi\n"
+    guard let pair = syntheticPair(name: "Routed", entry: entry) else { TestRun.check(false, "synthetic routed pair"); return }
+    pair.writeWorkerPlist(workerPlist(sources: ["delta"]))
+    guard pair.signBoth() else { TestRun.skip("codesign unavailable; routed recovery not run"); return }
+    var context = pair.context(deviceRoot: layout.deviceRoot)
+    context.testCredentialOverride = fixtureCredential
+    let route = RecoveryRoute(browser: "firefox", humanPolicy: "after-password")
+    TestRun.check(Operations.recover(source: "delta", profile: "routed", route: route, context: context) == .authenticated, "explicit route reaches sealed worker intact")
+    TestRun.check(Operations.recover(source: "alaska", profile: "routed", route: route, context: context) == .invalidInput, "direct illegal route rejected before bundle or Keychain")
+}
+
 testNaming()
 testParser()
+testRecoveryRoute()
 testStatusCodes()
 testKeychainClassification()
 testLayout()
@@ -600,4 +653,5 @@ testHelperBundle()
 testWorkerBundle()
 testOperationPreflight()
 testOperationRecovery()
+testRoutedOperationRecovery()
 TestRun.finish()
