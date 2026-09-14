@@ -184,6 +184,16 @@ thread contained one message and disclosed complete coverage and whole-thread
 scope. Private contents and identifiers are omitted from this tracked record.
 Live edits/creation and second-account isolation remain unverified.
 
+Additional fresh-consumer reads also passed at the same code head: label discovery
+returned 23 labels with complete coverage; primary-calendar free/busy for
+September 14, 09:00–17:00 in `America/Los_Angeles` returned three busy intervals
+with complete coverage and no calendar errors. A search combining a known
+message's sender, the verified recipient, a literal phrase and the original date
+interval returned that message with complete coverage. The ordinary creation
+dry-run produced a concrete five-minute past test-event preview and explicitly
+reported that no event was created. Actual create/edit approval is pending; a
+preview is not evidence of a successful mutation.
+
 Independent Claude Code reviewed head
 `4a9d5d9b2494722d26b0f8cab5bbc8a1c9065d23` against GWP-5. One finding remains:
 synchronous native Keychain calls can exceed the operation deadline while an OS

@@ -208,6 +208,13 @@ ADC, default account, or ambient token override is accepted. Access tokens stay 
 memory. Previous generations and legacy files are preserved; no broad cleanup is
 performed. An OS-held lock coordinates branches and worktrees.
 
+Native storage uses pinned `keyring` 25.7.0 in a private Python helper. Each access
+has at most 30 seconds within the command's shared 120-second budget; it adds no
+browser, extension or external credential CLI dependency. Unlock the OS store and
+retry a timed-out read. An unconfirmed credential save never replaces the selected
+login; its candidate reference is retained when cleanup cannot be confirmed.
+Cancelling returns after helper cleanup without starting another Keychain request.
+
 `LOGIN_REQUIRED`, `REAUTHORIZATION_REQUIRED`, `SCOPE_REQUIRED`, account mismatch,
 secure-store access, disabled API, network, conflict and uncertain-write errors
 have distinct recovery instructions. Follow the emitted instruction. Sandbox,
@@ -215,7 +222,7 @@ uv-cache, secure-store or network restrictions require the relevant permissions
 or repair; they do not justify changing accounts or deleting credentials.
 
 Implementation spec and current evidence:
-[Google Workspace profile plan, GWP-5](plans/google-workspace-profiles.md).
+[Google Workspace profile plan, GWP-5.1](plans/google-workspace-profiles.md).
 Regressions use the real SDK with injected transports; they are separate from live
 acceptance. Mocked responses and dry-runs do not prove authenticated retrieval or
 live Calendar editing/creation. The spec records remaining live verification.
