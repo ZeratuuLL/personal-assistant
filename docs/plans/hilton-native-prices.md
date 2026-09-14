@@ -295,3 +295,24 @@ not evidence to change the validated amounts. The skill now explicitly selects
 default text for ordinary questions and names normalized points.amount as the
 account cost, distinct from points purchased. Full consumer comparison acceptance
 remains pending a correct retest.
+
+
+R4 implementation checkpoint (September14): the seven-file diagnostic change
+preserves native query/builders, guard order and fixture inputs. Coverage rejects
+both diagnostic fields on one row and a skipped base award alongside quoted points.
+The focused suites passed103 tests, the loopback host suite67, and typecheck passed.
+Claude reviewed4521254 (integrated as1a3fc6e) against revision
+3.6-Hilton-native-prices-r4 with no blockers. This validates instrumentation only;
+the missing multiroom reward cause still requires a normal live request. Hotels
+extension0.1.13 is prepared for installation without shared worker/helper changes.
+
+A later fresh comparison consumer used the skill and one ordinary refreshed
+plain-text compare for Miami, November23–26, two adults/one room, scan3/limit2 per
+source. Both IHG and Hilton returned cash, points and native mixed prices; no human
+login or custom browser probe was needed. Its captured85-line response was complete.
+The consumer correctly distinguished IHG wallet points (78000+USD99 and
+132000+USD216 mixed examples) from purchased points, and reported Hilton's
+293000-point suite plusUSD120.15 guest cash. Unknown reward fees remained unknown.
+This establishes ordinary two-source retrieval and payment interpretation, not
+four-source acceptance. Do not adopt its unsupported comparative valuations
+between different rooms or infer an exact expired deadline without a timezone.
