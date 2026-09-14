@@ -180,3 +180,17 @@ passed. Source formatting check passed. A fresh consumer's live reads/proposals/
 reply and cancellation previews and independent Claude review are in progress.
 Real RSVP and cancellation writes remain unverified until a concrete test is
 authorized; deterministic fixtures and previews do not establish those writes.
+
+## Final review and current acceptance status
+
+Claude Code reviewed implementation head
+`c43a76b7c8b313d87e3a374995c25633c26ae213` against GCI-1 and found no blockers.
+The fresh consumer verified real attendee reads and proposal/reply/cancellation
+previews, then unchanged event data/etags. Normal execution permission and one
+sequential retry after BUSY were needed; no credential reset occurred.
+[Review and evidence](../reviews/google-calendar-invitations-gci1.md).
+
+Implementation and independent code review are complete. Full live-write
+acceptance remains pending a specifically authorized disposable invitation test;
+no existing real invitation was modified. Native Google time-proposal submission
+is outside this API-only increment; the tool prepares an explicitly unsent draft.
