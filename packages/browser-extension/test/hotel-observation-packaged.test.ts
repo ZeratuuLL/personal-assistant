@@ -71,6 +71,14 @@ test('packaged observer serializes one fixed page operation, preserves focus and
    }
    if(route.request().method()==='POST'){
     assert.equal(url.href,'https://www.hilton.com'+availabilityURL);assert.equal([...url.searchParams].length,5);assert.deepEqual(Object.fromEntries(url.searchParams),availabilityMetadata);
+    const controls=await route.request().frame().evaluate(()=>{
+     const fixture=(window as any).fixture;
+     return {optionSelections:fixture.optionSelections,inputBeforeSelection:fixture.inputBeforeSelection,optionEvents:fixture.optionEvents,dateEvents:fixture.dateEvents,dateSelections:fixture.dateSelections};
+    });
+    assert.equal(controls.optionSelections,1);assert.equal(controls.inputBeforeSelection,request.stay.destination,'selection must occur even when typed text already matches');
+    assert.deepEqual(controls.optionEvents,[{button:0,bubbles:true,cancelable:true}]);
+    const enter=[{key:'Enter',code:'Enter',bubbles:true,cancelable:true}];
+    assert.deepEqual(controls.dateEvents,{checkIn:enter,checkOut:enter});assert.deepEqual(controls.dateSelections,{checkIn:1,checkOut:1});
     assert.deepEqual(route.request().postDataJSON(),nativeRequest());posts++;
     if(scenario==='native-changed-account')nativeMember='987654321';
     await route.fulfill({contentType:'application/json',body:JSON.stringify({data:{shopMultiPropAvail:observationEvidence().response.nativePayloadSamples,guest:{member:'MUST_NOT_EXPORT'}}})});return;
@@ -82,16 +90,33 @@ test('packaged observer serializes one fixed page operation, preserves focus and
    await route.fulfill({contentType:'text/html',body:`<!doctype html><title>Search fixture</title>
     <form><input name="query"><div role="listbox" hidden><div role="option"><span data-testid="autocomplete-text">Miami</span><span>Florida, USA</span></div></div>
     <button type="button" id="shop-form-dates">Dates</button><div id="calendar" hidden>
-    <button type="button">Choose ${longDate(request.stay.checkIn)} as your Check-in date.</button>
-    <button type="button">Choose ${longDate(request.stay.checkOut)} as your Check-out date.</button>
+    <button type="button" id="check-in">Choose ${longDate(request.stay.checkIn)} as your Check-in date.</button>
+    <button type="button" id="check-out">Choose ${longDate(request.stay.checkOut)} as your Check-out date.</button>
     <input type="checkbox" name="dates.datesFlex"><button type="button" id="done">Done</button></div><button type="button" id="update">Update</button></form>
     <a href="/en/book/reservation/flexibledates/?ctyhocn=MIADTHF&arrivalDate=${request.stay.checkIn}&departureDate=${request.stay.checkOut}&room1NumAdults=1&flexibleDates=true">View rooms</a>
     <script id="__NEXT_DATA__" type="application/json">{}</script><script>window.__ENV=${JSON.stringify(searchEnv)};${scenario.startsWith('native-')?session:auth}
     const input=document.querySelector('input[name="query"]'),list=document.querySelector('[role="listbox"]'),calendar=document.querySelector('#calendar'),dates=document.querySelector('#shop-form-dates');
-    input.addEventListener('keydown',()=>{list.hidden=false;});document.querySelector('[role="option"]').onclick=()=>{input.value=${JSON.stringify(request.stay.destination)};list.hidden=true;};
-    dates.onclick=()=>{calendar.hidden=false;};document.querySelector('#done').onclick=()=>{calendar.hidden=true;dates.setAttribute('aria-label',${JSON.stringify(selectedDate)});};
-    window.fixture={submits:0,originalFetch:window.fetch};
+    window.fixture={submits:0,originalFetch:window.fetch,optionSelections:0,inputBeforeSelection:'',optionEvents:[],dateEvents:{checkIn:[],checkOut:[]},dateSelections:{checkIn:0,checkOut:0}};
+    input.addEventListener('keydown',()=>{list.hidden=false;});
+    const option=document.querySelector('[role="option"]');option.onmousedown=event=>{
+     window.fixture.optionEvents.push({button:event.button,bubbles:event.bubbles,cancelable:event.cancelable});event.preventDefault();
+     if(event.button!==0||option.getAttribute('aria-disabled')==='true')return;
+     window.fixture.optionSelections++;window.fixture.inputBeforeSelection=input.value;input.value=${JSON.stringify(request.stay.destination)};list.hidden=true;
+    };
+    for(const [day,id] of [['checkIn','check-in'],['checkOut','check-out']]){
+     const target=document.getElementById(id),select=()=>{window.fixture.dateSelections[day]++;};
+     target.onclick=event=>{if(event.clientX&&event.clientY)select();};
+     target.onkeydown=event=>{
+      window.fixture.dateEvents[day].push({key:event.key,code:event.code,bubbles:event.bubbles,cancelable:event.cancelable});
+      if(event.key==='Enter'||event.key===' '){select();event.stopPropagation();event.preventDefault();}
+     };
+    }
+    dates.onclick=()=>{calendar.hidden=false;};document.querySelector('#done').onclick=()=>{
+     calendar.hidden=true;if(window.fixture.dateSelections.checkIn!==1||window.fixture.dateSelections.checkOut!==1)return;
+     dates.setAttribute('aria-label',${JSON.stringify(selectedDate)});
+    };
     document.querySelector('#update').onclick=()=>{
+     if(window.fixture.optionSelections!==1||window.fixture.dateSelections.checkIn!==1||window.fixture.dateSelections.checkOut!==1)throw Error('Native selections required before submit');
      window.fixture.submits++;const target=${JSON.stringify('/en/search/?'+params)};
      if(${JSON.stringify(scenario)}==='navigation'){location.assign(target);return;}
      history.pushState({},'',target);
