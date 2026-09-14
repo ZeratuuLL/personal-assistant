@@ -39,7 +39,7 @@ test('all independent installation steps finish before connection preparation',a
   });
   assert.deepEqual(calls,[
     'Install JavaScript dependencies','Install Python environment with uv','Build browser extension',
-    'Configure local signing identity','Build airline worker','Verify Keychain access across worker updates',
+    'Configure local signing identity','Build credential worker','Verify Keychain access across worker updates',
     'Install credential helper and worker',
   ]);
 });
