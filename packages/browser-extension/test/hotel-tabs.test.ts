@@ -104,6 +104,27 @@ test('showing login preserves its forward destination but cannot skip a differen
  }
 });
 
+test('recovery fresh login always navigates and requires a changed document ID',async()=>{
+ const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+ let document='before',navigations=0;const update=f.api.tabs.update;
+ f.api.scripting.executeScript=async()=>[{documentId:document,result:'ready' as any}];
+ f.api.tabs.update=async(id,options)=>{navigations++;document='after';return update(id,options);};
+ assert.equal(await owned.recoveryDocument(root),'before');
+ await owned.navigate(root,'login');assert.equal(navigations,0);
+ assert.equal(await owned.freshLoginDocument(root,'before',Date.now()+5000),'after');assert.equal(navigations,1);
+ await assert.rejects(owned.recoveryDocument(root,'before'),{reason:'site-changed'});
+ assert.equal(await owned.close(8000),true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+test('recovery pin refuses unowned tabs, other origins and non-login credential documents',async()=>{
+ const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+ await assert.rejects(owned.recoveryDocument(1),{reason:'site-changed'});
+ for(const url of ['https://other.example/en/hilton-honors/login/','https://www.hilton.com/en/guest/']){
+  f.tabs.get(root)!.url=url;const before=f.injections.length;await assert.rejects(owned.recoveryDocument(root),{reason:'site-changed'});assert.equal(f.injections.length,before);
+ }
+ f.tabs.get(root)!.url='https://www.hilton.com/en/hilton-honors/login/';f.tabs.get(root)!.pendingUrl='https://www.hilton.com/en/';
+ assert.equal(await owned.recoveryDocument(root),null);assert.equal(await owned.close(),true);
+});
+
 function nativeFixture(){
  const f=fixture();
  const hooks={document:'document-a',sdk:{state:'pending',stage:'sdk-missing-login-app'} as HiltonInspection,config:'auth' as unknown,result:{inspection:{state:'authenticated',identity:'12345678'},attempted:true} as HiltonNativeResult,afterRead:()=>{},throwRead:false};

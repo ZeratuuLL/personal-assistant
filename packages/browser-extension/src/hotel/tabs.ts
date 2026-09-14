@@ -154,6 +154,35 @@ export class HotelTabs {
    await this.searchDocument(id,documentId);return found[0].result;
   }catch(error){if(error instanceof HotelFlowError&&['cancelled','timeout'].includes(error.reason))throw error;return {outcome:'capture-unavailable',evidence:null};}
  }
+ // Fixed recovery pin: only owned top-level Hilton documents, with a stricter
+ // login-path requirement whenever credentials or the login observer are used.
+ async recoveryDocument(id:number,expected?:string,login=true):Promise<string|null>{
+  this.check();if(this.entrySource!=='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');
+  let tab:HotelTab;try{tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);}catch(error){if(error instanceof HotelFlowError)throw error;throw new HotelFlowError('cancelled');}
+  if(tab.pendingUrl||tab.url==='about:blank'||!tab.url&&tab.status!=='complete')return null;
+  if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
+  let url:URL;try{url=new URL(tab.url??'');}catch{throw new HotelFlowError('site-changed');}
+  if(url.origin!=='https://www.hilton.com'||url.username||url.password)throw new HotelFlowError('site-changed','origin-mismatch');
+  if(login&&url.pathname!=='/en/hilton-honors/login/')throw new HotelFlowError('site-changed');
+  const found=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,...(expected?{documentIds:[expected]}:{})},injectImmediately:true,world:'ISOLATED',func:hiltonDocument,args:[]}),2500,this.signal);
+  this.check();const document=found.length===1?found[0]:undefined;
+  if(!document?.documentId||expected&&expected!==document.documentId||!['ready','loading'].includes(document.result??''))throw new HotelFlowError('site-changed','document-discovery');
+  if(document.result==='loading')return null;
+  const after=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  return !after.pendingUrl&&after.url===tab.url?document.documentId:null;
+ }
+ async freshLoginDocument(id:number,previous:string,deadline:number):Promise<string>{
+  // navigate('login') intentionally preserves an existing form. This separate
+  // operation must issue navigation and witness a new committed document ID.
+  const current=await this.recoveryDocument(id,undefined,false);
+  await hotelBounded(this.api.tabs.update(id,{url:hiltonLoginURL}),Math.min(5000,deadline-Date.now()),this.signal);
+  while(Date.now()<deadline){
+   const fresh=await this.recoveryDocument(id);
+   if(fresh&&fresh!==previous&&fresh!==current)return fresh;
+   await hotelPause(150,this.signal);
+  }
+  throw new HotelFlowError('timeout');
+ }
  async discoverEntry(id:number):Promise<HotelEntryPageResult>{
   this.check();if(this.entrySource==='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');
   const pending:HotelEntryPageResult={state:'pending',evidence:null};
@@ -174,7 +203,7 @@ export class HotelTabs {
   if(final.length!==1||final[0]?.documentId!==doc.documentId||final[0].result!=='ready')return pending;
   return read[0].result;
  }
- async close():Promise<boolean>{
+ async close(timeoutMs=10000):Promise<boolean>{
   this.closing=true;
   try{return await hotelBounded((async()=>{
    await Promise.allSettled([...this.pending]);
@@ -186,6 +215,6 @@ export class HotelTabs {
     await Promise.allSettled(remaining.map(tab=>this.api.tabs.remove(tab.id!)));
    }
    return false;
-  })(),10000);}catch{return false;}
+  })(),timeoutMs);}catch{return false;}
  }
 }
