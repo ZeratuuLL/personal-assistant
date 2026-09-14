@@ -281,8 +281,11 @@ with no blockers. The reviewer inspected the actual code and regression tests,
 verified the prior blocker was fixed, and traced the affected archive/transaction
 paths; tests were run by the implementing agent, not by the reviewer. No source
 changes follow that reviewed commit; subsequent updates record evidence only.
-The independent post-PR review record is added when the PR is opened. Earlier
-approval is historical evidence and does not replace that new review.
+Independent post-PR review:
+[PR #7](https://github.com/ZeratuuLL/personal-assistant/pull/7). The PR description
+records the reviewed head, D2 revision, Claude verdict, findings/disposition and
+remaining blockers. Earlier approval is historical evidence and does not replace
+that new review. Review transcripts and session metadata remain local, outside Git.
 
 One non-blocking suggestion remains: the read-only status scan excludes any file
 named `MIGRATED`, so it could under-report an unrelated lone file with that name.
