@@ -1,119 +1,67 @@
-# Google Workspace profiles, Gmail reading, and Calendar editing
+# GWP-5: official Google libraries with source/profile isolation
 
-Revision: GWP-4 (implemented and code-reviewed; live validation pending).
-This file serves as both implementation plan and reference spec.
+Revision: GWP-5, agreed for implementation on 2026-09-14; authenticated live acceptance pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
 
-## Objective and context
+## Objective, scope, constraints
 
-Support Gmail search/read by date, keyword, sender and recipient, and Calendar
-read/edit through the personal assistant's existing source/profile concept.
-A profile is a source-scoped alias (for example `google/lifeng_wei`) bound to one
-verified Google account, analogous to airline and hotel profiles. It is not a
-performance profile or an automatic personal/work account taxonomy.
+Provide Gmail search/read/thread with date, literal keyword, from/to and label filters, and Calendar enumeration/list/get/conditional edit. A source/profile alias remains bound immutably to a verified primary email. Add typed label listing, free/busy and event creation to preserve existing scheduling capabilities while removing gws. No Gmail writes, delete, attachment downloads, recurrence restructuring, automation, browser scraping, ADC/default accounts or plaintext token files. All account operations require --source google --profile NAME. Ordinary operations use locked Python and official Google libraries; external Chrome/default browser is needed only for explicit OAuth consent.
 
-Existing code: `tools/google-workspace/harness.mjs`, `bin/gws`, `bin/google-auth`,
-`skills/gmail-reading`, `skills/meeting-scheduling`, and
-`packages/flight-harness/src/profile.ts`. The current Google wrapper has one
-implicit provider-managed credential store. The pinned gws 0.22.5 removed its
-multi-account flags and does not expose custom headers for conditional edits.
+## Dependencies and API architecture
 
-## Scope and constraints
+Pin google-api-python-client 2.200.0, google-auth 2.58.0, google-auth-oauthlib 1.4.1 and keyring 25.7.0 in pyproject/uv.lock, locking transitives. Use static bundled Gmail v1 / Calendar v3 discovery with cache_discovery=False, static_discovery=True and no network discovery or developer key.
 
-- Add `bin/google`, a typed local command requiring `--source google` and an explicit
-  `--profile NAME` on every account operation (as in airline tools). Accept only the existing alias
-  syntax: lowercase letters, digits, underscore and hyphen, length 1–32.
-- Gmail search, message read and full thread read; calendar enumeration, bounded
-  event search/list, event get, and partial update of an existing event.
-- Do not add Gmail writes, event deletion, recurring-series restructuring,
-  attachment downloads, scheduling automation, or browser scraping. Existing
-  raw gws creation remains available through a profile-aware wrapper; ordinary
-  read/edit skills use the typed tool.
-- Reuse gws consent and encrypted credential storage; do not implement a new
-  OAuth consent server. Keep authentication data, tokens and private results
-  outside Git. No email or event body logging/cache by default.
-- Normal commands must either return useful results or concise actionable errors;
-  no agent-side MIME decoding, credential orchestration or raw API construction.
+Session exposes generated gmail and calendar resource objects and an executor. Domain code constructs actual generated requests, e.g. gmail.users().messages().list(userId='me',...) and calendar.events().patch(...). Executor calls HttpRequest.execute(http=bounded_transport,num_retries=0), then validates dict result. No extracting URI and bypassing execute. Generated SDK owns request construction/serialization and deserialization; existing fixed-host HTTPS transport owns deadlines, TLS, DNS, response bounds and safe error mapping. Build without refreshable credentials or AuthorizedHttp. A token-only google.oauth2.credentials.Credentials.apply(headers) applies the frozen token inside the transport. No refresh or replay after API dispatch.
 
-## Profile and credential design
+Permit fixed Google API hosts gmail.googleapis.com and www.googleapis.com, and fixed oauth2.googleapis.com OAuth endpoints. No arbitrary endpoints, redirects, batch or media. Retain 120-second operation budget, 1100-request bound, 8MiB decoded API response cap, 128KiB OAuth cap and bounded input bodies/URLs. Accept the SDK's documented/observed long-GET transformation into POST with x-http-method-override: GET only for a logically read operation on its validated generated URI; validate URL, logical operation, override body and host before applying any bearer credential; validate form-body bounds and absence of credential selectors. This preserves long and Unicode literal filters. The executor classifies writes by the approved logical operation, not HTTP verb alone.
 
-Store source/profile metadata and dedicated gws directories under device-local
-`Personal Assistant/google-workspace/`, preserving availability across branches/worktrees.
-On macOS use `~/Library/Application Support/Personal Assistant/google-workspace/`; on Linux
-use XDG data home and on Windows use LocalAppData. Reject storage inside nested
-Git checkouts, symlinked owned directories, unsafe permissions and malformed state.
+412 maps CONFLICT. Network ambiguity after write dispatch, 5xx, oversized or malformed successful write response maps WRITE_OUTCOME_UNKNOWN. One attempted mutation and at most one domain reconciliation GET within remaining deadline; never replay or auto-login. SDK exceptions, URLs, provider bodies and credentials never appear in output. Definite rejection uses safe auth/scope/access/API-disabled codes.
 
-`profile list --source google` lists aliases and setup status without login.
-`profile setup --source google --profile NAME --account EMAIL [--client-json PATH]`
-reserves an immutable expected identity (salted digest, as with airline bindings),
-reuses an established matching generation for this alias, or starts one explicit
-bounded consent. Only explicit adopt may bind the legacy store. Setup/adoption/login verify
-the actual token grant includes Gmail readonly, Calendar readonly and Calendar
-event editing (or documented broader equivalents) before establishment. Missing
-grants return SCOPE_REQUIRED with profile reauthorization guidance. Read-only
-auth status reports saved state separately from verified live permissions. Metadata states
-are pending versus established; missing consent is never labeled authenticated.
-`auth status|check|login --source google --profile NAME` select that alias.
-New setup and reauthorization use a private candidate config directory, import
-only the Desktop client configuration (provided or reused from the existing
-store), obtain consent, verify Gmail `users.getProfile`, and promote the candidate
-atomically only on matching identity. Failure/wrong account removes only this
-attempt's candidate; an established active generation and binding stay intact.
-Promotion uses an atomic manifest selecting an immutable credential generation,
-so interruption leaves either the old or the new selection valid. Never promote
-an unverified candidate. Never delete or reset existing active credentials.
+## OAuth and credential lifecycle
 
-`profile adopt --source google --profile NAME --account EMAIL` verifies and
-references existing `~/.config/gws` in place. It never copies/moves account
-credentials. Missing/revoked auth cannot establish adoption. The fixed legacy
-store can belong to only one alias, with idempotent adoption of that same alias.
-Reauthorization of an adopted profile promotes a verified isolated candidate;
-it does not replace the user's legacy store. Different email requires another
-alias. Compare primary email case-insensitively without dot/plus/alias expansion.
+Use InstalledAppFlow.from_client_config(...,autogenerate_code_verifier=True), authorization_url and fetch_token for OAuth/PKCE/state. Inject a bounded requests-compatible transport into the OAuth session token exchange and a bounded google.auth.transport.Request into explicit Credentials.refresh. The injected auth transport permits exactly one token-endpoint request per explicit refresh or consent exchange and rejects a second request safely, preventing SDK-internal refresh retries. Validate fixed auth/token endpoints, disable redirects and ambient netrc/credential/default-account behavior. Reject existing dangerous token/ADC/client/config/keyring/log overrides rather than silently changing identity. Do not mutate global environment or oauthlib secure-transport settings. The callback code is supplied to fetch_token with the existing redirect_uri and state already validated; no insecure global override.
 
-Serialize profile metadata changes and credential use using an OS-held device
-lock, including adoption and legacy-store use. A global Google registry lock may
-serialize operations initially; source/profile isolation does not require parallel
-execution. All repository wrappers use that lock. Stable lock files are not stale
-lock evidence and are not removed on release. Preserve old files on conflicts.
+A thin callback listener binds 127.0.0.1, ephemeral port, exact path, one absolute 20-minute window. Print URL and expiration promptly. Best-effort launch external Google Chrome on macOS using the known application name (without shell interpolation), with standard default browser fallback; printed URL always remains usable. No extension/CUA dependency. Wrong path, favicon, malformed/incomplete/wrong-state requests do not consume consent or extend deadline. Matching denial terminates; accept exactly one matching authorization code. Bound request parsing, protect against slow local clients, and close server on all terminal paths. Browser confirmation says callback received while verification is pending, never claims saved authorization prematurely. Accept a valid callback within the 20-minute listener window, then close the listener and give token exchange, scope/identity verification and promotion a separate 120-second budget. This prevents a valid late callback from losing its verification allowance. Non-macOS uses the standard external default browser without a Chrome-specific launch attempt.
 
-Run gws using its selected config directory and a controlled environment/cwd;
-reject token/credential/config/client/keyring/account/ADC overrides and prevent
-`.env` loading from changing identity or logging secrets. An owned temporary cwd
-with an empty `.env` prevents ancestor dotenv discovery; use an allowlisted child
-environment and preserve legitimate network proxy/certificate settings. Do not change global environment/config.
-Only encrypted OAuth authorized-user credentials are supported by the typed tool.
-`bin/gws --source google --profile NAME ...` verifies identity and pins that same
-access token into the raw subprocess environment (never arguments). This makes
-raw creation account-safe even for an adopted profile. Raw auth commands delegate
-to typed auth; unmasked export is internal-only. Profileless help/schema/version
-remain available, but profileless data/auth commands now return migration guidance.
-`bin/google-auth` becomes a compatibility shim requiring source/profile. Raw gws
-operations retain their upstream response format and are not the typed edit path.
+Explicitly instantiate known secure keyring backends: macOS Keychain, Windows Credential Locker, Linux Secret Service. Never auto-discover a configurable, chained, file/plaintext or unknown backend; fail actionably if secure storage is unavailable/locked. Use service personal-assistant.google.PROFILE and username random-generation. Store bounded authorized-user refresh material only (refresh token, Desktop client ID/secret, actual authorized scopes and supported required reauth fields), excluding access token, expiry, email and binding digest. Disk contains private client JSON and salted binding metadata only. Never log credential payloads.
 
-The internal adapter captures `gws auth export --unmasked` into a bounded private
-pipe (never terminal/log/disk), validates its known credential fields, and obtains
-an access token once per operation from Google's fixed token endpoint. Access
-tokens remain in memory for that operation. Refresh invalid_grant produces
-LOGIN_REQUIRED; Keychain, network, disabled API and denied scope are distinct
-errors and do not trigger repeated consent. Never treat access-token expiry alone
-as revocation. Verify Gmail account identity before any user-data operation.
+Under device-wide lock, read selected Keychain generation once, construct explicit Credentials, refresh before identity/data, verify actual granted scopes from fresh token response or bounded POST tokeninfo using Authorization: Bearer in the header and an empty form body (never token URL/log), matching Google's official Node auth library getTokenInfo. Request Gmail readonly, Calendar readonly and Calendar events scopes. Accepted capability equivalents: Gmail read = gmail.readonly, gmail.modify or https://mail.google.com/; Calendar enumeration/read/freebusy = calendar.readonly or calendar; event edit/create = calendar.events or calendar (Google scope names use https://www.googleapis.com/auth/ prefix unless fully qualified). Requested scopes and saved scope claims are not grant proof. Verify Gmail users.getProfile primary email matches immutable salted digest; only then run domain callback with that frozen token. If refresh rotates refresh token, verify and promote a new generation atomically rather than mutate the selected secret.
 
-## Transport and result contracts
+Promotion order: consent and scope/identity verification in memory, write candidate Keychain generation, atomically select v2 manifest. Failure preserves selected generation and old files; remove only the owned unselected candidate/secret. Keep previous generations. No broad credential cleanup. Python cannot promise memory zeroization.
 
-Use a small internal HTTPS JSON adapter for official Gmail and Calendar endpoints.
-It owns authentication, timeouts, response bounds, errors, and no write replay.
-URLs are constructed internally, identifiers encoded, redirects refused and
-credentials never attached to arbitrary URLs. No production test endpoint flag.
-Inject transports in unit tests only. Error output uses stable codes and safe
-hints, never raw credential, provider response, URL, or command dumps.
+## Profile v2 and migration
 
-Default concise plain text; `--json` returns the same normalized structure with
-source, profile, verified account, fetched timestamp and coverage metadata.
-List commands have explicit limits (default 20, max 100), follow provider pages
-within a bound, return an opaque continuation token when incomplete, and never
-present estimates as exact totals or partial results as exhaustive. Continuations
-must bind to operation, profile/account and normalized query to prevent accidental
-cross-account/query reuse. No private message bodies in continuation tokens.
+Preserve profile alias syntax, immutable salted identity, path/permission checks, shared lock, atomic generation selection and private storage outside Git across branches. Read v1 pending and established bindings without modifying their existing identity. Pending profile stays pending until explicit setup/login establishes v2. Established v1 returns REAUTHORIZATION_REQUIRED; never decrypt/export/import gws tokens. Explicit login reuses validated Desktop client JSON if available but verifies same identity before v2 promotion; failed login preserves v1 manifest and gws files. Adopt is retired with precise auth-login migration guidance, no binding changes.
+
+profile list/auth status inspect metadata only, never open Keychain or trigger consent: report status, saved_reference and live_status=not_checked (live_verified=null), distinguishing v1 reauthorization. Do not imply secret existence from a saved reference. auth check reads Keychain, refreshes, verifies scopes and identity but never starts consent. Missing secret returns LOGIN_REQUIRED. Current selected user's profile remains reserved; keep their private primary email out of tracked docs.
+
+## User-facing behavior and compatibility
+
+Preserve GWP-4 Gmail normalization, exact date bounds, AND literal/from/to/label query semantics, local internalDate filtering, MIME decoding and attachment disclosure, pagination/query/profile binding, useful coverage and JSON/plain-text envelopes. Preserve Calendar time/recurrence validation, overlap semantics, calendar access checks, patch If-Match, explicit --scope and --send-updates, dry-run, attendee/RSVP preservation, all-day conversion and reconciliation.
+
+Add typed gmail labels. Add calendar freebusy with repeatable --calendar and bounded --after/--before/--timezone. Add calendar create --calendar --title --start --end [--timezone] [--description] [--location] [--attendee repeatable] --send-updates all|externalOnly|none [--google-meet] [--event-id] [--dry-run]. Reject invalid inputs before auth. Normal creation supports ordinary nonrecurring events, complete time pairs and deliberate notification mode. Generate valid stable event ID before dispatch if absent; Google Meet uses stable conference request ID and conferenceDataVersion=1. One INSERT and at most one reconciliation GET; uncertain response exposes the stable event ID for safe lookup, no replay. Creation and freebusy preserve per-calendar errors and coverage; no false full availability on partial provider errors.
+
+Keep bin/gws as a Python compatibility shim for only documented labels.list, freebusy.query, events.insert (original params/body JSON format and raw successful JSON shape), plus help/version, auth status/check/login delegation only, and local schema. Auth export/logout remain rejected. Route through same validation/session/SDK executor and write handling. Compatibility insert requires explicit sendUpdates. Insert accepts a bounded allowlisted normal-event payload including attendees, recurrence and conferenceData fields formerly documented; perform time/calendar/write validation and stable ID handling, reject unsupported/special types and unsafe fields before auth. Do not expose a generic public API dispatcher. Unsupported legacy commands fail before auth with GWS_REPLACED and typed replacement guidance. Remove Node gws dependency/harness from runtime and update package scripts.
+
+bin/google schema SERVICE.RESOURCE.METHOD or SERVICE.Schema [--resolve-refs] reads any Gmail/Calendar definition from pinned static discovery locally without auth, including calendar.events.list, calendar.events.insert, calendar.freebusy.query and calendar.EventDateTime. Bound/cycle-safe ref expansion. Preserve --help/version access. Update Gmail/Calendar/scheduling skills and setup docs together so ordinary callers use typed commands.
+
+## Implementation, verification and risks
+
+1. Save agreed GWP-5 tracked plan/spec and historical GWP-4 review separately; record provider alignment and critique resolution.
+2. Add pinned dependencies and bounded SDK executor. Convert generated requests without changing domain algorithms. Build secure storage, official consent/refresh, v2 migration and session identity. Keep ownership of writer files disjoint or use separate worker worktree.
+3. Add typed compatibility capabilities, wrappers/schema, skill/docs updates.
+4. Run focused regressions and required repository checks. Tests use real SDK request construction with injected transport and fake keyring/OAuth for deterministic regression, never claim that as live acceptance.
+5. Request independent Claude code review, inspect evidence, fix findings and re-review affected final commit/spec.
+6. Fresh consumer subagent uses skills/normal commands for realistic Gmail and Calendar tasks. Login-required is fallback only; explicit human consent then repeat exact reads. Concrete authorized event required for live dry-run/edit/create; prepare reviewable action before final permission when needed. Second real account isolation remains unverified until another authorized account exists. Record precise evidence/limits, never claim completion of untested authenticated behavior.
+
+Regression coverage: actual SDK URI/query/body/If-Match and long read override, one write on401/500/network/invalid2xx with no refresh/retry, Gmail/Calendar domain invariants, secure backend rejection, no secret status lookup, keychain missing/locked, v1pending/v1established and failure preservation, wrong account/grants, rotation, atomic promotion, listener stray requests/state/PKCE/timeout/cancel/cleanup, no secret logs, exact compatibility shapes and auth-free schema. Run npm run test:google, npm run check, skill validation and full npm test where applicable, then git diff --check. Live acceptance uses real provider responses only.
+
+Risks: larger locked dependencies; SDK public transport interface and method-override validated against exact pinned source; explicitly selected secure backends may be unavailable on some hosts; Google consent still requires human action and Desktop client setup. No silent legacy-token migration. Rollback code can preserve all old metadata/files; never downgrade/overwrite v2 state as v1.
+
+## Expected files
+
+Rewrite bridge/session/profile credential handling and introduce official OAuth/Keychain modules. Replace transport API dispatch with SDK executor; Gmail and Calendar domain call sites change, but date/MIME/normalization/recurrence algorithms remain bounded and preserved. Extend CLI and ancillary operations/schema/compatibility modules; replace bin/gws runtime, update Google package scripts/dependencies, three Google skills and setup docs. Port infrastructure/domain regressions and add SDK/OAuth/interface cases. No unrelated provider changes.
+
+## Preserved detailed domain contracts
 
 ## Gmail behavior
 
@@ -183,257 +131,11 @@ but matching values do not prove this attempt caused the change or sent emails. 
 updated event/etag/link and requested notification mode on confirmed success;
 requesting notifications does not prove delivery or attendee acceptance.
 
-## Alternatives and rationale
 
-- Native gws account flags: unavailable in pinned 0.22.5.
-- One shared mutable default account: violates source/profile isolation.
-- Copy legacy encrypted files: unnecessary migration/keychain complexity; explicit
-  verified adoption retains the store in place.
-- gws-only event patch: lacks If-Match; a read-before-write check alone still races.
-- Full replacement of Google OAuth: unnecessary; use existing consent/storage and
-  a narrowly scoped in-memory refresh/API adapter for conditional requests.
-- Browser automation: more fragile and slower than the existing API consent.
+## Joint planning record
 
-## Implementation organization
+Codex and Claude Code explicitly aligned GWP-5 after exchanging proposals and two critique rounds on 2026-09-14. The final agreed design draft SHA-256 was `4e9d5731c84e46f5a99241d65eb2f0b781c41c4e6419753fbf426ad81dc7f23d`; this tracked file adds status, the unchanged detailed domain contracts and this record. Session metadata and raw outputs remain in ignored local scratch, not Git.
 
-Implement in `packages/google_workspace/` with the locked Python runtime and
-`bin/google` launcher following `bin/route-plan`. Reuse
-`packages/device_state/files.py` for device roots, bounded private reads, atomic
-writes and OS locks. Use Python's email/HTML parsing and zoneinfo/date libraries
-for MIME and date handling; no new third-party dependencies are required.
-`tools/google-workspace/` retains the pinned gws binary and dependency setup.
-The Node legacy launcher may delegate to the Python profile-aware entry point.
-Use the bounded socket/DNS/deadline and response-stream patterns from
-`packages/route_planning/client.py` for the Google API adapter, adapted to fixed
-OAuth/Gmail/Calendar hosts and this feature's request limits. Avoid coupling to
-Maps endpoints or altering route-planning behavior. Fail closed on redirects;
-use verified TLS with the fixed original hostname.
+Resolved critiques: generated resource methods plus real SDK execute instead of a path-string adapter; support safe long-GET override after actual pinned-SDK reproduction; typed scheduling capabilities with a narrow compatibility shim and all local Gmail/Calendar schemas; Chrome preference with portable fallback; status reads metadata only; secure backend selection and filtered refresh material; preserved v1 bindings with explicit reauthorization; fresh scope proof and verified refresh rotation; one token-endpoint request gate; 20-minute callback window followed by separate 120-second verification; explicit legacy sendUpdates and restricted auth delegation. Google official Node auth source confirmed the existing Bearer-header/empty-body POST tokeninfo shape.
 
-## Implementation sequence
-
-1. Agree this spec with Codex and Claude Code and record critique resolutions.
-2. Build typed CLI, profile storage/locking, credential bridge and API adapter.
-3. Add Gmail filters/read normalization and Calendar read/conditional edits.
-4. Ship raw gws/google-auth profile selection, both existing Google skills,
-   new Calendar skill, and docs in one atomic change. Preserve unread-inbox
-   requests via typed --label INBOX --label UNREAD (label IDs combine with AND).
-5. Run focused regressions, repository checks, and fresh consumer acceptance.
-
-## Acceptance criteria and verification
-
-- A/B raw-wrapper tests verify the respective verified tokens are privately injected,
-  caller token overrides are rejected, output/logs contain no tokens, and a
-  synthetic raw write selects the requested identity.
-- Account selection is explicit; different profiles cannot read or edit each
-  other's data. Wrong-account and ambient-override paths fail before user data.
-- Date/from/to/keyword combination, exact range bounds, MIME alternatives,
-  pagination, empty results and partial/truncated data behave as documented.
-- Event edits preserve unspecified data, reject invalid time/recurrence targets,
-  carry the exact If-Match etag and deliberate sendUpdates, and never replay.
-- Setup is idempotent and has one bounded human-login path; credentials persist
-  outside checkouts, including after worktree changes.
-- Automated tests use injected synthetic provider data only as regressions.
-- A fresh agent reads the documented skill and performs a realistic ordinary
-  Gmail search/read and Calendar list/get with a selected real profile. No
-  implementation hints or improvised workarounds. A clear login-required result
-  establishes only fallback behavior; after human login repeat the same calls.
-- For edit acceptance prepare a dry-run of a concrete test event first; actual
-  mutation needs user authorization for that event. Record any untested live
-  behavior as a gap rather than passing it based on mocks/dry-run.
-- Commands: `uv run --frozen python -m unittest discover -s packages/google_workspace -p "test_*.py"`,
-  `node --test tools/google-workspace/*.test.mjs`, `npm run check`,
-  `npm test`, and skill frontmatter validation for changed skills.
-
-## Risks, recovery and status
-
-Google can revoke consent; requesting a profile does not guarantee live access.
-Preserve credentials on auth errors. Never overwrite binding metadata to cure a
-mismatch. The runtime cannot guarantee memory zeroization, so never persist private-pipe
-contents and retain them only for the operation. API quotas, unavailable Gmail
-for an account, and disabled Calendar/Gmail APIs remain explicit access errors.
-Rollback is selecting the previous branch; new device profile data remains intact.
-
-Joint alignment: Codex and Claude Code explicitly aligned on GWP-4 with no
-blocking changes on 2026-09-14. Raw sessions are kept in local scratch.
-
-Codex first review accepted the in-memory credential bridge and conditional API
-adapter. GWP-2 resolves its main critiques: source is explicit; date-only inputs
-require timezone; bindings use salted identities; consent uses verified candidate
-promotion; raw wrappers require a profile and pin the verified token; attendees
-use add/remove flags preserving objects; recurrence scope is always explicit.
-The root chose immediate cleanup of newly failed candidates (existing generations
-are preserved), 20/default and 100/max page results, query-bound continuation,
-and no advanced query/typed creation in this revision.
-Codex second review had no architectural objection. GWP-3 clarifies reuse versus
-adoption, makes one reconciliation read deterministic, uses Gmail IDs instead of
-unverified account-sensitive browser links, and adds raw-wrapper token isolation
-acceptance.
-Claude first review agreed with the architecture and raised six points. GWP-4
-adds grant verification during adoption/setup, atomic wrapper+skill rollout, and
-typed label IDs preserving unread/inbox search. Implementation uses Python and
-reuses generic device_state.files directly. Its fixed-host HTTPS client follows
-the reviewed route-planning deadline/response-bound pattern; route behavior and
-private Maps-specific implementation need not be changed.
-
-The shared-key concern is resolved by pinned upstream source evidence:
-credential_store.rs get_or_create_key uses the stable gws-cli service plus OS
-username, and resolve_key reuses a valid existing key on macOS/Windows. A shared
-OS-user encryption key does not merge credential files or authenticated accounts.
-Distinct directories/generations plus a fixed verified token provide account
-isolation. No claim of separate per-profile Keychain keys is made. The global
-Google lock prevents concurrent key initialization through repository wrappers.
-Add A/B/A ciphertext-store/account-selection regressions; live second-account
-consent remains unverified until exercised with two authorized accounts. Do not
-run secret-dumping Keychain commands or synthetic live logins to manufacture proof.
-Codex confirmed exact GWP-4 after reading Claude’s critique; Claude then
-confirmed exact GWP-4 after reading Codex’s design and the recorded resolutions.
-Reconciliation never starts consent or retries a mutation. Losing the shared
-provider Keychain key can affect all profiles; separate keys are not promised.
-Live acceptance evidence: a fresh consumer used the documented Gmail and Calendar
-skills and ordinary `bin/google` commands on 2026-09-14. The synthetic user task
-was to search `google/lifeng_wei` for the phrase `hotel reservation` during
-September 1–13, and list the primary calendar during September 14–20, all in
-America/Los_Angeles. It used the exclusive bounds September 14 and September 21.
-After granting the documented execution permissions, both calls returned
-PROFILE_NOT_FOUND. The first attempt exposed missing setup guidance. After fixing
-the error response, the same fresh consumer repeated both exact calls and
-confirmed they now supply the complete profile setup command and explain the
-required primary Google email. Missing-profile fallback usability passes; this is
-not a live retrieval pass. No profile was created and no login or Google mutation
-was attempted. The same consumer repeated both commands against committed
-implementation `ce75fb0` and confirmed the same actionable fallback. A selected
-primary Google email and consent are still required.
-
-Live gaps: search/read/thread and event list/get, real second-account isolation,
-and an authorized test-event edit remain untested. After consent, repeat the same
-read calls, then read a returned message/thread and event. For the authorized edit,
-exercise preview followed by a single conditional update; inspect retained RSVP
-state and text containing whitespace/Unicode. A message near a requested date
-boundary should also verify the provider's epoch-second search behavior. These
-provider behaviors cannot be established by injected regression fixtures.
-
-Code review: Claude Code inspected the domain commands, wrappers, skills and docs
-against GWP-4. It found one blocking malformed-HTML case that could omit trailing
-text without warning. The decoder now reports incomplete HTML when hidden sections
-are unclosed or mismatched, with a regression preserving the visible prefix.
-The optional auth usage wording and missing-etag response test were also corrected.
-Claude Code then reviewed the completed infrastructure and follow-up fixes at
-commit `ce75fb0bf541837ed0d7385241a6ad577cbb4691` against GWP-4 on 2026-09-14.
-Verdict: approved, no blocking issues; no file/tool access was blocked. The prior
-HTML finding is resolved. Final review confirmed account verification, lock
-discipline, private credential handling, conditional update headers, pinned
-transport dependencies, and consent URL streaming. No PR has been created.
-
-The initial review made two non-blocking suggestions: keep the raw auth-command guard aligned with
-the pinned gws service parser if upstream global flags change, and add an explicit
-depth bound to the transport's provider-error reason walker. The pinned 0.22.5
-parser was checked and rejects the hypothetical bypass; no current bypass was
-found. Neither suggestion was classified as a blocker. Review approval applies
-to the recorded implementation commit and spec revision; this later documentation
-update records evidence without changing implementation behavior.
-
-Goal continuation on 2026-09-14: address those two suggestions without changing
-the account, consent, or edit design. Raw commands will reject unsupported flags
-before the service name; only the pinned `--api-version` prefix and public help/
-version forms are accepted there. This makes the authentication boundary explicit
-if upstream parsing later changes. Provider-error reason parsing will stop after
-20 nested levels and retain a safe status-based error for deeper payloads. Add
-focused regressions and ask the same Claude reviewer to review the follow-up
-commit. Existing approval continues to apply only to `ce75fb0` until that review.
-The follow-up regressions passed: 60 Python tests and 3 Node wrapper tests via
-`npm run test:google`; `git diff --check` passed. The ordinary profile-list command
-also returned a successful empty inventory. No Google account is configured yet.
-Claude Code approved follow-up head `1ebc00aaf6eb355554aec5af3cf920ae25fa09e4`
-against GWP-4, confirming both suggestions resolved with no new issues and no
-blocked access. Fresh raw-tool acceptance retrieved `calendar.events.insert` and
-`calendar.EventDateTime` schemas successfully without account access. It also
-found that `schema --help` was treated as a schema path by upstream and returned
-an error. Add local schema help, including method/type syntax and `--resolve-refs`,
-then repeat those ordinary commands. This is public schema inspection only;
-account read/edit acceptance remains pending.
-
-The schema-help fix was committed at
-`aa0688bd75297fc076d7a7037a64f15e61b4b6df`. Claude Code approved this head against
-GWP-4 with no new issues or guard bypass and no blocked access. The current Google
-suite passes 61 Python tests and 3 Node wrapper tests; `git diff --check` passes.
-The fresh consumer repeated `bin/gws schema calendar.events.insert`,
-`bin/gws schema --help`, and `bin/gws schema calendar.events.insert --resolve-refs`.
-All exited successfully. Help now exposes method/type syntax and expansion; the
-expanded schema includes the event time structure. The large expanded response
-may be truncated by an agent's tool-output display, but the inspected start/end
-details were visible. No authentication or Google account operation occurred.
-
-Current handoff: local implementation, regression tests, public-schema acceptance,
-and code review are complete. The goal remains active for live Gmail/Calendar
-validation. The user selected profile `lifeng_wei` and supplied its exact primary
-email privately on 2026-09-14. The ordinary profile setup command started one
-consent flow and displayed its URL while waiting for the callback; Google's
-sign-in page opened successfully. Consent was not completed. The live timeout
-exposed an npm-launcher child that survived termination and kept capture pipes
-open, preventing the command from returning. After targeted cleanup of that
-attempt, setup returned LOGIN_TIMEOUT and the normal profile inventory confirmed
-pending state with no saved credentials or verified access. After verified setup
-succeeds, have a fresh consumer repeat the account
-read tests. An actual edit requires a concrete authorized test event. Do not
-label these untested account operations as passed or infer successful consent.
-
-Timeout correction: root Codex and the same Claude Code reviewer inspected the
-pinned launcher's inherited stdio and agreed to terminate its process tree. The
-bridge now creates an isolated POSIX session and kills that process group on a
-deadline; Windows uses the stock taskkill tree operation and a bounded fallback.
-Both captured auth commands and ordinary raw commands use this cleanup. Reader
-cleanup cannot block forever on an inherited pipe. LOGIN_TIMEOUT now omits the
-expired link and returns the selected profile's complete login command. A local
-launcher/grandchild regression verifies deadline return and child lock release in
-both output modes; it is a subprocess regression, not Google consent acceptance.
-`npm run test:google` passes 63 Python tests and 3 Node tests; `npm run check`
-and `git diff --check` pass. Windows cleanup is not live-tested on this macOS host.
-Claude Code approved corrected head
-`b2f53a9e84d652bfbd3d50e41b630fb53448a699` against GWP-4, with no blocking
-findings and no blocked tool access. Review checked process-tree cleanup, bounded
-private capture, retained raw behavior and the child-lifetime regression. A fresh
-consumer then repeated the original Gmail search and primary-calendar list using
-only the documented skills and normal tools. Both returned LOGIN_REQUIRED with
-the complete selected-profile login command. The consumer started that command
-once; the consent URL appeared immediately and root opened it for user consent.
-Consent was not completed. Login returned automatically with exit 1 and
-LOGIN_TIMEOUT, explicitly expiring the link and providing the complete retry
-command. No manual termination or login restart was needed. Summed tool-reported
-wait time was 240.115 seconds, a lower bound rather than exact elapsed time.
-The ordinary profile inventory then returned `lifeng_wei` pending,
-`saved_credentials=false`, `live_verified=false`. Both exact read calls were
-repeated once and returned LOGIN_REQUIRED (Gmail 0.429 seconds, Calendar 0.366
-seconds). This fresh acceptance passes the login/timeout fallback only; mailbox
-and event retrieval remain unverified. Wait for the user to be ready for secure
-consent before starting another login. The later actual edit still needs a
-concrete authorized event/change.
-Root's process-name check confirmed no native gws process remained from this
-feature worktree. The fresh consumer also noticed the inventory heading printed
-`profile: None`; the renderer now uses its existing `(profiles)` label when no
-single profile is selected. The same fresh consumer repeated normal inventory
-and both original read commands at `df9fd7b`: the heading was corrected, inventory
-exited 0, and both reads returned the correct actionable LOGIN_REQUIRED. It did
-not start login again. Claude Code approved `df9fd7b` against GWP-4, with no
-blocking findings and no permission denials. This latest implementation review
-covers the heading correction and saved live evidence; subsequent documentation
-only records these results. No PR has been created. Current next action is human
-readiness for a fresh consent link, then repetition of the same account reads.
-
-Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
-and 3 Node wrapper tests. `npm run check` passed. After building the browser
-extension test prerequisite, `npm test` passed 311 tests with 89 optional browser
-tests skipped. Earlier runs without local socket permission and without the
-extension build were environment/setup failures, corrected before this result.
-Changed/new skills passed frontmatter validation. `git diff --check` passed.
-Regression fixtures cover source/profile token selection, credentials and path
-boundaries, consent URL display before process completion, MIME and date handling,
-conditional updates, and no mutation replay. They do not substitute for the live
-gaps above.
-
-## Supporting references
-
-- [Pinned gws source](https://github.com/googleworkspace/cli/tree/v0.22.5).
-- [Gmail filtering](https://developers.google.com/workspace/gmail/api/guides/filtering).
-- [Calendar conditional writes](https://developers.google.com/workspace/calendar/api/guides/version-resources).
-- [Calendar PATCH](https://developers.google.com/workspace/calendar/api/v3/reference/events/patch).
-- [Calendar list overlap semantics](https://developers.google.com/workspace/calendar/api/v3/reference/events/list).
+Prior GWP-4 code-review verdicts apply only to their recorded commits; they do not cover the new OAuth/SDK implementation. Fresh Claude code review and consumer acceptance are required for GWP-5. No authenticated Gmail/Calendar success, second-account live isolation or live Calendar mutation has yet been established.
