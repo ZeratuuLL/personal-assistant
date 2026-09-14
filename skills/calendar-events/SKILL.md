@@ -1,6 +1,6 @@
 ---
 name: calendar-events
-description: Read, search and edit existing Google Calendar events using explicit source/profile aliases, including rescheduling and attendee changes. For new invitations and meeting coordination use meeting-scheduling.
+description: Read and manage Google Calendar events and invitations with explicit profiles, including attendee replies, accept/tentative/decline, response notes, organizer cancellation, rescheduling, and time proposal drafts.
 ---
 
 # Calendar events
@@ -32,6 +32,86 @@ calendars do not establish free time. Use `./bin/google calendar freebusy --sour
 is needed; repeat `--calendar` for additional calendars. Per-calendar errors mean
 unknown availability. See the scheduling skill for proposals and creation.
 
+## Attendee replies and invitation details
+
+```bash
+./bin/google calendar attendees --source google --profile NAME \
+  --calendar primary --event EVENT_ID
+```
+
+Use a real ID from `calendar list` or `get`. This read shows available responses
+(`accepted`, `tentative`, `declined`, `needsAction`, or unknown), visible response
+counts, your identified participant, response notes, optional/resource guests,
+additional guests and guest permissions. Counts are visible attendee entries,
+not headcount. Partial/hidden rosters cannot prove everyone replied. A successful
+invitation send is not an acceptance; native time proposals are not exposed by
+the API. Preserve raw provider operation values without guessing their meaning.
+
+## Accepting, tentatively accepting, or declining
+
+An instruction to build or inspect invitation support does not authorize replying
+to unrelated real invitations. When the user requests a particular reply, use its
+exact current event ID/etag on the selected profile's primary calendar. A shared
+calendar's `self` flag identifies that calendar, not necessarily this account.
+The tool checks primary identity and the participant; do not work around failures
+with raw API calls or by changing another attendee's status.
+
+```bash
+./bin/google calendar respond --source google --profile NAME --calendar primary \
+  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
+  --response declined --send-updates all --dry-run
+```
+
+Choose `accepted` for yes, `tentative` for maybe, or `declined` for no. Optional
+`--comment 'Reason for reply'` adds/replaces a response note; `--clear-comment`
+removes it. Omission preserves the prior note. **Notes are visible to other
+invitees**, not private email to the organizer. Only include a note when requested.
+`all` requests notifications for the authorized reply; delivery is not verified.
+Use other send-updates values only deliberately, as described below.
+
+`--dry-run` is a read-only before/after preview. Omit it when the user has authorized
+the sufficiently specified reply. A reply changes only your participant response;
+it does not delete the organizer's meeting or change other guests' RSVPs. Large
+meetings may restrict response propagation. Follow the exact recurrence scopes
+below; a reply on a parent targets that parent, not an invented occurrence.
+
+## Cancelling an organizer event
+
+```bash
+./bin/google calendar cancel --source google --profile NAME --calendar CALENDAR_ID \
+  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
+  --send-updates all --dry-run
+```
+
+Resolve the event and intended scope from the user's cancellation instruction.
+The tool permits cancellation only on its writable organizer copy. Use `respond
+--response declined` for a received invitation. Choose `instance` for one exact
+occurrence or `series` for the entire parent series only when that scope was
+requested. A preview does not cancel. Omit `--dry-run` for the authorized action.
+Cancelled events may return little detail; report confirmed cancellation without
+inventing missing fields. Already-cancelled events are refused, not replayed.
+
+## Proposing a different time
+
+```bash
+./bin/google calendar propose-time --source google --profile NAME --calendar primary \
+  --event EVENT_ID --scope event --start 2026-10-02T10:00:00-07:00 \
+  --end 2026-10-02T10:30:00-07:00 --timezone America/Los_Angeles \
+  --comment 'Would this time work?'
+```
+
+Replace dates with the actual requested interval. Use `instance` for an exact
+occurrence. This command always prepares an **unsent** draft and the real event
+link; it changes no event or RSVP. Google's documented API cannot submit or read
+native new-time proposals. For native submission, open the returned Calendar
+event and choose **Propose a new time** beside Maybe, enter the times/message, and
+send when authorized. Do not describe a prepared draft as sent or rescheduled.
+The command requires a received timed invitation on your primary calendar. Native
+proposals are unavailable for all-day events or more than 200 guests; a hidden
+roster leaves that eligibility unknown. Check availability separately with
+`calendar freebusy` before recommending a slot, and disclose whose was checked.
+For an organizer's actual reschedule, use `calendar edit` below.
+
 ## Editing an existing event
 
 A request to read a calendar does not authorize an edit or invitations. When the
@@ -56,6 +136,11 @@ Supported changes are `--title`, `--description`, `--location`,
 repeatable `--add-attendee EMAIL` / `--remove-attendee EMAIL`. Attendee changes
 preserve retained attendees' RSVP state; the organizer cannot be removed.
 Unspecified fields remain unchanged. Do not use raw PUT to edit an event.
+
+Calendar write access alone does not grant organizer rights. Guests need the
+event's modify permission to reschedule/edit details or remove guests, and invite
+or modify permission to add guests. Membership changes require a visible complete
+roster. If permission is absent, reply or prepare a time proposal instead.
 
 Time changes require both endpoints. Timed values use RFC3339 offsets, for example
 `2026-09-14T09:00:00-07:00`; use `--timezone America/Los_Angeles` when selecting a

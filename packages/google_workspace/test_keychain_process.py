@@ -190,13 +190,21 @@ class KeychainCleanupTests(unittest.TestCase):
         first = self.establish()
         original_popen = subprocess.Popen
         handles, calls = [], []
+        real_sleep = time.sleep
+        signalled = False
+        def cancel_once(seconds):
+            nonlocal signalled
+            if not signalled:
+                signalled = True
+                raise KeyboardInterrupt
+            return real_sleep(seconds)
         def launch(*args, **kwargs):
             child = original_popen(*args, **kwargs)
             handles.append(child)
             return child
         def runner(value, deadline):
             calls.append(value["operation"])
-            with patch("packages.google_workspace._keychain_process._command", return_value=[sys.executable, "-I", "-c", "import time; time.sleep(30)"]), patch("packages.google_workspace._keychain_process.subprocess.Popen", side_effect=launch), patch("packages.google_workspace._keychain_process.time.sleep", side_effect=KeyboardInterrupt):
+            with patch("packages.google_workspace._keychain_process._command", return_value=[sys.executable, "-I", "-c", "import time; time.sleep(30)"]), patch("packages.google_workspace._keychain_process.subprocess.Popen", side_effect=launch), patch("packages.google_workspace._keychain_process.time.sleep", side_effect=cancel_once):
                 return run_helper(value, deadline)
         kwargs = self.kwargs()
         kwargs["credentials"] = CredentialStore(runner=runner)

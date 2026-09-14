@@ -1,6 +1,6 @@
 ---
 name: meeting-scheduling
-description: Coordinate meetings from Gmail threads, check Google Calendar availability, propose times, and create requested calendar invitations.
+description: Coordinate meetings from Gmail and Google Calendar, check availability, manage invitations and attendee reply status, accept or decline, prepare time proposals, and create or reschedule meetings.
 ---
 
 # Meeting scheduling
@@ -14,7 +14,9 @@ each request. For saved profile setup/consent errors, follow
 [gmail-reading](../gmail-reading/SKILL.md#setup-and-failures) and
 [Google setup](../../docs/google-workspace.md); never use implicit global auth.
 Use [calendar-events](../calendar-events/SKILL.md) for typed Calendar reads and
-existing-event edits. Use typed `calendar freebusy` and `calendar create` below.
+existing-event edits, attendee response inspection, own-account replies, organizer
+cancellation, and unsent alternative-time proposals. Use typed `calendar freebusy`
+and `calendar create` below.
 If Calendar access fails, prepare a proposal and state that availability/creation is unverified.
 
 For email context, read the latest relevant thread using
@@ -97,3 +99,15 @@ not mean attendees have accepted. Rescheduling, cancelling, or replying to an
 existing invitation requires the user's instruction for that action. For supported
 existing-event edits, use the typed Calendar skill and its conditional etag checks;
 raw Calendar update/patch is not the ordinary edit path.
+
+For received invitations, `calendar attendees` shows visible RSVP status and
+response notes. `calendar respond` accepts `accepted`, `tentative`, or `declined`
+for the selected profile's own primary-calendar participant. Reply comments are
+visible to other invitees. `calendar cancel` is for the organizer copy; declining
+an invitation is a reply, not cancellation of the whole meeting. These operations
+require current etags and an explicit event/instance/series scope.
+
+`calendar propose-time` prepares an unsent proposal with the event link. Google's
+API does not expose native time-proposal submission or retrieval. Native sending
+requires the Calendar UI, and a proposal draft is not a reschedule. Follow the
+exact commands and uncertainty guidance in the Calendar skill.

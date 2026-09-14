@@ -59,16 +59,19 @@ def normalize_event(value):
         raise GoogleError('INVALID_RESPONSE', 'Google returned an invalid attendee list.')
     people = []
     for a in attendees:
-        if any(k in a and not isinstance(a[k], str) for k in ('email', 'displayName', 'responseStatus')) or any(k in a and type(a[k]) is not bool for k in ('optional', 'self', 'organizer')):
+        if any(k in a and not isinstance(a[k], str) for k in ('email', 'displayName', 'responseStatus', 'comment', 'asyncOperation')) or any(k in a and type(a[k]) is not bool for k in ('optional', 'self', 'organizer', 'resource')) or ('additionalGuests' in a and (type(a['additionalGuests']) is not int or a['additionalGuests'] < 0)):
             raise GoogleError('INVALID_RESPONSE', 'Google returned invalid attendee fields.')
         people.append({k: (clean(a[k], 1000) if isinstance(a[k], str) else a[k]) for k in
-                       ('email', 'displayName', 'responseStatus', 'optional', 'self', 'organizer') if k in a})
+                       ('email', 'displayName', 'responseStatus', 'optional', 'self', 'organizer', 'comment', 'resource', 'additionalGuests', 'asyncOperation') if k in a})
     organizer = value.get('organizer', {})
     if not isinstance(organizer, dict) or any(k in organizer and not isinstance(organizer[k], str) for k in ('email', 'displayName')) or ('self' in organizer and type(organizer['self']) is not bool):
         raise GoogleError('INVALID_RESPONSE', 'Google returned an invalid organizer.')
     recurrence = value.get('recurrence', [])
     if not isinstance(recurrence, list) or len(recurrence) > 100 or any(not isinstance(x, str) or len(x) > 2000 for x in recurrence):
         raise GoogleError('INVALID_RESPONSE', 'Google returned invalid recurrence data.')
+    for field in ('attendeesOmitted', 'guestsCanModify', 'guestsCanInviteOthers', 'guestsCanSeeOtherGuests', 'privateCopy'):
+        if field in value and type(value[field]) is not bool:
+            raise GoogleError('INVALID_RESPONSE', 'Google returned invalid guest permission data.')
     return {'eventId': clean(value['id'], 1024), 'etag': clean(value.get('etag', ''), 1000),
             'summary': clean(value.get('summary', '(no title)')), 'description': clean(value.get('description', ''), 20000),
             'location': clean(value.get('location', ''), 4000), 'status': clean(value.get('status', 'confirmed')),
@@ -76,6 +79,10 @@ def normalize_event(value):
             'end': _event_time(value.get('end')), 'organizer': {k: clean(organizer[k], 1000) if isinstance(organizer[k], str) else organizer[k]
                                                           for k in ('email', 'displayName', 'self') if k in organizer},
             'attendees': people, 'attendeesOmitted': value.get('attendeesOmitted', False),
+            'guestsCanModify': value.get('guestsCanModify', False),
+            'guestsCanInviteOthers': value.get('guestsCanInviteOthers', True),
+            'guestsCanSeeOtherGuests': value.get('guestsCanSeeOtherGuests', True),
+            'privateCopy': value.get('privateCopy', False),
             'recurringEventId': clean(value.get('recurringEventId', ''), 1024) or None,
             'originalStartTime': _event_time(value.get('originalStartTime')),
             'recurrence': [clean(x, 2000) for x in recurrence], 'link': safe_link(value.get('htmlLink')),
@@ -158,15 +165,30 @@ def get(session, calendar_id, event_id):
     return {'operation': 'calendar.get', 'calendarId': calendar_id, 'calendar': info, 'event': value}
 
 
-def validate_edit(options):
+def validate_target(options, *, mutation=True):
     event_path(options.get('calendar'), options.get('event'))
-    etag = text_input(options.get('etag'), '--etag', limit=1000)
-    if len(etag) < 3 or not etag.startswith('"') or not etag.endswith('"') or '"' in etag[1:-1]:
-        invalid('--etag must be the quoted etag returned by calendar get; preserve its double quotes.')
     if options.get('scope') not in {'event', 'instance', 'series'}:
         invalid('Choose --scope event, instance, or series explicitly.')
-    if options.get('send_updates') not in {'all', 'externalOnly', 'none'}:
-        invalid('Choose --send-updates all, externalOnly, or none explicitly.')
+    if mutation:
+        etag = text_input(options.get('etag'), '--etag', limit=1000)
+        if len(etag) < 3 or not etag.startswith('"') or not etag.endswith('"') or '"' in etag[1:-1]:
+            invalid('--etag must be the quoted etag returned by calendar get; preserve its double quotes.')
+        if options.get('send_updates') not in {'all', 'externalOnly', 'none'}:
+            invalid('Choose --send-updates all, externalOnly, or none explicitly.')
+
+
+def check_scope(raw, scope):
+    master = bool(raw.get('recurrence'))
+    instance = bool(raw.get('recurringEventId'))
+    original = bool(raw.get('originalStartTime'))
+    if ((scope == 'event' and (master or instance or original)) or
+            (scope == 'instance' and (not instance or not original or master)) or
+            (scope == 'series' and (not master or instance or original))):
+        raise GoogleError('RECURRENCE_SCOPE', 'The recurrence scope does not match this event ID. Read the exact occurrence or parent series and select its scope explicitly.')
+
+
+def validate_edit(options):
+    validate_target(options)
     if (options.get('start') is None) != (options.get('end') is None):
         invalid('Time changes require both --start and --end.')
     if options.get('timezone') and options.get('start') is None:
@@ -221,14 +243,18 @@ def prepare_edit(raw, info, options):
         raise GoogleError('ACCESS_DENIED', 'This calendar does not provide confirmed write access to event details.')
     if raw.get('status') == 'cancelled' or raw.get('eventType', 'default') != 'default':
         raise GoogleError('UNSUPPORTED_EVENT', 'Only existing, non-cancelled standard events can be edited.')
-    master = bool(raw.get('recurrence'))
-    instance = bool(raw.get('recurringEventId'))
-    original = bool(raw.get('originalStartTime'))
     scope = options['scope']
-    if ((scope == 'event' and (master or instance or original)) or
-            (scope == 'instance' and (not instance or not original or master)) or
-            (scope == 'series' and (not master or instance or original))):
-        raise GoogleError('RECURRENCE_SCOPE', 'The recurrence scope does not match this event ID. Read the exact occurrence or parent series and select its scope explicitly.')
+    check_scope(raw, scope)
+    normalized = normalize_event(raw)
+    if normalized['organizer'].get('self') is not True:
+        participants = [a for a in normalized['attendees'] if a.get('self') is True]
+        if len(participants) != 1 or participants[0].get('resource') is True:
+            raise GoogleError('NOT_PARTICIPANT', 'Event editing requires the organizer copy or a confirmed guest with permission.')
+        can_modify = normalized['guestsCanModify']
+        if (patch or removes) and not can_modify:
+            raise GoogleError('ACCESS_DENIED', 'The organizer has not allowed guests to modify this event. Use respond for your RSVP or propose-time for an alternative time.')
+        if adds and not (can_modify or normalized['guestsCanInviteOthers']):
+            raise GoogleError('ACCESS_DENIED', 'The organizer has not allowed guests to invite others.')
     if scope == 'series' and 'start' in patch:
         raise GoogleError('UNSUPPORTED_EVENT', 'Whole-series time changes are not supported. Edit one occurrence or use Google Calendar for the series change.')
     for field in ('start', 'end'):
@@ -251,7 +277,7 @@ def prepare_edit(raw, info, options):
         if not valid:
             raise GoogleError('UNSUPPORTED_EVENT', 'The current event interval is incomplete or invalid.')
     if adds or removes:
-        if raw.get('attendeesOmitted') is True:
+        if normalized['attendeesOmitted'] or (not normalized['guestsCanSeeOtherGuests'] and normalized['organizer'].get('self') is not True):
             raise GoogleError('INCOMPLETE_ATTENDEES', 'Google omitted attendees. The full list is required before changing membership.')
         organizer = raw.get('organizer', {}).get('email', '').lower()
         if organizer in removes:

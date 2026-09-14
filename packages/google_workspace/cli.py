@@ -6,7 +6,7 @@ import re
 import sys
 
 from . import calendar_events as calendar
-from . import gmail, operations, schema
+from . import gmail, invitations, operations, schema
 from .profiles import validate_profile, validate_source
 from .common import clean, limit_value, text_input
 from .errors import GoogleError
@@ -62,13 +62,33 @@ def parser():
     for action, flag in [('read', '--message'), ('thread', '--thread')]:
         p = mail.add_parser(action)
         _selection(p); p.add_argument(flag, required=True, help='ID returned by the tool')
-    cal = groups.add_parser('calendar', help='List, read, or conditionally edit Calendar events').add_subparsers(dest='action', required=True)
+    cal = groups.add_parser('calendar', help='Read events and manage invitations, replies, and organizer changes').add_subparsers(dest='action', required=True)
     p = cal.add_parser('calendars'); _selection(p); _pages(p)
     p = cal.add_parser('list'); _selection(p); _pages(p); _dates(p, required=True)
     p.add_argument('--calendar', required=True, help='Calendar ID or explicit primary')
     p.add_argument('--query', help='Google Calendar free-text query')
     p = cal.add_parser('get'); _selection(p)
     p.add_argument('--calendar', required=True); p.add_argument('--event', required=True)
+    p = cal.add_parser('attendees', help='Show guest responses, notes and visible-list coverage'); _selection(p)
+    p.add_argument('--calendar', required=True); p.add_argument('--event', required=True)
+    for action in ('respond', 'cancel'):
+        p = cal.add_parser(action, help='Reply as yourself' if action == 'respond' else 'Cancel an organizer event')
+        _selection(p)
+        p.add_argument('--calendar', required=True); p.add_argument('--event', required=True)
+        p.add_argument('--etag', required=True, help='Latest observed etag, preserving its double quotes')
+        p.add_argument('--scope', required=True, choices=['event', 'instance', 'series'])
+        p.add_argument('--send-updates', required=True, choices=['all', 'externalOnly', 'none'])
+        p.add_argument('--dry-run', action='store_true', help='Read and preview without changing the invitation')
+        if action == 'respond':
+            p.add_argument('--response', required=True, choices=['accepted', 'tentative', 'declined'])
+            notes = p.add_mutually_exclusive_group()
+            notes.add_argument('--comment', help='Reply note visible to other invitees, up to 1000 characters')
+            notes.add_argument('--clear-comment', action='store_true')
+    p = cal.add_parser('propose-time', help='Prepare a time proposal and Calendar link; does not send'); _selection(p)
+    for flag in ('calendar', 'event', 'start', 'end', 'timezone'):
+        p.add_argument('--' + flag, required=True)
+    p.add_argument('--scope', required=True, choices=['event', 'instance'])
+    p.add_argument('--comment', help='Text to include in the prepared proposal')
     p = cal.add_parser('freebusy', help='Read availability for explicit calendars'); _selection(p); _dates(p, required=True)
     p.add_argument('--calendar', required=True, action='append', help='Calendar ID; repeat for up to 50 calendars')
     p = cal.add_parser('create', help='Create an ordinary event or preview an invitation'); _selection(p)
@@ -176,10 +196,13 @@ def render(result):
             lines.append('Calendar: ' + result['calendarId'])
         if result.get('filters'):
             f = result['filters']; lines.append(f"Calendar: {f['calendarId']} | overlap: {f['after']} to {f['before']}")
-        if op == 'calendar.edit':
-            lines.append(('Preview only; no event changed.' if result['dryRun'] else 'Event edit confirmed.') +
+        if op in {'calendar.edit', 'calendar.respond', 'calendar.cancel'}:
+            confirmed = {'calendar.edit': 'Event edit confirmed.', 'calendar.respond': 'Your invitation response is confirmed.',
+                         'calendar.cancel': 'Event cancellation confirmed.'}[op]
+            lines.append(('Preview only; no event changed.' if result['dryRun'] else confirmed) +
                          ' Scope: ' + result['scope'] + '; sendUpdates: ' + result['sendUpdates'])
             lines.append('Fields: ' + ', '.join(result['changedFields']))
+            lines.append('sendUpdates requests Google notification behavior; delivery is not verified.')
         if op == 'calendar.create':
             lines.append(('Preview only; no event created.' if result['dryRun'] else 'Event creation confirmed.') +
                          ' sendUpdates: ' + result['sendUpdates'])
@@ -187,7 +210,7 @@ def render(result):
             lines.append('Google Meet: ' + meet.get('status', 'not_requested') + (' | ' + meet['link'] if meet.get('link') else ''))
             if meet.get('requestId'):
                 lines.append('Meet request ID: ' + meet['requestId'])
-        if result.get('dryRun') and op == 'calendar.edit':
+        if result.get('dryRun') and op in {'calendar.edit', 'calendar.respond', 'calendar.cancel'}:
             lines.extend(_render_event(result['before'], 'Before: ')); lines.extend(_render_event(result['after'], 'After: '))
         elif 'event' in result:
             lines.extend(_render_event(result['event']))
@@ -195,6 +218,28 @@ def render(result):
             lines.extend(_render_event(value, f'{i}. '))
         for i, value in enumerate(result.get('calendars', []), 1):
             lines.append(f"{i}. {value['summary']} | ID: {value['calendarId']} | {value['timezone']} | {value['accessRole']}")
+        if op == 'calendar.attendees':
+            value = result['event']
+            lines.append('Visible response counts: ' + ', '.join(f'{k}: {v}' for k, v in result['responseCounts'].items()))
+            own = result['ownResponse']
+            lines.append('Your response: ' + (own.get('responseStatus', 'unknown') if own else 'not identified on this calendar copy'))
+            lines.append('Guest permissions: modify=' + str(value['guestsCanModify']) +
+                         '; invite others=' + str(value['guestsCanInviteOthers']) + '; see others=' + str(value['guestsCanSeeOtherGuests']))
+            for person in value['attendees']:
+                details = [key for key in ('self', 'organizer', 'optional', 'resource') if person.get(key)]
+                if 'additionalGuests' in person:
+                    details.append('additional guests: ' + str(person['additionalGuests']))
+                if person.get('asyncOperation'):
+                    details.append('provider operation: ' + person['asyncOperation'])
+                if details:
+                    lines.append('  ' + person.get('email', '(unknown)') + ': ' + ', '.join(details))
+                if person.get('comment'):
+                    lines.append('  ' + person.get('email', '(unknown)') + ' response note (visible to invitees): ' + person['comment'])
+        if op == 'calendar.propose-time':
+            lines.append('Proposal prepared, NOT SENT. Native proposal submission is not available through this API.')
+            lines.append('Proposed start: ' + _when(result['proposed']['start']))
+            lines.append('Proposed end: ' + _when(result['proposed']['end']))
+            lines.extend(['Draft: ' + result['draft'], result['nextAction']])
     else:
         # Profile/auth results contain only the infrastructure's public metadata.
         for key, value in result.items():
@@ -226,11 +271,17 @@ def _validate(options):
             calendar.validate_list(options)
         elif action == 'edit':
             calendar.validate_edit(options)
+        elif action == 'respond':
+            invitations.validate_respond(options)
+        elif action == 'cancel':
+            calendar.validate_target(options)
+        elif action == 'propose-time':
+            invitations.validate_proposal(options)
         elif action == 'freebusy':
             operations.validate_freebusy(options)
         elif action == 'create':
             options['_create_body'] = operations.validate_create(options)
-        elif action == 'get':
+        elif action in {'get', 'attendees'}:
             calendar.event_path(options['calendar'], options['event'])
         else:
             limit_value(options['limit'])
@@ -254,6 +305,14 @@ def _execute(session, options):
             result = calendar.list_events(session, options)
         elif action == 'get':
             result = calendar.get(session, options['calendar'], options['event'])
+        elif action == 'attendees':
+            result = invitations.attendees(session, options)
+        elif action == 'respond':
+            result = invitations.respond(session, options)
+        elif action == 'cancel':
+            result = invitations.cancel(session, options)
+        elif action == 'propose-time':
+            result = invitations.propose_time(session, options)
         elif action == 'freebusy':
             result = operations.freebusy(session, options)
         elif action == 'create':

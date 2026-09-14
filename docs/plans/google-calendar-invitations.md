@@ -160,3 +160,23 @@ its meaning; attendee Profile IDs are excluded. Root Codex aligns with GCI-1 as
 written. Claude explicitly aligned with this exact GCI-1 revision after inspecting the
 corrections; no remaining planning blockers. Both providers align before source changes.
 Raw sessions/absolute workspaces/private data remain in local scratch outside Git.
+
+## Implementation evidence
+
+The four typed operations, richer attendee output, and existing-edit guest
+permission checks are implemented. Reply writes explicitly carry an existing
+note and verify it as well as the requested RSVP, so omitted `--comment` preserves
+it without relying on ambiguous nested merge behavior.
+
+The first baseline run exposed a pre-existing race in a Keychain cancellation
+test: mocking the shared `time.sleep` to raise repeatedly could interrupt
+subprocess reaping too. The test now injects one interrupt, like the adjacent
+cancellation test, and verifies the child is reaped and state retained. Runtime
+credential handling was not changed.
+
+Validation: 129 Google tests passed, including 20 new invitation cases through
+the actual generated SDK and bounded HTTP executor (synthetic HTTP). Typecheck
+passed. Source formatting check passed. A fresh consumer's live reads/proposals/
+reply and cancellation previews and independent Claude review are in progress.
+Real RSVP and cancellation writes remain unverified until a concrete test is
+authorized; deterministic fixtures and previews do not establish those writes.

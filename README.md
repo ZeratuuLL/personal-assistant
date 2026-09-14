@@ -85,6 +85,12 @@ account identity across worktrees; v1 profiles require explicit reauthorization.
 Live verification status is recorded in the spec; tests and dry-runs alone do not
 establish live retrieval or editing.
 
+Calendar invitation management adds visible attendee response counts and notes,
+own-account accept/tentative/decline, organizer cancellation, and alternative-time
+proposal drafts. Native Google time proposals require the Calendar UI; the API
+tool returns an explicitly unsent draft and event link.
+[Invitation behavior and acceptance](docs/plans/google-calendar-invitations.md).
+
 ## What we tried and learned
 
 - **Checkout-local profiles** caused repeated setup across worktrees. Device-local

@@ -226,3 +226,45 @@ Implementation spec and current evidence:
 Regressions use the real SDK with injected transports; they are separate from live
 acceptance. Mocked responses and dry-runs do not prove authenticated retrieval or
 live Calendar editing/creation. The spec records remaining live verification.
+
+## Invitation management
+
+Use the same explicit source/profile and existing consent. No new dependency or
+scope is required. See [Calendar skill](../skills/calendar-events/SKILL.md) for
+complete commands, exact recurrence scopes, and conflict/uncertainty handling.
+
+| Need | Ordinary command | Effect |
+| --- | --- | --- |
+| Attendee replies and notes | `calendar attendees --calendar ID --event ID` | Reads visible RSVP counts, your response, notes and guest permissions; hidden/omitted guests are disclosed. |
+| Yes / maybe / no | `calendar respond ... --response accepted|tentative|declined` | Changes only your participant on your verified primary calendar. |
+| Reply with a note | `calendar respond ... --comment TEXT` | Note is visible to invitees. Omit to preserve it; `--clear-comment` clears it. |
+| Add/remove guests, reschedule | `calendar edit` | Uses organizer/guest permissions and preserves retained attendees' responses. |
+| Cancel your event | `calendar cancel` | Cancels the organizer's event or explicitly selected occurrence/series. A guest should decline instead. |
+| Suggest a different time | `calendar propose-time` | Prepares an unsent draft and event link. No RSVP or time change is made. |
+
+Every command requires `--source google --profile NAME`. Mutations also require
+actual event/calendar IDs, a current quoted `--etag`, explicit `--scope`, and
+`--send-updates all|externalOnly|none`. Use `--dry-run` for a concrete read-only
+preview; omit it for the action already authorized by the user. A development or
+read request alone does not authorize replying to unrelated invitations.
+
+For example, after reading the actual invitation ID and etag:
+
+```bash
+./bin/google calendar respond --source google --profile NAME --calendar primary \
+  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event \
+  --response tentative --send-updates all --dry-run
+```
+
+Google's documented Calendar API exposes RSVP status and writable response notes,
+but no native proposed-time fields or submit/retrieve methods. `propose-time`
+returns `sent=false`, `nativeProposalSupported=false`, proposed dates/timezone,
+the current event, a draft, and a Calendar link/manual action. Native submission
+uses the event's **Propose a new time** action in Google Calendar. Native proposals
+cannot target all-day meetings or meetings with over 200 guests. Hidden guest
+lists leave eligibility unknown. Check attendee availability separately with
+`calendar freebusy`; unavailable calendars mean unknown availability.
+
+[Event/response API](https://developers.google.com/workspace/calendar/api/v3/reference/events)
+· [Native time proposal and reply-note help](https://support.google.com/calendar/answer/37135?hl=en)
+· [GCI-1 reference spec and verification](plans/google-calendar-invitations.md).
