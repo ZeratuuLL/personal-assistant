@@ -1,7 +1,7 @@
 # Hotel search and comparison — revision3.4 (implementation and live acceptance in progress)
 
-Current objective: make IHG, Hilton and Marriott search work through one tool and
-skill, with Hyatt as an additional target. Support destination, exact dates or an
+Current objective: make IHG, Hilton, Marriott and Hyatt search work through one
+tool and skill, as expanded in revision3.5-four-source-pricing-r2 below. Support destination, exact dates or an
 arrival range, guest and room counts, price limits, cash, points and native mixed
 payment where available; reward-night certificates are lower priority. Reuse the
 selected saved login before credential recovery and human fallback. Completion
@@ -9,10 +9,12 @@ requires a fresh subagent's live comparison through the documented interface,
 including the requested input and payment coverage. Login success, fixtures and
 explicit unsupported results alone do not meet that goal.
 
-Current status: IHG has live one-room cash and points results. Its native mixed
-payment support passed a fresh live one-room comparison. Multi-room combined pricing, Hilton and
-Marriott dated retrieval, and the three-provider acceptance comparison remain
-open. The detailed expanded requirements are in revision3.4 below; earlier
+Current status: IHG has live one-room cash, points and native mixed results.
+Hilton now has fresh live one-room cash, reward and native Points & Money results
+through its saved ordinary-Chrome session; see
+`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r3. Hilton also returned one live unequal-two-room cash total. IHG multiroom, Hilton
+multiroom reward/mixed, Marriott and Hyatt dated retrieval, and the four-provider
+acceptance comparison remain open. The detailed expanded requirements are in revision3.4 below; earlier
 one-room limits describe implementation stages, not the final scope. Preserve the
 working IHG baseline and the shared flight/Firefox credential service.
 

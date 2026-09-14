@@ -107,8 +107,12 @@ test('pure points retain actual native cash liability and apply only explicit Hi
  assert.equal(normalize(native,{budgets:{cash:{max:10}}}).eligibility,'over-budget');
  assert.equal(normalize(native,{budgets:{points:{program:'Hilton Honors',max:80000}}}).eligibility,'over-budget');
  assert.equal(normalize(native,{budgets:{points:{program:'IHG One Rewards',max:999999}}}).eligibility,'budget-unverified');
- assert.match(renderOffer(offer),/90,000 Hilton Honors points \+ USD 12.00 total with taxes\/fees/);
+ assert.match(renderOffer(offer),/90,000 Hilton Honors points \+ USD 12.00 cash component with taxes\/fees/);
  native.cash.mandatoryFees='unverified';assert.equal(normalize(native,{budgets:{cash:{max:15}}}).eligibility,'budget-unverified');
+ assert.match(renderOffer(normalize(native)),/90,000 Hilton Honors points \+ USD 12.00 cash component as quoted; final total unverified/);
+ native.cash.totalMinor=0;native.cash.totalMajor=0;native.cash.taxes=0;native.cash.serviceCharges=0;native.cash.serviceChargeDetails=[];
+ assert.match(renderOffer(normalize(native)),/90,000 Hilton Honors points \+ USD 0.00 cash component as quoted; final total unverified/);
+ assert.doesNotMatch(renderOffer(normalize(native)),/cash purchase|cash-equivalent|conversion value/);
 });
 
 test('Hilton Points & Money preserves both amounts and selected cancellation without IHG purchase semantics',()=>{

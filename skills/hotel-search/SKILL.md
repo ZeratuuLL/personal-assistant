@@ -18,8 +18,10 @@ npm run hotel -- search --source ihg --profile NAME \
 ```
 
 Run `npm run hotel -- sources` to check the capabilities installed in this checkout.
-IHG has live-verified rate retrieval. Hilton has live-verified cash and reward prices for a one-room Miami example
-through the same command; cash-plus-points and multiroom acceptance remain pending. Marriott rate
+IHG has live-verified rate retrieval. Hilton has live-verified cash, reward and native
+Points & Money prices for a one-room Miami example through the same command;
+a two-room cash example also passed, while multiroom reward/mixed acceptance
+remains pending. Marriott rate
 retrieval and Hyatt normal routing remain unfinished. See validation status below. Hotel reads use
 background Chrome by default on macOS on the managed IHG route. A configured Hilton connection uses already-running ordinary Chrome. Manual login is visible. Do not retry access
 denial by switching modes.
@@ -144,7 +146,8 @@ This interface reports partial failures; it does not mean all listed providers
 already return rates. IHG currently supports one room, 1–4 adults, no children and
 USD, including native Points & Cash splits when returned. Hilton native pricing accepts adult-room tuples and requested currency, and
 returns an all-room total only when its native response confirms every selected
-room. One-room USD cash and reward retrieval is live-verified; multiroom and other
+room. One-room USD cash, reward and mixed retrieval is live-verified. A fresh two-room
+USD cash example matched unequal adult counts; multiroom reward/mixed and other
 currencies remain unverified. Children are unsupported. Marriott pricing
 remains unfinished. Certificates are deferred. Do not multiply a one-room quote.
 
@@ -193,6 +196,10 @@ unknown amounts explicitly. Add a mandatory fee only when its amount, basis and
 exclusion from the quoted total are established. Never add included fees twice. These are captured quotes, not guaranteed final
 checkout totals. Points show total stay and average per night. Never expose
 confidential cash amounts embedded in reward offers as guest cash prices.
+In normalized offers, a `points` payment may also have a `cash.amount` or
+`cash.total`: report it as cash payable **in addition to** the points, not a
+conversion value. Provider-confidential amounts are filtered before these offers
+are returned. A zero returned cash component does not prove unknown fees are zero.
 Additional reward-night cash fees remain unverified; return property fee rules
 and links so the assistant can explain or calculate a labeled estimate. Do not
 assume cash-rate fees apply to reward nights or that unverified fees are zero.
@@ -235,11 +242,14 @@ used the ordinary tool to retrieve live USD cash and reward quotes for three
 Miami hotels, November23–26, one adult/room. That establishes saved-session reuse
 for this example, not automatic password acceptance or long-term renewal.
 
-An all-payment request reached a cash-plus-points response-verification failure and
-discarded earlier valid prices. The r3 correction is being implemented; mixed
-payment acceptance remains pending. Treat that parser failure as a pricing gap,
-not a reason to sign in again. Multiroom, flexible dates, budgets and the final
-four-provider comparison still need live acceptance. No mode switch or repeated
+The r3 correction fixed the native mixed selection and retains earlier verified
+quotes when an optional mixed response cannot be verified. A fresh all-payment
+consumer retrieved a native Points & Money split for Hampton Miami/Brickell:
+5,000 points plus USD826.36 for November23–26, one adult/room. Other splits and
+separate cash/points refund rules remain unverified. A partial pricing error is
+a pricing gap, not a reason to sign in again. A two-room cash example also passed with exact adult counts2 and1 and a native
+combined USD1192.66 total. Multiroom reward/mixed, flexible dates, budgets and the
+final four-provider comparison still need live acceptance. No mode switch or repeated
 unconfirmed credential attempt is justified by a pricing error.
 
 Marriott: authentication implementation has passed fixture tests and independent
