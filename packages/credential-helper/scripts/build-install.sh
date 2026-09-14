@@ -211,7 +211,7 @@ build_worker() {
   plutil -replace PAWorkerSources -json "$json" "$app/Contents/Info.plist"
   plutil -lint "$app/Contents/Info.plist" >/dev/null
   cp -R "$WORKER_DIR"/. "$app/Contents/Resources/worker/"
-  rm -f "$app/Contents/Resources/worker/manifest.json"
+  # Preserve public capability metadata inside the signed worker resources.
   [ -f "$app/Contents/Resources/worker/entry.js" ] || fail "packaged worker lost entry.js"
   local links
   links="$(find "$app" -type l -print -quit)"

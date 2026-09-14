@@ -1,3 +1,4 @@
+import {firefoxModeCapability} from '../../browser-extension/src/firefox-mode.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -35,7 +36,7 @@ test('private account channel pins source/profile',async()=>{
 
 test('old authenticated extension reports reload before any account command', async () => {
  for (const hello of [
-  {...binding(),capabilities:binding().capabilities.map(c=>c==='delta-flight-search-v15'?'delta-flight-search-v14':c)},
+  {...binding(),capabilities:binding().capabilities.map(c=>c==='delta-flight-search-v16'?'delta-flight-search-v15':c)},
   {...binding(),capabilities:binding().capabilities.map(c=>c==='united-flight-search-v15'?'united-flight-search-v14':c)},
   { version: 2, source: 'delta', profile: 'fixture', capabilities: ['delta-resources', 'delta-session-probe'] },
   { version: 3, capabilities: ['delta-resources', 'delta-session-probe'] },
@@ -92,8 +93,8 @@ test('Firefox account channel requires the exact pinned extension origin and tok
    await new Promise<void>((resolve,reject)=>{rejected.once('error',()=>resolve());rejected.once('open',()=>{rejected.terminate();reject(Error('wrong origin accepted'));});});
   }
   ws=new WebSocket(`ws://127.0.0.1:${connection.port}/browser`,{origin:connection.origin});
-  ws.on('open',()=>ws!.send(JSON.stringify({type:'hello',token:connection.token,...binding()})));
-  ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.type==='account-command')ws!.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,result:{status:'authenticated',verified:true}}));});
+  ws.on('open',()=>ws!.send(JSON.stringify({type:'hello',token:connection.token,...binding(),capabilities:[...binding().capabilities,firefoxModeCapability]})));
+  ws.on('message',raw=>{const m=JSON.parse(raw.toString());if(m.type==='account-command')ws!.send(JSON.stringify({type:'account-result',id:m.id,source:m.request.source,profile:m.request.profile,ok:true,cleanupComplete:true,result:{status:'authenticated',verified:true}}));});
   const signal=new AbortController().signal;await host.wait(signal,2000);
   assert.equal((await host.run({action:'check',source:'united',profile:'fixture',expected:null},signal)).status,'authenticated');
  }finally{ws?.terminate();await host.close();}

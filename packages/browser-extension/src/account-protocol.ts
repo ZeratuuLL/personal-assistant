@@ -5,7 +5,7 @@ export function validReadinessDiagnostic(v:unknown):v is ReadinessDiagnostic {re
 export interface AccountScope {source:AccountSource;profile:string}
 export interface AccountProof {salt:string;identityDigest:string}
 export interface LoginCredential {username:string;password:string}
-export const accountCapabilities=['account-check','account-recover','account-diagnostics-v8','account-human-verification-v2','account-manual-v1','account-delta-modal-v1','delta-flight-search-v15','united-flight-search-v15','delta-flight-search-v1'] as const;
+export const accountCapabilities=['account-check','account-recover','account-diagnostics-v8','account-human-verification-v2','account-manual-v1','account-delta-modal-v1','delta-flight-search-v16','united-flight-search-v15','delta-flight-search-v1'] as const;
 export const accountFailures=['browser-required','verification-required','credential-rejected','credential-field-unusable','site-error','contract-unobserved','network-error','ready-timeout','flow-timeout','injection-failed','permission-required','cancelled','identity-mismatch','signed-out','account-unbound','login-required'] as const;
 export type AccountFailure=typeof accountFailures[number];
 export type AccountStage='browser'|'session'|'sign-out'|'identifier'|'password'|'identity';

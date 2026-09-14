@@ -163,3 +163,35 @@ test('ordinary recovery keeps the canonical capture scope on both attempts',asyn
  assert.deepEqual(seen,[{outboundDeparture:[[1020,1080]]},{outboundDeparture:[[1020,1080]]}]);
  assert.equal(f.cache.read(query),undefined);assert.ok(f.cache.read(query,filters));
 });
+
+test('verified recovery supersedes its human prompt before the resumed search; failed recovery does not',async t=>{
+ const {searchWithRecovery}=await import('../src/search-recovery.js');
+ const lines:string[]=[];t.mock.method(console,'log',(message:unknown)=>lines.push(String(message)));
+ for(const outcome of ['verified','failed'] as const){
+  lines.length=0;let searches=0;
+  const task=searchWithRecovery({...query,provider:'delta'},{
+   search:async()=>{
+    if(searches++===0)throw new FlightError('SESSION_UNCONFIRMED');
+    assert.match(lines.at(-1)!,/Sign-in verified.*fixture.*delta.*Continuing flight search/);
+    return result();
+   },
+   login:async()=>{
+    console.log('Complete login or verification in the browser page.');
+    await Promise.resolve();
+    assert.equal(lines.length,1,'Do not announce verification before the adapter proves it');
+    if(outcome==='failed')throw new FlightError('ACCOUNT_VERIFICATION_REQUIRED');
+   },
+  },()=>{});
+  if(outcome==='verified'){await task;assert.equal(searches,2);assert.equal(lines.length,2);}
+  else{await assert.rejects(task,{code:'ACCOUNT_VERIFICATION_REQUIRED'});assert.equal(searches,1);assert.equal(lines.length,1);}
+ }
+});
+
+test('cancelled account observation never starts credential recovery or retries the search',async()=>{
+ const {searchWithRecovery}=await import('../src/search-recovery.js');
+ let searches=0,logins=0;
+ const adapter={search:async()=>{searches++;throw new FlightError('LOGIN_CANCELLED');},login:async()=>{logins++;}};
+ await assert.rejects(searchWithRecovery({...query,provider:'delta'},adapter,()=>{}),{code:'LOGIN_CANCELLED'});
+ assert.equal(searches,1);assert.equal(logins,0);
+ assert.doesNotMatch(new FlightError('LOGIN_CANCELLED').message,/expired|sign in|log in/i);
+});

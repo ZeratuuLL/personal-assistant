@@ -1,4 +1,4 @@
-import {readAccountConnection,ensureAccountBrowser,readAccountBinding,readAccountIdentityAnchor,accountBrowser} from '../../flight-harness/src/browser-transport.js';
+import {readAccountConnection,accountHostOptions,readAccountBinding,readAccountIdentityAnchor,accountBrowser} from '../../flight-harness/src/browser-transport.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {createAccountHost,AccountHostError} from './extension-host.js';
@@ -11,8 +11,7 @@ export async function recoverExtensionAccount(directory:string,source:AccountSou
  const saved=readAccountBinding(directory,source,profile,connection);
  const anchor=readAccountIdentityAnchor(directory,source,profile,connection);
  const expected=saved??anchor;
- await ensureAccountBrowser(connection);
- const host=await createAccountHost(connection);
+ const host=await createAccountHost(connection,accountHostOptions(connection,'headed',signal));
  try {
   await host.wait(signal);
   const result=await host.run({action:'recover',source,profile,credential,expected:expected?{salt:expected.salt,identityDigest:expected.identityDigest}:null},signal,undefined,onVerificationReady?()=>{emit('verification-ready');onVerificationReady();}:undefined);

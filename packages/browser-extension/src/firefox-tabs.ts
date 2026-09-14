@@ -1,3 +1,4 @@
+import type {FirefoxRuntimeMode} from './firefox-mode.js';
 import type {TabsApi} from './account-tabs.js';
 import {AccountTabError} from './account-tabs.js';
 import {validScope} from './account-protocol.js';
@@ -5,13 +6,13 @@ import {validScope} from './account-protocol.js';
 interface Container {cookieStoreId:string;name:string}
 export interface FirefoxBrowser extends Omit<TabsApi,'tabs'|'windows'> {
  contextualIdentities:{query(options:{name:string}):Promise<Container[]>;create(options:{name:string;color:string;icon:string}):Promise<Container>};
- windows:{create(options:{url:'about:blank';type:'normal';focused:false;state:'minimized'}):Promise<{id?:number;type?:string}>;getAll(options:{windowTypes:['normal']}):Promise<{id?:number;type?:string}[]>;update(id:number,options:{focused?:boolean;state?:'normal'|'minimized'}):Promise<unknown>};
- tabs:Omit<TabsApi['tabs'],'create'> & {create(options:{windowId:number;url:string;active:false;cookieStoreId:string}):ReturnType<TabsApi['tabs']['create']>};
+ windows:{create(options:{url:'about:blank';type:'normal';focused:false;state:'minimized'|'normal'}):Promise<{id?:number;type?:string}>;getAll(options:{windowTypes:['normal']}):Promise<{id?:number;type?:string}[]>;update(id:number,options:{focused?:boolean;state?:'normal'|'minimized'}):Promise<unknown>};
+ tabs:Omit<TabsApi['tabs'],'create'> & {create(options:{windowId:number;url:string;active:boolean;cookieStoreId:string}):ReturnType<TabsApi['tabs']['create']>};
 }
 // This API is scoped to one fixed source/profile before any page is created.
 // Firefox enforces cookie/local-storage isolation; identity checks still run.
-export async function firefoxAccountApi(browser:FirefoxBrowser,source:string,profile:string):Promise<TabsApi> {
- if(!validScope({source,profile}))throw new AccountTabError('contract-unobserved');
+export async function firefoxAccountApi(browser:FirefoxBrowser,source:string,profile:string,mode:FirefoxRuntimeMode='headed'):Promise<TabsApi & {cleanupComplete():boolean}> {
+ if(!validScope({source,profile})||!['headed','headless'].includes(mode)||(mode==='headless'&&source!=='delta'))throw new AccountTabError('contract-unobserved');
  const name=`pa:${source}:${profile}`;
  const existing=await browser.contextualIdentities.query({name});
  if(existing.length>1)throw new AccountTabError('browser-required');
@@ -20,6 +21,7 @@ export async function firefoxAccountApi(browser:FirefoxBrowser,source:string,pro
  const owned=new Map<number,number>();
  const shown=new Set<number>();
  return {
+  cleanupComplete:()=>owned.size===0,
   permissions:browser.permissions,
   windows:{
    getAll:async options=>{
@@ -27,19 +29,20 @@ export async function firefoxAccountApi(browser:FirefoxBrowser,source:string,pro
     if(windows.some(window=>window.type==='normal'&&Number.isInteger(window.id)))return windows;
     // The managed process can outlive its last window on macOS. Recreate only
     // its blank background window; account tabs still use the selected container.
-    const window=await browser.windows.create({url:'about:blank',type:'normal',focused:false,state:'minimized'});
+    const window=await browser.windows.create({url:'about:blank',type:'normal',focused:false,state:mode==='headless'?'normal':'minimized'});
     if(window.type!=='normal'||!Number.isInteger(window.id))throw new AccountTabError('browser-required');
     return [window];
    },
    update:async(id,options)=>{
-    if(![...owned.values()].includes(id))throw new AccountTabError('browser-required');
+    if(mode==='headless'||![...owned.values()].includes(id))throw new AccountTabError('browser-required');
     shown.add(id);return browser.windows.update(id,{...options,state:'normal'});
    },
   },
   tabs:{
    onUpdated:browser.tabs.onUpdated,
    create:async options=>{
-    const tab=await browser.tabs.create({...options,cookieStoreId:container.cookieStoreId});
+    if(mode==='headless')await browser.windows.update(options.windowId,{state:'normal'});
+    const tab=await browser.tabs.create({...options,active:mode==='headless',cookieStoreId:container.cookieStoreId});
     if(tab.id!==undefined)owned.set(tab.id,options.windowId);
     return tab;
    },

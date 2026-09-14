@@ -69,3 +69,12 @@ test('observed absent parent duration uses the matching sole leg and preserves c
 });
 
 test('retained subset uses exact response details despite discarded rows and duration differences',()=>{const {data,rows}=fixture();data.offers[1]!.trips[0]!.durationMinutes!++;const result=deltaResponseSegments(data,deltaQuery,'outbound',[rows[0]!]);assert.equal(result?.size,1);assert.ok(result?.has('direct'));data.offers[0]!.trips[0]!.durationMinutes!++;assert.equal(deltaResponseSegments(data,deltaQuery,'outbound',[rows[0]!]),undefined);});
+
+
+test('response refusal is attributed to its actual retained row',()=>{
+ const {data,rows}=fixture(),refusals:[string,string|undefined][]=[];
+ data.offers[0]!.trips[0]!.segments[0]!.legs[0]!.durationMinutes=null;
+ data.offers[1]!.trips[0]!.segments[0]!.departure+='Z';
+ assert.equal(deltaResponseSegments(data,deltaQuery,'outbound',rows,(reason,key)=>refusals.push([reason,key])),undefined);
+ assert.deepEqual(refusals,[['details-response-leg-duration-missing',rows[0]!.key],['details-response-segment-time',rows[1]!.key]]);
+});

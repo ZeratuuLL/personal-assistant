@@ -1,9 +1,9 @@
-import type {DeltaDomPageAction,DeltaDomPageInput,DeltaDomPageResult,DeltaDomSearchFailure,DeltaDomRow,DeltaDomSegment,DeltaDomFare,DeltaDomCabin,DeltaCabinFamily,DeltaDomProduct,DeltaCurrencyDiagnostic,DeltaCurrencyMatch,DeltaCurrencyNode,DeltaFarePanelState,DeltaListDiagnostic,DeltaQueryDiagnostic} from './delta-dom-search-protocol.js';
+import type {DeltaDomPageAction,DeltaDomPageInput,DeltaDomPageResult,DeltaDomSearchFailure,DeltaDomRow,DeltaDomSegment,DeltaDomFare,DeltaDomCabin,DeltaCabinFamily,DeltaDomProduct,DeltaCurrencyDiagnostic,DeltaCurrencyMatch,DeltaCurrencyNode,DeltaFarePanelState,DeltaListDiagnostic,DeltaQueryDiagnostic,DeltaLayoutDiagnostic,DeltaLayoutFamily} from './delta-dom-search-protocol.js';
 // Serialized into the isolated world. Helpers are intentionally inside this
 // function; callers supply validated criteria, never selectors, URLs or scripts.
 export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageInput):DeltaDomPageResult {
- let currency:DeltaCurrencyDiagnostic|undefined,query:DeltaQueryDiagnostic|undefined;
- const error=(reason:DeltaDomSearchFailure):DeltaDomPageResult=>({state:'error',reason,...(reason==='query-mismatch'&&query?{query}:{}),...(currency&&reason.startsWith('fare-currency')?{currency}:{})});
+ let currency:DeltaCurrencyDiagnostic|undefined,query:DeltaQueryDiagnostic|undefined,layout:DeltaLayoutDiagnostic|undefined;
+ const error=(reason:DeltaDomSearchFailure):DeltaDomPageResult=>({state:'error',reason,...(layout&&((reason==='unsupported-products'&&layout.kind==='products')||(reason==='details-modal-unsupported'&&layout.kind==='details'))?{layout}:{}),...(reason==='query-mismatch'&&query?{query}:{}),...(currency&&reason.startsWith('fare-currency')?{currency}:{})});
  const reject=(reason:DeltaDomSearchFailure):never=>{throw reason;};
  const queryError=(check:DeltaQueryDiagnostic['check'])=>{query={phase:input.phase,action,check};return error('query-mismatch');};
  const rejectQuery=(check:DeltaQueryDiagnostic['check']):never=>{queryError(check);throw 'query-mismatch';};
@@ -133,6 +133,20 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
    const departureTime=clock(field('.flight-line__times-origin',line!)),arrivalTime=clock(field('.flight-line__times-destination',line!));
    const advisory=field('.flight-line__date-status-destination',line!);const arrivalDate=advisory?resolveDate(advisory,base):base;
    const cells=all('.fare-cell-desktop',e);
+   const familyLabel=(value:string):DeltaLayoutFamily=>{
+    const clean=value.replace(/^Delta\s+/,'').replace(/[®,]+$/,'').trim();
+    return ({Main:'main',Comfort:'comfort',First:'first','Premium Select':'premium-select',One:'delta-one','Basic Business':'basic-business','':'empty'} as Record<string,DeltaLayoutFamily>)[clean]??'other';
+   };
+   const codePrefix='grid-row-'+index+'-fare-cell-desktop-';
+   const unknown=cells.filter(c=>c.id.startsWith(codePrefix)&&!Object.hasOwn(products,c.id.slice(codePrefix.length)));
+   if(unknown.length){
+    let truncated=unknown.length>8;
+    const entries=unknown.slice(0,8).map(c=>{const suffix=c.id.slice(codePrefix.length),code=/^[A-Z][A-Z0-9]{0,15}$/.test(suffix)?suffix:null,brands=all('.brand-name',c).map(text);
+     if(code===null||brands.length>4)truncated=true;
+     return {code,header:code?familyLabel(field('#mach-cabin-header-desktop-'+code)):'other' as DeltaLayoutFamily,brands:brands.slice(0,4).map(familyLabel)};
+    });
+    layout={kind:'products',phase,action,rowIndex:index,rowCount:total,truncated,products:entries};reject('unsupported-products');
+   }
    const mixedCabins:Partial<Record<DeltaDomCabin,DeltaCabinFamily[]>>={};
    const codes=cells.map(c=>{const prefix=`grid-row-${index}-fare-cell-desktop-`;if(!c.id.startsWith(prefix))reject('row-cabins');const code=c.id.slice(prefix.length);if(!Object.hasOwn(products,code))reject('unsupported-products');return code as DeltaDomCabin;});
    if(!codes.length||new Set(codes).size!==codes.length||codes.length!==all('[id^="mach-cabin-header-desktop-"]').length)reject('row-cabins');
@@ -194,11 +208,18 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
   if(action==='state')return {state:'rows',rows};
   const idx=rows.findIndex(r=>r.key===input.key),row=rows[idx],element=grid[idx];if(!row||!element)return error('selection-unavailable');
   if(action==='open-details'){
-   if(one('dialog[open]'))return error('page-unrecognized');click(one('[data-analytics-id="flight-card-details-link"]',element));return {state:'acted'};
+   if(all('dialog[open]').length)return error('page-unrecognized');click(one('[data-analytics-id="flight-card-details-link"]',element));return {state:'acted'};
   }
   if(action==='close-details'){const dialog=one('dialog[open].flight-details-modal');if(dialog)click(one('[aria-label="close"]',dialog));return {state:'acted'};}
   if(action==='read-details'){
-   const dialog=one('dialog[open].flight-details-modal');if(!dialog)return {state:'waiting',reason:'details-dialog-missing'};
+   const dialogs=all('dialog[open]'),expected=dialogs.filter(d=>d.classList.contains('flight-details-modal'));
+   if(expected.length>1||!expected.length&&dialogs.some(d=>!d.querySelector('idp-flight-segment-card'))){
+    const snapshots=dialogs.slice(0,4).map(d=>({kind:d.classList.contains('flight-details-modal')?'flight-details' as const:d.classList.contains('shopping-product-modal')?'shopping-product' as const:'other' as const,segmentHosts:d.querySelectorAll('idp-flight-segment-card').length,visibleSegmentNumbers:all('.segment-flight-number',d).length}));
+    const truncated=dialogs.length>4||snapshots.some(d=>d.segmentHosts>16||d.visibleSegmentNumbers>16);
+    layout={kind:'details',phase,action,rowIndex:idx,rowCount:total,truncated,dialogs:snapshots.map(d=>({...d,segmentHosts:Math.min(16,d.segmentHosts),visibleSegmentNumbers:Math.min(16,d.visibleSegmentNumbers)}))};
+    return error('details-modal-unsupported');
+   }
+   const dialog=expected[0];if(!dialog)return {state:'waiting',reason:'details-dialog-missing'};
    // Component hosts may use display:contents and have no box of their own.
    // Require visible flight/sequence fields, then validate every segment field.
    const hosts=[...dialog.querySelectorAll('idp-flight-segment-card')];

@@ -1,4 +1,4 @@
-import {accountBrowser,readAccountConnection,readAccountBinding,ensureAccountBrowser} from '../browser-transport.js';
+import {accountBrowser,readAccountConnection,readAccountBinding,accountHostOptions} from '../browser-transport.js';
 import {validCaptureScope,serializeCaptureScope,effectiveCaptureScope,type CaptureScope} from '../../../browser-extension/src/capture-scope.js';
 import {profiles,type ProfileStore} from '../profile.js';
 import {FlightError,IdentityRequiredError} from '../errors.js';
@@ -24,7 +24,7 @@ export async function searchUnited(query:FlightSearch,store:ProfileStore=profile
   const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
   try{
-   diagnosticStep('united-connect-start');await ensureAccountBrowser(connection);host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);diagnosticStep('united-connected');
+   diagnosticStep('united-connect-start');host=await(dependencies.host??createAccountHost)(connection,accountHostOptions(connection,'headed',controller.signal));await host.wait(controller.signal);diagnosticStep('united-connected');
    const result=await host.run({action:'united-search',source:'united',profile:query.profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:criteria,...(scope?{captureFilters:scope}:{})},controller.signal,accountBrowser(connection)==='firefox'?null:150000);
    if(result.status==='captured'||result.status==='search-error'){diagnosticUnitedTimings(result.timings,result.status==='search-error');diagnosticUnitedCost(result.cost);diagnosticUnitedResponseComparison(result.responseComparison);}
    diagnosticStep('united-browser-result');

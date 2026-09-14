@@ -141,7 +141,9 @@ export async function deltaSearchForm(action:'submit'|'state',query:DeltaSearchQ
  for(const [label,code,control]of [['Origin',query.origin,origin],['Destination',query.destination,destination]] as const){
   const prefix=label+', '+code+', ',name=control?.getAttribute('aria-label')??'';
   if(name.startsWith(prefix)&&name.slice(prefix.length).trim())continue;
-  const input=one('idp-predictive-search-mach-core input[id^="predictive_search_"]');
+  const inputs=[...document.querySelectorAll('idp-predictive-search-mach-core input[id^="predictive_search_"]')].filter(visible);
+  if(inputs.length>1)return 'unrecognized';
+  const input=inputs[0];
   if(input){
    if(!(input instanceof HTMLInputElement)||input.disabled)return 'unrecognized';
    const picker=input.closest('idp-predictive-search-mach-core');
@@ -150,6 +152,15 @@ export async function deltaSearchForm(action:'submit'|'state',query:DeltaSearchQ
    if(input.dataset.personalAssistantAirport!==code){
     const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return 'unrecognized';
     input.dataset.personalAssistantAirport=code;setter.call(input,code);input.dispatchEvent(new Event('input',{bubbles:true}));
+   }else if(input.value===code){
+    // A dropped first input event leaves an empty picker indefinitely. After
+    // that priming pass has returned, replay once per field/search document,
+    // including across remounted inputs. Existing options and picks win.
+    const replayKey=label==='Origin'?'personalAssistantOriginReplayed':'personalAssistantDestinationReplayed';
+    const hasOptions=[...picker.querySelectorAll('[role="option"]')].some(visible);
+    if(!hasOptions&&document.documentElement.dataset[replayKey]!==code){
+     document.documentElement.dataset[replayKey]=code;input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
    }
    if(input.value!==code)return 'unrecognized';
    // One injection owns this wait and click. Background extension round trips

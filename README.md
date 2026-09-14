@@ -22,6 +22,8 @@ automatically. This README is for development, not ordinary user assistance.
   network/challenge failures from expired sessions. Never bypass verification.
 - Use uv for Python and locked dependencies. Keep skills and tools reusable across
   assistant products and devices; device credentials stay local.
+- Start collaborator reviews with a brief description of fixes, new behavior and
+  validation. Share additional diagnostics only to answer specific review questions.
 - New or materially changed tools need a fresh subagent's realistic end-to-end
   task through the documented interface. Record observed success, failure and human
   intervention. Fixtures or session reuse cannot prove live password acceptance.
@@ -85,8 +87,39 @@ unchanged; installation packaging is deferred. Firefox searches now run without
 search deadlines so slow completions can be measured. Cancellation and account
 verification remain in place; login recovery is measured separately. A fresh
 skill consumer returned United Main/nonstop fares in 77.9 seconds; its next Delta
-request reached human verification. This small pilot does not establish a timing
-distribution or a Firefox speed advantage.
+request verified the account but then spent about9.7minutes preparing/searching
+before ending cancelled without fares. The old console verification prompt had
+misled us about where it was waiting; human participation is not confirmed. This
+small pilot does not establish a timing distribution or a Firefox speed advantage.
+
+The latest Firefox Delta fixes address a missed airport input and late account
+confirmation; both passed code review and focused checks. The next ordinary
+request reached the results URL but received a protection document and no fares.
+It was interrupted after14m35s, not a completed latency measurement.
+
+A native-headless Firefox probe returned Delta fares, but the first ordinary
+consumer lost its newly verified login when switching back to background search.
+The launcher was terminating Firefox without reliably saving recent session state.
+The tool now asks Firefox to quit normally and verifies the final session write
+before restarting. A fresh skill consumer then completed the entire flow: human
+verification, automatic continuation, background restart and six live Delta
+Main/nonstop choices. The December 20 SEA–LAX request took 204.6 seconds including
+login recovery and human verification; retrieval after continuation took 29 seconds.
+The first three Main Classic fares were USD249 per person. All 480 enabled tests
+and a separate real browser restart fixture pass. This proves that example works;
+longer session life and a speed advantage over Chrome remain unproven.
+
+The repeated Chrome/Firefox benchmark covered four routes and both airlines,
+with three repetitions planned. Login verification blocked all four browser/airline
+combinations before repeated comparisons completed. Only two Delta Firefox initial
+searches succeeded (17.3 and 22.1 seconds, different requests); there are no matched
+successful pairs or completed round trips, so no average speed comparison is
+supported. Connecting-flight dialog mismatches and an unsupported Honolulu fare
+layout prevented retrieval. A reviewed candidate now stops the unsupported-dialog
+hang and records bounded layout diagnostics; the underlying retrieval fixes still
+need live evidence. This candidate is installed after restoring the earlier benchmark
+bundles. See the existing
+[Firefox experiment plan](docs/plans/firefox-account-setup.md) for the measured coverage.
 
 ## What we tried and learned
 

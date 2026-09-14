@@ -1,3 +1,4 @@
+import {firefoxModeCapability,firefoxModeAllows,validFirefoxMode,type FirefoxRuntimeMode} from './firefox-mode.js';
 import {localBridgeAvailable} from './local-bridge-probe.js';
 import {backgroundFirefox,firefoxAccountApi,type FirefoxBrowser} from './firefox-tabs.js';
 import {performDeltaDomSearch} from './delta-dom-search-flow.js';
@@ -28,6 +29,8 @@ if(!PA_FIREFOX)importScripts('config.js');
 let socket: WebSocket | undefined, heartbeat: ReturnType<typeof setInterval> | undefined;
 let fastReconnect=0,probing=false;
 let active: AbortController | undefined, ready = false;
+let runtimeMode:FirefoxRuntimeMode|undefined;
+let activeScope:{id:string;source:string;profile:string}|undefined;
 const badge = (text: string) => { void action.setBadgeText({text}).catch(() => {}); };
 function connect(): void {
   if (probing || socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
@@ -37,9 +40,10 @@ function connect(): void {
 }
 function openConnection(): void {
   if (socket && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
-  const current = new WebSocket(BRIDGE.url); socket = current; ready = false;
+  const current = new WebSocket(BRIDGE.url); socket = current; ready = false; runtimeMode=undefined;
   current.onopen = () => {
-    current.send(JSON.stringify({type:'hello', token:BRIDGE.token, ...binding()}));
+    const base=binding();
+    current.send(JSON.stringify({type:'hello', token:BRIDGE.token, ...base,capabilities:PA_FIREFOX?[...base.capabilities,firefoxModeCapability]:base.capabilities}));
     heartbeat = setInterval(() => { if (current.readyState === WebSocket.OPEN) current.send(JSON.stringify({type:'ping'})); }, 20000);
   };
   current.onclose = () => {
@@ -52,27 +56,39 @@ function openConnection(): void {
   current.onerror = () => { badge('OFF'); };
   current.onmessage = async event => {
     let message: unknown; try { message = JSON.parse(String(event.data)); } catch { return; }
-    if (exactKeys(message, ['type']) && message.type === 'ready') { ready = true; badge('ON'); return; }
-    if (ready && exactKeys(message,['type','id','request']) && message.type==='account-command' &&
+    if (exactKeys(message, PA_FIREFOX?['type','runtimeMode']:['type']) && message.type === 'ready' && (!PA_FIREFOX||validFirefoxMode(message.runtimeMode))) { runtimeMode=PA_FIREFOX?message.runtimeMode as FirefoxRuntimeMode:undefined;ready = true; badge('ON'); return; }
+    if(PA_FIREFOX&&ready&&exactKeys(message,['type','id','source','profile','runtimeMode'])&&message.type==='account-cancel'){
+      if(activeScope&&message.id===activeScope.id&&message.source===activeScope.source&&message.profile===activeScope.profile&&message.runtimeMode===runtimeMode)active?.abort();
+      return;
+    }
+    if (ready && exactKeys(message,PA_FIREFOX?['type','id','request','runtimeMode']:['type','id','request']) && message.type==='account-command' &&
         typeof message.id==='string' && /^[a-f0-9]{32}$/.test(message.id) && (validAccountRequest(message.request)||validDeltaSearchRequest(message.request)||validUnitedSearchRequest(message.request)||validDeltaDomSearchRequest(message.request))) {
       const request=message.request, scope={source:request.source,profile:request.profile};
-      if(active){current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false}));return;}
-      const controller=new AbortController();active=controller;badge('RUN');
+      if(PA_FIREFOX&&(!runtimeMode||message.runtimeMode!==runtimeMode||!firefoxModeAllows(runtimeMode,request))){
+        if(request.action==='recover'){request.credential.username='';request.credential.password='';}
+        current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false,cleanupComplete:true}));return;
+      }
+      if(active){current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false,...(PA_FIREFOX?{cleanupComplete:false}:{})}));return;}
+      const controller=new AbortController();active=controller;activeScope={id:message.id,...scope};badge('RUN');
+      let api:(TabsApi & {cleanupComplete?:()=>boolean})|undefined;
       try {
-        const api=PA_FIREFOX?await firefoxAccountApi(browser,request.source,request.profile):chrome;
+        api=PA_FIREFOX?await firefoxAccountApi(browser,request.source,request.profile,runtimeMode):chrome;
         const result=request.action==='delta-dom-search'?await performDeltaDomSearch(request,api,controller.signal,undefined,PA_FIREFOX):request.action==='united-search'?await performUnitedSearch(request,api,controller.signal,undefined,{observeTiming:PA_FIREFOX}):request.action==='delta-search'?await performDeltaSearch(request,api,controller.signal):await performAccount(request,api,controller.signal,(request.action==='recover'||request.action==='manual')?()=>{
           if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');
           current.send(JSON.stringify({type:'account-progress',id:message.id,...scope,event:'verification-ready'}));badge('USER');
-        }:undefined);
-        if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:true,result}));
+        }:undefined,PA_FIREFOX);
+        if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:true,result,...(PA_FIREFOX?{cleanupComplete:api.cleanupComplete?.()===true}:{})}));
       } catch {
-        if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false}));
+        if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'account-result',id:message.id,...scope,ok:false,...(PA_FIREFOX?{cleanupComplete:api===undefined||api.cleanupComplete?.()===true}:{})}));
       } finally {
         if(request.action==='recover'){request.credential.username='';request.credential.password='';}
-        if(active===controller){active=undefined;badge(ready?'ON':'OFF');}
+        if(active===controller){active=undefined;activeScope=undefined;badge(ready?'ON':'OFF');}
       }
       return;
     }
+    // Firefox accepts only the scoped account-command envelope above. Legacy
+    // public-resource commands have no runtime mode and remain Chrome-only.
+    if(PA_FIREFOX)return;
     if (!ready || !exactKeys(message, ['type','id','operation','source','profile']) || message.type !== 'command' ||
         typeof message.id !== 'string' || !/^[a-f0-9]{32}$/.test(message.id) || !capabilities.some(op => op === message.operation)) return;
     try { requestContext(message.source,message.profile); } catch { return; }

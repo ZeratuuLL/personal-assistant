@@ -1,4 +1,4 @@
-import {readAccountConnection,readAccountBinding,ensureAccountBrowser} from '../browser-transport.js';
+import {accountBrowser,readAccountConnection,readAccountBinding,accountHostOptions} from '../browser-transport.js';
 import {accountRecoveryAllowed} from '../recoverability.js';
 import {profiles,type ProfileStore} from '../profile.js';
 import {extensionBindingProvenance} from '../extension-binding.js';
@@ -13,7 +13,7 @@ import type {LoginOptions} from './airline-session.js';
 export function mapExtensionTransport(error:unknown):never {
  if(error instanceof FlightError)throw error;
  if(error instanceof BridgeError){
-  const code:ErrorCode=error.code==='BRIDGE_SETUP_REQUIRED'?'EXTENSION_SETUP_REQUIRED':error.code==='BRIDGE_STATE_INVALID'?'ACCOUNT_BINDING_INVALID':error.code==='BRIDGE_PORT_BUSY'?'PROFILE_BUSY':'UNEXPECTED_RESPONSE';
+  const code:ErrorCode=error.code==='BRIDGE_SETUP_REQUIRED'?'EXTENSION_SETUP_REQUIRED':error.code==='BRIDGE_STATE_INVALID'?'ACCOUNT_BINDING_INVALID':(error.code==='BRIDGE_PORT_BUSY'||error.code==='PROFILE_BUSY')?'PROFILE_BUSY':error.code==='CANCELLED'?'LOGIN_CANCELLED':error.code==='BROWSER_CONNECTION_REQUIRED'?'BROWSER_CONNECTION_REQUIRED':'UNEXPECTED_RESPONSE';
   throw new FlightError(code);
  }
  if(error instanceof AccountHostError){
@@ -53,8 +53,8 @@ export function extensionSession(source:AccountSource,store:ProfileStore=profile
    process.once('SIGTERM',cancel);process.once('SIGINT',cancel);
    let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
    try {
-    await ensureAccountBrowser(connection);host=await createAccountHost(connection);await host.wait(controller.signal);
-    const result=await host.run({action,source,profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest}},controller.signal,undefined,onReady);
+    host=await createAccountHost(connection,accountHostOptions(connection,'headed',controller.signal));await host.wait(controller.signal);
+    const result=await host.run({action,source,profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest}},controller.signal,accountBrowser(connection)==='firefox'&&source==='delta'&&action==='check'?null:undefined,onReady);
     // The transport enforces the check-only response schema, which excludes IDs.
     requireVerifiedAccount(result as AccountCheck);
    }finally {await host?.close();process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}

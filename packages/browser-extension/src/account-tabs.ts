@@ -64,7 +64,7 @@ export class AccountTab {
    await this.bounded(this.api.scripting.executeScript({target:{tabId:this.id,documentIds:[probe.documentId]},injectImmediately:true,world:'MAIN',func:initialize,args:[this.source,'install']}),2500,'injection-failed',false);
   }
  }
- // Enabled only during the Firefox search experiment, after account verification.
+ // Enabled during Firefox search and its read-only Delta session observation.
  private observingSearch=false;
  observeSearchTiming(enabled:boolean):void{this.observingSearch=enabled;}
  private documentId:string|undefined;

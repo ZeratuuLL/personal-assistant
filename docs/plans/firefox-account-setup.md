@@ -382,3 +382,1080 @@ Final L1r4 standard validation:342 passed,92 opt-in tests skipped,0 failures;
 all6 separately invoked panel browser checks passed. Typecheck and diff checks
 passed. The Delta verification request is still pending; this is an experimental
 checkpoint, not completion of the Delta repair or proof of a latency distribution.
+
+## L1r4 correction and status-message repair
+
+The earlier pending-verification entries above were inaccurate: Delta had verified
+its account, independently reopened it, and resumed search while the console still
+showed the old verification prompt. The December8 call ended in `cancelled` after
+684.28seconds, with no fares. Browser milestones were account-before1.277s,
+navigation2.774s, and form-ready576.562s. Authenticated search ran584.660s after
+recovery resumed. Human participation is not confirmed. Neither testing agent
+intentionally cancelled; the cause of that browser cancellation is unresolved.
+A results tab remaining afterward does not prove it was the owned search tab.
+
+Small repair: after the adapter completes verified login during an ordinary
+search, print a concise account-verified / continuing-search notice. This must
+supersede a preceding human-verification prompt, and must never print when login
+or its independent verification fails. It must not claim that a person completed
+verification. Session reuse and ordinary cache hits remain quiet. Verify ordering
+and failure behavior with the existing recovery tests, then run an ordinary
+fresh-consumer Delta request to observe its actual outcome. This does not alter
+search timing, credential handling, tab ownership, or the skill interface.
+
+The Firefox checkpoint has been rebased onto the merged Chrome main. Runtime
+source content is unchanged by that rebase. A separate synchronous airport-picker
+experiment remains proposed and unapplied; peer alignment is pending. Continue
+local diagnosis with finite, value-free tab lifecycle and injection timing data.
+
+Recovery-status repair verification: typecheck and18 focused recovery/host tests
+pass, including prompt supersession ordering and failed-verification silence.
+A fresh ordinary Delta consumer is running; no retrieval pass is claimed yet.
+The fresh December10 SEA–LAX Delta consumer observed the old readiness notice,
+then the new verified / continuing-search notice after independent account reopen.
+It correctly reported no current human action. That verifies the status repair
+live, but the flight search remains unfinished. A bounded local trace records a
+20.927-second form injection, followed by a pending one; a read-only probe found
+a complete hidden document and a primed destination picker with no options and
+no explicit loading/error/empty-result notice. This is evidence of a form wait,
+not proof of its underlying cause or a login/session-lifetime measurement.
+A later trace showed the pending calls did eventually return:56 completed form
+steps, the slowest38.840seconds, followed by repeated waiting results at roughly
+2.9seconds each. No search submission or tab removal had occurred by that sample.
+Thus the current problem includes absent airport options; removing our timer
+alone is not yet proven to resolve it.
+
+Claude reviewed the actual recovery-status change and approved it with no blockers.
+The fresh Delta request was deliberately interrupted after17m35s with no fares;
+this is a censored experiment, not a timeout or a completed latency sample.
+The next local diagnostic will distinguish airport-input priming from the source's
+predictive lookup: a fresh owned search-form tab, continuous finite request/event
+and option-count observations, no account contents and no flight submission.
+An in-page two-second timer is not an upper bound on execution; page timer delay
+and browser dispatch remain separate hypotheses until measured. Synchronous
+polling remains unapplied because absent options may have another cause.
+The targeted background diagnostic returned a matching destination airport with
+the existing native value setter and plain input event. Continuous observation
+recorded the predictive request, HTTP200, and matching option about0.3seconds
+after input. A second fresh tab entered the code roughly250ms after picker open;
+that also returned HTTP200 and a matching option about0.6seconds after input.
+Neither trial focused the input, selected an airport, or submitted flights. Both
+owned diagnostic tabs and all temporary observers were removed. These isolated
+destination tests do not reproduce the full search's stalled second picker, so
+neither a new focus event nor synchronous polling is justified by them yet. The
+next diagnostic should follow the complete origin-to-destination preparation
+sequence while suppressing the final flight submission. No production parser
+change has been made on the basis of these observations.
+
+## P1 — recover a missed Delta airport lookup
+
+Objective: an ordinary search must recover when its first airport input event
+produces no options. The complete origin-to-destination diagnostic reproduced
+this: origin lookup returned HTTP200; the destination's first input started no
+predictive request. Replaying that same input event once started a successful
+lookup. A second diagnostic replayed immediately after the first empty form wait
+and also completed preparation, without submitting a flight search. That wait
+took31.630seconds despite its existing two-second page timer; timer/dispatch
+latency remains unresolved and is not changed by P1.
+
+Expected behavior: preserve initial priming, then allow one extra same-value input
+event on a later form pass. Require the same validated query, origin/path, unique
+active picker, label and value, an unpicked input and zero visible options of any
+kind. Mark the replay consumed before dispatch. Bound extra replay per field and
+owned search document, including when its input is remounted. A remounted input
+still receives its normal initial priming. Existing unique exact-option selection,
+form submission and credential behavior remain unchanged. No new public flags,
+network observers, search deadlines, focus changes or keyboard simulation.
+A slow in-flight lookup can receive one redundant same-code input; it is a
+read-only airport lookup, and a production network observer is not justified.
+
+Claude reviewed P1 as sound/minimal and recommended the document-level bound;
+Codex accepted that recommendation and the stricter zero-any-options condition.
+Both providers explicitly align on final P1 after the first-empty-wait result.
+The change
+is in the shared Delta parser on the Firefox experiment branch; the installed
+Chrome extension is not updated. Validate missed first input recovery, no third
+replay, remounted inputs, late options, unchanged/changed query guards, and no
+repeated option clicks in serialized browser fixtures. Then use a fresh subagent
+with just the skill and ordinary tool for a new live Delta search. Diagnostic
+form readiness and fixture success are not flight-retrieval acceptance.
+
+P1 implemented with an explicit ambiguous-input refusal. Typecheck passes;
+8 focused form tests pass, including both serialized browser tests, and18 focused
+form/recovery tests pass (6 overlap). Firefox was rebuilt and its managed add-on
+reloaded. A fresh skill consumer is running December14 SEA–LAX, Delta, one adult,
+nonstop/Main, normal cache behavior. Live retrieval remains pending. Claude is
+reviewing the actual implementation and new regression test separately from its
+plan alignment.
+
+Claude reviewed the actual P1 implementation/test and approved with no blockers.
+The fresh ordinary December14 consumer did not pass:111.32seconds, cache miss,
+SESSION_UNCONFIRMED, no fares. Recovery recorded a password-form action and account
+verification, but independent reopening returned login-required/unknown-page;
+no human readiness message appeared. No search preparation began, so this run
+cannot validate P1 live. Investigate the existing account diagnostic before any
+further password attempt; the empty homepage component does not prove expiry.
+
+The existing credential-free account diagnostic returned unknown after21.406s:
+no passive dashboard response, while the cold direct dashboard request had an
+HTTP error. A fresh owned hidden homepage observed without direct requests later
+received Delta's own authenticated response at36.007s. Its login component was
+still empty. This establishes that the empty component can coexist with a valid
+account and that this observation took longer than the current check window; it
+does not isolate direct-probe side effects from timing. A second diagnostic now
+runs the ordinary initial identity routine, then observes that same tab longer
+without more direct requests or passwords. A Firefox-only read-only verification
+policy is under joint review; no P2 source change yet. Keep credential submission,
+positive sign-out/challenge handling, exact identity proof and cancellation
+separate from this observation. Chrome remains unchanged.
+
+## P2r2 — Firefox Delta read-only account observation (aligned)
+
+The second diagnostic followed the normal initial identity routine, including
+its cold reads, then kept observing the same hidden homepage. The direct channel
+remained HTTP-error/unavailable; the page's own authenticated dashboard response
+arrived at24.997s. No credentials or login navigation occurred. Both samples
+exceed the existing20s check window. Do not generalize them into a timing
+distribution or an account-session lifetime.
+
+Proposed scope: Firefox Delta checks only, including search entry, independently
+reopened verification and final account check. An internal observation option
+keeps passively waiting on an unknown/signed-in/bare-login-entry page with inconclusive identity,
+without a terminating identity deadline. Retain the initial read routine; do not
+repeat direct probes in that wait. A verified exact identity can proceed; an
+explicit signed-out response, actual credential-input controls, verification/error,
+cancellation or disconnect retains its existing terminal behavior. An empty
+unknown widget alone does not authorize credential recovery in this mode.
+A forever-unresolved page stays observable until cancellation, with no expiry
+claim. This is an experimental limitation, not a completed unattended fetch.
+
+Reuse existing owned-tab observation/cancellation and the host's null deadline
+for standalone Firefox Delta check actions only. Initial tab bootstrap and
+connection handshake remain bounded; credential submission and human handoff
+budgets, Chrome, United and the inactive Delta response experiment stay unchanged.
+Use a shared Delta check helper for initial/final active DOM-search checks and
+performAccount check. Keep all account proof, origin/document and cleanup guards.
+No public flags, new protocol messages or cancellation mechanism.
+
+Acceptance: controlled late passive identity after the former20s window; exact
+identity mismatch rejection; explicit sign-out, usable login, verification/error
+handling; cancellation/cleanup with no credential retry; unchanged Chrome bounds;
+then a fresh ordinary-tool Delta consumer returning actual fares. Current P2
+status: Codex aligns on this proposal; final Claude alignment is pending before
+source changes. The P1 parser/status fixes remain approved and regression-tested.
+
+P2r2 critique resolution: a bare login button could also precede session restore,
+so it cannot end Firefox observation. A guest page with no conclusive response
+or credential inputs can remain unresolved until cancellation; record this
+experimental limitation instead of claiming production-complete recovery. The
+existing cancelled result maps to nonrecoverable LOGIN_CANCELLED; make its
+diagnostic text neutral about cancellation, not expiry. The standalone host
+default is75seconds, distinct from the150second Chrome search allowance.
+Both are retained except the specific Firefox Delta check pending timer.
+
+Codex and Claude explicitly align on final P2r2; implementation is authorized
+within the existing experiment. All diagnostic owned tabs/hooks are cleaned up.
+
+P2r2 is implemented. Typecheck and106 unique focused account/recovery/search
+regressions pass. The first batch had one missing import in a new test; that
+import was corrected and the entire affected13-test file passed. Tests explicitly
+cover delayed proof at standalone/reopen and both initial/final resumed search
+checks, canceled observations without login, and unchanged bounded Chrome checks.
+Firefox was rebuilt/reloaded. A fresh skill consumer is running December15 SEA–LAX,
+Delta, one adult, nonstop/Main, normal cache. Claude subsequently reviewed the
+actual implementation and tests with no blocking findings; targeted confirmations
+closed all review questions. No live P2 retrieval pass is claimed yet.
+
+## Latest live outcome and review disposition
+
+The December15 ordinary consumer passed account verification and form submission
+and navigated to the results URL, but no fares were returned. Read-only inspection
+found a completed HTTP200 document containing an Akamai protection container and
+branding, no flight application, route controls or visible verification prompt.
+The existing loading loop classified the absent controls as query-mismatch. The
+investigator ended this single cache-miss request after875seconds; it returned
+LOGIN_CANCELLED after SIGINT. This is a censored observation, not a search timeout,
+a measured completion, an expiry finding or a request for human login.
+
+P1 and P2r2 code reviews are complete with no open findings. Their focused checks
+pass, but Delta retrieval and a Firefox speed advantage remain unverified.
+A proposed P3r1 detector would map the observed replacement protection document to
+ACCESS_CHALLENGE. Review identified that such a document may auto-clear; this run
+does not prove it can never transition to results. Firefox has no normal loading
+recognition deadline to reuse, and the user has explicitly rejected an arbitrary
+cutoff for the experiment. The proposal therefore remains unimplemented and is
+not jointly aligned. Before choosing a terminal response, distinguish explicit
+provider rejection from a self-clearing protection state. Do not infer an expired
+account or ready human verification from this hidden protection shell.
+
+### P2r3 — expose an observed Delta login entry (aligned; implementation pending)
+
+The P2r2 check can wait indefinitely when Delta displays its real in-page login
+button but has not opened credential fields. A live diagnostic opened that exact
+button once during each of two checks; actual password controls then appeared and
+the ordinary recovery path started. An unavailable identity or empty widget still
+does not establish sign-out.
+
+For Firefox Delta checks only, recheck passive identity before acting. When it is
+still unavailable and the exact page state is `login-entry`, open the existing
+same-document control once per check through
+`owned.run('ISOLATED', accountPage, 'delta', 'open-login')`. Never use
+`AccountTab.openLogin()` here: that navigates to the standalone login URL. Require
+`submitted` from the guarded click; otherwise return `contract-unobserved` without
+retrying. Continue observing until exact matching identity, an explicit credential
+form/verification/error state, or cancellation. No new observation deadline,
+credential submission, sign-out, or account adoption is allowed during a check.
+Unknown/empty widgets stay passive. Matching/wrong/unbound identity takes precedence
+over opening the control. Initial, reopened, and final checks share this helper;
+one click per check can mean up to three across the whole request. Chrome and
+United behavior remain unchanged.
+
+Codex and Claude Code explicitly align on P2r3. Claude required the same-document
+DOM route and a regression asserting no standalone navigation; both are included.
+Acceptance: focused tests cover one opening, actual credential transition, proof
+precedence, guarded-click failure, passive unknown state, cancellation and the
+shared call sites. Then a fresh subagent uses the skill and ordinary tool for a
+live Delta search; fixtures alone cannot establish retrieval success.
+
+A separate deployment defect was also found: the shared installed hotel worker
+supported Chrome recovery but omitted Firefox transport selection. It reported
+successful Chrome authentication while the caller checked Firefox. A temporary
+combined build preserves the unchanged hotel entry/recovery modules and uses the
+Firefox extension recovery path. The signed worker-only update leaves the native
+helper unchanged. This fixes the installed combination for the experiment; general
+cross-worktree worker capability negotiation is not implemented, and future setup
+must preserve both sets of recovery modules. This finding invalidates interpreting
+the affected recovery/reopen mismatch as evidence of Firefox session expiry.
+
+P2r3 implementation is installed in the managed Firefox extension. TypeScript
+checking passed, along with 42 observation/routing/recovery tests and 47 existing
+account-flow tests. A fresh skill consumer is testing a new December 17 SEA–LAX
+Delta Main/nonstop search with normal cache behavior. Code review and live result
+are pending; this is not yet flight-retrieval acceptance.
+
+Claude Code completed actual P2r3 code review with no blockers. The suggested
+explicit DOM-path/no-standalone-navigation regression is present in
+`packages/browser-extension/test/delta-session-routing.test.ts`; it checks the
+`accountPage` invocation and rejects a login-route navigation. Live retrieval is
+still pending.
+
+The December 17 fresh consumer reached the intended fallback through its ordinary
+search call: cache miss, actual password-form evidence after 36 seconds, then
+credential recovery and human-login readiness after about 115 seconds total.
+Read-only inspection confirmed the tool-owned Firefox tab was active, visible and
+focused on Delta's login page, with real login controls and no protection shell.
+The same request remains pending for human completion. No fares have returned;
+this demonstrates the fallback transition, not successful retrieval or automatic
+password acceptance.
+
+The first December 17 consumer eventually exited `LOGIN_INCOMPLETE` after the
+15-minute human fallback expired (1018 seconds total). On the user's return, an
+explicit interactive login was opened. Its human-ready signal initially exposed
+the homepage without opening its known login control; the investigator opened that
+control once and activated Firefox. This is a remaining manual-login usability
+defect, so that opening is not unassisted acceptance. After the human signed in,
+the tool automatically verified the account and a reopened tab, then exited 0.
+No terminal input or chat message was needed by the tool. The agent failed to relay
+completion promptly because its turn had ended while the process was still running.
+The original consumer is now repeating the same search with normal cache behavior;
+the parent stays active to receive completion. This isolates a missing agent
+follow-up from a missing tool-side login signal.
+
+After the successful manual login, the consumer repeated the same search. It passed
+authentication and form preparation, then again received the protection-only
+results document. Aggregate read-only counters showed 11 resources and no resource
+completion after the first second of a document older than five minutes. There
+were no flight rows or login prompt. The investigator ended the observation with
+one interrupt after 534 seconds: censored duration, not successful latency, a new
+timeout, or another sign-in failure. The request and owned tab are no longer active.
+
+A narrowly scoped manual-readiness repair (M1r1 proposal) has been discussed with
+Claude: prepare the known in-page login form before announcing readiness for
+Firefox Delta explicit manual login. No M1 source changes are made. Final design
+must preserve wrong-account manual correction, share the existing manual lifetime
+across preparation and interaction, and keep Chrome/United/recovery behavior
+unchanged. This is separate from automatic login detection, which succeeded live,
+and from the unresolved post-auth protection document.
+
+## B1r2 — reversible hidden-page timer observation
+
+Status: B1r2 explicitly aligned by Codex and Claude Code; device observation ready.
+Objective: measure whether background timer scheduling contributes to Firefox
+account/form latency. This does not claim that scheduling causes Delta's protection
+document or that Firefox provides longer sessions.
+
+The independent disposable Firefox fixture compared four configurations on an
+inactive tab in a minimized, unfocused window. In a three-second sample after
+35 seconds, default timers ran at approximately 1 callback/second, while the
+combined settings ran at approximately 9.67 for a requested 100 ms interval.
+All late animation samples contained zero callbacks. Those short samples do not
+establish indefinite rates or complete animation suspension; rates used nominal
+sleep durations. Mozilla's inactive refresh driver doubles its tick interval, so
+sparse late animation callbacks are expected. The frame-rate preference controls
+the starting interval, not a sustained hidden rate.
+
+Chosen experiment: keep product source unchanged; cleanly stop only the idle
+managed Firefox, back up its `user.js`, and record the original persisted lines
+for three preferences, including absence. Append values of zero for
+`dom.min_background_timeout_value`,
+`dom.min_background_timeout_value_without_budget_throttling`, and
+`dom.timeout.throttling_delay`. Restart using the existing launch-only
+`ensureFirefox`; do not call `installFirefox`, which rewrites preferences.
+Preserve the extension origin pin, all containers, cookies, and other preferences.
+No hard termination, visibility spoofing, new access method, or search deadline.
+
+Rollback cleanly stops this browser, restores the backed-up `user.js`, and changes
+only those three entries in `prefs.js` back to their original lines. Previously
+absent entries are removed, restoring default resolution. Retain every other
+persisted preference and session update. Refuse to overwrite independently changed
+`user.js`. Restart using the same launch-only routine. This avoids rolling back
+other browser state with a whole-profile or whole-preferences snapshot.
+
+Verification: a fresh subagent reads the skill and makes the ordinary Delta
+SEA–LAX December 17 one-way, adult-one, nonstop Main top-three request with normal
+cache behavior. The previously unsuccessful request has no fare cache. Measure
+account/form/retrieval stages and check background window/tab metadata. A human
+fallback remains valid if actually needed, but is not a successful fare result.
+An investigator-interrupted dormant protection document is censored, never a
+successful latency or an invented timeout. Record the actual response and human
+intervention. One improved sample cannot establish a timing distribution or
+causality. Restore settings if no useful gain is observed or CPU use is excessive.
+Any permanent default change needs separate code review and live acceptance.
+
+Alternatives: changing the initial throttled frame rate did not improve the late
+sample; visible windows violate routine background expectations; the existing
+response observer still depends on the same Delta search navigation. Defer these
+alternatives rather than treating them as proven solutions.
+
+Reference code: `packages/browser-extension/src/firefox-runtime.ts` launch and
+preference writer; `delta-dom-search-flow.ts` stage timings. Local probe and
+rollback scripts and raw fixture output remain ignored scratch. Primary evidence:
+[Mozilla preference definitions](https://github.com/mozilla-firefox/firefox/blob/main/modules/libpref/init/StaticPrefList.yaml),
+[timer activation](https://github.com/mozilla-firefox/firefox/blob/main/dom/base/TimeoutManager.cpp),
+and [inactive refresh scheduling](https://github.com/mozilla-firefox/firefox/blob/main/layout/base/nsRefreshDriver.cpp).
+
+Codex accepts B1r2. Claude accepted the experiment's scope and requested explicit
+absent-preference rollback and graceful shutdown. This revision includes both and
+corrects the distinction between launch-only `ensureFirefox` and `installFirefox`.
+
+
+Claude confirmed B1r2 with no remaining blocker after reviewing exact absent-line
+rollback, waiting for launcher and browser exit, and the launch-only restart path.
+
+B1r2 live observation: a fresh skill consumer made the ordinary uncached request.
+It reused the session with no human prompt and loaded the results document about
+11.6 seconds after operation start, inferred from document age and observation
+time. The preceding default-settings attempt reached that document at about
+89.2 seconds by the same inference. This is a descriptive sequential comparison,
+not a controlled speed estimate. Both received the empty protection document.
+The new call was interrupted once by the investigator after180.947 seconds,
+exit20; no fares. The host cancellation omitted detailed stage timings, so exact
+account/form phase durations are unavailable. Hidden/inactive/minimized metadata
+was confirmed. The three preferences were restored after this experiment; no
+product default or credential change was made. The timing gain is worth further
+investigation, while Delta Firefox retrieval remains unaccepted.
+
+Rollback note: web-ext regenerated user.js with extra launcher preferences, so
+the initial whole-file hash guard correctly refused replacement. Reconciliation
+verified all original managed values, preserved generated additional entries, and
+removed/restored only the three experiment keys in both files. The original
+absence of all three entries was verified after restart. No session reset.
+
+## C1r1 — native headless compatibility probe (exploratory)
+
+The peer's disposable native-headless fixture showed approximately60 animation
+callbacks/second and10 timer callbacks/second in an active, normal logical window,
+including a sample after35 seconds. An inactive/minimized logical window remained
+throttled. No desktop window existed and no visibility property was spoofed.
+
+Next, the investigator temporarily restarts only the idle managed Firefox with
+its native headless flag, preserving the same profile/extension. A temporary
+addon-local wrapper makes only the selected Delta container's new tabs logically
+active, and normalizes the virtual window. Product source remains unchanged.
+Use the normal auth-check and search commands to investigate provider compatibility;
+this investigator-assisted configuration is not fresh-consumer acceptance.
+Do not claim a human page is visible from a headless process. If check requires
+login, or search enters a genuine human fallback, stop this probe and restore
+the ordinary headed runtime before any human action. No fresh credentials or
+verification bypass. Keep prior timer defaults for this distinct experiment.
+
+Restore by cleanly stopping the experiment and launching the unchanged runtime;
+temporary addon wrappers disappear with the process. Record the actual result.
+A positive result would require a jointly reviewed production design for explicit
+headless state, logical-tab lifecycle, and a working headed human handoff before
+any adoption or E2E acceptance claim.
+
+C1r1 result: the ordinary Delta account check verified the saved profile in
+native headless Firefox. The investigator then called the unchanged search CLI
+and received six live nonstop options in21.15seconds; the displayed first three
+were DL2769 (10:25–13:15), DL2914 (12:31–15:14), and DL2830 (15:21–17:59),
+Main Classic USD249 per person each, SEA–LAX on December17,2026. No new human
+login or password recovery was needed. This is the first successful Delta Firefox
+retrieval in these experiments, assisted by a temporary logical-tab wrapper and
+a preceding auth check; it is not production or fresh-consumer acceptance.
+The browser was cleanly restored to the original headed runtime and all temporary
+wrappers disappeared. Joint planning for production behavior is now underway;
+product source remains unchanged on this turn.
+
+## C2r1 — Delta headless search with operation-boundary mode changes
+
+Status: implemented and reviewed; ordinary live acceptance in progress.
+This section is the reference spec for adopting C1r1, which proved compatibility
+for one request, not the cause of earlier protection responses or a timing distribution.
+
+Objective: the ordinary Delta search tool uses native headless Firefox with an
+active tab in a normal logical window. No desktop window or visibility spoofing
+is involved. The existing profile/container, account verification, parsing,
+filters and plain-text interface remain unchanged. Its embedded read-only account
+check runs in the same headless operation; it cannot offer human verification.
+Standalone auth checks, credential recovery, manual login and United operations
+retain the existing headed/minimized arrangement. Only genuine human fallback
+raises a page. No mid-operation browser-mode switch or password replay is added.
+An account-required search releases its host before existing recovery; a retry
+then re-enters headless search. Recovery can therefore incur two clean restarts.
+
+Relevant code: browser-extension/src/firefox-runtime.ts, firefox-tabs.ts and
+worker.ts under packages; credential-worker/src/extension-host.ts and
+extension-recovery.ts; flight-harness/src/browser-transport.ts and providers.
+The signed worker is shared with hotel tools and must preserve those modules.
+Chrome protocol, extension installation and public skill/flags are out of scope.
+United headless compatibility, longer provider sessions, and redesigning login
+readiness are not established by this change.
+
+Concurrency and lifecycle invariants:
+- Every Firefox account/search host, including the signed credential worker,
+  binds the same exclusive device loopback port BEFORE ensuring browser mode.
+  The listener remains owned through the operation and cleanup. A busy port
+  refuses the second operation before any restart. Existing profile locks remain.
+- Bind, prepare/verify mode, then accept authenticated extension connections.
+  Drop connections while preparation runs; never dispatch to an old browser.
+- Reuse only a verified managed process with matching recorded and actual mode.
+  Otherwise verify ownership, signal its launcher gracefully, wait for launcher
+  AND Firefox child exit, then relaunch on the same persistent profile. Never
+  terminate an unrelated process or force-kill a slow shutdown. Handle cancellation
+  and legacy metadata safely. Shutdown/startup bounds are lifecycle checks, not
+  search deadlines; Firefox searches remain cancellable without search deadlines.
+- The signed worker also owns this exact port while submitting credentials.
+  The gap between hosts permits another operation to win the port, in which case
+  the loser returns busy; it cannot restart a browser while a live host owns it.
+  Audit any future browser entry point against this invariant before widening scope.
+
+Firefox-only protocol: authenticated hello advertises runtime-mode support.
+Each host supplies its verified mode in an internal command envelope; Chrome
+messages retain their current schema. Missing capability or unsupported/mismatched
+mode fails closed. Headless commands are restricted to Delta DOM search; manual,
+recovery and other actions cannot emit readiness from headless mode. The scoped
+Firefox tabs adapter creates logically active owned tabs only for headless search;
+headed behavior and cleanup stay unchanged. No diagnostic wrappers are required.
+
+Sequence: implement managed mode lifecycle and regression tests; add host lease,
+protocol guard and mode-specific tabs; update every Firefox host call site;
+run focused checks/type checking, build/stage Firefox and the combined signed
+worker without rebuilding the native Keychain helper; run live acceptance.
+Recovery: gracefully return to headed operation on the same profile if necessary;
+retain prior artifacts for rollback. A future protection response remains a
+provider failure, not proof of expired credentials or permission to bypass it.
+
+Acceptance: meaningful fixtures verify busy-before-prepare, early socket rejection,
+prepare cleanup, mode reuse/change/cancel, parent+child exit, legacy metadata,
+logical tab arrangement and mode/capability rejection. Run npm run check and
+focused node --import tsx --test suites. A fresh subagent gets only a realistic
+new Delta date/route request and the skill; one ordinary uncached command must
+return useful Main/nonstop fares without hooks or a preflight auth hint. Then
+standalone headed auth check followed by another new headless search verifies
+session preservation across transitions. Record real elapsed time and all human
+participation. Reuse alone does not prove password or human fallback acceptance.
+
+Planning alignment: Claude accepted C2r1 and requested clarification of embedded
+checks, stale-connection gating and capability validation; Codex explicitly accepts
+those requirements. Codex confirms embedded checks stay inside headless search.
+Claude raised a possible helper-listener gap; inspection of extension-recovery.ts
+shows that helper uses the same connection/port, and this revision requires it to
+bind before preparation too. There is no separate unleased credential browser
+window. No material design disagreement remains; this evidence is returned to
+Claude with the bounded runtime implementation assignment. No live tests or source
+edits were claimed by the planning review.
+
+### C2r2 — cancellation cleanup refinement (jointly aligned)
+
+Review found that orderly cancellation released the listener before owned-tab
+removal finished. Firefox now needs a scoped cancellation message and a final
+response with explicit cleanup evidence before the host releases its lease.
+A failed tab removal can otherwise produce an ordinary error result; that result
+alone is not cleanup proof. Chrome cancellation and wire messages stay unchanged.
+
+The host retains its request and port during cancellation/timeout/explicit close.
+The extension aborts only the matching active request, awaits its existing cleanup,
+and reports whether its scoped API still owns tabs. False cleanup evidence remains
+an error regardless of the provider result. A15-second cleanup-acknowledgment
+bound applies only after cancellation, not to flight search. Socket loss or missing
+acknowledgment yields a connection error, never successful cleanup. Before releasing
+an unacknowledged operation, invalidate the managed runtime's reusable-mode record;
+the next operation then takes the existing verified graceful-restart path even if
+it requests the same mode. Do not restart in the middle of the failing request.
+
+Claude explicitly aligned on C2r2 and requested bounded cancellation acknowledgment;
+Codex accepts that distinction from a search deadline. A separate Codex reviewer
+required explicit cleanup evidence, including ok:true provider failures after failed
+removal. Its in-memory packaged-worker fixtures passed2/2; root's synthetic loopback
+fixtures passed5/5. These are regression evidence, not live airline acceptance.
+The runtime record invalidation adopts Claude's suggested hardening for stale tabs.
+
+### C2r2 live-acceptance correction: Firefox subprocess ownership
+
+The first ordinary consumer failed PROFILE_BUSY in1.55s, before navigation.
+The real process table showed the managed browser's GPU/content helpers carrying
+the same profile argument. The original fixtures omitted those normal processes,
+so the broad competing-holder check incorrectly refused its own runtime.
+Expected behavior remains C2r1: recognize only known Firefox helper executables
+from the configured installation with an OS parent and parentPid argument matching
+the verified main browser. Do not signal helpers directly. During graceful exit,
+wait for already verified helpers too; unknown holders still fail closed. Test
+normal reuse, mode transition, lingering helpers and fake/foreign helper parents,
+then repeat ordinary live acceptance. This corrects ownership, not login/session
+policy. Code review passed before this live defect; that verdict does not cover
+this correction.
+
+Correction verification:26 lifecycle regressions passed; type checking and diff
+checks passed. The earlier full suite passed409 enabled tests with93 optional
+skips; that full count predates the helper correction. The combined signed worker
+was rebuilt and installed with the native Keychain helper unchanged and hotel
+capabilities preserved. Claude reviewed the actual correction against C2r2 and
+found no correctness blockers. Known limits: helper executable names are tied to
+the tested Firefox packaging; an orphan helper discovered without its parent is
+conservatively busy until it exits. The resumed live acceptance is still pending;
+code review and tests alone do not establish airline access.
+
+The post-correction full run passed414 tests and exposed one old readiness fixture
+that assumed a30ms allowance always permits exactly one probe. It observed two.
+The fixture now checks diagnostic counters against its independent API-call
+count, preserving no-probe pending navigation and exact timeout/loading outcomes.
+No production readiness policy changed. The failing suite is rerun below.
+
+Final corrected regression run:415 pass,0 fail,93 optional skips; type checking
+and the focused readiness test pass. The second ordinary consumer reached actual
+Delta verification after automatic recovery (readiness about170seconds after
+start). Parent relayed it and retained monitoring of the same invocation.
+No result or post-login timing is available yet. Human waiting must be separated
+from retrieval latency. No completion claim is made while this gate is pending.
+
+C2 ordinary acceptance result:FAILED. Human verification completed and the tool
+automatically reported sign-in verified, with no user done message. A fresh headed
+account check passed; resumed headless search reported signed-out15.638seconds
+later and returned RECOVERY_FAILED. Total848.39seconds includes human waiting;
+no fares. Do not classify this as natural long-term expiry or a completed search
+latency. C3 investigates the restart/session boundary before another airline
+login. No active flight browser/helper request remains; shared-worker hold released.
+
+## C3r1 — isolate session loss across Firefox restart
+
+Status: jointly aligned for disposable experiments only; production changes pending
+actual results. Codex accepts this matrix; Claude explicitly accepts C3r1 as written.
+The existing two participants satisfy joint planning; no recursive planning pair.
+
+Objective: explain C2's immediate loss of a verified Delta session before another
+airline login. Distinguish local persistence from mode-specific provider rejection.
+Use the pinned Firefox and launcher, a disposable local HTTP site, fresh private
+fixture profiles and a stable synthetic container. Set a fixed synthetic HttpOnly
+session cookie and persistent control; record only their presence before/after
+restart, mode, relevant prefs, shutdown method, elapsed time and dummy sessionstore
+file existence/mtime. No real accounts, real-profile access, screenshots, credential
+export or product-source edits. Local fixtures are not airline acceptance.
+
+Matrix (startup.page3; otherwise current launcher defaults):
+- A: close the dummy site tab, launcher SIGINT, headed to headless.
+- B: keep the dummy site tab; otherwise A.
+- C: close the dummy site tab, launcher SIGINT, headed to headed.
+- D: otherwise A, but attempt genuine process-specific normal Quit. If unavailable,
+  report that limitation; never substitute forced termination as a successful Quit.
+
+Claude owns A/B/C in its independent experiment worktree. Codex investigates D
+using AppKit's process-specific normal termination API in a separate disposable
+profile. Share the fixture conditions and critique observed outcomes. If loss
+occurs, add one focused control (such as confirmed sessionstore write before
+termination, or crash recovery preference independently varied). Do not change
+multiple variables at once or change production search deadlines. Lifecycle fixture
+bounds may prevent abandoned processes. Clean only verified owned fixture processes.
+
+Evidence and alternatives: the installed launcher handles SIGINT by exiting;
+fx-runner's process-exit handler sends Firefox default SIGTERM. This does not
+establish clean session saving. The managed startup preference remains3; it was
+not overwritten to0. Mozilla SessionCookies collects eligible session cookies
+without direct tab-host filtering, and SessionStartup prioritizes automatic
+restoration over the crash-recovery setting. A restore anchor or changed preference
+is therefore an experiment, not an adopted fix. No extra cookie store is planned.
+Relevant source: packages/browser-extension/src/firefox-runtime.ts and its installed
+web-ext/firefox-profile/fx-runner dependencies.
+
+References: [Mozilla session-cookie collection](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/browser/components/sessionstore/SessionCookies.sys.mjs),
+[Mozilla session startup](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/browser/components/sessionstore/SessionStartup.sys.mjs),
+[AppKit normal application quit](https://developer.apple.com/documentation/appkit/nsrunningapplication/terminate()).
+
+Acceptance of investigation: reproducible observed matrix with local server
+cookie-presence results, actual shutdown evidence, and explicit limits. Production
+design remains unresolved until results; reopen affected C2 design jointly before
+implementation, then repeat fresh ordinary airline-consumer acceptance. Recovery is
+fixture cleanup only; production device state and the shared signed worker stay intact.
+
+### C3r2-disposable — normal browser shutdown
+
+Status: Codex and Claude align on a further disposable normal-Quit test using the
+already enabled web-ext remote debugging connection. No production change yet.
+Root C3r1 D preserved both synthetic cookies in a named container after a normal
+AppKit Quit and headed-to-headless restart. The subsequent headless AppKit Quit
+was accepted but did not finish within the fixture allowance. Immediate launcher
+SIGINT lost both cookies and wrote no final session checkpoint. Claude's corrected
+independent default-cookie-store experiment lost only the session cookie under
+SIGINT; a periodic-write control restored it. These establish a local write-loss
+mechanism consistent with C2, not the cause of airline session loss. Claude's
+fixture used navigation to about:blank instead of actual tab removal, so its
+anchor conclusion is limited.
+
+Next: test one fixed browser-internal eAttemptQuit through the existing parent
+process console, verifying OS PID/profile and browser-reported identity. Use no
+new flags, ports, preferences or real accounts; test a headed/headless/headed cycle
+with the same synthetic container, closed owned tabs, fresh server cookie evidence,
+actual process exit and final shutdown checkpoints. If unavailable or unsuccessful,
+report failure and clean only disposable processes. Do not adopt a force-quit or
+signal escalation ladder as a production fallback. Claude suggested such a ladder;
+Codex defers it because the experiment must first prove normal shutdown, and a
+forced exit cannot silently count as preserved session state. Production design
+still requires explicit reconciliation after the observed result.
+
+### C3r3 — session-preserving managed shutdown
+
+Status: jointly aligned; Codex and Claude explicitly accept C3r3. Supersedes C2's description
+of launcher SIGINT as clean Firefox shutdown. The C3r2 real disposable sequence
+passed headed/headless/headed: same container, both cookies present on each fresh
+request, all three normal shutdowns wrote the final-session checkpoint and exited
+in0.750–1.588seconds. No airline acceptance yet.
+
+Replace the mode-change shutdown in `packages/browser-extension/src/firefox-runtime.ts`
+with a narrow private Node RDP normal-Quit helper. Use the existing debugger port
+from the verified Firefox process; no new browser flags, listener, preferences,
+helper executable, credentials, public tool behavior or Chrome changes. The caller
+retains the existing exclusive global bridge lease. Validate exact executable,
+profile and ownership, then confirm the parent-process console's PID and profile.
+Only fixed internal identity and guarded eAttemptQuit expressions are available;
+never accept scripts from tool callers or log protocol payloads. The small private
+socket client validates bounded length-prefixed messages, correlates replies and
+async evaluation results, and closes on cancellation/error.
+
+Normal Quit must finish before relaunch: observe the owned Firefox and known
+helpers exit; only then stop a surviving verified launcher. Require a fresh,
+owner-owned regular bounded `sessionCheckpoints.json` with the final-write boolean,
+plus stat-only evidence of a nonempty regular `sessionstore.jsonlz4`. Never read or
+export session contents. Missing/stale completion evidence prevents relaunch and
+preserves profile/invalidated runtime metadata. Unsupported RDP or unobservable
+ownership fails closed. One eAttemptQuit attempt per browser; no eForceQuit,
+SIGTERM, SIGKILL, or SIGINT to a live Firefox. Retain the existing15second lifecycle
+allowance, separate from search timing. Cancellation starts no replacement browser.
+Handle launcher-only startup races without killing a newly appearing browser.
+
+Scope: lifecycle, private protocol helper and tests. No public skill change, new
+credential storage, cookie export, interval lowering, anchor tab or Marionette
+flag. AppKit normal Quit was inconsistent in headless mode. A forced signal fallback
+would reintroduce the demonstrated state loss, so it is not acceptable as successful
+recovery. Natural airline expiry and provider rejection remain separate risks.
+
+Acceptance: protocol regression tests cover fragmented/coalesced/malformed frames,
+correlation, identity mismatch, disconnect and abort; lifecycle tests enforce
+shutdown/flush/launcher/relaunch ordering, late children, helpers, stale evidence,
+and no forced fallback. Type check and enabled suite must pass. A disposable local
+server/container cycle must run the packaged production lifecycle and preserve both
+cookies across both mode switches. Then coordinate the shared combined worker,
+preserve native Keychain identity and hotel imports, and run a fresh subagent's
+ordinary skill/flight request. Observe genuine human completion automatically and
+require actual fares after restart. Fixtures alone do not complete the feature.
+
+C3r3 alignment: Claude withdrew the force-quit ladder after the observed normal-Quit result. Keep normal owned-tab cleanup, canonical-profile proof and guards inside the dispatched callback, strict port derivation, existing helper ownership checks, cancellation, and fresh checkpoint/stat validation. The proposed length-skipping of oversized unrelated RDP packets is deferred: this narrow client requests only the parent descriptor and fails closed on any oversized frame rather than add an unneeded parser path. Launcher-only state without a verified child remains connection-required after the existing child wait; no signal races a late browser. No user decision is pending.
+
+### C3r4 — recover an interrupted shutdown attempt
+
+Status: jointly aligned by Codex and Claude; narrowly supersedes C3r3's one-attempt
+per browser-instance rule. Code review found that persisting the gate before Quit
+could be followed by cancellation or a process crash before dispatch. Waiting forever
+for that browser to exit would make later ordinary calls unusable. Reordering an
+abort check alone cannot close the crash window.
+
+The durable gate means session-write verification is required before relaunch; it
+does not prove Quit was delivered. A later tool invocation may issue exactly one
+fresh identity-verified normal Quit to the same still-live browser PID, deriving
+its current port from the verified process and retaining the ORIGINAL checkpoint
+baseline. A gone browser receives no resend; a different PID fails closed. No retry
+inside the completion poll loop, no forced signal, no baseline reset. Preserve
+abort checks after gate creation and all final-write/process-exit checks. A race
+where Firefox exits before redispatch may fail safely and complete verification
+on the next call. Mozilla's startup implementation also returns immediately when
+shutdown is already in progress; this supports bounded retry of normal Quit, not
+a force ladder. [Mozilla startup implementation](https://raw.githubusercontent.com/mozilla-firefox/firefox/main/toolkit/components/startup/nsAppStartup.cpp).
+
+Acceptance adds cancellation after gate creation/before dispatch followed by a
+successful ordinary retry; one attempt per call under persistent veto; a gone
+browser completes without another Quit; different PID refuses; original checkpoint
+baseline stays unchanged. Existing production browser-cycle and fresh airline
+consumer acceptance remain required. The earlier force-ladder disagreement is
+resolved; no human decision is pending.
+
+Shared-worker packaging correction: the existing Firefox installer removed the public worker capability manifest after copying the bundle. Hotel preflight therefore refused IHG before recovery, despite the combined code containing its adapter. Port the hotel branch's manifest preservation before signing (no unsigned post-install edit), verify all six declared recoverers and signature after install, and preserve the native Keychain helper executable identity. This is compatibility repair for the coordinated shared-worker refresh.
+
+### C3r4 verification — September 13, 2026
+
+Status: implemented; Claude's review of the final changed code is clean. The
+interrupted-gate finding and disappearing-launcher startup race were corrected
+before installation. Type checking passes; the complete enabled suite reports
+480 pass, 94 optional skips, zero failures. Protocol tests include 49 cases;
+lifecycle tests include 42. The opt-in real-browser test exercises the production
+ensureFirefox lifecycle, actual owned-tab removal and one named container across
+headed → headless → headed, preserving both synthetic session and persistent
+cookies. It passes; those timings are fixture evidence, not airline performance.
+
+The combined signed worker was installed with its public capability manifest and
+all six recoverers preserved; signature verification passes and the native
+Keychain helper executable is unchanged. No extension protocol or public skill
+interface changed for C3.
+
+A fresh subagent read the flight skill and made one ordinary request:
+
+```sh
+npm run flight -- search --source delta --profile lifeng_wei --origin SEA --destination LAX --depart 2026-12-20 --adults 1 --stops '=0' --cabin '=Main' --sort price --limit 3
+```
+
+Observed result: exit 0, cache miss, six live nonstop options, first three shown.
+DL1628 07:15–10:09, DL2769 10:35–13:24 and DL2914 12:20–15:09 each offered
+Main Classic at USD249 one-way per person, including taxes and fees. Times are
+airport-local. The tool emitted a genuine verification handoff, detected account
+confirmation and resumed the same request without a user “done” message or
+investigator browser intervention. It verified the account before and after
+retrieval. After continuation the managed Firefox process was headless with no
+pending shutdown gate, confirming the repaired restart path was used.
+
+Wall time was 204.59 seconds including recovery and human verification. Safe
+operation diagnostics recorded search-resumed at 23:46:26.806Z and capture at
+23:46:55.799Z: 28.993 seconds after continuation. The browser's cumulative
+account-after counter was 24.711 seconds. Recovery event records are partly
+buffered, so their timestamps must not be used as exact individual stage timings.
+An initial repeated signed-out check consumed about 86 seconds before credential
+recovery; that overhead remains visible and has not been optimized by C3.
+
+This passes the required ordinary live Delta recovery → restart → retrieval
+acceptance case. It does not demonstrate natural session lifetime, universal
+route reliability, or a matched Firefox-versus-Chrome speed advantage. No new
+United acceptance claim is made by this change.
+
+## L2r2 — matched multi-scenario browser latency benchmark
+
+Status: jointly aligned by Codex and Claude on September 13, 2026; measurement
+pending. The user requested repeated Chrome/Firefox tests for Delta/United,
+varied routes/time windows and one-way/round-trip trips, with averages. Historical
+unmatched successes and C3's single recovery sample cannot answer that request.
+
+Freeze product source at the C3r4 reviewed state. Use a private source snapshot,
+not another public feature: only the two flight-provider host search deadlines
+become null and the two extension worker search observeTiming arguments become
+true for both browser builds. Existing observation hooks remove the full family
+of search cutoffs (including page/read/panel waits), rather than only the outer
+150-second host deadline. Build both extensions from that exact snapshot. Account
+commands, authentication/recovery limits, result validation, parsing, permissions,
+credentials, signed worker and public CLI remain unchanged. Record the exact
+snapshot diff, hashes and browser versions. This is an uncensored experimental
+cohort, not production-Chrome performance. Claude's initial host-deadline-only
+assessment was corrected using the worker/driver call sites; both aligned on the
+symmetric observation policy. Verify completion predicates remain shared.
+
+Use profile lifeng_wei, one adult, cash, Main tier, force live requests with
+--refresh, price sort and limit20. Three repetitions of each scenario in each
+browser for each provider: 48 itinerary attempts, at most72 ordinary CLI calls.
+
+| Scenario | Route and dates | Hard local time/stop filters |
+| --- | --- | --- |
+| S1 one-way | SEA–LAX, Dec22 2026 | Departure06:00–12:00, nonstop |
+| S2 one-way | ORD–SEA, Jan12 2027 | Departure12:00–23:59, at most1stop |
+| S3 round trip | SEA–SFO, Jan19–22 2027 | Outbound12:00–23:59, return16:00–20:00, nonstop |
+| S4 round trip | SEA–HNL, Feb2–9 2027 | Outbound unrestricted, return12:00–23:59, nonstop |
+
+Serialize all requests. Rotate scenarios/providers and alternate browser-first
+order across pairs/repetitions; allow at least20seconds between calls, excluded
+from tool wall time. Initial paired round-trip responses determine a common exact
+outbound and fare (Delta Main Classic or United Economy Standard), choosing
+local departure then flight code deterministically. Use that identical selection
+for both ordinary return-choice calls. No common selection means missing pair,
+not an invented/replaced flight. Record active initial+return tool-time sums for
+complete round trips; do not include intervening pairing/coordination time.
+
+The first scheduled block also tests viability; no separate investigator prelogin
+or manual browser actions. The ordinary tool owns recovery. Record every attempt,
+cache provenance, result coverage, exit status, failure category and readiness.
+Warm successes without recovery form the principal means; report median/min/max
+and denominators alongside means. Separate one-way, round-trip initial, selected
+return and complete round-trip sums. Paired browser ratios require matched warm
+successes. Zero-match success is distinct from fare-bearing success. Report full
+recovery/human request times separately; never subtract inferred human time from
+buffered event timestamps. Preserve failures and dependency skips without replacing
+them to improve averages. A stopped stuck request follows ordinary SIGINT cleanup
+and remains a censored failure. No artificial search cutoff, speed-based early
+stop or significance claim from three repetitions.
+
+Only the benchmark coordinator changes device transport selection, under the
+normal profile lock, and restores the exact previous bytes. Stage measurement
+bundles only while idle; coordinate the shared Chrome extension/worker with hotel
+work. Keep the signed worker untouched. After collection restore and hash-verify
+original extension files and both profile selections, using normal Firefox Quit
+and supported Chrome reload. If code changes are required, preserve old outcomes
+and begin a separately labelled cohort. No credentials or browser-session contents
+are copied to the snapshot, results or Git.
+
+Acceptance: every matrix position has an observed result or explicit unresolved
+skip/block; all actual calls and timing scopes are auditable, summary means match
+raw rows, and an independent Claude analysis checks aggregation/pairing. Record
+limitations and restoration verification. Benchmark results do not establish
+long-term session life, universal provider reliability or booking support.
+
+L2r2 policy validation: the existing observation flag also makes both Delta search
+paths use the same before/after account-proof observer, including at most one
+known in-page login-entry reveal for an unconfirmed state. Both still require the
+expected account digest; neither submits a password during search checks. Thus
+this cohort aligns the full search observation policy, not only timeout values;
+it differs from production Chrome's simpler final identity read. Account-command
+and credential-recovery dispatch remain unchanged. Claude explicitly confirmed
+this caveat introduces no measurement blocker. First Chrome setup proof confirms
+its selector and resolved connection both use Chrome. Ordinary search/recovery
+never writes the selector, and unexpected concurrent changes are preserved rather
+than overwritten. Resume retains failed/censored observations by design, so it
+cannot silently replace them to improve averages.
+
+Measurement coordination correction before later pairs: the initial runner derived
+browser order from position in an already-rotated source list; those two parities
+cancelled. Browser order now uses a fixed source index. Enumeration verifies six
+Chrome-first and six Firefox-first pairs per provider across the matrix. The only
+started pair (S1 Delta) had the correct order under both versions; no measured
+search code or timing changed. Claude confirmed the correction. The coordinator
+paused only after the active request ended, preserving that request's full outcome.
+
+Login availability rule: if the ordinary human-verification fallback expires
+without confirmation, preserve that failed attempt and leave future requests for
+that source/browser not-run/login-required until login is available. They are
+unattempted positions, not fast failures or replacement samples. This prevents
+repeated verification prompts for a known unavailable session. Other cells may
+continue; an incomplete browser/provider stratum cannot yield a comparison mean.
+
+### L2r2a — retain available-browser return measurements
+
+Codex and Claude aligned on September 13, 2026. Product source, browser bundles,
+search criteria and timing policy remain frozen. When both initial browser calls
+are usable, keep the original common-outbound selection rule. When exactly one
+initial call is usable and its counterpart failed or requires login, select that
+usable result's earliest actual outbound with the agreed exact fare and execute
+only that browser's ordinary return request. Record `unpaired: true` and which
+initial browser supplied the choice. Such results measure available-browser return
+and complete round-trip tool time; they do not establish a browser comparison.
+
+Never change a recorded outbound choice on resume. Reuse a completed return only
+when its selection matches the recorded choice. Preserve all earlier attempts and
+comparison skips; count missing actual return calls from the raw return rows,
+not by treating every missing browser pair as two unattempted return calls. Paired
+ratios still require warm results on both sides and identical outbound/fare.
+Record the coordinator revision/hash separately from the unchanged product hashes.
+Apply this control-only adjustment while the coordinator is between calls.
+
+Observed limits so far: three ordinary verification deadlines expired (Delta
+Chrome, United Chrome, United Firefox). The Delta Firefox connecting-flight request
+confirmed sign-in and resumed, then stalled: an eight-second diagnostic observer
+recorded 35 read-details calls returning waiting/details-dialog-missing while the
+fully loaded page had 19 rows and no details dialog. The observer restored the
+original API method and preserved return promises; it added no page action. That
+request was externally cancelled via ordinary SIGINT, exit 130, and is explicitly
+operator-censored, not a product timeout or completed latency sample. Its 1249.55s
+wall duration includes recovery and diagnostic observation. The 17.31s healthy
+SEA–LAX sample cannot justify a numeric search ceiling. The rendering limit of 20
+also is not a bound on retained rows, and unbounded per-row reads mean finite rows
+do not imply finite completion time. No natural session-lifetime conclusion follows
+from the intervening sign-out, whose cause is unknown.
+
+### L2r2a outcome — comparison blocked, September 13, 2026
+
+The requested average comparison was not achieved. All four airline/browser
+combinations eventually reached human verification without confirmation before
+the existing login deadline. The final pending request expired; no login or
+benchmark request remains active. No additional search timeout was introduced.
+
+The matrix accounts for 48 initial positions: 8 executed and 40 unattempted because
+their browser/source required login. Of at most 24 return positions, 1 executed
+and 23 were not attempted. Twelve source-level comparison skips are dependency
+records, not 24 additional failed calls. The executed return was explicitly
+unpaired, selected from the usable Firefox result with immutable provenance.
+
+Nine actual calls produced two live successes, four LOGIN_INCOMPLETE failures,
+two operator-censored connecting-flight stalls, and one UNEXPECTED_RESPONSE.
+Only these two healthy fare-bearing observations exist:
+
+| Browser / airline | Request | Tool wall time | Samples |
+| --- | --- | --- | --- |
+| Firefox / Delta | SEA–LAX one-way, Dec 22, morning nonstop | 17.31 seconds | 1 |
+| Firefox / Delta | SEA–SFO, Jan 19–22, round-trip initial choices | 22.05 seconds | 1 |
+
+There are zero matched successful browser pairs, zero successful selected-return
+searches, and zero complete round trips. Pooling these different single-observation
+requests into a 19.68-second mean would not answer the user's question. No speed
+advantage or session-lifetime conclusion is supported. Chrome used the experimental
+aligned search observation policy described above, not its production policy.
+
+Two Delta connecting-flight calls exposed a real parser stall: 19 result rows were
+loaded, but the page opened a shopping-product dialog while the reader waited for
+a flight-details dialog. Read-only diagnostic observers recorded 35 and 36 repeated
+missing-dialog polls in eight seconds. Each original API method was restored and
+temporary diagnostic state removed. The requests were stopped through ordinary
+SIGINT cleanup, exit 130, after 1249.55 and 709.75 seconds. These durations include
+diagnostic observation; the first also includes login recovery. They are censored
+failures, not completed search latency. The Honolulu initial request separately
+failed with delta-dom-search-unsupported-products after 16.34 seconds. The exact
+unsupported fare family was not established. Neither parser issue was fixed in
+this frozen measurement cohort.
+
+The four verification failures lasted 924.80–1039.85 seconds, dominated by recovery
+and the human wait. These are not flight retrieval times. A separate ordinary
+United Chrome auth check returned AUTH_INTERACTION_REQUIRED with signed-out/password
+evidence. It submitted no credentials and is excluded from benchmark timings.
+
+Claude independently parsed the raw records, reconciled counts and recomputed
+the aggregates. Its verdict agreed: arithmetic correct, no valid browser comparison,
+objective incomplete. Measurement corrections made during this cohort were the
+browser-order rotation and explicit unpaired return coverage; all original outcomes
+were retained and coordinator revisions recorded separately from product hashes.
+
+Cleanup verified original installed Chrome 0.6.75 and Firefox 0.7.0 extension files,
+Firefox preferences and both airline transport selectors. Supported extension
+reload and normal Firefox restart reactivated them. The combined signed worker
+and native Keychain helper hashes are unchanged; the hotel task's coordination
+hold is released. No credential or browser-session contents are copied to Git.
+
+Next: repair the observed Delta dialog/product incompatibilities in a separately
+identified code revision, then collect a new matched cohort when human verification
+is available. Keep these failures and missing positions in the historical record;
+do not replace them or claim that processing all positions completed the comparison.
+
+## N1 — Chrome flight extension name, revision 1
+
+Status: authorized small metadata change, September 13, 2026. The user requested
+the visible non-hotel Chrome extension be named exactly Personal Assistant - Flights
+if it serves flight functions only. Its permissions and account/search protocol
+cover Delta and United; hotel access is a separate extension.
+
+Rename only Chrome. Preserve the Firefox experiment name and all browser behavior,
+permissions, connections, profile bindings and credential helper. Preserve bundled
+manifest names in the shared installer and setup instructions, adopting the narrow
+reviewed hotel correction rather than hardcoding a new shared name. Reject missing
+or blank names before modifying installed files.
+
+Source manifest 0.6.76 becomes 0.6.76.1. The currently installed original Chrome
+0.6.75 bundle receives only manifest name/version changes to 0.6.75.1; do not build
+or install unrelated Firefox work or the temporary benchmark bundle for a rename.
+Use the ordinary installer with that private staged bundle and the packaged updater,
+requiring old-connection closure and a fresh authenticated extension hello. Verify
+all non-manifest extension files, connection, bindings and shared worker/helper
+remain unchanged; manifest differences must be exactly name and version.
+
+Acceptance: existing installer regression verifies arbitrary bundle names, update
+identity and repeat setup; type checking passes; installed metadata and live reload
+are confirmed. No flight search or login request is needed for this label-only
+change. Keep the installed/source revision distinction explicit in the handoff.
+
+N1 verification: type checking and all six existing installer regressions pass.
+Installed Chrome metadata is Personal Assistant - Flights, version 0.6.75.1; only
+manifest name/version changed. The supported updater closed the old extension
+socket and established a fresh authenticated hello. Worker, config, reload assets,
+connection, source/profile binding files, Firefox extension/preferences and signed
+worker/helper hashes remained unchanged. No airline request or credential access
+was triggered. Scoped on-disk Chrome registration metadata did not provide current
+manifest proof; activation evidence is the guarded manifest update plus live
+disconnect/reconnect, not visual inspection. Source manifest remains separately
+versioned 0.6.76.1. The coordinated hotel hold is released.
+
+## P1 — Delta parser recovery, revision 2
+
+Status: jointly aligned by Codex and Claude on September 13, 2026, before source
+changes. User authorized repairing both L2 failures, completing the repeated
+Chrome/Firefox Delta/United comparison, and committing/reviewing the branch.
+This section is the reference spec for the repair.
+
+Objective: ordinary Main-fare searches for ORD–SEA one-way and SEA–HNL round trip
+return verified flight data, or a precise safe failure when provider data cannot
+be verified. Diagnostics alone do not complete retrieval acceptance. Keep the
+public skill/CLI interface, session/Keychain/human fallback and account verification.
+No screenshots, page dumps, arbitrary browser controls, password/selection retries,
+new elapsed search cutoff, booking, silent partial results, or global cabin-taxonomy
+expansion. Preserve the preceding benchmark observations.
+
+Relevant code: packages/browser-extension/src/delta-dom-search-page.ts,
+delta-dom-search-flow.ts, delta-dom-search-protocol.ts, delta-response-segments.ts;
+packages/flight-harness/src/providers/delta-dom-search.ts and diagnostics.ts;
+packages/credential-worker/src/extension-host.ts.
+
+1. A visible foreign dialog with no expected segment hosts during read-details
+   is terminal unsupported-modal evidence. An absent dialog or partially mounted
+   supported flight-details dialog remains loading. Preserve the actual terminal
+   reason through the response-fallback catch instead of hiding it. The observed
+   product dialog does not prove which click caused it; trace before/after state
+   and why the response segment fallback was needed before changing click routing.
+2. Add bounded, validated error diagnostics for unexpected dialog/product layout:
+   fixed dialog categories and host/field counts; short uppercase native fare-cell
+   code suffixes, row position, and fixed cabin-header/brand classifications. No
+   arbitrary text, markup, selectors or account values. Keep response-refusal reasons
+   associated with their actual row. Diagnostic family names never imply support
+   for quoting that product or changing its cabin tier.
+3. Collect actual unknown fare code/label and details-reachability evidence through
+   the ordinary tool. Gate substantive mapping/exclusion/click changes on that
+   evidence and a further aligned revision. Do not guess Honolulu means Delta One
+   or drop unknown columns: complete row/count and immutable selection identity
+   remain required. Extend mappings/validators/filters/normalizers consistently
+   only when the new native contract is established.
+4. Reproduce foreign-modal termination and its exact surviving error, legitimate
+   lazy loading, wrong-row rejection, bounded/sanitized diagnostics and response
+   refusal attribution. After mapping evidence, test that exact layout, return
+   query/price/selection checks, and skipping excluded secondary reads. Run type
+   checking and affected packaged-browser fixtures. A fresh subagent must then
+   read the skill and use the ordinary tool on the two real failing routes.
+   A login-required fallback alone does not pass retrieval acceptance.
+5. Freeze an identified accepted candidate and run a new repeated matched cohort
+   under the L2 scenario/scheduling policy. Preserve all earlier successes, failures
+   and missing samples. Separate recovery/censored durations from warm statistics;
+   claim no browser advantage or session lifetime without supporting paired data.
+   Commit reviewable checkpoints and create a PR for a fresh independent Claude
+   reviewer who did not implement the Firefox runtime.
+
+Deployment: keep Chrome extension name Personal Assistant - Flights and its device
+identity; preserve all profile/connection/binding state and the stable native helper.
+Any changed wire contract must match across extension/harness and the signed worker
+capability check. Inspect exact validation before deciding whether a combined worker
+rebuild is required; preserve all six recoverers and coordinate with hotel work.
+Use a separate candidate version rather than restoring the temporary L2 builds.
+A failed rollout retains backups and restores only owned files after operations end.
+
+Plan critique resolved: Claude retracted a premature claim that the observed modal
+proved click routing; both agree response-segment refusal/reachability are in scope.
+Both reject unobserved fare mappings and silent column omission. The terminal
+anti-hang repair is explicitly partial. Both align on P1 revision 2; native product
+contract and concrete retrieval correction remain unresolved until live evidence.
+
+P1r2 implementation checkpoint: terminal unsupported details dialogs now retain
+their actual failure, and private bounded layout evidence carries native fare-code
+suffixes/fixed family classifications or dialog counts plus the actual row's
+response-refusal reason. This does not yet add a fare mapping or repair retrieval.
+Both modal and non-modal terminal detail reasons have regressions. Type checking,
+485 enabled suite tests (95 opt-in skips), the additional two-case reason test,
+and all four affected compiled/packaged browser fixtures pass. The packaged fixture
+covers full capture, exact selected returns, filters, cache reuse, wrong-account
+boundaries and owned-tab cleanup; no live account is used by those fixtures.
+Claude's collaborator light review found no blocking defect; its suggestion to pin
+the non-modal reason was addressed and accepted. The independent PR review remains
+pending. Source candidate versions are Chrome0.6.78 / Firefox0.7.2, with
+Delta capability v16. The signed worker validates inner results and exact capability
+arrays, so its candidate includes the new validator while preserving the installed
+hotel recoverer source/dependency bytes and all six recovery sources. Live route
+acceptance and a repeated matched comparison remain open.
+
+P1r2 rollout: both candidate extensions established fresh authenticated v16
+connections. The signed worker matches the new contract; native helper, connection
+identities, profile bindings and transport selections were unchanged. No airline
+request or credential access occurred during installation. A fresh skill consumer
+is now testing the two specified routes through the ordinary interface.

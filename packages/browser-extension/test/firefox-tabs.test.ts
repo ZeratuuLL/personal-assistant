@@ -49,3 +49,13 @@ test('an existing normal Firefox window is reused without creating or focusing a
  const f=fixture();f.browser.windows.create=async()=>{assert.fail('unexpected window creation');};
  const api=await firefoxAccountApi(f.browser,'united','alice');assert.deepEqual(await api.windows.getAll({windowTypes:['normal']}),[{id:1,type:'normal'}]);assert.deepEqual(f.windows,[]);
 });
+
+test('headless Delta keeps its owned tab active in a normal virtual window and cannot show verification',async()=>{
+ const f=fixture(),api=await firefoxAccountApi(f.browser,'delta','alice','headless');
+ const tab=await api.tabs.create({windowId:1,url:'https://www.delta.com/',active:false});
+ assert.deepEqual(f.creates,[{windowId:1,url:'https://www.delta.com/',active:true,cookieStoreId:'firefox-container-1'}]);
+ assert.deepEqual(f.windows,[{id:1,options:{state:'normal'}}]);
+ await assert.rejects(api.windows.update(1,{focused:true}));
+ await api.tabs.remove(tab.id!);assert.equal(f.windows.length,1);
+ await assert.rejects(firefoxAccountApi(f.browser,'united','alice','headless'));
+});

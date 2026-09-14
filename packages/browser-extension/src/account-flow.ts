@@ -16,7 +16,8 @@ export interface AccountDriver {
  verifyWithHuman?(expected?:AccountProof|null):Promise<{state:'authenticated';identity:string}>;
  wait():Promise<void>;
 }
-export async function runAccountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,driver:AccountDriver,signal:AbortSignal,timeout=45000):Promise<AccountResult> {
+export async function runAccountFlow(request:Exclude<AccountRequest,{action:'diagnose'}>,driver:AccountDriver,signal:AbortSignal,timeout=45000,observeDeltaSession=false):Promise<AccountResult> {
+ const observingSession=observeDeltaSession&&request.source==='delta'&&request.action==='check';
  let stage:AccountStage='session',passwordAttempted=false,lastPageState:LastPageState='unobserved';
  const fail=(status:AccountFailure):AccountResult=>({status,stage,passwordAttempted,lastPageState});
  let handedOff=false;
@@ -48,8 +49,8 @@ export async function runAccountFlow(request:Exclude<AccountRequest,{action:'dia
   let state=await observe();
   if(stateFailure(state))return await finish(stateFailure(state)!);
   if(request.action==='check'){
-   const observationEnd=Math.min(deadline,started+20000);
-   while(request.source==='delta'&&identity.state!=='signed-out'&&state==='unknown'&&driver.observeIdentity&&observationEnd-Date.now()>=1000){
+   const observationEnd=Math.min(deadline,started+20000);let sessionLoginOpened=false;
+   while(request.source==='delta'&&identity.state!=='signed-out'&&(state==='unknown'||observingSession&&(state==='signed-in'||state==='login-entry'))&&driver.observeIdentity&&(observingSession||observationEnd-Date.now()>=1000)){
     await driver.wait();
     const restored=await driver.observeIdentity();
     if(restored.state==='authenticated'){
@@ -59,10 +60,16 @@ export async function runAccountFlow(request:Exclude<AccountRequest,{action:'dia
     }
     if(restored.state==='signed-out')return fail('signed-out');
     state=await observe();if(stateFailure(state))return fail(stateFailure(state)!);
+    // Opening a known in-page control only reveals the next state. It is not
+    // sign-out evidence or permission to submit credentials during this check.
+    if(observingSession&&state==='login-entry'&&!sessionLoginOpened){
+     sessionLoginOpened=true;
+     if(await driver.page('open-login')!=='submitted')return fail('contract-unobserved');
+    }
    }
    if(state==='login-entry')return fail('login-required');
    if(state==='identifier'||state==='password'||state==='credentials'||identity.state==='signed-out')return fail('signed-out');
-   if(request.source==='delta'&&identity.state==='unavailable'&&state==='unknown'&&await driver.recoveryEntryUnavailable?.())return fail('login-required');
+   if(!observingSession&&request.source==='delta'&&identity.state==='unavailable'&&state==='unknown'&&await driver.recoveryEntryUnavailable?.())return fail('login-required');
    return fail('contract-unobserved');
   }
   // The cookie jar is shared by all aliases. A positive existing session must
@@ -159,7 +166,7 @@ async function diagnoseAccountState(driver:AccountDriver,signal:AbortSignal,time
   return {lastPageState,readyOutcome,formShape:driver.formShape?.()??null,failureCause:'contract-unobserved'};
  }catch(error){return {lastPageState,readyOutcome,formShape:driver.formShape?.()??null,failureCause:error instanceof AccountTabError?error.reason:'injection-failed'};}
 }
-export async function performAccount(request:AccountRequest,api:TabsApi,signal:AbortSignal,onVerificationReady?:()=>void):Promise<AccountResult|AccountCheck|AccountDiagnostic> {
+export async function performAccount(request:AccountRequest,api:TabsApi,signal:AbortSignal,onVerificationReady?:()=>void,observeDeltaSession=false):Promise<AccountResult|AccountCheck|AccountDiagnostic> {
  let tab:AccountTab|undefined;
  let result:AccountResult|AccountDiagnostic;
  let lastFormShape:FormShape|null=null;
@@ -170,7 +177,9 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
   const summary=request.action==='diagnose'&&request.source==='united';
   tab=await AccountTab.open(api,request.source,signal,summary?undefined:airlineIdentity,summary?'united-summary':'default');
   if(summary){result=await diagnoseUnitedSummary(tab,signal);}
-  else {
+  else if(observeDeltaSession&&request.source==='delta'&&request.action==='check'){
+   result=await checkDeltaSession(tab,request.profile,request.expected,signal,true);
+  }else {
   const owned=tab;let initialIdentityRead=true;
   let rememberedDocument:string|undefined;
   const driver:AccountDriver={
@@ -331,4 +340,25 @@ export async function restoreDeltaAccountEntry(owned:AccountTab,identity:Awaited
  if(identity.state!=='unavailable'||!await owned.run('ISOLATED',deltaLoginEntryUnavailable))return identity;
  await owned.openLogin();
  return readAccountIdentity(owned,'delta');
+}
+
+// Session checks share the same proof observation before and after a search.
+// Firefox observation never turns an empty login shell into credential permission.
+export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false):Promise<AccountResult> {
+ owned.observeSearchTiming(observeTiming);let loginOpened=false;
+ try{return await runAccountFlow({action:'check',source:'delta',profile,expected},{
+  observeIdentity:()=>owned.run('MAIN',airlineIdentity,'delta','observe'),
+  recoveryEntryUnavailable:()=>owned.run('ISOLATED',deltaLoginEntryUnavailable),
+  identity:()=>initialAccountIdentity(owned,'delta',signal),
+  page:async action=>{
+   if(action==='inspect'){await owned.ready();return owned.run('ISOLATED',accountPage,'delta','inspect') as Promise<PageState>;}
+   if(action==='open-login'&&observeTiming&&!loginOpened){
+    loginOpened=true;
+    // Use the previously inspected document, never the standalone login URL.
+    return owned.run('ISOLATED',accountPage,'delta','open-login') as Promise<PageState>;
+   }
+   throw new AccountTabError('contract-unobserved');
+  },
+  beforePassword:async()=>{throw new AccountTabError('contract-unobserved');},wait:()=>pause(400,signal),
+ },signal,undefined,observeTiming);}finally{owned.observeSearchTiming(false);}
 }
