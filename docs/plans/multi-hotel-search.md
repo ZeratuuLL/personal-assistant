@@ -1116,3 +1116,55 @@ previously observed sign-in application before changing the fixed page route.
 Anonymous public-source requests to both routes returned403 and were not retried;
 that separate access mode cannot establish the ordinary browser's document state.
 No wider SDK calls, weakened identity proof or unchanged login retry is justified.
+
+
+### Hilton application entry — revision3.4D-Hilton-entry-r1
+
+Status: jointly aligned before implementation. The
+current bare Honors marketing route has never demonstrated the expected SDK in
+this project, and fresh attachment returned `sdk-missing`. Earlier direct website
+observation verified the official `/en/hilton-honors/login/` application, its normal
+form and public SDK. This establishes a supported application entry; it does not
+prove the cause of the current marketing-page result or future login success.
+
+Use that already-observed application route as the initial fixed account entry.
+Create the same owned inactive tab, check current full state and protected identity
+first, and reuse a matching saved account silently. Show the application only
+when the existing flow establishes that human login or account correction is
+needed; first binding still requires the masked-account confirmation. Avoid
+reloading an already-current login URL merely to show it. Preserve same-origin
+navigation/document checks, current-promise identity recheck, deadlines and owned
+cleanup. No tool-authored logout, password submission, new account request,
+provider-mode fallback or weaker account proof. Website initialization is normal
+website behavior, not a new API implementation. Unknown/refused access remains
+a failure, not a signal to try another route.
+
+The hotel bundle advances0.1.2 to0.1.3. Existing account status/stage schemas and
+all wire capabilities remain unchanged. Flight bundles and shared credential
+worker are excluded. Bound account checks and the development observation's
+initial account check use this same fixed entry. No price parser change belongs
+to this correction.
+
+Regression verification must distinguish the legacy marketing route without the
+SDK from the application route, then verify silent bound reuse, signed-out human
+flow without redundant navigation, confirmation recheck, cancellation and cleanup.
+Run typecheck, hotel build, relevant flow/tab fixtures and packaged account and
+observation tests. After independent review, refresh/reload only Hotels during a
+coordinated gap and give a fresh subagent the same ordinary attachment task.
+Unknown state, denied access or required human intervention remains explicitly
+unresolved; no blind repeated login and no all-provider success claim. Rollback
+is the preceding hotel bundle if this route introduces a regression.
+
+Before alignment, review the previously captured public login application for an
+explicit mount-time logout or session invalidation. An actual finding blocks this
+entry choice; absence in inspected code is not proof about every runtime branch.
+No new human approval is needed for this already-authorized account work.
+
+
+Codex and Claude explicitly align on3.4D-Hilton-entry-r1. The inspected actual
+login page module registers the exact route and constructs its normal AuthClient;
+its login mutation occurs only in the form submission callback. No mount-time
+logout/invalidation was found in the inspected page module. Uninspected wrappers
+and actual runtime singleton readiness remain unknown and require live verification.
+A separate generic page-observation interface and an additional human inspection
+step were rejected in favor of the already-observed application entry.
