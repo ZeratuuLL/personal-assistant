@@ -134,7 +134,7 @@ test('invalid tokens and malformed hello messages cannot authenticate or consume
 });
 
 test('unsupported version, capabilities and extra hello fields require an extension update', testOptions, async t => {
- for (const changes of [{version: hotelProtocolVersion + 1}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
+ for (const changes of [{version: hotelProtocolVersion + 1}, {version:2,capabilities:['hotel-account-v1','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
   await t.test(JSON.stringify(changes), async child => {
    const {host, open, connect} = await fixture(child);
    const waiting = rejected(host.wait(signal(), 2000), 'update-required');
@@ -189,6 +189,9 @@ test('wrong response scope, confirmation, account identity and extra fields cann
   {name: 'changed bound salt', request: check, outcome: {...checked, proof: {...proof, salt: 'e'.repeat(64)}}},
   {name: 'unexpected check confirmation', request: check, outcome: authenticated},
   {name: 'extra response field', changes: {identity: 'must-not-be-accepted'}},
+  {name: 'success cannot have a diagnostic stage', outcome: {...authenticated,stage:'sdk-missing'} as any},
+  {name: 'unknown diagnostic stage', outcome: {status:'site-changed',stage:'private account text'} as any},
+  {name: 'diagnostic cannot include extra fields', outcome: {status:'site-changed',stage:'sdk-missing',details:'private'} as any},
  ];
  for (const scenario of cases) await t.test(scenario.name, async child => {
   const {host, connect} = await fixture(child);
@@ -201,6 +204,15 @@ test('wrong response scope, confirmation, account identity and extra fields cann
   await closed;
   await rejected(host.run(check, signal()), 'connection-required');
  });
+});
+
+test('validated account diagnostics cross the host only after owned cleanup',testOptions,async t=>{
+ const {host,connect}=await fixture(t);const client=await connect();
+ const operation=await command(host,client);
+ const outcome:HotelAccountResult={status:'site-changed',stage:'guest-promise-missing'};
+ send(client,result(operation.command,outcome));assert.deepEqual(await operation.answer,outcome);
+ const next=await command(host,client);const denied=rejected(next.answer,'cleanup-failed');
+ send(client,result(next.command,outcome,{cleanupComplete:false}));await denied;
 });
 
 test('unrelated request IDs are ignored while the matching response can complete', testOptions, async t => {

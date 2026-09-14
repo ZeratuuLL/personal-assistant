@@ -93,8 +93,8 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   assert.deepEqual(originalActive,beforeCheck);
   const reused=start(manual);await finished(reused,'authenticated');assert.equal(progress.some(item=>item.id===reused),false);assert.deepEqual(await activeTabs(),beforeCheck);
   initializing=true;const startup=start(check);await finished(startup,'authenticated');initializing=false;assert.equal(progress.some(item=>item.id===startup),false);
-  missingIdentity=true;const unprotected=start(check);await finished(unprotected,'site-changed');missingIdentity=false;
-  promiseAccessor=true;const accessor=start(check);await finished(accessor,'site-changed');promiseAccessor=false;assert.equal(guestReads,0,'do not invoke an unknown SDK accessor');
+  missingIdentity=true;const unprotected=start(check);assert.deepEqual((await finished(unprotected,'site-changed')).result,{status:'site-changed',stage:'member-identity-invalid'});missingIdentity=false;
+  promiseAccessor=true;const accessor=start(check);assert.deepEqual((await finished(accessor,'site-changed')).result,{status:'site-changed',stage:'guest-promise-accessor'});promiseAccessor=false;assert.equal(guestReads,0,'do not invoke an unknown SDK accessor');
 
   signedIn='987654321';const wrong=start(check);await finished(wrong,'identity-mismatch');
   signedIn=member;const changed=start(attach()),changedConsent=await confirmation(changed);

@@ -26,7 +26,7 @@ test('hotel reads pin MAIN injection and final verification to the discovered do
  assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
  assert.deepEqual(f.injections,[{tabId:root},{tabId:root,documentIds:['document-a']},{tabId:root,documentIds:['document-a']}]);
  f.tabs.get(root)!.url='https://unrelated.example/';const count=f.injections.length;
- await assert.rejects(owned.inspect(root),{reason:'site-changed'});assert.equal(f.injections.length,count);
+ await assert.rejects(owned.inspect(root),{reason:'site-changed',stage:'origin-mismatch'});assert.equal(f.injections.length,count);
  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
 });
 test('hotel cleanup discovers opener descendants and preserves unrelated tabs',async()=>{
@@ -44,7 +44,7 @@ test('hotel navigation races cannot return a stale authenticated document',async
  const execute=f.api.scripting.executeScript;f.api.scripting.executeScript=async options=>{
   const result=await execute(options);if(options.world==='MAIN')f.tabs.get(root)!.pendingUrl='https://www.hilton.com/en/hilton-honors/login/';return result;
  };
- assert.deepEqual(await owned.inspect(root),{state:'pending'});assert.equal(await owned.close(),true);
+ assert.deepEqual(await owned.inspect(root),{state:'pending',stage:'document-changing'});assert.equal(await owned.close(),true);
 });
 test('hotel cancellation waits for an in-flight tab creation before cleanup acknowledgment',async()=>{
  const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal);await owned.initialize();
@@ -56,5 +56,33 @@ test('hotel cancellation waits for an in-flight tab creation before cleanup ackn
 test('hotel waits for URL metadata while an owned navigation is loading',async()=>{
  const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
  delete f.tabs.get(root)!.url;f.tabs.get(root)!.status='loading';
- assert.deepEqual(await owned.inspect(root),{state:'pending'});assert.deepEqual(f.injections,[]);assert.equal(await owned.close(),true);
+ assert.deepEqual(await owned.inspect(root),{state:'pending',stage:'document-changing'});assert.deepEqual(f.injections,[]);assert.equal(await owned.close(),true);
+});
+
+test('missing and mismatched MAIN results use the same document-discovery failure as initial discovery',async()=>{
+ for(const world of ['MAIN','ISOLATED'] as const)for(const result of [[],[{}],[{documentId:'document-b'}],[{documentId:'document-b',result:'untrusted'}]]){
+  const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+  const execute=f.api.scripting.executeScript;
+  f.api.scripting.executeScript=async options=>options.world===world?result as any:execute(options);
+  await assert.rejects(owned.inspect(root),{reason:'site-changed',stage:'document-discovery'});
+  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+ }
+});
+
+test('loading and replaced documents remain retryable and scripting exceptions contain no page details',async()=>{
+ for(const scenario of ['loading','replaced','throwing'] as const){
+  const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+  const execute=f.api.scripting.executeScript;let injections=0;
+  f.api.scripting.executeScript=async options=>{
+   injections++;
+   if(scenario==='loading'&&injections===1)return [{documentId:'document-a',result:'loading' as any}];
+   if(scenario==='replaced'&&injections===3)return [{documentId:'document-b',result:'ready' as any}];
+   if(scenario==='throwing')throw Error('PRIVATE document contents');
+   return execute(options);
+  };
+  assert.deepEqual(await owned.inspect(root),{state:'pending',stage:scenario==='throwing'?'scripting-failure':'document-changing'});
+  f.api.scripting.executeScript=execute;
+  assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
+  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+ }
 });

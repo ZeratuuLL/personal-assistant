@@ -44,10 +44,10 @@ export async function performHotelAccount(request:HotelAccountRequest,api:HotelB
  const timer=setTimeout(()=>{timedOut=true;controller.abort();},deadline-Date.now());
  const tabs=new HotelTabs(api,controller.signal);
  let result:HotelAccountResult={status:'site-changed'};
+ let state:HiltonInspection|undefined;
  try{
   await tabs.initialize();const root=await tabs.open('home');
   let human=false;const initialDeadline=Math.min(deadline,Date.now()+20000);
-  let state:HiltonInspection={state:'pending'};
   while(Date.now()<deadline){
    tabs.check();state=await tabs.inspect(root);
    if(state.state==='authenticated'){
@@ -57,7 +57,7 @@ export async function performHotelAccount(request:HotelAccountRequest,api:HotelB
      if(!await confirmed(request,identity,tabs,deadline,notify)){result={status:'cancelled'};break;}
      // Consent does not authorize a different account or an expired session.
      const rechecked=await tabs.inspect(root);
-     if(rechecked.state!=='authenticated'){result={status:rechecked.state==='pending'?'site-changed':rechecked.state};break;}
+     if(rechecked.state!=='authenticated'){result={status:rechecked.state==='pending'?'site-changed':rechecked.state,...(rechecked.stage?{stage:rechecked.stage}:{})};break;}
      if(rechecked.identity!==identity){result={status:'identity-mismatch'};break;}
      result={status:'authenticated',proof:accountProof,confirmation:request.nonce};break;
     }
@@ -66,14 +66,18 @@ export async function performHotelAccount(request:HotelAccountRequest,api:HotelB
     // Let the human correct the signed-in account on the owned page.
     if(!human){await tabs.show(root);human=true;notify('login-required');}
    }else if(state.state==='signed-out'){
-    if(request.action==='check'){result={status:'signed-out'};break;}
+    if(request.action==='check'){result={status:'signed-out',...(state.stage?{stage:state.stage}:{})};break;}
     if(!human){await tabs.navigate(root,'login');await tabs.show(root);human=true;notify('login-required');}
-   }else if(state.state!=='pending'){result={status:state.state};break;}
-   else if(!human&&Date.now()>=initialDeadline){result={status:'site-changed'};break;}
+   }else if(state.state!=='pending'){result={status:state.state,...(state.stage?{stage:state.stage}:{})};break;}
+   else if(!human&&Date.now()>=initialDeadline){result={status:'site-changed',stage:state.stage};break;}
    await hotelPause(350,controller.signal);
   }
-  if(Date.now()>=deadline)result={status:'timeout'};
- }catch(error){result={status:timedOut?'timeout':error instanceof HotelFlowError?error.reason:'network-error'};}
+  if(Date.now()>=deadline)result={status:'timeout',...(state?.state==='pending'?{stage:state.stage}:{})};
+ }catch(error){
+  const status=timedOut?'timeout':error instanceof HotelFlowError?error.reason:'network-error';
+  const stage=(error instanceof HotelFlowError?error.stage:undefined)??(status==='timeout'&&state?.state==='pending'?state.stage:undefined);
+  result={status,...(stage?{stage}:{})};
+ }
  finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
  const cleanupComplete=await tabs.close();
  return {result:cleanupComplete?result:{status:'cleanup-failed'},cleanupComplete};

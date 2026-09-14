@@ -397,6 +397,20 @@ test('host and provider failures stay distinct, always close and never establish
  }
 });
 
+test('validated account stages reach HotelError.step without creating a binding or suggesting another login',testOptions,async t=>{
+ const f=await initialized(t);
+ const host=double({run:()=>({status:'site-changed',stage:'guest-promise-missing'})});
+ await assert.rejects(connect(f,'attach',host),error=>{
+  assert.ok(error instanceof HotelError);assert.equal(error.code,'SESSION_UNKNOWN');assert.equal(error.step,'guest-promise-missing');
+  assert.match(error.message,/account state could not be read/);assert.doesNotMatch(error.message,/auth login|sign.in manually/);return true;
+ });
+ assert.deepEqual(host.events,['wait','run','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ for(const result of [{status:'site-changed',stage:'PRIVATE'}, {status:'site-changed',stage:'sdk-missing',detail:'PRIVATE'}]){
+  await denied(connect(f,'attach',double({run:()=>result as any})),'UNEXPECTED_RESPONSE');
+  assert.equal(fs.existsSync(f.bindingFile),false);
+ }
+});
+
 test('the exported binding reader rejects a public or symlinked connection root on its own', testOptions, async t => {
  const f = await initialized(t);
  await connect(f, 'attach', double());

@@ -44,7 +44,7 @@ const explanations = {
   ACCESS_DENIED: 'The hotel provider denied browser access. This does not establish whether login expired. Stop automated retries and check access manually.',
   NETWORK_ERROR: 'The hotel provider page could not be reached.',
   SIGNED_OUT: 'The browser is signed out. Run hotel auth login for this source and profile.',
-  SESSION_UNKNOWN: 'The provider sign-in state could not be verified. No password retry was made. Inspect the diagnostic or use hotel auth login for this source/profile to complete sign-in manually.',
+  SESSION_UNKNOWN: 'The provider account state could not be read reliably. No password retry was made. Inspect the diagnostic to identify the failed account check.',
   LOGIN_INPUT_UNAVAILABLE: 'Manual login needs a retained interactive terminal (TTY). Run hotel auth login there, then send Enter to that same process after website sign-in. Input was unavailable or closed; no login success is claimed.',
   LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_CLOSED: 'The login browser closed before sign-in could be verified. Saved browser state was preserved. No login success is claimed; auth check can attempt credential recovery and is not a completion signal for this cancelled login.',

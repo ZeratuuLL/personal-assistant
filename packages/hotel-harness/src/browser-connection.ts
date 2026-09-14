@@ -126,7 +126,7 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
   if(!resultMatchesRequest(result!,request))throw new HotelError('UNEXPECTED_RESPONSE');
   if(result!.status!=='authenticated'){
    const codes={'signed-out':'SIGNED_OUT','identity-mismatch':'IDENTITY_MISMATCH','access-denied':'ACCESS_DENIED','site-changed':'SESSION_UNKNOWN','browser-required':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED',cancelled:'LOGIN_CANCELLED',timeout:'LOGIN_TIMEOUT','network-error':'NETWORK_ERROR','cleanup-failed':'HOTEL_CLEANUP_FAILED'} as const;
-   throw new HotelError(codes[result!.status]);
+   throw new HotelError(codes[result!.status],result!.stage);
   }
   if(!binding){
    if(request.action!=='attach'||result!.confirmation!==request.nonce)throw new HotelError('UNEXPECTED_RESPONSE');
