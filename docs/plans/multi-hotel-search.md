@@ -2082,3 +2082,55 @@ branch requires both observed endpoint fields and the auth branch stays unchange
 No second guest query is needed. Availability-URL metadata compatibility is a
 separate adjacent step, based on its own observed call-site contract; do not guess
 an appName/operationName-only allowlist. The full four-source goal is unchanged.
+
+### Hilton native availability URL — revision 3.5-Hilton-observer-transport-r1
+
+Status: Codex and Claude explicitly aligned; implementation follows the public
+search-app call site audited on 2026-09-14. The native cash operation constructs
+five URL metadata fields: `appName`, `appVersion`, `operationName`,
+`originalOpName`, `bl`, and optionally `language`. The operation's hook and
+QueryProvider configure no extra variable query parameters. Its JSON-string POST
+body remains compatible with the current observer. This is a matcher repair,
+not a new endpoint, provider request or interpretation of lowest-rate amounts.
+
+After the fixed origin/path/method guards, skip a URL explicitly naming another
+operation before accessing its body. Only after identifying the JSON body's
+`shopMultiPropAvail` operation, validate the exact unique metadata-key set.
+Require `appName=dx_shop_search_app`, both operation names `shopMultiPropAvail`,
+`bl=en` and optional single `language=en`. Compare `appVersion` with the bounded
+plain own-data current `__ENV.APP_VER`, after checking the exact public app name;
+if the version is absent or empty, accept only the source-defined
+`dx_shop_search_app:0.0.1` fallback. No getters or raw metadata values are exported.
+Unknown, duplicated or mismatched metadata fails `query-unverified`; unrelated
+traffic remains untouched and its response is never cloned.
+
+Retain the existing bare-URL matcher as a compatibility branch with all body and
+request checks intact. Earlier bare-URL fixtures were not a successful live
+availability receipt; this branch makes no claim that current Hilton uses it.
+The actual supported construction for the next live run is the five-field URL.
+Fragments, credentials, foreign origins, arbitrary query keys and other transports
+remain rejected. Response origin/path/redirect validation needs no change.
+
+Whitelist input keys observed in the builder: `guestId`, `guestLocationCountry`,
+`arrivalDate`, `departureDate`, `numAdults`, `numChildren`, `numRooms`, `childAges`,
+`ratePlanCodes`, `rateCategoryTokens`, `specialRates`, `programAccountId` and
+`bookedFor`. Never export guest/context values. Non-null programAccountId/bookedFor
+is outside this fixed ordinary-rate diagnostic. Existing exact date, occupancy,
+currency and empty-special-rate checks remain. The points document has a distinct
+`originalOpName` and is outside this cash-only observer.
+
+Verify current URLs independent of key order; optional English language; wrong,
+unknown and duplicate metadata; absent/empty version fallback and accessor traps;
+unrelated account bodies/responses not inspected; selected program context and
+unknown input keys rejected; and no query metadata in output. Use the combined
+packaged observer fixture to cover native search-account fallback and SDK presence,
+matching native URL/body, query correlation, identity/refusal and owned cleanup.
+Ship observer capability v3 together with account v6, protocol8 and Hotels0.1.8.
+Repeat the same live developer invocation after one hotel-only update. Successful
+list evidence still does not establish room-rate totals or complete the goal.
+
+Review resolution: validation must run after the relevant body operation is known
+so drift is visible without misclassifying unrelated account traffic. A URL naming
+another operation is skipped before parsing its body. Both providers accepted the
+observed input whitelist; the legacy empty-query decision is explicitly recorded
+above. No human approval step is introduced by this technical review.
