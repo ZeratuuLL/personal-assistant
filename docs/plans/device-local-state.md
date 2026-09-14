@@ -1,8 +1,8 @@
 # Device-local saved state
 
-Revision: D2. Status: intended outcomes clarified after D1 implementation;
-device migration and fresh-consumer live Slack acceptance passed. Independent
-post-PR review is recorded separately below.
+Revision: D3. Status: jointly agreed corrections to independent PR review;
+implementation and renewed verification in progress. Earlier D1/D2 evidence is
+historical and does not establish acceptance of the corrected implementation.
 
 ## Objective and scope
 
@@ -73,10 +73,14 @@ must be explicit rather than silently selecting another account.
 - Google Workspace retains its provider-managed user credential store and format.
   Reject a configured storage override inside any Git checkout before launching
   the provider or importing a client. Do not merely guard client import.
-- New state and archive paths must be absolute, outside any Git checkout (including
+- New state and archive paths must be absolute, outside project Git checkouts (including
   linked worktrees and resolved symlink targets), owned by the OS user, and real
   directories. Reject symlinks in the managed subtree, foreign ownership and
   unexpected file types. Missing private directories are created safely.
+  A Git repository managing the user's home/dotfiles does not disqualify device
+  stores: for paths under the resolved home, stop the ancestor check before home.
+  Nested project checkouts remain rejected; outside home use the full ancestor
+  check. Apply the same rule to the Google Workspace provider directory.
 - The development flight response capture uses an owner-only, unique device-local
   diagnostic file; it must not write new raw responses into `.data`.
 
@@ -86,11 +90,15 @@ must be explicit rather than silently selecting another account.
    status, token reads/writes and each authenticated operation, including refresh.
    A stdio server holds it per operation, not for its entire lifetime. Preserve
    the existing injected-directory interface for isolated tests.
-2. Discover only the invoking checkout and the conventional main checkout derived
-   from `git rev-parse --path-format=absolute --git-common-dir`. Validate the common
-   directory is a real `.git` directory and deduplicate roots. An explicit old
-   checkout may be supplied to the migration maintenance command for unrelated
-   clones. Never scan arbitrary device directories or mutate unrelated worktrees.
+2. Discover the invoking checkout and the verified primary checkout from bounded
+   Git common-directory/worktree metadata; support conventional, separate-git-dir
+   and bare-backed worktrees. Discovery is complete with a primary, complete with
+   no primary for a bare repository, or unavailable. Validate the primary's .git
+   directory/file target against the real common directory, so another linked
+   worker is never selected as primary. Explicit old roots are validated and may
+   resolve unavailable maintenance scope. Missing/old Git, timeout, nonzero output
+   and unsafe derived metadata report unavailable; invalid explicit paths fail.
+   Never scan arbitrary device directories or mutate unrelated worktrees.
 3. Under the device lock, acquire every discovered legacy `connection.lock` in
    stable sorted order before reading/classifying candidate contents. Keep these
    legacy lock files and their inodes in place. Busy locks return an actionable
@@ -121,8 +129,40 @@ must be explicit rather than silently selecting another account.
 8. No unlocked config-exists shortcut may bypass pending transaction recovery or
    explicit legacy conflict checks. Only static Git common-directory/root path
    resolution may be cached within a process. Pending-journal recovery and legacy
-   content classification are re-evaluated under the device lock on every
+   credential content classification are re-evaluated under the device lock on every
    operation, including every request in a long-lived `bin/slack serve` process.
+
+D3 refinements from independent review:
+
+- Device credential files and archive files require owner-only permissions. Only
+  non-credential files read from a legacy source may have ordinary permissions
+  such as0644. They must still be owned, regular, bounded files. Extras never
+  influence account selection. Errors name the affected path and remedy without
+  contents; an unsupported first-migration extra can be moved aside before retry.
+- First migration archives existing extras once. After a receipt exists, ordinary
+  calls inspect credential files only and leave unrelated extras alone. Explicit
+  `device-state migrate-slack` additionally archives such post-migration extras.
+  New/changed extras never become a false account conflict; new/changed config or
+  tokens still do. The original credential archive and receipt remain immutable
+  across extras maintenance. Each additional archive uses a new private directory.
+- Resolve a pending credential journal before receipt cleanup or extras work.
+  Changed/new extras do not invalidate credential publication. Original extras
+  are removed only when still equal to their verified archived bytes; other extras
+  survive for explicit maintenance. Additional extras need no journal: archive,
+  verify, reread/byte-match each source file, then unlink. A file outside that
+  snapshot is never in the deletion set. A non-cooperating writer rewriting the
+  same filename between the final check and unlink is an accepted narrow race;
+  this is not an atomic compare-and-delete guarantee.
+- Resolve static paths outside the device lock. Successful static resolution may
+  be cached, but discovery failures and credential contents are not cached.
+  Unavailable discovery does not block existing device state, configuration,
+  status, manifest or tools. Known current/explicit credentials can migrate; an
+  empty device/current checkout remains unconfigured with normal setup guidance.
+  Both status outputs include `legacy_discovery`; authenticated operations warn
+  on stderr when discovery is incomplete. Unavailable discovery cannot silently
+  initiate automatic new consent; explicit login remains possible with a warning,
+  or repair discovery/select the old checkout explicitly. Pending journals and
+  known roots remain validated under shared locks on every operation.
 
 All source-derived errors are sanitized. Never print tokens, OAuth parameters,
 raw JSON exceptions, account contents, or secret hashes. Status distinguishes
@@ -135,13 +175,17 @@ Provide `bin/device-state status`, `migrate-slack [--from OLD_CHECKOUT]`, and
 actionable. Default roots are current+main as above; the archive action is
 separate so an ordinary Slack operation never relocates browser profiles.
 
-`npm run setup` calls Slack preparation after locked Python dependencies are ready.
+`npm run setup` calls Slack preparation after independent dependencies/build/install
+steps finish. It surfaces safe structured connection errors. Busy state reports
+installation complete with connection checking deferred and a retry instruction;
+real conflict/storage errors still fail the overall result, identifying that the
+installation completed but the connection remains unresolved.
 Ordinary Slack operations also prepare their device store, so running setup is
 not a prerequisite for the default. A missing connection retains the existing
 setup guidance; migration reuses existing consent.
 
 Archive only known legacy `.data/browser-profiles`, `.data/browser-profile-backups`,
-and `.data/cleanup-backups` private data under selected roots. Move individual
+`.data/cleanup-backups` and `.data/flight-captures` private data under selected roots. Move individual
 stopped source/profile directories while holding their existing profile flocks;
 leave stable `.locks` files in place. Refuse active flock owners, Chrome
 `SingletonLock`, unversioned `.harness-lock`, unsafe links, or ambiguous types.
@@ -151,6 +195,20 @@ import them over live device profiles or delete existing device data. Report
 busy/unhandled items explicitly; partial progress must be resumable and cannot
 be reported as complete. Cross-filesystem moves need verified private staging
 before deleting a source; a same-filesystem rename is preferred.
+
+Archival refuses unavailable implicit discovery instead of claiming complete;
+explicit `--from` supplies a bounded maintenance scope. A resolved bare primary
+has no main checkout and permits ordinary archival. Old Git lacking porcelain
+NUL output degrades to unavailable with the same explicit maintenance remedy.
+
+The device-wide lock deliberately returns busy immediately, including while
+another operation awaits consent (up to300s). This is a latency policy; bounded
+asynchronous waiting is possible but outside this change. Wrapper commands retain
+the caller's working directory and prepend the repository to child PYTHONPATH,
+preserving relative argument-file inputs. Local input errors must not suggest
+repairing provider consent. Both developer capture entry points use unique private
+device directories for raw responses and metadata; repeat captures intentionally
+preserve separate outputs.
 
 This task includes safe relocation of the previously preserved cleanup backup
 and dormant main-checkout originals after fixture verification, using the new
@@ -216,6 +274,15 @@ state is an actionable limitation, never permission to delete or reset it. No
 automatic browser authentication or session-lifetime guarantee is part of this fix.
 
 ## Joint review record
+
+- D3: the independent Claude PR reviewer identified blockers in legacy extras and
+  Git discovery; safe fixtures reproduced all three. Codex and Claude exchanged
+  two correction rounds and explicitly aligned on this revision before edits.
+  Accepted the reviewer's recommendation to leave post-migration extras alone on
+  ordinary calls, immutable credential archives/receipts, tri-state discovery,
+  home-dotfiles boundary, typed setup busy result and expanded regression cases.
+  Review of the final implemented head remains required; design alignment is not
+  implementation approval.
 
 The D1 alignment below records the original design discussion. D2 preserves that
 implementation design and adds the user's clarified acceptance criterion above.
