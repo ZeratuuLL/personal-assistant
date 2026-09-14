@@ -54,6 +54,7 @@ function double(options: {
  const connections: Pick<Connection, 'port' | 'token' | 'extensionId'>[] = [];
  const events: string[] = [];
  const host: HotelHost = {
+  async observe(){throw new Error('Account fixture must not observe searches');},
   async wait() {events.push('wait'); await options.wait?.();},
   async run(request) {events.push('run'); requests.push(structuredClone(request)); return options.run ? options.run(request) : success(request);},
   async close() {events.push('close'); await options.close?.();},

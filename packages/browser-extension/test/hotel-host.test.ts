@@ -5,6 +5,7 @@ import net from 'node:net';
 import {WebSocket} from 'ws';
 import {createHotelHost, HotelHostError, type HotelHost} from '../src/hotel/host.js';
 import {hotelCapabilities, hotelProtocolVersion, type HotelAccountRequest, type HotelAccountResult} from '../src/hotel/protocol.js';
+import {observationRequest,observationResult} from './hotel-observation-fixtures.js';
 
 // These tests exercise the host with real loopback HTTP/WebSocket connections.
 // Proofs and tokens below are synthetic; no installed extension or account is used.
@@ -366,4 +367,37 @@ test('malformed JSON during a request disconnects without treating absent cleanu
  client.send('{malformed');
  await denied;
  await closed;
+});
+
+test('account and observation share one pending slot and cancellation waits for cleanup',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect();
+ const account=await command(host,client,check);
+ await rejected(host.observe(observationRequest,signal()),'busy');
+ send(client,result(account.command,checked));await account.answer;
+ const abort=new AbortController(),incoming=message(client),answer=observed(host.observe(observationRequest,abort.signal,2000));
+ const commandValue=await incoming;assert.deepEqual(commandValue.request,observationRequest);
+ await rejected(host.run(check,signal()),'busy');await rejected(host.observe(observationRequest,signal()),'busy');
+ const cancellation=message(client);abort.abort();assert.deepEqual(await cancellation,{type:'hotel-cancel',id:commandValue.id});
+ await ping(client);assert.equal(answer.settled(),false);
+ const denied=rejected(answer.promise,'cancelled');
+ send(client,{type:'hotel-result',id:commandValue.id,source:'hilton',profile:observationRequest.profile,result:observationResult(),cleanupComplete:true});await denied;
+ const next=await command(host,client,check);send(client,result(next.command,checked));assert.deepEqual(await next.answer,checked);
+});
+
+test('observation validates binding, query, result kind and cleanup before releasing evidence',testOptions,async t=>{
+ for(const scenario of ['success','proof','query','account-result','cleanup'] as const)await t.test(scenario,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client);
+  const answer=host.observe(observationRequest,signal(),2000);void answer.catch(()=>{});const commandValue=await incoming;
+  const value=observationResult();
+  if(scenario==='proof')value.proof.identityDigest='f'.repeat(64);
+  if(scenario==='query')value.evidence!.navigation.destination='Another city';
+  const denied=scenario==='success'?undefined:rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
+  send(client,{type:'hotel-result',id:commandValue.id,source:'hilton',profile:observationRequest.profile,result:scenario==='account-result'?checked:value,cleanupComplete:scenario!=='cleanup'});
+  if(denied)await denied;else assert.deepEqual(await answer,value);
+ });
+});
+
+test('an installed account-only hotel bundle requires Reload for observation capability',testOptions,async t=>{
+ const {host,open}=await fixture(t),client=await open(),waiting=rejected(host.wait(signal(),2000),'update-required');
+ send(client,{...hello,version:1,capabilities:['hotel-account-v1']});await waiting;
 });

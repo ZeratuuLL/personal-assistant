@@ -1,12 +1,9 @@
+import {hotelAccountProof as proof} from './proof.js';
 import {exactKeys} from '../protocol.js';
 import {HotelFlowError,HotelTabs,hotelBounded,hotelPause,type HotelBrowserApi,type HotelMessageListener} from './tabs.js';
 import type {HiltonInspection} from './page.js';
 import {validHotelRequest,type HotelAccountRequest,type HotelAccountResult,type HotelOperationOutcome,type HotelProgress} from './protocol.js';
 
-async function proof(salt:string,identity:string){
- const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(salt+'\0'+identity));
- return {salt,identityDigest:[...new Uint8Array(digest)].map(value=>value.toString(16).padStart(2,'0')).join('')};
-}
 async function confirmed(request:Extract<HotelAccountRequest,{action:'attach'}>,identity:string,tabs:HotelTabs,deadline:number,notify:(event:HotelProgress)=>void):Promise<boolean>{
  const id=await tabs.open('confirmation',request.nonce);
  const url=tabs.api.runtime.getURL('connect.html')+'?nonce='+request.nonce;

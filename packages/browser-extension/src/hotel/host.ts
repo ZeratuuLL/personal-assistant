@@ -1,3 +1,4 @@
+import {validObservationRequest,observationMatchesRequest,type HiltonObservationRequest,type HiltonObservationResult} from './observation-protocol.js';
 import http from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {WebSocket,WebSocketServer} from 'ws';
@@ -11,6 +12,7 @@ export class HotelHostError extends Error {
 export interface HotelHost {
  wait(signal:AbortSignal,timeout?:number):Promise<void>;
  run(request:HotelAccountRequest,signal:AbortSignal,timeout?:number,onProgress?:(event:HotelProgress)=>void):Promise<HotelAccountResult>;
+ observe(request:HiltonObservationRequest,signal:AbortSignal,timeout?:number):Promise<HiltonObservationResult>;
  close():Promise<void>;
 }
 export async function createHotelHost(connection:Pick<Connection,'port'|'token'|'extensionId'>,
@@ -18,8 +20,9 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||
   !/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new HotelHostError('invalid-response');
  let browser:WebSocket|undefined,closed=false,closing:Promise<void>|undefined;
- type Pending={id:string;request:HotelAccountRequest;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;
-  finish:(error?:HotelHostError,result?:HotelAccountResult)=>void;done:Promise<void>;progress?:(event:HotelProgress)=>void};
+ type BrowserResult=HotelAccountResult|HiltonObservationResult;
+ type PendingBase={id:string;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;finish:(error?:HotelHostError,result?:BrowserResult)=>void;done:Promise<void>};
+ type Pending=PendingBase&({kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest});
  let pending:Pending|undefined;
  const waiters=new Set<{resolve:()=>void;reject:(error:HotelHostError)=>void}>();
  const fail=(reason:HotelHostError['reason'])=>{
@@ -61,16 +64,16 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    const message=value as Record<string,unknown>;
    if(message.type==='hotel-progress'&&exactKeys(message,['type','id','source','profile','event'])&&
       message.source===current.request.source&&message.profile===current.request.profile&&
-      (message.event==='login-required'||message.event==='account-confirmation')&&current.request.action!=='check'){
+      (message.event==='login-required'||message.event==='account-confirmation')&&current.kind==='account'&&current.request.action!=='check'){
     if(!current.cancelReason){try{current.progress?.(message.event);}catch{cancel('cancelled');}}return;
    }
    if(!exactKeys(message,['type','id','source','profile','result','cleanupComplete'])||message.type!=='hotel-result'||
      message.source!==current.request.source||message.profile!==current.request.profile||
-     !resultMatchesRequest(message.result as HotelAccountResult,current.request)||typeof message.cleanupComplete!=='boolean'){
+     !(current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):observationMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
     current.finish(new HotelHostError('invalid-response'));ws.terminate();return;
    }
    if(!message.cleanupComplete){current.finish(new HotelHostError('cleanup-failed'));ws.terminate();return;}
-   current.finish(current.cancelReason?new HotelHostError(current.cancelReason):undefined,message.result as HotelAccountResult);
+   current.finish(current.cancelReason?new HotelHostError(current.cancelReason):undefined,message.result as BrowserResult);
   });
  });
  const cancel=(reason:'cancelled'|'timeout')=>{
@@ -90,6 +93,23 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  })();
  try{await new Promise<void>((resolve,reject)=>{listener.once('error',reject);listener.listen(connection.port,'127.0.0.1',()=>{listener.off('error',reject);resolve();});});}
  catch{await close();throw new HotelHostError('busy');}
+ const run=(kind:'account'|'observation',request:HotelAccountRequest|HiltonObservationRequest,signal:AbortSignal,timeout?:number,onProgress?:(event:HotelProgress)=>void)=>new Promise<BrowserResult>((resolve,reject)=>{
+   if(!(kind==='account'?validHotelRequest(request):validObservationRequest(request))){reject(new HotelHostError('invalid-response'));return;}
+   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
+   if(pending){reject(new HotelHostError('busy'));return;}
+   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
+   const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
+   const done=new Promise<void>(r=>{finishDone=r;});
+   const abort=()=>cancel('cancelled');
+   const timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
+   const current:Pending={id,done,...(kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress}:{kind,request:request as HiltonObservationRequest}),finish:(error,result)=>{
+    if(pending!==current)return;
+    pending=undefined;clearTimeout(timer);clearTimeout(current.cancelTimer);signal.removeEventListener('abort',abort);
+    finishDone();if(error)reject(error);else resolve(result!);
+   }};
+   pending=current;signal.addEventListener('abort',abort,{once:true});
+   browser.send(JSON.stringify({type:'hotel-command',id,request}),error=>{if(error)current.finish(new HotelHostError('cleanup-failed'));});
+  });
  return {close,
   wait:(signal,timeout=35000)=>new Promise<void>((resolve,reject)=>{
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
@@ -100,22 +120,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    const timer=setTimeout(()=>waiter.reject(new HotelHostError('connection-required')),timeout);
    waiters.add(waiter);signal.addEventListener('abort',abort,{once:true});
   }),
-  run:(request,signal,timeout,onProgress)=>new Promise<HotelAccountResult>((resolve,reject)=>{
-   if(!validHotelRequest(request)){reject(new HotelHostError('invalid-response'));return;}
-   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-   if(pending){reject(new HotelHostError('busy'));return;}
-   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
-   const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
-   const done=new Promise<void>(r=>{finishDone=r;});
-   const abort=()=>cancel('cancelled');
-   const timer=setTimeout(()=>cancel('timeout'),timeout??(request.action==='check'?45000:15*60000+15000));
-   const current:Pending={id,request,done,progress:onProgress,finish:(error,result)=>{
-    if(pending!==current)return;
-    pending=undefined;clearTimeout(timer);clearTimeout(current.cancelTimer);signal.removeEventListener('abort',abort);
-    finishDone();if(error)reject(error);else resolve(result!);
-   }};
-   pending=current;signal.addEventListener('abort',abort,{once:true});
-   browser.send(JSON.stringify({type:'hotel-command',id,request}),error=>{if(error)current.finish(new HotelHostError('cleanup-failed'));});
-  }),
+  run:(request,signal,timeout,onProgress)=>run('account',request,signal,timeout,onProgress) as Promise<HotelAccountResult>,
+  observe:(request,signal,timeout)=>run('observation',request,signal,timeout) as Promise<HiltonObservationResult>,
  };
 }

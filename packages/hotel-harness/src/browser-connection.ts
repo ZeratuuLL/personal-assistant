@@ -136,3 +136,14 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
  });}catch(error){throw mapError(error);}
  finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
 }
+
+// Read-only reuse for the fixed developer observer. The caller holds the normal
+// profile lock; this helper never prepares a profile or establishes a binding.
+export function readBoundHotelConnection(directory:string,source:HotelSource,profile:string){
+ readSettings(directory,source,profile);
+ const connection=readDeviceConnection(hotelConnectionRoot(directory));
+ const binding=readHotelBrowserBinding(directory,source,profile,connection);
+ if(!binding)throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
+ return {connection,binding};
+}
+export {mapError as hotelBrowserError};
