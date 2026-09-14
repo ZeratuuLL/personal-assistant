@@ -94,7 +94,7 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
   }
   const settings:Settings={version:1,source,profile,browserSubdir:subdir};
   writePrivate(settingsFile,JSON.stringify(settings)+'\n');
-  const instructions=`Install this hotel connection in the selected ordinary Chrome profile.\nOpen chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${installed.extension}\nAllow access to www.hilton.com when Chrome asks. Keep Chrome running.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`;
+  const instructions=`Install Personal Assistant — Hotels in the selected ordinary Chrome profile.\nOpen chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${installed.extension}\nAllow access to www.hilton.com when Chrome asks. Keep Chrome running.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`;
   writePrivate(installed.instructions,instructions);
   return {...installed,changed,browserDirectory:browserDirectory(directory,subdir),instructionsText:instructions};
  });}catch(error){throw mapError(error);}

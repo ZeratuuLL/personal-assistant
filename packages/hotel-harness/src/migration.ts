@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {Sessions,validate,dataRoot} from './session.js';
+import {Sessions,validate} from './session.js';
+import {legacyProfilesRoot} from './legacy-profiles.js';
 import {HotelError} from './errors.js';
 import {profileProcesses} from './background-browser.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
@@ -10,7 +11,7 @@ const run=promisify(execFile);
 
 // Preserve the explicitly selected legacy browser. Never merge or replace a
 // populated destination; source guards also exclude the old mkdir-lock harness.
-export async function migrateHotelProfile(source:string,profile:string,from=dataRoot,store=new Sessions(),
+export async function migrateHotelProfile(source:string,profile:string,from=legacyProfilesRoot,store=new Sessions(),
   processes=async()=>(await run('/bin/ps',['-axo','pid=,command='],{maxBuffer:4*1024*1024})).stdout):Promise<void>{
   validate(source,profile);
   if(!path.isAbsolute(from))throw new HotelError('INVALID_INPUT');

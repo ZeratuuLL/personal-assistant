@@ -60,8 +60,11 @@ unfinished; account verification alone does not establish rate retrieval.
 
 ## Managed session and Keychain setup
 
-Private browser profiles use the shared device-local Personal Assistant storage,
-independent of checkout and assistant product. Credentials use the existing native
+Browser profiles, account bindings, extension state and search caches use
+`~/Library/Application Support/Personal Assistant/browser-profiles/SOURCE/PROFILE`
+on macOS, shared with flights and independent of checkout or assistant product.
+Checkout-local `.data/hotels` is only an explicitly imported legacy source; normal
+operations never use it as their active store. Credentials use the existing native
 macOS Keychain helper, isolated by source/profile. Neither the assistant nor this
 checkout receives passwords. Never request credentials in chat or shell arguments.
 

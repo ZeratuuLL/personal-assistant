@@ -10,4 +10,6 @@ function findRoot(): string {
   }
   throw Error('Repository root not found');
 }
-export const dataRoot = path.join(findRoot(), '.data', 'hotels');
+// Read only to detect or explicitly import an old checkout-local profile.
+// Current profiles, bindings and caches use the shared device profile root.
+export const legacyProfilesRoot = path.join(findRoot(), '.data', 'hotels');

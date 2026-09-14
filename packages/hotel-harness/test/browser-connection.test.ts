@@ -26,7 +26,7 @@ function fixture(t: TestContext) {
  const bundle = path.join(root, 'bundle');
  fs.mkdirSync(bundle, {mode: 0o700});
  for (const [name, contents] of Object.entries({
-  'manifest.json': JSON.stringify({manifest_version: 3, version: '0.0.1', permissions: ['tabs'], host_permissions: ['https://www.hilton.com/*']}),
+  'manifest.json': JSON.stringify({manifest_version: 3, name: 'Personal Assistant — Hotels', version: '0.0.1', permissions: ['tabs'], host_permissions: ['https://www.hilton.com/*']}),
   'worker.js': '// synthetic worker', 'reload.html': '<script src="reload.js"></script>', 'reload.js': '// synthetic reload',
   'connect.html': '<script src="connect.js"></script>', 'connect.js': '// synthetic confirmation',
  })) fs.writeFileSync(path.join(bundle, name), contents, {mode: 0o600});
@@ -92,6 +92,8 @@ test('setup creates one private connection, reuses its identity and updates only
  for (const file of [f.settingsFile, path.join(f.bridge, 'connection.json'), first.instructions, path.join(first.extension, 'connect.js')]) {
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
  }
+ assert.equal(readJSON(path.join(first.extension, 'manifest.json')).name, 'Personal Assistant — Hotels');
+ assert.match(first.instructionsText, /Install Personal Assistant — Hotels/);
  assert.match(first.instructionsText, /auth attach --source hilton --profile personal/);
  assert.match(first.instructionsText, /www\.hilton\.com/);
  assert.equal(JSON.stringify(first).includes(original.token), false);

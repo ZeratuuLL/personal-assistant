@@ -955,3 +955,59 @@ browser settings and shared credential-worker entry. The user must still Load
 unpacked or Reload this bundle in the successful ordinary Chrome profile. No
 installation, bound account check or live search is inferred from file preparation.
 All fixture/setup processes ended and the shared test gap was released.
+
+### Extension labels and device storage — revision3.4D-name-storage-r1
+
+Status: implemented; installed hotel bundle refreshed, Chrome reload pending.
+The user clarified that hotel
+and flight extensions may remain separate; their names must distinguish them.
+The hotel bundle will be named `Personal Assistant — Hotels`, version0.1.1. The
+shared installer must preserve each bundle's declared name and version instead
+of overriding its name with the flight label. Setup instructions must identify
+Hotels. Flight bundle code, name, version, capabilities and installation remain
+unchanged. Existing extension keys, connection settings and account bindings must
+survive the hotel update; no account or browser migration is part of this fix.
+Hotel permissions and capability descriptions remain limited to implemented
+Hilton support. Runtime consolidation is out of scope.
+
+The branch has been rebased onto latest main at69c6dca. Current hotel profiles,
+bindings, extension state and search/room caches already use the device's
+`Personal Assistant/browser-profiles/SOURCE/PROFILE` directory, matching flights.
+Passwords stay in Keychain. Reuse the existing flight profile-root constant to
+avoid two definitions, and rename the legacy `.data/hotels` path helper so it
+cannot be mistaken for the current cache store. Legacy detection/import continues
+to require explicit migration; it must never become an automatic fallback or
+create fresh browser state in a checkout. Preserved legacy originals are not the
+active store. No saved-state format or location changes are needed.
+
+Verification: run existing installer, hotel connection, session and migration
+regressions, typecheck and hotel bundle build. Confirm distinct built/installed
+manifest names and stable hotel connection/config/account fingerprints after
+normal setup, plus unchanged installed flight bundle and shared worker. Coordinate
+installed-bundle refresh with active flight operations. Browser Reload/live
+attachment remains a separate pending step; metadata tests cannot establish live
+hotel search. Full revision3.4 acceptance is still required.
+
+
+Verification checkpoint for3.4D-name-storage-r1: parent typecheck, hotel bundle
+build and35focused installer/connection/session/migration regressions passed with
+no skips. The initial sandboxed run could not use localhost/profile-lock resources;
+the identical approved run passed. Independent Claude review found no blockers
+and independently passed the same35tests. A suggestion to derive the hotel-specific
+instruction label from a single manifest source is deferred; current label and
+instructions agree and their existing workflow regression passes.
+
+A fresh subagent used the skill and ordinary CLI help/profile-list commands for
+IHG, Hilton and Marriott; all three returned the existing selected alias and
+exited0, without browser or account interaction. This verifies profile discovery,
+not login validity or cross-checkout equivalence. Code inspection establishes
+that their common default root is device-local; no private paths or login data
+were migrated by this correction. Preserved old IHG originals remain unused by
+normal operations, consistent with the user's storage clarification.
+
+Normal hotel browser setup refreshed only the prepared hotel bundle. Before/after
+fingerprints confirmed unchanged hotel connection identity, configuration, account
+binding and shared credential worker. The installed hotel manifest now declares
+Hotels0.1.1. Chrome activation and ordinary account attachment remain separate
+from this file-level verification. The flight manifest still declares its own
+Browser0.6.75; no flight bundle writes were requested or performed.

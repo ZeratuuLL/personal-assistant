@@ -8,16 +8,15 @@ import type {Page,BrowserContext} from 'playwright-core';
 import {waitForSessionState} from './provider-session.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import {profilesDir} from '../../flight-harness/src/config.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
 import {FlightError} from '../../flight-harness/src/errors.js';
-import {dataRoot} from './cache-config.js';
-export {dataRoot} from './cache-config.js';
+import {legacyProfilesRoot} from './legacy-profiles.js';
 import {launchBrowser,closeBrowser,workingPage,ownPage,startupPages,requireCleanSession,resolveBackground} from './browser.js';
 export {launchBrowser,closeBrowser,workingPage,withWorkingPage,browserOptions,requireCleanSession} from './browser.js';
 import {hasCleanSession} from './quiet-session.js';
 
-export const profilesRoot=path.join(os.userInfo().homedir,'Library','Application Support','Personal Assistant','browser-profiles');
+export const profilesRoot=profilesDir;
 export {homeURL,sessionState,waitForSession,type SessionState} from './ihg-session.js';
 export {HotelError} from './errors.js';
 import {HotelError} from './errors.js';
@@ -40,7 +39,7 @@ export class Sessions {
   ensure(source: string, profile: string, importing=false): string {
     const directory = this.directory(source, profile);
     this.safe(directory);
-    if(!importing && this.root===profilesRoot && !fs.existsSync(path.join(directory,'browser')) && fs.existsSync(path.join(dataRoot,source,profile,'browser')))throw new HotelError('PROFILE_MIGRATION_REQUIRED');
+    if(!importing && this.root===profilesRoot && !fs.existsSync(path.join(directory,'browser')) && fs.existsSync(path.join(legacyProfilesRoot,source,profile,'browser')))throw new HotelError('PROFILE_MIGRATION_REQUIRED');
     fs.mkdirSync(directory, {recursive: true, mode: 0o700});
     for (const item of [this.root, path.dirname(directory), directory]) fs.chmodSync(item, 0o700);
     const binding = path.join(directory, '.harness-profile.json');
