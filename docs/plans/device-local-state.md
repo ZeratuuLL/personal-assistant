@@ -1,6 +1,7 @@
 # Device-local saved state
 
-Revision: D1. Status: jointly agreed; implementation in progress.
+Revision: D1. Status: implemented and code-reviewed; device migration verified;
+live Slack acceptance blocked on execution authorization.
 
 ## Objective and scope
 
@@ -199,7 +200,7 @@ automatic browser authentication or session-lifetime guarantee is part of this f
 - Resolution: same-app/different-token state is a hard conflict; no human decision
   is required to choose that preservation policy. Config-exists shortcuts cannot
   skip migration recovery/conflict checks. Journal precedes device publication.
-- Implementation, test, fresh-consumer and final review results: pending.
+- Implementation, test, fresh-consumer and final review results: recorded below.
 
 ## Implementation verification
 
@@ -239,3 +240,60 @@ previous checks remain applicable because only Python migration/archive code and
 documentation changed. Claude's requested follow-up review is pending. Setup
 intentionally stops on a genuine connection conflict. Resumed archival may create
 another external archive for remaining items; manifests preserve the source map.
+
+### Final code review
+
+Claude reviewed corrected source commit
+`9338ca3903bf466a4c1d813d79a2127ce1a82eeb` against D1 and explicitly approved
+with no blockers. The reviewer inspected the actual code and regression tests,
+verified the prior blocker was fixed, and traced the affected archive/transaction
+paths; tests were run by the implementing agent, not by the reviewer. No source
+changes follow that reviewed commit; subsequent updates record evidence only.
+No PR has been created for this change.
+
+One non-blocking suggestion remains: the read-only status scan excludes any file
+named `MIGRATED`, so it could under-report an unrelated lone file with that name.
+The actual migration checks the marker's bytes and archives unrelated content
+correctly. This case does not occur in the device's inspected legacy data.
+
+### Device migration and fresh-consumer results
+
+The ordinary `./bin/device-state migrate-slack` command completed successfully,
+reusing the existing configured connection and preserving its 42 original private
+files outside the checkout. The old Slack directory now contains only the stable
+connection lock and the nonsecret migration notice. No new consent was started.
+
+The ordinary `./bin/device-state archive-legacy` command completed successfully
+and created two private external archives for old browser profiles and preserved
+cleanup/profile backups. Existing live device profiles were left in place.
+Rebuildable downloaded-browser files and stable old lock trees remain as designed.
+Metadata verification found all inspected archive/state directories owner-only
+(0700), all regular files owner-only (0600), current-user ownership, and no links
+or unexpected types. No credentials or session contents were printed.
+
+A fresh maintenance consumer read the documented guide and used only
+`./bin/device-state status` before and after migration. It first observed three
+legacy categories and no configured device Slack store; afterward it observed
+`slack_configured: true` and `legacy_locations: []`. Both ordinary calls passed
+after normal execution permission approval for the existing runtime cache. This
+verifies the current/main checkout maintenance scope, not unrelated old clones
+or live provider access. Fixture tests separately cover linked-worktree discovery,
+checkout deletion and reuse from an unrelated clone.
+
+A separate fresh Slack consumer read the documented skill without implementation
+hints and attempted normal CLI help and `./bin/slack tools`. Restricted execution
+could not access the existing runtime cache. Automatic approval review rejected
+the consumer's escalation, including a retry with the acceptance requirement
+explained, stating that the user had authorized code investigation but not this
+Slack provider operation. No workaround, new consent, provider content change or
+authentication reset was attempted. The parent received approval for help only;
+that does not establish live access. Live saved-connection reuse remains **blocked
+and unverified**, not passed. Next action: obtain explicit authorization for the
+read-only Slack tool-discovery check, then resume the same fresh consumer using
+the documented interface and record the actual result.
+
+Final applicable checks: Slack/storage 33 passed; archive 6 passed; Google
+Workspace 11 passed; TypeScript check and extension build passed; repository
+tests 300 passed, 89 optional fixtures skipped, zero failures. Main source remains
+unchanged. Use this updated branch for Slack until the change is merged, because
+older code still looks for the removed checkout-local connection files.
