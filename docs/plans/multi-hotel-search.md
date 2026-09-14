@@ -2347,3 +2347,6 @@ rate's returned cancellation deadline was November26 at18:00 hotel local time.
 This verifies the cross-month representation correction and included-tax display;
 these are captured examples, not current booking guarantees or exhaustive ranking.
 IHG multiroom and Marriott/Hyatt dated pricing remain unverified.
+
+
+Hilton follow-up: Codex and Claude aligned [native price spec](hilton-native-prices.md)3.6-Hilton-native-prices-r6, revisionr6.2. The actual payment application establishes native per-room code/index initialization; r6 will support a bounded explicit award/mixed selection with strict final per-room verification. This is not a live multiroom reward pass. Marriott/Hyatt and the four-source comparison remain open.
