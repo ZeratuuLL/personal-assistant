@@ -1,0 +1,77 @@
+# Hilton recovery in the ordinary Hotels extension
+
+Revision: **3.7-Hilton-extension-recovery-r2**. Status: jointly aligned; implementation pending.
+This file is the reference spec and implementation plan. Parent: [multi-hotel search](multi-hotel-search.md). Pricing contract: [Hilton native prices](hilton-native-prices.md), 3.6-Hilton-native-prices-r2.
+
+## Objective and evidence
+
+The normal Hilton price command now validates the bound ordinary Chrome account before collecting native prices. Live acceptance stopped at validated `native-session-missing`; the device has an enrolled Hilton Keychain credential. The remaining behavior is saved session first, one saved-credential recovery, then one fresh original search. Auth fallback alone does not establish live price acceptance. The overall goal still requires actual prices from IHG, Hilton, Marriott and Hyatt and a fresh consumer comparison.
+
+Use the existing signed helper's private stdin channel and device profile connection. Personal state stays outside checkouts. Never request secrets in chat, expose them in command arguments, logs, diagnostics or result caches, or enroll/replace an account implicitly. Preserve the installed native helper identity and all Flights behavior.
+
+## Relevant code and scope
+
+- `packages/hotel-harness/src/hilton-native-search.ts`: normal Hilton service and profile lock.
+- `packages/hotel-harness/src/browser-connection.ts`: profile-specific Hotels connection and bound account.
+- `packages/hotel-harness/src/credentials.ts`, `packages/credential-client/src/client.ts`: native helper status/recovery calls.
+- `packages/credential-worker/src/entry.ts`: replace Hilton managed dispatch only; preserve other providers.
+- `packages/credential-worker/src/hilton-recovery.ts`: retain historical managed selector/test evidence; no normal fallback to it.
+- `packages/browser-extension/src/hotel/{host,worker,tabs,protocol}.ts`: fixed authenticated connection, owned tabs and cleanup.
+- `packages/browser-extension/src/hotel/{page,native-account,proof}.ts`: existing identity contract.
+
+Add ordinary-extension Hilton credential recovery only. No arbitrary script, URL, query or API executor; no new credential namespace or helper binary rebuild. Do not route Hilton through Flights' global connection or source type. No other provider implementation, booking/cart writes, browser launch experiment, fingerprint change, refusal bypass or automatic logout/rebind is in this change.
+
+## Fixed interface
+
+Add `hotel-hilton-recovery-v1` capability, protocol 11, Hotels extension version 0.1.11. A separate `recovery-protocol.ts` exports:
+
+- `HiltonRecoveryRequest`: exact keys `action:'recover'`, `source:'hilton'`, `profile`, `expected:AccountProof`, `credential:{username,password}`, `automaticTimeoutMs` (integer, 1,000–72,000 ms). Credential validation follows the existing worker constraints.
+- `HiltonRecoveryResult`: `{status:'authenticated',proof:AccountProof}` or a fixed failure `{status}`. Failures cover existing Hotels failures plus `credential-rejected`, `unknown-page`, and `budget-insufficient`.
+- Fixed progress `verification-ready`, at most once, for an observed genuine challenge only.
+- Pure request validator, result validator and proof/scope matcher. Matcher needs only nonsecret request scope (`source`, `profile`, `expected`), not the credential after transmission.
+
+`HotelHost.recover(request, signal, onVerification?)` sends the fixed request. Do not retain the credential in pending response state; scrub request credential references after transmission and all completion paths. No error serialization of requests or raw exceptions. The extension dispatches to `performHiltonRecovery(request, api, signal, notify)` returning `{result,cleanupComplete}`. Scope and fixed result envelopes use the existing authenticated transport and one-operation restriction. Host success requires cleanup acknowledgement and matching account proof.
+
+## Recovery behavior
+
+1. Signed worker reads and validates the existing device profile and its bound Hotels connection. It directly owns `createHotelHost`, receives the credential only through the helper's private pipe, and never launches Chrome/Playwright for Hilton.
+2. Create one inactive owned tab. Recheck the account before filling. A matching existing session succeeds without submitting; a different account terminates without logout or rebinding. Only confirmed signed-out/native-session-missing permits form work. Unknown inspection, access refusal, transport failure and malformed state stop automatic recovery.
+3. Pin the top-level document, exact HTTPS origin `www.hilton.com` and `/en/hilton-honors/login/`. Validate the ordinary form before every fill and submission: one visible form containing `input[name=username][type=text]`, one visible username and `input[name=password][type=password]`, no other visible password, one enabled submit button named Sign In, same-origin form/button action, absent or `_self` target, stable elements/document, no readonly/disabled targets. Fill in ISOLATED world with native setters and normal input/change events. Submit once through the site's form. No direct authentication HTTP request.
+4. If observing the existing response, limit it to exact native POST `/en/auth2/api/guest/login/[^/]+/`, bounded body and finite accepted/challenge/explicit rejection/refusal classification. Never pass credential arguments to the MAIN-world observer or export raw responses. Unknown response after submit is terminal and never replayed.
+5. Accepted login forces a fresh document and verifies a changed document ID before checking the bound account. The current `navigate('login')` intentionally preserves a loaded form and cannot serve as the fresh-document operation. Do not reuse a cached SDK guest promise as login proof.
+6. Genuine challenge only: clear credential references, show the owned page once, emit exactly one `verification-ready`, then await human completion with bound-account proof and cancellation. No further autofill or recurring focus changes. Other failures must not invent human progress to extend deadlines.
+7. Close only owned tabs and their opener descendants on every path. Cleanup failure overrides success. Clearing JS references is not a guarantee of secure memory erasure; retain no intentional secret references after use.
+
+## Deadlines
+
+The unchanged native helper has a 90-second automatic worker deadline, removed only after `verification-ready`. Signed worker uses an 80-second overall automatic budget from entry, caps reconnect wait at 20 seconds, and reserves at least 8 seconds for cleanup. Pass only remaining bounded automatic time to the extension. Immediately before any fill require enough remaining time for submit/observation, forced fresh-document navigation and final proof; otherwise return `budget-insufficient` without filling or submitting. Tests must establish this gate. Do not spend the only attempt when verification cannot fit.
+
+A genuine challenge changes both host and extension to a bounded 15-minute human window plus cleanup, after secrets are cleared. Ordinary timeout never produces verification progress. Abort before the helper's hard deadline; acknowledge owned cleanup where possible. No generic automatic retry after an ambiguous password outcome.
+
+## Service and auth routing
+
+Hilton `auth setup`, `auth check` and `auth login` use the prepared ordinary Hotels connection. Explicit login remains a human action; setup can use the saved session and one enrolled credential. Enrollment/status do not depend on browser readiness. Missing old worker capability must give a distinct actionable update error before invoking it; extension protocol/update errors remain distinct.
+
+Wrap recovery outside `Sessions.locked`, because the helper acquires that profile lock. At the validated missing-session branch create a private typed recovery context with the expected binding and full connection identity/token/port. Do not reconstruct the context from a message string or error code downstream. General `SIGNED_OUT` or `HOTEL_SESSION_UNAVAILABLE` errors elsewhere do not authorize credential work.
+
+After releasing lock/closing host, invoke helper once. Reacquire the normal search lock and reread binding and connection; either changing yields `PROFILE_MISMATCH` before original request resumes. On authenticated recovery run the original full price request once with a fresh account check (not cached output). A second missing session is `RECOVERY_FAILED`. Non-missing failures never trigger recovery. Preserve the original filters and source/profile and useful diagnostics without exporting private context.
+
+## Implementation sequence and verification
+
+1. Commit this aligned spec; define fixed recovery protocol.
+2. Implement serialized form/observer and extension finite flow in an isolated worker worktree.
+3. Implement signed worker adapter, capability gate, service lock handoff and auth routing in a separate worktree.
+4. Root integrates host/worker routing, protocol bump and transport tests, inspects actual diffs, runs `npm run check` and relevant Node tests.
+5. Claude reviews actual integrated changes against this revision; address findings.
+6. Coordinate with the Flights deployment owner; verify current shared worker/helper hashes and preserve their changes. Install worker only after that deployment window closes; never replace the signed helper binary. Use normal Hotels setup/update and verify bound state unchanged. Keep rollback artifacts device-local.
+7. Run the ordinary Hilton search with enrolled credentials, record whether a real submission and account verification happened without revealing secrets. Then ask a fresh consumer subagent to use only the documented skill and normal tool for real dated cash/points/mixed prices. Login fallback, mock fixtures and missing rates are not a price pass. Continue all-provider goal.
+
+Regression requirements: serialized function tests for origin/action/target/element replacement and no secret output; one-submit/rejection/refusal/unknown outcomes; fresh document identity; remaining-budget gate; challenge clears secrets before one progress/show; cancellation/cleanup; host rejects wrong scope/proof/duplicate progress and keeps pending state nonsecret; worker never launches a managed browser; old capability blocks; service releases lock before helper, checks binding and connection continuity after it, performs at most one recovery/resume, and never recovers unknown/network/malformed failures. Mocked fixtures support regression only.
+
+## Alternatives, risks, recovery and alignment
+
+Managed Hilton recovery would use a different session from ordinary pricing and is rejected for normal dispatch. Generic flight bridge reuse would confuse profile/account boundaries and is rejected. New helper identity would risk Keychain access and other-provider operation and is unnecessary.
+
+Site form/native contract changes must return actionable unknown-page or refusal results. Saved password acceptance in this Chrome profile remains unproven. Keep the managed evidence without claiming success. The reconnect cap and pre-fill budget gate may return a clean no-submission timeout; that is preferable to an ambiguous submission. Never restart Chrome broadly or remove other tasks' tabs. Worker deployment must be checked against current Flights state; raw hashes, session IDs and absolute paths stay in ignored local session notes.
+
+Codex and Claude explicitly aligned on revision r2 after substantive exchange. Claude withdrew its erroneous interpretation that main had deleted unmerged feature modules. Both agreed to preserve feature additions during rebase, use Hotels-only recovery, private validated recovery context, fresh-document proof, one submit and cleanup acknowledgement. Deadline follow-up accepted the 80-second worker budget and 15-minute genuine challenge handoff; Claude proposed the 20-second reconnect cap and pre-fill remaining-budget gate, which Codex accepted. No unresolved design issue remains; live acceptance remains pending.
