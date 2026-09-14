@@ -1,6 +1,6 @@
 # GWP-5.1: official Google libraries with source/profile isolation
 
-Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads verified, final helper review and saved-login retest pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
+Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads and saved-login retest verified, final review record pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
 
 ## Objective, scope, constraints
 
@@ -242,6 +242,21 @@ These are regression results, not live OS-prompt or provider-write acceptance.
 
 Windows process termination and anonymous-pipe branches are implemented but have
 not been live-tested on Windows. Native OS dialog dismissal remains unverified.
-The agreed abrupt-parent-crash and retained-orphan limitations still apply. A
-fresh consumer is repeating normal Gmail/Calendar reads with the existing saved
-login. Independent Claude review must cover the final GWP-5.1 commit and spec.
+The agreed abrupt-parent-crash and retained-orphan limitations still apply.
+
+A fresh consumer then repeated the ordinary Gmail/Calendar commands using the
+existing saved login and no implementation inspection. All five calls exited 0:
+the exact literal search returned zero matches with complete coverage; the
+primary-calendar list returned 11 events with complete coverage; the newest-mail
+search returned one message and disclosed continuation; message reading returned
+decoded text without warnings/truncation; and thread reading returned one complete
+message. No new consent was required. Initial sandbox uv-cache restrictions were
+resolved through normal execution permissions. No private content or provider
+identifiers are stored in this record.
+
+Claude Code reviewed head `a62ce7b4038085e3da96f3ddfd21703e3329671b` against
+GWP-5.1 and found no blocking issues. Two comments were clarified: Python stream
+redirection does not suppress native fd writes, which the parent bounds and never
+echoes; and candidate-deletion confirmation also defends against injected stores.
+Native fd redirection remains a non-blocking suggestion, with no observed live
+failure. The final concise review record will identify the exact reviewed head.

@@ -96,6 +96,8 @@ def _cleanup(components, profile, candidate, deadline, *, secret_attempted=False
             return False
         if secret_attempted:
             confirmed = components.credentials.delete_candidate(profile, candidate.identifier, deadline=deadline)
+            # Defensive for injected stores too: only explicit confirmation
+            # permits deleting the metadata for a possibly committed secret.
             if confirmed is not True:
                 return False
         deadline.check()

@@ -68,8 +68,9 @@ def main() -> int:
             result = _error()
         else:
             value = _parse_json(raw)
-            # Protect the private response from unexpected backend diagnostics.
-            # No diagnostic text, including native errors, reaches any log.
+            # Suppress Python-level backend diagnostics. Native fd writes are
+            # still bounded and never echoed by the parent; contamination of
+            # the private response fails safely as a Keychain protocol error.
             with open(os.devnull, "w") as sink, redirect_stdout(sink), redirect_stderr(sink):
                 result = perform(value)
     except BaseException:
