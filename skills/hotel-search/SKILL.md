@@ -18,8 +18,8 @@ npm run hotel -- search --source ihg --profile NAME \
 ```
 
 Run `npm run hotel -- sources` to check the capabilities installed in this checkout.
-IHG has live-verified rate retrieval. Hilton has a native price-search implementation
-through the same command; its live price acceptance is pending. Marriott rate
+IHG has live-verified rate retrieval. Hilton has live-verified cash and reward prices for a one-room Miami example
+through the same command; cash-plus-points and multiroom acceptance remain pending. Marriott rate
 retrieval and Hyatt normal routing remain unfinished. See validation status below. Hotel reads use
 background Chrome by default on macOS on the managed IHG route. A configured Hilton connection uses already-running ordinary Chrome. Manual login is visible. Do not retry access
 denial by switching modes.
@@ -144,7 +144,8 @@ This interface reports partial failures; it does not mean all listed providers
 already return rates. IHG currently supports one room, 1–4 adults, no children and
 USD, including native Points & Cash splits when returned. Hilton native pricing accepts adult-room tuples and requested currency, and
 returns an all-room total only when its native response confirms every selected
-room. Its live acceptance is pending; children are unsupported. Marriott pricing
+room. One-room USD cash and reward retrieval is live-verified; multiroom and other
+currencies remain unverified. Children are unsupported. Marriott pricing
 remains unfinished. Certificates are deferred. Do not multiply a one-room quote.
 
 - `--rooms 2 --adults 2` means **two adults per room**. For unequal rooms use
@@ -204,7 +205,7 @@ no availability. No booking, payment or account mutation is supported.
 
 Current multi-provider requirements and evidence are in
 `docs/plans/hilton-extension-recovery.md` revision3.7-Hilton-extension-recovery-r2,
-`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r2 and
+`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r3 and
 `docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1, with Hilton account recovery revision3.4D-Hilton-missing-session-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
@@ -227,13 +228,19 @@ Hilton: a fresh consumer completed ordinary-Chrome attachment, masked account
 confirmation and a separate successful account check. The check returned in about
 12 seconds including tool overhead, without a login/confirmation prompt, and
 reported owned-tab cleanup. This verifies immediate session reuse; whether the
-initial attachment required password entry is not yet established. Ordinary-extension Keychain recovery is implemented with bounded form submission, account proof and owned-tab cleanup. A fresh consumer reached submission but received LOGIN_UNCONFIRMED at hilton-recovery-response; password acceptance and live prices remain unverified. Do not retry that saved password automatically. Complete the normal manual login, then repeat the original search. Longer-term session renewal remains unverified. An
-earlier managed-browser reopen received HTTP 403; do not switch modes or repeat
-its unconfirmed password attempt blindly. Dated availability also returned access
-denial. Public directory “from” prices are not dated quotes; the new native room-price implementation has not yet returned live quotes. Its
-first ordinary search reported missing saved session information before pricing.
-Use the normal session guidance; do not treat missing session data as unavailable
-rooms or a rejected password.
+initial attachment required password entry is not yet established. Ordinary-extension Keychain recovery is implemented with bounded form submission,
+account proof and owned-tab cleanup. Its saved-password response was unconfirmed;
+human login subsequently verified the selected account. A fresh consumer then
+used the ordinary tool to retrieve live USD cash and reward quotes for three
+Miami hotels, November23–26, one adult/room. That establishes saved-session reuse
+for this example, not automatic password acceptance or long-term renewal.
+
+An all-payment request reached a cash-plus-points response-verification failure and
+discarded earlier valid prices. The r3 correction is being implemented; mixed
+payment acceptance remains pending. Treat that parser failure as a pricing gap,
+not a reason to sign in again. Multiroom, flexible dates, budgets and the final
+four-provider comparison still need live acceptance. No mode switch or repeated
+unconfirmed credential attempt is justified by a pricing error.
 
 Marriott: authentication implementation has passed fixture tests and independent
 review. Its single saved-password attempt was unconfirmed and reopening stayed
