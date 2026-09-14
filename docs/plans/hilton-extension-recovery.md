@@ -1,6 +1,6 @@
 # Hilton recovery in the ordinary Hotels extension
 
-Revision: **3.7-Hilton-extension-recovery-r2**. Status: jointly aligned; implementation pending.
+Revision: **3.7-Hilton-extension-recovery-r2**. Status: implemented and reviewed; live acceptance pending.
 This file is the reference spec and implementation plan. Parent: [multi-hotel search](multi-hotel-search.md). Pricing contract: [Hilton native prices](hilton-native-prices.md), 3.6-Hilton-native-prices-r2.
 
 ## Objective and evidence
@@ -77,3 +77,5 @@ Site form/native contract changes must return actionable unknown-page or refusal
 Codex and Claude explicitly aligned on revision r2 after substantive exchange. Claude withdrew its erroneous interpretation that main had deleted unmerged feature modules. Both agreed to preserve feature additions during rebase, use Hotels-only recovery, private validated recovery context, fresh-document proof, one submit and cleanup acknowledgement. Deadline follow-up accepted the 80-second worker budget and 15-minute genuine challenge handoff; Claude proposed the 20-second reconnect cap and pre-fill remaining-budget gate, which Codex accepted. No unresolved design issue remains; live acceptance remains pending.
 
 Transport review precision: finite failure phase/stage was added before any live credential attempt so a terminal failure can be diagnosed without repeating submission. Exact duplicate verification progress is ignored without notifying the helper again or renewing the human deadline; mismatched scope or unknown progress remains invalid. The dispatcher clears request credentials before forwarding human progress in addition to flow-level clearing before showing the page.
+
+Integrated review: Claude reviewed the form, response observer, flow, transport, signed-worker adapter and normal service recovery against r2. The deadline handoff now notifies immediately after request credentials are cleared, before awaiting password-field cleanup and one visible handoff. A deferred-injection regression pins nonempty serialized arguments at invocation and cleared caller references immediately afterward. Root reviewed fixed document navigation and signal-independent owned-tab cleanup. Regression results and live evidence will be recorded separately; this review does not establish price acceptance.

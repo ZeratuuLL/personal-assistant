@@ -1,11 +1,13 @@
-import {validHiltonPriceRequest,priceResultMatchesRequest} from './price-protocol.js';
+import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,type HiltonRecoveryRequest} from './recovery-protocol.js';
+import {performHiltonRecovery} from './recovery-flow.js';
+import {validHiltonPriceRequest,priceResultMatchesRequest,type HiltonPriceRequest} from './price-protocol.js';
 import {performHiltonPriceSearch,emptyPriceResult} from './price-flow.js';
-import {validDiscoveryRequest,discoveryMatchesRequest} from './discovery-protocol.js';
+import {validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest} from './discovery-protocol.js';
 import {performHotelDiscovery,emptyDiscovery} from './discovery-flow.js';
-import {validObservationRequest,observationMatchesRequest} from './observation-protocol.js';
+import {validObservationRequest,observationMatchesRequest,type HiltonObservationRequest} from './observation-protocol.js';
 import {performHiltonObservation,emptyObservation} from './observation-flow.js';
 import {exactKeys} from '../protocol.js';
-import {hotelCapabilities,hotelProtocolVersion,validHotelRequest} from './protocol.js';
+import {hotelCapabilities,hotelProtocolVersion,validHotelRequest,type HotelAccountRequest} from './protocol.js';
 import {performHotelAccount} from './flow.js';
 import type {HotelBrowserApi} from './tabs.js';
 declare function importScripts(...urls:string[]):void;
@@ -19,8 +21,37 @@ declare const chrome:HotelBrowserApi & {
 importScripts('config.js');
 let socket:WebSocket|undefined,heartbeat:ReturnType<typeof setInterval>|undefined;
 let ready=false,fastReconnect=0;
-let active:{id:string;controller:AbortController}|undefined;
+type Operation={id:string;controller:AbortController};
+type HotelRequest=HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest;
+let active:Operation|undefined;
 const badge=(text:string)=>{void chrome.action.setBadgeText({text}).catch(()=>{});};
+// Parse the socket frame synchronously elsewhere. This async function never retains
+// the raw frame/event string while waiting for a human verification step.
+async function dispatch(current:WebSocket,operation:Operation,request:HotelRequest):Promise<void>{
+ const scope={source:request.source,profile:request.profile};
+ const recoveryScope=request.action==='recover'?{...scope,source:'hilton' as const,expected:{...request.expected}}:undefined;
+ const notify=(event:'login-required'|'account-confirmation'|'verification-ready')=>{
+  if(event==='verification-ready')clearRecoveryCredential(request);
+  if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');
+  current.send(JSON.stringify({type:'hotel-progress',id:operation.id,...scope,event}));badge('USER');
+ };
+ try{
+  const outcome=validHiltonRecoveryRequest(request)?await performHiltonRecovery(request,chrome,operation.controller.signal,notify):
+   validHiltonPriceRequest(request)?await performHiltonPriceSearch(request,chrome,operation.controller.signal):
+   validDiscoveryRequest(request)?await performHotelDiscovery(request,chrome,operation.controller.signal):
+   validObservationRequest(request)?await performHiltonObservation(request,chrome,operation.controller.signal):
+   await performHotelAccount(request as HotelAccountRequest,chrome,operation.controller.signal,notify);
+  if(recoveryScope&&!recoveryResultMatchesRequest(outcome.result,recoveryScope))outcome.result={status:'site-changed'};
+  if(validHiltonPriceRequest(request)&&!priceResultMatchesRequest(outcome.result,request))outcome.result=emptyPriceResult(request,'site-changed');
+  if(validDiscoveryRequest(request)&&!discoveryMatchesRequest(outcome.result,request))outcome.result=emptyDiscovery(request,'site-changed');
+  if(validObservationRequest(request)&&!observationMatchesRequest(outcome.result,request))outcome.result=emptyObservation(request,'site-changed');
+  if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'hotel-result',id:operation.id,...scope,...outcome}));
+ }catch{
+  // Unknown exceptions are never serialized and cannot claim successful cleanup.
+  const result=validHiltonPriceRequest(request)?emptyPriceResult(request,'site-changed'):validDiscoveryRequest(request)?emptyDiscovery(request,'site-changed'):validObservationRequest(request)?emptyObservation(request,'site-changed'):{status:'site-changed'};
+  if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'hotel-result',id:operation.id,...scope,result,cleanupComplete:false}));
+ }finally{clearRecoveryCredential(request);if(active===operation){active=undefined;badge(ready?'ON':'OFF');}}
+}
 function connect():void{
  if(socket&&(socket.readyState===WebSocket.OPEN||socket.readyState===WebSocket.CONNECTING))return;
  const endpoint=new URL(BRIDGE.url);
@@ -29,25 +60,21 @@ function connect():void{
  current.onopen=()=>{current.send(JSON.stringify({type:'hello',token:BRIDGE.token,version:hotelProtocolVersion,capabilities:hotelCapabilities}));heartbeat=setInterval(()=>{if(current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'ping'}));},20000);};
  current.onclose=()=>{if(socket!==current)return;if(ready)fastReconnect=10;clearInterval(heartbeat);heartbeat=undefined;socket=undefined;ready=false;active?.controller.abort();badge('OFF');if(fastReconnect>0){fastReconnect--;setTimeout(connect,500);}};
  current.onerror=()=>badge('OFF');
- current.onmessage=async event=>{
-  if(socket!==current||typeof event.data!=='string'||event.data.length>8192)return;
+ current.onmessage=event=>{
+  if(socket!==current||typeof event.data!=='string'||event.data.length>40960)return;
   let message:unknown;try{message=JSON.parse(event.data);}catch{return;}
   if(exactKeys(message,['type'])&&message.type==='ready'){ready=true;badge(active?'RUN':'ON');return;}
   if(!ready)return;
   if(exactKeys(message,['type'])&&message.type==='ping'){current.send(JSON.stringify({type:'pong'}));return;}
   if(exactKeys(message,['type','id'])&&message.type==='hotel-cancel'&&message.id===active?.id){active?.controller.abort();return;}
-  if(!exactKeys(message,['type','id','request'])||message.type!=='hotel-command'||typeof message.id!=='string'||!/^[a-f0-9]{32}$/.test(message.id)||(!validHotelRequest(message.request)&&!validObservationRequest(message.request)&&!validDiscoveryRequest(message.request)&&!validHiltonPriceRequest(message.request)))return;
+  if(!exactKeys(message,['type','id','request'])||message.type!=='hotel-command'||typeof message.id!=='string'||!/^[a-f0-9]{32}$/.test(message.id)||(!validHotelRequest(message.request)&&!validObservationRequest(message.request)&&!validDiscoveryRequest(message.request)&&!validHiltonPriceRequest(message.request)&&!validHiltonRecoveryRequest(message.request))){
+   if(message&&typeof message==='object')clearRecoveryCredential((message as {request?:unknown}).request);return;
+  }
   const {id,request}=message;const scope={source:request.source,profile:request.profile};
   // Do not let a second request claim the current operation's cleanup state.
-  if(active){current.send(JSON.stringify({type:'hotel-result',id,...scope,result:validHiltonPriceRequest(request)?emptyPriceResult(request,'browser-required'):validDiscoveryRequest(request)?emptyDiscovery(request,'browser-required'):validObservationRequest(request)?emptyObservation(request,'browser-required'):{status:'browser-required'},cleanupComplete:false}));return;}
+  if(active){current.send(JSON.stringify({type:'hotel-result',id,...scope,result:validHiltonPriceRequest(request)?emptyPriceResult(request,'browser-required'):validDiscoveryRequest(request)?emptyDiscovery(request,'browser-required'):validObservationRequest(request)?emptyObservation(request,'browser-required'):{status:'browser-required'},cleanupComplete:false}));clearRecoveryCredential(request);return;}
   const operation={id,controller:new AbortController()};active=operation;badge('RUN');
-  try{
-   const outcome=validHiltonPriceRequest(request)?await performHiltonPriceSearch(request,chrome,operation.controller.signal):validDiscoveryRequest(request)?await performHotelDiscovery(request,chrome,operation.controller.signal):validObservationRequest(request)?await performHiltonObservation(request,chrome,operation.controller.signal):await performHotelAccount(request,chrome,operation.controller.signal,event=>{if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');current.send(JSON.stringify({type:'hotel-progress',id,...scope,event}));badge('USER');});
-   if(validHiltonPriceRequest(request)&&!priceResultMatchesRequest(outcome.result,request))outcome.result=emptyPriceResult(request,'site-changed');
-   if(validDiscoveryRequest(request)&&!discoveryMatchesRequest(outcome.result,request))outcome.result=emptyDiscovery(request,'site-changed');
-   if(validObservationRequest(request)&&!observationMatchesRequest(outcome.result,request))outcome.result=emptyObservation(request,'site-changed');
-   if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'hotel-result',id,...scope,...outcome}));
-  }finally{if(active===operation){active=undefined;badge(ready?'ON':'OFF');}}
+  void dispatch(current,operation,request);
  };
 }
 async function activate(){if(!await chrome.alarms.get('hotel-reconnect'))await chrome.alarms.create('hotel-reconnect',{periodInMinutes:0.5});connect();}

@@ -62,7 +62,7 @@ desktop is not a prerequisite failure for background account checks.
 enable its installed hotel extension. `HOTEL_BROWSER_UPDATE_REQUIRED` means Reload
 that extension. `HOTEL_BROWSER_PERMISSION_REQUIRED` means grant the requested site
 access. Keep Chrome running. Do not fall back to a managed browser after an access
-refusal. Ordinary-extension Keychain recovery remains unfinished. Hilton native price
+refusal. A validated missing Hilton session now triggers one saved-Keychain attempt through this same extension, followed by one fresh search. `CREDENTIAL_WORKER_UPDATE_REQUIRED` requires the normal shared worker update before recovery; it does not mean credentials need replacing. Hilton native price
 search is implemented, but account verification alone does not establish live
 price retrieval.
 
@@ -203,6 +203,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
+`docs/plans/hilton-extension-recovery.md` revision3.7-Hilton-extension-recovery-r2,
 `docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r2 and
 `docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1, with Hilton account recovery revision3.4D-Hilton-missing-session-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
@@ -226,8 +227,7 @@ Hilton: a fresh consumer completed ordinary-Chrome attachment, masked account
 confirmation and a separate successful account check. The check returned in about
 12 seconds including tool overhead, without a login/confirmation prompt, and
 reported owned-tab cleanup. This verifies immediate session reuse; whether the
-initial attachment required password entry is not yet established. Longer-term
-session renewal and ordinary-extension Keychain recovery remain unverified. An
+initial attachment required password entry is not yet established. Ordinary-extension Keychain recovery is implemented with bounded form submission, account proof and owned-tab cleanup; live acceptance remains pending. Longer-term session renewal remains unverified. An
 earlier managed-browser reopen received HTTP 403; do not switch modes or repeat
 its unconfirmed password attempt blindly. Dated availability also returned access
 denial. Public directory “from” prices are not dated quotes; the new native room-price implementation has not yet returned live quotes. Its
