@@ -388,7 +388,30 @@ launcher/grandchild regression verifies deadline return and child lock release i
 both output modes; it is a subprocess regression, not Google consent acceptance.
 `npm run test:google` passes 63 Python tests and 3 Node tests; `npm run check`
 and `git diff --check` pass. Windows cleanup is not live-tested on this macOS host.
-Review and a fresh ordinary login/read attempt are pending for this correction.
+Claude Code approved corrected head
+`b2f53a9e84d652bfbd3d50e41b630fb53448a699` against GWP-4, with no blocking
+findings and no blocked tool access. Review checked process-tree cleanup, bounded
+private capture, retained raw behavior and the child-lifetime regression. A fresh
+consumer then repeated the original Gmail search and primary-calendar list using
+only the documented skills and normal tools. Both returned LOGIN_REQUIRED with
+the complete selected-profile login command. The consumer started that command
+once; the consent URL appeared immediately and root opened it for user consent.
+Consent was not completed. Login returned automatically with exit 1 and
+LOGIN_TIMEOUT, explicitly expiring the link and providing the complete retry
+command. No manual termination or login restart was needed. Summed tool-reported
+wait time was 240.115 seconds, a lower bound rather than exact elapsed time.
+The ordinary profile inventory then returned `lifeng_wei` pending,
+`saved_credentials=false`, `live_verified=false`. Both exact read calls were
+repeated once and returned LOGIN_REQUIRED (Gmail 0.429 seconds, Calendar 0.366
+seconds). This fresh acceptance passes the login/timeout fallback only; mailbox
+and event retrieval remain unverified. Wait for the user to be ready for secure
+consent before starting another login. The later actual edit still needs a
+concrete authorized event/change.
+Root's process-name check confirmed no native gws process remained from this
+feature worktree. The fresh consumer also noticed the inventory heading printed
+`profile: None`; the renderer now uses its existing `(profiles)` label when no
+single profile is selected. Repeat normal inventory and read commands to check
+that display-only correction.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser

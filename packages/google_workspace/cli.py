@@ -124,7 +124,7 @@ def _render_message(value, prefix=''):
 
 
 def render(result):
-    lines = ['Google | profile: ' + str(result.get('profile', '(profiles)')) +
+    lines = ['Google | profile: ' + str(result.get('profile') or '(profiles)') +
              (' | account: ' + str(result['account']) if result.get('account') else '')]
     if result.get('fetchedAt'):
         lines.append('Fetched: ' + result['fetchedAt'])
