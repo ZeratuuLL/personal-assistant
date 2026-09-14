@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {generateKeyPairSync,randomBytes} from 'node:crypto';
+import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
 import {WebSocketServer,type WebSocket} from 'ws';
 import {chromium,type BrowserContext} from 'playwright-core';
 import {extensionId} from '../src/install.js';
@@ -21,7 +21,9 @@ test('packaged observer serializes one fixed page operation, preserves focus and
  const member='123456789',request=structuredClone(observationRequest);request.expected=await hotelAccountProof(request.expected.salt,member);
  const server=new WebSocketServer({host:'127.0.0.1',port:0,path:'/browser'});await new Promise<void>(resolve=>server.once('listening',resolve));
  const address=server.address();assert.ok(address&&typeof address==='object');
- let socket:WebSocket|undefined,ready=false,scenario:'captured'|'changed-account'|'navigation'='captured',posts=0,guestReads=0;
+ type Scenario='captured'|'changed-account'|'navigation'|'native-captured'|'native-entry-mismatch'|'native-changed-account'|'native-refused';
+ let socket:WebSocket|undefined,ready=false,scenario:Scenario='captured',posts=0,guestReads=0,nativeMember=member;
+ const nativeRequests:('auth'|'search')[]=[];
  const messages:unknown[]=[],results=new Map<string,{result:HiltonObservationResult;cleanupComplete:boolean}>(),unexpected:string[]=[];
  server.on('connection',(peer,incoming)=>{
   assert.equal(incoming.headers.origin,'chrome-extension://'+id);socket=peer;
@@ -39,6 +41,12 @@ test('packaged observer serializes one fixed page operation, preserves focus and
  const selectedDate=observationEvidence().dom.dateText;
  const longDate=(value:string)=>new Intl.DateTimeFormat('en-US',{timeZone:'UTC',weekday:'long',year:'numeric',month:'long',day:'numeric'}).format(new Date(value+'T00:00:00Z'));
  const auth=`window.authClient={guestInfoPromise:Promise.resolve({guest:{hhonors:{hhonorsNumber:${JSON.stringify(member)}}}}),getIsLoggedIn:()=>true,getGuestInfo:()=>{fetch('/fixture/guest');throw Error('forbidden');}};`;
+ const appVersion='dx-shop-search-ui:1234567',guestId='2468135790';
+ const authEnv={APP_NAME:'dx_auth2_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'SYNTHETIC_AUTH_APP_ID'};
+ const searchEnv={APP_NAME:'dx_shop_search_app',APP_VER:appVersion,DX_AUTH_API_CUSTOMER_APP_ID:'SYNTHETIC_SEARCH_APP_ID',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer',BROWSER_DX_GQL_URI:'https://www.hilton.com/graphql/customer'};
+ const session=`document.cookie='webGuestMetadata='+encodeURIComponent(${JSON.stringify(JSON.stringify({guestId,webGuestTokenType:'user',userRealm:'guest'}))})+'; path=/; Secure';`;
+ const availabilityMetadata={appName:'dx_shop_search_app',appVersion,operationName:'shopMultiPropAvail',originalOpName:'shopMultiPropAvail',bl:'en'};
+ const availabilityURL='/graphql/customer?'+new URLSearchParams(availabilityMetadata);
  const params=new URLSearchParams({query:request.stay.destination,placeId:'dx-location::locality::us::fl::miami',arrivalDate:request.stay.checkIn,departureDate:request.stay.checkOut,flexibleDates:'false',numRooms:'1',numAdults:'1',numChildren:'0',room1ChildAges:'',room1AdultAges:'',specialRateTokens:'',sortBy:'DISTANCE'});
  try{
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
@@ -48,12 +56,28 @@ test('packaged observer serializes one fixed page operation, preserves focus and
    if(url.origin==='https://unrelated.example'){await route.fulfill({contentType:'text/html',body:'<title>Unrelated</title>Keep this page'});return;}
    if(url.origin!=='https://www.hilton.com'){unexpected.push(url.origin);await route.abort();return;}
    if(url.pathname==='/fixture/guest'){guestReads++;await route.abort();return;}
+   if(url.pathname==='/graphql/customer'&&url.searchParams.get('operationName')==='guest'){
+    assert.equal(scenario.startsWith('native-'),true);assert.equal(route.request().method(),'POST');
+    const application=url.searchParams.get('appName')==='dx_auth2_app'?'auth':'search';
+    assert.equal(url.href,application==='auth'?'https://www.hilton.com/graphql/customer?appName=dx_auth2_app&operationName=guest':'https://www.hilton.com/graphql/customer?appName=dx_shop_search_app&operationName=guest');
+    const body=route.request().postDataJSON();assert.deepEqual(Object.keys(body).sort(),['operationName','query','variables']);
+    assert.equal(body.operationName,'guest');assert.deepEqual(body.variables,{guestId,language:'en'});
+    assert.equal(route.request().postData(),JSON.stringify({query:body.query,variables:{guestId,language:'en'},operationName:'guest'}));
+    assert.equal(Buffer.byteLength(body.query),1141);assert.equal(createHash('sha256').update(body.query).digest('hex'),'7af7ee96d8e08daefbd6e4d2e55c83074bb50ebd428b599ceaf1a3134704e288');
+    assert.equal(route.request().headers().authorization,undefined);nativeRequests.push(application);
+    const selectedMember=application==='search'&&scenario==='native-entry-mismatch'?'987654321':nativeMember;
+    const status=application==='search'&&scenario==='native-refused'?403:200;
+    await route.fulfill({status,contentType:'application/json',body:JSON.stringify({data:{guest:{guestId,hhonors:{hhonorsNumber:selectedMember},private:'MUST_NOT_EXPORT'}}})});return;
+   }
    if(route.request().method()==='POST'){
-    assert.equal(url.pathname,'/graphql/customer');assert.deepEqual(route.request().postDataJSON(),nativeRequest());posts++;
+    assert.equal(url.href,'https://www.hilton.com'+availabilityURL);assert.equal([...url.searchParams].length,5);assert.deepEqual(Object.fromEntries(url.searchParams),availabilityMetadata);
+    assert.deepEqual(route.request().postDataJSON(),nativeRequest());posts++;
+    if(scenario==='native-changed-account')nativeMember='987654321';
     await route.fulfill({contentType:'application/json',body:JSON.stringify({data:{shopMultiPropAvail:observationEvidence().response.nativePayloadSamples,guest:{member:'MUST_NOT_EXPORT'}}})});return;
    }
    if(url.pathname!=='/en/locations/usa/florida/miami/'){
-    await route.fulfill({contentType:'text/html',body:'<!doctype html><title>Account fixture</title><script>'+auth+'</script>'});return;
+    const account=scenario.startsWith('native-')?'window.__ENV='+JSON.stringify(authEnv)+';'+session:auth;
+    await route.fulfill({contentType:'text/html',body:'<!doctype html><title>Account fixture</title><script id="__NEXT_DATA__" type="application/json">{}</script><script>'+account+'</script>'});return;
    }
    await route.fulfill({contentType:'text/html',body:`<!doctype html><title>Search fixture</title>
     <form><input name="query"><div role="listbox" hidden><div role="option"><span data-testid="autocomplete-text">Miami</span><span>Florida, USA</span></div></div>
@@ -62,7 +86,7 @@ test('packaged observer serializes one fixed page operation, preserves focus and
     <button type="button">Choose ${longDate(request.stay.checkOut)} as your Check-out date.</button>
     <input type="checkbox" name="dates.datesFlex"><button type="button" id="done">Done</button></div><button type="button" id="update">Update</button></form>
     <a href="/en/book/reservation/flexibledates/?ctyhocn=MIADTHF&arrivalDate=${request.stay.checkIn}&departureDate=${request.stay.checkOut}&room1NumAdults=1&flexibleDates=true">View rooms</a>
-    <script>${auth}
+    <script id="__NEXT_DATA__" type="application/json">{}</script><script>window.__ENV=${JSON.stringify(searchEnv)};${scenario.startsWith('native-')?session:auth}
     const input=document.querySelector('input[name="query"]'),list=document.querySelector('[role="listbox"]'),calendar=document.querySelector('#calendar'),dates=document.querySelector('#shop-form-dates');
     input.addEventListener('keydown',()=>{list.hidden=false;});document.querySelector('[role="option"]').onclick=()=>{input.value=${JSON.stringify(request.stay.destination)};list.hidden=true;};
     dates.onclick=()=>{calendar.hidden=false;};document.querySelector('#done').onclick=()=>{calendar.hidden=true;dates.setAttribute('aria-label',${JSON.stringify(selectedDate)});};
@@ -71,7 +95,7 @@ test('packaged observer serializes one fixed page operation, preserves focus and
      window.fixture.submits++;const target=${JSON.stringify('/en/search/?'+params)};
      if(${JSON.stringify(scenario)}==='navigation'){location.assign(target);return;}
      history.pushState({},'',target);
-     fetch('/graphql/customer',{method:'POST',body:${JSON.stringify(JSON.stringify(nativeRequest()))}}).then(()=>{
+     fetch(${JSON.stringify(availabilityURL)},{method:'POST',body:${JSON.stringify(JSON.stringify(nativeRequest()))}}).then(()=>{
       if(${JSON.stringify(scenario)}==='changed-account')window.authClient.guestInfoPromise=Promise.resolve({guest:{hhonors:{hhonorsNumber:'987654321'}}});
      });
     };</script>`});
@@ -80,14 +104,21 @@ test('packaged observer serializes one fixed page operation, preserves focus and
   const unrelated=await context.newPage();await unrelated.goto('https://unrelated.example/');const baseline=context.pages();
   const activeTabs=()=>worker.evaluate(async()=>{const tabs=await (globalThis as any).chrome.tabs.query({active:true});return tabs.map((tab:any)=>tab.id);});
   const before=await activeTabs();
-  for(const value of ['captured','changed-account','navigation'] as const){
-   scenario=value;const operation=randomBytes(16).toString('hex'),prior=posts;
+  for(const value of ['captured','changed-account','navigation','native-captured','native-entry-mismatch','native-changed-account','native-refused'] as const){
+   scenario=value;nativeMember=member;const operation=randomBytes(16).toString('hex'),prior:number=posts,priorNative=nativeRequests.length;
    socket!.send(JSON.stringify({type:'hotel-command',id:operation,request}));await wait(()=>results.has(operation));
    const outcome=results.get(operation)!;assert.equal(outcome.cleanupComplete,true);assert.equal(observationMatchesRequest(outcome.result,request),true);
-   if(value==='captured'){assert.equal(outcome.result.outcome,'captured');assert.equal(outcome.result.phase,'completed');assert.equal(Object.hasOwn(outcome.result,'stage'),false);assert.equal(outcome.result.evidence!.dom.bookingLinks.length,1);assert.equal(posts-prior,1);}
-   else{assert.equal(outcome.result.evidence,null);assert.equal(outcome.result.phase,value==='changed-account'?'final-account':'controls-capture');assert.ok(value==='changed-account'?outcome.result.outcome==='identity-mismatch':['capture-unavailable','site-changed'].includes(outcome.result.outcome));assert.equal(posts-prior,value==='changed-account'?1:0);}
+   if(value==='captured'||value==='native-captured'){
+    assert.equal(outcome.result.outcome,'captured');assert.equal(outcome.result.phase,'completed');assert.equal(Object.hasOwn(outcome.result,'stage'),false);assert.equal(outcome.result.evidence!.dom.bookingLinks.length,1);assert.equal(posts-prior,1);
+   }else if(value==='native-entry-mismatch'||value==='native-refused'){
+    assert.equal(outcome.result.evidence,null);assert.equal(outcome.result.phase,'entry-account');assert.equal(outcome.result.outcome,value==='native-refused'?'access-denied':'identity-mismatch');assert.equal(posts-prior,0);
+   }else{
+    assert.equal(outcome.result.evidence,null);assert.equal(outcome.result.phase,value==='navigation'?'controls-capture':'final-account');assert.ok(value==='navigation'?['capture-unavailable','site-changed'].includes(outcome.result.outcome):outcome.result.outcome==='identity-mismatch');assert.equal(posts-prior,value==='navigation'?0:1);
+   }
+   assert.deepEqual(nativeRequests.slice(priorNative),value==='native-entry-mismatch'||value==='native-refused'?['auth','search']:value.startsWith('native-')?['auth','search','search','search']:[]);
    assert.deepEqual(context.pages(),baseline);assert.deepEqual(await activeTabs(),before);
   }
-  assert.equal(guestReads,0);assert.deepEqual(unexpected,[]);const serialized=JSON.stringify(messages);for(const secret of [member,'987654321','guestId','MUST_NOT_EXPORT'])assert.equal(serialized.includes(secret),false);
+  assert.equal(guestReads,0);assert.deepEqual(unexpected,[]);const serialized=JSON.stringify(messages);
+  for(const secret of [member,'987654321',guestId,'guestId','MUST_NOT_EXPORT',appVersion,'SYNTHETIC_AUTH_APP_ID','SYNTHETIC_SEARCH_APP_ID','appName','appVersion','originalOpName','hotel-progress'])assert.equal(serialized.includes(secret),false);
  }finally{await context?.close();for(const peer of server.clients)peer.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));fs.rmSync(root,{recursive:true,force:true});}
  });
