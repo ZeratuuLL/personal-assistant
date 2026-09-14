@@ -18,8 +18,9 @@ npm run hotel -- search --source ihg --profile NAME \
 ```
 
 Run `npm run hotel -- sources` to check the capabilities installed in this checkout.
-IHG has implemented rate retrieval. Hilton and Marriott support account setup, but
-dated hotel and room-rate parsing is unfinished; do not offer them as working rate sources. See validation status below. Hotel reads use
+IHG has live-verified rate retrieval. Hilton has a native price-search implementation
+through the same command; its live price acceptance is pending. Marriott rate
+retrieval and Hyatt normal routing remain unfinished. See validation status below. Hotel reads use
 background Chrome by default on macOS on the managed IHG route. A configured Hilton connection uses already-running ordinary Chrome. Manual login is visible. Do not retry access
 denial by switching modes.
 
@@ -61,8 +62,9 @@ desktop is not a prerequisite failure for background account checks.
 enable its installed hotel extension. `HOTEL_BROWSER_UPDATE_REQUIRED` means Reload
 that extension. `HOTEL_BROWSER_PERMISSION_REQUIRED` means grant the requested site
 access. Keep Chrome running. Do not fall back to a managed browser after an access
-refusal. Ordinary-extension Keychain recovery and hotel search parsing are still
-unfinished; account verification alone does not establish rate retrieval.
+refusal. Ordinary-extension Keychain recovery remains unfinished. Hilton native price
+search is implemented, but account verification alone does not establish live
+price retrieval.
 
 ## Managed session and Keychain setup
 
@@ -140,10 +142,10 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
 
 This interface reports partial failures; it does not mean all listed providers
 already return rates. IHG currently supports one room, 1–4 adults, no children and
-USD, including native Points & Cash splits when returned. Hilton/Marriott rate
-retrieval is unfinished. Multi-room, children and certificate requests return
-explicit unsupported/deferred outcomes until native provider coverage is
-implemented. Do not multiply a one-room quote.
+USD, including native Points & Cash splits when returned. Hilton native pricing accepts adult-room tuples and requested currency, and
+returns an all-room total only when its native response confirms every selected
+room. Its live acceptance is pending; children are unsupported. Marriott pricing
+remains unfinished. Certificates are deferred. Do not multiply a one-room quote.
 
 - `--rooms 2 --adults 2` means **two adults per room**. For unequal rooms use
   `--room-adults 2,1`; `--child-ages '[[7],[]]'` supplies ages per room.
@@ -162,7 +164,8 @@ implemented. Do not multiply a one-room quote.
   Additional reward-stay cash fees remain unverified, so a hard cash budget cannot
   qualify these offers. Preserve the offered splits; do not rank their cash
   components as though they were cash-only stay prices.
-- `--scan-limit` bounds hotel pricing (default 10, maximum 30); `--limit` bounds
+- `--scan-limit` bounds hotel pricing (IHG default 10/max 30; Hilton default 3,
+  at most 10 and possibly fewer to fit its reported request budget); `--limit` bounds
   displayed eligible hotels (default 3, maximum 10). Price ranking is only within
   the priced set. `--room-limit` bounds displayed room types (default 3, maximum 10).
 - `--name` and `--brand` filter hotel candidates before pricing. Use the actual
@@ -173,7 +176,8 @@ implemented. Do not multiply a one-room quote.
   per-provider/per-stay outcomes.
 
 The comparison stops later stays for a source/profile after an access, account or
-setup failure. Do not manually repeat those blocked attempts or count them as
+setup failure. Hilton stops later stays after any failure to avoid repeating a
+lengthy failed browser operation. Do not manually repeat those blocked attempts or count them as
 no availability. Read the normal actionable error, complete necessary setup, then
 repeat the original request. Provider parser gaps remain gaps, not login requests.
 
@@ -199,6 +203,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
+`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r2 and
 `docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1, with Hilton account recovery revision3.4D-Hilton-missing-session-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
@@ -225,8 +230,10 @@ initial attachment required password entry is not yet established. Longer-term
 session renewal and ordinary-extension Keychain recovery remain unverified. An
 earlier managed-browser reopen received HTTP 403; do not switch modes or repeat
 its unconfirmed password attempt blindly. Dated availability also returned access
-denial. Public directory “from” prices are not dated quotes; dated hotel/room/rate/
-points/fee parsing is unfinished.
+denial. Public directory “from” prices are not dated quotes; the new native room-price implementation has not yet returned live quotes. Its
+first ordinary search reported missing saved session information before pricing.
+Use the normal session guidance; do not treat missing session data as unavailable
+rooms or a rejected password.
 
 Marriott: authentication implementation has passed fixture tests and independent
 review. Its single saved-password attempt was unconfirmed and reopening stayed

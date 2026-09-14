@@ -54,7 +54,7 @@ test('comparison preserves sequential per-stay failures and exact attempted date
  const events:string[]=[];let active=0;
  const result=await compareHotels(request,{},async q=>{
   assert.equal(active++,0);events.push(`${q.source}:${q.checkIn}`);await Promise.resolve();active--;
-  if(q.source==='hilton')throw new HotelError('NETWORK_ERROR');
+  if(q.source==='marriott')throw new HotelError('NETWORK_ERROR');
   return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'No priced quotes in this synthetic regression.'};
  });
  assert.equal(result.outcomes.length,9);assert.equal(result.outcomes.filter(outcome=>outcome.status==='error').length,3);
@@ -64,7 +64,7 @@ test('comparison preserves sequential per-stay failures and exact attempted date
 
 test('terminal access failure stops later provider dates while other providers continue',async()=>{
  const request:HotelComparisonRequest={targets:[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:query.payments,stays:{arrivalFrom:'2099-11-23',arrivalThrough:'2099-11-25',nights:2}};
- for(const code of ['ACCESS_DENIED','SIGNED_OUT','LOGIN_UNCONFIRMED','IDENTITY_UNVERIFIED','PROFILE_BUSY','HOTEL_BROWSER_CONNECTION_REQUIRED','LOGIN_CANCELLED','PRICING_UNAVAILABLE'] as const){
+ for(const code of ['NETWORK_ERROR','SITE_CHANGED','ACCESS_DENIED','SIGNED_OUT','LOGIN_UNCONFIRMED','IDENTITY_UNVERIFIED','PROFILE_BUSY','HOTEL_BROWSER_CONNECTION_REQUIRED','LOGIN_CANCELLED','PRICING_UNAVAILABLE'] as const){
   let hiltonCalls=0;
   const result=await compareHotels(request,{},async q=>{
    if(q.source==='hilton'){hiltonCalls++;throw new HotelError(code);}
@@ -77,4 +77,10 @@ test('terminal access failure stops later provider dates while other providers c
  }
  const allStopped=await compareHotels(request,{},async()=>{throw new HotelError('ACCESS_DENIED');});
  assert.equal(allStopped.attemptedStays.length,1);assert.equal(allStopped.plannedStays.length,3);
+});
+
+test('Hilton native boundary accepts adult-room and mixed requests but rejects children before host work',async()=>{
+ const hilton:HotelQuery={...query,source:'hilton',occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash_points'],currency:'EUR'};
+ assert.doesNotThrow(()=>assertProviderQuerySupported(hilton));
+ await assert.rejects(searchHotels({...hilton,occupancy:[{adults:1,childAges:[7]}]}),{code:'OCCUPANCY_UNSUPPORTED',step:'hilton-child-pricing-unverified'});
 });

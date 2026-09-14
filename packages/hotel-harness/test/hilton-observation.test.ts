@@ -21,7 +21,7 @@ function fixture(t:TestContext){
  const {source,profile,stay}=observationRequest,events:string[]=[];
  let request:HiltonObservationRequest|undefined;
  const hooks={observe:async(value:HiltonObservationRequest,_signal:AbortSignal):Promise<HiltonObservationResult>=>({...observationResult(),stay:value.stay,proof:value.expected}),close:async()=>{}};
- const host:HotelHost={discover:async()=>{throw Error('Must not discover entries');},wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not attach or check');},observe:async(value,signal)=>{events.push('observe');request=value;return hooks.observe(value,signal);},close:async()=>{events.push('close');await hooks.close();}};
+ const host:HotelHost={search:async()=>{throw Error("Fixture must not request hotel prices");},discover:async()=>{throw Error('Must not discover entries');},wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not attach or check');},observe:async(value,signal)=>{events.push('observe');request=value;return hooks.observe(value,signal);},close:async()=>{events.push('close');await hooks.close();}};
  const hostFactory:typeof createHotelHost=async()=>{events.push('host');return host;};
  const run=(signal=new AbortController().signal)=>observeHiltonSearch(source,profile,stay,{sessions,signal,hostFactory});
  const prepare=(bound=true)=>{

@@ -26,7 +26,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
   if(blocked){outcomes.push({query,status:'not-run',reason:{code:blocked.code,message:blocked.message},blockedBy:{checkIn:blocked.checkIn,checkOut:blocked.checkOut}});continue;}
   attempted.set(query.checkIn+'/'+query.checkOut,{checkIn:query.checkIn,checkOut:query.checkOut});
   try{outcomes.push({query,status:'success',result:await search(query,{...request.criteria,...options})});}
-  catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',error:{code:safe.code,message:safe.message,step:safe.step}});if(!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
+  catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',error:{code:safe.code,message:safe.message,step:safe.step}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
  }
  return {version:1,capturedAt:new Date().toISOString(),request,plannedStays,attemptedStays:[...attempted.values()],outcomes,coverage:`Planned ${plannedStays.length} exact stay(s) across ${request.targets.length} provider(s); attempted ${outcomes.filter(outcome=>outcome.status!=='not-run').length} provider/stay operations. ${outcomes.filter(outcome=>outcome.status==='not-run').length} operations were not run after a terminal provider failure; no dates were sampled. Prices cover only each provider's priced set; errors do not establish no availability. Points remain in their own loyalty program units.`};
 }

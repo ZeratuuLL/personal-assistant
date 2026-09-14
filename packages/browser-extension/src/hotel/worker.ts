@@ -1,3 +1,5 @@
+import {validHiltonPriceRequest,priceResultMatchesRequest} from './price-protocol.js';
+import {performHiltonPriceSearch,emptyPriceResult} from './price-flow.js';
 import {validDiscoveryRequest,discoveryMatchesRequest} from './discovery-protocol.js';
 import {performHotelDiscovery,emptyDiscovery} from './discovery-flow.js';
 import {validObservationRequest,observationMatchesRequest} from './observation-protocol.js';
@@ -34,13 +36,14 @@ function connect():void{
   if(!ready)return;
   if(exactKeys(message,['type'])&&message.type==='ping'){current.send(JSON.stringify({type:'pong'}));return;}
   if(exactKeys(message,['type','id'])&&message.type==='hotel-cancel'&&message.id===active?.id){active?.controller.abort();return;}
-  if(!exactKeys(message,['type','id','request'])||message.type!=='hotel-command'||typeof message.id!=='string'||!/^[a-f0-9]{32}$/.test(message.id)||(!validHotelRequest(message.request)&&!validObservationRequest(message.request)&&!validDiscoveryRequest(message.request)))return;
+  if(!exactKeys(message,['type','id','request'])||message.type!=='hotel-command'||typeof message.id!=='string'||!/^[a-f0-9]{32}$/.test(message.id)||(!validHotelRequest(message.request)&&!validObservationRequest(message.request)&&!validDiscoveryRequest(message.request)&&!validHiltonPriceRequest(message.request)))return;
   const {id,request}=message;const scope={source:request.source,profile:request.profile};
   // Do not let a second request claim the current operation's cleanup state.
-  if(active){current.send(JSON.stringify({type:'hotel-result',id,...scope,result:validDiscoveryRequest(request)?emptyDiscovery(request,'browser-required'):validObservationRequest(request)?emptyObservation(request,'browser-required'):{status:'browser-required'},cleanupComplete:false}));return;}
+  if(active){current.send(JSON.stringify({type:'hotel-result',id,...scope,result:validHiltonPriceRequest(request)?emptyPriceResult(request,'browser-required'):validDiscoveryRequest(request)?emptyDiscovery(request,'browser-required'):validObservationRequest(request)?emptyObservation(request,'browser-required'):{status:'browser-required'},cleanupComplete:false}));return;}
   const operation={id,controller:new AbortController()};active=operation;badge('RUN');
   try{
-   const outcome=validDiscoveryRequest(request)?await performHotelDiscovery(request,chrome,operation.controller.signal):validObservationRequest(request)?await performHiltonObservation(request,chrome,operation.controller.signal):await performHotelAccount(request,chrome,operation.controller.signal,event=>{if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');current.send(JSON.stringify({type:'hotel-progress',id,...scope,event}));badge('USER');});
+   const outcome=validHiltonPriceRequest(request)?await performHiltonPriceSearch(request,chrome,operation.controller.signal):validDiscoveryRequest(request)?await performHotelDiscovery(request,chrome,operation.controller.signal):validObservationRequest(request)?await performHiltonObservation(request,chrome,operation.controller.signal):await performHotelAccount(request,chrome,operation.controller.signal,event=>{if(socket!==current||current.readyState!==WebSocket.OPEN)throw new Error('disconnected');current.send(JSON.stringify({type:'hotel-progress',id,...scope,event}));badge('USER');});
+   if(validHiltonPriceRequest(request)&&!priceResultMatchesRequest(outcome.result,request))outcome.result=emptyPriceResult(request,'site-changed');
    if(validDiscoveryRequest(request)&&!discoveryMatchesRequest(outcome.result,request))outcome.result=emptyDiscovery(request,'site-changed');
    if(validObservationRequest(request)&&!observationMatchesRequest(outcome.result,request))outcome.result=emptyObservation(request,'site-changed');
    if(socket===current&&current.readyState===WebSocket.OPEN)current.send(JSON.stringify({type:'hotel-result',id,...scope,...outcome}));

@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {performHiltonPriceSearch,hiltonPriceURLMatches} from '../src/hotel/price-flow.js';
+import {hotelAccountProof} from '../src/hotel/proof.js';
+import {priceResultMatchesRequest,type HiltonPriceRequest} from '../src/hotel/price-protocol.js';
+const member='1234567890',expected=await hotelAccountProof('a'.repeat(64),member);
+const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'search-prices-v1',expected,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
+function native(code='MIABVHX'){
+ return {status:'partial',phase:'completed',requestCount:3,cacheOrigin:'existing',quotes:[{payment:'cash',strategy:'cash-refundable',ctyhocn:code,checkIn:request.query.checkIn,checkOut:request.query.checkOut,occupancy:request.query.occupancy,scope:'all_rooms_stay',rooms:[{roomTypeCode:'K1',roomTypeName:'King room',ratePlanCode:'FLEX',ratePlanName:'Flexible',adults:1,childAges:[]}],cash:{currency:'USD',totalMinor:45678,totalMajor:456.78,currencyExponent:2,taxes:56.78,serviceCharges:0,mandatoryFees:'unverified',serviceChargeDetails:[]},points:0,cancellation:{refundable:true,descriptions:['Cancel before the stated deadline.']}}],coverage:[{strategy:'cash-refundable',status:'quoted'},{strategy:'cash-nonrefundable',status:'unverified'}]};
+}
+function fixture({initial=member,final=member,nativeStatus='partial',wrongCode=false,catalogStatus='ok',navigated=false,permission=true,canonicalize=false}={}){
+ let next=2,doc=0,booked=false;const rows=new Map<number,any>([[1,{id:1,windowId:7,url:'https://example.com/'}]]),navigation:string[]=[],removed:number[]=[];
+ const api:any={permissions:{contains:async()=>permission},windows:{getAll:async()=>[{id:7,type:'normal'}],update:async()=>{throw Error('focus forbidden');}},
+ tabs:{onCreated:{addListener(){},removeListener(){}},create:async(o:any)=>{assert.equal(o.active,false);const t={id:next++,windowId:7,url:o.url};rows.set(t.id,t);return t;},
+ update:async(id:number,o:any)=>{assert.notEqual(id,1);assert.equal(o.active,undefined);navigation.push(o.url);if(o.url.includes('/book/reservation/rooms/'))booked=true;const t={...rows.get(id),url:canonicalize&&o.url.includes('hilton.com/en/')?o.url+(o.url.includes('?')?'&':'?')+'placeId=native':o.url};rows.set(id,t);doc++;return t;},query:async()=>[...rows.values()],get:async(id:number)=>rows.get(id),remove:async(id:number)=>{assert.notEqual(id,1);removed.push(id);rows.delete(id);}},
+ scripting:{executeScript:async(o:any)=>{
+  const current='doc'+doc;if(o.target.documentIds)assert.deepEqual(o.target.documentIds,[current]);
+  if(o.func.name==='hiltonDocument')return [{documentId:current,result:'ready'}];
+  if(o.func.name==='hiltonPage')return [{documentId:current,result:{state:'authenticated',identity:booked?final:initial}}];
+  if(o.func.name==='hiltonCatalogPage')return [{documentId:current,result:{status:catalogStatus,resolvedDestination:catalogStatus==='ok'?'Miami, Florida, USA':null,bounded:true,hotels:catalogStatus==='ok'?[{code:'MIABVHX',name:'Hampton Miami',brand:'Hampton',address:'Miami, FL',open:true,reservationEnabled:true}]:[]}}];
+  if(o.func.name==='hiltonNativePrices'){
+   const result=native(wrongCode?'OTHERHX':'MIABVHX');result.status=nativeStatus;
+   if(!['partial','complete','timeout'].includes(nativeStatus)){result.quotes=[];result.coverage=[];result.phase='shop-availability';}
+   if(navigated){const tab=rows.get(o.target.tabId);tab.url='https://example.com/changed';}
+   return [{documentId:current,result}];
+  }throw Error('Unexpected page function '+o.func.name);
+ }},runtime:{id:'fixture',getURL:(p:string)=>'chrome-extension://fixture/'+p,onMessage:{addListener(){},removeListener(){}}}};
+ return {api,rows,navigation,removed};
+}
+test('normal price flow keeps one inactive owned tab and binds final quotes',async()=>{
+ const f=fixture(),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+ assert.equal(o.result.status,'partial');assert.equal(o.cleanupComplete,true);assert.equal(o.result.hotels[0]?.prices.quotes[0]?.cash.totalMinor,45678);
+ assert.equal(priceResultMatchesRequest(o.result,request),true);assert.deepEqual(f.removed,[2]);assert.equal(f.rows.size,1);
+ assert.equal(f.navigation.length,4);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,1);
+});
+test('initial account mismatch performs no catalog/price requests',async()=>{const f=fixture({initial:'9999999999'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'identity-mismatch');assert.equal(o.result.hotels.length,0);assert.equal(f.navigation.length,1);assert.deepEqual(f.removed,[2]);});
+test('final account mismatch discards every price',async()=>{const f=fixture({final:'9999999999'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'identity-mismatch');assert.equal(o.result.phase,'final-account');assert.equal(o.result.hotels.length,0);assert.deepEqual(f.removed,[2]);});
+for(const status of ['access-denied','rate-limited','challenge','account-changed','query-unverified'])test('native '+status+' stops without a return-home request',async()=>{
+ const f=fixture({nativeStatus:status}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.hotels.length,0);assert.equal(f.navigation.length,3);assert.equal(o.cleanupComplete,true);assert.equal(o.result.nativeFailure?.status,status);assert.equal(priceResultMatchesRequest(o.result,request),true);
+});
+test('wrong property response cannot enter returned quotes',async()=>{const f=fixture({wrongCode:true}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'site-changed');assert.equal(o.result.hotels.length,0);});
+test('navigation during native request invalidates it',async()=>{const f=fixture({navigated:true}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'site-changed');assert.equal(o.result.hotels.length,0);assert.deepEqual(f.removed,[2]);});
+test('permission failure opens no tab',async()=>{const f=fixture({permission:false}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'permission-required');assert.equal(f.navigation.length,0);assert.equal(f.rows.size,1);});
+test('catalog refusal stops before booking',async()=>{const f=fixture({catalogStatus:'access-denied'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'access-denied');assert.equal(f.navigation.length,2);assert.equal(o.result.hotels.length,0);});
+test('invalid request never initializes browser',async()=>{const f=fixture();await assert.rejects(performHiltonPriceSearch({...request,query:{...request.query,destination:''}},f.api,new AbortController().signal));assert.equal(f.navigation.length,0);});
+
+test('native URL canonicalization preserves one pinned document and requested search/booking params',async()=>{
+ const f=fixture({canonicalize:true}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+ assert.equal(o.result.status,'partial');assert.equal(o.result.hotels.length,1);assert.deepEqual(f.removed,[2]);
+});
+test('URL subset matching rejects changed or duplicated requested fields and other origins/paths',()=>{
+ const search='https://www.hilton.com/en/search/?query=Miami';
+ assert.equal(hiltonPriceURLMatches(search+'&placeId=123&numRooms=1',search),true);
+ for(const actual of [search+'&query=Miami',search.replace('Miami','Paris'),search.replace('www.hilton.com','example.com'),search.replace('/search/','/book/')])assert.equal(hiltonPriceURLMatches(actual,search),false);
+ const booking='https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=MIABVHX&arrivalDate=2026-11-23&departureDate=2026-11-26&room1NumAdults=2&room2NumAdults=1&displayCurrency=USD';
+ assert.equal(hiltonPriceURLMatches(booking+'&flow=rooms',booking),true);
+ for(const key of ['ctyhocn','arrivalDate','departureDate','room1NumAdults','room2NumAdults','displayCurrency']){const u=new URL(booking);u.searchParams.append(key,u.searchParams.get(key)!);assert.equal(hiltonPriceURLMatches(u.href,booking),false);}
+});
+
+test('account stages are fixed failure diagnostics only for account phases',async()=>{
+ const f=fixture(),{result}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+ assert.equal(priceResultMatchesRequest({...result,accountStage:'document-changing'},request),false);
+ const fail={...result,status:'timeout',hotels:[],catalogCount:0,plannedHotels:0,requestCount:0,resolvedDestination:null,phase:'initial-account',accountStage:'document-changing'};
+ assert.equal(priceResultMatchesRequest(fail,request),true);
+ assert.equal(priceResultMatchesRequest({...fail,accountStage:'private-value'},request),false);
+ assert.equal(priceResultMatchesRequest({...fail,phase:'pricing'},request),false);
+});

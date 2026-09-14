@@ -21,3 +21,30 @@ Verification: serialized page tests for exact request construction, same-origin/
 Recovery: retain installed original bytes/modes for temporary test, use writeFile preserving0600, restore and verify production hello plus scoped audit; avoid old copyFile mode regression. Source stays isolated in hotel feature worktree. No personal config committed. If native API refuses, stop and surface that evidence rather than fabricate success or repeatedly launch browsers.
 
 Critique resolution: Claude required selection-subset collection, positive allowlists, explicit cache origin, home-binding versus request-continuity distinction, absent APP_VER fallback, no guessed getRateDetails, no child-guarantee inheritance and no invented deadline. Codex accepted these and corrected the strategy-aware request budget and removed immediate query fallback; Claude explicitly aligned r2. PAM uses returned positional indexes, not an invented cash/award rate pairing. Runtime APP_VER and booking app-ID remain unobserved; no copied app-ID/header is required. Remaining empirical questions are successful native totals, fee reconciliation and multiroom/PAM responses. Single-room cash/points can land internally first while multi-room/mixed remain explicit unverified, but must not be called full feature complete.
+
+
+Implementation checkpoint (r2, September14): native reader, catalog, protocol10,
+normal service, cache and normalized rendering are implemented; Hotels0.1.10 is
+active on the test device. Query review corrected absent special-rate fields and
+confidential cash handling. Flow review corrected native URL canonicalization,
+made capabilities explicit, and stopped later Hilton stays after any failure.
+Claude accepted the native adult-room/currency boundary; obsolete UI-control
+restrictions do not apply to native tuple validation. Account-stage diagnostics
+are fixed enums confined to failed initial/final account phases.
+
+Regression evidence: integrated hotel suite276 passed/3 optional skipped; new
+host-price scope/cleanup checks passed; service/cache suite13 passed; native
+reader21 serialized tests passed; flow16 passed. These are fixtures, not live
+price acceptance. First fixed-hotel smoke timed out during initial account proof,
+with owned cleanup and temporary extension restoration verified. The subsequent
+ordinary search identified native-session-missing before any pricing request.
+It now returns actionable HOTEL_SESSION_UNAVAILABLE instead of NETWORK_ERROR.
+No Hilton live quote, multiroom, currency or PAM success is claimed. Fresh
+consumer pricing and the four-provider comparison remain outstanding.
+
+IHG follow-up: normal saved-credential recovery succeeded without human help.
+Public room-selection code proves that final multiroom Select creates/updates a
+server cart before opening payment. No such write was made. Multiroom totals and
+cart hold semantics remain unverified; the one-room guard remains appropriate.
+Marriott/Hyatt extension permission checks still return permission-required on
+the test device; no provider tabs were opened by those checks.

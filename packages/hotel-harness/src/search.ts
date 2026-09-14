@@ -1,3 +1,4 @@
+import {searchHiltonOrdinary} from './hilton-native-search.js';
 import {resolveBackground} from './browser.js';
 import {hotelBinding,hotelBrowser,verifyHotelAccount,bindingProvenance} from './account.js';
 import {withHotelRecovery} from './recovery.js';
@@ -224,6 +225,7 @@ export function renderHotels(result: HotelResult, filters: {name?:string;brand?:
 
 export async function searchHotels(query:HotelQuery,options:Parameters<typeof searchHotelsOnce>[1]={}):Promise<HotelResult>{
  validateQuery(query);validateCriteria(options);
+ if(query.source==='hilton')return searchHiltonOrdinary(query,options);
  if(!searchImplemented[query.source])throw new HotelError('PRICING_UNAVAILABLE',query.source+'-search-unimplemented');
  assertProviderQuerySupported(query);
  // Explicit service dispatch: configured ordinary-browser searches must never

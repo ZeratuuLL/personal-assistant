@@ -437,3 +437,20 @@ test('a discovery result cannot accept a bound account proof',testOptions,async 
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:{...emptyDiscovery(request,'permission-required'),proof},cleanupComplete:true});
  await rejected(answer,'invalid-response');
 });
+
+test('price results require exact query, account, bounded fields and owned cleanup',testOptions,async t=>{
+ const {emptyPriceResult}=await import('../src/hotel/price-flow.js');
+ const request={source:'hilton',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:null} as const;
+ for(const scenario of ['success','query','proof','private-field','cleanup','account-result'] as const)await t.test(scenario,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client);
+  const input=structuredClone(request) as unknown as import('../src/hotel/price-protocol.js').HiltonPriceRequest;
+  const answer=host.search(input,signal(),2000);void answer.catch(()=>{});const sent=await incoming;
+  assert.deepEqual(sent.request,input);await rejected(host.run(check,signal()),'busy');
+  const value:any=emptyPriceResult(input,'complete','completed');value.resolvedDestination='Miami, Florida, USA';
+  if(scenario==='query')value.query={...value.query,destination:'Paris'};
+  if(scenario==='proof')value.proof={...proof,identityDigest:'f'.repeat(64)};
+  if(scenario==='private-field')value.rawGuest={secret:'synthetic'};
+  send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:scenario==='account-result'?checked:value,cleanupComplete:scenario!=='cleanup'});
+  if(scenario==='success')assert.deepEqual(await answer,value);else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
+ });
+});
