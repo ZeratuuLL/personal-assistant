@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const scopes = [
@@ -54,7 +54,14 @@ export function configurationDirectory() {
     existing = dirname(existing);
   }
   let current = realpathSync(existing);
+  const resolvedDirectory = resolve(current, relative(existing, directory));
+  const home = realpathSync(homedir());
+  const homeRelative = relative(home, resolvedDirectory);
+  const underHome = homeRelative === '' || (!isAbsolute(homeRelative) && homeRelative !== '..' && !homeRelative.startsWith(`..${sep}`));
   while (true) {
+    // A home dotfiles repository is not a project checkout. Resolved nested
+    // checkouts must still be checked before reaching this boundary.
+    if (underHome && current === home) break;
     if (lstatSync(join(current, '.git'), {throwIfNoEntry: false}))
       throw new Error('GOOGLE_DEVICE_STORAGE: Saved Google credentials must live outside Git checkouts. Preserve existing files and choose a device directory.');
     const parent = dirname(current);

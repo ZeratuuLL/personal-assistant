@@ -96,6 +96,42 @@ test('unsafe config override blocks the actual launcher before any provider call
   assert.deepEqual(f.calls(),[]);
 });
 
+test('resolved home bounds the checkout guard while nested and outside repositories remain blocked', t => {
+  const root = mkdtempSync(join(tmpdir(), 'gws-home-boundary-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const home = join(root, 'home');
+  mkdirSync(home);
+  mkdirSync(join(home, '.git'));
+  // Neither a dotfiles checkout nor a repository above home disqualifies a
+  // device directory. The same ancestor outside home must still be rejected.
+  mkdirSync(join(root, '.git'));
+  const homeLink = join(root, 'home-link');
+  symlinkSync(home, homeLink);
+  const project = join(home, 'project');
+  mkdirSync(project);
+  writeFileSync(join(project, '.git'), 'gitdir: fixture');
+  const projectLink = join(home, 'project-link');
+  symlinkSync(project, projectLink);
+  const outsideLink = join(home, 'outside-link');
+  symlinkSync(root, outsideLink);
+
+  for (const homePath of [home, homeLink]) {
+    for (const target of [join(home, '.config', 'gws'), join(homeLink, '.config', 'gws')]) {
+      const f = fixture(t);
+      const result = f.run(['auth', 'status'], {...process.env, HOME: homePath, GOOGLE_WORKSPACE_CLI_CONFIG_DIR: target});
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(f.calls(), [['auth', 'status']]);
+    }
+    for (const target of [join(project, 'gws'), join(projectLink, 'gws'), join(root, 'outside', 'gws'), join(outsideLink, 'gws')]) {
+      const f = fixture(t);
+      const result = f.run(['auth', 'status'], {...process.env, HOME: homePath, GOOGLE_WORKSPACE_CLI_CONFIG_DIR: target});
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /GOOGLE_DEVICE_STORAGE/);
+      assert.deepEqual(f.calls(), []);
+    }
+  }
+});
+
 test('ready launcher executes the original command exactly once with intact arguments', t => {
   const f = fixture(t);
   const args = ['gmail', 'users', 'messages', 'list', '--params', '{"q":"subject:hello $(echo unsafe)"}'];

@@ -28,6 +28,32 @@ export async function setupCredentials({root, node, run, readIdentity}) {
   ]);
 }
 
+export async function installRepository({root, node, run, credentials, readIdentity}) {
+  await run('Install JavaScript dependencies', 'npm', ['ci']);
+  await run('Install Python environment with uv', 'uv', ['sync','--frozen']);
+  await run('Build browser extension', node, [path.join(root, 'packages/browser-extension/build.mjs')]);
+  if (credentials) {
+    console.log('First device setup may require macOS approval for “Personal Assistant Local Code Signing”. Enter any Mac password only in the macOS dialog.');
+    await setupCredentials({root, node, run, readIdentity});
+  }
+}
+
+export function assessConnectionPreparation(result) {
+  const unresolved = {status:'error', message:'Could not check saved Slack state. Run ./bin/device-state migrate-slack to resolve the connection.'};
+  try {
+    const value = JSON.parse(result.stdout);
+    if (value?.status === 'complete' && result.status === 0) return {status:'complete'};
+    if (((value?.status === 'busy' && result.status === 2) || (value?.status === 'error' && result.status === 1)) &&
+        typeof value.message === 'string' && value.message.trim() && value.message.length <= 4096 &&
+        !/[\u0000-\u001f\u007f]/.test(value.message)) {
+      // Only this helper's typed, sanitized message is safe for the terminal.
+      // Unknown output and all installation logs stay in the private log.
+      return {status:value.status, message:value.message};
+    }
+  } catch {}
+  return unresolved;
+}
+
 async function main(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
     console.log('Repository setup: npm run setup [-- --credentials]\nInstalls npm and uv dependencies and builds the browser extension. --credentials also validates and installs macOS Keychain support.\nAirline credential enrollment is a separate native step with explicit source/profile.');
@@ -59,21 +85,30 @@ async function main(argv) {
   };
   process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
   const env = {PATH:process.env.PATH ?? '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin', HOME:home, LANG:'en_US.UTF-8', TMPDIR:os.tmpdir()};
-  const run = async (label, file, args) => {
+  const run = async (label, file, args, {capture = false} = {}) => {
     if (interrupted) throw new Error('Setup cancelled');
     console.log(label + '…');
     fs.writeSync(log, '\n' + label + '\n');
-    await new Promise((resolve, reject) => {
-      const child = spawn(file, args, {cwd:repository, env, stdio:['ignore',log,log]});
+    return await new Promise((resolve, reject) => {
+      const child = spawn(file, args, {cwd:repository, env, stdio:['ignore',capture ? 'pipe' : log,log]});
       current = child;
+      const chunks = [];
+      let bytes = 0;
+      child.stdout?.on('data', chunk => {
+        fs.writeSync(log, chunk);
+        bytes += chunk.length;
+        if (bytes <= 65_536) chunks.push(chunk);
+      });
       child.once('error', () => reject(new Error(label)));
       child.once('close', code => {
         current = undefined;
         clearTimeout(killTimer); killTimer = undefined;
-        code === 0 && !interrupted ? resolve() : reject(new Error(label));
+        if (capture && !interrupted) resolve({status:code, stdout:bytes <= 65_536 ? Buffer.concat(chunks).toString('utf8') : undefined});
+        else code === 0 && !interrupted ? resolve() : reject(new Error(label));
       });
     });
   };
+  let installationComplete = false;
   try {
     // Check prerequisites before changing local environments or Keychain state.
     await run('Check uv', 'uv', ['--version']);
@@ -81,24 +116,30 @@ async function main(argv) {
       await run('Check Swift build tools', '/usr/bin/xcrun', ['--find','swiftc']);
       if (!fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')) throw new Error('Google Chrome is required');
     }
-    await run('Install JavaScript dependencies', 'npm', ['ci']);
-    await run('Install Python environment with uv', 'uv', ['sync','--frozen']);
-    await run('Prepare device-local saved connections', 'uv', ['run','--frozen','python','-m','packages.device_state.cli','migrate-slack']);
-    await run('Build browser extension', node, [path.join(repository, 'packages/browser-extension/build.mjs')]);
-    if (credentials) {
-      console.log('First device setup may require macOS approval for “Personal Assistant Local Code Signing”. Enter any Mac password only in the macOS dialog.');
-      await setupCredentials({root:repository, node, run, readIdentity:() => {
-        const file = path.join(home,'Library','Application Support','Personal Assistant','signing-identity.json');
-        const stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw new Error('Invalid signing identity file');
-        return JSON.parse(fs.readFileSync(file,'utf8'));
-      }});
+    await installRepository({root:repository, node, run, credentials, readIdentity:() => {
+      const file = path.join(home,'Library','Application Support','Personal Assistant','signing-identity.json');
+      const stat = fs.lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw new Error('Invalid signing identity file');
+      return JSON.parse(fs.readFileSync(file,'utf8'));
+    }});
+    installationComplete = true;
+    const connection = assessConnectionPreparation(await run('Prepare device-local saved connections',
+      path.join(repository, 'bin/device-state'), ['migrate-slack'], {capture:true}));
+    if (connection.status === 'error') {
+      console.error('Installation finished, but the Slack connection remains unresolved. ' + connection.message);
+      console.log('Setup log: ' + logPath);
+      return 1;
     }
-    console.log(credentials ? 'Repository and Keychain support are ready. Airline enrollment and login verification are separate.' : 'Repository dependencies are ready.');
+    console.log(credentials ? 'Repository and Keychain support installation is complete. Airline enrollment and login verification are separate.' : 'Repository installation is complete.');
+    if (connection.status === 'busy') {
+      console.log('Slack connection checking is deferred. ' + connection.message + ' Retry ./bin/device-state migrate-slack when the other operation finishes.');
+    } else console.log('Saved Slack state is prepared.');
     console.log('Setup log: ' + logPath);
     return 0;
   } catch {
-    console.error((interrupted ? 'Setup cancelled.' : 'Setup did not complete.') + ' Details saved at ' + logPath);
+    const message = installationComplete ? 'Installation finished, but the Slack connection remains unresolved. Retry ./bin/device-state migrate-slack.' :
+      interrupted ? 'Setup cancelled.' : 'Setup did not complete.';
+    console.error(message + ' Details saved at ' + logPath);
     return 1;
   } finally {
     fs.closeSync(log); clearTimeout(killTimer);

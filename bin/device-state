@@ -5,5 +5,5 @@ if ! command -v uv >/dev/null 2>&1; then
   echo 'Device storage setup needs uv. Install uv, then retry.' >&2
   exit 1
 fi
-cd "$repo_dir"
+export PYTHONPATH="$repo_dir${PYTHONPATH:+:$PYTHONPATH}"
 exec uv run --frozen --project "$repo_dir" python -m packages.device_state.cli "$@"
