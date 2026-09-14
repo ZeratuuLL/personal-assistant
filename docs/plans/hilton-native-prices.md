@@ -390,7 +390,7 @@ Miami, November23–26, two adult rooms with counts2 and1. It returned the same
 USD1192.66 native all-room cash quote; diagnostic categories were cancellation
 for refundable cash, room-selection for points, base-award-unverified for mixed.
 No human intervention or extra provider probe occurred. This verifies diagnostics,
-not missing reward prices. R5's bounded evidence remains under implementation.
+not missing reward prices. R5's bounded evidence is implemented; its live result is recorded below.
 
 An independent flexible-date/hard-budget consumer used one ordinary comparison
 for November25–29 arrivals, two nights, no Friday/Saturday nights, two adults,
@@ -406,3 +406,27 @@ Known-tax rendering is implemented: the38 affected IHG/Hilton/offer tests and
 npm run check pass. Included tax details appear without changing the total or
 promoting unknown mandatory fees; live display verification accompanies r5's next
 ordinary request. No browser/credential/protocol change belongs to this render fix.
+
+
+R5 implementation and live verification (September14): collector/types/validator
+changes passed178 focused native/flow/protocol/cache/host tests and typecheck.
+Claude reviewed the actual changes against r5 and approved them. Hotels extension
+0.1.14 was installed and activated without changing protocol11, account bindings,
+connection settings or the shared credential worker/helper.
+
+A fresh consumer repeated the ordinary Miami Hampton two-room request with adult
+counts2 and1. It returned the native USD1192.66 nonrefundable cash total and
+USD137.20 in already-included taxes. No human intervention, extra browser probe
+or credential retry occurred. The saved bounded evidence shows identical room
+types in both award selections/responses, but the second room's selected rate
+LHHSRR was returned as LHHH1P; the first room's LHHRR2 rate remained unchanged.
+Refundable candidates had unknown individual guarantees; the final native quote
+explicitly returned nonRefundable=true and isAfterCxlDeadline=true. Those quotes
+remain unverified, and mixed was not requested because the base award was not
+verified. Neither missing reward support nor insufficient points is established
+by this evidence. Native request/selection sequencing remains under investigation.
+
+Known-tax display now also passed a fresh ordinary IHG cross-month cash request.
+The renderer lists included amenity fees, their taxes, city tax and sales tax
+without adding them again. This completes r5's diagnostic/display acceptance;
+it does not complete multiroom award/mixed pricing or the four-provider goal.

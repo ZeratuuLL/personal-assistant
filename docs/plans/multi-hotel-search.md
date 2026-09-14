@@ -2330,4 +2330,20 @@ December1 and a padded check-in. Then a fresh consumer repeats the ordinary
 cross-month search and reports genuine results or remaining failure. This small
 normalizer correction does not change the broader architecture or availability
 claims. Preserve the existing checkout and private profile; all code remains in
-the hotel feature worktree. Status: defect evidenced; fix and live retest pending.
+the hotel feature worktree. Status: fix implemented, reviewed and verified by a fresh live retest.
+
+
+Cross-month acceptance (September14): the day representation fix passed18 focused
+tests (two optional browser fixtures skipped), typecheck and Claude review. The
+first fresh consumer returned actual prices but exceeded the requested one-hotel
+scan and requested extra payment modes; it was not counted as scope acceptance.
+A second fresh consumer used the documented skill and exactly one ordinary search:
+IHG Miami, November29–December1,2026, two adults/one room, USD cash only, scan1,
+limit1 and refresh. It priced one of46 candidates with no human help or denied
+tool calls: Kimpton EPIC Hotel, 2 Double City View High Floor, USD1042.60
+nonrefundable or USD1250.85 refundable for both nights. Returned amenity feeUSD80,
+amenity taxesUSD10.40 and city/sales taxes were already included. The refundable
+rate's returned cancellation deadline was November26 at18:00 hotel local time.
+This verifies the cross-month representation correction and included-tax display;
+these are captured examples, not current booking guarantees or exhaustive ranking.
+IHG multiroom and Marriott/Hyatt dated pricing remain unverified.
