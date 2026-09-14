@@ -2195,3 +2195,14 @@ checks including disabled-date no-event/no-submit, background operation and owne
 cleanup. Install event repairs together with `3.5-Hilton-controls-r1`, then repeat
 one live developer observation. Any capture is bounded list evidence only; normal
 room totals, all four providers and multi-room acceptance remain required.
+
+Event repair validation: the revised fixed-function fixture failed against the
+pre-repair code because no suggestion was selected despite matching typed text.
+After the repair, all 33 focused diagnostic/event/protocol tests passed with zero
+skips; the packaged observer fixture passed in 10.5 seconds with zero skips.
+It asserts real suggestion/date selection, correct events, account checks, no
+extra submit, unchanged active tabs and owned cleanup. Claude reviewed the
+diagnostic plumbing and event implementation with no blockers; root inspected
+the subsequently integrated event-faithful fixtures (`52e00a6`) and their actual
+results. These are synthetic regression results, not live rate acceptance.
+The developer command now reports validated phase/control directly in its output.

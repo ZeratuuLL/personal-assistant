@@ -14,7 +14,7 @@ try{
  if(!stat.isDirectory()||stat.isSymbolicLink()||(process.getuid&&stat.uid!==process.getuid())||(stat.mode&0o077)!==0)throw new Error('private-output');
  const file=path.join(directory,'hilton-'+Date.now()+'-'+randomBytes(6).toString('hex')+'.json');
  fs.writeFileSync(file,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
- console.log(`Hilton developer evidence: ${result.outcome}. This is not a hotel quote.\nSanitized observation: ${file}`);
+ console.log(`Hilton developer evidence: ${result.outcome} at ${result.phase}${result.control?' ('+result.control+')':result.stage?' ('+result.stage+')':''}. This is not a hotel quote.\nSanitized observation: ${file}`);
  if(result.outcome!=='captured')process.exitCode=1;
 }catch(error){
  if(error instanceof HotelError||error instanceof HiltonObservationInputError)console.error(`${error.code}: ${error.message}`);

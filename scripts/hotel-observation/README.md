@@ -51,6 +51,10 @@ diagnostic field. Cleanup failure returns `cleanup-failed` at `cleanup`, retains
 any preceding account stage, and discards evidence. Successful capture uses
 `completed` with no account failure stage, after owned-tab cleanup succeeds.
 
+An interaction failure also includes a finite `control` identifier naming the failed
+search-form step; it contains no page text, form values or selectors. Cleanup
+failure retains that identifier. Successful capture has no failure identifier.
+
 `captured` means bounded developer evidence passed query/document/account checks
 and owned-tab cleanup; it does not prove successful hotel retrieval. Other outcomes
 exit nonzero. Unsupported transport or full navigation is capture-unavailable;
@@ -91,7 +95,7 @@ relevant public links and static script URLs, with no form values or account dat
 It performs no clicks, submissions, password actions or programmatic site requests.
 The browser's ordinary navigation still loads the provider's page resources.
 
-The installed Hotels bundle must support protocol 8. Marriott and Hyatt access is
+The installed Hotels bundle must support protocol 9. Marriott and Hyatt access is
 optional so updating the bundle preserves Hilton access. A `permission-required`
 result opens no provider tab. Grant the specific site through the installed Hotels
 extension icon's site-access popup, backed by packaged `sites.html` (Chrome displays its normal permission

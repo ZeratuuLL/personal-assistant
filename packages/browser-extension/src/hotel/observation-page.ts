@@ -179,7 +179,10 @@ export async function hiltonObservationPage(stay:HiltonObservationStay,member:st
   if(matches.length!==1)return result('interaction-unavailable');
   destination=full(matches[0]!);if(!safe(destination))return result('interaction-unavailable');
   control='destination-selection';
-  (matches[0]!.element as HTMLElement).click();await wait(()=>input.value===destination?true:undefined);
+  const selectedOption=matches[0]!.element as HTMLButtonElement;
+  if(!enabled(selectedOption))return result('interaction-unavailable');
+  selectedOption.dispatchEvent(new MouseEvent('mousedown',{bubbles:true,cancelable:true,button:0}));
+  await wait(()=>input.value===destination?true:undefined);
   control='dates-open';
   const toggle=await wait(()=>unique(elements('#shop-form-dates')) as HTMLButtonElement|undefined);if(!enabled(toggle))return result('interaction-unavailable');toggle.click();
   let calendarMoves=0;
@@ -197,7 +200,9 @@ export async function hiltonObservationPage(stay:HiltonObservationStay,member:st
     const next=button(forward?'Next Month':'Previous Month')??button(forward?'nextMonth':'previousMonth');if(!next||!enabled(next))return result('interaction-unavailable');next.click();calendarMoves++;
     await wait(()=>{const first=elements('button').find(element=>/^Choose .+ as your Check-(?:in|out) date\./.test(buttonLabel(element)));return first&&buttonLabel(first)!==old?true:undefined;},5000);
    }
-   if(!target||!enabled(target))return result('interaction-unavailable');target.click();
+   if(!target||!enabled(target))return result('interaction-unavailable');
+   // The native calendar selects on Enter; its click handler requires pointer coordinates.
+   target.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:'Enter',code:'Enter'}));
   }
   control='flexible-dates';
   const flexible=unique(elements('input[name="dates.datesFlex"]')) as HTMLInputElement|undefined;
@@ -224,7 +229,7 @@ export async function hiltonObservationPage(stay:HiltonObservationStay,member:st
   };
   window.addEventListener('pagehide',stop,{once:true});window.fetch=wrapper;
   if(window.fetch!==wrapper)return result('capture-unavailable');
-  guard();update.click(); // Exactly one native submission. There is no retry path.
+  guard();control=undefined;update.click(); // Form controls succeeded; later capture failures have no failed control.
   const timer=setTimeout(()=>{resolveCapture(result('capture-unavailable'));stop();},Math.max(1,Math.min(45000,deadline-Date.now())));timers.add(timer);
   const observed=await captured;guard();return observed;
  }catch(error){return result(caught(error));}
