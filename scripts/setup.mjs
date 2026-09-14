@@ -41,7 +41,8 @@ export async function installRepository({root, node, run, credentials, readIdent
 export function assessConnectionPreparation(result) {
   const unresolved = {status:'error', message:'Could not check saved Slack state. Run ./bin/device-state migrate-slack to resolve the connection.'};
   try {
-    const value = JSON.parse(result.stdout);
+    // The maintenance CLI writes successful results to stdout and errors to stderr.
+    const value = JSON.parse(result.status === 0 ? result.stdout : result.stderr);
     if (value?.status === 'complete' && result.status === 0) return {status:'complete'};
     if (((value?.status === 'busy' && result.status === 2) || (value?.status === 'error' && result.status === 1)) &&
         typeof value.message === 'string' && value.message.trim() && value.message.length <= 4096 &&
@@ -90,20 +91,23 @@ async function main(argv) {
     console.log(label + '…');
     fs.writeSync(log, '\n' + label + '\n');
     return await new Promise((resolve, reject) => {
-      const child = spawn(file, args, {cwd:repository, env, stdio:['ignore',capture ? 'pipe' : log,log]});
+      const child = spawn(file, args, {cwd:repository, env, stdio:['ignore',capture ? 'pipe' : log,capture ? 'pipe' : log]});
       current = child;
-      const chunks = [];
-      let bytes = 0;
-      child.stdout?.on('data', chunk => {
-        fs.writeSync(log, chunk);
-        bytes += chunk.length;
-        if (bytes <= 65_536) chunks.push(chunk);
-      });
+      const chunks = {stdout:[], stderr:[]};
+      const bytes = {stdout:0, stderr:0};
+      for (const stream of ['stdout','stderr']) {
+        child[stream]?.on('data', chunk => {
+          fs.writeSync(log, chunk);
+          bytes[stream] += chunk.length;
+          if (bytes[stream] <= 65_536) chunks[stream].push(chunk);
+        });
+      }
+      const output = stream => bytes[stream] <= 65_536 ? Buffer.concat(chunks[stream]).toString('utf8') : undefined;
       child.once('error', () => reject(new Error(label)));
       child.once('close', code => {
         current = undefined;
         clearTimeout(killTimer); killTimer = undefined;
-        if (capture && !interrupted) resolve({status:code, stdout:bytes <= 65_536 ? Buffer.concat(chunks).toString('utf8') : undefined});
+        if (capture && !interrupted) resolve({status:code, stdout:output('stdout'), stderr:output('stderr')});
         else code === 0 && !interrupted ? resolve() : reject(new Error(label));
       });
     });

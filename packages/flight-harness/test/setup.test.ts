@@ -44,7 +44,7 @@ test('all independent installation steps finish before connection preparation',a
   ]);
 });
 
-function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),buildStatus=0}={}){
+function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'complete'}),stderr='UNTRUSTED_CHILD_STDERR',buildStatus=0}={}){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'setup-interface-')));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   for(const folder of ['scripts','bin','fake-bin','packages/browser-extension'])fs.mkdirSync(path.join(root,folder),{recursive:true});
@@ -56,7 +56,7 @@ function setupFixture(t:TestContext,{status=0,stdout=JSON.stringify({status:'com
   executable('fake-bin/npm','process.exitCode=0;');
   executable('fake-bin/uv','process.exitCode=0;');
   executable('packages/browser-extension/build.mjs',`process.exitCode=${buildStatus};`);
-  executable('bin/device-state',`console.error('UNTRUSTED_CHILD_STDERR');process.stdout.write(${JSON.stringify(stdout)});process.exitCode=${status};`);
+  executable('bin/device-state',`process.stderr.write(${JSON.stringify(stderr)});process.stdout.write(${JSON.stringify(stdout)});process.exitCode=${status};`);
   return {
     run:()=>spawnSync(process.execPath,[path.join(root,'scripts/setup.mjs')],{encoding:'utf8',env:{...process.env,PATH:path.join(root,'fake-bin')+path.delimiter+process.env.PATH,TMPDIR:root}}),
     calls:()=>fs.readFileSync(log,'utf8').trim().split('\n').map(line=>JSON.parse(line)),
@@ -68,14 +68,14 @@ for(const [name,status,value,exit,message] of [
   ['busy',2,{status:'busy',message:'Saved connections are busy. Retry after the other operation completes.'},0,/Slack connection checking is deferred/],
   ['conflict',1,{status:'error',message:'Conflicting Slack credentials. Existing files were preserved.'},1,/connection remains unresolved.*Conflicting Slack credentials/],
 ] as const){
-  test(`setup ${name} result preserves finished installation and gives accurate connection status`,t=>{
-    const f=setupFixture(t,{status,stdout:JSON.stringify(value)});
+  test(`setup ${name} result on ${status === 0 ? 'stdout' : 'stderr'} preserves finished installation and gives accurate connection status`,t=>{
+    const f=setupFixture(t,{status,...(status===0 ? {stdout:JSON.stringify(value)} : {stdout:'UNTRUSTED_CHILD_STDOUT',stderr:JSON.stringify(value)})});
     const result=f.run();
     assert.equal(result.status,exit,result.stderr);
     assert.deepEqual(f.calls(),[['uv','--version'],['npm','ci'],['uv','sync','--frozen'],['build.mjs'],['device-state','migrate-slack']]);
     const output=result.stdout+result.stderr;
     assert.match(output,message);
-    assert.doesNotMatch(output,/UNTRUSTED_CHILD_STDERR|connection is verified/);
+    assert.doesNotMatch(output,/UNTRUSTED_CHILD_STDOUT|UNTRUSTED_CHILD_STDERR|connection is verified/);
     if(name==='busy'){
       assert.match(output,/Repository installation is complete/);
       assert.match(output,/Retry \.\/bin\/device-state migrate-slack/);
@@ -87,11 +87,14 @@ for(const [name,status,value,exit,message] of [
 
 test('setup keeps raw or mismatched helper output private and reports unresolved connection',t=>{
   for(const result of [
-    {status:1,stdout:'UNTRUSTED_RAW_OUTPUT'},
+    {status:1,stderr:'UNTRUSTED_RAW_OUTPUT'},
     {status:0,stdout:JSON.stringify({status:'busy',message:'UNTRUSTED_RAW_OUTPUT'})},
-    {status:2,stdout:JSON.stringify({status:'complete',message:'UNTRUSTED_RAW_OUTPUT'})},
-    {status:1,stdout:JSON.stringify({status:'unknown',message:'UNTRUSTED_RAW_OUTPUT'})},
-    {status:1,stdout:JSON.stringify({status:'error',message:'UNTRUSTED_RAW_OUTPUT\nMore output'})},
+    {status:2,stderr:JSON.stringify({status:'complete',message:'UNTRUSTED_RAW_OUTPUT'})},
+    {status:1,stderr:JSON.stringify({status:'unknown',message:'UNTRUSTED_RAW_OUTPUT'})},
+    {status:1,stderr:JSON.stringify({status:'error',message:'UNTRUSTED_RAW_OUTPUT\nMore output'})},
+    {status:0,stderr:JSON.stringify({status:'complete',message:'UNTRUSTED_RAW_OUTPUT'})},
+    {status:2,stdout:JSON.stringify({status:'busy',message:'UNTRUSTED_RAW_OUTPUT'})},
+    {status:1,stdout:JSON.stringify({status:'error',message:'UNTRUSTED_RAW_OUTPUT'})},
   ]){
     const assessed=assessConnectionPreparation(result);
     assert.equal(assessed.status,'error');
@@ -103,6 +106,18 @@ test('setup keeps raw or mismatched helper output private and reports unresolved
   assert.match(result.stderr,/Installation finished.*connection remains unresolved/);
   assert.doesNotMatch(result.stdout+result.stderr,/UNTRUSTED/);
 });
+
+for(const stream of ['stdout','stderr'] as const){
+  test(`setup does not parse or expose oversized helper ${stream}`,t=>{
+    const status=stream==='stdout'?0:2;
+    const value=stream==='stdout'?{status:'complete'}:{status:'busy',message:'Deferred.'};
+    const f=setupFixture(t,{status,[stream]:' '.repeat(65_537)+JSON.stringify({...value,private:'UNTRUSTED_OVERSIZED_OUTPUT'})});
+    const result=f.run();
+    assert.equal(result.status,1);
+    assert.match(result.stderr,/Installation finished.*connection remains unresolved/);
+    assert.doesNotMatch(result.stdout+result.stderr,/UNTRUSTED|checking is deferred|Saved Slack state is prepared/);
+  });
+}
 
 test('failed independent build does not start saved-connection preparation',t=>{
   const f=setupFixture(t,{buildStatus:1});
