@@ -410,8 +410,14 @@ concrete authorized event/change.
 Root's process-name check confirmed no native gws process remained from this
 feature worktree. The fresh consumer also noticed the inventory heading printed
 `profile: None`; the renderer now uses its existing `(profiles)` label when no
-single profile is selected. Repeat normal inventory and read commands to check
-that display-only correction.
+single profile is selected. The same fresh consumer repeated normal inventory
+and both original read commands at `df9fd7b`: the heading was corrected, inventory
+exited 0, and both reads returned the correct actionable LOGIN_REQUIRED. It did
+not start login again. Claude Code approved `df9fd7b` against GWP-4, with no
+blocking findings and no permission denials. This latest implementation review
+covers the heading correction and saved live evidence; subsequent documentation
+only records these results. No PR has been created. Current next action is human
+readiness for a fresh consent link, then repetition of the same account reads.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser
