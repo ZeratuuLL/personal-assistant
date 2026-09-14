@@ -5,7 +5,6 @@ from email.header import decode_header, make_header
 from email.message import Message
 from html.parser import HTMLParser
 import re
-from urllib.parse import quote
 
 from .common import clean, cursor, email_address, interval, limit_value, next_cursor, page_items, text_input, utc, invalid
 from .errors import GoogleError
@@ -214,13 +213,15 @@ def search(session, options):
             params['labelIds'] = filters['labels']
         if token:
             params['pageToken'] = token
-        response = session.api.request('GET', '/gmail/v1/users/me/messages', params=params)
+        response = session.executor.read(session.gmail.users().messages().list(**params))
         pages += 1
         for item in page_items(response, 'messages', requested):
             mid = text_input(item.get('id'), 'Returned message ID', limit=256)
             try:
-                raw = session.api.request('GET', '/gmail/v1/users/me/messages/' + quote(mid, safe=''),
-                                          params={'format': 'metadata', 'metadataHeaders': ['From', 'To', 'Cc', 'Subject', 'Date']})
+                raw = session.executor.read(session.gmail.users().messages().get(
+                    userId='me', id=mid, format='metadata',
+                    metadataHeaders=['From', 'To', 'Cc', 'Subject', 'Date'],
+                ))
                 value = normalize_message(raw)
             except GoogleError as error:
                 if error.code == 'NOT_FOUND':
@@ -246,9 +247,32 @@ def search(session, options):
                          'nextPageToken': next_cursor(token, context)}}
 
 
+def labels(session, _options=None):
+    response = session.executor.read(session.gmail.users().labels().list(userId='me'))
+    if not isinstance(response, dict) or not isinstance(response.get('labels', []), list):
+        raise GoogleError('INVALID_RESPONSE', 'Gmail returned malformed label data.')
+    raw = response.get('labels', [])
+    if len(raw) > 10000:
+        raise GoogleError('RESPONSE_TOO_LARGE', 'Gmail returned more labels than the supported limit.')
+    values = []
+    for item in raw:
+        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not isinstance(item.get('name'), str):
+            raise GoogleError('INVALID_RESPONSE', 'Gmail returned an incomplete label.')
+        value = {'labelId': clean(item['id'], 256), 'name': clean(item['name'], 1000),
+                 'type': clean(item.get('type', ''), 100)}
+        for field in ('messagesTotal', 'messagesUnread', 'threadsTotal', 'threadsUnread'):
+            if field in item:
+                if type(item[field]) is not int or item[field] < 0:
+                    raise GoogleError('INVALID_RESPONSE', 'Gmail returned invalid label counts.')
+                value[field] = item[field]
+        values.append(value)
+    return {'operation': 'gmail.labels', 'labels': values,
+            'coverage': {'returned': len(values), 'complete': True}}
+
+
 def read(session, message_id):
     text_input(message_id, '--message', limit=256)
-    raw = session.api.request('GET', '/gmail/v1/users/me/messages/' + quote(message_id, safe=''), params={'format': 'full'})
+    raw = session.executor.read(session.gmail.users().messages().get(userId='me', id=message_id, format='full'))
     message = normalize_message(raw, full=True)
     if message['messageId'] != message_id:
         raise GoogleError('INVALID_RESPONSE', 'Gmail returned a different message than requested.')
@@ -257,7 +281,7 @@ def read(session, message_id):
 
 def thread(session, thread_id):
     text_input(thread_id, '--thread', limit=256)
-    response = session.api.request('GET', '/gmail/v1/users/me/threads/' + quote(thread_id, safe=''), params={'format': 'full'})
+    response = session.executor.read(session.gmail.users().threads().get(userId='me', id=thread_id, format='full'))
     if not isinstance(response, dict) or response.get('id') != thread_id or not isinstance(response.get('messages'), list):
         raise GoogleError('INVALID_RESPONSE', 'Gmail returned an incomplete or different thread.')
     raw = response['messages']

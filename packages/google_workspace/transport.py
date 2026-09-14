@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 import ipaddress
 import json
@@ -10,18 +9,25 @@ import math
 import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
+from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import HttpRequest
 
 from .errors import GoogleError
 
 
 API_ORIGIN = "https://www.googleapis.com"
+GMAIL_ORIGIN = "https://gmail.googleapis.com"
 OAUTH_ORIGIN = "https://oauth2.googleapis.com"
-_HOSTS = {"www.googleapis.com", "oauth2.googleapis.com"}
+_HOSTS = {"gmail.googleapis.com", "www.googleapis.com", "oauth2.googleapis.com"}
 MAX_API_RESPONSE = 8 * 1024 * 1024
 MAX_OAUTH_RESPONSE = 128 * 1024
+MAX_API_REQUEST = 256 * 1024
+MAX_API_URL = 64 * 1024
 _DNS_PROGRAM = """import json, socket, sys
 addresses = list(dict.fromkeys(row[4][0] for row in socket.getaddrinfo(
     sys.argv[1], int(sys.argv[2]), type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP)))[:16]
@@ -337,14 +343,29 @@ def _client(deadline: Deadline, transport: httpx.BaseTransport | None) -> httpx.
 class ApiClient:
     def __init__(
         self,
-        access_token: str,
+        token: str,
         *,
         transport: httpx.BaseTransport | None = None,
         deadline: Deadline | None = None,
     ):
-        self._token = _valid_secret(access_token, "access token", 16384)
         self.deadline = deadline or Deadline()
-        self._http = _client(self.deadline, transport)
+        credentials = Credentials(token=_valid_secret(token, "access token", 16384))
+        self._adapter = _SdkHttp(credentials, self.deadline, _client(self.deadline, transport))
+        try:
+            self.gmail = build(
+                "gmail", "v1", http=self._adapter, cache_discovery=False,
+                static_discovery=True, num_retries=0,
+            )
+            self.calendar = build(
+                "calendar", "v3", http=self._adapter, cache_discovery=False,
+                static_discovery=True, num_retries=0,
+            )
+        except Exception:
+            self._adapter.close()
+            raise GoogleError(
+                "DEPENDENCY_INCOMPATIBLE",
+                "Google Workspace needs the repository's locked Google SDK dependencies; run uv sync --frozen and retry.",
+            ) from None
 
     def __enter__(self):
         return self
@@ -353,216 +374,233 @@ class ApiClient:
         self.close()
 
     def close(self):
-        self._http.close()
+        self._adapter.close()
 
-    @staticmethod
-    def _path(path: str) -> str:
-        if not isinstance(path, str) or len(path) > 8192 or not path.startswith(("/gmail/v1/", "/calendar/v3/")):
-            raise GoogleError("INVALID_ENDPOINT", "The Google API path is not an allowed Gmail or Calendar endpoint.")
+    def read(self, request: HttpRequest) -> dict:
+        return self._execute(request, write=False, operation=None)
+
+    def write(self, request: HttpRequest, *, operation: str = "calendar.events.patch") -> dict:
+        if operation not in _WRITE_METHODS:
+            raise GoogleError("INVALID_REQUEST", "The Google SDK executor does not allow that write operation.")
+        return self._execute(request, write=True, operation=operation)
+
+    def _execute(self, request: HttpRequest, *, write: bool, operation: str | None) -> dict:
+        if not isinstance(request, HttpRequest) or request.resumable is not None:
+            raise GoogleError("INVALID_REQUEST", "The Google SDK executor requires a bounded generated API request.")
+        method_id = request.methodId
+        allowed = _WRITE_METHODS if write else _READ_METHODS
+        if method_id not in allowed or (operation is not None and method_id != operation):
+            raise GoogleError("INVALID_REQUEST", "The Google SDK request is not allowed for this operation.")
+        self._adapter.begin(method_id, write)
         try:
-            parsed = urlsplit(path)
-        except ValueError:
-            raise GoogleError("INVALID_ENDPOINT", "The Google API path is malformed.") from None
-        if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment or "\\" in path or "//" in path or any(char.isspace() or ord(char) < 32 for char in path):
-            raise GoogleError("INVALID_ENDPOINT", "The Google API path is malformed.")
-        return path
-
-    @staticmethod
-    def _params(params: dict | None) -> dict | None:
-        if params is None:
-            return None
-        if not isinstance(params, dict) or len(params) > 100:
-            raise GoogleError("INVALID_REQUEST", "Google query parameters must be a bounded dictionary.")
-        forbidden = {"access_token", "token", "key", "client_secret"}
-        result = {}
-        for key, value in params.items():
-            if not isinstance(key, str) or not key or len(key) > 128 or key.casefold() in forbidden:
-                raise GoogleError("INVALID_REQUEST", "Google query parameters contain a disallowed name.")
-            values = value if isinstance(value, (list, tuple)) else (value,)
-            if any(not isinstance(item, (str, int, bool)) or len(str(item)) > 8192 for item in values):
-                raise GoogleError("INVALID_REQUEST", "Google query parameters contain an invalid value.")
-            result[key] = list(values) if isinstance(value, (list, tuple)) else value
+            result = request.execute(http=self._adapter, num_retries=0)
+        except HttpError as failure:
+            status = getattr(failure.resp, "status", 0)
+            if status == 412 and write:
+                raise GoogleError("CONFLICT", "The event changed after it was read; fetch it again before editing.") from None
+            if write and 500 <= status <= 599:
+                raise _write_unknown(method_id) from None
+            try:
+                payload = _parse_json(failure.content)
+            except (ValueError, UnicodeError, RecursionError, TypeError):
+                payload = {}
+            raise _http_error(status, payload) from None
+        except GoogleError:
+            raise
+        except (ValueError, UnicodeError, RecursionError, TypeError, AttributeError, KeyError):
+            if write:
+                raise _write_unknown(method_id) from None
+            raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized data; retry the operation.") from None
+        finally:
+            self._adapter.end()
+        if not isinstance(result, dict):
+            if write:
+                raise _write_unknown(method_id)
+            raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized data; retry the operation.")
         return result
 
-    @staticmethod
-    def _headers(headers: dict | None) -> dict[str, str]:
-        if headers is None:
-            return {}
-        if not isinstance(headers, dict) or len(headers) > 1 or any(not isinstance(name, str) for name in headers):
-            raise GoogleError("INVALID_REQUEST", "Only the If-Match conditional header is accepted.")
-        if set(name.casefold() for name in headers) - {"if-match"}:
-            raise GoogleError("INVALID_REQUEST", "Only the If-Match conditional header is accepted.")
-        result = {}
-        for name, value in headers.items():
-            if not isinstance(name, str) or name.casefold() != "if-match" or not isinstance(value, str) or not value or len(value) > 1024:
-                raise GoogleError("INVALID_REQUEST", "If-Match must be a bounded non-empty value.")
-            if any(ord(char) < 32 or ord(char) == 127 for char in value):
-                raise GoogleError("INVALID_REQUEST", "If-Match contains invalid characters.")
-            result["If-Match"] = value
-        return result
 
-    def request(self, method, path, *, params=None, json_body=None, headers=None) -> dict | list:
-        if method not in {"GET", "PATCH"}:
-            raise GoogleError("INVALID_REQUEST", "The typed Google client supports only GET and PATCH.")
-        if method == "GET" and json_body is not None:
-            raise GoogleError("INVALID_REQUEST", "GET requests cannot include a JSON body.")
-        if method == "PATCH" and not isinstance(json_body, dict):
-            raise GoogleError("INVALID_REQUEST", "PATCH requests require a JSON object.")
-        path = self._path(path)
-        params = self._params(params)
-        conditional = self._headers(headers)
-        if method == "PATCH" and "If-Match" not in conditional:
-            raise GoogleError("INVALID_REQUEST", "PATCH requests require the exact event If-Match etag.")
-        if method == "GET" and conditional:
-            raise GoogleError("INVALID_REQUEST", "If-Match is accepted only for conditional PATCH requests.")
-        request_headers = {
-            "Authorization": f"Bearer {self._token}",
-            "Accept": "application/json",
-            **conditional,
-        }
-        self.deadline.reserve()
+_READ_METHODS = {
+    "gmail.users.getProfile",
+    "gmail.users.labels.list",
+    "gmail.users.messages.list",
+    "gmail.users.messages.get",
+    "gmail.users.threads.get",
+    "calendar.calendarList.list",
+    "calendar.calendarList.get",
+    "calendar.events.list",
+    "calendar.events.get",
+    "calendar.freebusy.query",
+}
+_WRITE_METHODS = {"calendar.events.patch", "calendar.events.insert"}
+_METHOD_HOSTS = {
+    **{name: "gmail.googleapis.com" for name in _READ_METHODS if name.startswith("gmail.")},
+    **{name: "www.googleapis.com" for name in _READ_METHODS | _WRITE_METHODS if name.startswith("calendar.")},
+}
+_FORBIDDEN_QUERY = {"access_token", "token", "key", "client_secret"}
+
+
+def _write_unknown(operation: str) -> GoogleError:
+    noun = "event creation" if operation == "calendar.events.insert" else "event edit"
+    return GoogleError(
+        "WRITE_OUTCOME_UNKNOWN",
+        f"Google did not confirm whether the {noun} applied; reconcile it with one read before deciding what to do.",
+    )
+
+
+class _SdkResponse(dict):
+    def __init__(self, response: httpx.Response):
+        super().__init__(response.headers)
+        self.status = response.status_code
+        self.reason = response.reason_phrase
+
+
+class _SdkHttp:
+    """Minimal httplib2-compatible adapter used by generated Google resources."""
+
+    def __init__(self, credentials: Credentials, deadline: Deadline, client: httpx.Client):
+        self._credentials = credentials
+        self._deadline = deadline
+        self._client = client
+        self._context: tuple[str, bool] | None = None
+        self._closed = False
+
+    def begin(self, method_id: str, write: bool) -> None:
+        if self._context is not None:
+            raise GoogleError("INVALID_REQUEST", "Nested Google SDK requests are not supported.")
+        self._context = (method_id, write)
+
+    def end(self) -> None:
+        self._context = None
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._client.close()
+
+    def request(self, uri, method="GET", body=None, headers=None, **_kwargs):
+        if self._closed:
+            raise GoogleError("INVALID_REQUEST", "The Google SDK client is closed.")
+        if self._context is None:
+            raise GoogleError("INVALID_REQUEST", "Google SDK requests must use the bounded executor.")
+        method_id, write = self._context
+        wire_headers, wire_body = self._validate(uri, method, body, headers, method_id, write)
+        # Apply only the frozen access token, and only after all caller-controlled
+        # request material has passed validation. These credentials cannot refresh.
+        self._credentials.apply(wire_headers)
+        self._deadline.reserve()
+        dispatched = False
         try:
-            with self._http.stream(
-                method,
-                API_ORIGIN + path,
-                params=params,
-                json=json_body,
-                headers=request_headers,
-                timeout=min(15, self.deadline.remaining()),
+            timeout = min(15, self._deadline.remaining())
+            dispatched = True
+            with self._client.stream(
+                method, uri, content=wire_body, headers=wire_headers,
+                timeout=timeout,
             ) as response:
                 if response.is_redirect:
                     raise GoogleError("PROVIDER_ERROR", "Google returned an unexpected redirect; it was not followed.")
-                if response.status_code == 412:
-                    raise GoogleError("CONFLICT", "The event changed after it was read; fetch it again before editing.")
-                if 500 <= response.status_code <= 599 and method == "PATCH":
-                    raise GoogleError("WRITE_OUTCOME_UNKNOWN", "Google did not confirm whether the event edit applied; reconcile it with one read before deciding what to do.")
                 try:
-                    raw = _read(response, self.deadline, MAX_API_RESPONSE)
+                    content = _read(response, self._deadline, MAX_API_RESPONSE)
                 except _InvalidResponse:
-                    if not response.is_success:
-                        raise _http_error(response.status_code, {})
-                    raise
-                try:
-                    payload = _parse_json(raw)
-                except (ValueError, UnicodeError, RecursionError):
+                    if write and response.is_success:
+                        raise _write_unknown(method_id) from None
                     if response.is_success:
-                        raise _InvalidResponse
-                    payload = {}
-                if not response.is_success:
-                    raise _http_error(response.status_code, payload)
-                if not isinstance(payload, (dict, list)):
-                    raise _InvalidResponse
-                return payload
+                        raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized data; retry the operation.") from None
+                    content = b"{}"
+                return _SdkResponse(response), content
         except GoogleError as error:
-            if method == "PATCH" and error.code == "DEADLINE_EXCEEDED":
-                raise GoogleError("WRITE_OUTCOME_UNKNOWN", "Google did not confirm whether the event edit applied; reconcile it with one read before deciding what to do.") from None
+            if write and dispatched and error.code == "DEADLINE_EXCEEDED":
+                raise _write_unknown(method_id) from None
             raise
-        except _InvalidResponse:
-            if method == "PATCH":
-                raise GoogleError("WRITE_OUTCOME_UNKNOWN", "Google did not confirm whether the event edit applied; reconcile it with one read before deciding what to do.") from None
-            raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized data; retry the operation.") from None
         except httpx.DecodingError:
-            if method == "PATCH":
-                raise GoogleError("WRITE_OUTCOME_UNKNOWN", "Google did not confirm whether the event edit applied; reconcile it with one read before deciding what to do.") from None
+            if write and dispatched:
+                raise _write_unknown(method_id) from None
             raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized data; retry the operation.") from None
         except httpx.TransportError:
-            if method == "PATCH":
-                raise GoogleError("WRITE_OUTCOME_UNKNOWN", "Google did not confirm whether the event edit applied; reconcile it with one read before deciding what to do.") from None
+            if write and dispatched:
+                raise _write_unknown(method_id) from None
             raise GoogleError("NETWORK_ERROR", "Could not complete the bounded Google HTTPS request; check connectivity and retry.") from None
 
-
-@dataclass(frozen=True)
-class AccessGrant:
-    access_token: str = field(repr=False)
-    scopes: frozenset[str]
-
-
-class OAuthClient:
-    def __init__(self, *, transport: httpx.BaseTransport | None = None, deadline: Deadline | None = None):
-        self.deadline = deadline or Deadline()
-        self._http = _client(self.deadline, transport)
-
-    def close(self):
-        self._http.close()
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.close()
-
-    def _post(self, path: str, *, data=None, headers=None) -> object:
-        if path not in {"/token", "/tokeninfo"}:
-            raise GoogleError("INVALID_ENDPOINT", "The OAuth endpoint is not allowed.")
-        self.deadline.reserve()
+    @staticmethod
+    def _validate(uri, method, body, headers, method_id: str, write: bool) -> tuple[dict[str, str], bytes | str | None]:
+        if not isinstance(uri, str) or not uri or len(uri) > MAX_API_URL:
+            raise GoogleError("INVALID_ENDPOINT", "The Google SDK request URL is malformed or too large.")
         try:
-            with self._http.stream(
-                "POST",
-                OAUTH_ORIGIN + path,
-                data=data,
-                content=b"" if data is None else None,
-                headers=headers,
-                timeout=min(15, self.deadline.remaining()),
-            ) as response:
-                if response.is_redirect:
-                    raise GoogleError("PROVIDER_ERROR", "Google returned an unexpected OAuth redirect; it was not followed.")
-                raw = _read(response, self.deadline, MAX_OAUTH_RESPONSE)
-                try:
-                    payload = _parse_json(raw)
-                except (ValueError, UnicodeError, RecursionError):
-                    raise GoogleError("INVALID_RESPONSE", "Google returned malformed OAuth data; retry or sign in again.") from None
-                if not response.is_success:
-                    if path == "/token" and isinstance(payload, dict):
-                        if response.status_code == 400 and payload.get("error") == "invalid_grant":
-                            raise GoogleError("LOGIN_REQUIRED", "The saved Google login expired or was revoked; run auth login for this profile.")
-                        if payload.get("error") == "invalid_client":
-                            raise GoogleError("GOOGLE_CLIENT_REQUIRED", "Google rejected the OAuth Desktop client; provide a valid Desktop client JSON and sign in again.")
-                    raise _http_error(response.status_code, payload)
-                if not isinstance(payload, dict):
-                    raise GoogleError("INVALID_RESPONSE", "Google returned malformed OAuth data; retry or sign in again.")
-                return payload
-        except GoogleError:
-            raise
-        except _InvalidResponse:
-            raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized OAuth data; retry or sign in again.") from None
-        except httpx.DecodingError:
-            raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized OAuth data; retry or sign in again.") from None
-        except httpx.TransportError:
-            raise GoogleError("NETWORK_ERROR", "Could not reach Google's OAuth service; check connectivity and retry without resetting credentials.") from None
-
-    def refresh(self, credentials: dict[str, str]) -> AccessGrant:
-        if not isinstance(credentials, dict):
-            raise GoogleError("LOGIN_REQUIRED", "Saved Google OAuth credentials are unavailable; sign in again.")
-        client_id = _valid_secret(credentials.get("client_id"), "client ID")
-        client_secret = _valid_secret(credentials.get("client_secret"), "client secret")
-        refresh_token = _valid_secret(credentials.get("refresh_token"), "refresh token", 16384)
-        payload = self._post(
-            "/token",
-            data={
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            },
-            headers={"Accept": "application/json"},
-        )
-        token = _valid_secret(payload.get("access_token"), "access token", 16384)
-        token_type = payload.get("token_type", "Bearer")
-        if not isinstance(token_type, str) or token_type.casefold() != "bearer":
-            raise GoogleError("INVALID_RESPONSE", "Google returned an unsupported OAuth token type; sign in again.")
-        raw_scopes = payload.get("scope")
-        if raw_scopes is None:
-            info = self._post(
-                "/tokeninfo",
-                headers={
-                    "Authorization": f"Bearer {token}",
-                    "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
-                    "Accept": "application/json",
-                },
-            )
-            raw_scopes = info.get("scope")
-        if not isinstance(raw_scopes, str) or len(raw_scopes) > 65536:
-            raise GoogleError("INVALID_RESPONSE", "Google returned malformed OAuth grant information; sign in again.")
-        scopes = frozenset(scope for scope in raw_scopes.split() if scope)
-        validate_grants(set(scopes))
-        return AccessGrant(token, scopes)
+            parsed = urlsplit(uri)
+            port = parsed.port
+        except ValueError:
+            raise GoogleError("INVALID_ENDPOINT", "The Google SDK request URL is malformed.") from None
+        expected_host = _METHOD_HOSTS.get(method_id)
+        if (parsed.scheme != "https" or parsed.hostname != expected_host or port not in (None, 443)
+                or parsed.username or parsed.password or parsed.fragment or "\\" in parsed.path
+                or any(char.isspace() or ord(char) < 32 for char in uri)):
+            raise GoogleError("INVALID_ENDPOINT", "The Google SDK request is not an allowed fixed Google endpoint.")
+        prefix = "/gmail/v1/" if expected_host == "gmail.googleapis.com" else "/calendar/v3/"
+        if not parsed.path.startswith(prefix) or "//" in parsed.path:
+            raise GoogleError("INVALID_ENDPOINT", "The Google SDK request path is not allowed.")
+        try:
+            query = parse_qsl(parsed.query, keep_blank_values=True, strict_parsing=True)
+        except ValueError:
+            raise GoogleError("INVALID_REQUEST", "The Google SDK query parameters are malformed.") from None
+        if len(query) > 200 or any(not key or len(key) > 128 or key.casefold() in _FORBIDDEN_QUERY or len(value) > 16384 for key, value in query):
+            raise GoogleError("INVALID_REQUEST", "The Google SDK query parameters are invalid or contain credentials.")
+        if not isinstance(method, str) or method not in {"GET", "POST", "PATCH"}:
+            raise GoogleError("INVALID_REQUEST", "The generated Google SDK HTTP method is not allowed.")
+        if headers is None:
+            headers = {}
+        if not isinstance(headers, dict) or len(headers) > 40:
+            raise GoogleError("INVALID_REQUEST", "The generated Google SDK headers are malformed.")
+        clean_headers: dict[str, str] = {}
+        for name, value in headers.items():
+            if not isinstance(name, str) or not isinstance(value, str) or not name or len(name) > 128 or len(value) > 8192:
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK headers are malformed.")
+            if any(ord(char) < 32 or ord(char) == 127 for char in name + value):
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK headers contain invalid characters.")
+            if name.casefold() in {"authorization", "proxy-authorization", "x-goog-api-key"}:
+                raise GoogleError("INVALID_REQUEST", "Credentials may only be applied by the bounded Google SDK transport.")
+            clean_headers[name] = value
+        if body is not None and not isinstance(body, (str, bytes)):
+            raise GoogleError("INVALID_REQUEST", "The generated Google SDK request body is malformed.")
+        if len(body or b"") > MAX_API_REQUEST:
+            raise GoogleError("INVALID_REQUEST", "The generated Google SDK request body is too large.")
+        override = next((v for k, v in clean_headers.items() if k.casefold() == "x-http-method-override"), None)
+        if override is not None:
+            if write or method != "POST" or override != "GET" or method_id == "calendar.freebusy.query":
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK method override is not allowed.")
+            content_type = next((v for k, v in clean_headers.items() if k.casefold() == "content-type"), "")
+            if content_type.casefold() != "application/x-www-form-urlencoded" or not isinstance(body, str):
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK read override is malformed.")
+            try:
+                form = parse_qsl(body, keep_blank_values=True, strict_parsing=True)
+            except ValueError:
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK read override is malformed.") from None
+            if len(form) > 200 or any(key.casefold() in _FORBIDDEN_QUERY for key, _ in form):
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK read override contains credentials.")
+        elif write or method_id == "calendar.freebusy.query":
+            content_type = next((v for k, v in clean_headers.items() if k.casefold() == "content-type"), "")
+            if content_type.casefold() != "application/json" or not body:
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK JSON body is malformed.")
+            try:
+                encoded = body if isinstance(body, bytes) else body.encode("utf-8")
+                parsed_body = _parse_json(encoded)
+            except (ValueError, UnicodeError, RecursionError):
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK JSON body is malformed.") from None
+            if not isinstance(parsed_body, dict):
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK JSON body must be an object.")
+        elif body not in (None, "", b""):
+            raise GoogleError("INVALID_REQUEST", "Generated Google SDK GET requests cannot include a body.")
+        if write:
+            expected = "PATCH" if method_id == "calendar.events.patch" else "POST"
+            if method != expected or override is not None:
+                raise GoogleError("INVALID_REQUEST", "The generated Google SDK write method is invalid.")
+            etag = next((v for k, v in clean_headers.items() if k.casefold() == "if-match"), None)
+            if method_id == "calendar.events.patch" and (not etag or len(etag) > 1024):
+                raise GoogleError("INVALID_REQUEST", "Calendar event edits require the exact If-Match etag.")
+            if method_id == "calendar.events.insert" and etag is not None:
+                raise GoogleError("INVALID_REQUEST", "Calendar event creation cannot use If-Match.")
+        elif method_id == "calendar.freebusy.query":
+            if method != "POST" or override is not None:
+                raise GoogleError("INVALID_REQUEST", "The generated Calendar free/busy request is malformed.")
+        elif override is None and method != "GET":
+            raise GoogleError("INVALID_REQUEST", "The generated Google SDK read method is invalid.")
+        return clean_headers, body

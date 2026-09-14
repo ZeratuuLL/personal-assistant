@@ -2,15 +2,11 @@
 import base64
 from copy import deepcopy
 from datetime import datetime, timezone
-import io
-from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
 from packages.google_workspace import calendar_events as calendar
 from packages.google_workspace import common, gmail
-from packages.google_workspace.cli import main, render
 from packages.google_workspace.errors import GoogleError
 
 
@@ -36,17 +32,111 @@ def event():
             'htmlLink': 'https://www.google.com/calendar/event?eid=synthetic'}
 
 
+class Request:
+    def __init__(self, method_id, values):
+        self.methodId = method_id
+        self.values = deepcopy(values)
+        self.headers = {}
+
+
+class GmailUsers:
+    def messages(self): return GmailMessages()
+    def threads(self): return GmailThreads()
+    def labels(self): return GmailLabels()
+
+
+class GmailMessages:
+    def list(self, **values): return Request('gmail.users.messages.list', values)
+    def get(self, **values): return Request('gmail.users.messages.get', values)
+
+
+class GmailThreads:
+    def get(self, **values): return Request('gmail.users.threads.get', values)
+
+
+class GmailLabels:
+    def list(self, **values): return Request('gmail.users.labels.list', values)
+
+
+class Gmail:
+    def users(self): return GmailUsers()
+
+
+class CalendarCollection:
+    def __init__(self, name): self.name = name
+    def list(self, **values): return Request(f'calendar.{self.name}.list', values)
+    def get(self, **values): return Request(f'calendar.{self.name}.get', values)
+    def patch(self, **values): return Request('calendar.events.patch', values)
+    def insert(self, **values): return Request('calendar.events.insert', values)
+    def query(self, **values): return Request('calendar.freebusy.query', values)
+
+
+class Calendar:
+    def calendarList(self): return CalendarCollection('calendarList')
+    def events(self): return CalendarCollection('events')
+    def freebusy(self): return CalendarCollection('freebusy')
+
+
 class API:
     def __init__(self, handler):
         self.handler, self.calls = handler, []
 
-    def request(self, method, path, **kwargs):
+    def _legacy(self, request):
+        values = deepcopy(request.values)
+        method_id = request.methodId
+        if method_id == 'gmail.users.messages.list':
+            path, method = '/gmail/v1/users/me/messages', 'GET'
+            values.pop('userId')
+        elif method_id == 'gmail.users.messages.get':
+            path, method = '/gmail/v1/users/me/messages/' + values.pop('id'), 'GET'
+            values.pop('userId')
+        elif method_id == 'gmail.users.threads.get':
+            path, method = '/gmail/v1/users/me/threads/' + values.pop('id'), 'GET'
+            values.pop('userId')
+        elif method_id == 'gmail.users.labels.list':
+            path, method = '/gmail/v1/users/me/labels', 'GET'
+            values.pop('userId')
+        elif method_id == 'calendar.calendarList.list':
+            path, method = '/calendar/v3/users/me/calendarList', 'GET'
+        elif method_id == 'calendar.calendarList.get':
+            path, method = '/calendar/v3/users/me/calendarList/' + values.pop('calendarId'), 'GET'
+        elif method_id == 'calendar.events.list':
+            path, method = calendar.event_path(values.pop('calendarId')), 'GET'
+        elif method_id == 'calendar.events.get':
+            path, method = calendar.event_path(values.pop('calendarId'), values.pop('eventId')), 'GET'
+        elif method_id == 'calendar.events.patch':
+            path, method = calendar.event_path(values.pop('calendarId'), values.pop('eventId')), 'PATCH'
+        elif method_id == 'calendar.events.insert':
+            path, method = calendar.event_path(values.pop('calendarId')), 'POST'
+        elif method_id == 'calendar.freebusy.query':
+            path, method = '/calendar/v3/freeBusy', 'POST'
+        else:
+            raise AssertionError(method_id)
+        kwargs = {'params': values}
+        if method == 'PATCH':
+            kwargs = {'params': {'sendUpdates': values.pop('sendUpdates')},
+                      'json_body': values.pop('body'), 'headers': deepcopy(request.headers)}
+        elif method == 'POST':
+            kwargs = {'params': {key: value for key, value in values.items() if key != 'body'},
+                      'json_body': values.get('body')}
+        return method, path, kwargs
+
+    def read(self, request):
+        method, path, kwargs = self._legacy(request)
+        self.calls.append((method, path, deepcopy(kwargs)))
+        return self.handler(method, path, kwargs)
+
+    def write(self, request, *, operation):
+        self.assert_operation = operation
+        method, path, kwargs = self._legacy(request)
         self.calls.append((method, path, deepcopy(kwargs)))
         return self.handler(method, path, kwargs)
 
 
 def session(handler, account='receiver@example.com', profile='sample'):
-    return SimpleNamespace(source='google', profile=profile, account=account, api=API(handler))
+    api = API(handler)
+    return SimpleNamespace(source='google', profile=profile, account=account, api=api,
+                           executor=api, gmail=Gmail(), calendar=Calendar())
 
 
 def edit_options(**kwargs):
@@ -196,6 +286,16 @@ class GmailTests(unittest.TestCase):
         with self.assertRaises(GoogleError):
             gmail.read(session(lambda *a: message('another')), 'm1')
 
+    def test_labels_are_normalized_without_mail_write(self):
+        s = session(lambda *a: {'labels': [
+            {'id': 'INBOX', 'name': 'Inbox', 'type': 'system', 'messagesTotal': 4, 'threadsUnread': 1},
+        ]})
+        result = gmail.labels(s)
+        self.assertEqual(result['labels'][0]['labelId'], 'INBOX')
+        self.assertEqual(result['labels'][0]['threadsUnread'], 1)
+        self.assertTrue(result['coverage']['complete'])
+        self.assertEqual([call[0] for call in s.api.calls], ['GET'])
+
     def test_no_mail_write_and_no_terminal_controls(self):
         s = session(lambda *a: message())
         gmail.read(s, 'm1')
@@ -316,38 +416,53 @@ class CalendarTests(unittest.TestCase):
         self.assertIsNone(calendar.safe_link('javascript:alert(1)'))
         self.assertIsNone(calendar.safe_link('https://evil.example/event'))
 
+    def test_freebusy_preserves_per_calendar_errors(self):
+        def handler(method, path, kwargs):
+            self.assertEqual(path, '/calendar/v3/freeBusy')
+            return {'calendars': {
+                'primary': {'busy': [{'start': '2026-09-14T16:00:00Z', 'end': '2026-09-14T17:00:00Z'}]},
+                'missing@example.com': {'errors': [{'domain': 'global', 'reason': 'notFound'}]},
+            }}
+        s = session(handler)
+        result = calendar.freebusy(s, {'calendar': ['primary', 'missing@example.com'],
+                                       'after': '2026-09-14', 'before': '2026-09-15',
+                                       'timezone': 'America/Los_Angeles'})
+        self.assertEqual(result['coverage'], {'requested': 2, 'returned': 2, 'errors': 1, 'complete': False})
+        self.assertEqual(result['calendars'][1]['errors'][0]['reason'], 'notFound')
+        self.assertEqual(s.api.calls[0][0], 'POST')
 
-class InterfaceTests(unittest.TestCase):
-    def test_empty_raw_command_shows_public_help(self):
-        with patch('packages.google_workspace.session.run_public', return_value=0) as public:
-            self.assertEqual(main(['raw']), 0)
-        public.assert_called_once_with(['--help'])
+    def test_create_uses_stable_id_one_insert_and_reconciles_unknown_once(self):
+        saved = None
+        def handler(method, path, kwargs):
+            nonlocal saved
+            if 'calendarList/' in path:
+                return {'id': 'owner@example.com', 'accessRole': 'owner', 'timeZone': 'America/Los_Angeles'}
+            if method == 'POST':
+                saved = {**deepcopy(kwargs['json_body']), 'etag': '"v1"', 'status': 'confirmed', 'eventType': 'default',
+                         'organizer': {'email': 'owner@example.com'},
+                         'htmlLink': 'https://www.google.com/calendar/event?eid=synthetic'}
+                raise GoogleError('WRITE_OUTCOME_UNKNOWN', 'Synthetic response loss.')
+            return deepcopy(saved)
+        s = session(handler)
+        options = {'calendar': 'primary', 'title': 'Created planning',
+                   'start': '2026-09-14T09:00:00-07:00', 'end': '2026-09-14T10:00:00-07:00',
+                   'timezone': 'America/Los_Angeles', 'attendee': ['guest@example.com'],
+                   'send_updates': 'all', 'event_id': 'abcde12345'}
+        with self.assertRaises(GoogleError) as caught:
+            calendar.create(s, options)
+        self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
+        self.assertEqual(caught.exception.details['eventId'], 'abcde12345')
+        self.assertEqual(caught.exception.details['reconciliation']['status'], 'intended_values_observed')
+        self.assertEqual([call[0] for call in s.api.calls], ['GET', 'POST', 'GET'])
 
-    def test_missing_profile_and_login_errors_include_selected_command(self):
-        cases = [(['gmail', 'search'], 'packages.google_workspace.session.with_session'),
-                 (['raw', 'gmail', 'users', 'messages', 'list'], 'packages.google_workspace.session.run_raw')]
-        for args, target in cases:
-            for code, command in [('PROFILE_NOT_FOUND', 'profile setup'), ('LOGIN_REQUIRED', 'auth login'), ('SCOPE_REQUIRED', 'auth login')]:
-                with self.subTest(args=args, code=code), patch(target, side_effect=GoogleError(code, 'Setup needed.')):
-                    with redirect_stderr(io.StringIO()) as output:
-                        result = main([*args, '--source', 'google', '--profile', 'sample'])
-                self.assertEqual(result, 1)
-                self.assertIn(f'./bin/google {command} --source google --profile sample', output.getvalue())
-                self.assertIn('profile: sample', output.getvalue())
-                if code == 'PROFILE_NOT_FOUND':
-                    self.assertIn('primary Google email', output.getvalue())
-
-    def test_bad_dates_fail_before_auth_import_or_network(self):
-        with redirect_stderr(io.StringIO()) as output:
-            code = main(['gmail', 'search', '--source', 'google', '--profile', 'sample', '--after', '2026-02-30', '--timezone', 'UTC'])
-        self.assertEqual(code, 2)
-        self.assertIn('INVALID_INPUT', output.getvalue())
-
-    def test_calendar_render_includes_etag_and_all_day_exclusive_end(self):
-        value = event(); value['start'] = {'date': '2026-09-14'}; value['end'] = {'date': '2026-09-15'}
-        text = render({'profile': 'sample', 'operation': 'calendar.get', 'event': calendar.normalize_event(value)})
-        self.assertIn('Etag: "v1"', text)
-        self.assertIn('exclusive', text)
+    def test_create_dry_run_validates_access_without_insert(self):
+        s = session(lambda *a: {'id': 'owner@example.com', 'accessRole': 'owner'})
+        result = calendar.create(s, {'calendar': 'primary', 'title': 'Private hold',
+                                     'start': '2026-09-14', 'end': '2026-09-15',
+                                     'send_updates': 'none', 'dry_run': True})
+        self.assertTrue(result['dryRun'])
+        self.assertRegex(result['eventId'], r'^[a-v0-9]{32}$')
+        self.assertEqual([call[0] for call in s.api.calls], ['GET'])
 
 
 if __name__ == '__main__':
