@@ -1,0 +1,139 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {transformSync} from 'esbuild';
+import {validHiltonNativePriceInput,validHiltonNativePriceResult} from '../src/hotel/native-prices-types.js';
+import type {HiltonNativePriceInput,HiltonNativePriceResult} from '../src/hotel/native-prices-types.js';
+
+const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/native-prices.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
+const compiledContext=vm.createContext({module:{exports:{}},exports:{}});
+vm.runInContext(compiled.code,compiledContext);
+const serialized=vm.runInContext('module.exports.hiltonNativePrices.toString()',compiledContext) as string;
+const input:HiltonNativePriceInput={ctyhocn:'MIABVHX',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points','cash_points']};
+const copy=<T>(v:T):T=>JSON.parse(JSON.stringify(v));
+const member='876543219876',guest='123456789123',privateValue='PRIVATE_SYNTHETIC_TOKEN';
+const cookie=(id=guest)=>'webGuestMetadata='+encodeURIComponent(JSON.stringify({guestId:id,webGuestTokenType:'user',userRealm:'guest',private:privateValue}));
+const policy=(nonRefundable=false)=>({nonRefundable,isAfterCxlDeadline:false,cxlPolicyDesc:nonRefundable?'Cancellation is not refundable.':'Cancel before the policy deadline for a refund.',guarPolicyDesc:'A guarantee is required.'});
+const room={roomTypeCode:'K1',roomTypeName:'One King Bed',roomOccupancy:4};
+const plan=(ratePlanCode:string)=>({ratePlanCode,ratePlanName:ratePlanCode==='AWARD'?'Standard Room Reward':'Room rate',confidentialRates:false,specialRateType:null,serviceChargePeriods:[]});
+function rates(){return {...room,roomOnlyRates:[{roomTypeCode:'K1',ratePlanCode:'FLEX',rateAmount:200,guarantee:policy(),ratePlan:plan('FLEX')},{roomTypeCode:'K1',ratePlanCode:'ADV',rateAmount:180,guarantee:policy(true),ratePlan:plan('ADV')}],redemptionRoomRates:[{roomTypeCode:'K1',ratePlanCode:'AWARD',totalCostPoints:30000,ratePlan:{ratePlanName:'Standard Room Reward',redemptionType:'standard'},guarantee:policy(),pamEligibleRoomRate:{roomTypeCode:'K1',ratePlan:{ratePlanCode:'PAM'}}}]};}
+type Request={url:URL;init:RequestInit;query:string;operationName:string;variables:Record<string,any>};
+function payload(request:Request,currency='USD'):any {
+ const original=request.url.searchParams.get('originalOpName'),v=request.variables;
+ const hotel:any={ctyhocn:input.ctyhocn,shopAvail:{statusCode:0,currencyCode:currency,roomTypes:[original==='getRoomRates'?rates():room]}};
+ if(original==='getShopPaymentOptions'){
+  const rows=v.selectedRoomRateCodes.map((r:any)=>({roomTypeCode:r.roomTypeCode,ratePlanCode:r.ratePlanCode,roomType:room,ratePlan:plan(r.ratePlanCode),guarantee:policy(r.ratePlanCode==='ADV'),totalCostPoints:r.ratePlanCode==='AWARD'?30000:r.ratePlanCode==='PAM'?15000:0,totalServiceCharges:0,pamEligibleRoomRate:r.ratePlanCode==='AWARD'?{ratePlanCode:'PAM',pamIncrements:[{amountBeforeTax:0,totalCostPoints:30000},{amountBeforeTax:100,totalCostPoints:15000},{amountBeforeTax:300,totalCostPoints:0}]}:null}));
+  const total=rows.reduce((sum:number,r:any)=>sum+(r.ratePlanCode==='FLEX'?660:r.ratePlanCode==='ADV'?594:r.ratePlanCode==='PAM'?110:0),0);
+  const exponent=new Intl.NumberFormat('en',{style:'currency',currency}).resolvedOptions().maximumFractionDigits!;
+  hotel.shopPaymentOptions={statusCode:0,bookGuarantee:policy(rows.some((r:any)=>r.ratePlanCode==='ADV')),disclaimer:{hgfCharge:null,vatCharge:null},totals:{currencyCode:currency,totalAmountAfterTax:total,totalAmountAfterTaxInMinorUnits:Math.round(total*10**exponent),totalCostPoints:rows.reduce((sum:number,r:any)=>sum+r.totalCostPoints,0),totalTaxes:total/11,totalServiceCharges:0,totalAddOnsAmount:0,roomRates:rows},clientAccounts:[{member,token:privateValue}],cardOptions:{secret:privateValue}};
+ }
+ return {data:{hotel,guest:{member,token:privateValue}},token:privateValue};
+}
+type Options={input?:HiltonNativePriceInput;setup?:string;heading?:string;hidden?:boolean;mutate?:(body:any,request:Request,index:number)=>void;after?:(state:{cookie:string;href:string},index:number)=>void;response?:(request:Request,index:number)=>Response|Promise<Response>|undefined;cache?:string|null;timeout?:boolean};
+async function invoke(options:Options={}){
+ const requested=options.input??input,requests:Request[]=[];
+ const state={cookie:cookie(),href:'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=MIABVHX'};
+ let writes=0,cacheReads=0;
+ const document={get cookie(){return state.cookie;},set cookie(_v:string){writes++;throw Error();},querySelectorAll(){return options.heading?[{textContent:options.heading,getClientRects:()=>options.hidden?[]:[{}]}]:[];}};
+ const context=vm.createContext({URL,URLSearchParams,Intl,Date,TextDecoder,Uint8Array,AbortController,document,getComputedStyle:()=>({visibility:'visible'}),location:{origin:'https://www.hilton.com',pathname:'/en/book/reservation/rooms/',get href(){return state.href;}},crypto:{randomUUID:()=> '00000000-0000-4000-8000-000000000000'},sessionStorage:{getItem(key:string){assert.equal(key,'ohwCacheId');cacheReads++;return options.cache===undefined?'00000000-0000-4000-8000-000000000001':options.cache;},setItem(){writes++;throw Error();}},setTimeout:(fn:()=>void,ms:number)=>setTimeout(fn,options.timeout?1:ms),clearTimeout,
+ fetch:async(url:string,init:RequestInit)=>{
+  const body=JSON.parse(String(init.body)),request={url:new URL(url),init,...body} as Request;requests.push(request);
+  options.after?.(state,requests.length);
+  if(options.timeout&&requests.length===4)return await new Promise<Response>((_,reject)=>init.signal!.addEventListener('abort',()=>reject(Error(privateValue)),{once:true}));
+  const response=options.response?.(request,requests.length);if(response)return await response;
+  const result=copy(payload(request,requested.currency));options.mutate?.(result,request,requests.length);
+  return new Response(JSON.stringify(result),{status:200,headers:{'content-type':'application/json'}});
+ }});
+ vm.runInContext("__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer'};"+(options.setup??''),context);
+ context.input=copy(requested);
+ const result=copy(await vm.runInContext('('+serialized+')(input)',context)) as HiltonNativePriceResult;
+ assert.equal(writes,0);assert.ok(cacheReads<=1);
+ assert.equal(validHiltonNativePriceResult(result,validHiltonNativePriceInput(requested)?requested:undefined),true,JSON.stringify(result));
+ assert.doesNotMatch(JSON.stringify(result),new RegExp([guest,member,privateValue].join('|')));
+ return {result,requests};
+}
+
+test('serialized function has no runtime imports or closure and returns all native strategies',async()=>{
+ assert.doesNotMatch(serialized,/__name|validHiltonNativePrice/);
+ const {result,requests}=await invoke();assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(requests.length,10);assert.equal(result.quotes.length,4);
+ assert.deepEqual(result.quotes.map(q=>[q.strategy,q.cash.totalMinor,q.points]),[['cash-refundable',66000,0],['cash-nonrefundable',59400,0],['points',0,30000],['cash_points',11000,15000]]);
+ assert.ok(result.quotes.every(q=>q.scope==='all_rooms_stay'&&q.cash.mandatoryFees==='unverified'));
+});
+test('native transport retains exact metadata and query variables without private response selections',async()=>{
+ const {requests}=await invoke();
+ for(const r of requests){
+  assert.equal(r.url.origin+r.url.pathname,'https://www.hilton.com/graphql/customer');
+  assert.deepEqual([...r.url.searchParams.keys()],['appName','appVersion','operationName','originalOpName','bl','ctyhocn']);
+  assert.equal(r.url.searchParams.get('appName'),'dx-res-ui');assert.equal(r.url.searchParams.get('appVersion'),'dx-res-ui:0.0.1');assert.equal(r.url.searchParams.get('bl'),'en');assert.equal(r.url.searchParams.get('ctyhocn'),'MIABVHX');
+  assert.equal(r.init.method,'POST');assert.equal(r.init.credentials,'same-origin');assert.equal(r.init.redirect,'error');assert.equal(r.init.cache,'no-store');assert.deepEqual(copy(r.init.headers),{'Content-Type':'application/json; charset=utf-8','Accept':'application/json; charset=utf-8','dx-platform':'web'});
+  assert.doesNotMatch(r.query,/\b(?:digital|clientAccounts|cardOptions|amexContext|scaRequired|scaType|personalinfo|hhonorsNumber|token|mutation)\b/);
+  assert.equal(r.variables.guestId,guest);assert.equal(r.variables.arrivalDate,input.checkIn);assert.equal(r.variables.departureDate,input.checkOut);assert.equal(r.variables.numRooms,1);
+  assert.equal(r.variables.specialRates.corporateId,'');assert.equal(r.variables.specialRates.teamMember,false);assert.equal(r.variables.specialRates.owner,false);assert.equal(r.variables.specialRates.familyAndFriends,false);
+  const declarations=r.query.slice(0,r.query.indexOf('{'));
+  for(const match of declarations.matchAll(/\$(\w+)\s*:/g))assert.ok((r.query.match(new RegExp('\\$'+match[1]+'\\b','g'))??[]).length>=2,'Every native variable must retain its argument site: '+match[1]);
+  if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){assert.equal(r.variables.isAddOnsQtySelectorEnabled,false);assert.equal(r.variables.displayInCurrencyCode,'USD');assert.ok(!Object.hasOwn(r.variables,'numChildren'));}
+ }
+ const mixed=requests.at(-1)!;assert.equal(mixed.variables.selectedRoomRateCodes[0].pamIncrementIndex,1);assert.equal(mixed.variables.selectedRoomRateCodes[0].ratePlanCode,'PAM');
+});
+test('each room is independently read and final tuples represent the exact whole stay',async()=>{
+ const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:2,childAges:[]}],payments:['points']}});
+ assert.equal(result.status,'complete');assert.equal(requests.length,5);assert.equal(requests[0]!.variables.numAdults,1);assert.equal(requests[2]!.variables.numAdults,2);assert.equal(requests[2]!.variables.numRooms,2);assert.deepEqual(requests[2]!.variables.selectedRoomRateCodes,[{numAdults:1,numChildren:0,ratePlanCode:'AWARD',roomTypeCode:'K1',adjoiningRoom:false,addOns:null}]);
+ assert.deepEqual(requests[4]!.variables.selectedRoomRateCodes.map((r:any)=>r.numAdults),[1,2]);assert.equal(result.quotes[0]!.points,60000);assert.equal(result.quotes[0]!.rooms.length,2);
+});
+test('mixed-only and cash-plus-mixed keep the internal pure award quote private',async()=>{
+ for(const payments of [['cash_points'],['cash','cash_points']] as HiltonNativePriceInput['payments'][]){const {result}=await invoke({input:{...input,payments}});assert.ok(result.quotes.every(q=>payments.includes(q.payment)));assert.ok(!result.coverage.some(c=>c.strategy==='points'));assert.equal(result.quotes.at(-1)!.mixed!.splitCoverage,'one-of-multiple');}
+});
+test('Honors child cannot inherit the parent refundable classification',async()=>{
+ const {result}=await invoke({input:{...input,payments:['cash']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates=[{roomTypeCode:'K1',ratePlanCode:'FLEX',rateAmount:200,guarantee:policy(),ratePlan:plan('FLEX'),hhonorsDiscountRate:{roomTypeCode:'K1',ratePlanCode:'HONORS',rateAmount:180,guarantee:{cxlPolicyCode:'SYNTHETIC'},ratePlan:plan('HONORS')}}];if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.selectedRoomRateCodes[0].ratePlanCode==='HONORS')body.data.hotel.shopPaymentOptions.bookGuarantee={cxlPolicyDesc:'Policy is supplied without a refund flag.'};}});
+ assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.strategy,'cash-refundable');assert.equal(result.coverage[1]!.status,'unverified');
+});
+test('request tuple, currency and full-stay major/minor mismatches never yield quotes',async()=>{
+ const mutations=[(t:any)=>{t.roomRates=[];},(t:any)=>{t.roomRates[0].ratePlanCode='WRONG';},(t:any)=>{t.roomRates[0].roomType.roomTypeCode='WRONG';},(t:any)=>{t.roomRates[0].roomType.roomOccupancy=0;},(t:any)=>{t.currencyCode='EUR';},(t:any)=>{t.totalAmountAfterTax=44;},(t:any)=>{delete t.totalAmountAfterTaxInMinorUnits;},(t:any)=>{t.totalCostPoints=null;},(t:any)=>{t.totalAddOnsAmount=1;}];
+ for(const mutate of mutations){const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')mutate(body.data.hotel.shopPaymentOptions.totals);}});assert.equal(result.quotes.length,0);assert.equal(result.coverage[0]!.status,'unverified');}
+});
+test('unknown fee-period scope stays unverified while numeric native totals survive',async()=>{
+ const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const p=body.data.hotel.shopPaymentOptions;p.totals.totalServiceCharges=30;p.totals.roomRates[0].ratePlan.serviceChargePeriods=[{charges:[{description:'Resort service charge',amount:10}]}];p.bookGuarantee.taxDisclaimers=[{text:'Additional charges may apply.'}];}}});
+ assert.equal(result.quotes[0]!.cash.serviceCharges,30);assert.deepEqual(result.quotes[0]!.cash.serviceChargeDetails,[{description:'Resort service charge',amount:10}]);assert.equal(result.quotes[0]!.cash.mandatoryFees,'unverified');
+});
+test('missing PAM increments remain separate from a valid pure award',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['points','cash_points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')delete body.data.hotel.shopPaymentOptions.totals.roomRates[0].pamEligibleRoomRate;}});
+ assert.equal(requests.length,3);assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.payment,'points');assert.equal(result.coverage[1]!.status,'unverified');
+});
+test('all request failures are terminal and discard previous prices',async()=>{
+ for(const status of [401,403,429,500]){const {result,requests}=await invoke({response(_r,i){if(i===4)return new Response('',{status});}});assert.equal(requests.length,4);assert.equal(result.quotes.length,0);assert.equal(result.status,({401:'session-required',403:'access-denied',429:'rate-limited',500:'network-error'} as Record<number,string>)[status]);}
+ for(const option of [{headers:{'content-type':'text/html'},body:'PRIVATE'}, {headers:{'content-type':'application/json','dx-completeness':'0'},body:'{}'}, {headers:{'content-type':'application/json'},body:'{bad'}, {headers:{'content-type':'application/json'},body:JSON.stringify({errors:[{message:privateValue}],data:{}})}]){const {result,requests}=await invoke({response(){return new Response(option.body,{headers:option.headers as Record<string,string>});}});assert.equal(result.status,'query-unverified');assert.equal(requests.length,1);}
+});
+test('session and document continuity are checked after every request',async()=>{
+ for(const change of [(s:{cookie:string;href:string})=>{s.cookie=cookie('222222222222');},(s:{cookie:string;href:string})=>{s.href+='&changed=1';}]){const {result,requests}=await invoke({after(s,i){if(i===4)change(s);}});assert.equal(requests.length,4);assert.equal(result.quotes.length,0);assert.ok(['account-changed','site-changed'].includes(result.status));}
+});
+test('ordinary timeout can preserve only a previously completed quote',async()=>{
+ const {result,requests}=await invoke({timeout:true});assert.equal(requests.length,4);assert.equal(result.status,'timeout');assert.equal(result.phase,'shop-availability');assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.strategy,'cash-refundable');
+});
+test('visible refusal, configuration failures and unsupported children do no requests',async()=>{
+ for(const [heading,status] of [['Access Denied','access-denied'],['Too Many Requests','rate-limited'],['Verify you are human','challenge']]){const {result,requests}=await invoke({heading});assert.equal(result.status,status);assert.equal(requests.length,0);}
+ const hidden=await invoke({heading:'Access Denied',hidden:true,input:{...input,payments:['points']}});assert.equal(hidden.result.status,'complete');
+ for(const setup of ["__ENV.DX_GRAPHQL_CLIENT_URI='https://evil.example/graphql/customer'","Object.defineProperty(__ENV,'DX_GRAPHQL_CLIENT_URI',{get(){throw Error('MUST NOT RUN')}})","__ENV.APP_VER='bad version'"]){const {result,requests}=await invoke({setup});assert.equal(result.status,'config-unsupported');assert.equal(requests.length,0);}
+ const children=await invoke({input:{...input,occupancy:[{adults:2,childAges:[4]}]}});assert.equal(children.result.status,'unsupported');assert.equal(children.requests.length,0);
+});
+test('memory-only cache fallback and four-digit currency exponent follow native construction',async()=>{
+ const {result,requests}=await invoke({cache:null,setup:"__ENV.APP_VER='dx-res-ui:2.5.7'",input:{...input,currency:'CLF',payments:['cash']}});assert.equal(result.cacheOrigin,'ephemeral');assert.equal(result.quotes[0]!.cash.currencyExponent,4);assert.equal(requests[0]!.url.searchParams.get('appVersion'),'dx-res-ui:2.5.7');assert.equal(requests[0]!.variables.cacheId,'00000000-0000-4000-8000-000000000000');
+});
+test('response body bound terminates at two MiB without exporting body or errors',async()=>{
+ const {result,requests}=await invoke({response(){return new Response('x'.repeat(2097153),{headers:{'content-type':'application/json'}});}});assert.equal(result.status,'oversized');assert.equal(requests.length,1);assert.equal(result.quotes.length,0);
+});
+test('positive result boundary rejects private extras, wrong occupancy and contradictory totals',async()=>{
+ assert.equal(validHiltonNativePriceInput(input),true);assert.equal(validHiltonNativePriceInput({...input,arbitraryQuery:'secret'}),false);assert.equal(validHiltonNativePriceInput({...input,checkOut:'2026-02-30'}),false);
+ const {result}=await invoke();
+ for(const mutate of [(r:any)=>r.raw=privateValue,(r:any)=>r.quotes[0].raw=privateValue,(r:any)=>r.quotes[0].cash.totalMinor++,(r:any)=>r.quotes[0].rooms[0].adults=7,(r:any)=>r.quotes[0].cancellation.refundable=false,(r:any)=>r.quotes[0].cash.currencyExponent=0,(r:any)=>r.quotes[0].cash.serviceChargeDetails=[{description:'Fee',amount:1,private:member}],(r:any)=>r.status='access-denied']){const bad=copy(result);mutate(bad);if((bad as any).quotes?.[0]?.cash?.totalMinor===66001){(bad as any).quotes[0].cash.totalMinor+=1;}assert.equal(validHiltonNativePriceResult(bad,input),false);}
+});
+
+test('bounds reject invalid caller data before I/O and never truncate nine-room selections',async()=>{
+ for(const bad of [{...input,extra:privateValue},{...input,occupancy:[]},{...input,timeoutMs:0},{...input,payments:['cash','cash']},{...input,checkOut:'2026-11-22'}]){const {result,requests}=await invoke({input:bad as HiltonNativePriceInput});assert.equal(result.status,'invalid-input');assert.equal(result.phase,'validation');assert.equal(requests.length,0);}
+ const {result,requests}=await invoke({input:{...input,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]}))}});
+ assert.equal(requests.length,58);assert.equal(result.quotes.length,4);assert.ok(result.quotes.every(q=>q.rooms.length===9));assert.equal(result.quotes.find(q=>q.payment==='points')!.points,270000);
+});
+test('allowlisted codes and public text cannot expose long numeric identities',async()=>{
+ const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0].redemptionRoomRates[0].ratePlanCode=guest;}});assert.equal(result.quotes.length,0);
+ const policyResult=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee.cxlPolicyDesc='Private account '+member;}});assert.equal(policyResult.result.quotes.length,0);
+});

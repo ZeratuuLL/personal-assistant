@@ -1,0 +1,230 @@
+import type {HiltonNativePriceInput,HiltonNativePriceResult,HiltonNativePriceQuote,HiltonNativePriceStrategy,HiltonNativePriceStatus,HiltonNativePricePhase} from './native-prices-types.js';
+
+/** Fixed read-only native Hilton requests. Serialized alone into the pinned MAIN world. */
+export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<HiltonNativePriceResult> {
+ let phase:HiltonNativePricePhase='validation',requestCount=0,cacheOrigin:HiltonNativePriceResult['cacheOrigin']=null;
+ let quotes:HiltonNativePriceQuote[]=[];
+ const coverage:HiltonNativePriceResult['coverage']=[];
+ const finish=(status:HiltonNativePriceStatus):HiltonNativePriceResult=>{const result={status,phase,requestCount,cacheOrigin,quotes,coverage};if(JSON.stringify(result).length>65536){result.status='oversized';result.quotes=[];result.coverage=coverage.map(c=>({...c,status:c.status==='quoted'?'unverified':c.status}));}return result;};
+ const fail=(status:HiltonNativePriceStatus):never=>{throw {nativePriceFailure:status};};
+ const obj=(v:unknown):Record<string,any>|null=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
+ const own=(o:unknown,k:string):unknown=>{if(!obj(o))return undefined;const d=Object.getOwnPropertyDescriptor(o,k);return d&&Object.hasOwn(d,'value')?d.value:undefined;};
+ const exact=(o:Record<string,any>,required:string[],optional:string[]=[])=>required.every(k=>Object.hasOwn(o,k))&&Object.keys(o).every(k=>required.includes(k)||optional.includes(k));
+ const int=(v:unknown,min=0,max=Number.MAX_SAFE_INTEGER):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=min&&v<=max;
+ const num=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=Number.MAX_SAFE_INTEGER;
+ const code=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(v)&&!/[0-9]{8,}/.test(v);
+ const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+ if(!obj(input)||!exact(input,['ctyhocn','checkIn','checkOut','occupancy','currency','payments'],['timeoutMs'])||typeof input.ctyhocn!=='string'||!/^[A-Z0-9]{5,12}$/.test(input.ctyhocn)||!date(input.checkIn)||!date(input.checkOut)||input.checkOut<=input.checkIn||!Array.isArray(input.occupancy)||input.occupancy.length<1||input.occupancy.length>9||!input.occupancy.every(r=>obj(r)&&exact(r,['adults','childAges'])&&int(r.adults,1,8)&&Array.isArray(r.childAges)&&r.childAges.length<=6&&r.childAges.every(a=>int(a,0,17)))||typeof input.currency!=='string'||!/^[A-Z]{3}$/.test(input.currency)||!Array.isArray(input.payments)||input.payments.length<1||input.payments.length>3||new Set(input.payments).size!==input.payments.length||!input.payments.every(p=>['cash','points','cash_points'].includes(p))||Object.hasOwn(input,'timeoutMs')&&!int(input.timeoutMs,1,240000))return finish('invalid-input');
+ // Copy caller data once; subsequent requests cannot observe mutation of the input.
+ input=JSON.parse(JSON.stringify(input)) as HiltonNativePriceInput;
+ const requested:HiltonNativePriceStrategy[]=[...input.payments.includes('cash')?['cash-refundable','cash-nonrefundable'] as const:[],...input.payments.includes('points')?['points'] as const:[],...input.payments.includes('cash_points')?['cash_points'] as const:[]];
+ for(const strategy of requested)coverage.push({strategy,status:'unverified'});
+ if(input.occupancy.some(r=>r.childAges.length>0)){phase='completed';coverage.forEach(c=>c.status='unsupported');return finish('unsupported');}
+ let exponent:number;
+ try{exponent=new Intl.NumberFormat('en',{style:'currency',currency:input.currency}).resolvedOptions().maximumFractionDigits!;if(!int(exponent,0,4))throw Error();}catch{return finish('invalid-input');}
+ const deadline=Date.now()+(input.timeoutMs??120000),initialDocument=document,initialHref=location.href;
+ let guestId:string|number='',realm:unknown,cacheId='';
+ const publicText=(v:unknown,max=512):string|null=>{
+  if(typeof v!=='string')return null;
+  const s=v.replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
+  if(!s||s.length>max||/[\u0000-\u001f\u007f]/.test(s)||/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/.test(s)||/\b\d{8,}\b/.test(s)||String(guestId).length>=4&&s.includes(String(guestId)))return null;
+  return s;
+ };
+ const visibleRefusal=():HiltonNativePriceStatus|null=>{
+  for(const e of document.querySelectorAll('h1,h2,[role="alert"]')){
+   if(!e.getClientRects().length||getComputedStyle(e).visibility==='hidden')continue;
+   const s=(e.textContent??'').trim();
+   if(/^(Access Denied|Forbidden)$/i.test(s))return 'access-denied';
+   if(/^(Too Many Requests|Rate Limit Exceeded)$/i.test(s))return 'rate-limited';
+   if(/^(Verify you are human|Verify your identity|Security verification)$/i.test(s))return 'challenge';
+  }return null;
+ };
+ const metadata=():{id:string|number;realm:unknown}|null=>{
+  try{
+   const raw=document.cookie;if(typeof raw!=='string'||raw.length>65536)return null;
+   const parts=raw.split(';').filter(p=>p.slice(0,p.indexOf('=')).trim()==='webGuestMetadata');
+   if(parts.length!==1)return null;
+   const encoded=parts[0]!.slice(parts[0]!.indexOf('=')+1).trim();if(encoded.length>8192)return null;
+   const m=obj(JSON.parse(decodeURIComponent(encoded)));if(!m||m.webGuestTokenType!=='user'||m.userRealm==='corp'||!(typeof m.guestId==='string'&&/^[1-9]\d{0,31}$/.test(m.guestId)||int(m.guestId,1)))return null;
+   return {id:m.guestId,realm:m.userRealm};
+  }catch{return null;}
+ };
+ const continuity=()=>{
+  const refusal=visibleRefusal();if(refusal)fail(refusal);
+  if(document!==initialDocument||location.href!==initialHref||location.origin!=='https://www.hilton.com'||location.pathname!=='/en/book/reservation/rooms/')fail('site-changed');
+  const m=metadata();if(!m||String(m.id)!==String(guestId)||m.realm!==realm)fail('account-changed');
+ };
+ // Literal selection subsets of the public dx-res-ui documents. All declared
+ // native variables and their native argument sites are retained. No payment,
+ // client-account, authentication, token, or personal response fields are read.
+ const shopQuery=`query hotel_shopAvailOptions_shopPropAvail($arrivalDate: String!, $ctyhocn: String!, $departureDate: String!, $language: String!, $guestLocationCountry: String, $numAdults: Int!, $numChildren: Int!, $numRooms: Int!, $displayCurrency: String, $guestId: BigInt, $specialRates: ShopSpecialRateInput, $rateCategoryTokens: [String], $selectedRoomRateCodes: [ShopRoomRateCodeInput!], $ratePlanCodes: [String], $pnd: String, $offerId: BigInt, $cacheId: String!, $knownGuest: Boolean, $modifyingReservation: Boolean, $currentlySelectedRoomTypeCode: String, $currentlySelectedRatePlanCode: String, $childAges: [Int], $adjoiningRoomStay: Boolean, $programAccountId: BigInt, $roomTypeSortInput: [ShopRoomTypeSortInput!], $includeCUCEligibility: Boolean, $bookedFor: ShopBookedFor) {
+ hotel(ctyhocn: $ctyhocn, language: $language) {
+  ctyhocn
+  shopAvailOptions(input: {offerId: $offerId, pnd: $pnd}) { maxNumChildren }
+  shopAvail(cacheId: $cacheId, input: {bookedFor: $bookedFor, guestLocationCountry: $guestLocationCountry, arrivalDate: $arrivalDate, departureDate: $departureDate, displayCurrency: $displayCurrency, numAdults: $numAdults, numChildren: $numChildren, numRooms: $numRooms, guestId: $guestId, specialRates: $specialRates, rateCategoryTokens: $rateCategoryTokens, selectedRoomRateCodes: $selectedRoomRateCodes, ratePlanCodes: $ratePlanCodes, knownGuest: $knownGuest, modifyingReservation: $modifyingReservation, childAges: $childAges, adjoiningRoomStay: $adjoiningRoomStay, programAccountId: $programAccountId, includeCUCEligibility: $includeCUCEligibility, includeGuests: true}) {
+   currentlySelectedRoom: roomTypes(filter: {roomTypeCode: $currentlySelectedRoomTypeCode}) { roomTypeCode roomRates(filter: {ratePlanCode: $currentlySelectedRatePlanCode}) { ratePlanCode } }
+   statusCode currencyCode
+   roomTypes(sort: $roomTypeSortInput) { roomTypeCode roomTypeName roomOccupancy quickBookRate { ratePlanCode roomTypeCode ratePlan { confidentialRates specialRateType } } redemptionRoomRates(first: 1) { sufficientPoints pamEligibleRoomRate { roomTypeCode ratePlan { ratePlanCode rateCategoryToken redemptionType } } } }
+  }
+ }
+}`;
+ const roomQuery=`query hotel_shopAvailOptions_shopPropAvail($arrivalDate: String!, $ctyhocn: String!, $departureDate: String!, $language: String!, $guestLocationCountry: String, $numAdults: Int!, $numChildren: Int!, $numRooms: Int!, $displayCurrency: String, $guestId: BigInt, $specialRates: ShopSpecialRateInput, $rateCategoryTokens: [String], $selectedRoomRateCodes: [ShopRoomRateCodeInput!], $ratePlanCodes: [String], $pnd: String, $offerId: BigInt, $cacheId: String!, $knownGuest: Boolean, $selectedRoomTypeCode: String, $childAges: [Int], $adjoiningRoomStay: Boolean, $modifyingReservation: Boolean, $programAccountId: BigInt, $ratePlanDescEnhance: Boolean, $includeCUCEligibility: Boolean, $bookedFor: ShopBookedFor) {
+ hotel(ctyhocn: $ctyhocn, language: $language) {
+  ctyhocn shopAvailOptions(input: {offerId: $offerId, pnd: $pnd}) { maxNumChildren }
+  shopAvail(cacheId: $cacheId, input: {bookedFor: $bookedFor, guestLocationCountry: $guestLocationCountry, arrivalDate: $arrivalDate, departureDate: $departureDate, displayCurrency: $displayCurrency, numAdults: $numAdults, numChildren: $numChildren, numRooms: $numRooms, guestId: $guestId, specialRates: $specialRates, rateCategoryTokens: $rateCategoryTokens, selectedRoomRateCodes: $selectedRoomRateCodes, ratePlanCodes: $ratePlanCodes, knownGuest: $knownGuest, childAges: $childAges, adjoiningRoomStay: $adjoiningRoomStay, modifyingReservation: $modifyingReservation, programAccountId: $programAccountId, ratePlanDescEnhance: $ratePlanDescEnhance, includeCUCEligibility: $includeCUCEligibility}) {
+   statusCode currencyCode
+   roomTypes(filter: {roomTypeCode: $selectedRoomTypeCode}) {
+    roomTypeCode roomTypeName roomOccupancy
+    roomOnlyRates { roomTypeCode ratePlanCode rateAmount guarantee { guarPolicyCode cxlPolicyCode depositRequired nonRefundable isAfterCxlDeadline } ratePlan { attributes confidentialRates ratePlanName ratePlanDesc ratePlanCode hhonorsMembershipRequired advancePurchase serviceChargesAndTaxesIncluded specialRateType } hhonorsDiscountRate { ratePlanCode roomTypeCode rateAmount guarantee { guarPolicyCode cxlPolicyCode } ratePlan { attributes confidentialRates ratePlanName ratePlanDesc ratePlanCode advancePurchase serviceChargesAndTaxesIncluded specialRateType } } serviceChargeDesc: serviceChargeDetails }
+    redemptionRoomRates(first: 1) { cashRatePlan sufficientPoints pamEligibleRoomRate { ratePlan { ratePlanCode rateCategoryToken } roomTypeCode } roomTypeCode ratePlan { ratePlanDesc ratePlanName redemptionType } ratePlanCode totalCostPoints guarantee { depositRequired nonRefundable isAfterCxlDeadline } }
+   }
+  }
+ }
+}`;
+ const paymentQuery=`query hotel_shopAvailOptions_shopPaymentOptions_shopPropAvail($arrivalDate: String!, $ctyhocn: String!, $departureDate: String!, $language: String!, $selectedRoomRateCodes: [ShopRoomRateCodeInput!]!, $guestId: BigInt, $specialRates: ShopSpecialRateInput, $rateCategoryTokens: [String], $ratePlanCodes: [String], $cacheId: String!, $numAdults: Int!, $numRooms: Int!, $offerId: BigInt, $programAccountId: BigInt, $isAddOnsQtySelectorEnabled: Boolean!, $displayInCurrencyCode: String, $bookedFor: ShopBookedFor) {
+ hotel(ctyhocn: $ctyhocn, language: $language) {
+  ctyhocn
+  shopAvail(cacheId: $cacheId, input: {bookedFor: $bookedFor, arrivalDate: $arrivalDate, departureDate: $departureDate, numAdults: $numAdults, specialRates: $specialRates, guestId: $guestId, programAccountId: $programAccountId}) { statusCode }
+  shopAvailOptions(input: {offerId: $offerId}) { maxNumChildren }
+  shopPaymentOptions(input: {arrivalDate: $arrivalDate, departureDate: $departureDate, guestId: $guestId, selectedRoomRateCodes: $selectedRoomRateCodes, specialRates: $specialRates, rateCategoryTokens: $rateCategoryTokens, ratePlanCodes: $ratePlanCodes, numRooms: $numRooms, programAccountId: $programAccountId}, cacheId: $cacheId) {
+   disclaimer { diamond48 hgfCharge hhonorsPointsAndMoney hhonorsPointsAndMoneyDeduction vatCharge }
+   bookGuarantee { depositRequired nonRefundable cxlPolicyDesc cxlPolicyCode guarPolicyCode guarPolicyDesc isAfterCxlDeadline taxDisclaimers { title text } }
+   totals {
+    addOns { itemizedAddOns @include(if: $isAddOnsQtySelectorEnabled) { label } }
+    currencyCode totalAddOnsAmount
+    totalAmountAfterTax: guestTotalCostAfterTax
+    totalAmountAfterTaxInDisplayCurrencyFmt: guestTotalCostAfterTaxFmt(currencyCode: $displayInCurrencyCode)
+    totalAmountAfterTaxInMinorUnits: guestTotalCostAfterTax(strategy: minor)
+    totalAmountBeforeTax totalCostPoints totalServiceCharges totalTaxes
+    dailyTotals { totals { roomRate { ratePlanCode roomTypeCode serviceChargeDesc } } }
+    roomRates {
+     cashRatePlan ratePlanCode roomTypeCode amountBeforeTax totalCostPoints totalServiceCharges serviceChargeFeeType
+     guarantee { guarPolicyCode cxlPolicyCode guarPolicyDesc cxlPolicyDesc }
+     originalRoomTypeName
+     pamEligibleRoomRate { cashRatePlan pamIncrements { amountBeforeTax totalCostPoints } ratePlan { ratePlanDesc ratePlanName redemptionType } ratePlanCode }
+     roomType { roomOccupancy roomTypeCode roomTypeName }
+     ratePlan { confidentialRates rateCategoryToken ratePlanCode ratePlanDesc ratePlanName serviceChargePeriods { charges { description amount } } specialRateType redemptionType serviceChargesAndTaxesIncluded }
+    }
+    taxPeriods { taxes { description } }
+   }
+   statusCode
+  }
+ }
+}`;
+ try{
+  phase='configuration';
+  const refusal=visibleRefusal();if(refusal)fail(refusal);
+  if(location.origin!=='https://www.hilton.com'||location.pathname!=='/en/book/reservation/rooms/')fail('site-changed');
+  const env=own(globalThis,'__ENV'),endpoint=own(env,'DX_GRAPHQL_CLIENT_URI'),version=own(env,'APP_VER');
+  if(typeof endpoint!=='string'||endpoint.length>512)fail('config-unsupported');
+  let uri:URL;try{uri=new URL(endpoint as string,location.origin);}catch{fail('config-unsupported');}
+  if(uri!.href!=='https://www.hilton.com/graphql/customer')fail('config-unsupported');
+  const appVersion=version===undefined?'dx-res-ui:0.0.1':version;
+  if(typeof appVersion!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}$/.test(appVersion))fail('config-unsupported');
+  phase='session';const start=metadata();if(!start)fail('session-required');guestId=start!.id;realm=start!.realm;
+  try{const stored=sessionStorage.getItem('ohwCacheId');if(stored===null){cacheId=crypto.randomUUID();cacheOrigin='ephemeral';}else if(/^[A-Za-z0-9-]{1,128}$/.test(stored)){cacheId=stored;cacheOrigin='existing';}else fail('site-changed');}catch{fail('site-changed');}
+  const request=async(query:string,originalOpName:string,variables:Record<string,unknown>):Promise<Record<string,any>>=>{
+   continuity();if(requestCount>=60||Date.now()>=deadline)fail('timeout');
+   const operationName=originalOpName==='getShopPaymentOptions'?'hotel_shopAvailOptions_shopPaymentOptions_shopPropAvail':'hotel_shopAvailOptions_shopPropAvail';
+   const url='https://www.hilton.com/graphql/customer?'+new URLSearchParams({appName:'dx-res-ui',appVersion:appVersion as string,operationName,originalOpName,bl:'en',ctyhocn:input.ctyhocn});
+   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),Math.min(15000,Math.max(1,deadline-Date.now())));
+   try{
+    requestCount++;
+    const response=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,headers:{'Content-Type':'application/json; charset=utf-8','Accept':'application/json; charset=utf-8','dx-platform':'web'},body:JSON.stringify({query,operationName,variables})});
+    continuity();
+    if(response.status===401)fail('session-required');if(response.status===403)fail('access-denied');if(response.status===429)fail('rate-limited');if(response.status!==200)fail('network-error');
+    if(response.redirected||!/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(response.headers.get('content-type')??'')||response.headers.get('dx-completeness')==='0'||!response.body)fail('query-unverified');
+    const reader=response.body!.getReader(),chunks:Uint8Array[]=[];let length=0;
+    while(true){const part=await reader.read();if(part.done)break;length+=part.value.byteLength;if(length>2097152){controller.abort();void reader.cancel().catch(()=>{});fail('oversized');}chunks.push(part.value);}
+    continuity();if(controller.signal.aborted||Date.now()>=deadline)fail('timeout');
+    const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+    let payload:Record<string,any>|null;try{payload=obj(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}catch{fail('query-unverified');}
+    if(!payload!||Object.hasOwn(payload!,'errors')&&(!Array.isArray(payload!.errors)||payload!.errors.length>0))fail('query-unverified');
+    const hotel=obj(obj(payload!.data)?.hotel);if(!hotel||hotel.ctyhocn!==input.ctyhocn)fail('query-unverified');
+    return hotel!;
+   }catch(error){continuity();if(obj(error)?.nativePriceFailure)throw error;return fail(controller.signal.aborted?'timeout':'network-error');}
+   finally{clearTimeout(timer);controller.abort();}
+  };
+  const specialRates=(award:boolean)=>({aaa:false,corporateId:'',governmentMilitary:false,groupCode:'',hhonors:award,lta:false,pnd:'',promoCode:'',senior:false,teamMember:false,owner:false,ownerHGV:false,familyAndFriends:false,travelAgent:false,smb:false,specialOffer:false,specialOfferName:null});
+  type Selection={roomTypeCode:string;ratePlanCode:string;roomTypeName:string;ratePlanName:string;adults:number;childAges:number[];pamRatePlanCode:string|null;pamIncrementIndex:number|null};
+  const tuple=(r:Selection,payment:boolean)=>({numAdults:r.adults,numChildren:r.childAges.length,ratePlanCode:r.ratePlanCode,roomTypeCode:r.roomTypeCode,adjoiningRoom:false,addOns:null,...payment?{pamIncrementIndex:r.pamIncrementIndex,childAges:null}:{}});
+  const variables=(room:number,selected:Selection[],award:boolean)=>({arrivalDate:input.checkIn,departureDate:input.checkOut,ctyhocn:input.ctyhocn,language:'en',numAdults:input.occupancy[room]!.adults,numChildren:0,numRooms:input.occupancy.length,displayCurrency:input.currency,guestId,specialRates:specialRates(award),cacheId,knownGuest:true,modifyingReservation:false,childAges:null,adjoiningRoomStay:false,...input.occupancy.length>1?{selectedRoomRateCodes:selected.map(r=>tuple(r,false))}:{}});
+  const retail=(r:Record<string,any>)=>obj(r.ratePlan)?.confidentialRates===false&&(r.ratePlan.specialRateType===null||r.ratePlan.specialRateType===undefined||r.ratePlan.specialRateType==='');
+  const refundable=(g:unknown):boolean|null=>{const v=obj(g);if(!v)return null;if(v.nonRefundable===true||v.isAfterCxlDeadline===true)return false;return v.nonRefundable===false&&v.isAfterCxlDeadline===false?true:null;};
+  const payment=async(selected:Selection[],award:boolean)=>request(paymentQuery,'getShopPaymentOptions',{arrivalDate:input.checkIn,departureDate:input.checkOut,ctyhocn:input.ctyhocn,language:'en',guestId,specialRates:specialRates(award),cacheId,selectedRoomRateCodes:selected.map(r=>tuple(r,true)),numAdults:selected[0]!.adults,numRooms:input.occupancy.length,isAddOnsQtySelectorEnabled:false,displayInCurrencyCode:input.currency});
+  const normalize=(hotel:Record<string,any>,selected:Selection[],strategy:HiltonNativePriceStrategy):HiltonNativePriceQuote|null=>{
+   const options=obj(hotel.shopPaymentOptions),totals=obj(options?.totals),rows=totals?.roomRates;
+   if(!options||!totals||!Array.isArray(rows)||rows.length!==selected.length||totals.currencyCode!==input.currency||!int(totals.totalAmountAfterTaxInMinorUnits)||!num(totals.totalAmountAfterTax)||Math.abs(totals.totalAmountAfterTax*10**exponent-totals.totalAmountAfterTaxInMinorUnits)>1.000001||!int(totals.totalCostPoints)||!num(totals.totalAddOnsAmount)||totals.totalAddOnsAmount!==0)return null;
+   const used=new Set<number>(),matched:Record<string,any>[]=[];
+   for(const s of selected){const index=rows.findIndex((v:unknown,i:number)=>!used.has(i)&&obj(v)?.roomTypeCode===s.roomTypeCode&&obj(v)?.ratePlanCode===s.ratePlanCode);if(index<0)return null;used.add(index);const r=obj(rows[index])!;if(obj(r.roomType)?.roomTypeCode!==s.roomTypeCode||obj(r.ratePlan)?.ratePlanCode!==s.ratePlanCode||!int(obj(r.roomType)?.roomOccupancy,s.adults))return null;if(r.ratePlan.confidentialRates!==false)return null;if(strategy.startsWith('cash-')&&!retail(r))return null;matched.push(r);}
+   const ref=refundable(options.bookGuarantee),cash=strategy.startsWith('cash-');
+   if(cash&&(totals.totalCostPoints!==0||ref!==(strategy==='cash-refundable'))||strategy==='points'&&totals.totalCostPoints<=0||strategy==='cash_points'&&(totals.totalCostPoints<=0||totals.totalAmountAfterTaxInMinorUnits<=0))return null;
+   const descriptions:string[]=[];const addText=(value:unknown)=>{if(value===null||value===undefined||value==='')return true;const s=publicText(value);if(!s)return false;if(!descriptions.includes(s))descriptions.push(s);return descriptions.length<=20;};
+   if(!addText(options.bookGuarantee?.cxlPolicyDesc)||!addText(options.bookGuarantee?.guarPolicyDesc))return null;
+   const details:{description:string;amount:number}[]=[];
+   for(const r of matched){
+    if(!addText(r.guarantee?.cxlPolicyDesc)||!addText(r.guarantee?.guarPolicyDesc))return null;
+    if(!Array.isArray(r.ratePlan.serviceChargePeriods)){continue;}
+    for(const p of r.ratePlan.serviceChargePeriods){if(!Array.isArray(obj(p)?.charges)){continue;}for(const c of p.charges){const description=publicText(obj(c)?.description);if(!description||!num(obj(c)?.amount)){continue;}details.push({description,amount:c.amount});if(details.length>40)return null;}}
+   }
+   // The observed fee-period fields lack frequency/effective dates. Preserve
+   // their amounts without inferring stay scope or completeness from a sum.
+   const charges=num(totals.totalServiceCharges)?totals.totalServiceCharges:null,taxes=num(totals.totalTaxes)?totals.totalTaxes:null;
+   const fees='unverified' as const; // Native fee-period frequency is not selected; never infer its scope.
+   const rooms:HiltonNativePriceQuote['rooms']=[];
+   for(let i=0;i<selected.length;i++){const s=selected[i]!,r=matched[i]!,roomTypeName=publicText(r.roomType.roomTypeName,180),ratePlanName=publicText(r.ratePlan.ratePlanName,180);if(!roomTypeName||!ratePlanName)return null;rooms.push({roomTypeCode:s.roomTypeCode,ratePlanCode:s.ratePlanCode,roomTypeName,ratePlanName,adults:s.adults,childAges:[...s.childAges]});}
+   return {payment:cash?'cash':strategy==='points'?'points':'cash_points',strategy,ctyhocn:input.ctyhocn,checkIn:input.checkIn,checkOut:input.checkOut,occupancy:input.occupancy.map(r=>({adults:r.adults,childAges:[...r.childAges]})),scope:'all_rooms_stay',rooms,cash:{currency:input.currency,totalMinor:totals.totalAmountAfterTaxInMinorUnits,totalMajor:totals.totalAmountAfterTaxInMinorUnits/10**exponent,currencyExponent:exponent,taxes,serviceCharges:charges,mandatoryFees:fees,serviceChargeDetails:details},points:totals.totalCostPoints,cancellation:{refundable:ref,descriptions},...strategy==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const}}:{}};
+  };
+  const run=async(strategy:HiltonNativePriceStrategy):Promise<{selected:Selection[];hotel:Record<string,any>}|null>=>{
+   const award=strategy==='points',selected:Selection[]=[];
+   for(let room=0;room<input.occupancy.length;room++){
+    phase='shop-availability';const base=variables(room,selected,award),availability=await request(shopQuery,'getShopAvail',{...base,currentlySelectedRoomTypeCode:null,currentlySelectedRatePlanCode:null,roomTypeSortInput:[]});
+    const available=obj(availability.shopAvail);if(!available||available.currencyCode!==input.currency||!Array.isArray(available!.roomTypes))fail('query-unverified');
+    if(available!.roomTypes.length===0)return null;
+    const chosen=available!.roomTypes.find((v:unknown)=>{const r=obj(v);return r&&code(r.roomTypeCode)&&publicText(r.roomTypeName,180)&&int(r.roomOccupancy,input.occupancy[room]!.adults);});
+    if(!chosen)return null;
+    phase='room-rates';const hotel=await request(roomQuery,'getRoomRates',{...base,selectedRoomTypeCode:chosen.roomTypeCode,ratePlanDescEnhance:true});
+    const avail=obj(hotel.shopAvail);if(!avail||avail.currencyCode!==input.currency||!Array.isArray(avail!.roomTypes)||avail!.roomTypes.length!==1||obj(avail!.roomTypes[0])?.roomTypeCode!==chosen.roomTypeCode)fail('query-unverified');
+    const r=obj(avail!.roomTypes[0])!,rates=award?r.redemptionRoomRates:r.roomOnlyRates;
+    if(!Array.isArray(rates))fail('query-unverified');
+    let candidates:Record<string,any>[]=[];
+    for(const value of rates){const rate=obj(value);if(!rate)continue;if(award){if(int(rate.totalCostPoints,1))candidates.push(rate);}else{if(retail(rate))candidates.push(rate);const child=obj(rate.hhonorsDiscountRate);if(child&&retail(child))candidates.push(child);}}
+    candidates=candidates.filter(rate=>code(rate.ratePlanCode)&&rate.roomTypeCode===chosen.roomTypeCode&&publicText(rate.ratePlan?.ratePlanName,180));
+    if(!award){const desired=strategy==='cash-refundable';candidates=candidates.filter(rate=>refundable(rate.guarantee)===desired||refundable(rate.guarantee)===null).sort((a,b)=>Number(refundable(a.guarantee)===null)-Number(refundable(b.guarantee)===null)||(num(a.rateAmount)&&num(b.rateAmount)?a.rateAmount-b.rateAmount:0));}
+    const rate=candidates[0];if(!rate)return null;
+    selected.push({roomTypeCode:chosen.roomTypeCode,ratePlanCode:rate.ratePlanCode,roomTypeName:chosen.roomTypeName,ratePlanName:rate.ratePlan.ratePlanName,adults:input.occupancy[room]!.adults,childAges:[],pamRatePlanCode:code(rate.pamEligibleRoomRate?.ratePlan?.ratePlanCode)&&rate.pamEligibleRoomRate.roomTypeCode===chosen.roomTypeCode?rate.pamEligibleRoomRate.ratePlan.ratePlanCode:null,pamIncrementIndex:null});
+   }
+   phase='payment-totals';return {selected,hotel:await payment(selected,award)};
+  };
+  for(const strategy of ['cash-refundable','cash-nonrefundable','points'] as const){
+   if(strategy==='points'?!input.payments.some(p=>p==='points'||p==='cash_points'):!input.payments.includes('cash'))continue;
+   const c=coverage.find(c=>c.strategy===strategy),completed=await run(strategy);
+   if(!completed){if(c)c.status='unavailable';if(strategy==='points'){const mixed=coverage.find(c=>c.strategy==='cash_points');if(mixed)mixed.status='unavailable';}continue;}
+   const quote=normalize(completed.hotel,completed.selected,strategy);if(quote&&c){quotes.push(quote);c.status='quoted';}
+   if(strategy==='points'&&input.payments.includes('cash_points')){
+    const mixedCoverage=coverage.find(c=>c.strategy==='cash_points')!;
+    // Only a fully reconciled base award supplies a positional PAM candidate.
+    if(!quote)continue;
+    const rows=completed.hotel.shopPaymentOptions.totals.roomRates as Record<string,any>[];
+    const mixed=completed.selected.map(s=>({...s}));let changed=false,valid=true,explicitlyUnavailable=false;const used=new Set<number>();
+    for(const selected of mixed){
+     const index=rows.findIndex((r,i)=>!used.has(i)&&r.roomTypeCode===selected.roomTypeCode&&r.ratePlanCode===selected.ratePlanCode);used.add(index);const rawPam=rows[index]?.pamEligibleRoomRate,pam=obj(rawPam);if(rawPam===null)explicitlyUnavailable=true;
+     if(!pam||!selected.pamRatePlanCode||pam.ratePlanCode!==selected.pamRatePlanCode||!Array.isArray(pam.pamIncrements)){valid=false;break;}
+     const increment=pam.pamIncrements.findIndex((p:unknown)=>obj(p)&&num(obj(p)!.amountBeforeTax)&&obj(p)!.amountBeforeTax>0&&int(obj(p)!.totalCostPoints,1));
+     if(increment<0){valid=false;explicitlyUnavailable=pam.pamIncrements.every((p:unknown)=>obj(p)&&num(obj(p)!.amountBeforeTax)&&int(obj(p)!.totalCostPoints));break;}
+     selected.ratePlanCode=pam.ratePlanCode;selected.pamIncrementIndex=increment;changed=true;
+    }
+    if(!valid||!changed){mixedCoverage.status=explicitlyUnavailable?'unavailable':'unverified';continue;}
+    phase='mixed-totals';const mixedHotel=await payment(mixed,true),mixedQuote=normalize(mixedHotel,mixed,'cash_points');if(mixedQuote){quotes.push(mixedQuote);mixedCoverage.status='quoted';}
+   }
+  }
+  continuity();phase='completed';
+  return finish(quotes.length===0?(coverage.every(c=>c.status==='unavailable')?'unavailable':'partial'):coverage.every(c=>c.status==='quoted')&&!input.payments.includes('cash_points')?'complete':'partial');
+ }catch(error){
+  const status=obj(error)?.nativePriceFailure;
+  const allowed:HiltonNativePriceStatus[]=['config-unsupported','session-required','account-changed','access-denied','rate-limited','challenge','site-changed','timeout','network-error','query-unverified','oversized'];
+  const safeStatus=allowed.includes(status)?status as HiltonNativePriceStatus:'site-changed';
+  if(safeStatus!=='timeout'){quotes=[];coverage.forEach(c=>{if(c.status==='quoted')c.status='unverified';});}
+  return finish(safeStatus);
+ }
+}
