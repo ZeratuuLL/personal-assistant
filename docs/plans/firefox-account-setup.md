@@ -2010,11 +2010,21 @@ produces false cleanup, which the unchanged host rejects. This is synthetic
 regression evidence, not live acceptance.
 
 A fresh subagent then read the flight skill and used the ordinary search command
-for United SEA–DEN,March9,2027,one adult,nonstop,noon or later,Main/Economy and
+for a synthetic United SEA–DEN request,March9,2027,one adult,nonstop,noon or later,Main/Economy and
 a USD500limit. It fetched live results in35.78seconds without human verification:
 UA1411(12:46–16:30),UA531(15:51–19:35),UA1218(19:10–22:55),all Economy Standard
 USD199per person one-way. Exit0; no active operation remains. This passes ordinary
 consumer usability/retrieval acceptance; it does not prove a live already-absent
 tab occurred or replace the controlled cleanup reproduction. P1r8 did not change
-the shared parser or establish Delta failure recovery. Independent review of the
-new PR head is pending.
+the shared parser or establish Delta failure recovery.
+
+Independent Claude review of [PR8](https://github.com/ZeratuuLL/personal-assistant/pull/8),
+head91550685ac296f44307a3444a9561f022c237da8 against P1r8 revision2 and the final
+L2r2a recheck, returned APPROVE with no blocking findings. The reviewer inspected
+the exact tracked diff and supplied full source/test context. A suggested nonempty
+inventory requirement was declined: a successful empty native inventory is valid
+when the final tab has closed, and requiring another tab would reintroduce that
+failure. Additional safe cleanup diagnostics remain deferred; query failure still
+preserves the original removal error. Live absence-path activation and the causes
+of the recorded Delta/United failures remain unproven. Review of any record-only
+successor is identified separately in the PR description.
