@@ -15,6 +15,7 @@ const explanations = {
   HOTEL_BROWSER_UPDATE_REQUIRED:'Reload the hotel extension in the selected Chrome profile and repeat the command. Its installed protocol differs from the tool.',
   HOTEL_BROWSER_PERMISSION_REQUIRED:'Allow the hotel extension to access www.hilton.com in the selected Chrome profile, then repeat this command.',
   HOTEL_BROWSER_OPEN_UNSUPPORTED:'Automatic ordinary-Chrome launch is currently available on macOS. Open the selected Chrome profile manually.',
+  HOTEL_SESSION_UNAVAILABLE:'Saved Hilton session information is unavailable. Run hotel auth login for this source/profile to complete sign-in in ordinary Chrome. No password retry was made.',
   HOTEL_ACCOUNT_CONNECT_REQUIRED:'Connect the saved account once with hotel auth attach for this source/profile. Confirm its masked identity in the browser.',
   HOTEL_CLEANUP_FAILED:'The hotel browser did not confirm closure of all tabs owned by this operation. No successful connection was saved; unrelated tabs and browser login data were preserved.',
 

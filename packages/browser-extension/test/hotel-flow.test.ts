@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performHotelAccount} from '../src/hotel/flow.js';
+import {hiltonNativeConfig,hiltonNativeAccount} from '../src/hotel/native-account.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import type {HiltonInspection} from '../src/hotel/page.js';
 import type {HotelBrowserApi,HotelMessageListener,HotelTab} from '../src/hotel/tabs.js';
@@ -19,7 +20,7 @@ async function fixture(){
    create:async options=>{const tab={id:next++,...options};tabs.set(tab.id,tab);return {...tab};},
    update:async(id,options)=>{updates.push(options);Object.assign(tabs.get(id)!,options);return {...tabs.get(id)!};},
    get:async id=>{const tab=tabs.get(id);if(!tab)throw Error('No tab');return {...tab};},query:async()=>[...tabs.values()],remove:async id=>{tabs.delete(id);}},
-  scripting:{executeScript:async<T>(options:Parameters<HotelBrowserApi['scripting']['executeScript']>[0])=>[{documentId:'document-a',result:(options.world==='MAIN'?hooks.read(++reads):'ready') as T}]},
+  scripting:{executeScript:async<T>(options:Parameters<HotelBrowserApi['scripting']['executeScript']>[0])=>[{documentId:'document-a',result:(options.func===hiltonNativeConfig?'pending':options.world==='MAIN'?hooks.read(++reads):'ready') as T}]},
   runtime:{id:'extension',getURL:file=>'chrome-extension://extension/'+file,onMessage:{addListener:fn=>{messages.add(fn);},removeListener:fn=>{messages.delete(fn);}}},
  };
  return {api,check,identity,tabs,messages,created,updates,progress,controller,hooks,reads:()=>reads,run:(request:HotelAccountRequest=check)=>performHotelAccount(request,api,controller.signal,event=>{progress.push(event);hooks.notify(event);})};
@@ -80,4 +81,44 @@ test('signed-out manual entry preserves its loaded login page before requesting 
  assert.equal(result.result.status,'authenticated');assert.deepEqual(f.progress,['login-required']);
  assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/login/'},{active:true}]);
  assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+
+function missingSession(f:Awaited<ReturnType<typeof fixture>>){
+ const execute=f.api.scripting.executeScript;
+ f.api.scripting.executeScript=async options=>{
+  if(options.func===hiltonNativeConfig)return [{documentId:'document-a',result:'ready' as any}];
+  if(options.func===hiltonNativeAccount)return [{documentId:'document-a',result:{attempted:false,inspection:{state:'pending',stage:'native-session-missing'}} as any}];
+  return execute(options);
+ };
+}
+
+test('explicit login offers one human step after current missing-session evidence and completes normally',async t=>{
+ const f=await fixture();missingSession(f);let now=1000;t.mock.method(Date,'now',()=>now);
+ f.hooks.read=()=>{now+=11000;return {state:'pending',stage:'sdk-missing'};};
+ f.hooks.notify=event=>{assert.equal(event,'login-required');f.hooks.read=()=>({state:'authenticated',identity:f.identity});};
+ const result=await f.run({...f.check,action:'manual'} as HotelAccountRequest);
+ assert.equal(result.result.status,'authenticated');assert.deepEqual(f.progress,['login-required']);
+ assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/login/'},{active:true}]);
+ assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('ordinary check stays quiet when native session information remains absent',async t=>{
+ const f=await fixture();missingSession(f);let now=1000;t.mock.method(Date,'now',()=>now);
+ f.hooks.read=()=>{now+=11000;return {state:'pending',stage:'sdk-missing'};};
+ const result=await f.run();
+ assert.deepEqual(result,{result:{status:'site-changed',stage:'native-session-missing'},cleanupComplete:true});
+ assert.deepEqual(f.progress,[]);assert.equal(f.reads(),2);
+ assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/login/'}]);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('earlier missing-session evidence cannot prompt after the latest account state has changed',async t=>{
+ for(const stage of ['guest-promise-pending','document-changing','sdk-missing-reference-page','native-config-pending'] as const){
+  const f=await fixture();missingSession(f);let now=1000;t.mock.method(Date,'now',()=>now);
+  f.hooks.read=count=>{now+=11000;return {state:'pending',stage:count===1?'sdk-missing':stage};};
+  const result=await f.run({...f.check,action:'manual'} as HotelAccountRequest);
+  assert.deepEqual(result,{result:{status:'site-changed',stage},cleanupComplete:true});
+  assert.deepEqual(f.progress,[]);assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/login/'}]);
+  assert.deepEqual([...f.tabs.keys()],[1]);t.mock.restoreAll();
+ }
 });

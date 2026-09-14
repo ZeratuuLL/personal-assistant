@@ -49,7 +49,7 @@ export async function performHotelAccount(request:HotelAccountRequest,api:HotelB
   await tabs.initialize();const root=await tabs.open('home');
   let human=false;const initialDeadline=Math.min(deadline,Date.now()+20000);
   while(Date.now()<deadline){
-   tabs.check();state=await tabs.inspect(root);
+   tabs.check();state=await tabs.inspect(root,{human});
    if(state.state==='authenticated'){
     const identity=state.identity;
     const accountProof=await proof(request.action==='attach'?request.salt:request.expected.salt,identity);
@@ -69,7 +69,12 @@ export async function performHotelAccount(request:HotelAccountRequest,api:HotelB
     if(request.action==='check'){result={status:'signed-out',...(state.stage?{stage:state.stage}:{})};break;}
     if(!human){await tabs.navigate(root,'login');await tabs.show(root);human=true;notify('login-required');}
    }else if(state.state!=='pending'){result={status:state.state,...(state.stage?{stage:state.stage}:{})};break;}
-   else if(!human&&Date.now()>=initialDeadline){result={status:'site-changed',stage:state.stage};break;}
+   else if(!human&&Date.now()>=initialDeadline){
+    // Only current missing-session evidence can prompt an explicitly requested login.
+    if(request.action!=='check'&&state.stage==='native-session-missing'){
+     await tabs.navigate(root,'login');await tabs.show(root);human=true;notify('login-required');
+    }else{result={status:'site-changed',stage:state.stage};break;}
+   }
    await hotelPause(350,controller.signal);
   }
   if(Date.now()>=deadline)result={status:'timeout',...(state?.state==='pending'?{stage:state.stage}:{})};

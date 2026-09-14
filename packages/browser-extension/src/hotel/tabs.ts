@@ -1,3 +1,4 @@
+import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from './native-account.js';
 import {hiltonObservationPage} from './observation-page.js';
 import type {HiltonObservationPageResult,HiltonObservationStay} from './observation-protocol.js';
 import {hiltonDocument,hiltonPage,type HiltonInspection} from './page.js';
@@ -27,6 +28,8 @@ export class HotelTabs {
  private readonly pending=new Set<Promise<unknown>>();
  private closing=false;
  private windowId:number|undefined;
+ private readonly nativeDocuments=new Set<string>();
+ private humanNativeChecks=0;
  private readonly created=(tab:HotelTab)=>{if(Number.isInteger(tab.id)&&this.owned.has(tab.openerTabId??-1)){this.owned.add(tab.id!);if(this.closing)void this.api.tabs.remove(tab.id!).catch(()=>{});}};
  constructor(readonly api:HotelBrowserApi,readonly signal:AbortSignal){api.tabs.onCreated.addListener(this.created);}
  async initialize():Promise<void>{
@@ -61,13 +64,15 @@ export class HotelTabs {
  }
  async confirmation(id:number,nonce:string):Promise<void>{this.check();if(!this.owned.has(id)||!/^[a-f0-9]{64}$/.test(nonce))throw new HotelFlowError('site-changed');await hotelBounded(this.api.tabs.update(id,{url:this.api.runtime.getURL('connect.html')+'?nonce='+nonce}),5000,this.signal);await this.show(id);}
  async show(id:number):Promise<void>{this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();if(!Number.isInteger(tab.windowId))throw new HotelFlowError('cancelled');await hotelBounded(this.api.tabs.update(id,{active:true}),5000,this.signal);this.check();await hotelBounded(this.api.windows.update(tab.windowId!,{focused:true}),5000,this.signal);}
- async inspect(id:number):Promise<HiltonInspection>{
+ async inspect(id:number,options:{human?:boolean}={}):Promise<HiltonInspection>{
   this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');
   let tab:HotelTab;try{tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);}catch(error){if(error instanceof HotelFlowError)throw error;throw new HotelFlowError('cancelled');}
   if(tab.pendingUrl||tab.url==='about:blank'||(!tab.url&&tab.status!=='complete'))return {state:'pending',stage:'document-changing'};
   if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
   let origin='';try{origin=new URL(tab.url??'').origin;}catch{}
   if(origin!=='https://www.hilton.com')throw new HotelFlowError('site-changed','origin-mismatch');
+  let nativeAttempted=false;
+  const changed=():HiltonInspection=>nativeAttempted&&!options.human?{state:'site-changed',stage:'native-session-changed'}:{state:'pending',stage:'document-changing'};
   try{
    const discovery=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id},injectImmediately:true,world:'ISOLATED',func:hiltonDocument,args:[]}),2500,this.signal);
    const document=discovery.length===1?discovery[0]:undefined;
@@ -77,16 +82,47 @@ export class HotelTabs {
    if(current.pendingUrl||current.url!==tab.url)return {state:'pending',stage:'document-changing'};
    const results=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[document.documentId]},injectImmediately:true,world:'MAIN',func:hiltonPage,args:[]}),4500,this.signal);
    this.check();if(results.length!==1||results[0]?.documentId!==document.documentId||!results[0].result)throw new HotelFlowError('site-changed','document-discovery');
-   const after=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();if(after.pendingUrl||after.url!==tab.url)return {state:'pending',stage:'document-changing'};
+   let inspection=results[0].result;
+   if(inspection.state==='pending'&&['sdk-missing','sdk-missing-login-app','sdk-missing-login-page','sdk-missing-app-shell'].includes(inspection.stage)){
+    const native=await this.nativeInspect(id,document.documentId,inspection,options.human===true);
+    nativeAttempted=native.attempted;inspection=native.inspection;
+    if(!['pending','signed-out','authenticated'].includes(inspection.state))return inspection;
+   }
+   const after=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();if(after.pendingUrl||after.url!==tab.url)return changed();
    // Re-probe the document ID: a same-URL reload can also invalidate the result.
    const final=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[document.documentId]},injectImmediately:true,world:'ISOLATED',func:hiltonDocument,args:[]}),2500,this.signal);
-   if(final.length!==1||final[0]?.documentId!==document.documentId||final[0].result!=='ready')return {state:'pending',stage:'document-changing'};
-   return results[0].result;
+   if(final.length!==1||final[0]?.documentId!==document.documentId||final[0].result!=='ready')return changed();
+   return inspection;
   }catch(error){
    if(error instanceof HotelFlowError)throw error;
+   if(nativeAttempted)return {state:'network-error',stage:'native-request-failed'};
    // A lost document during human navigation is retried with a fresh origin/ID.
    return {state:'pending',stage:'scripting-failure'};
   }
+ }
+ private async nativeInspect(id:number,documentId:string,original:HiltonInspection,human:boolean):Promise<HiltonNativeResult>{
+  const passive=(inspection:HiltonInspection):HiltonNativeResult=>({inspection,attempted:false});
+  if(human&&this.nativeDocuments.has(documentId))return passive({state:'pending',stage:'native-awaiting-login'});
+  if(human&&this.humanNativeChecks>=2)return passive({state:'pending',stage:'native-human-check-limit'});
+  const config=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},injectImmediately:true,world:'MAIN',func:hiltonNativeConfig,args:[]}),2500,this.signal);
+  this.check();
+  const configuration=config.length===1?config[0]:undefined;
+  if(configuration?.documentId!==documentId)throw new HotelFlowError('site-changed','document-discovery');
+  if(configuration.result==='pending')return passive({state:'pending',stage:'native-config-pending'});
+  if(configuration.result==='unsupported')return passive(human?original:{state:'site-changed',stage:'native-config-unsupported'});
+  if(configuration.result!=='ready')throw new HotelFlowError('site-changed','document-discovery');
+  let read:{result?:HiltonNativeResult;documentId?:string}[];
+  try{read=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},injectImmediately:true,world:'ISOLATED',func:hiltonNativeAccount,args:[]}),18000,this.signal);}
+  catch(error){
+   // The request may already have reached Hilton. Never replay an unknown result.
+   if(error instanceof HotelFlowError){if(error.reason==='timeout')throw new HotelFlowError('timeout','native-request-failed');throw error;}
+   throw new HotelFlowError('network-error','native-request-failed');
+  }
+  this.check();
+  const response=read.length===1?read[0]:undefined;
+  if(response?.documentId!==documentId||!response.result||typeof response.result.attempted!=='boolean')throw new HotelFlowError('site-changed','document-discovery');
+  if(response.result.attempted){this.nativeDocuments.add(documentId);if(human)this.humanNativeChecks++;}
+  return response.result;
  }
  // Observation-only document pinning; no generic script/navigation primitive.
  async searchDocument(id:number,expected?:string):Promise<string>{

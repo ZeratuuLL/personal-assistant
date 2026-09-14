@@ -1628,3 +1628,284 @@ verified against the currently locked device with no browser action. It applies
 to the temporary visible-control test, not ordinary background searches. The
 single classified script error is only evidence about that recorded event, not
 a blanket exclusion of all possible chunk/registration failures.
+
+
+### Unlocked control follow-up — revision 3.4D-Hilton-init-trace-r3
+
+The user returned and unlocked the desktop. The read-only guard observed an
+explicit unlocked console and active logged-in session; macOS omitted the
+screen-lock key rather than returning false. The scratch guard now accepts that
+combination while rejecting a true lock flag or missing positive console proof.
+This changes only the temporary diagnostic preflight.
+
+The fresh control completed in 15.566 seconds with 10/10 visible samples, a
+focused window and active tab, a React root, one hydration measure and the SDK
+present. Its first phase was already visible, so the later focus intervention did
+not run. The tool requested an inactive tab, but the cause of its subsequent
+activation was not measured. The nonce-bound trace was absent from the final
+document, so this run supplies no runtime-error listener evidence. It establishes
+visible initialization in this attempt, not a controlled hidden-to-visible causal
+comparison or authenticated account proof.
+
+Seven scratch collector tests passed. Owned-tab cleanup, byte-identical original
+Hotels 0.1.4 restoration, a fresh production handshake, removal of the temporary
+listener and unchanged account/connection/configuration/shared-worker hashes were
+verified. No permanent foreground behavior was added. A fresh consumer is now
+using the ordinary documented attachment and subsequent account check; its live
+outcome remains the next acceptance gate.
+
+
+### Temporary route/visibility control — revision 3.4D-Hilton-init-trace-r4
+
+Status: jointly aligned by Codex and Claude with three accepted corrections.
+The fresh ordinary attachment still returned SESSION_UNKNOWN at
+sdk-missing-login-app without a human prompt; the subsequent check was not run.
+No account attachment has been verified. The successful visible probe's user
+interaction remains unknown unless the user supplies further information.
+
+Repeat the temporary paired control once with a verified unlocked desktop and a
+coordinated gap in flight measurements. Measure at least20 seconds before any
+activation, matching production's initial readiness allowance, then up to20
+seconds after ordinary app/tab activation. Ask the user to leave this diagnostic
+page alone. Retain actual visible/hidden sample counts; a contrast is established
+only with a fully sampled hidden first phase and visible second phase. Otherwise
+report a single-condition observation, not a visibility comparison.
+
+Add only fixed route categories (exact login path versus other Hilton path),
+nonce-fragment match and whether every observed pinned document matches the first
+observed document. Keep document IDs internal and compare across all observations,
+not just the last sample of each phase. These fields help distinguish route or
+document changes; unsampled transitions remain possible. No URLs, identity, SDK
+calls, credentials or account binding actions. Existing operation/listener bounds,
+owned-tab cleanup and original0.1.4 restoration remain unchanged. This is a
+temporary test, not a permanent foreground fallback or acceptance result.
+
+
+### Background session investigation — revision 3.4D-Hilton-background-session-r1
+
+Status: Codex and Claude jointly aligned on Stage1, before implementation.
+The user corrected the unlock dependency: an unlocked desktop was needed only
+for the optional visible comparison. Ordinary hotel session reuse must be able
+to proceed while the user is away. The prepared r4 foreground diagnostic is
+deferred and does not block this investigation or redefine the product goal.
+
+Hilton's observed public AuthClient derives a session candidate from cookie
+metadata and uses a guest GraphQL request to obtain the member identity. That
+request does not inherently require React or a visible page. The SDK wrappers
+can also refresh or log out on errors, so this experiment calls none of them.
+The existing passive-promise design remains unchanged pending actual evidence.
+
+Stage1 opens one owned background login tab, discovers/pins its ready document
+and measures only fixed booleans/enums: visibility, SDK presence, plain runtime
+configuration presence, exact match to the observed same-origin customer
+GraphQL endpoint, supported app name, JS-visible metadata/legacy-cookie names,
+metadata parsing, user/app/temporary token category, valid guest-ID shape,
+corporate category and a session-candidate boolean. Cookie/configuration values,
+IDs, tokens and member numbers remain inside the browser. Reads are bounded;
+duplicate metadata cookies or malformed/oversized input produce an explicit
+unknown/invalid outcome. No focus, window changes, new permissions, SDK calls,
+additional fetches, password attempts or cookie/storage writes. Sampling is
+bounded to20 seconds with a35-second operation abort; owned cleanup and exact
+original0.1.4 restoration/handshake/settings fingerprints remain required.
+
+Interpretation is fixed in advance: compatible config and a session candidate
+permit designing a single native server read as Stage2, not declaring a valid
+session or identity. Missing/incompatible config requires revisiting the design,
+not substituting a guessed endpoint. A negative candidate means no supported
+JS-visible candidate in the installed Chrome profile; it does not prove session
+expiry, absence of HttpOnly session cookies, invalid credentials or anything
+about another saved browser profile. No current account binding exists, so even
+a later server identity would require masked first-account confirmation before
+profile attachment. Stage2 is not authorized by this plan revision alone.
+
+
+Stage1 live result: completed in2.575 seconds with the observed document hidden.
+Runtime configuration and the exact supported endpoint/app name were present;
+valid non-corporate user metadata supplied a guest-ID candidate. The SDK was
+absent. No legacy cookie name was visible. This establishes the native request's
+inputs in this profile without rendering; it does not establish server acceptance.
+Seven compiled collector tests passed, including malformed/duplicate/oversized
+cookies, configuration getters and non-export of synthetic private values.
+Owned cleanup, original0.1.4 bytes/handshake and saved settings/shared-worker
+fingerprints were verified. The single server-read contract is under review.
+
+
+### Native account-read probe — revision 3.4D-Hilton-background-session-r2
+
+Status: both providers explicitly aligned with the corrections below. Before
+one request, a fresh pinned MAIN check must confirm the observed exact endpoint,
+app name and a truthy public app-ID configuration field. A pinned ISOLATED
+function independently reads the supported user metadata and forwards guestId
+in its original validated string/number type. It sends the website's exact public
+guest query once to the verified same-origin endpoint with native content headers
+and credentials:same-origin. No Authorization header or SDK calls. The SDK's
+stray credentials header is not copied. Explicit redirect rejection, no-store,
+15-second timeout and a256-KiB response bound are deliberate deviations from the
+native request defaults. No retry, refresh, logout or password action follows.
+
+Before the request, visible access-denial/verification headings stop the probe.
+A successful result requires HTTP200, JSON, no GraphQL errors or incomplete flag,
+returned guestId matching the candidate, a valid member-number shape, and
+unchanged user metadata/origin after the response. Only fixed outcomes, HTTP
+status and validation booleans leave the browser; no identifiers or response
+contents. There is no account-binding write. A server identity result establishes
+availability/liveness only, pending masked first-account confirmation and a later
+normal-tool E2E test. Missing configuration/candidate stops before the request.
+Server rejection is returned without mode switching. Server Set-Cookie behavior
+is ordinary request handling, not a manual credential write by the probe.
+
+Use the same owned-tab, source/profile lock, authenticated host and exact bundle
+restoration/audit workflow. One operation has a35-second abort and bounded owned
+cleanup. It runs while locked and requests no focus or window-state changes.
+
+
+Stage2 live result: one native guest POST returned HTTP200 and a valid server
+member identity matching the requested guest ID; metadata remained unchanged.
+Both observations were hidden and the SDK absent. Total2.139 seconds. Thirteen
+compiled metadata/request tests passed, including rejection without retries,
+native guest-ID type, input bounds, response validation and account changes.
+Original0.1.4 restoration/handshake, owned cleanup and preservation audit passed.
+This proves a background verification mechanism, not ordinary-tool acceptance.
+
+### Production background account reads — revision 3.4D-Hilton-background-account-r1
+
+Status: jointly aligned by Codex and Claude with the corrections below. Objective:
+make the ordinary Hilton account workflow reuse sessions without rendering while
+preserving the existing visible human-login detector and owned-tab cleanup.
+This supersedes the passive-only restriction for missing-SDK background reads;
+the successful native server query is the reason for the change. Rate retrieval,
+legacy-cookie background recovery and credential-worker changes are outside this
+milestone. An unlocked screen is not a background-check prerequisite.
+
+Keep the existing passive SDK inspection on rendered pages. When it reports a
+missing SDK, inspect the public runtime configuration and use the tested native
+guest query in the same pinned ISOLATED document. Never query from the reference
+page or after an access refusal, malformed SDK or identity failure. The native
+path is limited to the verified auth-app configuration and same-origin endpoint;
+it is the normal background path, not a visibility workaround. Cookies/guest IDs
+remain in the page; member identity may reach the extension only for the existing
+salted proof and masked confirmation. The localhost result contains no raw ID.
+
+Each logical background check performs at most one native account query. An
+attachment's initial check and post-confirmation recheck are separate checks;
+the latter cannot return a cached earlier result. During human login, suppress
+native requests for already-queried document IDs and permit at most two native
+reads on replacement documents. Do not key this on metadata changing: a
+same-account login can retain metadata. The observed successful login handler
+navigates, while the rendered SDK path can detect completion before/around that
+navigation. Same-URL replacement still creates a new document epoch. No timer
+retries, query storms, SDK mutation, refresh, logout or password attempts.
+
+Only supported configuration plus valid app/tempLogin metadata, no legacy
+candidate and a real sign-in form on the exact login route can classify a
+no-candidate result as signed out. Missing/malformed/legacy inputs stay explicit
+unknown. A401 may enter the existing visible human-login phase;403, malformed
+response and network failures are terminal for the operation. New fixed stages
+identify configuration, candidate and native-response failures. Native reads use
+the tested15-second/256-KiB bounds within existing operation deadlines. Other
+Hilton app configurations defer to the existing SDK during human navigation.
+
+Implementation touches hotel native account functions, HotelTabs routing/budgets,
+flow human-phase options, protocol stages/version/capability and the hotel bundle
+version. Preserve source/profile matching, masked first-account confirmation,
+post-confirmation identity verification, device profiles, all shared binaries and
+unrelated tabs. No new browser permissions or normal background focus behavior.
+
+Acceptance requires compiled request/parser tests; no-query reference/denial
+cases; human-phase request limits and document replacement; fresh confirmation
+rechecks; cancellation/document races and owned cleanup; packaged Chrome fixtures;
+then a hotel-only deployment preservation audit and a fresh skill-only consumer's
+normal attachment/check. Fixtures and the temporary successful POST do not pass
+this final gate. First binding still needs human confirmation of the masked
+account; subsequent ordinary checks must reuse the verified session while hidden.
+
+Unknown native script execution failures are terminal: the request may already
+have reached Hilton. Navigation after a native read cannot return stale identity;
+background checks stop with native-session-changed, while observed human-phase
+document replacement can re-arm within the existing two-read budget. Server
+refusals remain terminal even if navigation happened during their response.
+
+Claude implementation review found no blocking issues. Follow-up hardening makes
+post-request pending states terminal and retains the native stage on timeout.
+Read-only readiness polling is retained so late configuration/metadata can resolve.
+Known human-recovery limit: after login, a non-auth-app route without a rendered
+SDK cannot use this native query and may time out. This remains an explicit gap,
+not evidence that saved credentials expired or permission to query another app.
+
+Implementation verification: TypeScript check passes;126 focused tests pass with
+no failures/skips, including20 compiled native-function cases. The expanded
+packaged Chrome fixture passes with synthetic pages, including native account
+reuse, fresh confirmation recheck,401 human same-document suppression and
+replacement-document completion,403, account mismatch and owned cleanup. Claude
+reviewed the actual implementation and follow-ups and found no blocking issues.
+Hotels0.1.5 was installed through normal setup and its new protocol5 handshake
+verified after a scoped reload. Saved profile/connection settings and shared
+credential binaries matched pre-deployment hashes. Temporary probe restoration
+had left worker.js mode0644; setup correctly refused it until restored to0600.
+No credential data changed. Fresh ordinary-tool live acceptance is now pending.
+
+
+### Missing-session fallback — revision 3.4D-Hilton-missing-session-r1
+
+Status: Codex and Claude explicitly aligned before implementation. The fresh
+ordinary0.1.5 consumer failed at native-session-missing after20 seconds, with no
+human prompt; the earlier diagnostic POST success did not pass live acceptance.
+Only Chrome Default registers the Hotels extension. The cause of the now-absent
+session cookie is unknown. Stored credentials are enrolled; absence of session
+metadata does not establish password expiry or rejection. No password was retried.
+
+Keep the existing20-second readiness window. At its deadline, only an explicit
+attach/manual request whose latest observation is native-session-missing enters
+the existing owned login-page flow and emits login-required. Check remains quiet.
+Reference pages, malformed/legacy candidates, configuration gaps, refusals,
+network/response failures and other pending stages retain their existing outcomes.
+Do not remember an earlier missing-session observation: a later SDK guest promise
+or replacement document makes that evidence stale and must not trigger focus.
+Claude withdrew a proposed sticky flag after this counterexample was discussed.
+
+For a terminal site-changed/native-session-missing result, the harness returns
+HOTEL_SESSION_UNAVAILABLE with auth login guidance, without diagnosing expired or
+rejected credentials. No new endpoint, refresh/logout/SDK factory, automatic
+password action, binding replacement or shared binary changes. Preserve the
+existing human deadline, masked first binding, fresh identity recheck and cleanup.
+Hotels0.1.6/protocol6/account-v5 deliberately force the updated behavior to load;
+this is an operational version requirement, not a change in wire schema.
+
+Limits remain: human navigation to a different auth-app configuration without a
+rendered SDK may time out. Read-only human polling remains bounded by the existing
+deadline. An already-signed-in user whose session metadata is unavailable could
+see the login page and redirect onward; the normal SDK detector then verifies it.
+Session renewal and ordinary-extension Keychain recovery remain separate gaps.
+A tokenValidate request may participate in renewal, but server expiry extension
+and the relevant runtime option were not observed; do not claim durable renewal.
+
+Verification: focused latest-sample/action gating, zero native requests before a
+candidate, one human event, continued account completion and exact actionable
+error mapping; packaged synthetic missing-session→human→account confirmation→fresh
+verification with owned cleanup; then a fresh live skill-only attach and reuse
+check after any required human step. A working fallback is not a successful login
+or proof that the broader hotel-search goal is complete.
+
+Implementation verification for missing-session r1: TypeScript check passes;130
+account regression tests pass with no failures/skips. The packaged Chrome test
+passes, including absence of a native request without a candidate, a single human
+prompt, completion, masked confirmation, fresh identity recheck and owned cleanup.
+Claude reviewed the actual diff against the aligned revision and found no blocking
+issues. The skill now explicitly says the ordinary connection needs no Enter
+confirmation. Hotel-only deployment and fresh live acceptance follow; this is
+still not evidence of successful live session reuse.
+
+Live acceptance for missing-session r1 (September14): the hotel-only0.1.6 update
+and scoped reload activated protocol6/account-v5 without restarting Chrome.
+Settings, connection identity, existing profile data and shared credential binaries
+were unchanged. A fresh subagent read the skill and used only normal auth commands
+for the example request to connect Hilton and verify saved-login reuse. Attachment
+returned login-required and masked-confirmation progress, then account verified
+and owned tabs closed. Its initial human/password actions were not independently
+observed and are not claimed as automatic credential recovery. The separate
+ordinary auth check then exited successfully in about12 seconds including tool
+overhead, with no human prompt or supplied input, and reported owned tabs closed.
+Only the expected new account.json binding changed in the preservation audit.
+This passes the immediate connection/completion/reuse milestone; it does not prove
+longer-term session renewal, ordinary-extension Keychain login, dated Hilton rates,
+or the full multi-provider hotel search objective.

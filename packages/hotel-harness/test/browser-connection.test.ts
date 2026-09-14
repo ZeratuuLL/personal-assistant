@@ -425,3 +425,15 @@ test('the exported binding reader rejects a public or symlinked connection root 
  assert.throws(() => binding(f, f.connection), error => error instanceof HotelError && error.code === 'HOTEL_BROWSER_STATE_INVALID');
  assert.deepEqual(readJSON(path.join(moved, 'account.json')), original);
 });
+
+
+test('missing native session yields login guidance while preserving the established binding',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());
+ const prior=fs.readFileSync(f.bindingFile,'utf8');
+ const host=double({run:()=>({status:'site-changed',stage:'native-session-missing'})});
+ await assert.rejects(connect(f,'check',host),error=>{
+  assert.ok(error instanceof HotelError);assert.equal(error.code,'HOTEL_SESSION_UNAVAILABLE');assert.equal(error.step,'native-session-missing');
+  assert.match(error.message,/auth login/);assert.doesNotMatch(error.message,/expired|rejected|incorrect/);return true;
+ });
+ assert.deepEqual(host.events,['wait','run','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+});

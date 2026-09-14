@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from '../src/hotel/native-account.js';
+import {hiltonPage,type HiltonInspection} from '../src/hotel/page.js';
 import {HotelTabs,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
 
 function fixture(){
@@ -100,4 +102,80 @@ test('showing login preserves its forward destination but cannot skip a differen
   assert.equal(tab.url,scenario==='current'?prior:'https://www.hilton.com/en/hilton-honors/login/');
   assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
  }
+});
+
+function nativeFixture(){
+ const f=fixture();
+ const hooks={document:'document-a',sdk:{state:'pending',stage:'sdk-missing-login-app'} as HiltonInspection,config:'ready',result:{inspection:{state:'authenticated',identity:'12345678'},attempted:true} as HiltonNativeResult,afterRead:()=>{},throwRead:false};
+ let nativeReads=0,configReads=0,focus=0;
+ f.api.windows.update=async()=>{focus++;return {};};
+ f.api.scripting.executeScript=async<T>(options:Parameters<HotelBrowserApi['scripting']['executeScript']>[0])=>{
+  f.injections.push(options.target);
+  const doc=hooks.document;
+  let result:unknown='ready';
+  if(options.func===hiltonPage)result=hooks.sdk;
+  if(options.func===hiltonNativeConfig){configReads++;result=hooks.config;}
+  if(options.func===hiltonNativeAccount){nativeReads++;if(hooks.throwRead)throw Error('PRIVATE unknown request outcome');result=hooks.result;hooks.afterRead();}
+  return [{documentId:doc,result:result as T}];
+ };
+ return {...f,hooks,counts:()=>({nativeReads,configReads,focus})};
+}
+
+test('missing SDK uses one pinned native request without focus; a separate check is fresh',async()=>{
+ const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+ assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
+ assert.deepEqual(f.counts(),{nativeReads:1,configReads:1,focus:0});
+ assert.deepEqual(f.injections.slice(1),Array.from({length:4},()=>({tabId:root,documentIds:['document-a']})));
+ assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
+ assert.equal(f.counts().nativeReads,2);assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('reference, refusal, malformed SDK and identity failures never trigger native requests',async()=>{
+ for(const sdk of [{state:'pending',stage:'sdk-missing-reference-page'},{state:'access-denied'},{state:'site-changed',stage:'login-state-unavailable'},{state:'site-changed',stage:'member-identity-invalid'}] as HiltonInspection[]){
+  const f=nativeFixture(),owned=f.own();f.hooks.sdk=sdk;await owned.initialize();const root=await owned.open('home');
+  assert.deepEqual(await owned.inspect(root),sdk);assert.deepEqual(f.counts(),{nativeReads:0,configReads:0,focus:0});assert.equal(await owned.close(),true);
+ }
+});
+
+test('human polling does not replay a queried document and allows at most two replacement documents',async()=>{
+ const f=nativeFixture(),owned=f.own();f.hooks.result={inspection:{state:'signed-out'},attempted:true};await owned.initialize();const root=await owned.open('home');
+ assert.deepEqual(await owned.inspect(root),{state:'signed-out'});
+ for(let n=0;n<4;n++)assert.deepEqual(await owned.inspect(root,{human:true}),{state:'pending',stage:'native-awaiting-login'});
+ for(const document of ['document-b','document-c']){
+  f.hooks.document=document;assert.deepEqual(await owned.inspect(root,{human:true}),{state:'signed-out'});
+  assert.deepEqual(await owned.inspect(root,{human:true}),{state:'pending',stage:'native-awaiting-login'});
+ }
+ f.hooks.document='document-d';assert.deepEqual(await owned.inspect(root,{human:true}),{state:'pending',stage:'native-human-check-limit'});
+ assert.equal(f.counts().nativeReads,3);
+ // Exhausting the native budget does not suppress the rendered SDK detector.
+ f.hooks.sdk={state:'authenticated',identity:'12345678'};assert.deepEqual(await owned.inspect(root,{human:true}),f.hooks.sdk);
+ assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('unsupported configuration is explicit in background and defers to SDK during human navigation',async()=>{
+ const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');f.hooks.config='unsupported';
+ assert.deepEqual(await owned.inspect(root),{state:'site-changed',stage:'native-config-unsupported'});
+ assert.deepEqual(await owned.inspect(root,{human:true}),f.hooks.sdk);assert.equal(f.counts().nativeReads,0);
+ f.hooks.config='pending';assert.deepEqual(await owned.inspect(root),{state:'pending',stage:'native-config-pending'});assert.equal(await owned.close(),true);
+});
+
+test('unknown native execution failure is terminal so flow cannot replay the request',async()=>{
+ const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');f.hooks.throwRead=true;
+ await assert.rejects(owned.inspect(root),{reason:'network-error',stage:'native-request-failed'});
+ assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('navigation after a native read never accepts stale identity or replays a background read',async()=>{
+ for(const human of [false,true]){
+  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+  f.hooks.afterRead=()=>{f.hooks.document='document-b';};
+  assert.deepEqual(await owned.inspect(root,{human}),human?{state:'pending',stage:'document-changing'}:{state:'site-changed',stage:'native-session-changed'});
+  assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);
+ }
+});
+
+test('server refusal remains terminal even when the page navigates during its response',async()=>{
+ const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+ f.hooks.result={attempted:true,inspection:{state:'access-denied'}};f.hooks.afterRead=()=>{f.hooks.document='document-b';};
+ assert.deepEqual(await owned.inspect(root,{human:true}),{state:'access-denied'});assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);
 });

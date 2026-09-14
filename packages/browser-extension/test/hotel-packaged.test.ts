@@ -43,7 +43,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
  let context:BrowserContext|undefined;
  const wait=async(predicate:()=>unknown,message:string,timeout=15000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
- let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false,missingSDK=false;const unexpected:string[]=[];
+ let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false,missingSDK=false,nativeMode=false,nativeMissing=false,nativeStatus=200,nativeReads=0;const unexpected:string[]=[];
  try{
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
   await context.route('**/*',async route=>{
@@ -52,6 +52,13 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    if(url.origin==='https://unrelated.example'){await route.fulfill({contentType:'text/html',body:'<title>Unrelated</title><p>Keep this page</p>'});return;}
    if(url.origin!=='https://www.hilton.com'){unexpected.push(url.origin);await route.abort();return;}
    if(url.pathname==='/fixture/guest-read'){guestReads++;await route.fulfill({body:'{}'});return;}
+   if(url.pathname==='/graphql/customer'){
+    nativeReads++;assert.equal(nativeMode,true);assert.equal(route.request().method(),'POST');
+    assert.equal(url.searchParams.get('appName'),'dx_auth2_app');assert.equal(url.searchParams.get('operationName'),'guest');
+    const body=route.request().postDataJSON();assert.equal(body.operationName,'guest');assert.deepEqual(body.variables,{guestId:'9876543210',language:'en'});
+    assert.equal(route.request().headers().authorization,undefined);
+    await route.fulfill({status:nativeStatus,contentType:'application/json',body:JSON.stringify({data:{guest:{guestId:'9876543210',hhonors:{hhonorsNumber:signedIn}}}})});return;
+   }
    if(route.request().method()!=='GET'){passwordRequests++;await route.abort();return;}
    if(url.pathname==='/fixture/popup'){await route.fulfill({contentType:'text/html',body:'<title>Owned popup</title>'});return;}
    if(url.pathname==='/en/hilton-honors/'){
@@ -59,6 +66,13 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    }
    if(!['/en/hilton-honors/login/','/en/hilton-honors/guest/my-account/'].includes(url.pathname)){unexpected.push(url.pathname);await route.abort();return;}
    applicationLoads++;
+   if(nativeMode){
+    await route.fulfill({contentType:'text/html',body:`<!doctype html><title>Hilton Honors Login</title><form><input type="text"><input type="password"><button>Sign in</button></form><script id="__NEXT_DATA__" type="application/json">{}</script><script>
+      window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'SYNTHETIC_APP',APP_NAME:'dx_auth2_app'};
+      if(${nativeMissing})document.cookie='webGuestMetadata=; path=/; max-age=0; Secure';
+      else document.cookie='webGuestMetadata='+encodeURIComponent(JSON.stringify({guestId:'9876543210',webGuestTokenType:'user'}))+'; path=/; Secure';
+    </script>`});return;
+   }
    if(missingSDK){
     await route.fulfill({contentType:'text/html',body:'<!doctype html><title>Hilton Honors Login</title><form><input type="password"><button>Sign in</button></form><script id="__NEXT_DATA__" type="application/json">{"privateFixtureData":"PRIVATE_DOCUMENT_CONTENT"}</script>'});return;
    }
@@ -105,10 +119,30 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   promiseAccessor=true;const accessor=start(check);assert.deepEqual((await finished(accessor,'site-changed')).result,{status:'site-changed',stage:'guest-promise-accessor'});promiseAccessor=false;assert.equal(guestReads,0,'do not invoke an unknown SDK accessor');
 
   missingSDK=true;const missing=start(check);
-  assert.deepEqual((await finished(missing,'site-changed',30000)).result,{status:'site-changed',stage:'sdk-missing-login-app'});
+  assert.deepEqual((await finished(missing,'site-changed',30000)).result,{status:'site-changed',stage:'native-config-pending'});
   missingSDK=false;assert.equal(progress.some(item=>item.id===missing),false);assert.deepEqual(await activeTabs(),beforeCheck);
   assert.equal(JSON.stringify(messages).includes('Hilton Honors Login'),false);
   assert.equal(JSON.stringify(messages).includes('PRIVATE_DOCUMENT_CONTENT'),false);
+
+  nativeMode=true;
+  const backgroundNative=start(check);await finished(backgroundNative,'authenticated');
+  assert.equal(nativeReads,1);assert.equal(progress.some(item=>item.id===backgroundNative),false);assert.deepEqual(await activeTabs(),beforeCheck);
+  const nativeAttach=start(attach()),nativeConsent=await confirmation(nativeAttach);
+  assert.equal(nativeReads,2);await nativeConsent.locator('#connect').click();await finished(nativeAttach,'authenticated');assert.equal(nativeReads,3,'confirmation requires a fresh server query');
+  const nativeChanged=start(attach()),nativeChangedConsent=await confirmation(nativeChanged);signedIn='987654321';
+  await nativeChangedConsent.locator('#connect').click();await finished(nativeChanged,'identity-mismatch');assert.equal(nativeReads,5);signedIn=member;
+  nativeStatus=403;const nativeRefused=start(check);await finished(nativeRefused,'access-denied');assert.equal(nativeReads,6);assert.equal(progress.some(item=>item.id===nativeRefused),false);
+  nativeStatus=401;const nativeLogin=start(manual),nativeLoginPage=await human(nativeLogin);assert.equal(nativeReads,7);
+  await sleep(1000);assert.equal(nativeReads,7,'same human document must not repeat a native request');
+  nativeStatus=200;await nativeLoginPage.reload();await finished(nativeLogin,'authenticated');assert.equal(nativeReads,8,'same-URL human replacement re-arms once');
+  nativeMissing=true;const absent=start(attach());
+  await wait(()=>context!.pages().some(page=>page.url().startsWith('https://www.hilton.com/')),'missing-session document');
+  await worker.evaluate(()=>{const original=Date.now;(globalThis as any).restoreClock=()=>{Date.now=original;};Date.now=()=>original()+21000;});
+  const absentPage=await human(absent);await worker.evaluate(()=>(globalThis as any).restoreClock());
+  assert.equal(nativeReads,8,'no native query without a session candidate');assert.equal(passwordRequests,0);
+  nativeMissing=false;await absentPage.reload();const absentConsent=await confirmation(absent);
+  assert.equal(nativeReads,9);await absentConsent.locator('#connect').click();await finished(absent,'authenticated');assert.equal(nativeReads,10);
+  nativeMode=false;
 
   signedIn='987654321';const wrong=start(check);await finished(wrong,'identity-mismatch');
   signedIn=member;const changed=start(attach()),changedConsent=await confirmation(changed);

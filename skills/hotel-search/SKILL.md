@@ -45,11 +45,17 @@ known previous login candidate, the agent may pass its exact absolute directory 
 setup with `--browser-directory`. Do not scan or silently adopt other profiles.
 
 Then run `hotel auth attach --source hilton --profile NAME` and retain the process.
-It first reuses the current login, opens sign-in only if needed, and asks the user
+It first tries the current login. If supported session information remains absent,
+this explicit connection request offers the owned login page, then asks the user
 to confirm the masked account. Completion is detected automatically; no retained
 TTY or Enter confirmation is required on this route. `auth check` verifies a bound
 account; `auth login` lets the user complete sign-in when necessary. Successful
 commands close their owned tabs. Closing a login/confirmation tab cancels.
+
+`HOTEL_SESSION_UNAVAILABLE` means session information could not be reused. Run
+`hotel auth login --source hilton --profile NAME` and keep it running for the
+reported human step; no Enter confirmation is needed on this route. This does not mean the stored password was rejected. A locked
+desktop is not a prerequisite failure for background account checks.
 
 `HOTEL_BROWSER_CONNECTION_REQUIRED` means open the selected Chrome profile and
 enable its installed hotel extension. `HOTEL_BROWSER_UPDATE_REQUIRED` means Reload
@@ -193,7 +199,7 @@ no availability. No booking, payment or account mutation is supported.
 ## Validation status
 
 Current multi-provider requirements and evidence are in
-`docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1). IHG details remain in
+`docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1, with Hilton account recovery revision3.4D-Hilton-missing-session-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
 refundable and nonrefundable cash quotes without human interaction; monitored IHG
@@ -211,12 +217,16 @@ help. This verifies that one-room example, not multi-room or other providers. Mi
 pure-points availability was checked. Invalid mixed data produces explicit error
 coverage while independently verified cash and pure-points quotes remain usable.
 
-Hilton: the user reports successful manual login in plain Chrome. The same saved
-profile was preserved and prepared successfully, but an automated background
-reopen received HTTP 403 before account verification. Ordinary-Chrome account connection and automatic completion detection are implemented with regression coverage; live reuse remains unverified until installation and a fresh normal-tool check. Do not repeat the
-earlier unconfirmed saved-password attempt blindly. Dated availability also
-returned access denial. Public directory “from” prices are not dated quotes;
-dated hotel/room/rate/points/fee parsing is unfinished.
+Hilton: a fresh consumer completed ordinary-Chrome attachment, masked account
+confirmation and a separate successful account check. The check returned in about
+12 seconds including tool overhead, without a login/confirmation prompt, and
+reported owned-tab cleanup. This verifies immediate session reuse; whether the
+initial attachment required password entry is not yet established. Longer-term
+session renewal and ordinary-extension Keychain recovery remain unverified. An
+earlier managed-browser reopen received HTTP 403; do not switch modes or repeat
+its unconfirmed password attempt blindly. Dated availability also returned access
+denial. Public directory “from” prices are not dated quotes; dated hotel/room/rate/
+points/fee parsing is unfinished.
 
 Marriott: authentication implementation has passed fixture tests and independent
 review. Its single saved-password attempt was unconfirmed and reopening stayed

@@ -1,14 +1,14 @@
 import {exactKeys} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
 export type {AccountProof};
-export const hotelProtocolVersion=4;
-export const hotelCapabilities=['hotel-account-v3','hotel-hilton-search-observation-v1'] as const;
+export const hotelProtocolVersion=6;
+export const hotelCapabilities=['hotel-account-v5','hotel-hilton-search-observation-v1'] as const;
 export type HotelBrowserSource='hilton';
 export type HotelAccountRequest={source:HotelBrowserSource;profile:string}&(
  {action:'attach';salt:string;nonce:string}|{action:'check'|'manual';expected:AccountProof});
 export const hotelFailures=['signed-out','identity-mismatch','access-denied','site-changed','browser-required','permission-required','cancelled','timeout','network-error','cleanup-failed'] as const;
 export type HotelBrowserFailure=typeof hotelFailures[number];
-export const hotelAccountStages=['sdk-missing','sdk-missing-reference-page','sdk-missing-login-app','sdk-missing-login-page','sdk-missing-app-shell','login-state-unavailable','login-state-error','sdk-pending','sdk-changed','guest-promise-missing','guest-promise-accessor','guest-promise-non-native','guest-promise-pending','guest-promise-error','guest-promise-changed','member-identity-missing','member-identity-invalid','origin-mismatch','document-discovery','document-changing','scripting-failure'] as const;
+export const hotelAccountStages=['sdk-missing','sdk-missing-reference-page','sdk-missing-login-app','sdk-missing-login-page','sdk-missing-app-shell','login-state-unavailable','login-state-error','sdk-pending','sdk-changed','guest-promise-missing','guest-promise-accessor','guest-promise-non-native','guest-promise-pending','guest-promise-error','guest-promise-changed','member-identity-missing','member-identity-invalid','origin-mismatch','document-discovery','document-changing','scripting-failure','native-config-pending','native-config-unsupported','native-metadata-invalid','native-legacy-unsupported','native-session-missing','native-session-unsupported','native-request-failed','native-response-invalid','native-session-changed','native-awaiting-login','native-human-check-limit'] as const;
 export type HotelAccountStage=typeof hotelAccountStages[number];
 export type HotelAccountResult={status:'authenticated';proof:AccountProof;confirmation:string|null}|{status:HotelBrowserFailure;stage?:HotelAccountStage};
 export interface HotelOperationOutcome {result:HotelAccountResult;cleanupComplete:boolean}

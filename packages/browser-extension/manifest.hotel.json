@@ -1,7 +1,7 @@
 {
  "manifest_version":3,
  "name":"Personal Assistant — Hotels",
- "version":"0.1.4",
+ "version":"0.1.6",
  "minimum_chrome_version":"120",
  "description":"Connect and verify your selected Hilton account through fixed website operations.",
  "permissions":["alarms","scripting"],
