@@ -2169,3 +2169,29 @@ its step with no submission, and verify propagation, cleanup and invalid values.
 This is a bounded diagnostic refinement of the already aligned D1 behavior; it
 does not authorize new provider controls or count as hotel pricing acceptance.
 Hotel protocol/capability/version advance together before a single live retry.
+
+### `3.5-Hilton-control-events-r2` — aligned native form events
+
+Public Hilton component evidence confirms two mismatches: Combobox.Option selects
+on left mouse-down rather than click; calendar click selection requires nonzero
+pointer coordinates, while Enter key-down selects directly. Emit one mouse-down
+with button 0, bubbles and cancelable on the unique matched non-disabled option,
+and one Enter key-down (key/code Enter, bubbles and cancelable) on each exact
+enabled requested date. Keep the immediate enabled guard: disabled dates must
+receive no keyboard event and cause no selection/submission. No new navigation,
+fetch, retry, active-tab or window-focus operation is added.
+
+Do not change the autocomplete key-up sequence yet. Its public handler can change
+visibility and clear placeId, but current runtime gates and the actual failed
+control are unknown. Claude withdrew claims that the live operation had already
+reached the suggestion list and that suggestions always open independently of
+key-up. These uncertainties are resolved by the existing finite control diagnostic.
+Codex and Claude explicitly align on this r2 revision with no remaining blocker.
+
+Fixtures must mirror the native mouse-down and coordinate-gated click/Enter
+handlers and require both selected dates before confirming the aria-label. Record
+a failing pre-repair fixed-function test, then passing post-repair unit and packaged
+checks including disabled-date no-event/no-submit, background operation and owned
+cleanup. Install event repairs together with `3.5-Hilton-controls-r1`, then repeat
+one live developer observation. Any capture is bounded list evidence only; normal
+room totals, all four providers and multi-room acceptance remain required.
