@@ -139,3 +139,39 @@ Codex and Claude Code explicitly aligned GWP-5 after exchanging proposals and tw
 Resolved critiques: generated resource methods plus real SDK execute instead of a path-string adapter; support safe long-GET override after actual pinned-SDK reproduction; typed scheduling capabilities with a narrow compatibility shim and all local Gmail/Calendar schemas; Chrome preference with portable fallback; status reads metadata only; secure backend selection and filtered refresh material; preserved v1 bindings with explicit reauthorization; fresh scope proof and verified refresh rotation; one token-endpoint request gate; 20-minute callback window followed by separate 120-second verification; explicit legacy sendUpdates and restricted auth delegation. Google official Node auth source confirmed the existing Bearer-header/empty-body POST tokeninfo shape.
 
 Prior GWP-4 code-review verdicts apply only to their recorded commits; they do not cover the new OAuth/SDK implementation. Fresh Claude code review and consumer acceptance are required for GWP-5. No authenticated Gmail/Calendar success, second-account live isolation or live Calendar mutation has yet been established.
+
+## GWP-5 implementation and validation progress
+
+The official SDK, OAuth/Keychain, and typed interface implementations are integrated
+on the local feature branch. The legacy Node gws runtime has been removed. Root
+review reproduced non-finite JSON acceptance by the SDK; strict bounded JSON
+validation now rejects it before SDK deserialization. Ancillary operations use one
+canonical implementation. Existing CLI recovery/rendering regressions were ported
+to the new compatibility interface rather than discarded.
+
+Verification on 2026-09-14: `npm run test:google` passed all 94 Python tests,
+including real generated SDK requests with synthetic HTTP, real loopback callback
+requests, scope/identity and generation-failure checks, single-attempt writes,
+response bounds, and restored CLI contracts. `npm run check` passed; `npm test`
+passed 311 tests with 89 optional tests skipped (the unrelated TypeScript code was
+unchanged by the migration). All three Google skills passed frontmatter validation.
+`git diff --check` passed. These regressions do not establish real provider access.
+
+A fresh consumer read the Gmail/Calendar/scheduling skills and used only the ordinary
+interface. The Gmail search for literal `hotel reservation`, September 1 inclusive
+to September 14 exclusive in `America/Los_Angeles`, limit 20, returned
+`LOGIN_REQUIRED` with the selected profile's exact `auth login` command. The
+independent primary-calendar list for September 14 inclusive to September 21
+exclusive, same timezone and limit, returned the same actionable fallback. Both
+commands first needed device execution permission after sandbox uv-cache denial;
+the identical permitted retries reached the real tool response. No consent, message
+body, event retrieval or mutation occurred in this consumer run. After human
+consent, repeat those same commands. Live authenticated reads, edits/creation and
+second-account isolation remain unverified.
+
+Independent Claude code review is pending. One explicit review question concerns
+synchronous native Keychain calls: network/consent deadlines are enforced and
+native calls have surrounding deadline checks, but an OS credential prompt cannot
+currently be interrupted by the Python deadline. Resolve this against the bounded
+operation contract before treating the migration as complete; do not silently
+claim an absolute bound while that limitation remains.

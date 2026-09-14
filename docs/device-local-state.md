@@ -15,10 +15,14 @@ which saved connection a tool actually uses.
 On macOS, the application directory is
 `~/Library/Application Support/Personal Assistant/`. Slack uses its `slack/`
 directory, browser profiles use `browser-profiles/`, and preserved originals use
-`archives/`. Passwords and the Maps API key remain in Keychain. Google source/profile metadata and isolated credential generations use
-`google-workspace/`. Explicitly adopted Google consent stays in its existing
-provider-managed `~/.config/gws` store; see [Google profiles](google-workspace.md). No credentials need to
-be copied into a new worktree. Linux/Windows Slack storage uses XDG/LocalAppData.
+`archives/`. Passwords and the Maps API key remain in Keychain. Google source/profile
+metadata and private Desktop client configuration use `google-workspace/`;
+Google refresh credentials use the OS Keychain under separate profile/generation
+entries. The official Google libraries keep access tokens in memory. Earlier
+gws files remain untouched and require explicit reauthorization before the new
+tools can use that profile; see [Google profiles](google-workspace.md). No
+credentials need to be copied into a new worktree. Linux/Windows Slack storage
+uses XDG/LocalAppData.
 Device stores beneath the user's home are allowed when home itself manages
 dotfiles with Git; storage inside a nested project checkout is still rejected,
 including paths that resolve there through a symlink.
