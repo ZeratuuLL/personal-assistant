@@ -7,7 +7,18 @@ interface Container {cookieStoreId:string;name:string}
 export interface FirefoxBrowser extends Omit<TabsApi,'tabs'|'windows'> {
  contextualIdentities:{query(options:{name:string}):Promise<Container[]>;create(options:{name:string;color:string;icon:string}):Promise<Container>};
  windows:{create(options:{url:'about:blank';type:'normal';focused:false;state:'minimized'|'normal'}):Promise<{id?:number;type?:string}>;getAll(options:{windowTypes:['normal']}):Promise<{id?:number;type?:string}[]>;update(id:number,options:{focused?:boolean;state?:'normal'|'minimized'}):Promise<unknown>};
- tabs:Omit<TabsApi['tabs'],'create'> & {create(options:{windowId:number;url:string;active:boolean;cookieStoreId:string}):ReturnType<TabsApi['tabs']['create']>};
+ tabs:Omit<TabsApi['tabs'],'create'> & {create(options:{windowId:number;url:string;active:boolean;cookieStoreId:string}):ReturnType<TabsApi['tabs']['create']>;query(options:Record<string,never>):Promise<unknown>};
+}
+function confirmsAbsent(inventory:unknown,id:number):boolean {
+ if(!Array.isArray(inventory))return false;
+ const ids=new Set<number>();
+ for(const tab of inventory){
+  if(!tab||typeof tab!=='object'||Array.isArray(tab))return false;
+  const tabId=(tab as {id?:unknown}).id;
+  if(typeof tabId!=='number'||!Number.isSafeInteger(tabId)||tabId<=0||ids.has(tabId))return false;
+  ids.add(tabId);
+ }
+ return !ids.has(id);
 }
 // This API is scoped to one fixed source/profile before any page is created.
 // Firefox enforces cookie/local-storage isolation; identity checks still run.
@@ -54,7 +65,14 @@ export async function firefoxAccountApi(browser:FirefoxBrowser,source:string,pro
    remove:async id=>{
     if(!owned.has(id))throw new AccountTabError('browser-required');
     const windowId=owned.get(id)!;
-    await browser.tabs.remove(id);owned.delete(id);
+    try{await browser.tabs.remove(id);}catch(removalError){
+     // A user or navigation can already have closed this tab. Only a complete
+     // native inventory proves absence; lookup errors alone leave ownership intact.
+     let absent=false;
+     try{absent=confirmsAbsent(await browser.tabs.query({}),id);}catch{}
+     if(!absent)throw removalError;
+    }
+    owned.delete(id);
     if(shown.has(windowId)&&![...owned.values()].includes(windowId)){
      shown.delete(windowId);
      await browser.windows.update(windowId,{state:'minimized'}).catch(()=>{});

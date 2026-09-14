@@ -1857,3 +1857,164 @@ repeat the same L2r2/L2r2a schedule and rules using the approved guard. Keep all
 prior results and coverage gaps; do not rewrite the original cohort or combine
 unmatched observations into a comparative mean. No product or policy change is
 introduced by this recheck.
+
+### P1r8 revision2 — confirm already-absent Firefox tabs during cleanup
+
+Status: Codex and Claude explicitly aligned on revision2 before implementation.
+Apply only after the frozen P1r7 measurement finishes and its normal bundles are
+restored. P1r7 timings remain historical evidence, not measurements of this fix.
+
+A pure in-memory reproduction using the actual United search producer and scoped
+Firefox API returned a valid result with timings/cost but `cleanupComplete:false`.
+Native removal rejected because the tab was already absent. `AccountTab.close()`
+accepted a subsequent failed lookup as absence, while Firefox's ownership map kept
+its entry. The unchanged worker/host cleanup gate then discarded the result.
+This demonstrates a bookkeeping defect, not the cause of any particular live error.
+
+On successful native removal, retain the existing path without another read. On
+rejected removal only, call native `tabs.query({})` once. Require an array of
+non-null, non-array objects with unique safe positive integer tab IDs. A successful
+validated inventory that omits the owned ID establishes absence: delete only that
+ownership entry and continue existing window cleanup. If the ID is present, the
+inventory is malformed, or the query rejects, retain ownership and rethrow the
+original removal error. Read only IDs; retain/log no returned tab metadata.
+Use an unfiltered inventory so movement to another window/container cannot be
+mistaken for absence. Add this method only to the native `FirefoxBrowser` interface.
+
+No removal retry, shared `AccountTab` change, host acknowledgement/protocol change,
+parser change, credential change or new timeout is in scope. Unknown absence is
+still incomplete cleanup. Even if `AccountTab.close()` locally resolves after its
+inherited lookup-error heuristic, it cannot clear the scoped map: the public
+`cleanupComplete()` gate must continue to reject uncertainty. This explicit boundary
+resolves Claude's dual-authority concern; preserving diagnostics when cleanup
+cannot be established is deferred to a separate design.
+
+Acceptance: normal removal makes one removal and zero inventory queries; confirmed
+absence makes one of each and completes cleanup; present IDs (including moved tabs),
+query rejection and malformed inventories preserve the original error and ownership.
+Other owned tabs remain tracked. The composed producer reproduction must preserve
+its valid result/timings/cost with true cleanup on confirmed absence, while the
+remove/query/get-all-reject case retains false cleanup and host rejection.
+
+Verify typechecking, focused Firefox tab/lifecycle/worker regressions and the pure
+producer reproduction. Deploy a versioned Firefox bundle with shared signed helper,
+worker, connection identity and profile bindings unchanged. A fresh subagent must
+read the skill and call the ordinary tool for a realistic live search without
+implementation hints; a login fallback alone does not pass retrieval. Record the
+new head/spec revision in the independent Claude PR review. Recovery is to restore
+the previous verified extension bundle through normal managed-browser shutdown;
+never force-delete profile data or loosen cleanup/identity checks.
+
+### L2r2a recheck — final September14 measurement
+
+Status: collection complete on the frozen P1r7 source at a0b002a, before P1r8.
+Same four scenarios, three repetitions, rotation, filters and aligned experimental
+timing policy as L2r2/L2r2a. This is a separate cohort; do not pool the preceding
+cohort's values into these statistics. All72maximum positions are accounted for:
+63attempted,9conditional returns not run,0infrastructure gaps,0unresolved.
+
+| Source/browser | Successful/attempted | Natural failures | Operator-censored | Return positions not run |
+| --- | ---: | ---: | ---: | ---: |
+| Delta Chrome | 18/18 | 0 | 0 | 0 |
+| Delta Firefox | 9/15 | 6 | 0 | 3 |
+| United Chrome | 15/15 | 0 | 0 | 3 |
+| United Firefox | 12/15 | 2 | 1 | 3 |
+
+There are54successful calls, including five United Hawaii queries with zero
+matching nonstops (Chrome3,Firefox2). Returns were omitted after unavailable
+Delta Firefox initial results or no common available United Hawaii outbound.
+Three Delta Chrome selected returns are unpaired. No failure was replaced.
+
+The following46samples are successful live fare retrievals with session reuse,
+complete diagnostics and selector cleanup. Recovery, zero-match results, failures
+and the censored call are excluded. All figures are seconds, descriptive only:
+successful subsets differ between browsers and carry survivorship bias.
+
+| Source/browser | Category | n | Mean | Median | Min–max |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Delta Chrome | One-way | 4 | 108.356 | 98.683 | 79.966–156.091 |
+| Delta Chrome | Round-trip initial | 6 | 86.629 | 79.484 | 41.740–157.098 |
+| Delta Chrome | Selected return | 6 | 143.003 | 92.041 | 51.795–434.237 |
+| Delta Firefox | One-way | 4 | 35.120 | 35.714 | 30.661–38.392 |
+| Delta Firefox | Round-trip initial | 3 | 35.080 | 38.929 | 22.848–43.464 |
+| Delta Firefox | Selected return | 2 | 30.136 | 30.136 | 28.905–31.366 |
+| United Chrome | One-way | 5 | 92.511 | 106.165 | 58.631–117.676 |
+| United Chrome | Round-trip initial | 3 | 73.442 | 56.151 | 52.464–111.710 |
+| United Chrome | Selected return | 3 | 99.700 | 100.119 | 71.776–127.205 |
+| United Firefox | One-way | 4 | 104.485 | 97.006 | 48.284–175.642 |
+| United Firefox | Round-trip initial | 3 | 102.165 | 77.275 | 50.348–178.873 |
+| United Firefox | Selected return | 3 | 114.959 | 81.942 | 57.286–205.650 |
+
+Actual initial-plus-selected-return active tool time (excluding scheduled gaps):
+
+| Source/browser | n | Mean | Median | Min–max |
+| --- | ---: | ---: | ---: | ---: |
+| Delta Chrome | 6 | 229.633 | 171.525 | 113.109–591.335 |
+| Delta Firefox | 2 | 61.024 | 61.024 | 54.214–67.835 |
+| United Chrome | 3 | 173.142 | 156.270 | 124.240–238.915 |
+| United Firefox | 3 | 217.125 | 159.217 | 107.634–384.523 |
+
+United fare-bearing round trips cover S3only; Delta pools S3/S4. Matched warm
+Delta pairs are3one-way,3initial,2return,2complete workflows; United has3of each.
+Every category remains below the preregistered6pair gate: no comparative mean,
+speedup claim or universal browser winner. Three repeats, varying completed
+subsets and uncontrolled background/device activity limit generalization. These
+are aligned-observation experiments, not production Chrome latency estimates.
+
+Recovery and failures remain in the accounting:
+
+- Successful Delta Chrome recovery calls took169.712seconds with human readiness
+  and183.092seconds with automatic recovery; United Chrome took81.161seconds
+  with human readiness. Full wall time is retained; no estimated human time is
+  subtracted. Three other recovery-involved calls did not complete successfully.
+- Five Delta Firefox code12 injection failures took14.377–23.169seconds after
+  account/form readiness. Coarse diagnostics span readiness, observer and page
+  action; they do not establish which injection failed or that an action ran.
+- United Firefox recovery failed after80.616seconds without human readiness.
+  A later ordinary call succeeded, so this does not prove permanent expiry.
+- One United Firefox call naturally failed after1132.972seconds with code12.
+  Diagnostics stop at browser connection; its underlying cause remains unknown.
+- Another United Firefox call detected human completion, then kept rejecting the
+  page query. An8second observer counted50future state calls returning query
+  mismatch, restored the original function, and made no page actions. The ordinary
+  coordinator was then interrupted:694.341seconds,code130,operator-censored.
+  That brief observation does not prove a permanent hang. Its partial running
+  diagnostic is retained; selector cleanup completed. The unchanged coordinator
+  resumed remaining positions without replacing this sample.
+- The last Delta Firefox human recovery expired after1037.421seconds without
+  verified completion. No call remains pending from this cohort.
+
+Root audited the original records locally. Claude independently recomputed the
+allowlisted redacted numeric rows, coverage, warm statistics and workflow sums;
+arithmetic/classification approved. Two prose slips about Delta failure counts
+and a still-pending call were explicitly withdrawn. Private-log provenance was
+not sent to or independently audited by Claude. Both normal bundles were restored
+with fresh connections and unchanged selectors, bindings, shared worker/helper.
+Firefox remains experimental: the results do not justify replacing Chrome or
+claiming longer sessions. P1r8 fixes the independently reproduced cleanup defect;
+it does not retrospectively explain or remove these observed failures.
+
+### P1r8 revision2 — implementation and validation
+
+The native Firefox adapter now confirms absence using one validated unfiltered
+tab inventory after failed removal. Unknown absence retains ownership and the
+original error; no action is replayed. Firefox0.7.5 activated with a fresh connection;
+Chrome0.6.80 and shared signed worker/helper, connection identities, profile
+bindings and selectors are unchanged.
+
+Typechecking and75focused tests passed across tab ownership, actual producer
+composition, packaged worker mode/cancellation, lifecycle and host cleanup gates.
+The original pure United producer reproduction now preserves its valid error
+result, timings and cost with confirmed cleanup. The unknown-inventory case still
+produces false cleanup, which the unchanged host rejects. This is synthetic
+regression evidence, not live acceptance.
+
+A fresh subagent then read the flight skill and used the ordinary search command
+for United SEA–DEN,March9,2027,one adult,nonstop,noon or later,Main/Economy and
+a USD500limit. It fetched live results in35.78seconds without human verification:
+UA1411(12:46–16:30),UA531(15:51–19:35),UA1218(19:10–22:55),all Economy Standard
+USD199per person one-way. Exit0; no active operation remains. This passes ordinary
+consumer usability/retrieval acceptance; it does not prove a live already-absent
+tab occurred or replace the controlled cleanup reproduction. P1r8 did not change
+the shared parser or establish Delta failure recovery. Independent review of the
+new PR head is pending.

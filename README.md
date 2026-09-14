@@ -33,8 +33,8 @@ automatically. This README is for development, not ordinary user assistance.
 | Source | Access method | Observed support |
 | --- | --- | --- |
 | Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched November SEA–LAX outbound and selected-return choices live in 27 and 21 seconds. Currency and automatic password recovery need separate verification. |
-| Delta | Chrome extension; experimental Firefox containers; website parsing | A fresh Firefox consumer fetched Hawaii candidates after verification, then selected returns and Chicago connections with session reuse in about 25 and 26 seconds. Repeated Chrome measurements passed; matched Firefox timing remains incomplete. |
-| United | Ordinary-Chrome extension; website parsing | The three-airline consumer test completed November SEA–LAX search after human verification: initial retrieval took 180 seconds including that interaction; selected returns reused the session and took 115 seconds. Speed remains unresolved. |
+| Delta | Chrome extension; experimental Firefox containers; website parsing | Fresh Firefox consumer verified Hawaii candidates/returns and Chicago connections. Latest repeated measurement: Chrome18/18 calls succeeded; Firefox9/15. |
+| United | Chrome extension; experimental Firefox containers; website parsing | Latest repeated measurement: Chrome15/15 calls succeeded; Firefox12/15, including valid zero-match responses. Speed and long Firefox failures remain unresolved. |
 | IHG | Separate hotel worktree, saved browser session | Hotel implementation is developed separately; this branch does not yet integrate its credential recovery. |
 | Marriott / Hilton | Planned | No hotel accessor implemented here. |
 
@@ -89,20 +89,29 @@ selected returns took25 seconds with session reuse. ORD–SEA January12 returned
 Main Classic nonstop and connecting options in26 seconds with reuse. These are
 successful examples, not a timing distribution or proof of longer sessions.
 
-The latest four-scenario, three-repeat measurement processed every scheduled
-position. All18 Delta Chrome calls succeeded; two recovered login automatically.
-Its session-reuse averages were73.4 seconds for one-way searches (n4),53.3 seconds
-for round-trip candidates (n6), and46.8 seconds for selected returns (n6). These
-pool two scenarios per category under experimental timing settings, rather than
-production Chrome settings. Returns were conditional on Chrome's available
-outbound choices because the Firefox counterpart was unavailable.
+The latest four-scenario, three-repeat measurement completed63 calls:54 successes,
+eight natural failures and one operator-censored call. Nine conditional return
+positions were not run. Chrome succeeded33/33; Firefox21/30. Five successful United
+queries returned zero matching nonstops. The following averages include only
+successful fare searches with session reuse; recovery, failures and empty results
+are excluded. They describe different surviving subsets and are not browser
+speed comparisons. Experimental search deadlines and observation settings were
+aligned; these are not production Chrome latency figures.
 
-Delta Firefox completed one17.3-second search before human verification expired;
-United verification expired in both browsers. There are zero matched successful
-session-reuse pairs, so the single Firefox result cannot establish a speed
-advantage. Normal browser bundles were restored after measurement. The existing
-[Firefox experiment plan](docs/plans/firefox-account-setup.md) records coverage,
-recovery, limitations and the follow-up comparison after renewed login.
+| Source/browser | One-way mean seconds (n) | Initial + selected-return mean seconds (n) |
+| --- | ---: | ---: |
+| Delta Chrome | 108.4 (4) | 229.6 (6) |
+| Delta Firefox | 35.1 (4) | 61.0 (2) |
+| United Chrome | 92.5 (5) | 173.1 (3) |
+| United Firefox | 104.5 (4) | 217.1 (3) |
+
+Round-trip sums are active tool time. United round trips cover only the San
+Francisco scenario; Delta pools San Francisco and Hawaii. No category completed
+all six matched warm pairs, so Firefox remains experimental with no established
+overall speed or session-lifetime advantage. The existing
+[Firefox experiment plan](docs/plans/firefox-account-setup.md) records medians,
+ranges, failure durations, recovery and both cohorts separately. Normal browser
+bundles were restored after measurement.
 
 ## What we tried and learned
 
@@ -231,4 +240,11 @@ continuation is optional. A working login fallback alone does not prove retrieva
   Controlled tool tests verify retry limits and cleanup; live reliability is
   reported separately from those tests.
 
-- **Overnight Delta durations and Hawaii cabins** exposed two independent parsing defects. The response’s day count tracks a calendar change; adding it to elapsed hours counted an overnight trip twice. Hawaii pages also contain Delta One alongside Main. The parser now checks the calendar offset, preserves elapsed hours, and can exclude recognized Delta One inventory from Main-only requests without guessing an exact fare product. Broader requests that need an unsupported product still fail explicitly. Live Chicago retrieval now passes, including connections. A later Hawaii request exposed unfamiliar fares on connecting flights that the user had excluded: flight summaries now pass through the shared hard filters before their fares are parsed. Relevant unknown fares still fail explicitly. Regression tests and fresh skill-only Hawaii initial/selected-return and Chicago acceptance now pass. Repeated Delta Chrome timing completed; matched Firefox/United timing remains incomplete.
+- **Overnight Delta durations and Hawaii cabins** exposed two independent parsing defects. The response’s day count tracks a calendar change; adding it to elapsed hours counted an overnight trip twice. Hawaii pages also contain Delta One alongside Main. The parser now checks the calendar offset, preserves elapsed hours, and can exclude recognized Delta One inventory from Main-only requests without guessing an exact fare product. Broader requests that need an unsupported product still fail explicitly. Live Chicago retrieval now passes, including connections. A later Hawaii request exposed unfamiliar fares on connecting flights that the user had excluded: flight summaries now pass through the shared hard filters before their fares are parsed. Relevant unknown fares still fail explicitly. Regression tests and fresh skill-only Hawaii initial/selected-return and Chicago acceptance now pass. The repeated comparison above preserves remaining failures.
+- **Already-closed Firefox tabs** could leave an ownership entry behind and cause
+  the host to reject a valid result. After failed removal, a successful complete
+  native tab inventory now confirms absence before clearing that entry. Unknown
+  cleanup still fails safely. The actual producer reproduction and focused
+  regressions pass; a fresh ordinary-tool consumer returned three United nonstop
+  Economy Standard options in35.8seconds without human verification. This does
+  not establish the cause of earlier live failures.

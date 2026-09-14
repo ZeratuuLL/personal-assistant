@@ -12,7 +12,7 @@ function fixture(){
   tabs:{create:async(options:{cookieStoreId:string})=>{creates.push(options);const tab={id:next++,windowId:1};tabs.set(tab.id,tab);return tab;},get:async(id:number)=>tabs.get(id)!,update:async(id:number)=>tabs.get(id)!,remove:async(id:number)=>{tabs.delete(id);}},
   scripting:{executeScript:async(options:{target:{documentIds?:string[]}})=>{if(options.target.documentIds?.[0]==='stale')throw Error('stale document');return [{result:'ok',documentId:'current'}];}},
  } as unknown as FirefoxBrowser;
- return {browser,containers,creates,windows};
+ return {browser,containers,creates,windows,tabs};
 }
 test('Firefox assigns stable distinct source/profile containers before tab creation',async()=>{
  const f=fixture();
@@ -31,8 +31,44 @@ test('Firefox rejects ambiguous containers and actions on another request tab',a
 });
 test('human fallback restores the owned window and closes back into background',async()=>{
  const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');const tab=await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ let removes=0;const remove=f.browser.tabs.remove;f.browser.tabs.remove=async id=>{removes++;await remove(id);};
+ f.browser.tabs.query=async()=>assert.fail('successful removal needs no inventory');
  assert.deepEqual(f.windows,[]);await api.windows.update(1,{focused:true});await api.tabs.remove(tab.id!);
+ assert.equal(removes,1);assert.equal(api.cleanupComplete(),true);
  assert.deepEqual(f.windows,[{id:1,options:{focused:true,state:'normal'}},{id:1,options:{state:'minimized'}}]);
+});
+
+test('positive absence clears only the missing owned tab and preserves window cleanup',async()=>{
+ const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');
+ const a=await api.tabs.create({windowId:1,url:'about:blank',active:false}),b=await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ await api.windows.update(1,{focused:true});
+ let removes=0,queries=0;
+ f.browser.tabs.remove=async id=>{removes++;f.tabs.delete(id);throw Error('already absent');};
+ f.browser.tabs.query=async options=>{queries++;assert.deepEqual(options,{});return [...f.tabs.values()].map(tab=>({id:tab.id,get url(){return assert.fail('must not read tab metadata');}}));};
+ await api.tabs.remove(a.id!);assert.equal(api.cleanupComplete(),false);assert.equal(f.windows.length,1);
+ await api.tabs.remove(b.id!);assert.equal(api.cleanupComplete(),true);
+ assert.equal(removes,2);assert.equal(queries,2);
+ assert.deepEqual(f.windows.at(-1),{id:1,options:{state:'minimized'}});
+ await assert.rejects(api.tabs.remove(a.id!));assert.equal(removes,2);
+});
+
+for(const [name,inventory] of Object.entries({
+ present:[{id:1}],moved:[{id:1,windowId:999,cookieStoreId:'firefox-container-999'}],
+ notArray:{},nullEntry:[null],arrayEntry:[[]],missingId:[{}],duplicate:[{id:2},{id:2}],
+ zeroId:[{id:0}],negativeId:[{id:-1}],fractionalId:[{id:1.5}],unsafeId:[{id:Number.MAX_SAFE_INTEGER+1}],stringId:[{id:'2'}],
+}))test(`uncertain Firefox removal retains ownership and original error: ${name}`,async()=>{
+ const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');const tab=await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ const original=Error('native removal failed');let removes=0,queries=0;
+ f.browser.tabs.remove=async()=>{removes++;throw original;};
+ f.browser.tabs.query=async options=>{queries++;assert.deepEqual(options,{});return inventory;};
+ await assert.rejects(api.tabs.remove(tab.id!),error=>error===original);
+ assert.equal(api.cleanupComplete(),false);assert.equal(removes,1);assert.equal(queries,1);
+});
+
+test('inventory failure preserves the original removal error',async()=>{
+ const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');const tab=await api.tabs.create({windowId:1,url:'about:blank',active:false});
+ const original=Error('removal failed');f.browser.tabs.remove=async()=>{throw original;};f.browser.tabs.query=async()=>{throw Error('inventory unavailable');};
+ await assert.rejects(api.tabs.remove(tab.id!),error=>error===original);assert.equal(api.cleanupComplete(),false);
 });
 test('Firefox preserves stale-document rejection without a retry',async()=>{
  const f=fixture(),api=await firefoxAccountApi(f.browser,'united','alice');const tab=await api.tabs.create({windowId:1,url:'about:blank',active:false});
