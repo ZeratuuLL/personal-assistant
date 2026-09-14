@@ -45,7 +45,7 @@ export function renderComparison(result:HotelComparisonResult):string {
   const hotels=filterHotels(found,result.request.criteria??{});
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
-   for(const offer of hotel.offers??[])lines.push('    '+renderOffer(offer));
+   for(const offer of hotel.offers??[])lines.push(renderOffer(offer,'    '));
    if(hotel.roomLink)lines.push('    '+hotel.roomLink);
   }
   if(!hotels.length)lines.push('No verified offers meet the criteria within the priced set.');

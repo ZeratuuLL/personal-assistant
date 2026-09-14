@@ -15,7 +15,7 @@ import {HotelError, Sessions, launchBrowser, closeBrowser, requireCleanSession, 
 import {validateQuery,validateCriteria,assertProviderQuerySupported,occupancyLabel} from './request.js';
 export {validateQuery} from './request.js';
 import {hasHotelConnection} from './browser-connection.js';
-import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,rankHotels,renderOffer} from './offers.js';
+import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,rankHotels,rankEligibleOffers,projectOffers,renderOffer} from './offers.js';
 
 const parserVersion=7;
 // Authentication adapters and observed navigation do not establish rate retrieval.
@@ -156,17 +156,16 @@ export function filterHotels(result: HotelResult, filters: {name?:string;brand?:
 }
 // Apply display limits without mutating the complete result or its cache.
 export function hotelJSON(result:HotelResult,filters:{name?:string;brand?:string;limit?:number;roomLimit?:number}={}) {
-  const hotels=filterHotels(result,{...filters,limit:filters.limit??3}).map(hotel=>result.scan?projectHotel(hotel,filters.roomLimit??3):hotel.rooms ? {
+  const hotels=filterHotels(result,{...filters,limit:filters.limit??3}).map(hotel=>result.scan?projectHotel(hotel,result.query,filters.roomLimit??3):hotel.rooms ? {
     ...hotel,totalRoomTypesReturned:hotel.rooms.length,rooms:hotel.rooms.slice(0,filters.roomLimit??3),
   } : {...hotel});
   return {...result,totalHotelsReturned:result.hotels.length,hotels,partialFailures:result.hotels.filter(hotel=>hotel.roomsError).map(hotel=>({code:hotel.code,name:hotel.name,error:hotel.roomsError,paymentCoverage:hotel.paymentCoverage}))};
 }
 
-function projectHotel(hotel:HotelOption,roomLimit:number):HotelOption&{totalRoomTypesReturned:number;totalOffersReturned:number;offers:NonNullable<HotelOption['offers']>}{
+function projectHotel(hotel:HotelOption,query:HotelQuery,roomLimit:number):HotelOption&{totalRoomTypesReturned:number;totalOffersReturned:number;offers:NonNullable<HotelOption['offers']>}{
  const {rooms,...rest}=hotel;
- const eligible=(hotel.offers??[]).filter(offer=>offer.eligibility==='eligible');
- const roomCodes=[...new Set(eligible.flatMap(offer=>offer.rooms.map(room=>room.code)))].slice(0,roomLimit);
- return {...rest,totalRoomTypesReturned:rooms?.length??0,totalOffersReturned:eligible.length,offers:eligible.filter(offer=>offer.rooms.every(room=>roomCodes.includes(room.code)))};
+ const eligible=rankEligibleOffers(hotel.offers??[],query);
+ return {...rest,totalRoomTypesReturned:rooms?.length??0,totalOffersReturned:eligible.length,offers:projectOffers(eligible,query,roomLimit)};
 }
 
 export function renderHotels(result: HotelResult, filters: {name?:string;brand?:string;limit?:number;roomLimit?:number}): string {
@@ -178,7 +177,7 @@ export function renderHotels(result: HotelResult, filters: {name?:string;brand?:
   if(result.scan){
     for(const hotel of rows){
       lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`);
-      for(const offer of projectHotel(hotel,filters.roomLimit??3).offers)lines.push('  '+renderOffer(offer));
+      for(const offer of projectHotel(hotel,result.query,filters.roomLimit??3).offers)lines.push(renderOffer(offer,'  '));
       if(hotel.roomsCoverage)lines.push(hotel.roomsCoverage);
       if(hotel.roomLink)lines.push(hotel.roomLink);
     }
