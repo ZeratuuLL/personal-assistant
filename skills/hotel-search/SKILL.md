@@ -202,8 +202,9 @@ unverified.
 `pointsChecked=false` with `pointsError` means unverified, not unavailable.
 Never present unreturned points offers or unverified fees as zero.
 
-Native IHG Points & Cash parsing has focused regression coverage; its fresh live
-consumer acceptance is pending. Missing mixed data stays unverified even when
+A fresh live consumer retrieved cash, pure points and six native IHG Points & Cash
+splits for each of two Miami hotels in one ordinary comparison, without human
+help. This verifies that one-room example, not multi-room or other providers. Missing mixed data stays unverified even when
 pure-points availability was checked. Invalid mixed data produces explicit error
 coverage while independently verified cash and pure-points quotes remain usable.
 

@@ -31,7 +31,7 @@ export function parseHotels(offers: any, details: any, query: HotelQuery): Hotel
       roomLink:roomURL(query,hotel.hotelMnemonic),distanceKm: amount(h.distanceFrom?.kilometers), rating: amount(h.profile?.averageReview), priceBasis:'unverified'};
   });
   return {version:5,query,capturedAt:new Date().toISOString(),hotels,cached:false,
-    coverage:'Initial hotel availability returned by IHG; one room, no children, cash Best Available search. No room selected. Price period and final checkout totals are unverified.'};
+    coverage:'Initial IHG hotel-list amounts have unverified price periods and final totals. Attached room quotes carry their own stay scope, payment, cancellation and fee coverage.'};
 }
 async function readJSON(response: Response): Promise<any> {
   if ([403,429].includes(response.status())) throw new HotelError('ACCESS_DENIED');

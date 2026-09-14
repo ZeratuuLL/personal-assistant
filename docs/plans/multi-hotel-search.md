@@ -10,7 +10,7 @@ including the requested input and payment coverage. Login success, fixtures and
 explicit unsupported results alone do not meet that goal.
 
 Current status: IHG has live one-room cash and points results. Its native mixed
-payment support is implemented with live acceptance pending. Multi-room combined pricing, Hilton and
+payment support passed a fresh live one-room comparison. Multi-room combined pricing, Hilton and
 Marriott dated retrieval, and the three-provider acceptance comparison remain
 open. The detailed expanded requirements are in revision3.4 below; earlier
 one-room limits describe implementation stages, not the final scope. Preserve the
@@ -748,5 +748,162 @@ the one-room occupancy boundary remain unchanged.
 
 Worker typecheck passed. Focused parser/quote/points regressions passed29tests
 with one opt-in browser test skipped; the overlapping cache/mixed run passed19
-with zero skips or failures. Independent code review and fresh normal-tool live
-acceptance are pending. No booking or credential operation was added.
+with zero skips or failures. Independent Claude code review of60fddcc found no blocking issues and reran
+focused regressions successfully. The fresh live result is recorded below. No
+booking or credential operation was added.
+
+### Milestone 3.4C-Hilton-observe-r1 — native search evidence (aligned)
+
+**Objective and scope.** Obtain bounded native dated-search evidence in the
+ordinary Chrome profile where the user reported successful Hilton login. The
+existing isolated hotel connection supports account operations only, and the
+current browser tools cannot inspect that ordinary profile. This development
+bootstrap is separate from HotelResult, user-facing search and quote caches. It
+must not advertise working Hilton retrieval. Start with exact destination/dates,
+one room, one adult, no children and the site's ordinary cash search. No room
+selection, points controls, booking, passwords, certificate or account mutation.
+
+**Observed code and uncertainty.** `packages/hotel-harness/src/hilton-search.ts`
+records the Hilton Miami directory entry, destination/calendar/Update controls,
+`/en/search/` query parameters and the native `shopMultiPropAvail` operation at
+`/graphql/customer`. Prior managed-browser navigation changed the path to
+`/en/search/` but pricing returned403. That observation does not establish whether
+ordinary Chrome uses same-document or full navigation. Only selector/control
+knowledge is reusable: existing Playwright functions cannot be injected into the
+extension. New compiled DOM interaction in an inactive tab remains unverified.
+
+**Transport and interface.** Extend only the isolated hotel protocol/host/worker,
+with an explicit observation capability requiring the current bundle. Add a fixed
+`dev-observe-hilton-search-v1` request: source=hilton, explicit profile, existing
+expected AccountProof and stay={destination,checkIn,checkOut}. Validate exact keys,
+normal exact dates, a nonempty destination of at most160characters and fixed
+occupancy. Reject caller URLs, selectors, code, tab IDs and payment/rate controls.
+A developer script under `scripts/hotel-observation/`, gated by
+HOTEL_DEV_OBSERVATION=1, loads the selected private connection/binding under the
+existing source/profile lock. It accepts no caller-supplied identity proof and
+never runs setup, attaches an account, launches Chrome or invokes recovery.
+Document this development invocation here, not in the user skill or hotel CLI.
+
+One host `pending` slot becomes a discriminated account/observation union; both
+methods use the same one-active-operation, pinned origin/token, cancellation and
+cleanup state machine. Never add a second independent operation slot/server.
+Account result behavior remains unchanged. Observation results use their own
+kind='hilton-search-evidence-v1', exact stay/proof echo, timestamp, finite outcome
+and validated bounded evidence. They cannot be parsed as HotelResult or cached as
+quotes. Both peers validate request/result types, bounds and operation matching.
+Old hotel bundles return the existing update-required error. Prepare the new
+isolated bundle before the pending human installation where possible; because
+installation has not been confirmed, do not assume no old bundle is loaded.
+Existing installed bundles require Reload. Flight bundles and the signed shared
+credential worker are unchanged.
+
+**Browser operation.** Use HotelTabs for one owned inactive home tab and opener
+descendants. Require full current A-r2 identity matching the existing binding,
+then reuse that tab for the fixed directory entry. Recheck the current search
+document identity before interacting. Source, origin and top-frame document IDs
+stay pinned. Fixed compiled methods select one unambiguous destination, exact
+calendar dates and verify native controls/occupancy. Bound calendar movement to24
+months and the whole operation to120seconds plus existing cleanup allowance.
+Native setters/events and DOM clicks are the only proposed interaction; no
+arbitrary execution surface is exposed to callers. If inactive interactions fail,
+report that failure. There is no visible/focus-stealing, debugger, mode-switch or
+fingerprint fallback. Do not use whole dynamic-card text equality as a read-only
+interaction guard.
+
+Use one asynchronous MAIN-world call for hook installation, exactly one native
+Update submission, bounded response/DOM capture and hook restoration in finally.
+No window-scoped cross-call result buffer or install/read handshake is needed.
+A passive fetch wrapper calls the original exactly once with unchanged arguments
+and returns the original outcome. It reads only a cloned matching response,
+never issues/replays requests or reads headers. Restore only if the wrapper still
+owns the slot; never overwrite a later wrapper. Stream clone reads with a256KiB
+hard body bound and abort them during cleanup. Unsupported body/transport, missing
+capture or full document replacement is a finite capture-unavailable outcome,
+not a reason for another search. The provider may retry on its own; the tool
+cannot trigger those retries. A403/429/challenge ends observation.
+
+Filter before response-body inspection: exact Hilton origin, POST
+`/graphql/customer`, bounded JSON object with operationName=shopMultiPropAvail;
+ignore batches and all guest/login/account operations. Correlate the exact
+requested dates, fixed occupancy, empty special-rate/child-age filters and native
+resolved location/navigation. A stale initial Miami catalog is not dated evidence.
+The page's request/response must establish those constraints; missing echo stays
+unverified. Do not infer hotel-code/location binding from a URL change alone.
+
+Export only bounded known-field projections: operation/date/occupancy/currency
+metadata, explicitly observed property codes, status/content-type class, and at
+most3samples of known shopMultiPropAvail public property/currency/status/length-of-
+stay/summary-lowest-rate fields. Preserve native field names without calculating
+or claiming total/refund semantics. Unknown structure yields bounded key/type
+metadata or missing evidence, not recursive dumps. Exclude guestId, member IDs,
+auth/session/token fields, headers, raw errors and query text. Cap each sample
+at3KiB and the entire result at24KiB, under the host32KiB bound; oversize is explicit.
+
+DOM evidence is limited to selected destination/date controls and at most3known
+same-origin booking link labels with only hotel/date/occupancy URL fields. Optional
+tag/role/data-testid descriptors may locate future result parsers. No arbitrary
+ancestor text, full HTML/body, hydration/app state, storage or account payloads.
+Suppress unexpected email/token-like values and the observed member value before
+export. The field whitelist is the primary boundary, not generic redaction.
+
+Reverify the final document's current full account identity against the original
+proof. A changed current guestInfoPromise requires a fresh local identity read;
+never fetch guest data or navigate elsewhere to manufacture proof. Discard pricing
+evidence on account/query/document failure. Restore hooks/listeners and close only
+owned tabs/popups on every outcome, abort, timeout and disconnect. Return evidence
+only after cleanup acknowledgment; leave ordinary Chrome and unrelated tabs open.
+
+**Implementation and verification.** Edit hotel protocol/host/worker/tabs narrowly;
+add fixed observation page/flow modules and a developer driver. Extract only the
+existing private proof/connection helpers needed for reuse; preserve A-r2 identity
+semantics. Leave normal provider guard, offers, caches, flight extension and shared
+worker untouched. Regression tests cover strict protocol and limits, single-slot
+busy handling, wrong peer/binding/query/document, pre/post account changes, stale
+catalog, unrelated responses, no secrets/auth calls, one submission, response
+limits, wrapper restoration, inactive tabs and cancellation/owned cleanup. Run
+scoped types/build/unit and packaged hotel-extension fixtures, preserving account
+attach/check behavior. After actual installation, masked attachment and ordinary
+bound check succeed, a fresh consumer uses the documented fixed developer script
+for one real future-dated search. Record returned native evidence and cleanup;
+fixtures, missing capture or access refusal do not establish live success.
+
+Next use successful native evidence to design the real dated parser; remove or
+supersede this bootstrap as that implementation lands. The normal pricing guard
+stays until ordinary-tool retrieval and fresh live acceptance pass. Human
+installation, passive fetch compatibility, inactive UI behavior and navigation
+style remain unresolved live prerequisites. This milestone cannot complete the
+three-provider goal. Codex and Claude explicitly align on this exact tracked
+revision before source implementation. Critique resolution fixed the one-call
+hook lifecycle, reference-only reuse of Playwright control knowledge, unknown
+navigation style, shared discriminated pending slot and old-bundle sequencing.
+Claude accepted the decision to exclude visible fallback because the user rejects
+focus/tab disturbance. No material design disagreement remains.
+
+
+### Fresh native mixed-payment consumer — September13,17:41Pacific
+
+At845742b, a fresh subagent read the canonical skill and made one ordinary live
+comparison for IHG/Hilton/Marriott, Miami, November23–25,2026, one room/two adults,
+USD and cash/points/cash_points, scan2/display2/room-limit1. The first invocation
+failed before startup on sandbox IPC; the identical normally escalated invocation
+exited0. No human login, credential change, shared installation or custom browser
+workaround occurred. All consumer operations finished.
+
+IHG returned two live hotels with four cash, two pure-points and twelve native
+mixed offers. InterContinental Miami quoted USD711.89 nonrefundable/780.94
+refundable; Kimpton EPIC quoted USD749.76/925.58. Both displayed room choices had
+109,000 pure points and six native splits:89,000+USD144;69,000+USD272;59,000+USD332;
+49,000+USD388;39,000+USD438;29,000+USD478. These are two-night capture examples.
+Cash totals included returned taxes/mandatory fees. Mixed cash purchases remained
+nonrefundable, reservation cancellation conditions were separate, and additional
+reward-stay fees stayed unverified. The consumer could interpret the returned
+comparison without implementation hints.
+
+Hilton/Marriott still returned PRICING_UNAVAILABLE, with no authentication retry.
+This passes the live IHG mixed-payment comparison milestone, not three-provider
+retrieval, mixed-only standalone invocation, flexible dates, budgets or multi-room
+live acceptance. A minor initial-list coverage wording ambiguity was clarified
+afterward: unverified list amounts do not override attached room quote scopes.
+Native multi-room exploration remains incomplete because probe locator guards
+failed before rate selection; those are development probe failures, not provider
+refusal. No verified combined two-room price is claimed.
