@@ -1,6 +1,6 @@
 # GWP-5.1: official Google libraries with source/profile isolation
 
-Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads and saved-login retest verified, final review record pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
+Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads and saved-login retest verified; Claude review complete, live Calendar writes awaiting user approval. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
 
 ## Objective, scope, constraints
 
@@ -259,4 +259,4 @@ GWP-5.1 and found no blocking issues. Two comments were clarified: Python stream
 redirection does not suppress native fd writes, which the parent bounds and never
 echoes; and candidate-deletion confirmation also defends against injected stores.
 Native fd redirection remains a non-blocking suggestion, with no observed live
-failure. The final concise review record will identify the exact reviewed head.
+failure. The [final review record](../reviews/google-workspace-gwp5.1.md) records Claude's no-blocking-findings verdict for exact head `3dc414a317934e48a62fecb5e08353cf1194ee1d`, the accepted comment dispositions, test evidence, successful fresh saved-login acceptance, and remaining live-write/platform limits.
