@@ -52,9 +52,9 @@ the test device; no provider tabs were opened by those checks.
 
 ## R3 correction and verification boundary
 
-Status: Codex and Claude aligned r3 after two review rounds; implementation and
-fresh all-payment acceptance pending. Reason for change: after successful manual
-login, the ordinary all-payment request reached mixed-totals response verification
+Status: Codex and Claude aligned r3 after two review rounds; implementation is
+regression-verified and fresh all-payment acceptance remains pending. Reason for
+change: after successful manual login, the ordinary all-payment request reached mixed-totals response verification
 and discarded an already validated award quote. Native code forwards the selected
 award rate code with a separate PAM index; our substitution of the PAM candidate's
 code lacked that evidence. A subsequent root normal cash/points-only call returned
@@ -116,3 +116,24 @@ additional mandatory-fee completeness remains unverified. Premium King reward
 returned205000 points for the stay, so this is not a same-room cash/points valuation.
 Manual login was verified before this request and its saved session was reused.
 Fresh independent cash/points acceptance is running; all-four acceptance is open.
+
+R3 implementation checkpoint (September 14): native PAM requests retain the
+selected award code and change only the returned index. Optional mixed contract
+failures can preserve earlier requested quotes with one of five fixed reasons;
+mixed-only requests and denial/session/document/oversized failures remain fatal.
+The flow stops later properties, requires final bound-account proof, and clears
+prices on proof or cleanup failure. Per-payment prose identifies the failed mixed
+request and carries its finite reason; cached partial results retain exact scope.
+Protocol 11, its exact capability list, and credential recovery are unchanged.
+
+Validation: `npm run check` passed. The affected native, price-flow, hotel-protocol,
+Hilton offer and Hilton service/cache suites passed 93 tests; the loopback-only
+hotel-host suite passed 67 tests. These are synthetic fixtures. The host suite
+required permission for localhost listeners; service fixtures used a scratch uv
+cache and the existing Python environment. No provider/browser/credential or
+deployment operation was performed by this implementation assignment. The native
+suite now covers the selected-code PAM contract, finite optional failures,
+HTTP/GraphQL denials, absent/unknown reason rejection, mixed-only privacy and
+oversized data. Flow and service cases cover stop-before-next-property, final
+proof/cleanup failure, partial cache scope and normal error prose. Live PAM,
+multiroom and full four-provider acceptance are still open.

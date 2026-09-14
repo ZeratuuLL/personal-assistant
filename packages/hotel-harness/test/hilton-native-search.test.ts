@@ -243,3 +243,25 @@ test('the resumed request preserves its original query and filters across caller
  const result=await search(f,host,criteria,q,async()=>{recovered=true;q.destination='Changed';q.occupancy[0]!.adults=4;criteria.name='Changed';criteria.budgets.cash.max=1;});
  assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.equal(result.scan?.eligibleHotels,1);
 });
+
+test('optional mixed failure is cached with exact payment scope and useful component error prose',options,async t=>{
+ const f=fixture(t),allPayments:HotelQuery={...query,payments:['cash','points','cash_points']};
+ const host=hostDouble({search(request){
+  const cashRequest:HiltonPriceRequest={...request,query:{...request.query,payments:['cash']}};
+  const raw=successful(cashRequest),prices=raw.hotels[0]!.prices;
+  raw.query=structuredClone(request.query);raw.status='partial';raw.plannedHotels=3;prices.status='partial';prices.requestCount=10;raw.requestCount=10;
+  prices.quotes.push({...structuredClone(prices.quotes[0]!),payment:'points',strategy:'points',cash:{...prices.quotes[0]!.cash,totalMinor:0,totalMajor:0,taxes:0},points:90000});
+  prices.coverage.push({strategy:'points',status:'quoted'},{strategy:'cash_points',status:'unverified',reason:'graphql-errors'});
+  assert.equal(priceResultMatchesRequest(raw,request),true);return raw;
+ }});
+ const output=await search(f,host,{},allPayments);assert.equal(output.cached,false);assert.equal(output.hotels[0]!.offers!.length,3);assert.equal(output.hotels[0]!.roomsError,undefined);
+ assert.equal(output.paymentCoverage!.cash_points.status,'unverified');assert.equal(output.paymentCoverage!.cash_points.failureCount,1);assert.match(output.paymentCoverage!.cash_points.detail!,/request could not be verified \(graphql-errors\)/);
+ assert.match(output.coverage,/3 planned and 1 scanned/);assert.equal(f.cacheFiles().length,1);
+ const cachedHost=hostDouble(),cached=await search(f,cachedHost,{},allPayments);assert.equal(cached.cached,true);assert.deepEqual(cachedHost.events,[]);assert.deepEqual(cached.paymentCoverage,output.paymentCoverage);
+ const cashHost=hostDouble();assert.equal((await search(f,cashHost)).cached,false);assert.equal(cashHost.requests.length,1,'different requested payments cannot reuse partial scope');
+});
+test('mixed-only contract failure keeps its finite reason in the normal actionable error and creates no cache',options,async t=>{
+ const f=fixture(t),host=hostDouble({search(request){const raw=refusal(request,'site-changed');raw.nativeFailure={status:'query-unverified',phase:'mixed-totals',reason:'graphql-errors'};return raw;}});
+ await assert.rejects(search(f,host,{}, {...query,payments:['cash_points']}),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='hilton-pricing-query-unverified-mixed-totals-graphql-errors');
+ assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);
+});

@@ -8,19 +8,20 @@ const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'sear
 function native(code='MIABVHX'){
  return {status:'partial',phase:'completed',requestCount:3,cacheOrigin:'existing',quotes:[{payment:'cash',strategy:'cash-refundable',ctyhocn:code,checkIn:request.query.checkIn,checkOut:request.query.checkOut,occupancy:request.query.occupancy,scope:'all_rooms_stay',rooms:[{roomTypeCode:'K1',roomTypeName:'King room',ratePlanCode:'FLEX',ratePlanName:'Flexible',adults:1,childAges:[]}],cash:{currency:'USD',totalMinor:45678,totalMajor:456.78,currencyExponent:2,taxes:56.78,serviceCharges:0,mandatoryFees:'unverified',serviceChargeDetails:[]},points:0,cancellation:{refundable:true,descriptions:['Cancel before the stated deadline.']}}],coverage:[{strategy:'cash-refundable',status:'quoted'},{strategy:'cash-nonrefundable',status:'unverified'}]};
 }
-function fixture({initial=member,final=member,nativeStatus='partial',wrongCode=false,catalogStatus='ok',navigated=false,permission=true,canonicalize=false}={}){
- let next=2,doc=0,booked=false;const rows=new Map<number,any>([[1,{id:1,windowId:7,url:'https://example.com/'}]]),navigation:string[]=[],removed:number[]=[];
+function fixture({initial=member,final=member,nativeStatus='partial',wrongCode=false,catalogStatus='ok',navigated=false,permission=true,canonicalize=false,catalogCount=1,finalState='authenticated',cleanupFails=false,nativeMutate=(_result:any,_index:number)=>{}}={}){
+ let next=2,doc=0,booked=false,priceReads=0;const rows=new Map<number,any>([[1,{id:1,windowId:7,url:'https://example.com/'}]]),navigation:string[]=[],removed:number[]=[];
  const api:any={permissions:{contains:async()=>permission},windows:{getAll:async()=>[{id:7,type:'normal'}],update:async()=>{throw Error('focus forbidden');}},
  tabs:{onCreated:{addListener(){},removeListener(){}},create:async(o:any)=>{assert.equal(o.active,false);const t={id:next++,windowId:7,url:o.url};rows.set(t.id,t);return t;},
- update:async(id:number,o:any)=>{assert.notEqual(id,1);assert.equal(o.active,undefined);navigation.push(o.url);if(o.url.includes('/book/reservation/rooms/'))booked=true;const t={...rows.get(id),url:canonicalize&&o.url.includes('hilton.com/en/')?o.url+(o.url.includes('?')?'&':'?')+'placeId=native':o.url};rows.set(id,t);doc++;return t;},query:async()=>[...rows.values()],get:async(id:number)=>rows.get(id),remove:async(id:number)=>{assert.notEqual(id,1);removed.push(id);rows.delete(id);}},
+ update:async(id:number,o:any)=>{assert.notEqual(id,1);assert.equal(o.active,undefined);navigation.push(o.url);if(o.url.includes('/book/reservation/rooms/'))booked=true;const t={...rows.get(id),url:canonicalize&&o.url.includes('hilton.com/en/')?o.url+(o.url.includes('?')?'&':'?')+'placeId=native':o.url};rows.set(id,t);doc++;return t;},query:async()=>[...rows.values()],get:async(id:number)=>rows.get(id),remove:async(id:number)=>{assert.notEqual(id,1);removed.push(id);if(cleanupFails)throw Error('synthetic cleanup failure');rows.delete(id);}},
  scripting:{executeScript:async(o:any)=>{
   const current='doc'+doc;if(o.target.documentIds)assert.deepEqual(o.target.documentIds,[current]);
   if(o.func.name==='hiltonDocument')return [{documentId:current,result:'ready'}];
-  if(o.func.name==='hiltonPage')return [{documentId:current,result:{state:'authenticated',identity:booked?final:initial}}];
-  if(o.func.name==='hiltonCatalogPage')return [{documentId:current,result:{status:catalogStatus,resolvedDestination:catalogStatus==='ok'?'Miami, Florida, USA':null,bounded:true,hotels:catalogStatus==='ok'?[{code:'MIABVHX',name:'Hampton Miami',brand:'Hampton',address:'Miami, FL',open:true,reservationEnabled:true}]:[]}}];
+  if(o.func.name==='hiltonPage')return [{documentId:current,result:booked&&finalState!=='authenticated'?{state:finalState}:{state:'authenticated',identity:booked?final:initial}}];
+  if(o.func.name==='hiltonCatalogPage')return [{documentId:current,result:{status:catalogStatus,resolvedDestination:catalogStatus==='ok'?'Miami, Florida, USA':null,bounded:true,hotels:catalogStatus==='ok'?Array.from({length:catalogCount},(_,i)=>({code:i?'MIA'+i+'HX':'MIABVHX',name:'Hampton Miami',brand:'Hampton',address:'Miami, FL',open:true,reservationEnabled:true})):[]}}];
   if(o.func.name==='hiltonNativePrices'){
-   const result=native(wrongCode?'OTHERHX':'MIABVHX');result.status=nativeStatus;
+   const result=native(wrongCode?'OTHERHX':o.args[0].ctyhocn);result.status=nativeStatus;
    if(!['partial','complete','timeout'].includes(nativeStatus)){result.quotes=[];result.coverage=[];result.phase='shop-availability';}
+   nativeMutate(result,++priceReads);
    if(navigated){const tab=rows.get(o.target.tabId);tab.url='https://example.com/changed';}
    return [{documentId:current,result}];
   }throw Error('Unexpected page function '+o.func.name);
@@ -64,4 +65,42 @@ test('account stages are fixed failure diagnostics only for account phases',asyn
  assert.equal(priceResultMatchesRequest(fail,request),true);
  assert.equal(priceResultMatchesRequest({...fail,accountStage:'private-value'},request),false);
  assert.equal(priceResultMatchesRequest({...fail,phase:'pricing'},request),false);
+});
+
+const mixedRequest:HiltonPriceRequest={...request,scanLimit:3,query:{...request.query,payments:['cash','cash_points']}};
+const demote=(result:any)=>{result.coverage.push({strategy:'cash_points',status:'unverified',reason:'graphql-errors'});};
+test('demoted mixed request retains quotes, stops later properties and requires final account proof and owned cleanup',async()=>{
+ const f=fixture({catalogCount:3,nativeMutate:demote}),{result,cleanupComplete}=await performHiltonPriceSearch(mixedRequest,f.api,new AbortController().signal);
+ assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.plannedHotels,3);assert.equal(result.hotels.length,1);assert.equal(result.hotels[0]!.prices.quotes.length,1);
+ assert.equal(result.hotels[0]!.prices.coverage.at(-1)!.reason,'graphql-errors');assert.equal(result.nativeFailure,null);assert.equal(priceResultMatchesRequest(result,mixedRequest),true);
+ assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,1);assert.equal(f.navigation.length,4);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);assert.deepEqual(f.removed,[2]);
+});
+test('demoted mixed request still clears every quote on final mismatch, refusal, missing session or cleanup failure',async()=>{
+ for(const [options,status] of [[{final:'9999999999'},'identity-mismatch'],[{finalState:'access-denied'},'access-denied'],[{finalState:'signed-out'},'signed-out'],[{cleanupFails:true},'cleanup-failed']] as const){
+  const f=fixture({...options,catalogCount:3,nativeMutate:demote}),{result,cleanupComplete}=await performHiltonPriceSearch(mixedRequest,f.api,new AbortController().signal);
+  assert.equal(result.status,status);assert.equal(result.hotels.length,0);assert.equal(result.nativeFailure,null);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,1);assert.equal(f.navigation.length,4);assert.ok(f.removed.length>0);assert.equal(cleanupComplete,status!=='cleanup-failed');
+ }
+});
+test('unknown or invalid optional mixed reason fails closed before a final account request',async()=>{
+ for(const reason of ['PRIVATE_UNRECOGNIZED',undefined]){
+  const f=fixture({catalogCount:3,nativeMutate(result){demote(result);result.coverage.at(-1).reason=reason;}}),{result}=await performHiltonPriceSearch(mixedRequest,f.api,new AbortController().signal);
+  assert.equal(result.status,'site-changed');assert.equal(result.hotels.length,0);assert.equal(f.navigation.length,3);assert.deepEqual(f.removed,[2]);
+ }
+});
+test('a fatal mixed-only response carries only its finite reason and performs no final-account request',async()=>{
+ const req:HiltonPriceRequest={...mixedRequest,query:{...mixedRequest.query,payments:['cash_points']}};
+ const f=fixture({catalogCount:3,nativeStatus:'query-unverified',nativeMutate(result){result.phase='mixed-totals';result.reason='graphql-errors';}}),{result}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
+ assert.equal(result.status,'site-changed');assert.equal(result.hotels.length,0);assert.deepEqual(result.nativeFailure,{status:'query-unverified',phase:'mixed-totals',reason:'graphql-errors'});assert.equal(priceResultMatchesRequest(result,req),true);assert.equal(f.navigation.length,3);
+ for(const reason of ['PRIVATE_UNRECOGNIZED',undefined])assert.equal(priceResultMatchesRequest({...result,nativeFailure:{...result.nativeFailure,reason}},req),false);
+ assert.equal(priceResultMatchesRequest({...result,nativeFailure:{...result.nativeFailure,status:'access-denied'}},req),false);
+});
+test('oversized later property discards earlier prices and stops scanning',async()=>{
+ const f=fixture({catalogCount:3,nativeMutate(result,index){if(index===2){result.status='oversized';result.phase='mixed-totals';result.quotes=[];result.coverage=[];}}});
+ const {result}=await performHiltonPriceSearch({...request,scanLimit:3},f.api,new AbortController().signal);
+ assert.equal(result.status,'site-changed');assert.equal(result.hotels.length,0);assert.deepEqual(result.nativeFailure,{status:'oversized',phase:'mixed-totals'});assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,2);assert.equal(f.navigation.length,4);assert.deepEqual(f.removed,[2]);
+});
+test('wire validation binds demoted coverage to requested payments',async()=>{
+ const f=fixture({nativeMutate:demote}),{result}=await performHiltonPriceSearch(mixedRequest,f.api,new AbortController().signal);
+ assert.equal(priceResultMatchesRequest(result,mixedRequest),true);
+ assert.equal(priceResultMatchesRequest({...result,query:request.query},request),false);
 });

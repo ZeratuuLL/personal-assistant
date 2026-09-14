@@ -1,12 +1,17 @@
-import type {HiltonNativePriceInput,HiltonNativePriceResult,HiltonNativePriceQuote,HiltonNativePriceStrategy,HiltonNativePriceStatus,HiltonNativePricePhase} from './native-prices-types.js';
+import type {HiltonNativePriceInput,HiltonNativePriceResult,HiltonNativePriceQuote,HiltonNativePriceStrategy,HiltonNativePriceStatus,HiltonNativePricePhase,HiltonNativePriceReason} from './native-prices-types.js';
 
 /** Fixed read-only native Hilton requests. Serialized alone into the pinned MAIN world. */
 export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<HiltonNativePriceResult> {
  let phase:HiltonNativePricePhase='validation',requestCount=0,cacheOrigin:HiltonNativePriceResult['cacheOrigin']=null;
  let quotes:HiltonNativePriceQuote[]=[];
  const coverage:HiltonNativePriceResult['coverage']=[];
- const finish=(status:HiltonNativePriceStatus):HiltonNativePriceResult=>{const result={status,phase,requestCount,cacheOrigin,quotes,coverage};if(JSON.stringify(result).length>65536){result.status='oversized';result.quotes=[];result.coverage=coverage.map(c=>({...c,status:c.status==='quoted'?'unverified':c.status}));}return result;};
- const fail=(status:HiltonNativePriceStatus):never=>{throw {nativePriceFailure:status};};
+ const reasons:HiltonNativePriceReason[]=['response-metadata','malformed-json','malformed-envelope','graphql-errors','property-echo'];
+ const finish=(status:HiltonNativePriceStatus,reason?:HiltonNativePriceReason):HiltonNativePriceResult=>{
+  const result:HiltonNativePriceResult={status,phase,requestCount,cacheOrigin,quotes,coverage,...reason?{reason}:{}};
+  if(JSON.stringify(result).length>65536){result.status='oversized';delete result.reason;result.quotes=[];result.coverage=coverage.map(({strategy,status})=>({strategy,status:status==='quoted'?'unverified':status}));}
+  return result;
+ };
+ const fail=(status:HiltonNativePriceStatus,reason?:HiltonNativePriceReason):never=>{throw {nativePriceFailure:status,...reason?{nativePriceReason:reason}:{}};};
  const obj=(v:unknown):Record<string,any>|null=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,any>:null;
  const own=(o:unknown,k:string):unknown=>{if(!obj(o))return undefined;const d=Object.getOwnPropertyDescriptor(o,k);return d&&Object.hasOwn(d,'value')?d.value:undefined;};
  const exact=(o:Record<string,any>,required:string[],optional:string[]=[])=>required.every(k=>Object.hasOwn(o,k))&&Object.keys(o).every(k=>required.includes(k)||optional.includes(k));
@@ -133,14 +138,26 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
     const response=await fetch(url,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,headers:{'Content-Type':'application/json; charset=utf-8','Accept':'application/json; charset=utf-8','dx-platform':'web'},body:JSON.stringify({query,operationName,variables})});
     continuity();
     if(response.status===401)fail('session-required');if(response.status===403)fail('access-denied');if(response.status===429)fail('rate-limited');if(response.status!==200)fail('network-error');
-    if(response.redirected||!/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(response.headers.get('content-type')??'')||response.headers.get('dx-completeness')==='0'||!response.body)fail('query-unverified');
+    if(response.redirected||!/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(response.headers.get('content-type')??'')||response.headers.get('dx-completeness')==='0'||!response.body)fail('query-unverified','response-metadata');
     const reader=response.body!.getReader(),chunks:Uint8Array[]=[];let length=0;
     while(true){const part=await reader.read();if(part.done)break;length+=part.value.byteLength;if(length>2097152){controller.abort();void reader.cancel().catch(()=>{});fail('oversized');}chunks.push(part.value);}
     continuity();if(controller.signal.aborted||Date.now()>=deadline)fail('timeout');
     const bytes=new Uint8Array(length);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-    let payload:Record<string,any>|null;try{payload=obj(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}catch{fail('query-unverified');}
-    if(!payload!||Object.hasOwn(payload!,'errors')&&(!Array.isArray(payload!.errors)||payload!.errors.length>0))fail('query-unverified');
-    const hotel=obj(obj(payload!.data)?.hotel);if(!hotel||hotel.ctyhocn!==input.ctyhocn)fail('query-unverified');
+    let payload:Record<string,any>|null;try{payload=obj(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes)));}catch{fail('query-unverified','malformed-json');}
+    if(!payload!)fail('query-unverified','malformed-envelope');
+    if(Object.hasOwn(payload!,'errors')){
+     if(!Array.isArray(payload!.errors))fail('query-unverified','malformed-envelope');
+     // Only these existing HTTP-equivalent extension codes establish a denial.
+     // Unknown provider codes and messages never leave the page.
+     for(const error of payload!.errors){
+      const code=obj(obj(error)?.extensions)?.code;
+      if(code===401||code==='401')fail('session-required');
+      if(code===403||code==='403')fail('access-denied');
+      if(code===429||code==='429')fail('rate-limited');
+     }
+     if(payload!.errors.length)fail('query-unverified','graphql-errors');
+    }
+    const hotel=obj(obj(payload!.data)?.hotel);if(!hotel||hotel.ctyhocn!==input.ctyhocn)fail('query-unverified','property-echo');
     return hotel!;
    }catch(error){continuity();if(obj(error)?.nativePriceFailure)throw error;return fail(controller.signal.aborted?'timeout':'network-error');}
    finally{clearTimeout(timer);controller.abort();}
@@ -212,10 +229,18 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
      if(!pam||!selected.pamRatePlanCode||pam.ratePlanCode!==selected.pamRatePlanCode||!Array.isArray(pam.pamIncrements)){valid=false;break;}
      const increment=pam.pamIncrements.findIndex((p:unknown)=>obj(p)&&num(obj(p)!.amountBeforeTax)&&obj(p)!.amountBeforeTax>0&&int(obj(p)!.totalCostPoints,1));
      if(increment<0){valid=false;explicitlyUnavailable=pam.pamIncrements.every((p:unknown)=>obj(p)&&num(obj(p)!.amountBeforeTax)&&int(obj(p)!.totalCostPoints));break;}
-     selected.ratePlanCode=pam.ratePlanCode;selected.pamIncrementIndex=increment;changed=true;
+     selected.pamIncrementIndex=increment;changed=true;
     }
     if(!valid||!changed){mixedCoverage.status=explicitlyUnavailable?'unavailable':'unverified';continue;}
-    phase='mixed-totals';const mixedHotel=await payment(mixed,true),mixedQuote=normalize(mixedHotel,mixed,'cash_points');if(mixedQuote){quotes.push(mixedQuote);mixedCoverage.status='quoted';}
+    phase='mixed-totals';let mixedHotel:Record<string,any>;
+    try{mixedHotel=await payment(mixed,true);}catch(error){
+     const failure=obj(error),reason=failure?.nativePriceReason;
+     if(failure?.nativePriceFailure!=='query-unverified'||!reasons.includes(reason)||quotes.length===0)throw error;
+     // These are earlier requested quotes; an internal mixed-only award is never
+     // pushed. The host must stop further properties and prove the account again.
+     continuity();mixedCoverage.reason=reason;break;
+    }
+    const mixedQuote=normalize(mixedHotel,mixed,'cash_points');if(mixedQuote){quotes.push(mixedQuote);mixedCoverage.status='quoted';}
    }
   }
   continuity();phase='completed';
@@ -224,7 +249,9 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
   const status=obj(error)?.nativePriceFailure;
   const allowed:HiltonNativePriceStatus[]=['config-unsupported','session-required','account-changed','access-denied','rate-limited','challenge','site-changed','timeout','network-error','query-unverified','oversized'];
   const safeStatus=allowed.includes(status)?status as HiltonNativePriceStatus:'site-changed';
+  coverage.forEach(c=>{delete c.reason;});
   if(safeStatus!=='timeout'){quotes=[];coverage.forEach(c=>{if(c.status==='quoted')c.status='unverified';});}
-  return finish(safeStatus);
+  const reason=obj(error)?.nativePriceReason;
+  return finish(safeStatus,safeStatus==='query-unverified'&&reasons.includes(reason)?reason:undefined);
  }
 }

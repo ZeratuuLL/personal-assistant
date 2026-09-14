@@ -62,15 +62,17 @@ export function hiltonNativePaymentCoverage(query:HotelQuery,result:HiltonNative
  for(const payment of ['cash','points','cash_points'] as const){
   if(!query.payments.includes(payment)){coverage[payment]={status:'not-requested'};continue;}
   const selected=strategies.filter(strategy=>paymentFor(strategy)===payment);
-  const rows=selected.map(strategy=>({strategy,status:result.coverage.find(row=>row.strategy===strategy)?.status??'unverified'}));
+  const rows=selected.map(strategy=>({strategy,status:'unverified',...result.coverage.find(row=>row.strategy===strategy)}));
   const quoted=result.quotes.some(quote=>quote.payment===payment);
   const failed=!['complete','partial','unavailable','unsupported'].includes(result.status);
   const status=quoted?'available':failed?'error':rows.every(row=>row.status==='unavailable')?'checked-unavailable':rows.every(row=>row.status==='unsupported')?'unsupported':'unverified';
+  const contractReason=rows.find(row=>row.reason)?.reason;
   const partial=rows.some(row=>row.status!=='quoted'&&row.status!=='unavailable');
   const detail=[payment==='cash_points'&&quoted?'One native Points & Money split was quoted; other splits were not checked.':'Only the bounded native room selection was checked.',
    rows.map(row=>`${row.strategy}: ${row.status==='quoted'&&!result.quotes.some(quote=>quote.strategy===row.strategy)?'unverified':row.status}`).join('; '),
+   contractReason?`The mixed-payment totals request could not be verified (${contractReason}); earlier verified quotes were retained.`:undefined,
    failed?`Native read ended with ${result.status}; coverage is incomplete.`:partial?'Other rate availability remains unverified.':undefined].filter(Boolean).join(' ');
-  coverage[payment]={status,detail,failureCount:failed?1:undefined};
+  coverage[payment]={status,detail,failureCount:failed||contractReason?1:undefined};
  }
  return coverage;
 }

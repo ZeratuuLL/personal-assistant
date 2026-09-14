@@ -1,14 +1,14 @@
 import {hotelAccountStages,type HotelAccountStage} from './protocol.js';
 import {exactKeys} from '../protocol.js';
 import {validProof,type AccountProof} from '../account-protocol.js';
-import {validHiltonNativePriceInput,validHiltonNativePriceResult,type HiltonNativePriceInput,type HiltonNativePriceResult} from './native-prices-types.js';
+import {validHiltonNativePriceInput,validHiltonNativePriceResult,type HiltonNativePriceInput,type HiltonNativePriceResult,type HiltonNativePriceReason} from './native-prices-types.js';
 import type {HiltonCatalogHotel} from './native-catalog.js';
 export type HiltonPriceQuery=Omit<HiltonNativePriceInput,'ctyhocn'|'timeoutMs'>&{destination:string};
 export interface HiltonPriceRequest {source:'hilton';profile:string;action:'search-prices-v1';expected:AccountProof;query:HiltonPriceQuery;scanLimit:number;name:string|null;brand:string|null}
 export interface HiltonPricedHotel extends HiltonCatalogHotel {prices:HiltonNativePriceResult}
 export const pricePhases=['initialization','initial-account','catalog','booking','pricing','final-account','completed','cleanup'] as const;
 export const priceStatuses=['complete','partial','signed-out','identity-mismatch','access-denied','rate-limited','challenge','site-changed','browser-required','permission-required','cancelled','timeout','network-error','cleanup-failed','destination-unverified'] as const;
-export interface HiltonPriceResult {kind:'hotel-prices-v1';status:typeof priceStatuses[number];phase:typeof pricePhases[number];proof:AccountProof;query:HiltonPriceQuery;observedAt:number;resolvedDestination:string|null;hotels:HiltonPricedHotel[];catalogCount:number;plannedHotels:number;requestCount:number;bounded:true;nativeFailure:{status:string;phase:string}|null;accountStage:HotelAccountStage|null}
+export interface HiltonPriceResult {kind:'hotel-prices-v1';status:typeof priceStatuses[number];phase:typeof pricePhases[number];proof:AccountProof;query:HiltonPriceQuery;observedAt:number;resolvedDestination:string|null;hotels:HiltonPricedHotel[];catalogCount:number;plannedHotels:number;requestCount:number;bounded:true;nativeFailure:{status:string;phase:string;reason?:HiltonNativePriceReason}|null;accountStage:HotelAccountStage|null}
 export const priceResponseLimit=256*1024;
 const text=(v:unknown,n:number):v is string=>typeof v==='string'&&v.trim().length>0&&v.length<=n&&!/[\x00-\x1f\x7f]/.test(v);
 export function nativeRequestBound(q:HiltonPriceQuery):number{return ((q.payments.includes('cash')?2:0)+(q.payments.some(p=>p==='points'||p==='cash_points')?1:0))*(2*q.occupancy.length+1)+(q.payments.includes('cash_points')?1:0);}
@@ -21,12 +21,12 @@ export function validHiltonPriceRequest(v:unknown):v is HiltonPriceRequest {
 export function priceResultMatchesRequest(v:unknown,req:HiltonPriceRequest):v is HiltonPriceResult {
  if(!validHiltonPriceRequest(req)||!exactKeys(v,['kind','status','phase','proof','query','observedAt','resolvedDestination','hotels','catalogCount','plannedHotels','requestCount','bounded','nativeFailure','accountStage'])||v.kind!=='hotel-prices-v1'||!priceStatuses.includes(v.status as any)||!pricePhases.includes(v.phase as any)||JSON.stringify(v.proof)!==JSON.stringify(req.expected)||JSON.stringify(v.query)!==JSON.stringify(req.query)||!Number.isSafeInteger(v.observedAt)||Number(v.observedAt)<=0||v.bounded!==true||v.resolvedDestination!==null&&!text(v.resolvedDestination,256)||!Array.isArray(v.hotels)||v.hotels.length>10||[v.catalogCount,v.plannedHotels,v.requestCount].some(n=>!Number.isSafeInteger(n)||Number(n)<0)||Number(v.catalogCount)>20||Number(v.plannedHotels)>Math.min(10,req.scanLimit,Number(v.catalogCount),Math.floor(120/nativeRequestBound(req.query)))||v.hotels.length>Number(v.plannedHotels)||Number(v.requestCount)>120)return false;
  if(v.accountStage!==null&&(!hotelAccountStages.includes(v.accountStage as any)||!['initial-account','final-account'].includes(String(v.phase))||['complete','partial'].includes(String(v.status))))return false;
- if(v.nativeFailure!==null&&(!exactKeys(v.nativeFailure,['status','phase'])||['complete','partial','unavailable','unsupported'].includes(String(v.nativeFailure.status))||!validHiltonNativePriceResult({...v.nativeFailure,requestCount:0,cacheOrigin:null,quotes:[],coverage:[]})))return false;
+ if(v.nativeFailure!==null&&(!(exactKeys(v.nativeFailure,['status','phase'])||exactKeys(v.nativeFailure,['status','phase','reason']))||['complete','partial','unavailable','unsupported'].includes(String(v.nativeFailure.status))||!validHiltonNativePriceResult({...v.nativeFailure,requestCount:0,cacheOrigin:null,quotes:[],coverage:[]})))return false;
  if(!['complete','partial'].includes(String(v.status))&&(v.hotels.length||v.resolvedDestination!==null&&v.status!=='destination-unverified'))return false;
  if(['complete','partial'].includes(String(v.status))&&v.phase!=='completed')return false;
  let total=0;const seen=new Set<string>();
  for(const h of v.hotels){
-  if(!exactKeys(h,['code','name','brand','address','open','reservationEnabled','prices'])||typeof h.code!=='string'||!/^[A-Z0-9]{5,8}$/.test(h.code)||seen.has(h.code)||!text(h.name,256)||!text(h.brand,128)||typeof h.address!=='string'||h.address.length>1024||h.open!==null&&typeof h.open!=='boolean'||h.reservationEnabled!==null&&typeof h.reservationEnabled!=='boolean'||!validHiltonNativePriceResult(h.prices))return false;
+  if(!exactKeys(h,['code','name','brand','address','open','reservationEnabled','prices'])||typeof h.code!=='string'||!/^[A-Z0-9]{5,8}$/.test(h.code)||seen.has(h.code)||!text(h.name,256)||!text(h.brand,128)||typeof h.address!=='string'||h.address.length>1024||h.open!==null&&typeof h.open!=='boolean'||h.reservationEnabled!==null&&typeof h.reservationEnabled!=='boolean'||!validHiltonNativePriceResult(h.prices,{ctyhocn:h.code,checkIn:req.query.checkIn,checkOut:req.query.checkOut,occupancy:req.query.occupancy,currency:req.query.currency,payments:req.query.payments}))return false;
   seen.add(h.code);total+=h.prices.requestCount;
   for(const quote of h.prices.quotes)if(quote.ctyhocn!==h.code||quote.checkIn!==req.query.checkIn||quote.checkOut!==req.query.checkOut||quote.cash.currency!==req.query.currency||JSON.stringify(quote.occupancy)!==JSON.stringify(req.query.occupancy)||!req.query.payments.includes(quote.payment))return false;
  }

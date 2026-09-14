@@ -11,6 +11,8 @@ export interface HiltonNativePriceInput {
 }
 export type HiltonNativePricePhase = 'validation'|'configuration'|'session'|'shop-availability'|'room-rates'|'payment-totals'|'mixed-totals'|'completed';
 export type HiltonNativePriceStatus = 'complete'|'partial'|'unavailable'|'unsupported'|'invalid-input'|'config-unsupported'|'session-required'|'account-changed'|'access-denied'|'rate-limited'|'challenge'|'site-changed'|'timeout'|'network-error'|'query-unverified'|'oversized';
+export const hiltonNativePriceReasons=['response-metadata','malformed-json','malformed-envelope','graphql-errors','property-echo'] as const;
+export type HiltonNativePriceReason=typeof hiltonNativePriceReasons[number];
 export interface HiltonNativePriceRoom {
  roomTypeCode:string;roomTypeName:string;ratePlanCode:string;ratePlanName:string;
  adults:number;childAges:number[];
@@ -29,11 +31,12 @@ export interface HiltonNativePriceQuote {
 }
 export interface HiltonNativePriceResult {
  status:HiltonNativePriceStatus;
+ reason?:HiltonNativePriceReason;
  phase:HiltonNativePricePhase;
  requestCount:number;
  cacheOrigin:'existing'|'ephemeral'|null;
  quotes:HiltonNativePriceQuote[];
- coverage:{strategy:HiltonNativePriceStrategy;status:'quoted'|'unavailable'|'unverified'|'unsupported'}[];
+ coverage:{strategy:HiltonNativePriceStrategy;status:'quoted'|'unavailable'|'unverified'|'unsupported';reason?:HiltonNativePriceReason}[];
 }
 
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -55,7 +58,7 @@ export function validHiltonNativePriceInput(value:unknown):value is HiltonNative
 /** Validates the untrusted MAIN-world boundary, including complete-room scope. */
 export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativePriceInput):value is HiltonNativePriceResult {
  if(expected!==undefined&&!validHiltonNativePriceInput(expected))return false;
- if(!object(value)||!exact(value,['status','phase','requestCount','cacheOrigin','quotes','coverage']))return false;
+ if(!object(value)||!exact(value,['status','phase','requestCount','cacheOrigin','quotes','coverage'],['reason']))return false;
  const statuses=['complete','partial','unavailable','unsupported','invalid-input','config-unsupported','session-required','account-changed','access-denied','rate-limited','challenge','site-changed','timeout','network-error','query-unverified','oversized'];
  const phases=['validation','configuration','session','shop-availability','room-rates','payment-totals','mixed-totals','completed'];
  if(typeof value.status!=='string'||!statuses.includes(value.status)||typeof value.phase!=='string'||!phases.includes(value.phase)||!integer(value.requestCount,0,60)||![null,'existing','ephemeral'].includes(value.cacheOrigin as null|string)||!Array.isArray(value.quotes)||value.quotes.length>4||!Array.isArray(value.coverage)||value.coverage.length>4)return false;
@@ -63,9 +66,11 @@ export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativ
  if(!['complete','partial','timeout'].includes(value.status)&&value.quotes.length!==0)return false;
  if(['complete','partial','unavailable','unsupported'].includes(value.status)&&value.phase!=='completed')return false;
  if(value.status==='complete'&&value.quotes.length===0)return false;
+ if(Object.hasOwn(value,'reason')&&(value.status!=='query-unverified'||!['shop-availability','room-rates','payment-totals','mixed-totals'].includes(value.phase)||!hiltonNativePriceReasons.includes(value.reason as HiltonNativePriceReason)))return false;
  const seen=new Set<string>();
  for(const entry of value.coverage){
-  if(!object(entry)||!exact(entry,['strategy','status'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
+  if(!object(entry)||!exact(entry,['strategy','status'],['reason'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
+  if(Object.hasOwn(entry,'reason')&&(entry.strategy!=='cash_points'||entry.status!=='unverified'||value.status!=='partial'||value.quotes.length===0||!hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))return false;
   seen.add(entry.strategy);
  }
  if(expected){const requested=[...expected.payments.includes('cash')?['cash-refundable','cash-nonrefundable']:[],...expected.payments.includes('points')?['points']:[],...expected.payments.includes('cash_points')?['cash_points']:[]];if(requested.length!==seen.size||requested.some(s=>!seen.has(s)))return false;}

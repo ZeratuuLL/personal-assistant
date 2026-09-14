@@ -80,11 +80,11 @@ export async function performHiltonPriceSearch(req:HiltonPriceRequest,api:HotelB
     const read=await hotelBounded(api.scripting.executeScript({target:{tabId:tab,documentIds:[document]},injectImmediately:true,world:'MAIN',func:hiltonNativePrices,args:[{...query,ctyhocn:hotel.code,timeoutMs:Math.max(1000,within()-25000)}]}),Math.max(1000,within()-23000),controller.signal);
     if(read.length!==1||read[0]?.documentId!==document||!validHiltonNativePriceResult(read[0].result)||await pin(tab,booking,document)!==document)throw new HotelFlowError('site-changed');
     const prices=read[0].result!;
-    const fatal:{[key:string]:HiltonPriceResult['status']}={'session-required':'signed-out','account-changed':'identity-mismatch','access-denied':'access-denied','rate-limited':'rate-limited','challenge':'challenge','site-changed':'site-changed','query-unverified':'site-changed','config-unsupported':'site-changed','invalid-input':'site-changed'};
-    if(fatal[prices.status]){result=emptyPriceResult(req,fatal[prices.status]!,phase);result.nativeFailure={status:prices.status,phase:prices.phase};break;}
+    const fatal:{[key:string]:HiltonPriceResult['status']}={'session-required':'signed-out','account-changed':'identity-mismatch','access-denied':'access-denied','rate-limited':'rate-limited','challenge':'challenge','site-changed':'site-changed','query-unverified':'site-changed','oversized':'site-changed','config-unsupported':'site-changed','invalid-input':'site-changed'};
+    if(fatal[prices.status]){result=emptyPriceResult(req,fatal[prices.status]!,phase);result.nativeFailure={status:prices.status,phase:prices.phase,...prices.reason?{reason:prices.reason}:{}};break;}
     result.hotels.push({...hotel,prices});result.requestCount+=prices.requestCount;
     if(!['complete','unavailable'].includes(prices.status))result.status='partial';
-    if(prices.status==='timeout')break;
+    if(prices.status==='timeout'||prices.coverage.some(c=>c.reason!==undefined))break;
    }
    if(['complete','partial'].includes(result.status)){
     phase='final-account';await tabs.navigate(tab,'home');await identity(tab);phase='completed';

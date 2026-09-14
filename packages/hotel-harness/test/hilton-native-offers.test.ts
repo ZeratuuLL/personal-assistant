@@ -185,3 +185,13 @@ test('aggregate coverage retains Hilton mixed availability and partial failures 
  assert.equal(aggregatePaymentCoverage(query,[]).cash_points.status,'unverified');
  assert.equal(aggregatePaymentCoverage({...query,source:'marriott'},[]).cash_points.status,'unsupported');
 });
+
+test('optional mixed contract failure has explicit unverified prose while earlier cash and points remain usable',()=>{
+ const native=result([quote(),quote('points')]);native.coverage.find(row=>row.strategy==='cash_points')!.status='unverified';native.coverage.find(row=>row.strategy==='cash_points')!.reason='graphql-errors';
+ const coverage=hiltonNativePaymentCoverage(query,native),offers=normalizeHiltonNativeOffers(query,hotel,native);
+ assert.deepEqual(offers.map(o=>o.payment),['cash','points']);assert.equal(coverage.cash.status,'available');assert.equal(coverage.points.status,'available');assert.equal(coverage.cash_points.status,'unverified');assert.equal(coverage.cash_points.failureCount,1);
+ assert.match(coverage.cash_points.detail??'',/mixed-payment totals request could not be verified \(graphql-errors\)/);
+ assert.match(coverage.cash_points.detail??'',/earlier verified quotes were retained/);
+ const earlier={...hotel,paymentCoverage:hiltonNativePaymentCoverage(query,result([quote('cash_points')]))};
+ const combined=aggregatePaymentCoverage(query,[earlier,{...hotel,paymentCoverage:coverage}]);assert.equal(combined.cash_points.status,'available');assert.equal(combined.cash_points.failureCount,1);assert.match(combined.cash_points.detail??'',/graphql-errors/);
+});

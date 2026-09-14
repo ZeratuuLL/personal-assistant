@@ -70,7 +70,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
     return {kind:'missing-session',bound,step};
    }
    const code={ 'signed-out':'SIGNED_OUT','identity-mismatch':'IDENTITY_MISMATCH','access-denied':'ACCESS_DENIED','rate-limited':'ACCESS_DENIED',challenge:'VERIFICATION_REQUIRED','site-changed':'SITE_CHANGED','browser-required':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED',cancelled:'LOGIN_CANCELLED',timeout:'NETWORK_ERROR','network-error':'NETWORK_ERROR','cleanup-failed':'HOTEL_CLEANUP_FAILED','destination-unverified':'DESTINATION_AMBIGUOUS'} as const;
-   throw new HotelError(code[raw!.status as keyof typeof code]??'SITE_CHANGED','hilton-'+raw!.phase+(raw!.accountStage?'-'+raw!.accountStage:'')+(raw!.nativeFailure?'-'+raw!.nativeFailure.status+'-'+raw!.nativeFailure.phase:'')+(raw!.status==='destination-unverified'&&raw!.resolvedDestination?': '+raw!.resolvedDestination:''));
+   throw new HotelError(code[raw!.status as keyof typeof code]??'SITE_CHANGED','hilton-'+raw!.phase+(raw!.accountStage?'-'+raw!.accountStage:'')+(raw!.nativeFailure?'-'+raw!.nativeFailure.status+'-'+raw!.nativeFailure.phase+(raw!.nativeFailure.reason?'-'+raw!.nativeFailure.reason:''):'')+(raw!.status==='destination-unverified'&&raw!.resolvedDestination?': '+raw!.resolvedDestination:''));
   }
   if(JSON.stringify(readBoundHotelConnection(directory,'hilton',query.profile))!==JSON.stringify(bound))throw new HotelError('PROFILE_MISMATCH');
   const result=hiltonResult(query,raw!,criteria);
