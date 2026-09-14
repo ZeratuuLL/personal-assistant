@@ -606,7 +606,7 @@ Independent follow-up review of `a205c5b` confirmed the provider guard is before
 all side effects and found no blocking findings; the reviewer reran its six
 service-boundary tests successfully. Milestone B's code review does not cover
 future provider implementations. Two presentation regressions found afterward
-are being corrected: room display limits must retain the cheapest eligible choice
+were corrected in the subsequent display update: room display limits must retain the cheapest eligible choice
 used in ranking, and text must retain captured fee rules/amounts/inclusion rather
 than discard them from the normalized offer.
 
@@ -614,3 +614,105 @@ Hyatt's single quiet anonymous homepage attempt returned HTTP429 before any
 dated query was submitted. No retry or alternate browser mode was used; the owned
 browser closed and temporary profile was removed. This proves one refused access
 attempt, not permanent incompatibility, credential failure or working retrieval.
+
+
+### Milestone 3.4C-IHG-r1 — native one-room Points & Cash (aligned)
+
+Objective: expose provider-returned Points & Cash alternatives through ordinary
+IHG search and comparison. Keep the existing one-room, 1–4-adult, no-child, USD
+boundary. Native multi-room selection/combined totals remain separate work. There
+is no booking, point purchase, consent submission or certificate redemption.
+
+**Evidence.** Native one-room/two-adult MIAFL search for November 23–25 returned
+HTTP200 and preserved verified account identity before/after. The selected Points
+view displayed average nightly pure points and mixed amounts. For example,
+18,500 points plus USD19 per night matched the response's two-night totals of
+37,000 points plus USD38. The API's `rewardNights.pointsCash.options` contains
+explicit total/average points and cash, currency, depositId, ordered daily points,
+purchased/redeemed point counts and consent text. The sibling `pointsCash.nonRefundable`
+is shared across that reward offer's options. These are points purchases attached
+to a reward booking; cancellation returns points while the cash purchase remains
+non-refundable. Additional reward-stay cash fees are unverified. Do not use the
+confidential generic reward `totalRate` as a guest cash quote.
+
+**Parsing and limits.** Add a sparse mixed-quote array to RoomOption. Parse it only
+when cash_points is requested. Preserve every valid native split per room/rate plan,
+identified by rateCode plus depositId; deliberately do not collapse these different
+purchase sizes to one cheapest winner. Allow at most 20 options per reward offer
+and 100 mixed options per room across plans. Invalid/duplicate identities or
+excessive counts invalidate that room's mixed capture, preserving its independently
+valid cash and pure-points quotes. No cross-rate synthesis or partial truncation
+masquerades as a complete set.
+
+Reuse the existing points-only checks for ordered daily dates, nonnegative integer
+daily points, total sum and the existing average-times-nights tolerance. Cash has
+no daily array: validate its finite nonnegative native total/average and agreement
+within 0.02 times nights. Validate positive safe-integer required/purchased/redeemed
+points and required + purchased = redeemed = the validated pure-points redemption
+total. Each option currency must equal both property and query currency. Require
+a unique bounded depositId and nonempty bounded consent and shared nonRefundable
+text. Read the latter once from pointsCash and preserve it on every option's cash
+refund rules; reservation cancellation text supplies points refund conditions.
+Missing prerequisite refund/points evidence cannot produce a verified mixed offer.
+
+**Normalization and coverage.** Each actual split becomes cash_points with native
+required points, the quoted cash purchase amount, the room's dates/occupancy and
+the one-room full-stay scope. Preserve the provider product label and purchase
+mechanism, separate cash and points refund rules, and one-of-multiple split coverage.
+Do not label the combination generically refundable based on the reservation's
+isRefundable flag. Cash amount is known, but cash.total remains undefined and
+mandatoryCharges stays unverified because reward-stay fees remain unknown. Thus
+a hard all-in cash budget cannot pass; a points budget still uses the exact program.
+Mixed amounts have no artificial global cheapest ordering or cash conversion.
+
+A missing or empty pointsCash block remains unverified: pure points availability
+or pointsChecked alone does not establish mixed-payment absence. Malformed mixed
+data produces error coverage with an actionable detail, while valid other payment
+quotes remain usable. A valid mixed capture is available; aggregate availability
+with another room's mixed failure must expose that partial failure in its detail.
+Only actually corroborated native absence may become checked-unavailable.
+
+Allow cash_points-only IHG requests at the capability boundary. Other unfinished
+providers still fail before auth. Keep default cash/points selection unchanged.
+The normal room response supplies data; no extra auth, new browser mode, payment
+selection or recovery attempt is added. Bump parser and room-cache versions so
+old captures cannot pretend they contain mixed coverage. Validate mixed cache data
+before using it. Keep selected room alternatives intact under display limits.
+
+**Verification.** Typecheck and focused tests cover actual observed shape, wrong
+daily dates/sums, wrong nested currency, confidential reward cash exclusion,
+duplicate/oversized/malformed options, missing conditions, independent payment
+preservation, cash-only ignoring unrequested mixed data, mixed-only requests,
+fee/budget uncertainty, refund rendering and old-cache rejection. Then a fresh
+subagent must use the documented normal tool for a live one-room mixed request
+and a same-stay payment comparison. This proves only the implemented IHG behavior;
+all three core hotel providers and multi-room acceptance remain required for the
+expanded goal.
+
+Codex and Claude Code explicitly align on this exact revision before implementation.
+Critique resolution: included shared nonRefundable scope,
+explicit per-offer/per-room bounds, per-rate split identity, nested currency checks
+and existing points validation. Codex rejects treating missing mixed data as
+checked-unavailable solely because pure points were checked; the coverage rule
+above preserves that distinction. Claude independently checked the pointsChecked
+fast path and withdrew its earlier absence inference; no design disagreement remains.
+
+
+### Fresh consumer comparison checkpoint — September 13, 17:09 Pacific
+
+A fresh subagent read the canonical skill and ran the ordinary comparison command
+for IHG, Hilton and Marriott: Miami, November 23–25, one room/two adults, explicit
+selected profile per source, cash plus points, at most two hotels priced per source.
+The command exited zero with explicit partial outcomes. IHG returned 46 candidates,
+priced two live and displayed two; no human or credential change was required.
+InterContinental Miami returned USD711.89 nonrefundable / USD780.94 refundable
+and 109,000 points for its displayed lowest room choice. Kimpton EPIC returned
+USD749.76 / USD925.58 and 109,000 points. Cash totals included returned taxes and
+mandatory hotel fees; additional reward-night cash fees stayed unverified. These
+are dated capture examples, not current guarantees or a global cheapest claim.
+
+Hilton and Marriott returned PRICING_UNAVAILABLE before setup or login activity.
+The consumer correctly reported those as unfinished retrieval and made no
+authentication workaround. This verifies normal interface use and partial failure
+handling, not successful three-provider comparison. No flexible-date, multi-room,
+mixed-payment or Hyatt live acceptance is established by this request.
