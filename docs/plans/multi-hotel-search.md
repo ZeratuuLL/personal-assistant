@@ -1909,3 +1909,121 @@ Only the expected new account.json binding changed in the preservation audit.
 This passes the immediate connection/completion/reuse milestone; it does not prove
 longer-term session renewal, ordinary-extension Keychain login, dated Hilton rates,
 or the full multi-provider hotel search objective.
+
+### Revision 3.5-four-source-pricing-r2 — complete four-provider price retrieval
+
+Status: Codex and Claude explicitly aligned before implementation. This restores
+and clarifies the original goal after the Hilton account-only checkpoint was
+mistakenly treated as completion. IHG, Hilton, Marriott **and Hyatt** must return
+real dated hotel prices through the documented skill and ordinary tool. Login,
+fixtures, diagnostic captures and unsupported-provider responses are milestones
+or failures, never substitutes for this acceptance. Hyatt is now required.
+
+Retain location, dates/arrival window, stay length, occupancy, rooms, cash/points
+budgets, native payment selection, room-only refundable/nonrefundable options and
+fee/cancellation truth from revision3.4. Start evidence with Miami November23–26,
+2026, USD, one room/one adult; then verify two adults and a real multi-room request
+per provider, flexible dates, budgets and payment choices before final completion.
+Children/ages are supported only when native evidence verifies them. Certificates
+remain lower priority; no booking, reservation hold, redemption or payment action.
+Cash-only retrieval is interim progress; points and native mixed where offered
+remain requirements. Do not manufacture multi-room totals or mixed combinations.
+
+Current evidence: a fresh IHG consumer retrieved live cash/points at three of46
+Miami hotels in123.8seconds without human help, with six valid InterContinental
+Points & Cash splits and explicit additional mixed-capture failures. Hilton's
+account attach and subsequent ordinary check pass, but the existing dated-search
+observer returned site-changed/evidence:null. Marriott has an unimplemented rate
+adapter; Hyatt is absent from the catalog. No all-provider price acceptance exists.
+
+Chosen access: retain IHG's verified managed background browser. Develop Hilton,
+Marriott and Hyatt through the scoped ordinary-Chrome hotel extension. Earlier
+managed refusals do not prove universal impossibility; do not repeat those paths
+without changed evidence. No fingerprint changes, challenge bypass, experimental
+Chrome launchers or visibility experiments. Preserve source/profile identity,
+device-local state, shared credential/Flights/Firefox components and unrelated
+tabs. Use enrolled eligible credentials before genuine human fallback. Hyatt may
+start with saved session/human fallback; coordinated shared-worker integration
+remains a recovery task, not permanently excluded. Do not read passwords into
+assistant code or logs. Necessary browser grants are actual setup steps after a
+concrete bundle exists, not an extra planning approval gate.
+
+Ordinary-Chrome discovery has an **unverified browser context**, because cookies
+may already exist. It is not necessarily anonymous. Developer evidence makes no
+account, tier, balance or member-rate claim. Normal saved-account searches cannot
+silently downgrade to public/unverified results or reuse their caches.
+
+Implementation sequence and boundaries:
+
+1. Diagnose the existing Hilton observer once through finite actual flow phases
+   and existing account stages. Keep missing evidence null; never export identity.
+   Distinguish initial account, entry navigation, entry account, document pinning,
+   search account, controls/capture, final account and cleanup. The exact failing
+   phase survives terminal errors; success has an explicit completed phase. Do not
+   rerun unchanged opaque failures or assume site-changed proves an access refusal.
+2. Add a fixed developer entry-discovery operation for Marriott/Hyatt on the
+   existing authenticated hotel transport and its **single** active operation
+   slot. Compiled entries: https://www.marriott.com/search/default.mi (observed
+   sitemap link), https://www.hyatt.com/ (previously observed homepage). Hyatt's
+   indexed loyalty form URL is an alternate lead, not the initial route. Inputs
+   are fixed source/step enums and explicit profile; never caller URLs, scripts,
+   selectors, tab IDs, origins or arbitrary operation names. The developer driver
+   explicitly selects an already-installed connection source/profile separately
+   from the target source, reads it without setup or account claims, and retains
+   its existing lock. Do not weaken readBoundHotelConnection or expand Hilton-only
+   account actions to unimplemented providers. Reuse only owned-tab lifecycle and
+   pin the selected provider origin/document throughout.
+3. Discovery does one inactive entry navigation and bounded readiness/inspection;
+   no form submission or extra fetch/auth request. It returns access classification,
+   fixed phase, descriptors of public search controls (no values), relevant public
+   same-origin search links, static script URLs and bounded public config markers.
+   Never export cookies/storage/headers/account bodies/member values/raw page or
+   error dumps. Exact fields, per-field counts/lengths and a24KiB total fit the
+   existing32KiB host bound. Unsupported/oversized capture fails explicitly.
+   Add only exact required Marriott/Hyatt host access; hotel-only version/capability
+   update and supported scoped reload. No new general browser-control surface.
+4. Use actual observed entry/native controls and public source contracts for
+   bounded dated search and room-rate capture. Hilton list-level shopMultiPropAvail
+   does not establish full-stay totals/refund terms; property room/rate/payment
+   evidence is required. Search-app public config may need bounded inspection to
+   determine supported native account reads; do not invent another auth backend.
+   Source-specific readers and future discovery increments require the actual
+   evidence and documented contract; material changes reopen the affected plan.
+5. Add typed ordinary-browser retrieval at the current search service dispatch.
+   Return validated provider-native HotelOffer[] and PaymentCoverage in an explicit
+   result variant. Preserve legacy IHG normalization. Existing IHG-only full-stay
+   scope, mixed-purchase shape, coverage and renderer assumptions cannot handle
+   the new sources: adapt those boundaries, retain query/occupancy/account checks,
+   validate before caches and rendering, and version affected cache/results.
+   Generic mixed cash is a cash component; IHG-specific points-purchase wording
+   applies only to that mechanism. Add Hyatt routing/loyalty/capability entries
+   without accidentally enabling unsupported enrollment. No new broker/cache store.
+6. Fresh normal-tool consumers retrieve each source's real dated rates, then a
+   fresh consumer performs one same-trip four-source comparison. Complete the
+   occupancy/budget/flexible-date/payment/reuse cases above. Fix usability failures
+   and repeat the ordinary request after a real fix or required human setup.
+   Retire/supersede diagnostic bootstraps after normal retrieval replaces them.
+
+An actual refusal/challenge ends that route's operation without password/mode
+retries;429 is time-dependent rate limiting, not universal route failure. Missing
+permission returns an actionable browser grant. Implementation failures retain
+concrete phases, are investigated and fixed before another call. Independent
+providers continue; arbitrary attempt counts do not redefine the goal as complete.
+All operations acknowledge bounded cleanup, including abort/disconnect/timeout.
+
+Verification: strict request/result/phase validation, scope and data-bound tests;
+compiled page serialization/privacy tests; no navigation/submission after refusal;
+owned cleanup and one-slot cancellation tests; existing account/observer regressions;
+packaged browser fixtures using isolated synthetic pages; hotel-only preservation
+and reload audit; then real fresh-consumer acceptance. Typecheck via npm run check,
+focused node --import tsx --test suites and hotel-only build precede live changes.
+Fixtures and discovery cannot pass the final acceptance gate. Recovery is previous
+reviewed hotel bundle with the same connection/binding; shared binaries are untouched.
+
+Critique resolution: Claude withdrew the serial-track reading, universal access
+claims, extra planning approval gate, removal of multi-room, permanent exclusion of
+Hyatt recovery and count-based stopping rule. Both accepted native offers instead
+of forcing providers into IHG purchase records. Codex selected the24KiB bound and
+Hyatt homepage from the reviewed alternatives. Remaining uncertainty is actual
+Marriott/Hyatt entry and native room-rate contracts, plus Hilton's failed phase;
+these are the first implementation observations, not fabricated parser contracts.
