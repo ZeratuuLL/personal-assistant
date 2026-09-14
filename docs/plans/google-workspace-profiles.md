@@ -365,11 +365,13 @@ details were visible. No authentication or Google account operation occurred.
 
 Current handoff: local implementation, regression tests, public-schema acceptance,
 and code review are complete. The goal remains active for live Gmail/Calendar
-validation. The normal profile inventory is empty, and the user has been asked
-for a Google profile alias and expected primary email. Once supplied, perform
-the documented setup/consent flow, then have a fresh consumer repeat the account
+validation. The user selected profile `lifeng_wei` and supplied its exact primary
+email privately on 2026-09-14. The ordinary profile setup command started one
+consent flow and displayed its URL while waiting for the callback; Google's
+sign-in page opened successfully. Account choice and consent are pending with
+the user. After verified setup succeeds, have a fresh consumer repeat the account
 read tests. An actual edit requires a concrete authorized test event. Do not
-label these untested account operations as passed or infer an account binding.
+label these untested account operations as passed or infer successful consent.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser
