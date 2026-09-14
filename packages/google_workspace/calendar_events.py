@@ -1,7 +1,5 @@
 """Calendar reads and narrowly scoped, conditional event edits."""
 from copy import deepcopy
-import re
-import secrets
 from urllib.parse import quote, urlsplit
 
 from .common import clean, cursor, day, email_address, instant, interval, invalid, limit_value, next_cursor, page_items, text_input, utc, zone
@@ -150,55 +148,6 @@ def list_events(session, options):
                                         'nextPageToken': next_cursor(token, context), 'interval': 'Event overlap; end boundary exclusive.'}}
 
 
-def freebusy(session, options):
-    selected = options.get('calendar') or []
-    if isinstance(selected, str):
-        selected = [selected]
-    if not isinstance(selected, list) or not 1 <= len(selected) <= 50:
-        invalid('Select between 1 and 50 calendars for a free/busy query.')
-    calendars = []
-    for calendar_id in selected:
-        text_input(calendar_id, '--calendar', limit=1024)
-        if calendar_id not in calendars:
-            calendars.append(calendar_id)
-    start, end = interval(options.get('after'), options.get('before'), options.get('timezone'), required=True, calendar=True)
-    body = {'timeMin': utc(start), 'timeMax': utc(end), 'items': [{'id': value} for value in calendars]}
-    if options.get('timezone'):
-        body['timeZone'] = options['timezone']
-    response = session.executor.read(session.calendar.freebusy().query(body=body))
-    if not isinstance(response, dict) or not isinstance(response.get('calendars'), dict):
-        raise GoogleError('INVALID_RESPONSE', 'Google returned malformed free/busy data.')
-    returned, error_count = [], 0
-    for calendar_id in calendars:
-        value = response['calendars'].get(calendar_id)
-        if value is None:
-            returned.append({'calendarId': calendar_id, 'busy': [],
-                             'errors': [{'reason': 'missing_from_response'}]})
-            error_count += 1
-            continue
-        if not isinstance(value, dict) or not isinstance(value.get('busy', []), list) or not isinstance(value.get('errors', []), list):
-            raise GoogleError('INVALID_RESPONSE', 'Google returned malformed free/busy calendar data.')
-        busy = []
-        for item in value.get('busy', []):
-            if not isinstance(item, dict) or not isinstance(item.get('start'), str) or not isinstance(item.get('end'), str):
-                raise GoogleError('INVALID_RESPONSE', 'Google returned an invalid busy interval.')
-            if instant(item['start']) >= instant(item['end']):
-                raise GoogleError('INVALID_RESPONSE', 'Google returned an invalid busy interval.')
-            busy.append({'start': clean(item['start'], 150), 'end': clean(item['end'], 150)})
-        errors = []
-        for item in value.get('errors', []):
-            if not isinstance(item, dict):
-                raise GoogleError('INVALID_RESPONSE', 'Google returned malformed free/busy errors.')
-            errors.append({key: clean(item[key], 200) for key in ('domain', 'reason') if isinstance(item.get(key), str)})
-        error_count += len(errors)
-        returned.append({'calendarId': calendar_id, 'busy': busy, 'errors': errors})
-    return {'operation': 'calendar.freebusy',
-            'filters': {'after': body['timeMin'], 'before': body['timeMax'], 'timezone': options.get('timezone')},
-            'calendars': returned,
-            'coverage': {'requested': len(calendars), 'returned': len(returned),
-                         'errors': error_count, 'complete': error_count == 0}}
-
-
 def get(session, calendar_id, event_id):
     event_path(calendar_id, event_id)
     raw = session.executor.read(session.calendar.events().get(calendarId=calendar_id, eventId=event_id))
@@ -207,96 +156,6 @@ def get(session, calendar_id, event_id):
         raise GoogleError('INVALID_RESPONSE', 'Google returned a different event than requested.')
     info = normalize_calendar(calendar_info(session, calendar_id))
     return {'operation': 'calendar.get', 'calendarId': calendar_id, 'calendar': info, 'event': value}
-
-
-def _create_body(options):
-    calendar_id = text_input(options.get('calendar'), '--calendar', limit=1024)
-    title = text_input(options.get('title'), '--title', limit=1000)
-    if options.get('send_updates') not in {'all', 'externalOnly', 'none'}:
-        invalid('Choose --send-updates all, externalOnly, or none explicitly.')
-    start, end = options.get('start'), options.get('end')
-    if not isinstance(start, str) or not isinstance(end, str):
-        invalid('Event creation requires both --start and --end.')
-    if len(start) == 10 and len(end) == 10:
-        if options.get('timezone'):
-            invalid('All-day events take dates without --timezone.')
-        if day(start) >= day(end):
-            invalid('The all-day end date must be after the start and is exclusive.')
-        event_start, event_end = {'date': start}, {'date': end}
-    else:
-        left, right = instant(start, options.get('timezone')), instant(end, options.get('timezone'))
-        if left >= right:
-            invalid('The event end must be after its start.')
-        event_start, event_end = {'dateTime': start}, {'dateTime': end}
-        if options.get('timezone'):
-            event_start['timeZone'] = event_end['timeZone'] = options['timezone']
-    event_id = options.get('event_id')
-    if event_id is None:
-        event_id = secrets.token_hex(16)
-    if not isinstance(event_id, str) or not re.fullmatch(r'[a-v0-9]{5,1024}', event_id):
-        invalid('--event-id must use 5–1024 lowercase base32hex characters (a-v and 0-9).')
-    body = {'id': event_id, 'summary': title, 'start': event_start, 'end': event_end}
-    for flag, maximum in (('description', 20000), ('location', 4000)):
-        value = options.get(flag)
-        if value is not None:
-            if not isinstance(value, str) or len(value) > maximum or clean(value, maximum) != value:
-                invalid(f'--{flag} contains unsupported control characters or is too long.')
-            body[flag] = value
-    attendees = options.get('attendee') or []
-    if not isinstance(attendees, list) or len(attendees) > 100:
-        invalid('Use at most 100 attendees.')
-    addresses = list(dict.fromkeys(email_address(value) for value in attendees))
-    if addresses:
-        body['attendees'] = [{'email': value} for value in addresses]
-    if options.get('google_meet'):
-        body['conferenceData'] = {'createRequest': {'requestId': secrets.token_hex(16),
-                                                    'conferenceSolutionKey': {'type': 'hangoutsMeet'}}}
-    return calendar_id, event_id, body
-
-
-def create(session, options):
-    calendar_id, event_id, body = _create_body(options)
-    info = calendar_info(session, calendar_id)
-    if not isinstance(info, dict) or info.get('accessRole') not in {'writer', 'owner'}:
-        raise GoogleError('ACCESS_DENIED', 'This calendar does not provide confirmed write access to event details.')
-    preview = {**deepcopy(body), 'status': 'confirmed', 'eventType': 'default'}
-    if options.get('dry_run'):
-        return {'operation': 'calendar.create', 'dryRun': True, 'calendarId': calendar_id,
-                'eventId': event_id, 'sendUpdates': options['send_updates'], 'event': normalize_event(preview)}
-    kwargs = {'calendarId': calendar_id, 'sendUpdates': options['send_updates'], 'body': body}
-    if options.get('google_meet'):
-        kwargs['conferenceDataVersion'] = 1
-    try:
-        request = session.calendar.events().insert(**kwargs)
-        response = session.executor.write(request, operation='calendar.events.insert')
-        try:
-            intended = {key: value for key, value in body.items() if key != 'conferenceData'}
-            if (not isinstance(response, dict) or response.get('id') != event_id or not response.get('etag')
-                    or not _intended(response, intended)):
-                raise GoogleError('WRITE_OUTCOME_UNKNOWN', 'The creation response did not confirm the requested event values.')
-            result = normalize_event(response)
-        except (GoogleError, TypeError, ValueError, AttributeError, KeyError):
-            raise GoogleError('WRITE_OUTCOME_UNKNOWN', 'Google returned an incomplete event creation response.') from None
-    except GoogleError as error:
-        if error.code != 'WRITE_OUTCOME_UNKNOWN':
-            raise
-        reconciliation = {'status': 'unavailable'}
-        try:
-            observed = session.executor.read(session.calendar.events().get(calendarId=calendar_id, eventId=event_id))
-            if not isinstance(observed, dict) or observed.get('id') != event_id:
-                raise GoogleError('INVALID_RESPONSE', 'Unexpected reconciliation event.')
-            intended = {key: value for key, value in body.items() if key != 'conferenceData'}
-            reconciliation = {'status': 'intended_values_observed' if _intended(observed, intended)
-                              else 'different_values_observed', 'event': normalize_event(observed)}
-        except (GoogleError, TypeError, ValueError, AttributeError, KeyError):
-            pass
-        raise GoogleError(
-            'WRITE_OUTCOME_UNKNOWN',
-            'The event creation was attempted once. Reconciliation cannot prove whether invitations were sent. Review the stable event ID before any retry.',
-            {'calendarId': calendar_id, 'eventId': event_id, 'reconciliation': reconciliation},
-        ) from None
-    return {'operation': 'calendar.create', 'dryRun': False, 'calendarId': calendar_id,
-            'eventId': event_id, 'sendUpdates': options['send_updates'], 'event': result}
 
 
 def validate_edit(options):

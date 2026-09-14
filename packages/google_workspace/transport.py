@@ -507,6 +507,16 @@ class _SdkHttp:
                     if response.is_success:
                         raise GoogleError("INVALID_RESPONSE", "Google returned malformed or oversized data; retry the operation.") from None
                     content = b"{}"
+                if response.is_success:
+                    try:
+                        _parse_json(content)
+                    except (ValueError, UnicodeError, RecursionError, TypeError):
+                        if write:
+                            raise _write_unknown(method_id) from None
+                        raise GoogleError(
+                            "INVALID_RESPONSE",
+                            "Google returned malformed or oversized data; retry the operation.",
+                        ) from None
                 return _SdkResponse(response), content
         except GoogleError as error:
             if write and dispatched and error.code == "DEADLINE_EXCEEDED":

@@ -247,29 +247,6 @@ def search(session, options):
                          'nextPageToken': next_cursor(token, context)}}
 
 
-def labels(session, _options=None):
-    response = session.executor.read(session.gmail.users().labels().list(userId='me'))
-    if not isinstance(response, dict) or not isinstance(response.get('labels', []), list):
-        raise GoogleError('INVALID_RESPONSE', 'Gmail returned malformed label data.')
-    raw = response.get('labels', [])
-    if len(raw) > 10000:
-        raise GoogleError('RESPONSE_TOO_LARGE', 'Gmail returned more labels than the supported limit.')
-    values = []
-    for item in raw:
-        if not isinstance(item, dict) or not isinstance(item.get('id'), str) or not isinstance(item.get('name'), str):
-            raise GoogleError('INVALID_RESPONSE', 'Gmail returned an incomplete label.')
-        value = {'labelId': clean(item['id'], 256), 'name': clean(item['name'], 1000),
-                 'type': clean(item.get('type', ''), 100)}
-        for field in ('messagesTotal', 'messagesUnread', 'threadsTotal', 'threadsUnread'):
-            if field in item:
-                if type(item[field]) is not int or item[field] < 0:
-                    raise GoogleError('INVALID_RESPONSE', 'Gmail returned invalid label counts.')
-                value[field] = item[field]
-        values.append(value)
-    return {'operation': 'gmail.labels', 'labels': values,
-            'coverage': {'returned': len(values), 'complete': True}}
-
-
 def read(session, message_id):
     text_input(message_id, '--message', limit=256)
     raw = session.executor.read(session.gmail.users().messages().get(userId='me', id=message_id, format='full'))

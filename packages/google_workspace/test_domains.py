@@ -42,7 +42,6 @@ class Request:
 class GmailUsers:
     def messages(self): return GmailMessages()
     def threads(self): return GmailThreads()
-    def labels(self): return GmailLabels()
 
 
 class GmailMessages:
@@ -54,10 +53,6 @@ class GmailThreads:
     def get(self, **values): return Request('gmail.users.threads.get', values)
 
 
-class GmailLabels:
-    def list(self, **values): return Request('gmail.users.labels.list', values)
-
-
 class Gmail:
     def users(self): return GmailUsers()
 
@@ -67,14 +62,11 @@ class CalendarCollection:
     def list(self, **values): return Request(f'calendar.{self.name}.list', values)
     def get(self, **values): return Request(f'calendar.{self.name}.get', values)
     def patch(self, **values): return Request('calendar.events.patch', values)
-    def insert(self, **values): return Request('calendar.events.insert', values)
-    def query(self, **values): return Request('calendar.freebusy.query', values)
 
 
 class Calendar:
     def calendarList(self): return CalendarCollection('calendarList')
     def events(self): return CalendarCollection('events')
-    def freebusy(self): return CalendarCollection('freebusy')
 
 
 class API:
@@ -93,9 +85,6 @@ class API:
         elif method_id == 'gmail.users.threads.get':
             path, method = '/gmail/v1/users/me/threads/' + values.pop('id'), 'GET'
             values.pop('userId')
-        elif method_id == 'gmail.users.labels.list':
-            path, method = '/gmail/v1/users/me/labels', 'GET'
-            values.pop('userId')
         elif method_id == 'calendar.calendarList.list':
             path, method = '/calendar/v3/users/me/calendarList', 'GET'
         elif method_id == 'calendar.calendarList.get':
@@ -106,19 +95,12 @@ class API:
             path, method = calendar.event_path(values.pop('calendarId'), values.pop('eventId')), 'GET'
         elif method_id == 'calendar.events.patch':
             path, method = calendar.event_path(values.pop('calendarId'), values.pop('eventId')), 'PATCH'
-        elif method_id == 'calendar.events.insert':
-            path, method = calendar.event_path(values.pop('calendarId')), 'POST'
-        elif method_id == 'calendar.freebusy.query':
-            path, method = '/calendar/v3/freeBusy', 'POST'
         else:
             raise AssertionError(method_id)
         kwargs = {'params': values}
         if method == 'PATCH':
             kwargs = {'params': {'sendUpdates': values.pop('sendUpdates')},
                       'json_body': values.pop('body'), 'headers': deepcopy(request.headers)}
-        elif method == 'POST':
-            kwargs = {'params': {key: value for key, value in values.items() if key != 'body'},
-                      'json_body': values.get('body')}
         return method, path, kwargs
 
     def read(self, request):
@@ -286,16 +268,6 @@ class GmailTests(unittest.TestCase):
         with self.assertRaises(GoogleError):
             gmail.read(session(lambda *a: message('another')), 'm1')
 
-    def test_labels_are_normalized_without_mail_write(self):
-        s = session(lambda *a: {'labels': [
-            {'id': 'INBOX', 'name': 'Inbox', 'type': 'system', 'messagesTotal': 4, 'threadsUnread': 1},
-        ]})
-        result = gmail.labels(s)
-        self.assertEqual(result['labels'][0]['labelId'], 'INBOX')
-        self.assertEqual(result['labels'][0]['threadsUnread'], 1)
-        self.assertTrue(result['coverage']['complete'])
-        self.assertEqual([call[0] for call in s.api.calls], ['GET'])
-
     def test_no_mail_write_and_no_terminal_controls(self):
         s = session(lambda *a: message())
         gmail.read(s, 'm1')
@@ -415,55 +387,6 @@ class CalendarTests(unittest.TestCase):
         self.assertTrue(calendar.event_path('primary', '../e').endswith('..%2Fe'))
         self.assertIsNone(calendar.safe_link('javascript:alert(1)'))
         self.assertIsNone(calendar.safe_link('https://evil.example/event'))
-
-    def test_freebusy_preserves_per_calendar_errors(self):
-        def handler(method, path, kwargs):
-            self.assertEqual(path, '/calendar/v3/freeBusy')
-            return {'calendars': {
-                'primary': {'busy': [{'start': '2026-09-14T16:00:00Z', 'end': '2026-09-14T17:00:00Z'}]},
-                'missing@example.com': {'errors': [{'domain': 'global', 'reason': 'notFound'}]},
-            }}
-        s = session(handler)
-        result = calendar.freebusy(s, {'calendar': ['primary', 'missing@example.com'],
-                                       'after': '2026-09-14', 'before': '2026-09-15',
-                                       'timezone': 'America/Los_Angeles'})
-        self.assertEqual(result['coverage'], {'requested': 2, 'returned': 2, 'errors': 1, 'complete': False})
-        self.assertEqual(result['calendars'][1]['errors'][0]['reason'], 'notFound')
-        self.assertEqual(s.api.calls[0][0], 'POST')
-
-    def test_create_uses_stable_id_one_insert_and_reconciles_unknown_once(self):
-        saved = None
-        def handler(method, path, kwargs):
-            nonlocal saved
-            if 'calendarList/' in path:
-                return {'id': 'owner@example.com', 'accessRole': 'owner', 'timeZone': 'America/Los_Angeles'}
-            if method == 'POST':
-                saved = {**deepcopy(kwargs['json_body']), 'etag': '"v1"', 'status': 'confirmed', 'eventType': 'default',
-                         'organizer': {'email': 'owner@example.com'},
-                         'htmlLink': 'https://www.google.com/calendar/event?eid=synthetic'}
-                raise GoogleError('WRITE_OUTCOME_UNKNOWN', 'Synthetic response loss.')
-            return deepcopy(saved)
-        s = session(handler)
-        options = {'calendar': 'primary', 'title': 'Created planning',
-                   'start': '2026-09-14T09:00:00-07:00', 'end': '2026-09-14T10:00:00-07:00',
-                   'timezone': 'America/Los_Angeles', 'attendee': ['guest@example.com'],
-                   'send_updates': 'all', 'event_id': 'abcde12345'}
-        with self.assertRaises(GoogleError) as caught:
-            calendar.create(s, options)
-        self.assertEqual(caught.exception.code, 'WRITE_OUTCOME_UNKNOWN')
-        self.assertEqual(caught.exception.details['eventId'], 'abcde12345')
-        self.assertEqual(caught.exception.details['reconciliation']['status'], 'intended_values_observed')
-        self.assertEqual([call[0] for call in s.api.calls], ['GET', 'POST', 'GET'])
-
-    def test_create_dry_run_validates_access_without_insert(self):
-        s = session(lambda *a: {'id': 'owner@example.com', 'accessRole': 'owner'})
-        result = calendar.create(s, {'calendar': 'primary', 'title': 'Private hold',
-                                     'start': '2026-09-14', 'end': '2026-09-15',
-                                     'send_updates': 'none', 'dry_run': True})
-        self.assertTrue(result['dryRun'])
-        self.assertRegex(result['eventId'], r'^[a-v0-9]{32}$')
-        self.assertEqual([call[0] for call in s.api.calls], ['GET'])
-
 
 if __name__ == '__main__':
     unittest.main()

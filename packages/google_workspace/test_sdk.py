@@ -131,6 +131,31 @@ class SdkTransportTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, "WRITE_OUTCOME_UNKNOWN")
                 self.assertEqual(len(calls), 1)
 
+    def test_nonfinite_success_json_is_never_accepted(self):
+        for literal in (b"NaN", b"Infinity", b"-Infinity", b"1e999"):
+            for write in (False, True):
+                calls = []
+
+                def handler(request, value=literal):
+                    calls.append(request)
+                    return response(request, content=b'{"nested":{"value":' + value + b'}}')
+
+                with self.subTest(literal=literal, write=write), self.client(handler) as api:
+                    with self.assertRaises(GoogleError) as caught:
+                        if write:
+                            request = api.calendar.events().patch(
+                                calendarId="primary", eventId="event-1", body={"summary": "Changed"},
+                            )
+                            request.headers["If-Match"] = '"v1"'
+                            api.write(request, operation="calendar.events.patch")
+                        else:
+                            api.read(api.gmail.users().getProfile(userId="me"))
+                    self.assertEqual(
+                        caught.exception.code,
+                        "WRITE_OUTCOME_UNKNOWN" if write else "INVALID_RESPONSE",
+                    )
+                    self.assertEqual(len(calls), 1)
+
     def test_freebusy_post_is_read_and_insert_is_explicit_write(self):
         seen = []
 
