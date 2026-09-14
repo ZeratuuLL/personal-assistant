@@ -260,3 +260,11 @@ redirection does not suppress native fd writes, which the parent bounds and neve
 echoes; and candidate-deletion confirmation also defends against injected stores.
 Native fd redirection remains a non-blocking suggestion, with no observed live
 failure. The [final review record](../reviews/google-workspace-gwp5.1.md) records Claude's no-blocking-findings verdict for exact head `3dc414a317934e48a62fecb5e08353cf1194ee1d`, the accepted comment dispositions, test evidence, successful fresh saved-login acceptance, and remaining live-write/platform limits.
+
+An additional independent consumer acceptance task exercised a real existing-event
+edit preview after goal resumption. Calendar list, `calendar get`, and
+`calendar edit --dry-run` all exited 0 with the observed ID/current etag and
+explicit event scope. Only the proposed title changed; dates and attendees were
+preserved, and the result explicitly identified the preview. This validates the
+read/validation/preview path with real provider data. Actual create/edit remains
+pending approval of the separate concrete test event; no mutation is claimed.

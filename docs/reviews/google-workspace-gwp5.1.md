@@ -28,8 +28,18 @@ Human consent for the selected `lifeng_wei` profile completed through Chrome. Of
 | Newest message in the Gmail interval, limit 1 | Exit 0; one result; continuation disclosed |
 | Read returned message | Exit 0; readable decoded body; no truncation or warnings |
 | Read returned thread | Exit 0; one message; complete, readable body |
+| Read an existing event and preview a title edit | Both exit 0; current etag accepted; exactly the title changed in the preview; dates, attendees and etag preserved |
 
 No new consent or credential changes were needed after the helper update. Earlier live acceptance also passed combined date/keyword/from/to filters, label discovery (23), free/busy, and a concrete event-creation dry-run. Initial sandbox uv-cache restrictions required normal execution permissions; concurrent calls returned actionable BUSY and the sequential retry passed.
+
+After goal resumption, the independent consumer also exercised the normal edit
+preview against a real nonrecurring event. Calendar list, event read and
+`edit --dry-run` all exited 0, using the returned ID/current quoted etag,
+`scope=event` and `send-updates=none`. The preview appended a synthetic suffix to
+the title and changed exactly one field; both states preserved start, end,
+attendees and etag. The response explicitly reported `dryRun: true`. No real
+mutation occurred, and private event details are omitted here. Code was unchanged
+from the reviewed head; this adds read-only acceptance evidence, not write proof.
 
 ## Remaining verification limits
 
