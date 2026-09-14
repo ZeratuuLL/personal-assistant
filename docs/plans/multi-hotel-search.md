@@ -2309,3 +2309,25 @@ probe alone, and the all-four-source goal remains active.
 ### 3.6-Hilton-native-prices-r2 — implementation
 
 Codex and Claude explicitly aligned the self-contained [native Hilton price spec](hilton-native-prices.md) before implementation. The saved-session booking path and native room/rate/payment contracts now support a fixed reader. Public static contracts and internal smoke tests do not satisfy ordinary-tool acceptance. All-four-provider and multi-room requirements remain unchanged.
+
+### Date representation correction — September14 (3.5-four-source-pricing-r2)
+
+The fresh weekday-date/budget comparison requested November29–December1 and
+failed IHG search-parameters after the website completed its date selection.
+The selected task profile's existing history confirms the resulting native
+hotel-search URL used qCoD=01, while our checker required the literal string1.
+The month/year encoding, guest/room counts and requested dates matched. This is
+an input-representation defect, not a provider refusal or expired login.
+
+Before implementation, the narrow expected correction is: compare qCiD/qCoD
+as calendar day numbers, accepting only1–31 with at most one leading zero.
+Reject blanks, whitespace, signs, decimals, exponents, three-digit padding and
+out-of-range days. Keep exact destination, zero-based month/year, occupancy,
+rate-plan, origin/path and native response-date validation unchanged. No extra
+navigation, provider request, auth recovery or fingerprint change. Test both
+padded/unpadded valid days and malformed/different days, including November29 to
+December1 and a padded check-in. Then a fresh consumer repeats the ordinary
+cross-month search and reports genuine results or remaining failure. This small
+normalizer correction does not change the broader architecture or availability
+claims. Preserve the existing checkout and private profile; all code remains in
+the hotel feature worktree. Status: defect evidenced; fix and live retest pending.
