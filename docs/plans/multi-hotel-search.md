@@ -1021,7 +1021,7 @@ No password attempt or unchanged retry occurred.
 
 ### Hilton account-verification diagnostics — revision3.4D-Hilton-diagnostics-r1
 
-Status: jointly aligned; diagnostic implementation pending. After the actual hotel
+Status: implemented, reviewed and live diagnostic verified; account attachment still fails. After the actual hotel
 extension connected, one ordinary first-attachment call returned SESSION_UNKNOWN
 without login/confirmation progress. This does not establish sign-out or a bad
 password. Current branches discard the specific failed check. Capture that branch
@@ -1085,3 +1085,34 @@ main0.6.75 flight baseline. No toolbar title, Firefox bundle, runtime, capabilit
 connection identity, browser profile or shared credential worker changes are
 included. Verification compares the installed manifest's name/version with the
 request and checks every other flight file against the prior verified snapshot.
+
+
+Diagnostic verification checkpoint: integrated at37b4b24 from the isolated worker
+commit9bcc444. Typecheck and hotel bundle build passed. Worker focused regressions
+passed107tests with no skips, with12affected tests repeated after final label fixes.
+Claude independently reviewed the exact implementation against
+3.4D-Hilton-diagnostics-r1 and passed95touched non-browser tests, reporting no
+blocking findings. Parent packaged account and observation regressions each
+passed1test with no skips, including automatic completion and owned-tab cleanup.
+These are controlled fixtures, not live Hilton account or pricing acceptance.
+
+The normal setup command prepared Hotels0.1.2. Existing hotel connection, account
+binding, browser settings and config match their prior verified fingerprints;
+every installed Flights file and shared credential worker is unchanged. Supported
+activation and a fresh normal-tool attachment are the next live checks.
+
+
+The supported packaged updater then established a fresh authenticated protocol3
+connection after its prior socket closed. A fresh subagent followed the skill
+and normal `auth attach` interface once: it failed SESSION_UNKNOWN with the fixed
+`sdk-missing` diagnostic, no login/confirmation progress and no account binding.
+The process ended; extension result validation requires cleanup acknowledgement,
+but the consumer did not independently inspect browser tabs. Live attachment
+remains a failed acceptance task. The diagnostic identifies a missing expected
+page object, not sign-out, credential rejection or a proven provider cause.
+
+Next investigation compares the selected Honors marketing landing page with the
+previously observed sign-in application before changing the fixed page route.
+Anonymous public-source requests to both routes returned403 and were not retried;
+that separate access mode cannot establish the ordinary browser's document state.
+No wider SDK calls, weakened identity proof or unchanged login retry is justified.
