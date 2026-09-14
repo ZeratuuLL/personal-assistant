@@ -1,6 +1,6 @@
 # GWP-5.1: official Google libraries with source/profile isolation
 
-Revision: GWP-5.1, agreed for implementation on 2026-09-14; authenticated Gmail and Calendar reads verified, bounded native credential helper implementation pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
+Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads verified, final helper review and saved-login retest pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
 
 ## Objective, scope, constraints
 
@@ -195,12 +195,12 @@ reported that no event was created. Actual create/edit approval is pending; a
 preview is not evidence of a successful mutation.
 
 Independent Claude Code reviewed head
-`4a9d5d9b2494722d26b0f8cab5bbc8a1c9065d23` against GWP-5. One finding remains:
+`4a9d5d9b2494722d26b0f8cab5bbc8a1c9065d23` against GWP-5. One finding remained at that head:
 synchronous native Keychain calls can exceed the operation deadline while an OS
 credential prompt waits. No other blocking findings were reported. The proposed
 spec carve-out and daemon-thread workaround were rejected in joint discussion;
 a bounded helper preserves the existing contract and avoids an abandoned native
-write. This affected design is being aligned as GWP-5.1 before implementation.
+write. This affected design was jointly aligned as GWP-5.1 before implementation.
 The final review must cover the corrected commit and spec. No PR has been created.
 
 ## GWP-5.1: bounded native credential operations
@@ -222,3 +222,26 @@ Regression acceptance: a synthetic blocking helper returns within a reduced test
 Joint-discussion clarifications: the helper is a process isolation and timeout boundary, not an OS sandbox. Use a fixed versioned protocol, an empty private working directory, and closed inherited descriptors. Deletion must distinguish confirmed deleted/missing from unconfirmed failure. Once a secret write starts, promotion owns candidate cleanup; the outer login handler must not remove a candidate retained after uncertain cleanup. Repeated failed operations may leave unused candidate secrets/metadata; automatic recovery or later-login deletion is deferred, preserving the addendum's no-broad-cleanup scope. Parent-controlled cancellation/timeout kills and reaps the helper within the reserved allowance. An abrupt parent crash can leave a one-shot native call running until it returns; it cannot promote a selector or modify the selected generation. No portable supervisor/job-object guarantee is claimed for that crash case.
 
 Alignment record: both original planning participants explicitly aligned the exact clarification-appended GWP-5.1 draft (SHA-256 `0fd67bf1746ba59f0cb5ed5fa70cdbe0a8f60d5d90200337ce036119e408ab7f`). Codex identified the unconfirmed-deletion and outer-login double-cleanup defects; Claude traced and agreed with that evidence. The helper preserves the original operation budget rather than weakening the spec, and treats uncertain writes conservatively. Automatic orphan cleanup is deferred. Raw outputs and provider session identifiers stay outside Git. Implementation sequence: add the private one-shot helper and bounded parent, pass shared deadlines and correct cleanup ownership, run focused regressions, integrate, repeat ordinary-tool live reads using the existing saved login, and obtain independent Claude review of the final code/spec.
+
+## GWP-5.1 integration evidence
+
+The bounded helper and cleanup correction were integrated at code commit
+`563fcfae82ca2c3a415f87725de42b8c2581713a`. Production secure-store accesses use
+the fixed one-operation protocol and preserve existing v2 storage names. Native
+timeout/cancellation never promotes an uncertain candidate; cancelled writes start
+no further native cleanup. Corrupt saved material still returns `LOGIN_REQUIRED`
+with auth-login guidance; malformed helper envelopes return safe Keychain errors.
+
+All 109 Google tests passed on the integrated tree, including 15 new helper and
+cleanup tests. Synthetic child processes exercise blocking calls and stdin, output
+bounds, malformed responses, cancellation, descendant-held pipes, and a simulated
+write before timeout. Existing real-SDK/OAuth/domain/interface regressions remain.
+`npm run check` and `git diff --check` passed. The earlier full repository run
+passed 311 tests with 89 optional skips; no TypeScript code changed afterward.
+These are regression results, not live OS-prompt or provider-write acceptance.
+
+Windows process termination and anonymous-pipe branches are implemented but have
+not been live-tested on Windows. Native OS dialog dismissal remains unverified.
+The agreed abrupt-parent-crash and retained-orphan limitations still apply. A
+fresh consumer is repeating normal Gmail/Calendar reads with the existing saved
+login. Independent Claude review must cover the final GWP-5.1 commit and spec.
