@@ -43,7 +43,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
  let context:BrowserContext|undefined;
  const wait=async(predicate:()=>unknown,message:string)=>{const deadline=Date.now()+15000;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
- let signedIn:string|null=member,guestReads=0,passwordRequests=0,initializing=false,missingIdentity=false,promiseAccessor=false;const unexpected:string[]=[];
+ let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false;const unexpected:string[]=[];
  try{
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
   await context.route('**/*',async route=>{
@@ -54,6 +54,11 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    if(url.pathname==='/fixture/guest-read'){guestReads++;await route.fulfill({body:'{}'});return;}
    if(route.request().method()!=='GET'){passwordRequests++;await route.abort();return;}
    if(url.pathname==='/fixture/popup'){await route.fulfill({contentType:'text/html',body:'<title>Owned popup</title>'});return;}
+   if(url.pathname==='/en/hilton-honors/'){
+    marketingLoads++;await route.fulfill({contentType:'text/html',body:'<title>Hilton Honors</title><h1>Honors benefits</h1>'});return;
+   }
+   if(!['/en/hilton-honors/login/','/en/hilton-honors/guest/my-account/'].includes(url.pathname)){unexpected.push(url.pathname);await route.abort();return;}
+   applicationLoads++;
    const body=`<!doctype html><title>Hilton synthetic account</title><form onsubmit="event.preventDefault()"><label>Username<input autocomplete="username"></label><label>Password<input type="password" autocomplete="current-password"></label><button>Sign in</button></form><script>
     let loggedIn=${JSON.stringify(signedIn!==null&&!initializing)};
     let guest={guest:{hhonors:{hhonorsNumber:${JSON.stringify(missingIdentity?'':signedIn??member)}}}};
@@ -111,16 +116,17 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   await context.pages().find(page=>page.url().startsWith('https://www.hilton.com/'))!.evaluate(()=>(window as any).fixture.signedOut());
   await lostConsent.locator('#connect').click();await finished(lostSession,'signed-out');
 
-  signedIn=null;const readsBefore=guestReads,spa=start(manual),login=await human(spa);
+  signedIn=null;const readsBefore=guestReads,loadsBefore=applicationLoads,spa=start(manual),login=await human(spa);
+  assert.equal(applicationLoads,loadsBefore+1,'show the loaded login form without navigating again');
   await login.locator('input[type="password"]').fill('SYNTHETIC_TYPING_ONLY');await sleep(900);
   assert.equal(guestReads,readsBefore);assert.equal(passwordRequests,0);
   await complete(login);await finished(spa,'authenticated');assert.equal(guestReads,readsBefore);
   const navigating=start(manual),navigationPage=await human(navigating);signedIn=member;
-  await navigationPage.goto('https://www.hilton.com/en/hilton-honors/');await finished(navigating,'authenticated');
+  await navigationPage.goto('https://www.hilton.com/en/hilton-honors/guest/my-account/');await finished(navigating,'authenticated');
 
   signedIn='987654321';const correction=start(manual),correctionPage=await human(correction);
   await sleep(400);assert.equal(correctionPage.isClosed(),false);assert.equal(results.has(correction),false);
-  signedIn=member;await correctionPage.goto('https://www.hilton.com/en/hilton-honors/');await finished(correction,'authenticated');
+  signedIn=member;await correctionPage.goto('https://www.hilton.com/en/hilton-honors/guest/my-account/');await finished(correction,'authenticated');
   signedIn='987654321';const spaCorrection=start(manual),spaCorrectionPage=await human(spaCorrection);
   await spaCorrectionPage.evaluate(()=>{(window as any).fixture.signedOut();(window as any).fixture.complete('123456789');});await finished(spaCorrection,'authenticated');
 
@@ -137,7 +143,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   const offsite=start(manual),offsitePage=await human(offsite);await offsitePage.goto('https://unrelated.example/');await finished(offsite,'site-changed');
   signedIn=member;const refused=start(attach()),refusedConsent=await confirmation(refused);await refusedConsent.locator('#cancel').click();await finished(refused,'cancelled');
   const closedConfirmation=start(attach()),closedConsent=await confirmation(closedConfirmation);await closedConsent.close();await finished(closedConfirmation,'cancelled');
-  assert.equal(passwordRequests,0);assert.equal(guestReads,0);assert.deepEqual(unexpected,[]);
+  assert.equal(passwordRequests,0);assert.equal(guestReads,0);assert.equal(marketingLoads,0,'account operations must enter the observed application');assert.deepEqual(unexpected,[]);
   assert.equal(JSON.stringify(messages).includes(member),false,'raw member identity must stay in browser');
   assert.equal(JSON.stringify(messages).includes('SYNTHETIC_TYPING_ONLY'),false);
  }finally{await context?.close();for(const peer of server.clients)peer.terminate();await new Promise<void>(resolve=>server.close(()=>resolve()));fs.rmSync(root,{recursive:true,force:true});}

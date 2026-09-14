@@ -30,7 +30,7 @@ test('terminal account stages propagate without login actions and owned cleanup 
   const f=await fixture();f.hooks.read=()=>({state:'site-changed',stage:'guest-promise-missing'});
   if(!cleanup)f.api.tabs.remove=async()=>{throw Error('Synthetic cleanup failure');};
   const result=await f.run();assert.deepEqual(result,{result:cleanup?{status:'site-changed',stage:'guest-promise-missing'}:{status:'cleanup-failed'},cleanupComplete:cleanup});
-  assert.deepEqual(f.progress,[]);assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/'}]);
+  assert.deepEqual(f.progress,[]);assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/login/'}]);
   if(cleanup){assert.deepEqual([...f.tabs.keys()],[1]);assert.equal(f.created.size,0);}
  }
 });
@@ -71,4 +71,13 @@ test('confirmation still requires a fresh identical account and propagates a fai
  const result=await f.run({source:'hilton',profile:'synthetic',action:'attach',salt:'a'.repeat(64),nonce});
  assert.deepEqual(result,{result:{status:'site-changed',stage:'guest-promise-changed'},cleanupComplete:true});
  assert.equal(f.reads(),2);assert.deepEqual([...f.tabs.keys()],[1]);assert.equal(f.messages.size,0);
+});
+
+
+test('signed-out manual entry preserves its loaded login page before requesting human action',async()=>{
+ const f=await fixture();f.hooks.read=count=>count===1?{state:'signed-out'}:{state:'authenticated',identity:f.identity};
+ const result=await f.run({...f.check,action:'manual'} as HotelAccountRequest);
+ assert.equal(result.result.status,'authenticated');assert.deepEqual(f.progress,['login-required']);
+ assert.deepEqual(f.updates,[{url:'https://www.hilton.com/en/hilton-honors/login/'},{active:true}]);
+ assert.deepEqual([...f.tabs.keys()],[1]);
 });

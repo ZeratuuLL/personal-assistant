@@ -40,7 +40,7 @@ test('observation reuses one inactive owned tab and verifies current identity be
  const result=await f.run();assert.equal(result.result.outcome,'captured');assert.equal(result.cleanupComplete,true);
  assert.equal(f.captures(),1);assert.equal(f.reads(),4);assert.equal(f.calls.create.length,1);
  assert.deepEqual(f.calls.create,[{windowId:1,url:'about:blank',active:false}]);
- assert.deepEqual(f.calls.update,[{url:'https://www.hilton.com/en/hilton-honors/'},{url:'https://www.hilton.com/en/locations/usa/florida/miami/'}]);
+ assert.deepEqual(f.calls.update,[{url:'https://www.hilton.com/en/hilton-honors/login/'},{url:'https://www.hilton.com/en/locations/usa/florida/miami/'}]);
  assert.deepEqual([...f.tabs.keys()],[1,12]);assert.equal(f.created.size,0);assert.equal(JSON.stringify(result).includes('123456789'),false);
 });
 

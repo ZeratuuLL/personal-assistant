@@ -2,8 +2,9 @@ import {hiltonObservationPage} from './observation-page.js';
 import type {HiltonObservationPageResult,HiltonObservationStay} from './observation-protocol.js';
 import {hiltonDocument,hiltonPage,type HiltonInspection} from './page.js';
 import type {HotelAccountStage,HotelBrowserFailure} from './protocol.js';
-export const hiltonHomeURL='https://www.hilton.com/en/hilton-honors/';
 export const hiltonLoginURL='https://www.hilton.com/en/hilton-honors/login/';
+// Account checks start in the previously observed SDK application.
+export const hiltonHomeURL=hiltonLoginURL;
 export interface HotelTab {id?:number;windowId?:number;openerTabId?:number;url?:string;pendingUrl?:string;status?:string}
 export interface HotelSender {id?:string;url?:string;origin?:string;frameId?:number;documentId?:string;tab?:HotelTab}
 export type HotelMessageListener=(message:unknown,sender:HotelSender,reply:(value:unknown)=>void)=>boolean|void;
@@ -48,7 +49,16 @@ export class HotelTabs {
   if(kind==='home')await this.navigate(id,'home');
   return id;
  }
- async navigate(id:number,kind:'home'|'login'|'search-entry'):Promise<void>{this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');await hotelBounded(this.api.tabs.update(id,{url:kind==='home'?hiltonHomeURL:kind==='login'?hiltonLoginURL:'https://www.hilton.com/en/locations/usa/florida/miami/'}),5000,this.signal);}
+ async navigate(id:number,kind:'home'|'login'|'search-entry'):Promise<void>{
+  this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');
+  if(kind==='login'){
+   const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+   let current:URL|undefined;try{current=new URL(tab.url??'');}catch{}
+   // Preserve the loaded form and any website-selected forward destination.
+   if(!tab.pendingUrl&&current?.origin==='https://www.hilton.com'&&current.pathname==='/en/hilton-honors/login/')return;
+  }
+  await hotelBounded(this.api.tabs.update(id,{url:kind==='home'?hiltonHomeURL:kind==='login'?hiltonLoginURL:'https://www.hilton.com/en/locations/usa/florida/miami/'}),5000,this.signal);
+ }
  async confirmation(id:number,nonce:string):Promise<void>{this.check();if(!this.owned.has(id)||!/^[a-f0-9]{64}$/.test(nonce))throw new HotelFlowError('site-changed');await hotelBounded(this.api.tabs.update(id,{url:this.api.runtime.getURL('connect.html')+'?nonce='+nonce}),5000,this.signal);await this.show(id);}
  async show(id:number):Promise<void>{this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();if(!Number.isInteger(tab.windowId))throw new HotelFlowError('cancelled');await hotelBounded(this.api.tabs.update(id,{active:true}),5000,this.signal);this.check();await hotelBounded(this.api.windows.update(tab.windowId!,{focused:true}),5000,this.signal);}
  async inspect(id:number):Promise<HiltonInspection>{

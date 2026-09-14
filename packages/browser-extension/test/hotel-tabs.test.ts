@@ -86,3 +86,18 @@ test('loading and replaced documents remain retryable and scripting exceptions c
   assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
  }
 });
+
+
+test('showing login preserves its forward destination but cannot skip a different origin or pending navigation',async()=>{
+ for(const scenario of ['current','other-origin','pending'] as const){
+  const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+  const tab=f.tabs.get(root)!;tab.url=(scenario==='other-origin'?'https://unrelated.example':'https://www.hilton.com')+'/en/hilton-honors/login/?forwardPageURI=%2Fen%2Fhilton-honors%2Fguest%2Fmy-account%2F';
+  if(scenario==='pending')tab.pendingUrl='https://www.hilton.com/en/';
+  const prior=tab.url,update=f.api.tabs.update;let navigations=0;
+  f.api.tabs.update=async(id,options)=>{navigations++;return update(id,options);};
+  await owned.navigate(root,'login');
+  assert.equal(navigations,scenario==='current'?0:1);
+  assert.equal(tab.url,scenario==='current'?prior:'https://www.hilton.com/en/hilton-honors/login/');
+  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+ }
+});
