@@ -2360,6 +2360,19 @@ one human handoff, and a final dual-proof check; it never advances to another
 browser after that handoff starts. Missing credentials return secure-setup guidance
 instead of starting enrollment from an ordinary search.
 
+Live recovery exposed an error-label regression: native credential access denial
+was rendered as an invalid account binding. The harness preserves it as terminal
+`credential-access-denied` / `KEYCHAIN_ACCESS_DENIED`, including helper validation
+and explicit enrollment failures. Enrollment also preserves existing terminal
+busy, locked, cancelled and credential-setup classifications. Enrollment diagnostics
+begin only when enrollment is explicitly permitted. This changes guidance only;
+unverified submission and cleanup remain unknown, and no fallback or password
+replay is authorized.
+
+The correction passed 31 new pure regressions and 119 focused checks, plus
+typechecking and diff validation; installed browser/helper/worker bytes did not
+change.
+
 The helper/worker protocol2 and matching browser recovery contract are implemented.
 The version2 outcome binds explicit route, password dispatch, human progress and
 cleanup evidence to the exact invocation. Chrome owned-tab cleanup and Firefox
@@ -2377,3 +2390,41 @@ Matched activation, new ordinary-tool live route
 acceptance and independent review remain pending. The earlier12/12 Firefox
 retrieval cohort remains separate evidence and does not establish Chrome fallback
 or automatic password recovery for this new routing contract.
+
+#### B revision5 — activation, review and first routed live acceptance
+
+The matched protocol2 helper/worker, Chrome 0.6.81 and Firefox 0.7.8 were activated
+on September 14. Both browsers produced fresh authenticated extension hellos;
+protected profile/binding/configuration metadata was unchanged. All six installed
+recoverers and the existing hotel recovery inputs were preserved. Exact previous
+apps and owned extension files remain available for guarded rollback. This was
+installation verification, without a provider or credential operation.
+
+A fresh skill-only subagent then ran one ordinary uncached search per source for
+SEA–LAS on March 9, 2027, one adult, nonstop Main fares. Alaska passed in 21.6s
+with eight matches (five displayed), each Main amount158.40 with currency still
+unverified. Delta failed in 51.3s and United in 19.3s, both before human readiness.
+Delta considered Firefox and Chrome sessions before credential recovery; United
+used Chrome. Both reached native credential access denial, which was incorrectly
+mapped to account-binding failure. The separate secure helper access check
+confirmed `access-denied`; the existing `auth authorize` maintenance operation
+was started. The consumer did not improvise authentication or retry. Multi-source
+live acceptance failed and is not counted as a retrieval pass.
+
+Independent Claude Code review of PR8 head23917239a404c7213efbf2e5d0d985945a9178d5
+against P1r9 A2r2/B5 returned APPROVE with no blocking findings. The review inspected
+the actual diff and ran focused checks, with no provider errors or permission
+denials. Review suggestions: document the adapters' dependency on the host cleanup
+gate (comments added); retain the common auth adapter's unused-by-routed-search
+cache-provenance interface for compatibility; keep exact live-validated Delta
+paths until evidence supports additional variants; retain the documented bounded
+permission-retry categories. The subsequent access-denial correction and live
+evidence require their own follow-up review. PR:
+https://github.com/ZeratuuLL/personal-assistant/pull/8.
+
+Next acceptance: finish normal macOS authorization without changing credentials,
+repeat ordinary live searches, and test real Chrome retrieval under a separately
+labelled, controlled Firefox handshake outage. The controlled pause is not a
+search deadline or a natural Firefox failure; the process is resumed by an
+independent watchdog and checked afterward. Chrome fallback and post-upgrade
+password recovery remain unproven until those requests finish successfully.

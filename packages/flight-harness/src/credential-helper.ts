@@ -153,6 +153,14 @@ export async function authorizeCredentials(source:SourceName,profile:string):Pro
 
 // The route coordinator consumes this receipt, never the legacy first-event
 // heuristic. No worker receipt means no permission for secondary credentials.
+const nativeRecoveryFailure=(result:HelperResult):Reason=>{
+ const reasons:Partial<Record<HelperResult,Reason>>={
+  'access-denied':'credential-access-denied','vault-locked':'locked','profile-busy':'busy','cancelled':'cancelled',
+  'not-enrolled':'credential-setup-required','helper-invalid':'credential-setup-required','invalid-input':'credential-setup-required',
+  'unsupported':'recovery-unavailable','verification-required':'human-incomplete','credential-rejected':'credential-rejected',
+ };
+ return reasons[result]??'invalid-evidence';
+};
 export async function recoverRoutedCredentials(source:'delta'|'united',profile:string,route:RecoveryRoute,
  context:{signal:AbortSignal;onVerificationReady?:()=>void;onRecoveryEvidence?:(events:RecoveryEvent[])=>void;allowEnrollment?:boolean},invoke:typeof callCredentialHelper=callCredentialHelper):Promise<RoutedOutcome> {
  let outcome:WorkerRecoveryOutcome|undefined;
@@ -163,19 +171,17 @@ export async function recoverRoutedCredentials(source:'delta'|'united',profile:s
   diagnosticStep('credential-recovery');
   let result=await invoke('recover',source,profile,verification,undefined,options);
   if(result==='not-enrolled'){
-   diagnosticStep('credential-missing');diagnosticStep('credential-enrollment');
+   diagnosticStep('credential-missing');
    if(context.allowEnrollment!==true)return unavailable('credential-setup-required');
+   diagnosticStep('credential-enrollment');
    const enrolled=await invoke('enroll',source,profile,undefined,undefined,{signal:context.signal});
-   if(enrolled!=='enrolled')return unavailable(enrolled==='vault-locked'?'locked':enrolled==='cancelled'?'cancelled':'setup-missing');
+   if(enrolled!=='enrolled')return unavailable(nativeRecoveryFailure(enrolled));
    outcome=undefined;result=await invoke('recover',source,profile,verification,undefined,options);
   }
   if(context.signal.aborted)return unavailable('cancelled');
   if(!outcome||!validOutcome(outcome)||outcome.version!==2||outcome.source!==source||outcome.result!==result||
    outcome.route.browser!==route.browser||outcome.route.humanPolicy!==route.humanPolicy){
-   const reason:Reason=result==='vault-locked'?'locked':result==='profile-busy'?'busy':result==='cancelled'?'cancelled':
-    result==='access-denied'?'trust-failure':result==='not-enrolled'||result==='helper-invalid'||result==='invalid-input'?'credential-setup-required':
-    result==='unsupported'?'recovery-unavailable':result==='verification-required'?'human-incomplete':result==='credential-rejected'?'credential-rejected':'invalid-evidence';
-   return unavailable(reason);
+   return unavailable(nativeRecoveryFailure(result));
   }
   const reason=outcome.disposition==='authenticated'?'none':outcome.disposition;
   context.onRecoveryEvidence?.(outcome.events);
@@ -186,7 +192,7 @@ export async function recoverRoutedCredentials(source:'delta'|'united',profile:s
   if(context.signal.aborted)return unavailable('cancelled');
   if(error instanceof FlightError){
    if(error.code==='KEYCHAIN_SETUP_REQUIRED')return unavailable('credential-setup-required');
-   if(error.code==='KEYCHAIN_ACCESS_DENIED')return unavailable('trust-failure');
+   if(error.code==='KEYCHAIN_ACCESS_DENIED')return unavailable('credential-access-denied');
    if(error.code==='LOGIN_CANCELLED')return unavailable('cancelled');
   }
   return unavailable('unknown-error');

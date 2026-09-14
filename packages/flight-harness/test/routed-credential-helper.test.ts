@@ -24,7 +24,7 @@ test('only matching valid v2 receipts authorize the next credential route',async
  }
 });
 test('terminal native results remain actionable without worker receipts',async()=>{
- for(const [result,reason]of [['vault-locked','locked'],['profile-busy','busy'],['cancelled','cancelled'],['access-denied','trust-failure'],['helper-invalid','credential-setup-required'],['credential-rejected','credential-rejected']]as const){
+ for(const [result,reason]of [['vault-locked','locked'],['profile-busy','busy'],['cancelled','cancelled'],['access-denied','credential-access-denied'],['helper-invalid','credential-setup-required'],['credential-rejected','credential-rejected']]as const){
   const value=await attempt(undefined,result);assert.equal(value.reason,reason);assert.equal(value.eligibility,'terminal');
  }
 });

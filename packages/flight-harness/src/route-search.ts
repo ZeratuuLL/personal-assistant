@@ -16,7 +16,7 @@ export interface RoutedSearchAdapter {
 }
 export function routeFailure(reason:CoordinatorReason):FlightError {
  const codes:Partial<Record<CoordinatorReason,ErrorCode>>={
-  'credential-setup-required':'KEYCHAIN_SETUP_REQUIRED','session-required':'ACCOUNT_VERIFICATION_REQUIRED','identity-conflict':'IDENTITY_MISMATCH','trust-failure':'ACCOUNT_BINDING_INVALID',
+  'credential-access-denied':'KEYCHAIN_ACCESS_DENIED','credential-setup-required':'KEYCHAIN_SETUP_REQUIRED','session-required':'ACCOUNT_VERIFICATION_REQUIRED','identity-conflict':'IDENTITY_MISMATCH','trust-failure':'ACCOUNT_BINDING_INVALID',
   'busy':'PROFILE_BUSY','locked':'KEYCHAIN_LOCKED','cancelled':'LOGIN_CANCELLED','setup-missing':'EXTENSION_SETUP_REQUIRED',
   'browser-unavailable':'BROWSER_CONNECTION_REQUIRED','network-failure':'NETWORK_ERROR','provider-failure':'UNEXPECTED_RESPONSE',
   'credential-rejected':'CREDENTIAL_REJECTED','human-incomplete':'VERIFICATION_REQUIRED','recovery-unavailable':'KEYCHAIN_RECOVERY_UNAVAILABLE',

@@ -36,6 +36,8 @@ export async function searchDeltaDom(query:FlightSearch,store:ProfileStore=profi
     diagnosticDeltaLayout(result.layout);diagnosticDeltaQuery(result.query);diagnosticDeltaList(result.list);diagnosticDeltaCurrency(result.currency);diagnosticDeltaFarePanel(result.farePanel);
     diagnosticStep(`delta-dom-search-${result.reason}`);
     if(dependencies.routed){
+     // The routed host rejects results without positive owned-tab cleanup;
+     // only that validated envelope can reach these confirmed outcomes.
      if(result.reason==='no-results')return {query,outbound:[],searchedAt:new Date().toISOString(),warnings:[],coverage:query.outboundFlight?'return-results':'initial-results',...(scope?{captureFilters:scope}:{})};
      const code=result.reason==='timed-out'?'SEARCH_TIMEOUT':result.reason==='fare-panel-skeleton'?'FARE_DATA_UNAVAILABLE':result.reason==='browser-required'?'BROWSER_CONNECTION_REQUIRED':result.reason==='cancelled'?'LOGIN_CANCELLED':result.reason==='network-error'?'NETWORK_ERROR':'UNEXPECTED_RESPONSE';
      const reason=result.reason==='cancelled'?'cancelled':result.reason==='browser-required'?'browser-unavailable':result.reason==='network-error'?'network-failure':'provider-failure';
