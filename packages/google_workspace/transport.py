@@ -272,17 +272,19 @@ def _read(response: httpx.Response, deadline: Deadline, limit: int) -> bytes:
     return b"".join(chunks)
 
 
-def _reasons(value: object) -> set[str]:
+def _reasons(value: object, depth: int = 0) -> set[str]:
     result: set[str] = set()
+    if depth > 20:
+        return result
     if isinstance(value, dict):
         for key, item in value.items():
             if key in {"reason", "status"} and isinstance(item, str) and len(item) <= 128:
                 result.add(item.upper())
             elif key in {"error", "errors", "details"}:
-                result.update(_reasons(item))
+                result.update(_reasons(item, depth + 1))
     elif isinstance(value, list) and len(value) <= 100:
         for item in value:
-            result.update(_reasons(item))
+            result.update(_reasons(item, depth + 1))
     return result
 
 

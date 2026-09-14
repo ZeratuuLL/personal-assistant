@@ -526,6 +526,28 @@ class InfrastructureTest(unittest.TestCase):
         self.assertNotIn(secret, str(caught.exception))
         self.assertNotIn(secret, json.dumps(caught.exception.details))
 
+    def test_raw_and_public_commands_reject_unknown_prefix_flags(self):
+        runner = Mock(return_value=ProcessResult(0))
+        bridge = GwsBridge(binary=Path("/fake/gws"), runner=runner, environ={"PATH": "/bin"}, username="tester")
+        for prefix in [["--format", "json"], ["--future-global=value"], ["-x", "value"],
+                       ["--api-version="], ["--api-version", "--format"]]:
+            for public in (False, True):
+                args = [*prefix, "auth", "export", "--unmasked"]
+                if public:
+                    args.append("--help")
+                with self.subTest(prefix=prefix, public=public), self.assertRaises(GoogleError) as caught:
+                    if public:
+                        bridge.run_public(args)
+                    else:
+                        bridge.run_raw(self.legacy, args, "private-token")
+                self.assertEqual(caught.exception.code, "INVALID_ARGUMENTS")
+        runner.assert_not_called()
+        for prefix in [["--api-version", "v1"], ["--api-version=v1"]]:
+            self.assertEqual(bridge.run_public([*prefix, "gmail", "--help"]), 0)
+            with self.assertRaises(GoogleError) as caught:
+                bridge.run_raw(self.legacy, [*prefix, "auth", "export", "--unmasked"], "private-token")
+            self.assertEqual(caught.exception.code, "AUTH_COMMAND_UNAVAILABLE")
+
     def test_only_fixed_google_consent_urls_are_displayable(self):
         good = "https://accounts.google.com/o/oauth2/auth?client_id=public"
         self.assertEqual(_authorization_url("open " + good), good)
@@ -668,6 +690,16 @@ class TransportTest(unittest.TestCase):
             with self.assertRaises(GoogleError) as caught:
                 client.request("PATCH", "/calendar/v3/calendars/c/events/e", json_body={}, headers={"If-Match": "etag"})
         self.assertEqual(caught.exception.code, "WRITE_OUTCOME_UNKNOWN")
+
+    def test_deep_provider_errors_use_safe_status_fallback(self):
+        payload = {"reason": "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "message": "private-provider-detail"}
+        for _ in range(80):
+            payload = {"error": payload}
+        with self.client(lambda request: httpx.Response(403, json=payload)) as client:
+            with self.assertRaises(GoogleError) as caught:
+                client.request("GET", "/gmail/v1/users/me/profile")
+        self.assertEqual(caught.exception.code, "ACCESS_DENIED")
+        self.assertNotIn("private-provider-detail", str(caught.exception))
 
     def test_oauth_refresh_uses_body_and_header_tokeninfo(self):
         requests = []

@@ -138,18 +138,23 @@ def _safe_args(args: list[str]) -> list[str]:
 
 
 def _service(args: list[str]) -> str | None:
-    skip = False
-    for value in args:
-        if skip:
-            skip = False
-            continue
+    index = 0
+    while index < len(args):
+        value = args[index]
         if value == "--api-version":
-            skip = True
+            if index + 1 >= len(args) or args[index + 1].startswith("-"):
+                raise GoogleError("INVALID_ARGUMENTS", "--api-version requires a version before the service name.")
+            index += 2
             continue
         if value.startswith("--api-version="):
+            version = value.partition("=")[2]
+            if not version or version.startswith("-"):
+                raise GoogleError("INVALID_ARGUMENTS", "--api-version requires a version before the service name.")
+            index += 1
             continue
-        if not value.startswith("--") or value in {"--help", "--version"}:
-            return value
+        if value.startswith("-") and value not in {"--help", "-h", "--version"}:
+            raise GoogleError("INVALID_ARGUMENTS", "Put the gws service name first; only --api-version may precede it.")
+        return value
     return None
 
 

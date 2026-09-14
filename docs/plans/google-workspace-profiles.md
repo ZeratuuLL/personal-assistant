@@ -332,6 +332,18 @@ found. Neither suggestion was classified as a blocker. Review approval applies
 to the recorded implementation commit and spec revision; this later documentation
 update records evidence without changing implementation behavior.
 
+Goal continuation on 2026-09-14: address those two suggestions without changing
+the account, consent, or edit design. Raw commands will reject unsupported flags
+before the service name; only the pinned `--api-version` prefix and public help/
+version forms are accepted there. This makes the authentication boundary explicit
+if upstream parsing later changes. Provider-error reason parsing will stop after
+20 nested levels and retain a safe status-based error for deeper payloads. Add
+focused regressions and ask the same Claude reviewer to review the follow-up
+commit. Existing approval continues to apply only to `ce75fb0` until that review.
+The follow-up regressions passed: 60 Python tests and 3 Node wrapper tests via
+`npm run test:google`; `git diff --check` passed. The ordinary profile-list command
+also returned a successful empty inventory. No Google account is configured yet.
+
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser
 extension test prerequisite, `npm test` passed 311 tests with 89 optional browser
