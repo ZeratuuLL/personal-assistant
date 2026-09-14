@@ -1,9 +1,10 @@
 import type {HiltonInspection} from './page.js';
 
 export type HiltonNativeResult = {inspection:HiltonInspection;attempted:boolean};
+export type HiltonNativeApplication = 'auth'|'search';
 
 // Serialized into MAIN. Only public configuration classification crosses worlds.
-export function hiltonNativeConfig(): 'ready'|'pending'|'unsupported' {
+export function hiltonNativeConfig(): HiltonNativeApplication|'pending'|'unsupported' {
  if(location.origin!=='https://www.hilton.com')return 'unsupported';
  const own=(o:unknown,k:string):unknown=>{
   if(!o||typeof o!=='object')return undefined;
@@ -13,17 +14,25 @@ export function hiltonNativeConfig(): 'ready'|'pending'|'unsupported' {
  const env=own(globalThis,'__ENV');
  if(!env||typeof env!=='object'||Object.getPrototypeOf(env)!==Object.prototype)return 'pending';
  const endpoint=own(env,'DX_GRAPHQL_CLIENT_URI'),app=own(env,'APP_NAME');
- if(typeof endpoint!=='string'||endpoint.length>512||!own(env,'DX_AUTH_APP_ID_OHW')||!(app===undefined||app===''||app==='dx_auth2_app'))return 'unsupported';
- try{return new URL(endpoint,location.origin).href==='https://www.hilton.com/graphql/customer'?'ready':'unsupported';}
- catch{return 'unsupported';}
+ const customerEndpoint=(value:unknown):boolean=>{
+  if(typeof value!=='string'||value.length>512)return false;
+  try{return new URL(value,location.origin).href==='https://www.hilton.com/graphql/customer';}
+  catch{return false;}
+ };
+ if(app==='dx_shop_search_app'){
+  const appId=own(env,'DX_AUTH_API_CUSTOMER_APP_ID');
+  return typeof appId==='string'&&appId.length>0&&appId.length<=512&&customerEndpoint(endpoint)&&customerEndpoint(own(env,'BROWSER_DX_GQL_URI'))?'search':'unsupported';
+ }
+ return customerEndpoint(endpoint)&&!!own(env,'DX_AUTH_APP_ID_OHW')&&(app===undefined||app===''||app==='dx_auth2_app')?'auth':'unsupported';
 }
 
 // Serialized into the pinned ISOLATED world. Tokens and guest IDs stay here.
 // The query was observed in Hilton's auth app on 2026-09-14. This sends one
 // ordinary account read and deliberately omits the SDK's refresh/logout paths.
-export async function hiltonNativeAccount():Promise<HiltonNativeResult> {
+export async function hiltonNativeAccount(application:HiltonNativeApplication):Promise<HiltonNativeResult> {
  let attempted=false;
  const result=(inspection:HiltonInspection):HiltonNativeResult=>({inspection:attempted&&inspection.state==='pending'?{state:'network-error',stage:'native-request-failed'}:inspection,attempted});
+ if(application!=='auth'&&application!=='search')return result({state:'site-changed',stage:'native-config-unsupported'});
  const validId=(value:unknown):value is string|number=>
   typeof value==='string'&&/^[1-9]\d{0,31}$/.test(value)||
   typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
@@ -71,7 +80,7 @@ export async function hiltonNativeAccount():Promise<HiltonNativeResult> {
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
  try{
   attempted=true;
-  const response=await fetch('https://www.hilton.com/graphql/customer?appName=dx_auth2_app&operationName=guest',{
+  const response=await fetch(application==='auth'?'https://www.hilton.com/graphql/customer?appName=dx_auth2_app&operationName=guest':'https://www.hilton.com/graphql/customer?appName=dx_shop_search_app&operationName=guest',{
    method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',signal:controller.signal,
    headers:{'Content-Type':'application/json; charset=utf-8','Accept':'application/json; charset=utf-8','dx-platform':'web'},
    body:JSON.stringify({query,variables:{guestId,language:'en'},operationName:'guest'}),

@@ -106,8 +106,9 @@ test('showing login preserves its forward destination but cannot skip a differen
 
 function nativeFixture(){
  const f=fixture();
- const hooks={document:'document-a',sdk:{state:'pending',stage:'sdk-missing-login-app'} as HiltonInspection,config:'ready',result:{inspection:{state:'authenticated',identity:'12345678'},attempted:true} as HiltonNativeResult,afterRead:()=>{},throwRead:false};
+ const hooks={document:'document-a',sdk:{state:'pending',stage:'sdk-missing-login-app'} as HiltonInspection,config:'auth' as unknown,result:{inspection:{state:'authenticated',identity:'12345678'},attempted:true} as HiltonNativeResult,afterRead:()=>{},throwRead:false};
  let nativeReads=0,configReads=0,focus=0;
+ const nativeArguments:unknown[][]=[];
  f.api.windows.update=async()=>{focus++;return {};};
  f.api.scripting.executeScript=async<T>(options:Parameters<HotelBrowserApi['scripting']['executeScript']>[0])=>{
   f.injections.push(options.target);
@@ -115,19 +116,47 @@ function nativeFixture(){
   let result:unknown='ready';
   if(options.func===hiltonPage)result=hooks.sdk;
   if(options.func===hiltonNativeConfig){configReads++;result=hooks.config;}
-  if(options.func===hiltonNativeAccount){nativeReads++;if(hooks.throwRead)throw Error('PRIVATE unknown request outcome');result=hooks.result;hooks.afterRead();}
+  if(options.func===hiltonNativeAccount){nativeReads++;nativeArguments.push(options.args);assert.equal(options.world,'ISOLATED');if(hooks.throwRead)throw Error('PRIVATE unknown request outcome');result=hooks.result;hooks.afterRead();}
   return [{documentId:doc,result:result as T}];
  };
- return {...f,hooks,counts:()=>({nativeReads,configReads,focus})};
+ return {...f,hooks,nativeArguments,counts:()=>({nativeReads,configReads,focus})};
 }
 
 test('missing SDK uses one pinned native request without focus; a separate check is fresh',async()=>{
  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
  assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
  assert.deepEqual(f.counts(),{nativeReads:1,configReads:1,focus:0});
+ assert.deepEqual(f.nativeArguments,[['auth']]);
  assert.deepEqual(f.injections.slice(1),Array.from({length:4},()=>({tabId:root,documentIds:['document-a']})));
  assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
  assert.equal(f.counts().nativeReads,2);assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('search without its SDK passes only its finite application selector to the pinned native reader',async()=>{
+ for(const stage of ['sdk-missing','sdk-missing-app-shell'] as const){
+  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');await owned.navigate(root,'search-entry');
+  f.hooks.sdk={state:'pending',stage};f.hooks.config='search';
+  assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
+  assert.deepEqual(f.counts(),{nativeReads:1,configReads:1,focus:0});assert.deepEqual(f.nativeArguments,[['search']]);
+  assert.deepEqual(f.injections.slice(1),Array.from({length:4},()=>({tabId:root,documentIds:['document-a']})));
+  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+ }
+});
+
+test('search with a valid SDK retains its existing account reader without native classification or focus',async()=>{
+ const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');await owned.navigate(root,'search-entry');
+ f.hooks.config='search';f.hooks.sdk={state:'authenticated',identity:'12345678'};
+ assert.deepEqual(await owned.inspect(root),f.hooks.sdk);assert.deepEqual(f.counts(),{nativeReads:0,configReads:0,focus:0});
+ assert.deepEqual(f.nativeArguments,[]);assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('unknown classifier values cannot invoke the isolated reader or add an arbitrary native argument',async()=>{
+ for(const configuration of [undefined,null,'ready','dx_auth2_app','dx_shop_search_app','https://www.hilton.com/graphql/customer',{},['auth'],{application:'search'}]){
+  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');f.hooks.config=configuration;
+  await assert.rejects(owned.inspect(root),{reason:'site-changed',stage:'document-discovery'});
+  assert.deepEqual(f.nativeArguments,[]);assert.deepEqual(f.counts(),{nativeReads:0,configReads:1,focus:0});
+  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+ }
 });
 
 test('reference, refusal, malformed SDK and identity failures never trigger native requests',async()=>{
@@ -166,8 +195,9 @@ test('unknown native execution failure is terminal so flow cannot replay the req
 });
 
 test('navigation after a native read never accepts stale identity or replays a background read',async()=>{
- for(const human of [false,true]){
+ for(const configuration of ['auth','search'])for(const human of [false,true]){
   const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
+  f.hooks.config=configuration;
   f.hooks.afterRead=()=>{f.hooks.document='document-b';};
   assert.deepEqual(await owned.inspect(root,{human}),human?{state:'pending',stage:'document-changing'}:{state:'site-changed',stage:'native-session-changed'});
   assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);
@@ -175,7 +205,9 @@ test('navigation after a native read never accepts stale identity or replays a b
 });
 
 test('server refusal remains terminal even when the page navigates during its response',async()=>{
- const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
- f.hooks.result={attempted:true,inspection:{state:'access-denied'}};f.hooks.afterRead=()=>{f.hooks.document='document-b';};
- assert.deepEqual(await owned.inspect(root,{human:true}),{state:'access-denied'});assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);
+ for(const configuration of ['auth','search']){
+  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');f.hooks.config=configuration;
+  f.hooks.result={attempted:true,inspection:{state:'access-denied'}};f.hooks.afterRead=()=>{f.hooks.document='document-b';};
+  assert.deepEqual(await owned.inspect(root,{human:true}),{state:'access-denied'});assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);
+ }
 });

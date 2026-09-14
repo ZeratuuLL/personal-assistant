@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {createHash} from 'node:crypto';
 import {transformSync} from 'esbuild';
-import type {HiltonNativeResult} from '../src/hotel/native-account.js';
+import type {HiltonNativeApplication,HiltonNativeResult} from '../src/hotel/native-account.js';
 
 // Compile the source, then serialize each function into a fresh VM just as
 // executeScript does. Do not serialize a tsx-imported function: tsx may inject
@@ -18,6 +19,8 @@ const accountSource=vm.runInContext('module.exports.hiltonNativeAccount.toString
 
 const origin='https://www.hilton.com';
 const endpoint=origin+'/graphql/customer?appName=dx_auth2_app&operationName=guest';
+const searchEndpoint=origin+'/graphql/customer?appName=dx_shop_search_app&operationName=guest';
+const searchConfig="__ENV={APP_NAME:'dx_shop_search_app',DX_AUTH_API_CUSTOMER_APP_ID:'PUBLIC_SYNTHETIC_APP_ID',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer',BROWSER_DX_GQL_URI:'https://www.hilton.com/graphql/customer'};";
 const guestId='123456789';
 const memberId='987654321';
 const privateSentinel='PRIVATE_SYNTHETIC_VALUE';
@@ -57,6 +60,7 @@ function passwordFields(options:FormOptions={}){
 }
 
 type Options={
+ application?:HiltonNativeApplication;
  meta?:unknown;rawCookie?:unknown;origin?:string;pathname?:string;title?:string;heading?:string;headingShown?:boolean;headingHidden?:boolean;form?:FormOptions;
  status?:number;headers?:Record<string,string>;body?:unknown;text?:string;chunks?:Uint8Array[];noBody?:boolean;fetchError?:boolean;streamError?:boolean;waitForAbort?:boolean;
  cookieErrorAt?:number;after?:(state:{rawCookie:unknown;location:{origin:string;pathname:string}})=>void;
@@ -94,9 +98,13 @@ function environment(options:Options={}){
   clearTimeout:(id:number)=>{cleared.push(id);timers.delete(id);},
  });
  for(const name of ['authClient','localStorage','sessionStorage'])Object.defineProperty(context,name,{get(){if(name==='authClient')sdkReads++;else storageReads++;throw Error('No SDK or storage access');},set(){if(name==='authClient')sdkReads++;else storageReads++;throw Error('No SDK or storage writes');}});
- const invoke=()=>vm.runInContext('('+accountSource+')()',context) as Promise<HiltonNativeResult>;
+ const invoke=(...args:unknown[])=>{
+  context.application=args.length?args[0]:options.application??'auth';
+  return vm.runInContext('('+accountSource+')(application)',context) as Promise<HiltonNativeResult>;
+ };
+ const invokeMissing=()=>vm.runInContext('('+accountSource+')()',context) as Promise<HiltonNativeResult>;
  const assertPassive=()=>{assert.equal(cookieWrites,0);assert.equal(sdkReads,0);assert.equal(storageReads,0);assert.equal(timers.size,0,'every request timer is cleared');};
- return {invoke,requests,timers,cleared,assertPassive,counts:()=>({cookieReads,readerReads,readerCancels,readerOpens})};
+ return {invoke,invokeMissing,requests,timers,cleared,assertPassive,counts:()=>({cookieReads,readerReads,readerCancels,readerOpens})};
 }
 async function inspect(options:Options={},inspection?:HiltonNativeResult['inspection'],attempted=true){
  const env=environment(options),result=copy(await env.invoke());env.assertPassive();
@@ -111,12 +119,12 @@ const unsupportedSession={state:'site-changed',stage:'native-session-unsupported
 
 test('native functions compile to independently serializable functions',()=>{
  assert.doesNotMatch(configSource+accountSource,/__name/);
- assert.equal(config(),'ready');
+ assert.equal(config(),'auth');
 });
 
 test('config accepts only the observed same-origin customer endpoint and supported auth app',()=>{
  for(const uri of ['/graphql/customer',origin+'/graphql/customer'])for(const app of [undefined,'','dx_auth2_app']){
-  assert.equal(config(`__ENV.DX_GRAPHQL_CLIENT_URI=${JSON.stringify(uri)};__ENV.APP_NAME=${JSON.stringify(app)};`),'ready');
+  assert.equal(config(`__ENV.DX_GRAPHQL_CLIENT_URI=${JSON.stringify(uri)};__ENV.APP_NAME=${JSON.stringify(app)};`),'auth');
  }
  for(const uri of ['https://other.example/graphql/customer','http://www.hilton.com/graphql/customer','https://name:PRIVATE@www.hilton.com/graphql/customer','/graphql/customer?x=PRIVATE','/graphql/customer#PRIVATE','/graphql/customer/','/graphql/other','x'.repeat(513),null,1]){
   assert.equal(config(`__ENV.DX_GRAPHQL_CLIENT_URI=${JSON.stringify(uri)};`),'unsupported',String(uri));
@@ -133,8 +141,53 @@ test('missing or non-plain configuration stays pending and own-property getters 
   assert.equal(config(`Object.defineProperty(__ENV,${JSON.stringify(key)},{get(){getterCalls++;throw Error('PRIVATE');}});`),'unsupported');
  }
  // APP_NAME may be absent; an accessor supplies no own data value and is not invoked.
- assert.equal(config('Object.defineProperty(__ENV,"APP_NAME",{get(){getterCalls++;throw Error("PRIVATE");}});'),'ready');
+ assert.equal(config('Object.defineProperty(__ENV,"APP_NAME",{get(){getterCalls++;throw Error("PRIVATE");}});'),'auth');
  assert.equal(config('delete __ENV.DX_AUTH_APP_ID_OHW;'),'unsupported');
+});
+
+test('search config requires its observed app name, bounded app ID and both customer endpoints',()=>{
+ for(const graphql of ['/graphql/customer',origin+'/graphql/customer'])for(const browser of ['/graphql/customer',origin+'/graphql/customer']){
+  assert.equal(config(searchConfig+`__ENV.DX_GRAPHQL_CLIENT_URI=${JSON.stringify(graphql)};__ENV.BROWSER_DX_GQL_URI=${JSON.stringify(browser)};`),'search');
+ }
+ assert.equal(config(searchConfig+`__ENV.DX_AUTH_API_CUSTOMER_APP_ID=${JSON.stringify('x'.repeat(512))};`),'search');
+ for(const appId of [undefined,null,'',0,1,false,true,{},[],'x'.repeat(513)]){
+  assert.equal(config(searchConfig+`__ENV.DX_AUTH_API_CUSTOMER_APP_ID=${JSON.stringify(appId)};`),'unsupported');
+ }
+ for(const app of [undefined,'','dx_auth2_app','dx_other_app','DX_SHOP_SEARCH_APP',null,1,{}]){
+  assert.equal(config(searchConfig+`__ENV.APP_NAME=${JSON.stringify(app)};`),'unsupported');
+ }
+ for(const key of ['DX_GRAPHQL_CLIENT_URI','BROWSER_DX_GQL_URI'])for(const value of [undefined,'',null,1,'https://other.example/graphql/customer','http://www.hilton.com/graphql/customer','https://name:PRIVATE@www.hilton.com/graphql/customer','/graphql/customer?appName=dx_shop_search_app','/graphql/customer#PRIVATE','/graphql/customer/','/graphql/other','x'.repeat(513)]){
+  assert.equal(config(searchConfig+`__ENV[${JSON.stringify(key)}]=${JSON.stringify(value)};`),'unsupported',key+' '+String(value));
+ }
+});
+
+test('mixed app fields cannot substitute for search requirements or change legacy auth rules',()=>{
+ assert.equal(config("__ENV.BROWSER_DX_GQL_URI='https://other.example/graphql/customer';__ENV.DX_AUTH_API_CUSTOMER_APP_ID=1;"),'auth');
+ assert.equal(config("delete __ENV.DX_AUTH_APP_ID_OHW;__ENV.DX_AUTH_API_CUSTOMER_APP_ID='PUBLIC_SYNTHETIC_APP_ID';"),'unsupported');
+ for(const key of ['DX_AUTH_API_CUSTOMER_APP_ID','DX_GRAPHQL_CLIENT_URI','BROWSER_DX_GQL_URI']){
+  assert.equal(config(searchConfig+`__ENV.DX_AUTH_APP_ID_OHW='PUBLIC_AUTH_ID';delete __ENV[${JSON.stringify(key)}];`),'unsupported');
+ }
+ assert.equal(config(searchConfig+"__ENV.DX_AUTH_APP_ID_OHW='PUBLIC_AUTH_ID';"),'search');
+ assert.equal(config(searchConfig+"__ENV.APP_NAME='dx_unknown_app';__ENV.DX_AUTH_APP_ID_OHW='PUBLIC_AUTH_ID';"),'unsupported');
+});
+
+test('search required fields reject accessors and inherited values without invoking them',()=>{
+ for(const key of ['APP_NAME','DX_AUTH_API_CUSTOMER_APP_ID','DX_GRAPHQL_CLIENT_URI','BROWSER_DX_GQL_URI']){
+  assert.equal(config(searchConfig+`Object.defineProperty(__ENV,${JSON.stringify(key)},{get(){getterCalls++;throw Error('PRIVATE');}});`),'unsupported');
+  assert.equal(config(searchConfig+`Object.defineProperty(Object.prototype,${JSON.stringify(key)},{value:__ENV[${JSON.stringify(key)}]});delete __ENV[${JSON.stringify(key)}];`),'unsupported');
+ }
+ assert.equal(config(searchConfig+"Object.defineProperty(__ENV,'DX_AUTH_APP_ID_OHW',{get(){getterCalls++;throw Error('PRIVATE');}});"),'search');
+});
+
+test('missing and unknown native app selectors reject before cookie access, network or timers',async()=>{
+ for(const application of [undefined,null,'','ready','pending','unsupported','dx_auth2_app','dx_shop_search_app',origin+'/graphql/customer',1,true,{},[]]){
+  const env=environment({cookieErrorAt:1});
+  assert.deepEqual(copy(await env.invoke(application)),{inspection:{state:'site-changed',stage:'native-config-unsupported'},attempted:false});
+  assert.equal(env.counts().cookieReads,0);assert.equal(env.requests.length,0);assert.equal(env.cleared.length,0);env.assertPassive();
+ }
+ const missing=environment({cookieErrorAt:1});
+ assert.deepEqual(copy(await missing.invokeMissing()),{inspection:{state:'site-changed',stage:'native-config-unsupported'},attempted:false});
+ assert.equal(missing.counts().cookieReads,0);assert.equal(missing.requests.length,0);missing.assertPassive();
 });
 
 test('origin, reference page and visible denial stop before metadata and before any request',async()=>{
@@ -203,6 +256,34 @@ test('hidden successful account read has one exact native request and exports on
  assert.match(body.query,/hhonorsNumber/);assert.match(body.query,/programAccountSummary\(filter: \{accountStatus: "active"\}\)/);
  assert.doesNotMatch(body.query,/\bmutation\b|refresh|logout/i);
  assert.equal(env.counts().cookieReads,2);assert.equal(env.counts().readerOpens,1);
+});
+
+test('search selects its exact compiled URL and sends the byte-identical observed auth guest body',async()=>{
+ const auth=await inspect({application:'auth'},{state:'authenticated',identity:memberId});
+ const search=await inspect({application:'search',pathname:'/en/locations/usa/florida/miami/'},{state:'authenticated',identity:memberId});
+ const authRequest=auth.requests[0]!,searchRequest=search.requests[0]!;
+ assert.equal(authRequest.url,endpoint);assert.equal(searchRequest.url,searchEndpoint);
+ assert.deepEqual(copy({...searchRequest.options,signal:undefined}),copy({...authRequest.options,signal:undefined}));
+ assert.equal(searchRequest.options.body,authRequest.options.body);
+ const body=JSON.parse(searchRequest.options.body as string);
+ assert.equal(Buffer.byteLength(body.query),1141);
+ assert.equal(createHash('sha256').update(body.query).digest('hex'),'7af7ee96d8e08daefbd6e4d2e55c83074bb50ebd428b599ceaf1a3134704e288');
+ assert.equal(search.counts().cookieReads,2);assert.equal(search.counts().readerOpens,1);
+});
+
+test('search preserves missing-session, identity, account-change and refusal boundaries',async()=>{
+ const search={application:'search',pathname:'/en/search/'} as const;
+ const missing=await inspect({...search,rawCookie:''},{state:'pending',stage:'native-session-missing'},false);
+ assert.equal(missing.requests.length,0);
+ await inspect({...search,meta:{...user,webGuestTokenType:'app'},form:{}},unsupportedSession,false);
+ const denied=await inspect({...search,heading:'Access Denied',cookieErrorAt:1},{state:'access-denied'},false);
+ assert.equal(denied.counts().cookieReads,0);
+ await inspect({...search,status:401},{state:'signed-out'});
+ const refused=await inspect({...search,status:403},{state:'access-denied'});
+ assert.equal(refused.counts().readerOpens,0);
+ await inspect({...search,body:payload('555555555')},invalidResponse);
+ await inspect({...search,body:payload(guestId,'masked')},{state:'site-changed',stage:'member-identity-invalid'});
+ await inspect({...search,after:state=>{state.rawCookie=cookie({...user,guestId:'555555555'});}},{state:'site-changed',stage:'native-session-changed'});
 });
 
 test('native guest-ID string/number type is preserved, including long strings and safe numeric maximum',async()=>{

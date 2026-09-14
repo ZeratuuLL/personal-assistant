@@ -44,6 +44,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  let context:BrowserContext|undefined;
  const wait=async(predicate:()=>unknown,message:string,timeout=15000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
  let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false,missingSDK=false,nativeMode=false,nativeMissing=false,nativeStatus=200,nativeReads=0;const unexpected:string[]=[];
+ let nativeApplication:'auth'|'search'='auth',nativeSDK=false;
  try{
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
   await context.route('**/*',async route=>{
@@ -54,8 +55,10 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    if(url.pathname==='/fixture/guest-read'){guestReads++;await route.fulfill({body:'{}'});return;}
    if(url.pathname==='/graphql/customer'){
     nativeReads++;assert.equal(nativeMode,true);assert.equal(route.request().method(),'POST');
-    assert.equal(url.searchParams.get('appName'),'dx_auth2_app');assert.equal(url.searchParams.get('operationName'),'guest');
+    assert.equal(url.href,nativeApplication==='auth'?'https://www.hilton.com/graphql/customer?appName=dx_auth2_app&operationName=guest':'https://www.hilton.com/graphql/customer?appName=dx_shop_search_app&operationName=guest');
     const body=route.request().postDataJSON();assert.equal(body.operationName,'guest');assert.deepEqual(body.variables,{guestId:'9876543210',language:'en'});
+    assert.deepEqual(Object.keys(body).sort(),['operationName','query','variables']);assert.equal(Buffer.byteLength(body.query),1141);
+    assert.equal(createHash('sha256').update(body.query).digest('hex'),'7af7ee96d8e08daefbd6e4d2e55c83074bb50ebd428b599ceaf1a3134704e288');
     assert.equal(route.request().headers().authorization,undefined);
     await route.fulfill({status:nativeStatus,contentType:'application/json',body:JSON.stringify({data:{guest:{guestId:'9876543210',hhonors:{hhonorsNumber:signedIn}}}})});return;
    }
@@ -67,8 +70,10 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    if(!['/en/hilton-honors/login/','/en/hilton-honors/guest/my-account/'].includes(url.pathname)){unexpected.push(url.pathname);await route.abort();return;}
    applicationLoads++;
    if(nativeMode){
+    const env=nativeApplication==='auth'?{DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'SYNTHETIC_APP',APP_NAME:'dx_auth2_app'}:{APP_NAME:'dx_shop_search_app',DX_AUTH_API_CUSTOMER_APP_ID:'SYNTHETIC_SEARCH_APP',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer',BROWSER_DX_GQL_URI:'https://www.hilton.com/graphql/customer'};
     await route.fulfill({contentType:'text/html',body:`<!doctype html><title>Hilton Honors Login</title><form><input type="text"><input type="password"><button>Sign in</button></form><script id="__NEXT_DATA__" type="application/json">{}</script><script>
-      window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',DX_AUTH_APP_ID_OHW:'SYNTHETIC_APP',APP_NAME:'dx_auth2_app'};
+      window.__ENV=${JSON.stringify(env)};
+      if(${nativeSDK})window.authClient={getIsLoggedIn:()=>true,guestInfoPromise:Promise.resolve({guest:{hhonors:{hhonorsNumber:${JSON.stringify(signedIn)}}}})};
       if(${nativeMissing})document.cookie='webGuestMetadata=; path=/; max-age=0; Secure';
       else document.cookie='webGuestMetadata='+encodeURIComponent(JSON.stringify({guestId:'9876543210',webGuestTokenType:'user'}))+'; path=/; Secure';
     </script>`});return;
@@ -142,7 +147,16 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   assert.equal(nativeReads,8,'no native query without a session candidate');assert.equal(passwordRequests,0);
   nativeMissing=false;await absentPage.reload();const absentConsent=await confirmation(absent);
   assert.equal(nativeReads,9);await absentConsent.locator('#connect').click();await finished(absent,'authenticated');assert.equal(nativeReads,10);
-  nativeMode=false;
+
+  nativeApplication='search';
+  for(const sdk of [false,true]){
+   nativeSDK=sdk;const readsBefore:number=nativeReads,activeBefore=await activeTabs(),search=start(check);await finished(search,'authenticated');
+   assert.equal(nativeReads,readsBefore+(sdk?0:1));assert.equal(progress.some(item=>item.id===search),false);assert.deepEqual(await activeTabs(),activeBefore);
+  }
+  nativeSDK=false;const searchReads=nativeReads;
+  signedIn='987654321';const searchChanged=start(check);await finished(searchChanged,'identity-mismatch');assert.equal(nativeReads,searchReads+1);signedIn=member;
+  nativeStatus=403;const searchRefused=start(check);await finished(searchRefused,'access-denied');assert.equal(nativeReads,searchReads+2);assert.equal(progress.some(item=>item.id===searchRefused),false);
+  nativeStatus=200;nativeApplication='auth';nativeMode=false;
 
   signedIn='987654321';const wrong=start(check);await finished(wrong,'identity-mismatch');
   signedIn=member;const changed=start(attach()),changedConsent=await confirmation(changed);

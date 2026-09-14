@@ -121,9 +121,9 @@ export class HotelTabs {
   if(configuration?.documentId!==documentId)throw new HotelFlowError('site-changed','document-discovery');
   if(configuration.result==='pending')return passive({state:'pending',stage:'native-config-pending'});
   if(configuration.result==='unsupported')return passive(human?original:{state:'site-changed',stage:'native-config-unsupported'});
-  if(configuration.result!=='ready')throw new HotelFlowError('site-changed','document-discovery');
+  if(configuration.result!=='auth'&&configuration.result!=='search')throw new HotelFlowError('site-changed','document-discovery');
   let read:{result?:HiltonNativeResult;documentId?:string}[];
-  try{read=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},injectImmediately:true,world:'ISOLATED',func:hiltonNativeAccount,args:[]}),18000,this.signal);}
+  try{read=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[documentId]},injectImmediately:true,world:'ISOLATED',func:hiltonNativeAccount,args:[configuration.result]}),18000,this.signal);}
   catch(error){
    // The request may already have reached Hilton. Never replay an unknown result.
    if(error instanceof HotelFlowError){if(error.reason==='timeout')throw new HotelFlowError('timeout','native-request-failed');throw error;}
