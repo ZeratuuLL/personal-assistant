@@ -74,10 +74,14 @@ export function searchParametersMatch(url:URL,destination:string,query:HotelQuer
   if(query.occupancy.length!==1||query.occupancy[0]!.childAges.length)return false;
   const p=url.searchParams;
   const month=(date:string)=>String(Number(date.slice(5,7))-1).padStart(2,'0')+date.slice(0,4);
+  const day=(value:string|null):number|undefined=>{
+    if(value===null||value.trim()!==value||!/^(?:0?[1-9]|[12]\d|3[01])$/.test(value))return undefined;
+    return Number(value);
+  };
   return url.origin==='https://www.ihg.com' && url.pathname==='/hotels/us/en/find-hotels/hotel-search' &&
     p.get('qDest')===destination && p.get('qAdlt')===String(query.occupancy[0]!.adults) && p.get('qRms')==='1' &&
-    p.get('qChld')==='0' && p.get('qRtP')==='6CBARC' && p.get('qCiD')===String(Number(query.checkIn.slice(8))) &&
-    p.get('qCoD')===String(Number(query.checkOut.slice(8))) && p.get('qCiMy')===month(query.checkIn) && p.get('qCoMy')===month(query.checkOut);
+    p.get('qChld')==='0' && p.get('qRtP')==='6CBARC' && day(p.get('qCiD'))===Number(query.checkIn.slice(8)) &&
+    day(p.get('qCoD'))===Number(query.checkOut.slice(8)) && p.get('qCiMy')===month(query.checkIn) && p.get('qCoMy')===month(query.checkOut);
 }
 export async function waitForSearchNavigation(page:Page,destination:string,query:HotelQuery,timeout=15000):Promise<void>{
   await page.waitForURL(url=>searchParametersMatch(url,destination,query),{timeout,waitUntil:'domcontentloaded'})
