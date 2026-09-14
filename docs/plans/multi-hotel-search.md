@@ -958,7 +958,7 @@ All fixture/setup processes ended and the shared test gap was released.
 
 ### Extension labels and device storage — revision3.4D-name-storage-r1
 
-Status: implemented; installed hotel bundle refreshed, Chrome reload pending.
+Status: implemented; installed hotel bundle refreshed and reactivated.
 The user clarified that hotel
 and flight extensions may remain separate; their names must distinguish them.
 The hotel bundle will be named `Personal Assistant — Hotels`, version0.1.1. The
@@ -1011,3 +1011,63 @@ binding and shared credential worker. The installed hotel manifest now declares
 Hotels0.1.1. Chrome activation and ordinary account attachment remain separate
 from this file-level verification. The flight manifest still declares its own
 Browser0.6.75; no flight bundle writes were requested or performed.
+
+The packaged hotel updater subsequently closed its old connection and established
+a fresh authenticated connection, verifying activation. Every installed flight
+Chrome file matched the flight session's restored originals. A single ordinary
+Hilton attachment connected but returned SESSION_UNKNOWN before any human
+confirmation/login event; it established no binding and confirmed owned cleanup.
+No password attempt or unchanged retry occurred.
+
+### Hilton account-verification diagnostics — revision3.4D-Hilton-diagnostics-r1
+
+Status: jointly aligned; diagnostic implementation pending. After the actual hotel
+extension connected, one ordinary first-attachment call returned SESSION_UNKNOWN
+without login/confirmation progress. This does not establish sign-out or a bad
+password. Current branches discard the specific failed check. Capture that branch
+as a fixed diagnostic code before another live attempt; do not broaden account
+acceptance or repeat unchanged login calls.
+
+Add an optional closed-enum `stage` to failed hotel account results only. Keep
+successful proof/confirmation shapes exact and unchanged. Increment the isolated
+hotel protocol and account capability plus the hotel bundle version; old peers
+must request Reload. Observation result schemas and flight/shared-worker protocols
+remain unchanged. The existing HotelError.step and private CLI diagnostic file
+carry the validated code. CLI explanation identifies an account-read failure
+without recommending another login for unknown website state.
+
+Stages distinguish already-performed checks: missing SDK, unavailable/throwing
+login-state method, pending SDK state, missing/accessor/non-native guest promise,
+missing/invalid member identity, origin mismatch, document discovery failure,
+changing document and scripting failure. Only fixed literals cross the boundary;
+no account values, object keys, URLs, tokens, headers, page text or exceptions.
+The internal pending inspection type carries its latest code so the existing
+bounded readiness deadline reports the actual unresolved check. Missing or
+mismatched MAIN injection results use document-discovery failure, matching the
+pre-injection document check. SDK classification adds value-free presence/type
+conditionals on the same SDK/method values already read, distinguishing absent
+SDK, absent method and pending state without additional method calls or changing
+which conditions are pending versus terminal. Navigation/scripting transients retain their
+existing retry behavior and allowance. No new page reads, auth requests, password
+submissions, fallbacks or account binding changes. Preserve owned-tab cleanup.
+
+Skip a badge-only intermediate design: it would still need a rebuilt/reloaded
+bundle and would hide diagnosis from the ordinary CLI. Update the result contract
+once. Review the exact status/stage validator, successful proof invariants,
+page-state mapping and host error path with focused regression tests. Test the
+packaged account flow after protocol changes in a coordinated browser gap; fixtures
+are not live success. Then a fresh consumer repeats the same ordinary attachment
+request in the already-selected Chrome profile and records its actual result and
+cleanup. A useful diagnostic is progress only; binding and dated hotel search must
+still pass their separate live acceptance criteria. No provider-cause inference
+is authorized by a stage code. Both providers must explicitly align on this
+identified revision before implementation.
+
+
+Codex and Claude explicitly align on this exact diagnostic revision before source
+implementation. Critique resolution: whole-command timing cannot separate peer
+connection delay from page readiness; badge-only diagnosis would still need an
+update and would hide evidence from the CLI. MAIN-result mismatches map to
+`document-discovery`; new value-free SDK conditionals preserve existing pending
+versus terminal behavior and do not add method calls. Pending inspection itself
+carries its last stage. No material design disagreement remains.
