@@ -70,7 +70,7 @@ export function hiltonNativePaymentCoverage(query:HotelQuery,result:HiltonNative
   const partial=rows.some(row=>row.status!=='quoted'&&row.status!=='unavailable');
   const detail=[payment==='cash_points'&&quoted?'One native Points & Money split was quoted; other splits were not checked.':'Only the bounded native room selection was checked.',
    rows.map(row=>`${row.strategy}: ${row.status==='quoted'&&!result.quotes.some(quote=>quote.strategy===row.strategy)?'unverified':row.status}${row.validationReason?` (${row.validationReason})`:''}`).join('; '),
-   contractReason?`The mixed-payment totals request could not be verified (${contractReason}); earlier verified quotes were retained.`:undefined,
+   contractReason?`The ${payment==='points'?'points':'mixed-payment'} totals request could not be verified (${contractReason}); earlier verified quotes were retained.`:undefined,
    failed?`Native read ended with ${result.status}; coverage is incomplete.`:partial?'Other rate availability remains unverified.':undefined].filter(Boolean).join(' ');
   coverage[payment]={status,detail,failureCount:failed||contractReason?1:undefined};
  }

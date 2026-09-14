@@ -212,3 +212,15 @@ test('normal coverage names validation gaps without treating them as request fai
  assert.equal(coverage.cash_points.status,'unverified');assert.match(coverage.cash_points.detail!,/cash_points: unverified \(base-award-unverified\)/);assert.equal(coverage.cash_points.failureCount,undefined);
  const timedOut={...native,status:'timeout' as const,phase:'payment-totals' as const};assert.match(hiltonNativePaymentCoverage(query,timedOut).points.detail!,/room-metadata/);
 });
+
+test('corrective points contract failure names points and retains independently verified cash',()=>{
+ const native=result([quote()]),points=native.coverage.find(row=>row.strategy==='points')!;
+ points.status='unverified';points.reason='graphql-errors';
+ const coverage=hiltonNativePaymentCoverage(query,native);
+ assert.equal(normalizeHiltonNativeOffers(query,hotel,native).length,1);
+ assert.equal(coverage.cash.status,'available');assert.equal(coverage.points.status,'unverified');
+ assert.equal(coverage.points.failureCount,1);
+ assert.match(coverage.points.detail??'',/The points totals request could not be verified \(graphql-errors\)/);
+ assert.doesNotMatch(coverage.points.detail??'',/mixed-payment|unavailable|insufficient/);
+ assert.equal(coverage.cash_points.failureCount,undefined);
+});

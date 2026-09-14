@@ -20,8 +20,24 @@ Sequence: resolve critique with both providers and save aligned tracked r6 befor
 
 Tests: linked award→cash intermediate with successful explicit points and mixed totals; unknown/wrong counterpart; top/nested mismatch; duplicate rooms and occupancy order; per-room zero/mismatched points and aggregate disagreement; missing/no-zero-cash/nonfinite/negative increments; final replacement/index price mismatch; mixed-only; preserving valid base path and cash/refund behavior; confidential cash; bounded query count/scan; transient/contract/refusal/auth/timeout cleanup behavior; stale cache invalidation. Existing native query documents and auth/proof/cleanup code unchanged. Fixtures do not prove live provider success.
 
-Risks/recovery: real counterpart or full-points array may not support requested tuple; leave unverified and do not retry. Cache revision invalidates prior native prices only. Restore prior Hotels extension bytes if deployment/regression fails, preserving protected device/shared files. No change to IHG/Marriott/Hyatt code. No price-success claim before live consumer. Status: Codex and Claude explicitly aligned revision r6.2 before implementation. Critique resolution: preserve final repricing on the direct award path; reject genuinely ambiguous duplicate selections rather than all reordering; explicitly expand corrective-points finite contract reasons rather than mislabeling them as normalization errors; stop emitting obsolete base-award-unverified; validate only native fields actually selected. Both providers agreed the full-points construction uses a maximum over the complete valid native increment array, with zero before-tax cash and the independently selected award amount. Implementation and live retest remain pending.
+Risks/recovery: real counterpart or full-points array may not support requested tuple; leave unverified and do not retry. Cache revision invalidates prior native prices only. Restore prior Hotels extension bytes if deployment/regression fails, preserving protected device/shared files. No change to IHG/Marriott/Hyatt code. No price-success claim before live consumer. Status: Codex and Claude explicitly aligned revision r6.2 before implementation. Critique resolution: preserve final repricing on the direct award path; reject genuinely ambiguous duplicate selections rather than all reordering; explicitly expand corrective-points finite contract reasons rather than mislabeling them as normalization errors; stop emitting obsolete base-award-unverified; validate only native fields actually selected. Both providers agreed the full-points construction uses a maximum over the complete valid native increment array, with zero before-tax cash and the independently selected award amount. Implementation is integrated; review and live retest remain pending.
 
+
+
+Implementation checkpoint (r6.2, September 14): native preparation and final acceptance,
+corrective points and independent mixed requests, strict partial-reason handling and
+request budgets are integrated in c5cb63e. The harness now uses native cache revision2
+and names corrective points failures accurately. Hotels0.1.15 is prepared; activation
+and live acceptance remain pending. Shared credential code and device state have not
+been changed by this implementation.
+
+Verification: 81 native/flow/protocol tests, 72 host tests, 18 offer-mapper tests and
+28 service/cache tests passed (199 total), with TypeScript and diff checks passing.
+The first service-fixture run failed to start its normal OS-lock helper under the
+sandbox's default uv cache; repeating that suite with a scratch UV_CACHE_DIR passed.
+These tests use synthetic data and establish no new live rate result. Review is
+pending against the integrated r6.2 code. Prior one-room and two-room cash acceptance
+remains recorded below; multiroom points/mixed and all-four acceptance remain open.
 
 ## Historical design and verification through r5
 

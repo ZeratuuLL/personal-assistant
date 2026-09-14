@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {generateKeyPairSync} from 'node:crypto';
+import {createHash,generateKeyPairSync} from 'node:crypto';
 import {searchHiltonOrdinary} from '../src/hilton-native-search.js';
 import {Sessions} from '../src/session.js';
 import {HotelError} from '../src/errors.js';
@@ -293,4 +293,18 @@ test('bounded selection and cancellation evidence persists only in the normal va
  const first=await search(f,host,{},q);assert.equal(first.hotels[0]!.offers!.length,1);assert.doesNotMatch(JSON.stringify(first),/validationEvidence|CHANGED|selectedRefundable/);assert.equal(f.cacheFiles().length,1);
  const cachedRaw=JSON.parse(fs.readFileSync(f.cacheFiles()[0]!,'utf8')) as HiltonPriceResult;assert.equal(fs.statSync(f.cacheFiles()[0]!).mode&0o777,0o600);assert.deepEqual(cachedRaw.hotels[0]!.prices.coverage[0]!.validationEvidence,cancellation);assert.deepEqual(cachedRaw.hotels[0]!.prices.coverage[2]!.validationEvidence,selection);
  const cacheHost=hostDouble(),cached=await search(f,cacheHost,{},q);assert.equal(cached.cached,true);assert.deepEqual(cacheHost.events,[]);assert.deepEqual(cached.paymentCoverage,first.paymentCoverage);assert.doesNotMatch(JSON.stringify(cached),/validationEvidence|CHANGED|selectedRefundable/);
+});
+
+test('revision-1 native captures cannot bypass the strengthened per-room price reader',options,async t=>{
+ const f=fixture(t),first=hostDouble();await search(f,first);
+ const currentFile=f.cacheFiles()[0]!,saved=fs.readFileSync(currentFile,'utf8');
+ // The previously shipped cache key had revision1. Its structurally valid
+ // response lacks the new per-room acceptance guarantees and must be ignored.
+ const legacyKey=createHash('sha256').update(JSON.stringify([1,JSON.stringify(f.binding),first.requests[0]])).digest('hex');
+ const legacyFile=path.join(f.cacheDirectory,legacyKey+'.json');fs.renameSync(currentFile,legacyFile);
+ const freshHost=hostDouble(),fresh=await search(f,freshHost);
+ assert.equal(fresh.cached,false);assert.deepEqual(freshHost.events,['host','wait','search','close']);
+ assert.equal(fs.readFileSync(legacyFile,'utf8'),saved,'old private state is preserved, not migrated into a trusted capture');
+ assert.equal(f.cacheFiles().length,2);const cachedHost=hostDouble();
+ assert.equal((await search(f,cachedHost)).cached,true);assert.deepEqual(cachedHost.events,[]);
 });

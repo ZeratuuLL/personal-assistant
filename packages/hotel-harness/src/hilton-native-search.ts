@@ -52,7 +52,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   const {connection,binding}=bound;
   const {source,profile,...q}=query;
   const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v1',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,scanLimit:criteria.scanLimit??3,name:criteria.name??null,brand:criteria.brand??null};
-  const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([1,bindingIdentity,request])).digest('hex');
+  const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([2,bindingIdentity,request])).digest('hex');
   const file=path.join(directory,'.hotel-cache','hilton-native',key+'.json');
   let cached:HiltonPriceResult|undefined;
   if(!criteria.refresh&&!recovery){

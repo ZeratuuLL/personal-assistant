@@ -216,7 +216,7 @@ no availability. No booking, payment or account mutation is supported.
 
 Current multi-provider requirements and evidence are in
 `docs/plans/hilton-extension-recovery.md` revision3.7-Hilton-extension-recovery-r2,
-`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r5 and
+`docs/plans/hilton-native-prices.md` revision3.6-Hilton-native-prices-r6 (r6.2) and
 `docs/plans/multi-hotel-search.md` revision3.4 (account milestone3.4A, search milestone3.4B and native IHG mixed-payment milestone3.4C-IHG-r1, with Hilton account recovery revision3.4D-Hilton-missing-session-r1). IHG details remain in
 `docs/plans/ihg-background-search.md` revision5.1. For IHG, shared credential storage, migration, live password recovery, account binding,
 and subsequent login reuse are verified. A fresh consumer retrieved live room-only
@@ -252,8 +252,7 @@ consumer retrieved a native Points & Money split for Hampton Miami/Brickell:
 5,000 points plus USD826.36 for November23–26, one adult/room. Other splits and
 separate cash/points refund rules remain unverified. A partial pricing error is
 a pricing gap, not a reason to sign in again. A two-room cash example also passed with exact adult counts2 and1 and a native
-combined USD1192.66 total. Multiroom reward/mixed, flexible dates, budgets and the
-final four-provider comparison still need live acceptance. No mode switch or repeated
+combined USD1192.66 total. Multiroom reward/mixed and the final four-provider comparison still need live acceptance. The r6 native selection correction is implemented; its live acceptance remains pending. Do not treat fixtures as live success. A weekday arrival-window example verified date filtering and honest exclusion of prices with unknown fees, while a positive hard-budget example remains unverified. No mode switch or repeated
 unconfirmed credential attempt is justified by a pricing error.
 
 Marriott: authentication implementation has passed fixture tests and independent
