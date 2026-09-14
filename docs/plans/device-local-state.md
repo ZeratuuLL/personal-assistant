@@ -1,7 +1,7 @@
 # Device-local saved state
 
-Revision: D1. Status: implemented and code-reviewed; device migration verified;
-live Slack acceptance blocked on execution authorization.
+Revision: D1. Status: implemented and code-reviewed; device migration and
+fresh-consumer live Slack acceptance passed.
 
 ## Objective and scope
 
@@ -286,11 +286,21 @@ could not access the existing runtime cache. Automatic approval review rejected
 the consumer's escalation, including a retry with the acceptance requirement
 explained, stating that the user had authorized code investigation but not this
 Slack provider operation. No workaround, new consent, provider content change or
-authentication reset was attempted. The parent received approval for help only;
-that does not establish live access. Live saved-connection reuse remains **blocked
-and unverified**, not passed. Next action: obtain explicit authorization for the
-read-only Slack tool-discovery check, then resume the same fresh consumer using
-the documented interface and record the actual result.
+authentication reset was attempted. The parent initially received approval for
+help only, which did not establish live access. Live acceptance was correctly
+recorded as blocked until the user explicitly authorized the connection check.
+
+After that authorization, the same fresh Slack consumer ran the documented
+`./bin/slack tools` command from the worktree with standard execution permission
+approval. It exited 0 and returned authenticated tool names and schemas, including
+channel search, channel/thread reading, canvas reading and file reading. No
+login-required response, fresh consent, provider error or new sign-in occurred.
+This **passes live saved-connection reuse and tool discovery**. Transparent token
+refresh, if any, was not distinguished from unchanged-token reuse. The consumer
+did not inspect implementation or credential/session files, invoke content tools,
+send messages or change provider content. Catalog display truncation prevented a
+complete tool count, which is not part of the acceptance claim. No live content
+retrieval or write behavior is claimed as tested by this storage-location change.
 
 Final applicable checks: Slack/storage 33 passed; archive 6 passed; Google
 Workspace 11 passed; TypeScript check and extension build passed; repository
