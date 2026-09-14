@@ -78,11 +78,14 @@ export async function performHiltonRecovery(request:HiltonRecoveryRequest,api:Ho
   return {status:state.state};
  }
  async function humanCompletion():Promise<HiltonRecoveryResult>{
-  clearRecoveryCredential(request);at('verification');workEnd=now()+recoveryHumanTimeoutMs;arm();
+  clearRecoveryCredential(request);check();at('verification');workEnd=now()+recoveryHumanTimeoutMs;arm();
+  // Renew the host/helper deadline before any awaited page operation. The
+  // genuine challenge is already known and no request credential remains.
+  notify('verification-ready');
   // Best-effort removal of the site's remaining autofilled password uses only
   // the original pinned login document, never a human's newly entered fields.
   if(documentId&&submittedOnce){try{await page('clear',documentId);}catch{}}
-  await bounded(tabs.show(tab!),12000);check();notify('verification-ready');
+  await bounded(tabs.show(tab!),12000);check();
   while(now()<workEnd){
    check();let doc:string|null;
    try{doc=await bounded(tabs.recoveryDocument(tab!,undefined,false),6500);}
