@@ -134,6 +134,8 @@ The familiar raw launcher now also requires selection for account operations:
 ./bin/gws --source google --profile NAME gmail users labels list --params '{"userId":"me"}'
 ./bin/gws --source google --profile NAME calendar freebusy query --json '{"timeMin":"2026-09-14T09:00:00-07:00","timeMax":"2026-09-14T10:00:00-07:00","items":[{"id":"primary"}]}'
 ./bin/gws schema calendar.events.insert
+./bin/gws schema calendar.events.insert --resolve-refs
+./bin/gws schema --help
 ./bin/gws --version
 ```
 

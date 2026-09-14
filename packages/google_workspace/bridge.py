@@ -436,6 +436,13 @@ class GwsBridge:
     def run_public(self, args: list[str]) -> int:
         args = _safe_args(args)
         service = _service(args)
+        if service == "schema" and any(value in {"--help", "-h"} for value in args):
+            print("Usage: ./bin/gws schema SERVICE.RESOURCE.METHOD [--resolve-refs]\n"
+                  "       ./bin/gws schema SERVICE.TYPE [--resolve-refs]\n\n"
+                  "Inspect public API schemas without selecting an account.\n"
+                  "Examples: calendar.events.insert; calendar.EventDateTime\n"
+                  "Use --resolve-refs to expand referenced types in the returned schema.")
+            return 0
         allowed = (
             args in (["--version"], ["--help"], ["-h"])
             or service == "schema"

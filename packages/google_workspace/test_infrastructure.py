@@ -548,6 +548,17 @@ class InfrastructureTest(unittest.TestCase):
                 bridge.run_raw(self.legacy, [*prefix, "auth", "export", "--unmasked"], "private-token")
             self.assertEqual(caught.exception.code, "AUTH_COMMAND_UNAVAILABLE")
 
+    def test_schema_help_is_actionable_without_a_provider_process(self):
+        runner = Mock(return_value=ProcessResult(0))
+        bridge = GwsBridge(binary=Path("/fake/gws"), runner=runner, environ={}, username="tester")
+        for args in [["schema", "--help"], ["schema", "-h"], ["--api-version=v3", "schema", "--help"]]:
+            with self.subTest(args=args), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(bridge.run_public(args), 0)
+            self.assertIn("calendar.events.insert", output.getvalue())
+            self.assertIn("calendar.EventDateTime", output.getvalue())
+            self.assertIn("--resolve-refs", output.getvalue())
+        runner.assert_not_called()
+
     def test_only_fixed_google_consent_urls_are_displayable(self):
         good = "https://accounts.google.com/o/oauth2/auth?client_id=public"
         self.assertEqual(_authorization_url("open " + good), good)

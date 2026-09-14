@@ -343,6 +343,14 @@ commit. Existing approval continues to apply only to `ce75fb0` until that review
 The follow-up regressions passed: 60 Python tests and 3 Node wrapper tests via
 `npm run test:google`; `git diff --check` passed. The ordinary profile-list command
 also returned a successful empty inventory. No Google account is configured yet.
+Claude Code approved follow-up head `1ebc00aaf6eb355554aec5af3cf920ae25fa09e4`
+against GWP-4, confirming both suggestions resolved with no new issues and no
+blocked access. Fresh raw-tool acceptance retrieved `calendar.events.insert` and
+`calendar.EventDateTime` schemas successfully without account access. It also
+found that `schema --help` was treated as a schema path by upstream and returned
+an error. Add local schema help, including method/type syntax and `--resolve-refs`,
+then repeat those ordinary commands. This is public schema inspection only;
+account read/edit acceptance remains pending.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser
