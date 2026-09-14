@@ -1,6 +1,6 @@
-# 3.6-Hilton-native-prices-r2 — aligned implementation spec
+# 3.6-Hilton-native-prices-r3 — aligned implementation spec
 
-Objective: turn the successful ordinary saved-session Hilton booking path into real dated room-only prices through the normal hotel search tool. All-four-provider acceptance remains the parent goal. No more retries of the failed form observer. Codex and Claude explicitly aligned this revision before source implementation. The parent spec is docs/plans/multi-hotel-search.md; all-four live acceptance remains binding.
+Objective: turn the successful ordinary saved-session Hilton booking path into real dated room-only prices through the normal hotel search tool. All-four-provider acceptance remains the parent goal. Credential recovery is covered separately by docs/plans/hilton-extension-recovery.md. Codex and Claude explicitly aligned r3 before its implementation. The parent spec is docs/plans/multi-hotel-search.md; all-four live acceptance remains binding.
 
 Evidence: a live saved-session booking read completed in28.290seconds with both bound-account checks and owned cleanup. All25 literal reservation scripts returnedHTTP200. Their exact documents and callers establish the native getShopAvail, getRoomRates and getShopPaymentOptions chain; public search-app code establishes geocode_hotelSummaryOptions. Raw indexed artifacts remain in ignored local scratch. The collector's customerAppId flag did not test DX_AUTH_APP_CUSTOMER_ID; APP_NAME absence is expected in booking. No quote exists yet.
 
@@ -8,9 +8,9 @@ Design:
 1. Fixed compiled Hilton price functions, not an arbitrary HTTP/JS/query tool. Logical input is destination, dates, per-room occupancy, currency, requested payment kinds and bounded scan limit. Provider codes used for booking must come from that destination's native catalog. First live validation uses already-observed MIABVHX, November23–26 2026, one adult/room, USD; this is a production-reader smoke test, not E2E acceptance.
 2. Reuse the existing Hotels connection and account binding. Initial home account proof; pinned search application document for a single geocode_hotelSummaryOptions request using address; retain native resolved destination and bounded hotel set. Then one owned inactive tab navigates sequentially to native booking URLs, preserving exact dates, occupancy and currency. Final proof on home before returning/caching results. Refusal/challenge/401/account change is terminal and discards all prices, no refresh/logout/retry/mode change. Cleanup closes owned descendants only. No screen-unlock prerequisite.
 3. Booking MAIN config reads own __ENV.DX_GRAPHQL_CLIENT_URI and APP_VER only; endpoint must resolve exactly https://www.hilton.com/graphql/customer, appName fixed dx-res-ui, version runtime or native dx-res-ui:0.0.1 fallback. Native six URL metadata keys include ctyhocn. Search uses its separately evidenced appName/version metadata. Account app IDs need no export or extra invented header.
-4. Native POSTs execute inside pinned document with ordinary same-origin cookies, native JSON/dx-platform headers, no Authorization token collection. Read valid webGuestMetadata user guestId and sessionStorage ohwCacheId privately inside page. Use the native UUID fallback in memory if cacheId absent, without changing storage. Before and after each request require unchanged guest metadata identity and document. This is continuity only; binding proof comes from the two home checks. Export cache origin only as existing/ephemeral diagnostic enum. Bounded JSON <=2MiB/request, 15seconds/request, no redirects, no GraphQL errors/incomplete responses. Never export guest/token/raw hydration/body/errors; only allowlisted public property/room/rate/amount/policy fields.
-5. Use exact native getShopAvail then getRoomRates for a bounded candidate room type, then getShopPaymentOptions whose caller/selected-room builder is fully traced. Use a literal selection subset of this observed read-only document, removing payment/card/client/account branches without adding fields; keep the native variables and operation metadata. Do not use getRateDetails, whose singular roomRateCode caller is unobserved. GraphQL rejection is terminal; no fallback to the full document or immediate retry. No mutation, payment method, reserve/cart/hold, UI rate selection or add-on selection. Special rates default ordinary retail; hhonors true only for redemption shopping; no corporate/programAccountIds. knownGuest true, modifyingReservation false, adjoiningRoomStay false, current selection null. Optional native variables absent unless observed/needed; no invented eligibility flags. Existing query builder supplies occupancy.
-6. Choose at most one native room type initially per payment/refund strategy, and trace every room separately with the prior selectedRoomRateCodes, occupancy and full requested numRooms. No multiplication or treating first-room rate as all-room price. roomOnlyRates and eligible hhonorsDiscountRate for cash, redemptionRoomRates for points. Exclude package/special/unproved confidential rates. For cash, pursue refundable and nonrefundable choices when returned. Cancellation categories only from the final selected-payment guarantee; otherwise unknown. Never inherit the parent guarantee for an Honors-discount child. Native PAM comes from an actual selected award room's pamEligibleRoomRate and returned pamIncrements; only one bounded representative split per property initially, explicitly partial split coverage, use its actual pamIncrementIndex and re-read payment total. Unsupported/unavailable/incomplete mixed stays distinct.
+4. Native POSTs execute inside pinned document with ordinary same-origin cookies, native JSON/dx-platform headers, no Authorization token collection. Read valid webGuestMetadata user guestId and sessionStorage ohwCacheId privately inside page. Use the native UUID fallback in memory if cacheId absent, without changing storage. Before and after each request require unchanged guest metadata identity and document. This is continuity only; binding proof comes from the two home checks. Export cache origin only as existing/ephemeral diagnostic enum. Bounded JSON <=2MiB/request, 15seconds/request, no redirects, no GraphQL errors/incomplete responses may produce a quote. An optional mixed-component contract failure can preserve earlier independently complete quotes only under the r3 boundary below. Never export guest/token/raw hydration/body/errors; only allowlisted public property/room/rate/amount/policy fields.
+5. Use exact native getShopAvail then getRoomRates for a bounded candidate room type, then getShopPaymentOptions whose caller/selected-room builder is fully traced. Use a literal selection subset of this observed read-only document, removing payment/card/client/account branches without adding fields; keep the native variables and operation metadata. Do not use getRateDetails, whose singular roomRateCode caller is unobserved. GraphQL rejection stops further pricing; the r3 optional mixed boundary may preserve earlier complete quotes after final account proof. No fallback to the full document or immediate retry. No mutation, payment method, reserve/cart/hold, UI rate selection or add-on selection. Special rates default ordinary retail; hhonors true only for redemption shopping; no corporate/programAccountIds. knownGuest true, modifyingReservation false, adjoiningRoomStay false, current selection null. Optional native variables absent unless observed/needed; no invented eligibility flags. Existing query builder supplies occupancy.
+6. Choose at most one native room type initially per payment/refund strategy, and trace every room separately with the prior selectedRoomRateCodes, occupancy and full requested numRooms. No multiplication or treating first-room rate as all-room price. roomOnlyRates and eligible hhonorsDiscountRate for cash, redemptionRoomRates for points. Exclude package/special/unproved confidential rates. For cash, pursue refundable and nonrefundable choices when returned. Cancellation categories only from the final selected-payment guarantee; otherwise unknown. Never inherit the parent guarantee for an Honors-discount child. Native PAM comes from an actual selected award room's pamEligibleRoomRate and returned pamIncrements; only one bounded representative split per property initially, explicitly partial split coverage, use its actual pamIncrementIndex while retaining the previously selected award ratePlanCode, then re-read payment total. The native selected-room mapper forwards that code unchanged and sets its points index separately; the exact slider caller and successful mixed response remain unobserved. Unsupported/unavailable/incomplete mixed stays distinct.
 7. Only final shopPaymentOptions with all requested room tuples, exact returned room/rate multiset and matching query currency can support all_rooms_stay. Use its explicit minor-unit integer as authoritative, divide by the currency ISO exponent from Intl currency fraction metadata and reconcile against numeric major amount within one minor unit. Return room/rate names/codes, numeric cash total/currency, taxes/charges and descriptions, numeric totalCostPoints, guarantee/refund text, dates and occupancy. No fabricated deadline, no treating nightly/formatted amounts as totals. Mandatory fees are verified only with enumerated numeric service charges and no disclaimer indicating further charges; otherwise preserve unverified budget status. Do not export any *Fmt values or promote guarantee deadline formatting to a cancellation deadline. Keep native numeric totals and service-charge descriptions; no blanket fees claim. Missing full totals may retain explicit unverified offer/coverage, not zero. Paid breakfast packages excluded; complimentary property breakfast may exist.
 8. Wire fixed search action into versioned Hotels protocol/worker/host, account-bound harness dispatch and normal hotel-search skill. Reuse existing HotelOffer normalized format, retaining IHG behavior; correct generic cash+points rendering to describe native mixed mechanism. Cache only validated full results after final identity, keyed by source/profile binding/query/parser with15minute TTL. Limits initially20 native catalog hotels, scan3 default/max10, one room type per strategy, <=60 native price requests/hotel, <=120 requests/operation,240seconds overall including reserved final-account/cleanup time. Before browsing compute strategies=(cash?2:0)+(points or mixed?1:0), bound=strategies*(2R+1)+(mixed?1:0). Bound the explicitly reported planned hotel scan by floor(120/bound), caller limit and10. Never truncate a room selection. Ordinary timeout may retain only already-complete quotes after final proof; refusal or auth mismatch discards all. Return explicit bounded/partial coverage; requested limits do not imply all properties priced. Sequential requests, one tab, no auto retry. Tune bounds only from evidence, not silent truncation.
 
@@ -48,3 +48,71 @@ server cart before opening payment. No such write was made. Multiroom totals and
 cart hold semantics remain unverified; the one-room guard remains appropriate.
 Marriott/Hyatt extension permission checks still return permission-required on
 the test device; no provider tabs were opened by those checks.
+
+
+## R3 correction and verification boundary
+
+Status: Codex and Claude aligned r3 after two review rounds; implementation and
+fresh all-payment acceptance pending. Reason for change: after successful manual
+login, the ordinary all-payment request reached mixed-totals response verification
+and discarded an already validated award quote. Native code forwards the selected
+award rate code with a separate PAM index; our substitution of the PAM candidate's
+code lacked that evidence. A subsequent root normal cash/points-only call returned
+real dated quotes, establishing that this optional failure suppresses useful data.
+It does not establish independent E2E or mixed-payment success.
+
+- Correct the selected code and partial-result handling together. Retain the
+  actual PAM candidate linkage and positional increment validation; never invent
+  a split, rate code, amount or relaxed returned-room match.
+- Assign finite response-verification reasons at the failing native branch:
+  response metadata, malformed JSON/envelope, GraphQL errors and property echo.
+  Export no raw error code/message, response body, identity or credential. Keep
+  HTTP401/403/429 and recognized equivalent GraphQL extension codes fatal; no
+  password retry or alternate query results from a pricing error.
+- Catch only the mixed payment request's explicitly whitelisted contract reasons,
+  and only when an earlier requested, fully validated quote exists. Preserve those
+  quotes, mark mixed coverage unverified with its finite reason, and finish partial.
+  Stop subsequent property pricing after adding this property. Mandatory final
+  bound-account proof and owned-tab cleanup still run before any return/cache.
+  Their failure discards all prices. Auth/session/document/refusal/oversized and
+  unknown internal failures remain fatal. No automatic request replay.
+- For mixed-only requests, the supporting unrequested pure award remains private;
+  no earlier requested quote means no demotion and the actionable failure stays.
+  An absent or unrecognized demotion reason fails closed. Unknown provider error
+  codes map to the explicit internal GraphQL-contract reason, not to a guessed
+  auth or availability conclusion.
+- Reuse existing partial status with an optional strictly validated finite reason
+  on coverage/fatal diagnostic fields. No new generic script, request or recovery
+  interface. Flow must break later properties on the demoted reason. Existing
+  zero-offer partial already produces roomsError; preserve that condition and
+  carry the finite error in normal payment-coverage prose.
+- Cached results keep exact requested scope and unverified mixed coverage. Search
+  wire additions are optional and fail closed for old strict readers. Retain
+  protocol11 and the existing exact capability list so the installed shared
+  credential worker's recovery handshake remains compatible. Update only the
+  Hotels extension package/code; do not rebuild/redeploy the shared worker/helper.
+
+Verification: replace the implementation-mirroring PAM-code fixture with the
+observed native selected-code plus returned nonzero index contract. Test optional
+mixed failures with cash/points retained, explicit mixed reason, no later hotel
+pricing, final proof, cleanup, mixed-only fatal behavior, unknown-reason rejection,
+GraphQL auth/refusal classification and full clearing on final mismatch/refusal.
+Run typecheck and affected native/flow/protocol/harness tests, then build/reload
+only Hotels. A fresh consumer must repeat the ordinary realistic all-payment
+request and report actual numeric offers or explicit per-component failure.
+Multiroom, flexible dates, budgets and four-provider comparison remain required.
+
+Critique resolution: Claude proposed existing partial status instead of a new
+flag; Codex agreed, added the missing break before later properties, and corrected
+a mistaken review reading of the existing zero-quote roomsError predicate. Claude
+explicitly accepted those corrections and the quotes.length gate for mixed-only.
+Both aligned on the native code correction, finite reason whitelist, conservative
+GraphQL refusal classification, final proof, and unchanged shared credentials.
+
+Latest root smoke (September14, r2 baseline, one adult/room, Miami November23–26):
+YOTEL Miami returned refundable Premium Queen USD582.40 and nonrefundable Premium
+Queen USD610.54, each including its returned taxes and USD117 service-charge total;
+additional mandatory-fee completeness remains unverified. Premium King reward
+returned205000 points for the stay, so this is not a same-room cash/points valuation.
+Manual login was verified before this request and its saved session was reused.
+Fresh independent cash/points acceptance is running; all-four acceptance is open.
