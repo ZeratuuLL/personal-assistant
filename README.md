@@ -13,7 +13,9 @@ automatically. This README is for development, not ordinary user assistance.
 - Apply hard requirements at the earliest stage that has enough verified data.
   Share filtering and cache-coverage rules across sources; keep website parsing
   and native selections in each adapter. Skip secondary reads for excluded flights.
-- Keep credentials in macOS Keychain and private browser state outside checkouts.
+- Keep passwords and API keys in macOS Keychain. Provider OAuth stores and private
+  browser state belong outside checkouts. Slack retains its owner-only JSON OAuth
+  store in device application data; see [device storage](docs/device-local-state.md).
   Never put secrets in chat, arguments, logs or Git. Verify the selected account;
   a signed-in browser alone does not prove it belongs to the requested profile.
 - Separate credential storage, authentication and information access. Supporting

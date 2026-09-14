@@ -16,12 +16,18 @@ when needed. If setup is missing, follow [setup](references/setup.md) and guide
 only the missing steps, then resume the original task. Do not ask for tokens in chat.
 
 Run `./bin/slack tools` to discover tool names and argument schemas. Invoke a tool
-with `./bin/slack call TOOL --arguments-file PATH`, using a private JSON file under
-`.data/slack/` for arguments. Resolve these commands relative to this skill's repo,
+with `./bin/slack call TOOL --arguments-file PATH`, using an owner-only JSON file
+in the device's Slack directory or a private OS temporary directory for arguments.
+`./bin/slack status` reports the device directory. Resolve commands relative to this skill's repo,
 even when the shell starts elsewhere. A harness may instead use the local MCP
 bridge launched by `./bin/slack serve`; it reads the same saved connection.
 
-Private settings and tokens belong in `.data/slack/`. Do not register Slack's
+Private settings and tokens default to the OS user's device storage, shared by all
+checkouts. Existing checkout-local authorization is migrated automatically, with
+verified originals retained in a private external archive. A migration conflict
+or busy connection requires resolving the reported state; never reset the login
+or choose a different account to work around it. See [device storage](../../docs/device-local-state.md).
+Do not register Slack's
 remote endpoint directly in an agent or rely on its global OAuth store. If access
 is rejected, distinguish expired consent from missing scopes, admin approval,
 network failure, or inaccessible content. Use `./bin/slack login` when renewed
