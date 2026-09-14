@@ -1187,3 +1187,77 @@ unchanged or claim a working Hilton account connection. The ordinary browser's
 actual document and script initialization remain unobserved by the current
 normal-tool result. Further diagnosis must resolve that specific unknown without
 password retries or repeatedly changing browser launch modes.
+
+
+### Missing Hilton SDK document evidence — revision3.4D-Hilton-document-r1
+
+Status: jointly aligned for implementation; no source changes at alignment. The
+observed application entry also returned `sdk-missing` in a fresh live test.
+Changing routes did not resolve account reuse. The remaining diagnostic gap is
+what the actual ordinary-browser document contains; anonymous responses cannot
+answer it. Obtain fixed classifications from that owned document before changing
+authentication or retrying credentials.
+
+When the existing SDK read is absent/null, compare the exact public titles
+`Hilton Page Reference Code` and `Hilton Honors Login`, reuse the already-computed
+visible sign-in-control boolean, and check for `script#__NEXT_DATA__` or a script
+whose src contains `/_next/static/`. The existing sign-in boolean is broad:
+a password input or Sign In control, not proof of a complete login form. Do not
+add a second form query. Omit document readiness because the existing pinned
+document gate already establishes parsed readiness. Proposed closed stages:
+`sdk-missing-reference-page`, `sdk-missing-login-app`,
+`sdk-missing-login-page`, `sdk-missing-app-shell`; preserve `sdk-missing`
+for unrecognized markup. An application marker means only that HTML includes it,
+not that scripts loaded or initialized. A reference title does not establish an
+HTTP status or prove a challenge. The outer unknown-account result remains
+unchanged. Export no raw title, page text, URL, script content, account data,
+cookies, storage or exceptions. Use no generic control or diagnostic command.
+
+Existing full-account proof, guest promise reads, pending/terminal behavior,
+deadlines, masked confirmation and owned cleanup remain unchanged. Other SDK
+branches keep their existing classifications. Advance the isolated account
+protocol/capability and hotel bundle as needed for the closed stage set; preserve
+observation and flight/shared-worker contracts. No new provider request, password
+attempt, logout, changed browser mode or route fallback.
+
+Before implementation, both providers must align on the exact classifications.
+Regression tests need independently different known-reference, real-login and
+unknown documents; prove only fixed literals leave the page, original success
+proof stays exact and account lifecycle cleanup holds. Run the affected unit
+checks, typecheck, hotel build and packaged account test; independently review
+the diff, then activate only Hotels and run one new fresh normal attachment.
+Successful diagnostic delivery is not successful account reuse or hotel search.
+If evidence remains insufficient, preserve the unknown result and reconsider
+the next bounded observation rather than retry unchanged work.
+
+Classification order: exact reference title first; then exact login title plus
+existing sign-in control, split by presence of the Next marker; then Next marker
+alone; otherwise retain the existing stage. Increase isolated protocol3 to4,
+account capabilityv2 tov3 and Hotels0.1.3 to0.1.4. Other contracts are unchanged.
+
+
+Codex and Claude explicitly align on 3.4D-Hilton-document-r1. Review corrected
+the assumption that an existing sign-in control establishes a complete form;
+the design instead combines its existing broad boolean with the exact saved
+public login title. The redundant document-readiness signal was removed. The
+application marker records presence only, and every nonmatching document retains
+the original unknown stage. Claude verified the title against the saved public
+capture and reported unconditional alignment with no remaining issue.
+
+Concurrent work correction: hotel and flight extensions have separate connections
+and provider/profile operation locks. Independent hotel and flight operations do
+not require a blanket pause. Coordinate only a shared credential-worker/helper
+replacement, browser-wide restarts, same provider/profile use, overlapping human
+interaction, or an explicitly controlled timing sample.
+
+A fresh ordinary IHG search for Miami, November 16–19, 2026, one room and two
+adults returned two Holiday Inn options in 161 seconds without human intervention.
+Three-night cash totals were USD303.81/367.14 for Hialeah and USD305.46/374.16
+for Miami West (nonrefundable/refundable); pure points were 50,000 and 43,000.
+Cash totals include the returned taxes/fees. Both displayed hotels failed native
+Points & Cash verification; reward cash fees remain unverified. The normal
+response did not identify its internal recovery branch or expose a cleanup
+receipt. Aggregate mixed-payment coverage was available across the scanned set
+while both displayed hotels had errors, and partialFailures omitted those nested
+payment errors. This is cash/points acceptance only, not complete mixed coverage
+or all-provider acceptance.
