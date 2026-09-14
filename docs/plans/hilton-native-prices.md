@@ -20,15 +20,14 @@ Sequence: resolve critique with both providers and save aligned tracked r6 befor
 
 Tests: linked award→cash intermediate with successful explicit points and mixed totals; unknown/wrong counterpart; top/nested mismatch; duplicate rooms and occupancy order; per-room zero/mismatched points and aggregate disagreement; missing/no-zero-cash/nonfinite/negative increments; final replacement/index price mismatch; mixed-only; preserving valid base path and cash/refund behavior; confidential cash; bounded query count/scan; transient/contract/refusal/auth/timeout cleanup behavior; stale cache invalidation. Existing native query documents and auth/proof/cleanup code unchanged. Fixtures do not prove live provider success.
 
-Risks/recovery: real counterpart or full-points array may not support requested tuple; leave unverified and do not retry. Cache revision invalidates prior native prices only. Restore prior Hotels extension bytes if deployment/regression fails, preserving protected device/shared files. No change to IHG/Marriott/Hyatt code. No price-success claim before live consumer. Status: Codex and Claude explicitly aligned revision r6.2 before implementation. Critique resolution: preserve final repricing on the direct award path; reject genuinely ambiguous duplicate selections rather than all reordering; explicitly expand corrective-points finite contract reasons rather than mislabeling them as normalization errors; stop emitting obsolete base-award-unverified; validate only native fields actually selected. Both providers agreed the full-points construction uses a maximum over the complete valid native increment array, with zero before-tax cash and the independently selected award amount. Implementation is integrated and reviewed; activation and live retest remain pending.
+Risks/recovery: real counterpart or full-points array may not support requested tuple; leave unverified and do not retry. Cache revision invalidates prior native prices only. Restore prior Hotels extension bytes if deployment/regression fails, preserving protected device/shared files. No change to IHG/Marriott/Hyatt code. No price-success claim before live consumer. Status: Codex and Claude explicitly aligned revision r6.2 before implementation. Critique resolution: preserve final repricing on the direct award path; reject genuinely ambiguous duplicate selections rather than all reordering; explicitly expand corrective-points finite contract reasons rather than mislabeling them as normalization errors; stop emitting obsolete base-award-unverified; validate only native fields actually selected. Both providers agreed the full-points construction uses a maximum over the complete valid native increment array, with zero before-tax cash and the independently selected award amount. Implementation is integrated, reviewed and activated; the fresh live retest stopped at credential recovery before pricing.
 
 
 
 Implementation checkpoint (r6.2, September 14): native preparation and final acceptance,
 corrective points and independent mixed requests, strict partial-reason handling and
 request budgets are integrated in c5cb63e. The harness now uses native cache revision2
-and names corrective points failures accurately. Hotels0.1.15 is prepared; activation
-and live acceptance remain pending. Shared credential code and device state have not
+and names corrective points failures accurately. Hotels0.1.15 is activated; live price acceptance remains pending. Shared credential code and device state have not
 been changed by this implementation.
 
 Verification: 81 native/flow/protocol tests, 72 host tests, 18 offer-mapper tests and
@@ -47,6 +46,21 @@ retains the existing cash behavior and already leaves that metadata unverified;
 neither suggestion establishes a new live failure. Raw review completed without
 provider errors or permission denials. No PR exists for this checkpoint. Live
 acceptance still must establish real two-room reward and mixed prices.
+
+
+Live attempt (September 14, r6.2): Hotels0.1.15 installed and reloaded through the
+normal setup and scoped activation path; protected account/config/credential-app
+hashes were unchanged, and no reload tab remained. A fresh independent consumer
+used the hotel skill and one ordinary refreshed Hampton Miami/Brickell search for
+November23–26,2026, two rooms with adult counts2,1, USD, cash/points/native mixed.
+The command ended with LOGIN_UNCONFIRMED at hilton-recovery-response before any
+property pricing. Current recovery evidence was unknown-page at response phase;
+it does not establish password rejection or accepted login. No rates were returned,
+and the one-room follow-up was not run after this account failure. The consumer's
+claim that one hotel was priced is not supported by its tool output. No password
+retry or alternate browser mode was attempted. Human completion and the same
+ordinary query are next; the source-level auth discrepancy is being investigated
+without another live attempt. This is failed price acceptance, not a pass.
 
 ## Historical design and verification through r5
 
