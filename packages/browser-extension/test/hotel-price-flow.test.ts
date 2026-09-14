@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performHiltonPriceSearch,hiltonPriceURLMatches} from '../src/hotel/price-flow.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
-import {priceResultMatchesRequest,type HiltonPriceRequest} from '../src/hotel/price-protocol.js';
+import {nativeRequestBound,validHiltonPriceRequest,priceResultMatchesRequest,type HiltonPriceRequest} from '../src/hotel/price-protocol.js';
 const member='1234567890',expected=await hotelAccountProof('a'.repeat(64),member);
 const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'search-prices-v1',expected,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
 function native(code='MIABVHX'){
@@ -129,4 +129,23 @@ test('bounded evidence crosses the proved flow only with matching request length
   const bad=structuredClone(result),entry=bad.hotels[0]!.prices.coverage[1]!;entry.validationEvidence={...evidence,kind:'cancellation',selectedRefundable:[false,false]};assert.equal(priceResultMatchesRequest(bad,request),false);
   entry.validationEvidence={...evidence,kind:'cancellation'};delete entry.validationReason;assert.equal(priceResultMatchesRequest(bad,request),false);
  }
+});
+
+test('corrective points contract failure stops all later properties and requires final proof and cleanup',async()=>{
+ const req:HiltonPriceRequest={...request,scanLimit:3,query:{...request.query,payments:['cash','points','cash_points']}};
+ const mutate=(r:any)=>{r.coverage.push({strategy:'points',status:'unverified',reason:'graphql-errors'},{strategy:'cash_points',status:'unverified'});};
+ for(const [options,status] of [[{},'partial'],[{final:'9999999999'},'identity-mismatch'],[{finalState:'access-denied'},'access-denied'],[{cleanupFails:true},'cleanup-failed']] as const){
+  const f=fixture({...options,catalogCount:3,nativeMutate:mutate}),{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
+  assert.equal(result.status,status);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,1);assert.equal(f.navigation.length,4);assert.equal(cleanupComplete,status!=='cleanup-failed');assert.ok(f.removed.length>=1&&f.removed.every(id=>id===2));
+  if(status==='partial'){assert.equal(result.hotels.length,1);assert.equal(result.hotels[0]!.prices.coverage[2]!.reason,'graphql-errors');assert.equal(priceResultMatchesRequest(result,req),true);}else assert.equal(result.hotels.length,0);
+ }
+});
+test('the shared corrective request bound reduces six-room points-only scans before opening property pages',async()=>{
+ const req:HiltonPriceRequest={...request,scanLimit:30,query:{...request.query,payments:['points'],occupancy:Array.from({length:6},()=>({adults:2,childAges:[]}))}};
+ assert.equal(nativeRequestBound(req.query),14);assert.equal(validHiltonPriceRequest(req),true);
+ assert.equal(nativeRequestBound({...req.query,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]})),payments:['cash','points','cash_points']}),59);
+ assert.equal(nativeRequestBound({...req.query,payments:['cash_points']}),14,'mixed-only uses baseline plus mixed, not a points correction');
+ const f=fixture({catalogCount:12,nativeMutate(r){r.quotes=[];r.coverage=[{strategy:'points',status:'unverified'}];r.requestCount=14;}}),{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
+ assert.equal(result.plannedHotels,8);assert.equal(result.hotels.length,8);assert.equal(result.requestCount,112);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,8);assert.equal(priceResultMatchesRequest(result,req),true);assert.equal(cleanupComplete,true);
+ assert.equal(priceResultMatchesRequest({...result,plannedHotels:9},req),false);
 });

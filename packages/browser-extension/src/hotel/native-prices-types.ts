@@ -95,7 +95,7 @@ export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativ
  for(const entry of value.coverage){
   if(!object(entry)||!exact(entry,['strategy','status'],['reason','validationReason','validationEvidence'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
   if(Object.hasOwn(entry,'reason')&&Object.hasOwn(entry,'validationReason'))return false;
-  if(Object.hasOwn(entry,'reason')&&(entry.strategy!=='cash_points'||entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||value.quotes.length===0||!hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))return false;
+  if(Object.hasOwn(entry,'reason')&&(!['points','cash_points'].includes(entry.strategy)||entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||value.quotes.length===0||!hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))return false;
   if(Object.hasOwn(entry,'validationReason')&&(entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||!hiltonNativeValidationReasons.includes(entry.validationReason as HiltonNativeValidationReason)||entry.validationReason==='base-award-unverified'&&entry.strategy!=='cash_points'))return false;
   if(Object.hasOwn(entry,'validationEvidence')&&(entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||!validValidationEvidence(entry.validationEvidence,entry.validationReason,entry.strategy,expected?.occupancy.length)))return false;
   seen.add(entry.strategy);
