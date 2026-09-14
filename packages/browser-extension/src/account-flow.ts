@@ -1,7 +1,9 @@
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
 import {accountPage,airlineIdentity,unitedAccountMenu,deltaLoginEntryUnavailable,type PageAction,type PageState,type PageInspection} from './account-page.js';
 import {diagnoseUnitedSummary,observeUnitedSummary,unitedAccountSummaryIdentity} from './united-account-summary.js';
-import {matchesAccount,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
+import {classifyAccountProofs,type AccountProof,type AccountDiagnostic,type AccountObservation,type FormShape,type LastPageState,type AccountFailure,type AccountStage,type AccountRequest,type AccountResult,type LegacyAccountResult,type AccountRecoveryMetadata,type AccountCheck,type LoginCredential} from './account-protocol.js';
+class AccountProofConflictError extends Error {readonly reason='binding-conflict';constructor(){super('binding-conflict');}}
+const accountFailure=(error:unknown):AccountFailure=>error instanceof AccountTabError||error instanceof AccountProofConflictError?error.reason:'injection-failed';
 export interface AccountDriver {
  observeIdentity?():Promise<{state:'authenticated';identity:string}|{state:'signed-out'|'unavailable'}>;
  recoveryEntryUnavailable?():Promise<boolean>;
@@ -27,6 +29,7 @@ function recoveryMetadata(progress:RecoveryProgress,cleanup:AccountRecoveryMetad
 async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'diagnose'}>,driver:AccountDriver,signal:AbortSignal,timeout:number,observeDeltaSession:boolean,progress:RecoveryProgress):Promise<AccountResult> {
  const observingSession=observeDeltaSession&&request.source==='delta'&&request.action==='check';
  const routed=request.action==='recover'&&request.humanPolicy!==undefined;
+ const secondaryExpected=request.action==='manual'?undefined:request.secondaryExpected;
  let stage:AccountStage='session',passwordAttempted=false,lastPageState:LastPageState='unobserved';
  const measured=(result:LegacyAccountResult):AccountResult=>routed?{...result,...recoveryMetadata(progress)}:result;
  const fail=(status:AccountFailure):AccountResult=>measured({status,stage,passwordAttempted,lastPageState});
@@ -39,7 +42,7 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
   // No automatic credential action is permitted after the human takes over.
   if(request.action==='recover'){request.credential.username='';request.credential.password='';}
   const after=await driver.verifyWithHuman!(request.expected,()=>{progress.human='incomplete';});
-  if(request.expected&&!await matchesAccount(request.expected,after.identity))return fail('identity-mismatch');
+  if(request.expected){const proof=await classifyAccountProofs(request.expected,secondaryExpected,after.identity);if(proof!=='match')return fail(proof);}
   progress.human='completed';
   return measured({status:'authenticated',identity:after.identity,passwordAttempted});
  };
@@ -56,7 +59,11 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
  try {
   const identity=await driver.identity();
   if(identity.state==='authenticated'){
-   if(request.expected && await matchesAccount(request.expected,identity.identity))return measured({status:'authenticated',identity:identity.identity,passwordAttempted:false});
+   if(request.expected){
+    const proof=await classifyAccountProofs(request.expected,secondaryExpected,identity.identity);
+    if(proof==='match')return measured({status:'authenticated',identity:identity.identity,passwordAttempted:false});
+    if(proof==='binding-conflict')return fail(proof);
+   }
    if(request.action==='check')return fail(request.expected?'identity-mismatch':'account-unbound');
   }
   if(request.action==='manual')return await handoff();
@@ -69,7 +76,7 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
     const restored=await driver.observeIdentity();
     if(restored.state==='authenticated'){
      if(!request.expected)return fail('account-unbound');
-     if(!await matchesAccount(request.expected,restored.identity))return fail('identity-mismatch');
+     const proof=await classifyAccountProofs(request.expected,secondaryExpected,restored.identity);if(proof!=='match')return fail(proof);
      return measured({status:'authenticated',identity:restored.identity,passwordAttempted:false});
     }
     if(restored.state==='signed-out')return fail('signed-out');
@@ -96,6 +103,11 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
     await driver.wait();state=await observe();
     if(stateFailure(state))return await finish(stateFailure(state)!);
     const after=await driver.identity();
+    if(after.state==='authenticated'&&request.expected&&secondaryExpected){
+     const proof=await classifyAccountProofs(request.expected,secondaryExpected,after.identity);
+     if(proof==='binding-conflict')return fail(proof);
+     if(proof==='match')return measured({status:'authenticated',identity:after.identity,passwordAttempted:false});
+    }
     if(after.state==='signed-out' || after.state!=='authenticated' && (state==='identifier'||state==='password'||state==='credentials')){cleared=true;break;}
     // An unavailable dashboard is not evidence of sign-out. Open the observed
     // Sign in control once, then require either a signed-out response or form.
@@ -110,7 +122,7 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
    if(passwordAttempted){
     stage='identity';const after=await driver.identity();
     if(after.state==='authenticated'){
-     if(request.expected&&!await matchesAccount(request.expected,after.identity))return fail('identity-mismatch');
+     if(request.expected){const proof=await classifyAccountProofs(request.expected,secondaryExpected,after.identity);if(proof!=='match')return fail(proof);}
      return measured({status:'authenticated',identity:after.identity,passwordAttempted:true});
     }
    } else if(state==='password'||request.source==='united'&&state==='credentials'){
@@ -157,11 +169,11 @@ async function runAccountFlowTracked(request:Exclude<AccountRequest,{action:'dia
   }
   return await finish('flow-timeout');
  }catch(error){
-  const status=error instanceof AccountTabError?error.reason:'injection-failed';
+  const status=accountFailure(error);
   // Only an explicit routed request may continue an uncertain submission in
   // its existing bound tab. A closed tab cannot be reopened by this driver.
   if(routed&&progress.passwordSubmission==='unknown'&&!signal.aborted){
-   try{return await finish(status);}catch(humanError){return fail(progress.human==='none'?status:humanError instanceof AccountTabError?humanError.reason:'injection-failed');}
+   try{return await finish(status);}catch(humanError){return fail(progress.human==='none'?status:accountFailure(humanError));}
   }
   return fail(status);
  }
@@ -212,7 +224,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
   tab=await AccountTab.open(ownedApi,request.source,signal,summary?undefined:airlineIdentity,summary?'united-summary':'default');
   if(summary){result=await diagnoseUnitedSummary(tab,signal);}
   else if(observeDeltaSession&&request.source==='delta'&&request.action==='check'){
-   result=await checkDeltaSession(tab,request.profile,request.expected,signal,true);
+   result=await checkDeltaSession(tab,request.profile,request.expected,signal,true,request.secondaryExpected);
   }else {
   const owned=tab;let initialIdentityRead=true;
   let rememberedDocument:string|undefined;
@@ -273,13 +285,13 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
       return readAccountIdentity(owned,request.source);
      },
      wait:()=>pause(1000,signal),
-    },signal,15*60*1000,expected??undefined);
+    },signal,15*60*1000,expected??undefined,request.action==='recover'?request.secondaryExpected:undefined);
    }:undefined,
    wait:async()=>{await pause(400,signal);await owned.ready(10000);},
   };
   result=request.action==='diagnose'?await diagnoseAccount(driver,signal):await runAccountFlowTracked(request,driver,signal,45000,false,progress);
   }
- }catch(error){result=failed(error instanceof AccountTabError?error.reason:'injection-failed');}
+ }catch(error){result=failed(accountFailure(error));}
  finally {
   try{await tab?.close();}catch{result=failed('browser-required');}
   if(routed&&(!creationStarted||removalConfirmed))cleanup='confirmed';
@@ -293,7 +305,7 @@ export async function performAccount(request:AccountRequest,api:TabsApi,signal:A
  return routed?{...result,...recoveryMetadata(progress,cleanup)}:result;
 }
 
-export async function waitForHumanVerification(driver:{ready():Promise<boolean>;inspect():Promise<PageState>;identity:AccountDriver['identity'];wait():Promise<void>},signal:AbortSignal,timeout=15*60*1000,expected?:AccountProof):Promise<{state:'authenticated';identity:string}> {
+export async function waitForHumanVerification(driver:{ready():Promise<boolean>;inspect():Promise<PageState>;identity:AccountDriver['identity'];wait():Promise<void>},signal:AbortSignal,timeout=15*60*1000,expected?:AccountProof,secondaryExpected?:AccountProof):Promise<{state:'authenticated';identity:string}> {
  const deadline=Date.now()+timeout;let mismatch=false;
  while(Date.now()<deadline){
   if(signal.aborted)throw new AccountTabError('cancelled');
@@ -304,7 +316,10 @@ export async function waitForHumanVerification(driver:{ready():Promise<boolean>;
      // A human can correct form errors or switch away from a different account.
      if(state!=='credential-rejected'&&state!=='site-error'){
       const identity=await driver.identity();if(identity.state==='authenticated'){
-       if(!expected||await matchesAccount(expected,identity.identity))return identity;
+       if(!expected)return identity;
+       const proof=await classifyAccountProofs(expected,secondaryExpected,identity.identity);
+       if(proof==='match')return identity;
+       if(proof==='binding-conflict')throw new AccountProofConflictError();
        mismatch=true;
       }
      }
@@ -382,9 +397,9 @@ export async function restoreDeltaAccountEntry(owned:AccountTab,identity:Awaited
 
 // Session checks share the same proof observation before and after a search.
 // Firefox observation never turns an empty login shell into credential permission.
-export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false):Promise<AccountResult> {
+export async function checkDeltaSession(owned:AccountTab,profile:string,expected:AccountProof|null,signal:AbortSignal,observeTiming=false,secondaryExpected?:AccountProof):Promise<AccountResult> {
  owned.observeSearchTiming(observeTiming);let loginOpened=false;
- try{return await runAccountFlow({action:'check',source:'delta',profile,expected},{
+ try{return await runAccountFlow({action:'check',source:'delta',profile,expected,...(secondaryExpected?{secondaryExpected}:{})},{
   observeIdentity:()=>owned.run('MAIN',airlineIdentity,'delta','observe'),
   recoveryEntryUnavailable:()=>owned.run('ISOLATED',deltaLoginEntryUnavailable),
   identity:()=>initialAccountIdentity(owned,'delta',signal),

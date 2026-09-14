@@ -11,7 +11,7 @@ export const routedAccountRecoveryCapability='account-routed-recovery-v1' as con
 export type AccountHumanPolicy='allow'|'after-password';
 export type PasswordSubmission=false|true|'unknown';
 export interface AccountRecoveryMetadata {passwordSubmission:PasswordSubmission;cleanup:'confirmed'|'unknown';human:'none'|'completed'|'incomplete'}
-export const accountFailures=['browser-required','verification-required','credential-rejected','credential-field-unusable','site-error','contract-unobserved','network-error','ready-timeout','flow-timeout','injection-failed','permission-required','cancelled','identity-mismatch','signed-out','account-unbound','login-required'] as const;
+export const accountFailures=['browser-required','verification-required','credential-rejected','credential-field-unusable','site-error','contract-unobserved','network-error','ready-timeout','flow-timeout','injection-failed','permission-required','cancelled','identity-mismatch','binding-conflict','signed-out','account-unbound','login-required'] as const;
 export type AccountFailure=typeof accountFailures[number];
 export type AccountStage='browser'|'session'|'sign-out'|'identifier'|'password'|'identity';
 export const pageStates=['signed-in','login-entry','identifier','password','credentials','credential-field-unusable','submitted','verification-required','credential-rejected','site-error','unknown'] as const;
@@ -40,7 +40,7 @@ export type LegacyAccountResult={status:'authenticated';identity:string;password
 export type RoutedAccountResult=LegacyAccountResult & AccountRecoveryMetadata;
 export type AccountResult=LegacyAccountResult|RoutedAccountResult;
 export type AccountCheck={status:'authenticated';verified:true}|{status:AccountFailure;stage:AccountStage;lastPageState:LastPageState;formShape?:FormShape};
-export type AccountRequest=AccountScope & ({action:'recover';credential:LoginCredential;expected:AccountProof|null;humanPolicy?:AccountHumanPolicy}|{action:'check';expected:AccountProof|null}|{action:'manual';expected:AccountProof}|{action:'diagnose'});
+export type AccountRequest=AccountScope & ({action:'recover';credential:LoginCredential;expected:AccountProof|null;humanPolicy?:AccountHumanPolicy;secondaryExpected?:AccountProof}|{action:'check';expected:AccountProof|null;secondaryExpected?:AccountProof}|{action:'manual';expected:AccountProof}|{action:'diagnose'});
 const stages=['browser','session','sign-out','identifier','password','identity'];
 const bounded=(v:unknown,max:number):v is string=>typeof v==='string' && v.trim().length>0 && v.length<=max && !/[\u0000-\u001f\u007f]/.test(v);
 export function validScope(v:Record<string,unknown>):boolean {
@@ -52,7 +52,9 @@ export function validProof(v:unknown):v is AccountProof {
 export function validAccountRequest(v:unknown):v is AccountRequest {
  if(!v || typeof v!=='object')return false;
  const r=v as Record<string,unknown>;
- if(!exactKeys(r,r.action==='recover'?['action','source','profile','credential','expected',...(Object.hasOwn(r,'humanPolicy')?['humanPolicy']:[])]:r.action==='diagnose'?['action','source','profile']:['action','source','profile','expected']) || !validScope(r) || (r.action!=='diagnose'&&r.expected!==null&&!validProof(r.expected)))return false;
+ const secondary=Object.hasOwn(r,'secondaryExpected');
+ if(secondary&&(!(r.action==='check'||r.action==='recover'&&Object.hasOwn(r,'humanPolicy'))||!validProof(r.expected)||!validProof(r.secondaryExpected)))return false;
+ if(!exactKeys(r,[...(r.action==='recover'?['action','source','profile','credential','expected',...(Object.hasOwn(r,'humanPolicy')?['humanPolicy']:[])]:r.action==='diagnose'?['action','source','profile']:['action','source','profile','expected']),...(secondary?['secondaryExpected']:[])]) || !validScope(r) || (r.action!=='diagnose'&&r.expected!==null&&!validProof(r.expected)))return false;
  if(Object.hasOwn(r,'humanPolicy')&&r.humanPolicy!=='allow'&&r.humanPolicy!=='after-password')return false;
  if(r.action==='manual')return validProof(r.expected);
  if(r.action==='check'||r.action==='diagnose')return true;
@@ -96,6 +98,11 @@ export async function matchesAccount(proof:AccountProof,identity:string):Promise
  const digest=[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
  let different=0;for(let i=0;i<64;i++)different|=digest.charCodeAt(i)^proof.identityDigest.charCodeAt(i);
  return different===0;
+}
+export async function classifyAccountProofs(primary:AccountProof,secondary:AccountProof|undefined,identity:string):Promise<'match'|'identity-mismatch'|'binding-conflict'> {
+ const [first,second]=await Promise.all([matchesAccount(primary,identity),secondary===undefined?undefined:matchesAccount(secondary,identity)]);
+ if(second===undefined)return first?'match':'identity-mismatch';
+ return first&&second?'match':first||second?'binding-conflict':'identity-mismatch';
 }
 
 function validPageState(v:unknown):v is LastPageState{return v==='unobserved'||pageStates.includes(v as PageState);}
