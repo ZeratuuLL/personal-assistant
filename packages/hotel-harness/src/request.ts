@@ -35,7 +35,7 @@ export function validateQuery(query:HotelQuery):void {
 // The existing native IHG request and parser prove only this occupancy and USD.
 // Guard at the service boundary, before recovery, locking, caches or browser work.
 export function assertProviderQuerySupported(query:HotelQuery):void {
- if(!query.payments.some(payment=>payment==='cash'||payment==='points'))throw new HotelError('PAYMENT_UNSUPPORTED','mixed-payment-unimplemented');
+ if(query.source!=='ihg'&&!query.payments.some(payment=>payment==='cash'||payment==='points'))throw new HotelError('PAYMENT_UNSUPPORTED','mixed-payment-unimplemented');
  if(query.source==='ihg'){
   if(query.occupancy.length!==1||query.occupancy[0]!.childAges.length||query.occupancy[0]!.adults>4)throw new HotelError('OCCUPANCY_UNSUPPORTED','ihg-one-room-only');
   if(query.currency!=='USD')throw new HotelError('CURRENCY_UNSUPPORTED','ihg-currency-selection-unverified');

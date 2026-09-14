@@ -39,7 +39,7 @@ export function validateOffer(offer:HotelOffer,query:HotelQuery):void {
  if(offer.points&&(offer.points.program!==loyaltyPrograms[query.source]||!Number.isSafeInteger(offer.points.amount)||offer.points.amount<0))changed();
 }
 export function normalizeHotelOffers(query:HotelQuery,hotel:HotelOption,criteria:SearchCriteria={}):HotelOffer[] {
- validateRooms(hotel.rooms??[]);
+ validateRooms(hotel.rooms??[],query.currency,query);
  const result:HotelOffer[]=[];
  for(const room of hotel.rooms??[]){
   if(room.currency!==query.currency)throw new HotelError('SITE_CHANGED','quote-currency');
@@ -59,6 +59,14 @@ export function normalizeHotelOffers(query:HotelQuery,hotel:HotelOption,criteria
     cash:{currency:query.currency,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:quote.feeInformation}};
    validateOffer(offer,query);offer.eligibility=offerEligibility(offer,criteria);result.push(offer);
   }
+  if(query.payments.includes('cash_points'))for(const quote of room.cashPoints??[]){
+   if(query.source!=='ihg'||!fullStay)throw new HotelError('SITE_CHANGED','mixed-scope');
+   const offer:HotelOffer={...common,id:JSON.stringify([hotel.code,room.code,'cash_points',quote.rateCode,quote.depositId]),payment:'cash_points',rateCode:quote.rateCode,rateName:quote.rateName,productLabel:quote.productLabel,scope:scope(true),
+    cancellation:{description:quote.pointsRefundRules,deadline:quote.cancellationDeadline},points:{program:loyaltyPrograms.ihg,amount:quote.totalPoints},
+    cash:{currency:quote.currency,amount:quote.totalCash,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:quote.feeInformation},
+    mixed:{mechanism:'Purchase IHG One Rewards points for a Reward Night',cashRefundRules:quote.cashRefundRules,pointsRefundRules:quote.pointsRefundRules,splitCoverage:'one-of-multiple',depositId:quote.depositId,purchaseConsent:quote.consent,pointsPurchased:quote.totalPointsPurchased,pointsRedeemed:quote.totalPointsRedeemed,reservationRefundable:quote.reservationRefundable,cashPurchaseRefundable:false}};
+   validateOffer(offer,query);offer.eligibility=offerEligibility(offer,criteria);result.push(offer);
+  }
  }
  return result;
 }
@@ -66,7 +74,15 @@ export function paymentCoverage(query:HotelQuery,hotel:HotelOption):PaymentCover
  const coverage={} as PaymentCoverage;
  for(const payment of ['cash','points','cash_points'] as const){
   if(!query.payments.includes(payment))coverage[payment]={status:'not-requested'};
-  else if(payment==='cash_points')coverage[payment]={status:'unsupported',detail:'Native mixed-payment offers are not implemented; separate cash and points rates are not combinations.'};
+  else if(payment==='cash_points'){
+   if(query.source!=='ihg'){coverage[payment]={status:'unsupported',detail:'Native mixed-payment offers are not implemented for this provider.'};continue;}
+   const failed=(hotel.rooms??[]).filter(room=>room.cashPointsCoverage?.status==='error');
+   const available=hotel.offers?.some(offer=>offer.payment==='cash_points');
+   const uncertain=(hotel.rooms??[]).some(room=>!room.cashPointsCoverage||room.cashPointsCoverage.status==='unverified'||room.cashPointsCoverage.status==='available'&&room.cashPointsCoverage.detail);
+   coverage[payment]={status:available?'available':failed.length||hotel.roomsError?'error':'unverified',failureCount:failed.length||(hotel.roomsError?1:undefined),
+    detail:failed.length?`${failed.length} room mixed capture(s) failed. ${failed[0]!.name}: ${failed[0]!.cashPointsCoverage!.detail}`:
+     hotel.roomsError??(!available||uncertain?'Some mixed-payment availability remains unverified; pure-points availability does not establish mixed availability.':undefined)};
+  }
   else if(hotel.offers?.some(offer=>offer.payment===payment))coverage[payment]={status:'available'};
   else if(hotel.roomsError||payment==='points'&&hotel.pointsError)coverage[payment]={status:'error',detail:hotel.roomsError??hotel.pointsError};
   else if(payment==='points'&&hotel.pointsChecked)coverage[payment]={status:'checked-unavailable'};
@@ -78,8 +94,10 @@ export function aggregatePaymentCoverage(query:HotelQuery,hotels:HotelOption[]):
  const coverage={} as PaymentCoverage;
  for(const payment of ['cash','points','cash_points'] as const){
   const statuses=hotels.map(hotel=>hotel.paymentCoverage?.[payment].status??'unverified');
-  const status=!query.payments.includes(payment)?'not-requested':payment==='cash_points'?'unsupported':statuses.includes('available')?'available':statuses.includes('error')?'error':statuses.length&&statuses.every(status=>status==='checked-unavailable')?'checked-unavailable':'unverified';
-  coverage[payment]={status,detail:statuses.includes('error')&&status==='available'?'Some hotels failed; available quotes cover only successful reads.':undefined};
+  const status=!query.payments.includes(payment)?'not-requested':payment==='cash_points'&&query.source!=='ihg'?'unsupported':statuses.includes('available')?'available':statuses.includes('error')?'error':statuses.length&&statuses.every(status=>status==='checked-unavailable')?'checked-unavailable':'unverified';
+  const failureCount=hotels.reduce((sum,hotel)=>sum+(hotel.paymentCoverage?.[payment].failureCount??(hotel.paymentCoverage?.[payment].status==='error'?1:0)),0);
+  const detail=hotels.find(hotel=>hotel.paymentCoverage?.[payment].failureCount)?.paymentCoverage?.[payment].detail??hotels.find(hotel=>hotel.paymentCoverage?.[payment].detail)?.paymentCoverage?.[payment].detail;
+  coverage[payment]={status,failureCount:failureCount||undefined,detail:failureCount&&status==='available'?`Partial failure: ${failureCount} capture(s) failed; available quotes cover only successful reads. ${detail??''}`:detail};
  }
  return coverage;
 }
@@ -127,13 +145,26 @@ function renderOfferFees(offer:HotelOffer):string[]{
   for(const rule of charge.rules){const key=feeKey(rule);represented.add(key);if(rules.has(key))continue;rules.add(key);lines.push('Rule: '+renderFeeRule(rule));}
  }
  for(const fee of cash.feeInformation){const key=feeKey(fee);if(represented.has(key))continue;represented.add(key);
-  lines.push(`Hotel fee information${offer.payment==='points'?' (reward applicability unverified)':''}: ${renderFeeRule(fee)}`);
+  lines.push(`Hotel fee information${offer.payment==='points'||offer.payment==='cash_points'?' (reward applicability unverified)':''}: ${renderFeeRule(fee)}`);
  }
  return lines;
 }
-export function renderOffer(offer:HotelOffer,indent=''):string {
- const cash=offer.cash?.total!==undefined?`${offer.cash.currency} ${offer.cash.total.toFixed(2)} total with taxes/fees`:offer.cash?.amount!==undefined?`${offer.cash.currency} ${offer.cash.amount.toFixed(2)} as quoted; final total unverified`:offer.cash?'additional cash charges unverified':'';
+export function renderOffer(offer:HotelOffer,indent='',includeMixedRules=true):string {
+ const cash=offer.payment==='cash_points'&&offer.cash?.amount!==undefined?`${offer.cash.currency} ${offer.cash.amount.toFixed(2)} cash purchase; additional reward-stay cash fees unverified`:offer.cash?.total!==undefined?`${offer.cash.currency} ${offer.cash.total.toFixed(2)} total with taxes/fees`:offer.cash?.amount!==undefined?`${offer.cash.currency} ${offer.cash.amount.toFixed(2)} as quoted; final total unverified`:offer.cash?'additional cash charges unverified':'';
  const points=offer.points?`${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points`:'';
- const summary=`${offer.rooms.map(room=>room.name).join(' + ')} | ${offer.payment} | ${[points,cash].filter(Boolean).join(' + ')} | ${offer.cancellation.refundable===true?'refundable':offer.cancellation.refundable===false?'non-refundable':'cancellation unverified'} | ${offer.rateName}${offer.cancellation.deadline?' | cancel by '+offer.cancellation.deadline:''}${offer.mixed?' | '+offer.mixed.mechanism+'; '+offer.mixed.splitCoverage+'; cash: '+offer.mixed.cashRefundRules+'; points: '+offer.mixed.pointsRefundRules:''}`;
+ const cancellation=offer.payment==='cash_points'?`reservation cancellation: ${offer.mixed?.reservationRefundable===true?'refundable subject to terms':offer.mixed?.reservationRefundable===false?'non-refundable':'see provider terms'}${offer.mixed?.cashPurchaseRefundable===false?'; cash purchase non-refundable':''}`:
+  offer.cancellation.refundable===true?'refundable':offer.cancellation.refundable===false?'non-refundable':'cancellation unverified';
+ const mixed=offer.mixed?' | '+offer.productLabel+'; '+offer.mixed.mechanism+'; '+offer.mixed.splitCoverage+(includeMixedRules?'; cash: '+offer.mixed.cashRefundRules+'; points: '+offer.mixed.pointsRefundRules:'; refund terms as above for this room/rate'):'';
+ const summary=`${offer.rooms.map(room=>room.name).join(' + ')} | ${offer.payment} | ${[points,cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline?' | cancel by '+offer.cancellation.deadline:''}${mixed}`;
  return [indent+summary,...renderOfferFees(offer).map(line=>indent+'  '+line)].join('\n');
+}
+
+// Repeated native splits share refund terms. Show those terms once per quoted
+// room/rate while retaining the cash-purchase warning on every alternative.
+export function renderOffers(offers:HotelOffer[],indent=''):string[]{
+ const seen=new Set<string>();
+ return offers.map(offer=>{
+  const key=offer.mixed?JSON.stringify([offer.rooms,offer.rateCode,offer.mixed.cashRefundRules,offer.mixed.pointsRefundRules]):undefined;
+  const text=renderOffer(offer,indent,key===undefined||!seen.has(key));if(key!==undefined)seen.add(key);return text;
+ });
 }

@@ -1,7 +1,7 @@
 import {HotelError} from './errors.js';
 import {searchHotels,hotelJSON,filterHotels} from './search.js';
 import {comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery} from './request.js';
-import {renderOffer} from './offers.js';
+import {renderOffers} from './offers.js';
 import type {HotelQuery,HotelResult,SearchCriteria,StaySelection} from './types.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
@@ -40,12 +40,12 @@ export function renderComparison(result:HotelComparisonResult):string {
   const found=outcome.result,scan=found.scan;
   lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt}${scan?` | ${scan.candidateHotels} candidates / ${scan.scannedHotels} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`:''}`);
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
-  if(found.paymentCoverage)lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}`).join('; '));
+  if(found.paymentCoverage)lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
   const projected=hotelJSON(found,result.request.criteria);
   const hotels=filterHotels(found,result.request.criteria??{});
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
-   for(const offer of hotel.offers??[])lines.push(renderOffer(offer,'    '));
+   lines.push(...renderOffers(hotel.offers??[],'    '));
    if(hotel.roomLink)lines.push('    '+hotel.roomLink);
   }
   if(!hotels.length)lines.push('No verified offers meet the criteria within the priced set.');

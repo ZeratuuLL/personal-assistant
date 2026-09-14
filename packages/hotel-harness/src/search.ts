@@ -15,9 +15,10 @@ import {HotelError, Sessions, launchBrowser, closeBrowser, requireCleanSession, 
 import {validateQuery,validateCriteria,assertProviderQuerySupported,occupancyLabel} from './request.js';
 export {validateQuery} from './request.js';
 import {hasHotelConnection} from './browser-connection.js';
-import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,rankHotels,rankEligibleOffers,projectOffers,renderOffer} from './offers.js';
+import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,rankHotels,rankEligibleOffers,projectOffers,renderOffers} from './offers.js';
 
-const parserVersion=7;
+const parserVersion=8;
+export const roomCacheVersion=7;
 // Authentication adapters and observed navigation do not establish rate retrieval.
 // Keep search capability explicit at this service boundary until a provider has a
 // working dated-result/room parser; incomplete providers must not recover login.
@@ -95,8 +96,8 @@ async function searchHotelsOnce(query:HotelQuery,options:SearchCriteria&{headed?
     if(!options.refresh && fs.existsSync(file)){
       const saved=readCachedJSON(file);
       const age=Date.now()-Date.parse(saved?.capturedAt);
-      if(saved?.version===6 && typeof saved.pointsChecked==='boolean' && saved.code===hotel.code && saved.key===cacheKey(query,provenance) && age>=0 && age<15*60000 && Array.isArray(saved.rooms)){
-        try{validateRooms(saved.rooms,query.currency);}catch{if(hotel.availability==='OPEN')pending.push(hotel);continue;}
+      if(saved?.version===roomCacheVersion && typeof saved.pointsChecked==='boolean' && saved.code===hotel.code && saved.key===cacheKey(query,provenance) && age>=0 && age<15*60000 && Array.isArray(saved.rooms)){
+        try{validateRooms(saved.rooms,query.currency,query);}catch{if(hotel.availability==='OPEN')pending.push(hotel);continue;}
         hotel.rooms=saved.rooms;hotel.pointsChecked=saved.pointsChecked;hotel.pointsError=saved.pointsError;hotel.roomsCoverage=saved.coverage;hotel.roomsCapturedAt=saved.capturedAt;hotel.roomsCached=true;continue;
       }
     }
@@ -116,7 +117,7 @@ async function searchHotelsOnce(query:HotelQuery,options:SearchCriteria&{headed?
         try{
           await verifyHotelAccount(page,directory,query.profile,provenance,query.source);
           const loaded=await provider.loadRooms(page,query,hotel,result.resolvedDestination??query.destination);
-          validateRooms(loaded.rooms,query.currency);
+          validateRooms(loaded.rooms,query.currency,query);
           if(typeof loaded.pointsChecked!=='boolean')throw new HotelError('SITE_CHANGED','points-coverage');
           await verifyHotelAccount(page,directory,query.profile,provenance,query.source);
           hotel.rooms=loaded.rooms;hotel.pointsChecked=loaded.pointsChecked;hotel.pointsError=loaded.pointsError;
@@ -124,7 +125,7 @@ async function searchHotelsOnce(query:HotelQuery,options:SearchCriteria&{headed?
           hotel.roomsCapturedAt=new Date().toISOString();hotel.roomsCached=false;
           const file=roomFile(hotel.code);fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
           const temporary=file+'.'+randomUUID();
-          try{fs.writeFileSync(temporary,JSON.stringify({version:6,key:cacheKey(query,provenance),code:hotel.code,capturedAt:hotel.roomsCapturedAt,rooms:hotel.rooms,pointsChecked:hotel.pointsChecked,pointsError:hotel.pointsError,coverage:hotel.roomsCoverage}),{mode:0o600,flag:'wx'});fs.renameSync(temporary,file);}
+          try{fs.writeFileSync(temporary,JSON.stringify({version:roomCacheVersion,key:cacheKey(query,provenance),code:hotel.code,capturedAt:hotel.roomsCapturedAt,rooms:hotel.rooms,pointsChecked:hotel.pointsChecked,pointsError:hotel.pointsError,coverage:hotel.roomsCoverage}),{mode:0o600,flag:'wx'});fs.renameSync(temporary,file);}
           finally{if(fs.existsSync(temporary))fs.unlinkSync(temporary);}
         }catch(error){if(error instanceof HotelError && ['ACCESS_DENIED','SIGNED_OUT','SESSION_UNKNOWN','IDENTITY_MISMATCH','PROFILE_MISMATCH'].includes(error.code))throw error;hotel.roomsError=error instanceof HotelError?error.code:'ROOMS_UNVERIFIED';}
       }
@@ -138,7 +139,7 @@ async function searchHotelsOnce(query:HotelQuery,options:SearchCriteria&{headed?
   }
   result.scan={candidateHotels:candidates.length,scannedHotels:selected.filter(hotel=>hotel.scanned).length,
     pricedHotels:selected.filter(hotel=>hotel.offers?.length).length,eligibleHotels:selected.filter(hotel=>hotel.offers?.some(offer=>offer.eligibility==='eligible')).length,
-    scanLimit:options.scanLimit??10,truncated:candidates.length>selected.length,ranking:query.payments.length===1&&query.payments[0]==='points'?'points within one loyalty program':'cash total within priced set',
+    scanLimit:options.scanLimit??10,truncated:candidates.length>selected.length,ranking:query.payments.includes('cash')?'cash total within priced set':query.payments.length===1&&query.payments[0]==='points'?'points within one loyalty program':'native payment alternatives; no price ranking',
     budgetUnverifiedOffers:selected.reduce((sum,hotel)=>sum+(hotel.offers??[]).filter(offer=>offer.eligibility==='budget-unverified').length,0)};
   result.paymentCoverage=aggregatePaymentCoverage(query,selected);
   result.coverage+=` Room-only quotes: ${result.scan.candidateHotels} candidates, ${result.scan.scannedHotels} scanned, ${result.scan.pricedHotels} priced. ${result.scan.truncated?'Scan limit reached; other hotels were not priced. ':''}Ranking covers only the priced set; no global cheapest claim. ${result.scan.budgetUnverifiedOffers} offers could not verify the supplied budgets. Prices can change before booking.`;
@@ -177,7 +178,7 @@ export function renderHotels(result: HotelResult, filters: {name?:string;brand?:
   if(result.scan){
     for(const hotel of rows){
       lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`);
-      for(const offer of projectHotel(hotel,result.query,filters.roomLimit??3).offers)lines.push(renderOffer(offer,'  '));
+      lines.push(...renderOffers(projectHotel(hotel,result.query,filters.roomLimit??3).offers,'  '));
       if(hotel.roomsCoverage)lines.push(hotel.roomsCoverage);
       if(hotel.roomLink)lines.push(hotel.roomLink);
     }

@@ -53,7 +53,7 @@ test('points budgets retain exact program units; mixed components and refund mec
 });
 test('payment coverage distinguishes available, unavailable, unsupported, error, unverified and not requested',()=>{
  const q={...query,payments:['cash','points','cash_points'] as HotelQuery['payments']},property=hotel();property.offers=normalizeHotelOffers(q,property);
- assert.equal(paymentCoverage(q,property).cash.status,'available');assert.equal(paymentCoverage(q,property).cash_points.status,'unsupported');
+ assert.equal(paymentCoverage(q,property).cash.status,'available');assert.equal(paymentCoverage(q,property).cash_points.status,'unverified');
  assert.equal(paymentCoverage({...q,payments:['cash']},property).points.status,'not-requested');
  property.offers=[];assert.equal(paymentCoverage(q,property).points.status,'checked-unavailable');
  property.pointsChecked=false;assert.equal(paymentCoverage(q,property).points.status,'unverified');

@@ -13,7 +13,7 @@ interface FixtureResult {
  events:string[]; openBrowsers:number; openPages:number; credentialCalls:number; recoveryCalls:number; browserLaunches:number; accountReads:number; profileEnsures:number; connectionReads:number;
 }
 
-async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false,source:'ihg'|'hilton'|'marriott'=extension?'hilton':'ihg'):Promise<FixtureResult>{
+async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false,source:'ihg'|'hilton'|'marriott'=extension?'hilton':'ihg',cacheChange=''):Promise<FixtureResult>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-room-account-check-'));
  try{
   const entry=path.resolve('packages/hotel-harness/src/search.ts');
@@ -22,7 +22,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
   const outfile=path.join(root,'search-fixture.mjs');
   const fixtures:Record<string,string>={
    'hotel-fixture-state':`
-    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',scan:process.argv[4]==='scan',extension:process.argv[5]==='extension',source:process.argv[6],events:[],openBrowsers:0,openPages:0,credentialCalls:0,recoveryCalls:0,browserLaunches:0,accountReads:0,profileEnsures:0,connectionReads:0};
+    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',scan:process.argv[4]==='scan',extension:process.argv[5]==='extension',source:process.argv[6],cacheChange:process.argv[7],events:[],openBrowsers:0,openPages:0,credentialCalls:0,recoveryCalls:0,browserLaunches:0,accountReads:0,profileEnsures:0,connectionReads:0};
     export const provenance='synthetic-account-provenance';
     export const rooms=[{code:'KING',name:'Synthetic verified King room',description:'Room only',currency:'USD',cashRefundable:{
      currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightlyWithFees:120,averageNightlyWithTaxes:140,stayTotalWithTaxes:280,
@@ -95,7 +95,22 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
    if(state.source!=='ihg'){let blocked;try{await searchHotels(query);}catch(error){blocked={code:error.code,step:error.step};}process.stdout.write(JSON.stringify({blocked,events:state.events,credentialCalls:state.credentialCalls,openBrowsers:state.openBrowsers,recoveryCalls:state.recoveryCalls,browserLaunches:state.browserLaunches,accountReads:state.accountReads,profileEnsures:state.profileEnsures,connectionReads:state.connectionReads}));}
    else {
    const result=await searchHotels(query,{refresh:true,background:true,limit:1,...(state.scan?{scanLimit:2,budgets:{cash:{max:500}}}:{})});
-   const expanded=state.scan?await searchHotels(query,{background:true,limit:1,scanLimit:3,budgets:{cash:{max:250}}}):undefined;
+   if(state.cacheChange){
+    const cacheDirectory=path.join(state.root,'ihg','fixture','.hotel-cache','room-cache');
+    const file=path.join(cacheDirectory,fs.readdirSync(cacheDirectory)[0]);const saved=JSON.parse(fs.readFileSync(file,'utf8'));
+    if(state.cacheChange==='old-version')saved.version=6;
+    else {
+     const arrival=state.cacheChange==='shifted-mixed-dates'?new Date(Date.parse(checkIn)+3*86400000).toISOString().slice(0,10):checkIn;
+     const daily=[arrival,new Date(Date.parse(arrival)+86400000).toISOString().slice(0,10)].map(stayDate=>({stayDate,points:5000}));
+     saved.rooms[0].cashPoints=[{rateCode:'REWARD',rateName:'Reward Nights',depositId:'SPLIT1',rewardOfferIndex:1,productLabel:'Points + Cash',currency:'USD',
+      totalPoints:10000,averageDailyPoints:5000,daily,totalCash:50,averageDailyCash:25,totalPointsPurchased:10000,totalPointsRedeemed:20000,
+      redemption:{totalPoints:20000,averageDailyPoints:10000,daily:daily.map(day=>({...day,points:10000}))},consent:'Native purchase consent data',cashRefundRules:'Cash purchase is non-refundable',pointsRefundRules:'Points return on eligible cancellation',additionalCashCharges:'unverified',
+      feeInformation:state.cacheChange==='malformed-mixed-fees'?[{name:'Resort fee',values:null}]:[]}];
+     saved.rooms[0].cashPointsCoverage={status:'available'};
+    }
+    fs.writeFileSync(file,JSON.stringify(saved));
+   }
+   const expanded=state.scan?await searchHotels(query,{background:true,limit:1,scanLimit:3,budgets:{cash:{max:250}}}):state.cacheChange?await searchHotels(query,{background:true,limit:1}):undefined;
    const directory=path.join(state.root,'ihg','fixture','.hotel-cache','room-cache');
    const roomCacheFiles=fs.existsSync(directory)?fs.readdirSync(directory):[];
    const cached=roomCacheFiles.length?JSON.parse(fs.readFileSync(path.join(directory,roomCacheFiles[0]),'utf8')):undefined;
@@ -115,7 +130,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
      'export const chromium={launch(){throw new Error("Unexpected browser");},launchPersistentContext(){throw new Error("Unexpected browser");}};':fixtures[args.path]!,loader:'js'}));
    },
   }]});
-  const child=spawnSync(process.execPath,[outfile,root,failPostCheck?'fail':'success',scan?'scan':'single',extension?'extension':'managed',source],{encoding:'utf8',timeout:10000});
+  const child=spawnSync(process.execPath,[outfile,root,failPostCheck?'fail':'success',scan?'scan':'single',extension?'extension':'managed',source,cacheChange],{encoding:'utf8',timeout:10000});
   assert.equal(child.error,undefined);assert.equal(child.status,0,child.stderr);assert.equal(child.stderr,'');
   return JSON.parse(child.stdout) as FixtureResult;
  }finally{fs.rmSync(root,{recursive:true,force:true});}
@@ -190,4 +205,15 @@ for(const source of ['hilton','marriott'] as const)test(`${source} unfinished se
  assert.equal(output.recoveryCalls,0);assert.equal(output.credentialCalls,0);
  assert.equal(output.browserLaunches,0);assert.equal(output.openBrowsers,0);
  assert.equal(output.accountReads,0);assert.equal(output.profileEnsures,0);assert.equal(output.connectionReads,0);
+});
+
+
+for(const cacheChange of ['old-version','malformed-mixed-fees','shifted-mixed-dates'])test(`room cache ${cacheChange} is rejected and refetched before rendering`,async()=>{
+ const output=await runSearchFixture(false,false,false,'ihg',cacheChange);
+ assert.equal(output.events.filter(event=>event==='hotel-search').length,1,'valid summary cache remains reusable');
+ assert.equal(output.events.filter(event=>event==='room-loaded').length,2,'incompatible or invalid room cache must trigger a fresh room read');
+ assert.equal(output.expanded?.cached,true);assert.equal(output.expanded?.hotels[0]?.roomsCached,false);
+ assert.equal(output.expanded?.hotels[0]?.rooms?.[0]?.cashPoints,undefined);
+ assert.equal(output.expanded?.hotels[0]?.rooms?.[0]?.cashRefundable?.stayTotalWithTaxes,280);
+ assert.equal(output.openBrowsers,0);assert.equal(output.openPages,0);assert.equal(output.credentialCalls,0);
 });
