@@ -1,6 +1,6 @@
-# GWP-5: official Google libraries with source/profile isolation
+# GWP-5.1: official Google libraries with source/profile isolation
 
-Revision: GWP-5, agreed for implementation on 2026-09-14; authenticated live acceptance pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
+Revision: GWP-5.1, agreed for implementation on 2026-09-14; authenticated Gmail and Calendar reads verified, bounded native credential helper implementation pending. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
 
 ## Objective, scope, constraints
 
@@ -138,7 +138,7 @@ Codex and Claude Code explicitly aligned GWP-5 after exchanging proposals and tw
 
 Resolved critiques: generated resource methods plus real SDK execute instead of a path-string adapter; support safe long-GET override after actual pinned-SDK reproduction; typed scheduling capabilities with a narrow compatibility shim and all local Gmail/Calendar schemas; Chrome preference with portable fallback; status reads metadata only; secure backend selection and filtered refresh material; preserved v1 bindings with explicit reauthorization; fresh scope proof and verified refresh rotation; one token-endpoint request gate; 20-minute callback window followed by separate 120-second verification; explicit legacy sendUpdates and restricted auth delegation. Google official Node auth source confirmed the existing Bearer-header/empty-body POST tokeninfo shape.
 
-Prior GWP-4 code-review verdicts apply only to their recorded commits; they do not cover the new OAuth/SDK implementation. Fresh Claude code review and consumer acceptance are required for GWP-5. No authenticated Gmail/Calendar success, second-account live isolation or live Calendar mutation has yet been established.
+Prior GWP-4 code-review verdicts apply only to their recorded commits; they do not cover the new OAuth/SDK implementation. GWP-5 review and consumer results are recorded below. Second-account live isolation and live Calendar mutation remain unverified.
 
 ## GWP-5 implementation and validation progress
 
@@ -165,13 +165,50 @@ independent primary-calendar list for September 14 inclusive to September 21
 exclusive, same timezone and limit, returned the same actionable fallback. Both
 commands first needed device execution permission after sandbox uv-cache denial;
 the identical permitted retries reached the real tool response. No consent, message
-body, event retrieval or mutation occurred in this consumer run. After human
-consent, repeat those same commands. Live authenticated reads, edits/creation and
-second-account isolation remain unverified.
+body, event retrieval or mutation occurred in this initial consumer run.
 
-Independent Claude code review is pending. One explicit review question concerns
-synchronous native Keychain calls: network/consent deadlines are enforced and
-native calls have surrounding deadline checks, but an OS credential prompt cannot
-currently be interrupted by the Python deadline. Resolve this against the bounded
-operation contract before treating the migration as complete; do not silently
-claim an absolute bound while that limitation remains.
+Human consent subsequently completed through external Chrome. The callback,
+official token exchange, scope and account verification, Keychain save, and v2
+promotion succeeded at code head `4a9d5d9b2494722d26b0f8cab5bbc8a1c9065d23`.
+The normal login command exited 0 with established/verified status. The fresh
+consumer repeated both exact read commands: Gmail exited 0 with zero matching
+messages and complete coverage; Calendar exited 0 with 11 events and complete
+coverage, including timed, all-day, and recurring-instance results. Concurrent
+calls correctly returned actionable `BUSY`; the identical sequential retry passed.
+
+To cover the empty-search gap, the same consumer searched the same Gmail interval
+without a keyword and with limit 1. It returned one message and disclosed partial
+coverage with continuation. Ordinary `gmail read` and `gmail thread` calls using
+the returned identifiers both exited 0 with readable decoded non-Latin text; the
+thread contained one message and disclosed complete coverage and whole-thread
+scope. Private contents and identifiers are omitted from this tracked record.
+Live edits/creation and second-account isolation remain unverified.
+
+Independent Claude Code reviewed head
+`4a9d5d9b2494722d26b0f8cab5bbc8a1c9065d23` against GWP-5. One finding remains:
+synchronous native Keychain calls can exceed the operation deadline while an OS
+credential prompt waits. No other blocking findings were reported. The proposed
+spec carve-out and daemon-thread workaround were rejected in joint discussion;
+a bounded helper preserves the existing contract and avoids an abandoned native
+write. This affected design is being aligned as GWP-5.1 before implementation.
+The final review must cover the corrected commit and spec. No PR has been created.
+
+## GWP-5.1: bounded native credential operations
+
+Revision GWP-5.1, agreed on 2026-09-14. All GWP-5 behavior remains unchanged except the following implementation refinement. It resolves the confirmed native-Keychain deadline gap without weakening the 120-second operation budget. Both Codex and Claude explicitly aligned this identified addendum before implementation.
+
+CredentialStore production read/write/delete use a small repository-owned Python helper running the same pinned keyring and locked Python runtime. The helper performs exactly one validated operation with the explicitly selected secure OS backend and exits. This introduces no external CLI/product and does not replace Google auth/API libraries. Status/list never spawn it. Tests may inject fake backend/runner; no production helper/backend override flag.
+
+The parent supplies source-scoped profile and random generation plus the operation through bounded private stdin JSON; write payloads carry only validated refresh material. Read payloads return through bounded private stdout JSON. No secret or token appears in argv, environment, disk, logs, tracebacks or user errors. The helper validates the protocol and known application service namespace again; callers cannot select arbitrary Keychain services. Use an isolated interpreter/import path and controlled environment without PYTHONPATH/PYTHONHOME, keyring/backend, ADC/token or auth-debug overrides. Preserve only OS runtime and secure-store connection settings needed by the approved backend. Do not use keyring discovery or a plaintext fallback.
+
+All helper startup, I/O, wait and cleanup share the caller's existing Deadline. Each native operation also has a maximum of 30 seconds (or the smaller remaining budget), reserving time inside that allowance for termination/reaping. Bound both stdout and stderr while draining concurrently. A blocked call, oversized/malformed output, child failure or cancellation kills and reaps only the owned helper/process group using platform-appropriate mechanisms, with bounded teardown and no inherited-pipe hang. Never use a daemon thread to leave a native write running after reporting failure. Report a safe actionable Keychain error/timeout; no automatic Google consent or operation replay.
+
+A native write can commit near a timeout or interruption; process termination is not a rollback guarantee. On any unconfirmed native write, never promote that generation. Preserve the previously selected credentials and binding. Retain the owned candidate's nonsecret metadata if its exact secret cleanup cannot be confirmed within the remaining budget. Never start an unbounded cleanup after expiry and never delete potentially selected or unidentified entries. Only a positively confirmed candidate write followed by the existing verified-identity atomic manifest selection establishes authorization. A post-selection filesystem error must preserve the selected secret. No new global cleanup command or automatic broad recovery is added.
+
+Read selected generation exactly once, then official refresh/scope/identity verification and frozen-token data dispatch stay unchanged. Rotation still uses a new verified generation. Returning control within the process deadline is distinct from proving a native OS dialog was dismissed; do not claim dialog cleanup without live evidence. Existing completed consent/profile data uses the same v2 format and Keychain names—no second migration or reauthorization is required by this helper refinement.
+
+Regression acceptance: a synthetic blocking helper returns within a reduced test deadline and is reaped; child/descendant-held pipes cannot hang the caller; oversized stdout/stderr are bounded/redacted; timeout/cancellation and a simulated write-before-timeout never promote or delete the old selection; unconfirmed candidate cleanup retains metadata; one read/no retry and A/B identity checks remain; helper rejects arbitrary service/backend/protocol selectors; argv/env/logs contain no secret. Keep the real SDK/OAuth/domain/interface regressions. Fresh ordinary-tool consumer acceptance remains required, and after human consent repeat the same selected Gmail/Calendar reads. Live OS-prompt dismissal is a separate unverified condition until observed.
+
+Joint-discussion clarifications: the helper is a process isolation and timeout boundary, not an OS sandbox. Use a fixed versioned protocol, an empty private working directory, and closed inherited descriptors. Deletion must distinguish confirmed deleted/missing from unconfirmed failure. Once a secret write starts, promotion owns candidate cleanup; the outer login handler must not remove a candidate retained after uncertain cleanup. Repeated failed operations may leave unused candidate secrets/metadata; automatic recovery or later-login deletion is deferred, preserving the addendum's no-broad-cleanup scope. Parent-controlled cancellation/timeout kills and reaps the helper within the reserved allowance. An abrupt parent crash can leave a one-shot native call running until it returns; it cannot promote a selector or modify the selected generation. No portable supervisor/job-object guarantee is claimed for that crash case.
+
+Alignment record: both original planning participants explicitly aligned the exact clarification-appended GWP-5.1 draft (SHA-256 `0fd67bf1746ba59f0cb5ed5fa70cdbe0a8f60d5d90200337ce036119e408ab7f`). Codex identified the unconfirmed-deletion and outer-login double-cleanup defects; Claude traced and agreed with that evidence. The helper preserves the original operation budget rather than weakening the spec, and treats uncertain writes conservatively. Automatic orphan cleanup is deferred. Raw outputs and provider session identifiers stay outside Git. Implementation sequence: add the private one-shot helper and bounded parent, pass shared deadlines and correct cleanup ownership, run focused regressions, integrate, repeat ordinary-tool live reads using the existing saved login, and obtain independent Claude review of the final code/spec.
