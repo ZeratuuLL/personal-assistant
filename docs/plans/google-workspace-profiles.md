@@ -1,6 +1,6 @@
 # GWP-5.1: official Google libraries with source/profile isolation
 
-Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads and saved-login retest verified; Claude review complete, live Calendar writes awaiting user approval. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
+Revision: GWP-5.1, implemented on 2026-09-14; authenticated Gmail and Calendar reads, saved-login reuse, live creation and conditional editing verified; Claude review and final acceptance record complete. This plan also serves as the reference spec. It replaces GWP-4's gws credential/execution design at the user's explicit request for official Google auth and API client libraries. Historical reviews and prior fallback evidence remain in [GWP-4 history](google-workspace-profiles-gwp4-history.md).
 
 ## Objective, scope, constraints
 
@@ -138,7 +138,7 @@ Codex and Claude Code explicitly aligned GWP-5 after exchanging proposals and tw
 
 Resolved critiques: generated resource methods plus real SDK execute instead of a path-string adapter; support safe long-GET override after actual pinned-SDK reproduction; typed scheduling capabilities with a narrow compatibility shim and all local Gmail/Calendar schemas; Chrome preference with portable fallback; status reads metadata only; secure backend selection and filtered refresh material; preserved v1 bindings with explicit reauthorization; fresh scope proof and verified refresh rotation; one token-endpoint request gate; 20-minute callback window followed by separate 120-second verification; explicit legacy sendUpdates and restricted auth delegation. Google official Node auth source confirmed the existing Bearer-header/empty-body POST tokeninfo shape.
 
-Prior GWP-4 code-review verdicts apply only to their recorded commits; they do not cover the new OAuth/SDK implementation. GWP-5 review and consumer results are recorded below. Second-account live isolation and live Calendar mutation remain unverified.
+Prior GWP-4 code-review verdicts apply only to their recorded commits; they do not cover the new OAuth/SDK implementation. GWP-5 review and consumer results are recorded below. Second-account live isolation remains unverified; subsequent live mutation acceptance is recorded below.
 
 ## GWP-5 implementation and validation progress
 
@@ -182,7 +182,7 @@ coverage with continuation. Ordinary `gmail read` and `gmail thread` calls using
 the returned identifiers both exited 0 with readable decoded non-Latin text; the
 thread contained one message and disclosed complete coverage and whole-thread
 scope. Private contents and identifiers are omitted from this tracked record.
-Live edits/creation and second-account isolation remain unverified.
+At that checkpoint, live edits/creation and second-account isolation remained unverified.
 
 Additional fresh-consumer reads also passed at the same code head: label discovery
 returned 23 labels with complete coverage; primary-calendar free/busy for
@@ -191,7 +191,7 @@ with complete coverage and no calendar errors. A search combining a known
 message's sender, the verified recipient, a literal phrase and the original date
 interval returned that message with complete coverage. The ordinary creation
 dry-run produced a concrete five-minute past test-event preview and explicitly
-reported that no event was created. Actual create/edit approval is pending; a
+reported that no event was created. Actual create/edit approval was pending at that checkpoint; a
 preview is not evidence of a successful mutation.
 
 Independent Claude Code reviewed head
@@ -266,5 +266,25 @@ edit preview after goal resumption. Calendar list, `calendar get`, and
 `calendar edit --dry-run` all exited 0 with the observed ID/current etag and
 explicit event scope. Only the proposed title changed; dates and attendees were
 preserved, and the result explicitly identified the preview. This validates the
-read/validation/preview path with real provider data. Actual create/edit remains
-pending approval of the separate concrete test event; no mutation is claimed.
+read/validation/preview path with real provider data. Actual create/edit was still pending at that checkpoint; no mutation is claimed
+for that preview task.
+
+## Final authorized live-write acceptance
+
+A subsequent concrete user scheduling request supplied authorization for a real
+calendar event, replacing the earlier synthetic test proposal. The independent
+consumer checked duplicates/availability, created the requested nonrecurring
+event, used its current etag and explicit event scope to add the requested
+location and concise context via conditional edit, then read the event again.
+All commands exited 0. The create/edit results were confirmed; the edit changed
+only description/location and advanced the etag; final retrieval matched the
+new etag, requested title, start/end, timezone, location and description. No
+attendees/Meet were requested; sendUpdates was explicitly none. No mutation was
+retried and no uncertain outcome occurred. Private event details and booking
+references are intentionally excluded from tracked artifacts.
+
+The previously missing live create/edit acceptance is now complete. Source code
+remains exactly as reviewed by Claude at `3dc414a317934e48a62fecb5e08353cf1194ee1d`;
+subsequent commits only update documentation/evidence. The local branch is ready
+with the documented second-account/platform limits, no pending required inputs,
+and no PR/push/merge. See the [final review record](../reviews/google-workspace-gwp5.1.md).

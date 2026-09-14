@@ -41,6 +41,24 @@ attendees and etag. The response explicitly reported `dryRun: true`. No real
 mutation occurred, and private event details are omitted here. Code was unchanged
 from the reviewed head; this adds read-only acceptance evidence, not write proof.
 
+## Live create/edit acceptance
+
+The user subsequently requested a real personal calendar entry, superseding the
+proposed synthetic test event. The independent consumer used only the documented
+skills and ordinary interface: duplicate/availability checks, creation of the
+requested nonrecurring event, conditional editing of its requested location and
+concise description, then a final read. Every command exited 0. Creation and
+editing returned confirmed outcomes; the edit changed only description/location,
+advanced the etag, and preserved the requested title, dates and timezone. The
+final read matched the edited etag and every requested field. No attendees or
+conference were added, notification mode was explicitly `none`, and there were
+no uncertain outcomes or mutation retries. This is real provider create/edit
+acceptance, in addition to the earlier read and preview checks. Private event
+content, identifiers and email booking references are omitted from this record.
+
+No code changed after the recorded Claude review. The final acceptance updates
+only this evidence record and the spec's status.
+
 ## Remaining verification limits
 
-Actual Calendar create/edit awaits the user's approval of a concrete five-minute past test event; dry-run and mocked write tests do not establish live mutation success. A second real account has not been supplied. Windows native-store behavior and OS-dialog dismissal have not been live-tested. The spec explicitly retains uncertain candidate metadata, defers orphan cleanup and states the abrupt-parent-crash limitation. Private account content and provider identifiers are omitted from this record.
+A second real account has not been supplied. Windows native-store behavior and OS-dialog dismissal have not been live-tested. The spec explicitly retains uncertain candidate metadata, defers orphan cleanup and states the abrupt-parent-crash limitation. Private account content and provider identifiers are omitted from this record.
