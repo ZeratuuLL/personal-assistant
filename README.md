@@ -76,8 +76,10 @@ that source. Stored credentials do not mean its password or login was verified.
 
 Gmail and Calendar use explicit `--source google --profile NAME` with
 `./bin/google`. Gmail supports date/keyword/from/to/label searches and decoded
-message/thread reads; Calendar supports list/get and conditional existing-event
-edits. Saved Google profiles reuse device-local OAuth consent across worktrees.
+message/thread reads and label discovery; Calendar supports list/get, free/busy,
+conditional edits and ordinary event creation. Official Google Python libraries
+and secure OS credential storage replace the gws runtime. Saved profiles preserve
+account identity across worktrees; v1 profiles require explicit reauthorization.
 [Google setup and commands](docs/google-workspace.md) ·
 [Reference spec and acceptance evidence](docs/plans/google-workspace-profiles.md).
 Live verification status is recorded in the spec; tests and dry-runs alone do not

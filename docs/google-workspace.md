@@ -5,66 +5,58 @@ Google uses the same source/profile alias concept as airlines and hotels:
 account. The same alias may be used for several sources, but each source needs its
 own verified binding. Nothing defaults to whichever browser account is signed in.
 
-Run `./bin/google` from the repository root. Python/uv provide the typed tool;
-the pinned [Google Workspace CLI](https://github.com/googleworkspace/cli) 0.22.5
-continues to own browser consent and encrypted OAuth credentials. The CLI is not
-an officially supported Google product. The internal adapter uses the official
-Gmail/Calendar APIs and conditional Calendar writes. No mail is modified by the
-typed commands. No event deletion or typed creation is added by this feature.
+Run `./bin/google` from the repository root. Locked Python/uv dependencies use
+Google's official auth and API client libraries: google-api-python-client 2.200.0,
+google-auth 2.58.0 and google-auth-oauthlib 1.4.1. Ordinary Gmail/Calendar requests
+need no browser or Node runtime. All schemas come from the pinned SDK locally.
+Gmail is read-only; Calendar supports reads, conditional edits and ordinary event
+creation. Event deletion and recurrence restructuring are outside the typed tool.
 
-## Profile setup
+## Profile setup and migration
 
 ```bash
 ./bin/google profile list --source google
-./bin/google profile adopt --source google --profile NAME --account primary@example.com
 ./bin/google profile setup --source google --profile NAME --account primary@example.com
 ./bin/google auth status --source google --profile NAME
 ./bin/google auth check --source google --profile NAME
 ./bin/google auth login --source google --profile NAME
 ```
 
-Choose the user's alias and actual primary Google email. `adopt` explicitly reuses
-the existing `~/.config/gws` connection in place after account and grant verification;
-only one alias may own that legacy store. It never copies or moves its credentials.
-If legacy consent is revoked, `setup` can reuse its Desktop OAuth client while
-establishing separate consent for the specified profile.
+Choose the user's alias and actual primary Google email. Setup reserves that
+identity; a pending profile is not authenticated. `profile list` and `auth status`
+read metadata only. `saved_reference` means a credential generation is referenced,
+not that its secret exists or works. They report `live_status=not_checked` and
+`live_verified=null`. `auth check` refreshes and verifies the selected account and
+actual grants, without starting consent.
 
-`setup` reserves the expected account identity and reuses an established matching
-generation for that alias or starts one bounded consent attempt. A pending setup
-is not an authenticated account. New consent is verified in a candidate directory
-before an atomic metadata update selects it. Wrong-account or failed consent
-leaves the active generation intact. Reauthorizing an adopted profile promotes a
-new isolated generation without replacing the original legacy connection.
+Existing v1 profiles need explicit `auth login`; `profile adopt` is retired.
+Migration preserves the alias's account binding and may reuse the validated
+Desktop client JSON. It never imports, decrypts, or deletes legacy gws tokens.
+Failed consent or a wrong account leaves the previous selected generation intact.
+Do not remove old metadata or reset a profile to bypass an identity mismatch.
 
-`status`/`profile list` report saved setup without starting consent; `check` verifies
-live account and required grants. Ordinary reads reuse consent and return a concise
-login-required error when human action is needed. Access-token expiry alone does
-not trigger login. Never delete credentials or change the keyring backend to fix
-sandbox/Keychain/network errors.
-
-For a new Desktop client configuration:
+For new Desktop client configuration:
 
 1. Open [Google Auth Platform clients](https://console.cloud.google.com/auth/clients)
    and select/create the intended Cloud project.
 2. Enable Gmail API and Google Calendar API, configure OAuth Branding/Audience,
-   and add the account as a test user if the app is in Testing.
+   and add the intended account as a test user if required by the project.
 3. Create a **Desktop app** OAuth client and download its JSON outside Git.
-4. The agent runs `./bin/google profile setup --source google --profile NAME
+4. Run `./bin/google profile setup --source google --profile NAME
    --account primary@example.com --client-json /absolute/path/client.json`.
-   The user chooses the intended account and approves consent in the browser.
 
-The requested grants are Gmail readonly, Calendar readonly, and Calendar events.
-Adoption/setup verify actual grants (or documented broader equivalents), not just
-an email match. Missing grants return `SCOPE_REQUIRED`. Gmail-disabled accounts,
-disabled APIs and denied calendar access are reported explicitly.
+Explicit setup/login prints the consent URL and expiry and opens external Google
+Chrome on macOS when available, otherwise the default browser. The user chooses
+the bound account and approves consent. No extension or embedded browser is
+required. The localhost callback has a 20-minute consent window; after callback,
+verification has its own bounded allowance. The browser's callback message means
+verification is pending, not that credentials have already been saved.
 
-Google can expire refresh tokens for external OAuth apps in Testing after seven
-days for these scopes. For continued personal use, review the project's Audience
-publishing status and Google's [testing/production guidance](https://support.google.com/cloud/answer/15549945).
-Production permits accounts beyond the test-user list to authorize the client;
-it does not publish mailbox data. Publishing is a deliberate Console decision,
-not something this tool changes. After an authorized status change, reauthorize
-the selected profile. See [verification exceptions](https://support.google.com/cloud/answer/13464323).
+Requested grants are Gmail readonly, Calendar readonly and Calendar events.
+The tool verifies actual grants (or supported broader equivalents) and the primary
+Gmail identity before every data operation. Frozen access tokens cannot refresh or
+change accounts during dispatch. Ordinary requests return actionable errors rather
+than starting login. After consent succeeds, repeat the original command.
 
 ## Gmail
 
@@ -75,11 +67,12 @@ the selected profile. See [verification exceptions](https://support.google.com/c
 ./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
 ./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
 ./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
+./bin/google gmail labels --source google --profile NAME
 ```
 
 Filters combine with AND. Keyword is a literal phrase; sender/recipient are full
-email addresses. Labels are Gmail IDs (custom IDs can be discovered using raw
-`gmail users labels list`). Date-only bounds require an IANA timezone. Timestamps
+email addresses. Labels are Gmail IDs; discover custom IDs with `gmail labels`.
+Date-only bounds require an IANA timezone. Timestamps
 require explicit offsets. Start is inclusive and end is exclusive, so a complete
 September 14 ends at September 15. Each boundary accounts for DST independently.
 
@@ -126,27 +119,76 @@ PATCH with `If-Match`. A conflict is not retried. An uncertain write triggers at
 most one read-only reconciliation without login or mutation retry; matching values
 do not prove which request changed the event or whether notifications were sent.
 
-## Existing raw commands and skills
-
-The familiar raw launcher now also requires selection for account operations:
+## Availability and creation
 
 ```bash
-./bin/gws --source google --profile NAME gmail users labels list --params '{"userId":"me"}'
-./bin/gws --source google --profile NAME calendar freebusy query --json '{"timeMin":"2026-09-14T09:00:00-07:00","timeMax":"2026-09-14T10:00:00-07:00","items":[{"id":"primary"}]}'
-./bin/gws schema calendar.events.insert
-./bin/gws schema calendar.events.insert --resolve-refs
-./bin/gws schema --help
-./bin/gws --version
+./bin/google calendar freebusy --source google --profile NAME \
+  --calendar primary --calendar teammate@example.com \
+  --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 \
+  --timezone America/Los_Angeles
+./bin/google calendar create --source google --profile NAME --calendar primary \
+  --title 'Project discussion' --start 2026-09-14T10:00:00-07:00 \
+  --end 2026-09-14T10:30:00-07:00 --timezone America/Los_Angeles \
+  --attendee teammate@example.com --send-updates all --google-meet --dry-run
 ```
 
-The raw subprocess receives the exact already verified access token through its
-private environment. Caller credential/config/keyring selectors are rejected.
-Help/schema/version remain public. Raw auth export/logout are not exposed;
-`bin/google-auth` delegates setup/adopt/status/check/login with source/profile.
-This is an intentional migration from the old implicit shared-account interface.
-Raw creation remains available to the meeting-scheduling skill; typed Calendar
-editing supplies the stronger conditional-write contract. Raw commands retain
-upstream response formats.
+Free/busy accepts up to 50 explicit calendars and a bounded date interval. Each
+calendar has its busy intervals, errors and coverage. An inaccessible, omitted or
+failed calendar has unknown availability; it is never treated as free. Group
+expansion is outside this interface.
+
+Creation supports ordinary nonrecurring events with a title, paired start/end,
+optional description/location and up to 100 attendees. Timed values require
+offsets consistent with any IANA timezone. All-day values are paired dates without
+timezone and an exclusive end. `--send-updates all|externalOnly|none` is required.
+Use `all` for authorized attendee invitations; `none` deliberately requests no
+updates. A request to find availability alone does not authorize invitations.
+
+A dry-run checks calendar write access and returns the concrete event payload,
+stable event ID and Meet request ID without inserting. Retain the event ID with
+`--event-id ID` when submitting that reviewed event. `--google-meet` requests a
+Meet conference; only report the returned link when available. Meet generation may
+be pending or fail independently of a successfully created event.
+
+Creation attempts one INSERT. On `WRITE_OUTCOME_UNKNOWN`, the tool performs at
+most one read using the stable event ID and includes its observation in the error.
+Inspect that ID before deciding what to do next; never blindly submit another
+invitation. Observed matching values cannot prove which request created them or
+whether notifications were sent. A confirmed event does not prove delivery or
+attendee acceptance.
+
+## Local schemas and compatibility
+
+```bash
+./bin/google schema calendar.events.insert --resolve-refs
+./bin/google schema calendar.EventDateTime
+./bin/gws schema calendar.events.list
+./bin/gws schema --help
+./bin/gws --version
+./bin/gws --source google --profile NAME gmail users labels list --params '{"userId":"me"}'
+```
+
+`schema` reads any Gmail v1 or Calendar v3 method/schema in the pinned SDK without
+network or authentication. Reference expansion is bounded and preserves recursive
+references instead of looping. Both launchers expose help and version locally.
+
+`bin/gws` is a Python-backed compatibility shim for only `gmail users labels list`,
+`calendar freebusy query`, and `calendar events insert`; prefer the typed commands.
+Legacy `--params` and `--json` accept literal bounded JSON objects and successful
+responses preserve Google's raw JSON shape. Insert requires explicit `calendarId`
+and `sendUpdates` in params. Its allowlisted body supports normal title/details,
+times, attendees, recurrence, visibility/transparency and a Google Meet
+`conferenceData.createRequest`. Only `email`, `displayName` and `optional` are
+accepted for new attendees. Meet accepts `requestId` and a `hangoutsMeet`
+`conferenceSolutionKey`; the tool generates missing stable IDs. No arbitrary
+payload, special event type, existing conference copy or generic API dispatch is
+exposed. Compatibility uses the same account verification, validation and single
+write/reconciliation behavior as typed operations.
+
+Legacy auth delegates only `status`, `check`, and `login`; export/logout are
+rejected. Other legacy calls fail before authentication with `GWS_REPLACED` and
+typed replacement guidance. `bin/google-auth` delegates setup/status/check/login;
+its retired adopt action returns migration guidance.
 
 Canonical skills: [Gmail](../skills/gmail-reading/SKILL.md),
 [Calendar](../skills/calendar-events/SKILL.md), and
@@ -157,21 +199,23 @@ inside the tool layer.
 
 ## Storage, errors and verification
 
-Profile metadata and isolated credential generations are under device-local
-`Personal Assistant/google-workspace/`; adopted consent stays in `~/.config/gws`.
-Metadata stores a salted identity digest. Owner-only files, atomic selection and
-an OS-held Google lock protect saved state across worktrees. A Keychain encryption
-key may be shared by gws under the OS user; profiles do not promise separate keys.
-Their directory, identity binding and fixed verified token isolate account access.
-Provider credentials pass through bounded private pipes and memory, never terminal,
-command arguments or logs. No mailbox/event cache is kept by default.
+Profile metadata and private Desktop client JSON remain in the device-local
+`Personal Assistant/google-workspace/` directory outside Git. Metadata stores a
+salted account binding and selects a credential generation atomically. Authorized
+refresh material is held by the explicit secure OS backend: macOS Keychain,
+Windows Credential Locker, or Linux Secret Service. No plaintext/fallback keyring,
+ADC, default account, or ambient token override is accepted. Access tokens stay in
+memory. Previous generations and legacy files are preserved; no broad cleanup is
+performed. An OS-held lock coordinates branches and worktrees.
 
-`LOGIN_REQUIRED`, `SCOPE_REQUIRED`, account mismatch, Keychain access, disabled API,
-network, conflict and uncertain-write errors have different recovery paths. Use
-the emitted instruction; do not reset state to get past an error. For uv-cache or
-Keychain sandbox restrictions, grant the necessary execution permissions.
+`LOGIN_REQUIRED`, `REAUTHORIZATION_REQUIRED`, `SCOPE_REQUIRED`, account mismatch,
+secure-store access, disabled API, network, conflict and uncertain-write errors
+have distinct recovery instructions. Follow the emitted instruction. Sandbox,
+uv-cache, secure-store or network restrictions require the relevant permissions
+or repair; they do not justify changing accounts or deleting credentials.
 
-Implementation spec and current test evidence:
-[Google Workspace profile plan, GWP-4](plans/google-workspace-profiles.md).
-Regressions are separate from live acceptance; mocked responses and dry-runs do
-not prove Google retrieval or live Calendar editing.
+Implementation spec and current evidence:
+[Google Workspace profile plan, GWP-5](plans/google-workspace-profiles.md).
+Regressions use the real SDK with injected transports; they are separate from live
+acceptance. Mocked responses and dry-runs do not prove authenticated retrieval or
+live Calendar editing/creation. The spec records remaining live verification.

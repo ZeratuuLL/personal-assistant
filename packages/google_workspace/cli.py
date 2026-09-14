@@ -6,7 +6,8 @@ import re
 import sys
 
 from . import calendar_events as calendar
-from . import gmail
+from . import gmail, operations, schema
+from .profiles import validate_profile, validate_source
 from .common import clean, limit_value, text_input
 from .errors import GoogleError
 
@@ -29,9 +30,14 @@ def _dates(parser, *, required=False):
 
 
 def parser():
-    top = argparse.ArgumentParser(prog='./bin/google', description='Gmail reading and Calendar editing using explicit Google source/profile aliases.')
+    top = argparse.ArgumentParser(prog='./bin/google', description='Gmail reading and Calendar scheduling using explicit Google source/profile aliases.', allow_abbrev=False)
+    from .compat import VERSION
+    top.add_argument('--version', action='version', version=VERSION)
     groups = top.add_subparsers(dest='group', required=True)
-    profiles = groups.add_parser('profile', help='Set up or adopt an account-bound profile').add_subparsers(dest='action', required=True)
+    local_schema = groups.add_parser('schema', help='Inspect pinned Gmail/Calendar discovery locally without authentication')
+    local_schema.add_argument('name', help='SERVICE.RESOURCE.METHOD or SERVICE.Schema')
+    local_schema.add_argument('--resolve-refs', action='store_true')
+    profiles = groups.add_parser('profile', help='Set up an account-bound profile; adopt is retired').add_subparsers(dest='action', required=True)
     for action in ('list', 'setup', 'adopt'):
         p = profiles.add_parser(action)
         _selection(p, profile=action != 'list')
@@ -46,6 +52,7 @@ def parser():
         if action == 'login':
             p.add_argument('--client-json')
     mail = groups.add_parser('gmail', help='Search/read mail without modifying the mailbox').add_subparsers(dest='action', required=True)
+    p = mail.add_parser('labels'); _selection(p)
     p = mail.add_parser('search')
     _selection(p); _pages(p); _dates(p)
     p.add_argument('--keyword', help='Literal phrase, combined with other filters using AND')
@@ -62,6 +69,17 @@ def parser():
     p.add_argument('--query', help='Google Calendar free-text query')
     p = cal.add_parser('get'); _selection(p)
     p.add_argument('--calendar', required=True); p.add_argument('--event', required=True)
+    p = cal.add_parser('freebusy', help='Read availability for explicit calendars'); _selection(p); _dates(p, required=True)
+    p.add_argument('--calendar', required=True, action='append', help='Calendar ID; repeat for up to 50 calendars')
+    p = cal.add_parser('create', help='Create an ordinary event or preview an invitation'); _selection(p)
+    for flag in ('calendar', 'title', 'start', 'end'):
+        p.add_argument('--' + flag, required=True)
+    for flag in ('timezone', 'description', 'location', 'event-id'):
+        p.add_argument('--' + flag)
+    p.add_argument('--attendee', action='append', default=[], help='Attendee email; repeat up to 100 times')
+    p.add_argument('--send-updates', required=True, choices=['all', 'externalOnly', 'none'])
+    p.add_argument('--google-meet', action='store_true', help='Request a Google Meet conference')
+    p.add_argument('--dry-run', action='store_true', help='Validate calendar access and preview without creating')
     p = cal.add_parser('edit'); _selection(p)
     p.add_argument('--calendar', required=True); p.add_argument('--event', required=True)
     p.add_argument('--etag', required=True, help='Latest observed etag, preserving its double quotes')
@@ -129,7 +147,20 @@ def render(result):
     if result.get('fetchedAt'):
         lines.append('Fetched: ' + result['fetchedAt'])
     op = result.get('operation', '')
-    if op.startswith('gmail.'):
+    if op == 'gmail.labels':
+        for value in result['labels']:
+            lines.append(f"{value['name']} | ID: {value['labelId']} | {value['type']}")
+    elif op == 'calendar.freebusy':
+        lines.append(f"Availability: {result['after']} to {result['before']} [{result['timezone']}]")
+        for value in result['calendars']:
+            lines.append(value['calendarId'] + ': ' + ('unknown availability' if value['errors'] else 'checked'))
+            for busy in value['busy']:
+                lines.append('  Busy: ' + busy['start'] + ' to ' + busy['end'])
+            if not value['busy'] and not value['errors']:
+                lines.append('  No busy intervals in the requested range.')
+            for error in value['errors']:
+                lines.append('  Error: ' + error['reason'])
+    elif op.startswith('gmail.'):
         if 'filters' in result:
             f = result['filters']
             lines.append('Search: ' + (f['query'] or '(all messages)'))
@@ -149,7 +180,14 @@ def render(result):
             lines.append(('Preview only; no event changed.' if result['dryRun'] else 'Event edit confirmed.') +
                          ' Scope: ' + result['scope'] + '; sendUpdates: ' + result['sendUpdates'])
             lines.append('Fields: ' + ', '.join(result['changedFields']))
-        if result.get('dryRun'):
+        if op == 'calendar.create':
+            lines.append(('Preview only; no event created.' if result['dryRun'] else 'Event creation confirmed.') +
+                         ' sendUpdates: ' + result['sendUpdates'])
+            meet = result.get('googleMeet', {})
+            lines.append('Google Meet: ' + meet.get('status', 'not_requested') + (' | ' + meet['link'] if meet.get('link') else ''))
+            if meet.get('requestId'):
+                lines.append('Meet request ID: ' + meet['requestId'])
+        if result.get('dryRun') and op == 'calendar.edit':
             lines.extend(_render_event(result['before'], 'Before: ')); lines.extend(_render_event(result['after'], 'After: '))
         elif 'event' in result:
             lines.extend(_render_event(result['event']))
@@ -175,16 +213,23 @@ def render(result):
 
 def _validate(options):
     group, action = options['group'], options['action']
+    validate_source(options.get('source'))
+    if options.get('profile') is not None or not (group == 'profile' and action == 'list'):
+        validate_profile(options.get('profile'))
     if group == 'gmail':
         if action == 'search':
             gmail.validate_search(options)
-        else:
+        elif action != 'labels':
             text_input(options['message' if action == 'read' else 'thread'], 'Message/thread ID', limit=256)
     elif group == 'calendar':
         if action == 'list':
             calendar.validate_list(options)
         elif action == 'edit':
             calendar.validate_edit(options)
+        elif action == 'freebusy':
+            operations.validate_freebusy(options)
+        elif action == 'create':
+            options['_create_body'] = operations.validate_create(options)
         elif action == 'get':
             calendar.event_path(options['calendar'], options['event'])
         else:
@@ -196,6 +241,8 @@ def _execute(session, options):
     if group == 'gmail':
         if action == 'search':
             result = gmail.search(session, options)
+        elif action == 'labels':
+            result = operations.labels(session)
         elif action == 'read':
             result = gmail.read(session, options['message'])
         else:
@@ -207,6 +254,10 @@ def _execute(session, options):
             result = calendar.list_events(session, options)
         elif action == 'get':
             result = calendar.get(session, options['calendar'], options['event'])
+        elif action == 'freebusy':
+            result = operations.freebusy(session, options)
+        elif action == 'create':
+            result = operations.create(session, options, body=options.get('_create_body'))
         else:
             result = calendar.edit(session, options)
     return {'source': session.source, 'profile': session.profile, 'account': session.account,
@@ -214,21 +265,8 @@ def _execute(session, options):
 
 
 def raw_main(argv, context):
-    from .session import profile_action, run_public, run_raw
-    p = argparse.ArgumentParser(add_help=False)
-    p.add_argument('--source'); p.add_argument('--profile')
-    selected, rest = p.parse_known_args(argv)
-    context.update(vars(selected))
-    if not rest:
-        return run_public(['--help'])
-    if '--help' in rest or '-h' in rest or rest == ['--version'] or rest[0] == 'schema':
-        return run_public(rest)
-    if rest[0] == 'auth':
-        if len(rest) != 2 or rest[1] not in {'status', 'check', 'login'}:
-            raise GoogleError('PROFILE_REQUIRED', 'Use ./bin/google profile setup/adopt or auth status/check/login with --source google --profile NAME. Raw credential export/logout is not available.')
-        print(render(profile_action(rest[1], source=selected.source, profile=selected.profile)))
-        return 0
-    return run_raw(selected.source, selected.profile, rest)
+    from .compat import run
+    return run(argv, context)
 
 
 def _error_result(error, selected):
@@ -240,7 +278,7 @@ def _error_result(error, selected):
     if profile and error.code == 'PROFILE_NOT_FOUND':
         details['nextStep'] = f'./bin/google profile setup --source google --profile {profile} --account PRIMARY_EMAIL'
         details['requiredInput'] = 'Replace PRIMARY_EMAIL with the expected primary Google email address for this profile.'
-    elif profile and error.code in {'LOGIN_REQUIRED', 'SCOPE_REQUIRED', 'LOGIN_TIMEOUT', 'LOGIN_FAILED'}:
+    elif profile and error.code in {'LOGIN_REQUIRED', 'REAUTHORIZATION_REQUIRED', 'SCOPE_REQUIRED', 'LOGIN_TIMEOUT', 'LOGIN_FAILED'}:
         details['nextStep'] = f'./bin/google auth login --source google --profile {profile}'
     return {'source': 'google', 'profile': profile,
             'error': {'code': error.code, 'message': error.message, **({'details': details} if details else {})}}
@@ -254,6 +292,9 @@ def main(argv=None):
             selected = {}
             return raw_main(argv[1:], selected)
         selected = vars(parser().parse_args(argv))
+        if selected['group'] == 'schema':
+            print(json.dumps(schema.definition(selected['name'], resolve_refs=selected['resolve_refs']), ensure_ascii=False, indent=2))
+            return 0
         _validate(selected)
         from .session import profile_action, with_session
         if selected['group'] in {'profile', 'auth'}:
@@ -273,10 +314,10 @@ def main(argv=None):
                 print(json.dumps(result['error']['details'], ensure_ascii=False, indent=2), file=sys.stderr)
         return 2 if error.code in {'INVALID_INPUT', 'PROFILE_REQUIRED', 'INVALID_SOURCE', 'INVALID_PROFILE'} else 1
     except KeyboardInterrupt:
-        print('Google operation interrupted. If an edit was in progress, read the event before retrying.', file=sys.stderr)
+        print('Google operation interrupted. If a write was in progress, read the event before retrying.', file=sys.stderr)
         return 130
     except Exception:
-        print('GOOGLE_INTERNAL_ERROR: The tool could not complete the operation. If an edit was in progress, read the event before retrying. No raw response or credentials were logged.', file=sys.stderr)
+        print('GOOGLE_INTERNAL_ERROR: The tool could not complete the operation. If a write was in progress, read the event before retrying. No raw response or credentials were logged.', file=sys.stderr)
         return 1
 
 

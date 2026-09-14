@@ -22,6 +22,7 @@ login, decode MIME, inspect OAuth files or fall back to another account.
 ./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
 ./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
 ./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
+./bin/google gmail labels --source google --profile NAME
 ```
 
 Use requested dates and actual addresses/IDs. Structured filters combine with AND;
@@ -33,8 +34,7 @@ RFC3339 times need explicit offsets. To include all of September 14, use
 
 For an unspecified inbox review, use `--label INBOX --label UNREAD` and state that
 scope. Labels are IDs; built-in IDs include INBOX, UNREAD, SENT and STARRED.
-For a custom label, discover its ID with the profile-aware raw command:
-`./bin/gws --source google --profile NAME gmail users labels list --params '{"userId":"me"}'`.
+For a custom label, discover its ID with `./bin/google gmail labels --source google --profile NAME`.
 Gmail API filtering does not expand account aliases or perform thread-wide search
 like Gmail's web interface. Read the returned thread for full conversation context.
 
@@ -52,20 +52,22 @@ could select another signed-in account.
 
 ## Setup and failures
 
-Use the exact profile-specific instruction in the error. `LOGIN_REQUIRED` needs
+Use the exact profile-specific instruction in the error. `LOGIN_REQUIRED` or
+`REAUTHORIZATION_REQUIRED` needs
 one explicit `./bin/google auth login --source google --profile NAME`; the user
-completes browser consent. Repeat the original read after successful login.
+completes consent in external Chrome or the default browser. The printed URL is
+available for 20 minutes. Repeat the original read after successful login.
 A missing Google profile needs the expected primary Google email:
 
 ```bash
 ./bin/google profile list --source google
-./bin/google profile adopt --source google --profile NAME --account primary@example.com
 ./bin/google profile setup --source google --profile NAME --account primary@example.com
 ```
 
-Adopt explicitly reuses the existing shared consent in place after verification.
-Setup establishes isolated consent and can reuse the saved Desktop client
-configuration. A new client can be supplied with `--client-json /absolute/path`.
+Setup establishes consent through official Google libraries and secure OS storage.
+Existing v1 profiles migrate with explicit `auth login` while preserving the same
+account binding; `adopt` is retired. Legacy gws tokens are never imported.
+Setup/login can reuse the saved Desktop client configuration. A new client can be supplied with `--client-json /absolute/path`.
 For missing client configuration, follow [Google setup](../../docs/google-workspace.md).
 The agent runs commands; the user handles only account choice, secure consent,
 and genuinely required OS/provider verification.

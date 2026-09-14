@@ -27,8 +27,10 @@ attendees and links. All-day end dates are exclusive.
 Follow `nextPageToken` with the identical filters using `--page-token` when
 completeness matters, or disclose the limit (20 default, 100 maximum per call).
 `--json` provides structured results. Unavailable/private event details or attendee
-calendars do not establish free time. Use the profile-aware raw free/busy method
-when only availability is needed; see the scheduling skill.
+calendars do not establish free time. Use `./bin/google calendar freebusy --source google --profile NAME
+--calendar ID --after START --before END [--timezone ZONE]` when only availability
+is needed; repeat `--calendar` for additional calendars. Per-calendar errors mean
+unknown availability. See the scheduling skill for proposals and creation.
 
 ## Editing an existing event
 

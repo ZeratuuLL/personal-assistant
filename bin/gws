@@ -1,8 +1,4 @@
 #!/bin/bash
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-if ! command -v node >/dev/null 2>&1; then
-  echo 'Google setup needs Node.js and npm on this device. Help the user install Node.js LTS, then retry the original task.' >&2
-  exit 1
-fi
-exec node "$repo_dir/tools/google-workspace/harness.mjs" "$@"
+exec "$repo_dir/bin/google" raw "$@"
