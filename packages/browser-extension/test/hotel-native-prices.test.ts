@@ -69,7 +69,7 @@ test('native transport retains exact metadata and query variables without privat
   assert.equal(r.init.method,'POST');assert.equal(r.init.credentials,'same-origin');assert.equal(r.init.redirect,'error');assert.equal(r.init.cache,'no-store');assert.deepEqual(copy(r.init.headers),{'Content-Type':'application/json; charset=utf-8','Accept':'application/json; charset=utf-8','dx-platform':'web'});
   assert.doesNotMatch(r.query,/\b(?:digital|clientAccounts|cardOptions|amexContext|scaRequired|scaType|personalinfo|hhonorsNumber|token|mutation)\b/);
   assert.equal(r.variables.guestId,guest);assert.equal(r.variables.arrivalDate,input.checkIn);assert.equal(r.variables.departureDate,input.checkOut);assert.equal(r.variables.numRooms,1);
-  assert.equal(r.variables.specialRates.corporateId,'');assert.equal(r.variables.specialRates.teamMember,false);assert.equal(r.variables.specialRates.owner,false);assert.equal(r.variables.specialRates.familyAndFriends,false);
+  assert.deepEqual(Object.keys(r.variables.specialRates),['hhonors']);assert.equal(typeof r.variables.specialRates.hhonors,'boolean');
   const declarations=r.query.slice(0,r.query.indexOf('{'));
   for(const match of declarations.matchAll(/\$(\w+)\s*:/g))assert.ok((r.query.match(new RegExp('\\$'+match[1]+'\\b','g'))??[]).length>=2,'Every native variable must retain its argument site: '+match[1]);
   if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){assert.equal(r.variables.isAddOnsQtySelectorEnabled,false);assert.equal(r.variables.displayInCurrencyCode,'USD');assert.ok(!Object.hasOwn(r.variables,'numChildren'));}
@@ -136,4 +136,27 @@ test('bounds reject invalid caller data before I/O and never truncate nine-room 
 test('allowlisted codes and public text cannot expose long numeric identities',async()=>{
  const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0].redemptionRoomRates[0].ratePlanCode=guest;}});assert.equal(result.quotes.length,0);
  const policyResult=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee.cxlPolicyDesc='Private account '+member;}});assert.equal(policyResult.result.quotes.length,0);
+});
+
+test('confidential award inventory can publish only an exactly zero cash total',async()=>{
+ for(const confidentialRates of [true,null,undefined]){
+  const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates[0].ratePlan.confidentialRates=confidentialRates;}});
+  assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.cash.totalMinor,0);assert.equal(result.quotes[0]!.cash.totalMajor,0);assert.equal(result.quotes[0]!.points,30000);
+  for(const [major,minor] of [[1,100],[0.01,0]]){
+   const blocked=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const t=body.data.hotel.shopPaymentOptions.totals;t.roomRates[0].ratePlan.confidentialRates=confidentialRates;t.totalAmountAfterTax=major;t.totalAmountAfterTaxInMinorUnits=minor;}}});
+   assert.equal(blocked.result.quotes.length,0);assert.equal(blocked.result.coverage[0]!.status,'unverified');
+  }
+ }
+});
+test('cash and native mixed prices retain their final confidential-rate guard',async()=>{
+ const {result}=await invoke({mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates[0].ratePlan.confidentialRates=true;}});
+ assert.deepEqual(result.quotes.map(q=>q.payment),['points']);assert.ok(result.coverage.filter(c=>c.strategy!=='points').every(c=>c.status==='unverified'));
+});
+test('unknown final cancellation remains unverified coverage, not unavailable inventory',async()=>{
+ const {result}=await invoke({input:{...input,payments:['cash']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee={cxlPolicyDesc:'The rate has a cancellation policy.'};}});
+ assert.equal(result.quotes.length,0);assert.equal(result.status,'partial');assert.ok(result.coverage.every(c=>c.status==='unverified'));
+});
+test('a child in any requested room is unsupported before all provider I/O',async()=>{
+ const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:2,childAges:[7,11]}]}});
+ assert.equal(result.status,'unsupported');assert.equal(requests.length,0);assert.equal(result.requestCount,0);assert.ok(result.coverage.every(c=>c.status==='unsupported'));
 });
