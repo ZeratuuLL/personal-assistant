@@ -1261,3 +1261,16 @@ receipt. Aggregate mixed-payment coverage was available across the scanned set
 while both displayed hotels had errors, and partialFailures omitted those nested
 payment errors. This is cash/points acceptance only, not complete mixed coverage
 or all-provider acceptance.
+
+
+Document diagnostic implementation checkpoint 5f0f0ba: typecheck and hotel build
+passed, plus 89 focused tests (zero failures/skips). Claude reviewed the actual
+diff against 3.4D-Hilton-document-r1 and independently passed 59 tests, with no
+blocking or suggested correction. Both compiled browser fixtures passed,
+including the real pending timeout returning only sdk-missing-login-app and
+acknowledged removal of owned fixture tabs. Hotels 0.1.4 was prepared and
+activated through its supported updater; the prior socket closed and a fresh
+authenticated protocol4/account-v3 connection appeared. All 10 scoped preserved
+file fingerprints (hotel connection/settings/binding/config, installed flight
+files and shared worker) remained unchanged. Live account reuse is still pending
+a fresh normal-tool attachment; diagnostic delivery alone is not acceptance.
