@@ -2151,3 +2151,21 @@ three opt-in browser fixtures skipped by default. The opt-in account fixture the
 passed in 57.5 seconds and the observer fixture passed in 8.9 seconds, both with
 zero skips. They use local synthetic responses; live pricing remains unverified
 for Hilton, Marriott and Hyatt. No full-goal completion is claimed.
+
+### `3.5-Hilton-controls-r1` — finite failed-control diagnostic
+
+The live compatibility retry passed initial, entry and pinned-search account
+checks, then returned `interaction-unavailable` at `controls-capture`. Preserve
+the existing D1 finite diagnostic design and add a fixed `control` identifier
+only for an interaction failure, retained if owned cleanup subsequently fails.
+No page text, form values, selectors, account data or arbitrary error strings
+are returned. Existing interaction/capture/navigation/account behavior is unchanged.
+Allowed identifiers cover destination input/options/match/selection, opening dates,
+check-in/out, flexible dates, date confirmation/verification and submit control.
+The page and wire validators reject unknown identifiers, successful evidence with
+a failed-control identifier, and identifiers outside controls/cleanup phases.
+Regression tests must prove a real fixed-function interaction failure identifies
+its step with no submission, and verify propagation, cleanup and invalid values.
+This is a bounded diagnostic refinement of the already aligned D1 behavior; it
+does not authorize new provider controls or count as hotel pricing acceptance.
+Hotel protocol/capability/version advance together before a single live retry.
