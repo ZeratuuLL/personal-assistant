@@ -199,3 +199,14 @@ test('optional mixed contract failure has explicit unverified prose while earlie
  const earlier={...hotel,paymentCoverage:hiltonNativePaymentCoverage(query,result([quote('cash_points')]))};
  const combined=aggregatePaymentCoverage(query,[earlier,{...hotel,paymentCoverage:coverage}]);assert.equal(combined.cash_points.status,'available');assert.equal(combined.cash_points.failureCount,1);assert.match(combined.cash_points.detail??'',/graphql-errors/);
 });
+
+test('normal coverage names validation gaps without treating them as request failures or no inventory',()=>{
+ const native=result([quote()]);native.coverage.find(row=>row.strategy==='cash-nonrefundable')!.status='unverified';native.coverage.find(row=>row.strategy==='cash-nonrefundable')!.validationReason='cancellation';
+ native.coverage.find(row=>row.strategy==='points')!.status='unverified';native.coverage.find(row=>row.strategy==='points')!.validationReason='room-metadata';
+ native.coverage.find(row=>row.strategy==='cash_points')!.status='unverified';native.coverage.find(row=>row.strategy==='cash_points')!.validationReason='base-award-unverified';
+ const coverage=hiltonNativePaymentCoverage(query,native);assert.equal(normalizeHiltonNativeOffers(query,hotel,native).length,1);
+ assert.equal(coverage.cash.status,'available');assert.match(coverage.cash.detail!,/cash-nonrefundable: unverified \(cancellation\)/);
+ assert.equal(coverage.points.status,'unverified');assert.match(coverage.points.detail!,/points: unverified \(room-metadata\)/);
+ assert.equal(coverage.cash_points.status,'unverified');assert.match(coverage.cash_points.detail!,/cash_points: unverified \(base-award-unverified\)/);assert.equal(coverage.cash_points.failureCount,undefined);
+ const timedOut={...native,status:'timeout' as const,phase:'payment-totals' as const};assert.match(hiltonNativePaymentCoverage(query,timedOut).points.detail!,/room-metadata/);
+});

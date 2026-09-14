@@ -104,3 +104,17 @@ test('wire validation binds demoted coverage to requested payments',async()=>{
  assert.equal(priceResultMatchesRequest(result,mixedRequest),true);
  assert.equal(priceResultMatchesRequest({...result,query:request.query},request),false);
 });
+
+test('normalization diagnostics preserve later property scans and final account proof',async()=>{
+ const f=fixture({catalogCount:3,nativeMutate(result){result.coverage[1].validationReason='cancellation';}});
+ const req={...request,scanLimit:3},{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
+ assert.equal(result.status,'partial');assert.equal(result.hotels.length,3);assert.equal(result.plannedHotels,3);assert.equal(result.requestCount,9);assert.equal(priceResultMatchesRequest(result,req),true);
+ assert.ok(result.hotels.every(h=>h.prices.quotes.length===1&&h.prices.coverage[1]!.validationReason==='cancellation'));
+ assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,3);assert.equal(f.navigation.length,6);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);assert.deepEqual(f.removed,[2]);
+});
+test('normalization diagnostics never bypass final account and cleanup failures',async()=>{
+ for(const [options,status] of [[{final:'9999999999'},'identity-mismatch'],[{cleanupFails:true},'cleanup-failed']] as const){
+  const f=fixture({...options,catalogCount:2,nativeMutate(result){result.coverage[1].validationReason='cancellation';}}),{result}=await performHiltonPriceSearch({...request,scanLimit:2},f.api,new AbortController().signal);
+  assert.equal(result.status,status);assert.equal(result.hotels.length,0);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,2);assert.ok(f.removed.length>0);
+ }
+});

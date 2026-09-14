@@ -265,3 +265,18 @@ test('mixed-only contract failure keeps its finite reason in the normal actionab
  await assert.rejects(search(f,host,{}, {...query,payments:['cash_points']}),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='hilton-pricing-query-unverified-mixed-totals-graphql-errors');
  assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);
 });
+
+test('validated normalization diagnostics survive partial caching with and without completed quotes',options,async t=>{
+ for(const keepCash of [true,false]){
+  const f=fixture(t),q:HotelQuery={...query,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash','points','cash_points']};
+  const host=hostDouble({search(request){
+   const raw=successful({...request,query:{...request.query,payments:['cash']}}),prices=raw.hotels[0]!.prices;
+   raw.query=structuredClone(request.query);raw.status='partial';prices.status='partial';prices.requestCount=15;raw.requestCount=15;
+   prices.quotes=keepCash?[prices.quotes[1]!]:[];prices.coverage=[{strategy:'cash-refundable',status:'unverified',validationReason:'cancellation'},keepCash?{strategy:'cash-nonrefundable',status:'quoted'}:{strategy:'cash-nonrefundable',status:'unverified',validationReason:'cancellation'},{strategy:'points',status:'unverified',validationReason:'room-metadata'},{strategy:'cash_points',status:'unverified',validationReason:'base-award-unverified'}];
+   assert.equal(priceResultMatchesRequest(raw,request),true);return raw;
+  }});
+  const live=await search(f,host,{},q);assert.equal(live.cached,false);assert.equal(live.hotels[0]!.offers!.length,keepCash?1:0);assert.equal(live.hotels[0]!.roomsError,keepCash?undefined:'partial at completed');
+  assert.match(live.paymentCoverage!.points.detail!,/room-metadata/);assert.match(live.paymentCoverage!.cash_points.detail!,/base-award-unverified/);assert.equal(f.cacheFiles().length,1);
+  const cacheHost=hostDouble(),cached=await search(f,cacheHost,{},q);assert.equal(cached.cached,true);assert.deepEqual(cacheHost.events,[]);assert.deepEqual(cached.paymentCoverage,live.paymentCoverage);assert.equal(cached.hotels[0]!.offers!.length,keepCash?1:0);
+ }
+});

@@ -1,4 +1,4 @@
-import type {HiltonNativePriceInput,HiltonNativePriceResult,HiltonNativePriceQuote,HiltonNativePriceStrategy,HiltonNativePriceStatus,HiltonNativePricePhase,HiltonNativePriceReason} from './native-prices-types.js';
+import type {HiltonNativePriceInput,HiltonNativePriceResult,HiltonNativePriceQuote,HiltonNativePriceStrategy,HiltonNativePriceStatus,HiltonNativePricePhase,HiltonNativePriceReason,HiltonNativeValidationReason} from './native-prices-types.js';
 
 /** Fixed read-only native Hilton requests. Serialized alone into the pinned MAIN world. */
 export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<HiltonNativePriceResult> {
@@ -170,26 +170,45 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
   const refundable=(g:unknown):boolean|null=>{const v=obj(g);if(!v)return null;if(v.nonRefundable===true||v.isAfterCxlDeadline===true)return false;return v.nonRefundable===false&&v.isAfterCxlDeadline===false?true:null;};
   const payment=async(selected:Selection[],award:boolean)=>request(paymentQuery,'getShopPaymentOptions',{arrivalDate:input.checkIn,departureDate:input.checkOut,ctyhocn:input.ctyhocn,language:'en',guestId,specialRates:specialRates(award),cacheId,selectedRoomRateCodes:selected.map(r=>tuple(r,true)),numAdults:selected[0]!.adults,numRooms:input.occupancy.length,isAddOnsQtySelectorEnabled:false,displayInCurrencyCode:input.currency});
   const normalize=(hotel:Record<string,any>,selected:Selection[],strategy:HiltonNativePriceStrategy):HiltonNativePriceQuote|null=>{
+   const reject=(validationReason:HiltonNativeValidationReason):null=>{const entry=coverage.find(c=>c.strategy===strategy);if(entry)entry.validationReason=validationReason;return null;};
    const options=obj(hotel.shopPaymentOptions),totals=obj(options?.totals),rows=totals?.roomRates;
-   if(!options||!totals||!Array.isArray(rows)||rows.length!==selected.length||totals.currencyCode!==input.currency||!int(totals.totalAmountAfterTaxInMinorUnits)||!num(totals.totalAmountAfterTax)||Math.abs(totals.totalAmountAfterTax*10**exponent-totals.totalAmountAfterTaxInMinorUnits)>1.000001||!int(totals.totalCostPoints)||!num(totals.totalAddOnsAmount)||totals.totalAddOnsAmount!==0)return null;
+   if(!options||!totals||!Array.isArray(rows))return reject('totals-shape');
+   if(rows.length!==selected.length)return reject('room-count');
+   if(totals.currencyCode!==input.currency)return reject('currency');
+   if(!int(totals.totalAmountAfterTaxInMinorUnits)||!num(totals.totalAmountAfterTax))return reject('cash-total');
+   if(Math.abs(totals.totalAmountAfterTax*10**exponent-totals.totalAmountAfterTaxInMinorUnits)>1.000001)return reject('cash-reconciliation');
+   if(!int(totals.totalCostPoints))return reject('points-total');
+   if(!num(totals.totalAddOnsAmount)||totals.totalAddOnsAmount!==0)return reject('add-ons');
    const used=new Set<number>(),matched:Record<string,any>[]=[];
-   for(const s of selected){const index=rows.findIndex((v:unknown,i:number)=>!used.has(i)&&obj(v)?.roomTypeCode===s.roomTypeCode&&obj(v)?.ratePlanCode===s.ratePlanCode);if(index<0)return null;used.add(index);const r=obj(rows[index])!;if(obj(r.roomType)?.roomTypeCode!==s.roomTypeCode||obj(r.ratePlan)?.ratePlanCode!==s.ratePlanCode||!int(obj(r.roomType)?.roomOccupancy,s.adults))return null;if(r.ratePlan.confidentialRates!==false&&!(strategy==='points'&&totals.totalAmountAfterTaxInMinorUnits===0&&totals.totalAmountAfterTax===0))return null;if(strategy.startsWith('cash-')&&!retail(r))return null;matched.push(r);}
+   for(const s of selected){
+    const index=rows.findIndex((v:unknown,i:number)=>!used.has(i)&&obj(v)?.roomTypeCode===s.roomTypeCode&&obj(v)?.ratePlanCode===s.ratePlanCode);
+    if(index<0)return reject('room-selection');
+    used.add(index);const r=obj(rows[index])!;
+    if(obj(r.roomType)?.roomTypeCode!==s.roomTypeCode||obj(r.ratePlan)?.ratePlanCode!==s.ratePlanCode)return reject('room-metadata');
+    if(!int(obj(r.roomType)?.roomOccupancy,s.adults))return reject('occupancy');
+    if(r.ratePlan.confidentialRates!==false&&!(strategy==='points'&&totals.totalAmountAfterTaxInMinorUnits===0&&totals.totalAmountAfterTax===0))return reject('confidential-cash');
+    if(strategy.startsWith('cash-')&&!retail(r))return reject('retail-rate');
+    matched.push(r);
+   }
    const ref=refundable(options.bookGuarantee),cash=strategy.startsWith('cash-');
-   if(cash&&(totals.totalCostPoints!==0||ref!==(strategy==='cash-refundable'))||strategy==='points'&&totals.totalCostPoints<=0||strategy==='cash_points'&&(totals.totalCostPoints<=0||totals.totalAmountAfterTaxInMinorUnits<=0))return null;
+   if(cash&&totals.totalCostPoints!==0)return reject('payment-amounts');
+   if(cash&&ref!==(strategy==='cash-refundable'))return reject('cancellation');
+   if(strategy==='points'&&totals.totalCostPoints<=0)return reject('payment-amounts');
+   if(strategy==='cash_points'&&(totals.totalCostPoints<=0||totals.totalAmountAfterTaxInMinorUnits<=0))return reject('payment-amounts');
    const descriptions:string[]=[];const addText=(value:unknown)=>{if(value===null||value===undefined||value==='')return true;const s=publicText(value);if(!s)return false;if(!descriptions.includes(s))descriptions.push(s);return descriptions.length<=20;};
-   if(!addText(options.bookGuarantee?.cxlPolicyDesc)||!addText(options.bookGuarantee?.guarPolicyDesc))return null;
+   if(!addText(options.bookGuarantee?.cxlPolicyDesc)||!addText(options.bookGuarantee?.guarPolicyDesc))return reject('policy-text');
    const details:{description:string;amount:number}[]=[];
    for(const r of matched){
-    if(!addText(r.guarantee?.cxlPolicyDesc)||!addText(r.guarantee?.guarPolicyDesc))return null;
+    if(!addText(r.guarantee?.cxlPolicyDesc)||!addText(r.guarantee?.guarPolicyDesc))return reject('policy-text');
     if(!Array.isArray(r.ratePlan.serviceChargePeriods)){continue;}
-    for(const p of r.ratePlan.serviceChargePeriods){if(!Array.isArray(obj(p)?.charges)){continue;}for(const c of p.charges){const description=publicText(obj(c)?.description);if(!description||!num(obj(c)?.amount)){continue;}details.push({description,amount:c.amount});if(details.length>40)return null;}}
+    for(const p of r.ratePlan.serviceChargePeriods){if(!Array.isArray(obj(p)?.charges)){continue;}for(const c of p.charges){const description=publicText(obj(c)?.description);if(!description||!num(obj(c)?.amount)){continue;}details.push({description,amount:c.amount});if(details.length>40)return reject('fee-details');}}
    }
    // The observed fee-period fields lack frequency/effective dates. Preserve
    // their amounts without inferring stay scope or completeness from a sum.
    const charges=num(totals.totalServiceCharges)?totals.totalServiceCharges:null,taxes=num(totals.totalTaxes)?totals.totalTaxes:null;
    const fees='unverified' as const; // Native fee-period frequency is not selected; never infer its scope.
    const rooms:HiltonNativePriceQuote['rooms']=[];
-   for(let i=0;i<selected.length;i++){const s=selected[i]!,r=matched[i]!,roomTypeName=publicText(r.roomType.roomTypeName,180),ratePlanName=publicText(r.ratePlan.ratePlanName,180);if(!roomTypeName||!ratePlanName)return null;rooms.push({roomTypeCode:s.roomTypeCode,ratePlanCode:s.ratePlanCode,roomTypeName,ratePlanName,adults:s.adults,childAges:[...s.childAges]});}
+   for(let i=0;i<selected.length;i++){const s=selected[i]!,r=matched[i]!,roomTypeName=publicText(r.roomType.roomTypeName,180),ratePlanName=publicText(r.ratePlan.ratePlanName,180);if(!roomTypeName||!ratePlanName)return reject('room-name');rooms.push({roomTypeCode:s.roomTypeCode,ratePlanCode:s.ratePlanCode,roomTypeName,ratePlanName,adults:s.adults,childAges:[...s.childAges]});}
    return {payment:cash?'cash':strategy==='points'?'points':'cash_points',strategy,ctyhocn:input.ctyhocn,checkIn:input.checkIn,checkOut:input.checkOut,occupancy:input.occupancy.map(r=>({adults:r.adults,childAges:[...r.childAges]})),scope:'all_rooms_stay',rooms,cash:{currency:input.currency,totalMinor:totals.totalAmountAfterTaxInMinorUnits,totalMajor:totals.totalAmountAfterTaxInMinorUnits/10**exponent,currencyExponent:exponent,taxes,serviceCharges:charges,mandatoryFees:fees,serviceChargeDetails:details},points:totals.totalCostPoints,cancellation:{refundable:ref,descriptions},...strategy==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const}}:{}};
   };
   const run=async(strategy:HiltonNativePriceStrategy):Promise<{selected:Selection[];hotel:Record<string,any>}|null>=>{
@@ -221,7 +240,7 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
    if(strategy==='points'&&input.payments.includes('cash_points')){
     const mixedCoverage=coverage.find(c=>c.strategy==='cash_points')!;
     // Only a fully reconciled base award supplies a positional PAM candidate.
-    if(!quote)continue;
+    if(!quote){mixedCoverage.validationReason='base-award-unverified';continue;}
     const rows=completed.hotel.shopPaymentOptions.totals.roomRates as Record<string,any>[];
     const mixed=completed.selected.map(s=>({...s}));let changed=false,valid=true,explicitlyUnavailable=false;const used=new Set<number>();
     for(const selected of mixed){
@@ -249,8 +268,7 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
   const status=obj(error)?.nativePriceFailure;
   const allowed:HiltonNativePriceStatus[]=['config-unsupported','session-required','account-changed','access-denied','rate-limited','challenge','site-changed','timeout','network-error','query-unverified','oversized'];
   const safeStatus=allowed.includes(status)?status as HiltonNativePriceStatus:'site-changed';
-  coverage.forEach(c=>{delete c.reason;});
-  if(safeStatus!=='timeout'){quotes=[];coverage.forEach(c=>{if(c.status==='quoted')c.status='unverified';});}
+  if(safeStatus!=='timeout'){quotes=[];coverage.forEach(c=>{delete c.reason;delete c.validationReason;if(c.status==='quoted')c.status='unverified';});}
   const reason=obj(error)?.nativePriceReason;
   return finish(safeStatus,safeStatus==='query-unverified'&&reasons.includes(reason)?reason:undefined);
  }

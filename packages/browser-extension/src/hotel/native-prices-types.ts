@@ -13,6 +13,8 @@ export type HiltonNativePricePhase = 'validation'|'configuration'|'session'|'sho
 export type HiltonNativePriceStatus = 'complete'|'partial'|'unavailable'|'unsupported'|'invalid-input'|'config-unsupported'|'session-required'|'account-changed'|'access-denied'|'rate-limited'|'challenge'|'site-changed'|'timeout'|'network-error'|'query-unverified'|'oversized';
 export const hiltonNativePriceReasons=['response-metadata','malformed-json','malformed-envelope','graphql-errors','property-echo'] as const;
 export type HiltonNativePriceReason=typeof hiltonNativePriceReasons[number];
+export const hiltonNativeValidationReasons=['totals-shape','room-count','currency','cash-total','cash-reconciliation','points-total','add-ons','room-selection','room-metadata','occupancy','confidential-cash','retail-rate','cancellation','payment-amounts','policy-text','fee-details','room-name','base-award-unverified'] as const;
+export type HiltonNativeValidationReason=typeof hiltonNativeValidationReasons[number];
 export interface HiltonNativePriceRoom {
  roomTypeCode:string;roomTypeName:string;ratePlanCode:string;ratePlanName:string;
  adults:number;childAges:number[];
@@ -36,7 +38,7 @@ export interface HiltonNativePriceResult {
  requestCount:number;
  cacheOrigin:'existing'|'ephemeral'|null;
  quotes:HiltonNativePriceQuote[];
- coverage:{strategy:HiltonNativePriceStrategy;status:'quoted'|'unavailable'|'unverified'|'unsupported';reason?:HiltonNativePriceReason}[];
+ coverage:{strategy:HiltonNativePriceStrategy;status:'quoted'|'unavailable'|'unverified'|'unsupported';reason?:HiltonNativePriceReason;validationReason?:HiltonNativeValidationReason}[];
 }
 
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -69,10 +71,13 @@ export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativ
  if(Object.hasOwn(value,'reason')&&(value.status!=='query-unverified'||!['shop-availability','room-rates','payment-totals','mixed-totals'].includes(value.phase)||!hiltonNativePriceReasons.includes(value.reason as HiltonNativePriceReason)))return false;
  const seen=new Set<string>();
  for(const entry of value.coverage){
-  if(!object(entry)||!exact(entry,['strategy','status'],['reason'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
-  if(Object.hasOwn(entry,'reason')&&(entry.strategy!=='cash_points'||entry.status!=='unverified'||value.status!=='partial'||value.quotes.length===0||!hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))return false;
+  if(!object(entry)||!exact(entry,['strategy','status'],['reason','validationReason'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
+  if(Object.hasOwn(entry,'reason')&&Object.hasOwn(entry,'validationReason'))return false;
+  if(Object.hasOwn(entry,'reason')&&(entry.strategy!=='cash_points'||entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||value.quotes.length===0||!hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))return false;
+  if(Object.hasOwn(entry,'validationReason')&&(entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||!hiltonNativeValidationReasons.includes(entry.validationReason as HiltonNativeValidationReason)||entry.validationReason==='base-award-unverified'&&entry.strategy!=='cash_points'))return false;
   seen.add(entry.strategy);
  }
+ if(value.coverage.some(e=>object(e)&&e.validationReason==='base-award-unverified')&&value.coverage.some(e=>object(e)&&e.strategy==='points'&&e.status==='quoted'))return false;
  if(expected){const requested=[...expected.payments.includes('cash')?['cash-refundable','cash-nonrefundable']:[],...expected.payments.includes('points')?['points']:[],...expected.payments.includes('cash_points')?['cash_points']:[]];if(requested.length!==seen.size||requested.some(s=>!seen.has(s)))return false;}
  const quoteStrategies=new Set<string>();
  for(const q of value.quotes){

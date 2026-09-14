@@ -225,3 +225,72 @@ test('mixed contract reasons are strict partial coverage metadata and fatal reas
  const fatal={status:'query-unverified',phase:'mixed-totals',reason:'graphql-errors',requestCount:4,cacheOrigin:'existing',quotes:[],coverage:[]};assert.equal(validHiltonNativePriceResult(fatal),true);
  for(const bad of [{...fatal,reason:privateValue},{...fatal,reason:undefined},{...fatal,status:'access-denied'},{...fatal,phase:'session'},{...fatal,quotes:result.quotes}])assert.equal(validHiltonNativePriceResult(bad),false);
 });
+
+test('normalization reports the first rejected guard without changing malformed-input acceptance',async()=>{
+ const cases:[string,(p:any)=>void,HiltonNativePriceInput['payments']?][]=[
+  ['totals-shape',p=>{p.totals=null;}],
+  ['totals-shape',p=>{p.totals.roomRates=null;}],
+  ['room-count',p=>{p.totals.roomRates=[];p.totals.currencyCode='EUR';}],
+  ['currency',p=>{p.totals.currencyCode='EUR';p.totals.totalAmountAfterTaxInMinorUnits=null;}],
+  ['cash-total',p=>{p.totals.totalAmountAfterTaxInMinorUnits=-1;}],
+  ['cash-total',p=>{p.totals.totalAmountAfterTax=null;}],
+  ['cash-reconciliation',p=>{p.totals.totalAmountAfterTax=44;p.totals.totalCostPoints=null;}],
+  ['points-total',p=>{p.totals.totalCostPoints=null;p.totals.totalAddOnsAmount=1;}],
+  ['add-ons',p=>{p.totals.totalAddOnsAmount=1;p.totals.roomRates[0].roomTypeCode='WRONG';}],
+  ['room-selection',p=>{p.totals.roomRates[0].ratePlanCode='WRONG';p.totals.roomRates[0].roomType=null;}],
+  ['room-metadata',p=>{p.totals.roomRates[0].roomType=null;p.totals.roomRates[0].ratePlan=null;}],
+  ['room-metadata',p=>{p.totals.roomRates[0].ratePlan=null;}],
+  ['occupancy',p=>{p.totals.roomRates[0].roomType.roomOccupancy=0;p.totals.roomRates[0].ratePlan.confidentialRates=true;}],
+  ['confidential-cash',p=>{p.totals.roomRates[0].ratePlan.confidentialRates=true;p.totals.roomRates[0].ratePlan.specialRateType='corporate';},['cash']],
+  ['retail-rate',p=>{p.totals.roomRates[0].ratePlan.specialRateType='corporate';p.bookGuarantee=null;},['cash']],
+  ['payment-amounts',p=>{p.totals.totalCostPoints=1;p.bookGuarantee=null;},['cash']],
+  ['cancellation',p=>{p.bookGuarantee={cxlPolicyDesc:'x'.repeat(513)};},['cash']],
+  ['payment-amounts',p=>{p.totals.totalCostPoints=0;p.bookGuarantee.cxlPolicyDesc='x'.repeat(513);}],
+  ['policy-text',p=>{p.bookGuarantee.cxlPolicyDesc='Private account '+member;}],
+  ['policy-text',p=>{p.totals.roomRates[0].guarantee.guarPolicyDesc='x'.repeat(513);}],
+  ['fee-details',p=>{p.totals.roomRates[0].ratePlan.serviceChargePeriods=[{charges:Array.from({length:41},()=>({description:'Public fee description',amount:1}))}];p.totals.roomRates[0].roomType.roomTypeName='';}],
+  ['room-name',p=>{p.totals.roomRates[0].roomType.roomTypeName='';}],
+ ];
+ for(const [reason,mutate,payments=['points'] as HiltonNativePriceInput['payments']] of cases){
+  const {result,requests}=await invoke({input:{...input,payments},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')mutate(body.data.hotel.shopPaymentOptions);}});
+  assert.equal(result.status,'partial',reason);assert.equal(result.quotes.length,0,reason);assert.ok(result.coverage.every(c=>c.status==='unverified'&&c.validationReason===reason),reason);assert.equal(requests.length,payments.includes('cash')?6:3,reason);
+ }
+});
+test('unequal-room invalid base award reports its guard and skips mixed without publishing the supporting award',async()=>{
+ for(const payments of [['cash','points','cash_points'],['cash_points']] as HiltonNativePriceInput['payments'][]){
+  const {result,requests}=await invoke({input:{...input,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.specialRates.hhonors)body.data.hotel.shopPaymentOptions.totals.roomRates[1].ratePlan=null;}});
+  assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(requests.length,payments.includes('cash')?15:5);assert.ok(!requests.some(isMixed));assert.ok(result.quotes.every(q=>q.payment==='cash'));
+  assert.deepEqual(result.coverage.find(c=>c.strategy==='cash_points'),{strategy:'cash_points',status:'unverified',validationReason:'base-award-unverified'});
+  if(payments.includes('points'))assert.equal(result.coverage.find(c=>c.strategy==='points')!.validationReason,'room-metadata');else assert.equal(result.coverage.length,1);
+ }
+});
+test('earlier normalization reasons and completed quotes survive an ordinary later timeout',async()=>{
+ const {result,requests}=await invoke({input:{...input,timeoutMs:1000},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.selectedRoomRateCodes[0].ratePlanCode==='ADV')body.data.hotel.shopPaymentOptions.totals.roomRates=[];},response(r,i){if(i===7)return new Promise<Response>((_resolve,reject)=>r.init.signal!.addEventListener('abort',()=>reject(Error(privateValue)),{once:true}));}});
+ assert.equal(result.status,'timeout');assert.equal(result.phase,'shop-availability');assert.equal(requests.length,7);assert.equal(result.quotes.length,1);assert.equal(result.coverage.find(c=>c.strategy==='cash-nonrefundable')!.validationReason,'room-count');
+ const empty=await invoke({timeout:true,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates=[];}});
+ assert.equal(empty.result.status,'timeout');assert.equal(empty.result.quotes.length,0);assert.equal(empty.result.coverage[0]!.validationReason,'room-count');
+});
+test('terminal and oversized results strip earlier normalization reasons along with quotes',async()=>{
+ for(const response of [()=>new Response('',{status:403}),()=>new Response('x'.repeat(2097153),{headers:{'content-type':'application/json'}})]){
+  const {result}=await invoke({mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates=[];},response(_r,i){if(i===4)return response();}});
+  assert.ok(['access-denied','oversized'].includes(result.status));assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>c.reason===undefined&&c.validationReason===undefined));
+ }
+ const {result}=await invoke({input:{...input,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]}))},mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const p=body.data.hotel.shopPaymentOptions;if(r.variables.selectedRoomRateCodes[0].ratePlanCode==='FLEX'){p.totals.currencyCode='EUR';return;}p.totals.roomRates.forEach((row:any,i:number)=>{row.guarantee.cxlPolicyDesc='Public cancellation '.repeat(20)+i;row.guarantee.guarPolicyDesc='Public guarantee '.repeat(25)+i;row.ratePlan.serviceChargePeriods=[{charges:Array.from({length:4},()=>({description:'Public fee '.repeat(45),amount:1}))}];});}});
+ assert.equal(result.status,'oversized');assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>c.reason===undefined&&c.validationReason===undefined));
+});
+test('validation reasons allow zero-quote partial and timeout but reject unknown or misplaced fields',async()=>{
+ const {result}=await invoke({input:{...input,payments:['points','cash_points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates=[];}});
+ assert.equal(result.quotes.length,0);assert.equal(validHiltonNativePriceResult({...result,status:'timeout',phase:'payment-totals'}),true);
+ for(const mutate of [(r:any)=>r.coverage[0].validationReason=privateValue,(r:any)=>r.coverage[0].validationReason=undefined,(r:any)=>r.coverage[0].validationReason='base-award-unverified',(r:any)=>r.coverage[0].status='unavailable',(r:any)=>r.coverage[0].status='unsupported',(r:any)=>r.status='query-unverified',(r:any)=>r.phase='payment-totals']){const bad=copy(result);mutate(bad);assert.equal(validHiltonNativePriceResult(bad),false);}
+ const success=(await invoke()).result;success.coverage[0]!.validationReason='cash-total';assert.equal(validHiltonNativePriceResult(success),false);
+ const partial=(await invoke({response(r){if(isMixed(r))return contractFailures[6].response();}})).result;
+ const timeout={...partial,status:'timeout',phase:'mixed-totals'};assert.equal(validHiltonNativePriceResult(timeout),true,'r3 reason also survives timeout with previously verified quotes');
+ assert.equal(validHiltonNativePriceResult({...timeout,quotes:[],coverage:[{strategy:'cash_points',status:'unverified',reason:'graphql-errors'}]}),false,'r3 still requires a nonempty verified quote set');
+});
+
+test('mutually exclusive rejection stages and a validated base award cannot contradict diagnostic coverage',async()=>{
+ const {result}=await invoke({response(r){if(isMixed(r))return contractFailures[6].response();}});
+ const both=copy(result);both.coverage.at(-1)!.validationReason='room-count';assert.equal(validHiltonNativePriceResult(both,input),false);
+ const impossibleBase=copy(result);delete impossibleBase.coverage.at(-1)!.reason;impossibleBase.coverage.at(-1)!.validationReason='base-award-unverified';assert.equal(validHiltonNativePriceResult(impossibleBase,input),false);
+ const validMixedRejection=copy(result);delete validMixedRejection.coverage.at(-1)!.reason;validMixedRejection.coverage.at(-1)!.validationReason='room-count';assert.equal(validHiltonNativePriceResult(validMixedRejection,input),true,'mixed response normalization can fail after a valid base award');
+});
