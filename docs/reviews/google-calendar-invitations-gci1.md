@@ -52,14 +52,18 @@ provider-side attendee-only merge behavior, response note preservation/clearing,
 and real cancellation still require a sufficiently specified authorized test.
 Neither mocked HTTP nor dry-runs establish those behaviors on Google's service.
 
-A concrete proposed test uses one temporary timed event on a writable secondary
-calendar, inviting only the verified account's primary address. A fresh consumer
-would create it through the ordinary tool, reply accepted with a test note,
-reply tentative clearing the note, reply declined, and cancel the organizer copy,
-reading back after each action. Exact calendar, account, title and time are kept
-in the local proposal for user approval; no unrelated real invitation is a target.
-Do not execute this until authorized. No production invitation has been changed
-by this feature's acceptance checks.
+The user rejected the proposed secondary-calendar/self-invite test and instead
+authorized a clearly labelled test invitation on the profile's primary calendar
+to one explicitly supplied recipient, asking that recipient to accept. The exact
+account, recipient, title and time remain in the local authorization record. The
+fresh consumer created exactly one invitation and verified it through ordinary
+get/attendees reads. List, freebusy, create, get and attendees all exited 0. The
+recipient initially has needsAction (awaiting reply); notifications were requested
+with sendUpdates=all. Readback matched the requested test title, description,
+interval and sole recipient. The event remains active for the recipient to accept.
+This does not authorize editing the recipient's RSVP or replying to unrelated
+invitations. The rejected secondary-calendar test must not be executed. Own-account
+RSVP mutation and cancellation verification remain separate pending checks.
 
 Native time-proposal sending/retrieval is absent from Google's documented API.
 This increment provides an unsent draft and Calendar UI handoff. Browser fallback

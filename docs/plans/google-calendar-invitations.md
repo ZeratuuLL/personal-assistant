@@ -194,3 +194,16 @@ Implementation and independent code review are complete. Full live-write
 acceptance remains pending a specifically authorized disposable invitation test;
 no existing real invitation was modified. Native Google time-proposal submission
 is outside this API-only increment; the tool prepares an explicitly unsent draft.
+
+
+## Authorized invitation send acceptance
+
+The user replaced the proposed secondary-calendar test with an explicitly
+authorized, clearly labelled test invitation on the selected primary calendar to
+one supplied recipient. A fresh consumer completed ordinary list/freebusy/create/
+get/attendees calls, all exit 0. Creation and readback matched; the recipient
+response is initially needsAction. Notifications requested with sendUpdates=all.
+The rejected secondary-calendar test was not performed, and no guest RSVP was
+edited. The invitation remains active for acceptance. This establishes live
+invitation creation and attendee-status reads, not the still-separate own-account
+RSVP/cancellation write paths. See the review record for the evidence boundary.
