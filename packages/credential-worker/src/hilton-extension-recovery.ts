@@ -1,6 +1,6 @@
 import {createHotelHost,HotelHostError,type HotelHost} from '../../browser-extension/src/hotel/host.js';
 import {clearRecoveryCredential,recoveryResultMatchesRequest,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryScope} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {readBoundHotelConnection} from '../../hotel-harness/src/browser-connection.js';
+import {readBoundHotelConnection} from '../../hotel-harness/src/hotel-browser-state.js';
 import type {Credential} from './recovery.js';
 import type {RecoveryEvent,RecoveryResult} from './outcome.js';
 

@@ -5,32 +5,18 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {install,privateRead,readDeviceConnection,repositoryRoot,type Connection} from '../../browser-extension/src/install.js';
 import {BridgeError} from '../../browser-extension/src/errors.js';
-import {exactKeys} from '../../browser-extension/src/protocol.js';
-import {validProof,type AccountProof} from '../../browser-extension/src/account-protocol.js';
 import {createHotelHost,HotelHostError,type HotelHost} from '../../browser-extension/src/hotel/host.js';
 import {resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelProgress} from '../../browser-extension/src/hotel/protocol.js';
 import {Sessions,validate} from './session.js';
 import type {HotelSource} from './sources.js';
 import {HotelError} from './errors.js';
 import {recoverHotel} from './recovery.js';
+import {hotelSettingsName as settingsName,hotelBindingName as bindingName,hotelConnectionRoot,invalidHotelBrowserState as invalid,assertHotelBrowserSource as assertSource,hotelBrowserDirectory as browserDirectory,readHotelBrowserSettings as readSettings,readHotelBrowserBinding,readBoundHotelConnection,type HotelBrowserSettings as Settings,type HotelBrowserBinding} from './hotel-browser-state.js';
+export {hotelConnectionRoot,readHotelBrowserBinding,readBoundHotelConnection,type HotelBrowserBinding} from './hotel-browser-state.js';
 
 const exec=promisify(execFile);
-const settingsName='hotel.json',bindingName='account.json';
-interface Settings {version:1;source:'hilton';profile:string;browserSubdir:string}
-export interface HotelBrowserBinding extends AccountProof {version:1;source:'hilton';profile:string;extensionId:string;establishedAt:number}
-export const hotelConnectionRoot=(directory:string)=>path.join(directory,'.hotel-browser-bridge');
 export function hasHotelConnection(source:HotelSource,profile:string,sessions=new Sessions()):boolean {
  return !!fs.lstatSync(hotelConnectionRoot(sessions.directory(source,profile)),{throwIfNoEntry:false});
-}
-function invalid():never {throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
-function assertSource(source:HotelSource):asserts source is 'hilton' {if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
-function privateDirectory(directory:string):void {
- const stat=fs.lstatSync(directory,{throwIfNoEntry:false});
- if(!stat?.isDirectory()||stat.isSymbolicLink()||(process.getuid&&stat.uid!==process.getuid())||(process.platform!=='win32'&&(stat.mode&0o077)!==0))invalid();
-}
-function browserDirectory(directory:string,subdir:string):string {
- if(!/^(?:\.hotel-browser-chrome|\.account-session-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|browser)$/.test(subdir))invalid();
- const selected=path.join(directory,subdir);privateDirectory(selected);return selected;
 }
 function writePrivate(file:string,text:string,once=false):void {
  if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())invalid();
@@ -38,19 +24,6 @@ function writePrivate(file:string,text:string,once=false):void {
  try{fs.writeFileSync(temp,text,{flag:'wx',mode:0o600});if(once)fs.linkSync(temp,file);else fs.renameSync(temp,file);}
  catch(error){if(error instanceof HotelError)throw error;invalid();}
  finally{fs.rmSync(temp,{force:true});}
-}
-function readSettings(directory:string,source:HotelSource,profile:string):Settings {
- assertSource(source);const root=hotelConnectionRoot(directory);privateDirectory(root);
- let value:unknown;try{value=JSON.parse(privateRead(path.join(root,settingsName)));}catch{invalid();}
- if(!exactKeys(value,['version','source','profile','browserSubdir'])||value.version!==1||value.source!==source||value.profile!==profile||typeof value.browserSubdir!=='string')invalid();
- browserDirectory(directory,value.browserSubdir);return value as unknown as Settings;
-}
-export function readHotelBrowserBinding(directory:string,source:HotelSource,profile:string,connection:Connection):HotelBrowserBinding|undefined {
- assertSource(source);const root=hotelConnectionRoot(directory);privateDirectory(root);const file=path.join(root,bindingName);
- if(!fs.lstatSync(file,{throwIfNoEntry:false}))return;
- let value:unknown;try{value=JSON.parse(privateRead(file,4096));}catch{invalid();}
- if(!exactKeys(value,['version','source','profile','extensionId','establishedAt','salt','identityDigest'])||value.version!==1||value.source!==source||value.profile!==profile||value.extensionId!==connection.extensionId||!Number.isSafeInteger(value.establishedAt)||Number(value.establishedAt)<=0||!validProof({salt:value.salt,identityDigest:value.identityDigest}))invalid();
- return value as unknown as HotelBrowserBinding;
 }
 function mapError(error:unknown):HotelError {
  if(error instanceof HotelError)return error;
@@ -160,15 +133,6 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
  finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
 }
 
-// Read-only reuse for the fixed developer observer. The caller holds the normal
-// profile lock; this helper never prepares a profile or establishes a binding.
-export function readBoundHotelConnection(directory:string,source:HotelSource,profile:string){
- readSettings(directory,source,profile);
- const connection=readDeviceConnection(hotelConnectionRoot(directory));
- const binding=readHotelBrowserBinding(directory,source,profile,connection);
- if(!binding)throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
- return {connection,binding};
-}
 export {mapError as hotelBrowserError};
 
 // Developer discovery selects an existing installation without asserting a target account.
