@@ -87,7 +87,7 @@ test('signed-out manual entry preserves its loaded login page before requesting 
 function missingSession(f:Awaited<ReturnType<typeof fixture>>){
  const execute=f.api.scripting.executeScript;
  f.api.scripting.executeScript=async options=>{
-  if(options.func===hiltonNativeConfig)return [{documentId:'document-a',result:'ready' as any}];
+  if(options.func===hiltonNativeConfig)return [{documentId:'document-a',result:'auth' as any}];
   if(options.func===hiltonNativeAccount)return [{documentId:'document-a',result:{attempted:false,inspection:{state:'pending',stage:'native-session-missing'}} as any}];
   return execute(options);
  };

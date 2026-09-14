@@ -36,6 +36,13 @@ the phase where it occurred even when its outcome is `site-changed`, `timeout`
 or `capture-unavailable`; `evidence` is null. This identifies the failing step
 without treating an unknown page shape as a provider refusal.
 
+The account fallback recognizes the fixed auth and search application configurations
+and uses the same bounded guest read for each. The availability observer recognizes
+the search application's five native URL metadata fields, verifies its public runtime
+app version, and skips unrelated named operations before reading their bodies. These
+compatibility repairs follow `3.5-Hilton-search-config-r2` and
+`3.5-Hilton-observer-transport-r1` in the same plan.
+
 An optional `stage` retains an existing finite hotel account stage, such as
 `native-config-unsupported` or `native-request-failed`. Pending-account expiry,
 timeout and cancellation retain the last stage for that account check; a later
@@ -84,7 +91,7 @@ relevant public links and static script URLs, with no form values or account dat
 It performs no clicks, submissions, password actions or programmatic site requests.
 The browser's ordinary navigation still loads the provider's page resources.
 
-The installed Hotels bundle must support protocol 7. Marriott and Hyatt access is
+The installed Hotels bundle must support protocol 8. Marriott and Hyatt access is
 optional so updating the bundle preserves Hilton access. A `permission-required`
 result opens no provider tab. Grant the specific site through the installed Hotels
 extension icon's site-access popup, backed by packaged `sites.html` (Chrome displays its normal permission

@@ -2134,3 +2134,20 @@ so drift is visible without misclassifying unrelated account traffic. A URL nami
 another operation is skipped before parsing its body. Both providers accepted the
 observed input whitelist; the legacy empty-query decision is explicitly recorded
 above. No human approval step is introduced by this technical review.
+
+### Compatibility implementation review and verification
+
+The account compatibility and native availability URL repairs above are implemented.
+Claude Code reviewed the account commit `2ecabcd`, the observer fixture `29e6d3a`,
+and the associated metadata matcher/protocol changes against
+`3.5-Hilton-search-config-r2` and `3.5-Hilton-observer-transport-r1`, with an
+explicit scoped verdict of no blockers. The review does not cover subsequent
+provider pricing implementation or constitute full feature acceptance.
+
+`npm run check` passed. The combined hotel regression run had one stale protocol
+assertion; after updating the expected version/capabilities, its focused suite
+passed. All 160 non-browser tests passed across that run and correction, with
+three opt-in browser fixtures skipped by default. The opt-in account fixture then
+passed in 57.5 seconds and the observer fixture passed in 8.9 seconds, both with
+zero skips. They use local synthetic responses; live pricing remains unverified
+for Hilton, Marriott and Hyatt. No full-goal completion is claimed.

@@ -12,10 +12,10 @@ class ElementDouble {
  querySelector(){return this.primary;}click(){this.onClick();}dispatchEvent(event:Event){this.onEvent(event);return true;}
 }
 class InputDouble extends ElementDouble {private current='';get value(){return this.current;}set value(value:string){this.current=value;}}
-type Options={status?:number;body?:unknown;query?:(value:any)=>void;fetchThrow?:unknown;afterFetch?:()=>void;unrelated?:boolean;deadline?:number;laterWrapper?:boolean;destination?:string;primary?:string;detail?:string;duplicate?:boolean;wrongNavigation?:boolean};
+type Options={status?:number;body?:unknown;query?:(value:any)=>void;fetchThrow?:unknown;afterFetch?:()=>void;unrelated?:boolean;deadline?:number;laterWrapper?:boolean;destination?:string;primary?:string;detail?:string;duplicate?:boolean;wrongNavigation?:boolean;metadata?:string;appVersion?:unknown;appName?:unknown;configAccessor?:'APP_VER'|'APP_NAME';bodyAccessor?:boolean};
 async function fixture(options:Options={},assertion?:(state:any)=>void){
  const stay={...observationRequest.stay,destination:options.destination??observationRequest.stay.destination},resolved=[options.primary??'Miami',options.detail??'Florida, USA'].join(', '),member='123456789',url=new URL('https://www.hilton.com/en/locations/usa/florida/miami/');
- const state={submits:0,fetches:0,clones:0,headerReads:0,originalOutcome:undefined as Promise<Response>|undefined,seenOutcome:undefined as Promise<Response>|undefined};
+ const state={submits:0,fetches:0,clones:0,headerReads:0,bodyReads:0,configReads:0,originalOutcome:undefined as Promise<Response>|undefined,seenOutcome:undefined as Promise<Response>|undefined};
  const input=new InputDouble(),toggle=new ElementDouble(),update=new ElementDouble(),done=new ElementDouble(),flex=new InputDouble(),form=new ElementDouble();
  let optionsShown=false,calendar=false,selected=false;
  const primary=new ElementDouble(),detail=new ElementDouble(),option=new ElementDouble();primary.textContent=options.primary??'Miami';detail.textContent=options.detail??'Florida, USA';primary.nextElementSibling=detail;option.primary=primary;option.onClick=()=>{input.value=resolved;optionsShown=false;};
@@ -39,7 +39,8 @@ async function fixture(options:Options={},assertion?:(state:any)=>void){
   url.pathname='/en/search/';url.search='';
   for(const [key,value] of Object.entries({query:options.wrongNavigation?'Wrong City':resolved,placeId:'dx-location::locality::us::fl::miami',arrivalDate:stay.checkIn,departureDate:stay.checkOut,flexibleDates:'false',numRooms:'1',numAdults:'1',numChildren:'0',room1ChildAges:'',room1AdultAges:'',specialRateTokens:'',sortBy:'DISTANCE'}))url.searchParams.set(key,value);
   const req=nativeRequest();options.query?.(req);if(options.unrelated)req.operationName='guest';
-  state.seenOutcome=windowDouble.fetch('/graphql/customer',{method:'POST',body:JSON.stringify(req)});if(options.laterWrapper)windowDouble.fetch=later;options.afterFetch?.();
+  const init:RequestInit={method:'POST',body:JSON.stringify(req)};if(options.bodyAccessor)Object.defineProperty(init,'body',{get(){state.bodyReads++;throw Error('Unrelated body must stay unread');}});
+  state.seenOutcome=windowDouble.fetch('/graphql/customer'+(options.metadata??''),init);if(options.laterWrapper)windowDouble.fetch=later;options.afterFetch?.();
  };
  const documentDouble={querySelectorAll(selector:string){
   if(selector==='h1,h2,[role="alert"]'||selector==='a[href]')return [];
@@ -48,12 +49,13 @@ async function fixture(options:Options={},assertion?:(state:any)=>void){
   if(selector==='input[name="dates.datesFlex"]')return calendar?[flex]:[];
   if(selector==='button')return [toggle,update,...(calendar?[arrival,departure,done]:[])];throw Error('Unapproved selector '+selector);
  }};
- const globals:Record<string,unknown>={window:windowDouble,document:documentDouble,location:url,getComputedStyle:()=>({visibility:'visible'}),HTMLInputElement:InputDouble,KeyboardEvent:class extends Event {constructor(type:string,_init:unknown){super(type);}}};
+ const config={APP_NAME:options.appName??'dx_shop_search_app',APP_VER:options.appVersion};if(options.configAccessor)Object.defineProperty(config,options.configAccessor,{get(){state.configReads++;throw Error('Config getter forbidden');}});
+ const globals:Record<string,unknown>={__ENV:config,window:windowDouble,document:documentDouble,location:url,getComputedStyle:()=>({visibility:'visible'}),HTMLInputElement:InputDouble,KeyboardEvent:class extends Event {constructor(type:string,_init:unknown){super(type);}}};
  const prior=new Map<string,PropertyDescriptor|undefined>();
  for(const [key,value] of Object.entries(globals)){prior.set(key,Object.getOwnPropertyDescriptor(globalThis,key));Object.defineProperty(globalThis,key,{value,writable:true,configurable:true});}
  try{
   const result=await hiltonObservationPage(stay,member,Date.now()+(options.deadline??2000));
-  assert.equal(state.headerReads,0);assert.equal(windowDouble.fetch,options.laterWrapper?later:original,'restore only the owned wrapper');assert.equal(listeners.size,0);
+  assert.equal(state.headerReads,0);assert.equal(state.configReads,0);assert.equal(windowDouble.fetch,options.laterWrapper?later:original,'restore only the owned wrapper');assert.equal(listeners.size,0);
   assertion?.(state);return result;
  }finally{for(const [key,value] of prior){if(value)Object.defineProperty(globalThis,key,value);else delete (globalThis as any)[key];}}
 }
@@ -86,4 +88,29 @@ test('later wrappers survive cleanup and generic resolved destinations must agre
 });
 test('unrelated account operation is forwarded but its body is never cloned',async()=>{
  const result=await fixture({unrelated:true,deadline:120},state=>{assert.equal(state.clones,0);assert.equal(state.fetches,1);});assert.equal(result.evidence,null);assert.ok(['capture-unavailable','timeout'].includes(result.outcome));
+});
+
+const metadata=(changes:Record<string,string>={},version='dx-shop-search-ui:1234567')=>'?'+new URLSearchParams({appName:'dx_shop_search_app',appVersion:version,operationName:'shopMultiPropAvail',originalOpName:'shopMultiPropAvail',bl:'en',...changes});
+test('current native availability metadata is matched without exporting query or config values',async()=>{
+ for(const params of [metadata(),metadata({language:'en'}),'?'+[...new URLSearchParams(metadata().slice(1))].reverse().map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&')]){
+  const result=await fixture({metadata:params,appVersion:'dx-shop-search-ui:1234567'},state=>{assert.equal(state.fetches,1);assert.equal(state.clones,1);assert.equal(state.seenOutcome,state.originalOutcome);});
+  assert.equal(result.outcome,'captured');assert.equal(JSON.stringify(result).includes('appVersion'),false);assert.equal(JSON.stringify(result).includes('dx-shop-search-ui'),false);
+ }
+ for(const appVersion of [undefined,''])assert.equal((await fixture({metadata:metadata({},'dx_shop_search_app:0.0.1'),appVersion})).outcome,'captured');
+});
+test('drifted metadata and unsupported native context are finite failures with no response cloning',async()=>{
+ const cases:Options[]=[...['appName','appVersion','originalOpName','bl','language'].map(key=>({metadata:metadata({[key]:'wrong'}),appVersion:'dx-shop-search-ui:1234567'})),
+  {metadata:metadata()+'&appVersion=duplicate',appVersion:'dx-shop-search-ui:1234567'},
+  {metadata:metadata()+'&extra=untrusted',appVersion:'dx-shop-search-ui:1234567'},
+  {metadata:metadata(),appVersion:'dx-shop-search-ui:1234567',appName:'other-app'},
+  ...(['APP_VER','APP_NAME'] as const).map(configAccessor=>({metadata:metadata(),configAccessor})),
+  {query:value=>{value.variables.input.programAccountId='PRIVATE_PROGRAM';}},
+  {query:value=>{value.variables.input.bookedFor='PRIVATE_PERSON';}},
+  {query:value=>{value.variables.input.unknownNewField='UNRECOGNIZED';}},
+ ];
+ for(const options of cases)assert.deepEqual(await fixture(options,state=>{assert.equal(state.submits,1);assert.equal(state.fetches,1);assert.equal(state.clones,0);}),{outcome:'query-unverified',evidence:null});
+});
+test('named account URL is forwarded without touching its body or response',async()=>{
+ const result=await fixture({metadata:'?appName=dx_shop_search_app&operationName=guest',bodyAccessor:true,deadline:120},state=>{assert.equal(state.bodyReads,0);assert.equal(state.clones,0);assert.equal(state.fetches,1);assert.equal(state.seenOutcome,state.originalOutcome);});
+ assert.equal(result.evidence,null);assert.ok(['capture-unavailable','timeout'].includes(result.outcome));
 });

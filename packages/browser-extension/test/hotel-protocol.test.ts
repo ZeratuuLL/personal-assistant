@@ -6,9 +6,9 @@ const proof={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request:HotelAccountRequest={source:'hilton',profile:'synthetic',action:'check',expected:proof};
 const authenticated={status:'authenticated',proof,confirmation:null};
 
-test('hotel diagnostic protocol versions only the account capability',()=>{
- assert.equal(hotelProtocolVersion,6);
- assert.deepEqual(hotelCapabilities,['hotel-account-v5','hotel-hilton-search-observation-v1']);
+test('hotel protocol declares the current account, observer and entry capabilities',()=>{
+ assert.equal(hotelProtocolVersion,8);
+ assert.deepEqual(hotelCapabilities,['hotel-account-v6','hotel-hilton-search-observation-v3','hotel-entry-discovery-v1']);
 });
 
 test('every fixed account stage is allowed only on an otherwise exact failure result',()=>{

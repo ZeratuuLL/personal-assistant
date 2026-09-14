@@ -54,16 +54,32 @@ export async function hiltonObservationPage(stay:HiltonObservationStay,member:st
  function requestMetadata(input:RequestInfo|URL,init?:RequestInit):HiltonSearchEvidence['request']|undefined{
   let url:URL;try{url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url,location.href);}catch{return;}
   const method=init?.method??(typeof Request!=='undefined'&&input instanceof Request?input.method:'GET');
-  if(url.origin!==origin||url.pathname!=='/graphql/customer'||url.username||url.password||url.search||url.hash||method.toUpperCase()!=='POST')return;
+  if(url.origin!==origin||url.pathname!=='/graphql/customer'||url.username||url.password||url.hash||method.toUpperCase()!=='POST')return;
+  // A named unrelated operation is skipped before even reading its body.
+  if(url.searchParams.has('operationName')&&url.searchParams.get('operationName')!=='shopMultiPropAvail')return;
   // Hilton's observed request has a JSON string body. Other body/transport shapes
   // are unsupported, not an excuse to enumerate Request/auth/header state.
   if(typeof init?.body!=='string'||encoder.encode(init.body).byteLength>16384)return;
   let body:unknown;try{body=JSON.parse(init.body);}catch{return;}
   if(!isObject(body)||body.operationName!=='shopMultiPropAvail')return;
   if(claimed)return;
+  if(url.search){
+   const params=url.searchParams,required=['appName','appVersion','operationName','originalOpName','bl'];
+   if(url.search.length>2048||[...params.keys()].some(key=>![...required,'language'].includes(key))||required.some(key=>params.getAll(key).length!==1)||params.getAll('language').length>1||params.has('language')&&params.get('language')!=='en'||params.get('appName')!=='dx_shop_search_app'||params.get('operationName')!=='shopMultiPropAvail'||params.get('originalOpName')!=='shopMultiPropAvail'||params.get('bl')!=='en')fail('query-unverified');
+   const envProperty=Object.getOwnPropertyDescriptor(globalThis,'__ENV');
+   const env=envProperty&&Object.hasOwn(envProperty,'value')?envProperty.value:undefined;
+   if(!env||typeof env!=='object'||Object.getPrototypeOf(env)!==Object.prototype)fail('query-unverified');
+   const app=Object.getOwnPropertyDescriptor(env,'APP_NAME'),version=Object.getOwnPropertyDescriptor(env,'APP_VER');
+   if(!app||!Object.hasOwn(app,'value')||app.value!=='dx_shop_search_app'||version&&!Object.hasOwn(version,'value'))fail('query-unverified');
+   const configured=version?.value;
+   const expected=configured===undefined||configured===''?'dx_shop_search_app:0.0.1':configured;
+   if(typeof expected!=='string'||!/^[A-Za-z0-9_.:-]{1,128}$/.test(expected)||params.get('appVersion')!==expected)fail('query-unverified');
+  }
   const variables=body.variables,query=body.query;
   if(!isObject(variables)||variables.language!=='en'||!isObject(variables.input))fail('query-unverified');
   const v=variables as Record<string,unknown>,i=v.input as Record<string,unknown>;
+  const inputKeys=['guestId','guestLocationCountry','arrivalDate','departureDate','numAdults','numChildren','numRooms','childAges','ratePlanCodes','rateCategoryTokens','specialRates','programAccountId','bookedFor'];
+  if(Object.keys(i).some(key=>!inputKeys.includes(key))||i.programAccountId!=null||i.bookedFor!=null)fail('query-unverified');
   const empty=(value:unknown)=>Array.isArray(value)&&value.length===0;
   if(i.arrivalDate!==stay.checkIn||i.departureDate!==stay.checkOut||i.numAdults!==1||i.numRooms!==1||i.numChildren!==0||!empty(i.childAges)||!empty(i.ratePlanCodes)||!empty(i.rateCategoryTokens))fail('query-unverified');
   const s=i.specialRates;
