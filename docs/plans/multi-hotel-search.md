@@ -1,4 +1,4 @@
-# Three hotel providers — revision3.3 (IHG verified; Hilton/Marriott pricing incomplete)
+# Hotel search and comparison — revision3.4 (implementation and live acceptance in progress)
 
 Objective: this existing hotel branch supports IHG, Hilton and Marriott through one hotel tool/skill, reusing selected saved logins and the existing native Keychain service. IHG baseline8e6fb28/spec ihg-background-search revision5.1 must remain functional.
 
@@ -333,7 +333,7 @@ Fixtures verify parsing, validation, isolation and recovery invariants but do no
 count as provider acceptance. Access-blocked, unfinished, or untested behavior
 remains open; a useful login-required fallback alone does not establish search.
 
-Status: milestones 3.4A-r1 and 3.4B-r1 are aligned below. Their implementation is in progress; live provider search acceptance remains open.
+Status: account milestone 3.4A-r2 and common-query milestone 3.4B-r1 are implemented with regression coverage and independent review. The ordinary Hilton connection still needs live installation/acceptance. Provider pricing milestone C and the required live multi-provider comparison remain open.
 
 Public payment research informs the new contract but does not prove live adapter
 support. Preserve each provider's native product label and refund semantics:
@@ -498,6 +498,9 @@ unless requested.
 Per-payment coverage distinguishes available, checked-unavailable, unsupported,
 unverified/error and not-requested. Per-provider/stay outcomes retain partial
 failures instead of erasing others' results or interpreting failure as no rooms.
+After an access, account, setup or cancellation failure, skip later stays for that
+provider with an explicit not-run reason. Planned dates and attempted dates remain
+distinct; a flexible request must not multiply credential/access retries.
 Cache identity/version includes account, occupancy, currency, payment and parser
 coverage; narrow captures cannot satisfy broader criteria. Bump the result version
 when canonical occupancy changes. Explicit service dispatch selects a managed
@@ -568,3 +571,46 @@ Node review at checkpoint7472c21 plus private-root/asset-preflight fixes found n
 blocking correctness/regression issues. Real-socket host tests34 and temporary
 workflow tests23 passed (57 total); browser-side integration and live acceptance
 were not covered by that verdict. No PR has been created for this milestone.
+
+
+### Revision 3.4 integration checkpoint — September 13
+
+The isolated Hilton account connection and canonical query/comparison service are
+implemented. Independent Claude review found no blocking issues in the account
+flow at milestone A-r2 or the common contract at B-r1. A subsequent capability
+guard prevents all unfinished Hilton/Marriott searches from reading accounts or
+starting credential recovery; auth commands remain available. Its focused
+regressions prove zero profile, account, browser and credential calls.
+
+Integrated validation: `npm run check` passed. `npm test` passed 435 tests, with
+122 opt-in tests skipped and zero failures (557 total). The packaged Hilton
+extension fixture passed separately against Chrome for Testing. These are
+regressions, not live account/search acceptance. Exact-date search JSON returns
+one hotel result; flexible search and comparison return provider/stay outcomes.
+The result's attemptedStays lists unique dates actually attempted; outcomes retain
+separate provider coverage.
+
+Live IHG exploration reused the verified selected account and submitted the
+website's native two-room form for Miami, November 23–25, two adults per room.
+The site returned HTTP200 with 46 hotels and the exact two-room occupancy in its
+search URL. This establishes form/query behavior only. Native all-room quote
+coverage and room-selection semantics are being investigated before lifting the
+current one-room guard. No one-room price is multiplied into a two-room quote.
+
+Hilton extension installation and masked first-account confirmation are pending;
+no successful dated Hilton or Marriott result is claimed. Hyatt is a bounded
+read-only exploration target. Successful ordinary searches and fresh-agent
+comparison across the three core providers remain the completion criteria.
+
+Independent follow-up review of `a205c5b` confirmed the provider guard is before
+all side effects and found no blocking findings; the reviewer reran its six
+service-boundary tests successfully. Milestone B's code review does not cover
+future provider implementations. Two presentation regressions found afterward
+are being corrected: room display limits must retain the cheapest eligible choice
+used in ranking, and text must retain captured fee rules/amounts/inclusion rather
+than discard them from the normalized offer.
+
+Hyatt's single quiet anonymous homepage attempt returned HTTP429 before any
+dated query was submitted. No retry or alternate browser mode was used; the owned
+browser closed and temporary profile was removed. This proves one refused access
+attempt, not permanent incompatibility, credential failure or working retrieval.

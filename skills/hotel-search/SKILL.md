@@ -118,15 +118,48 @@ tabs. No hidden-target experiments, fingerprint changes or verification bypasses
 
 ## Results
 
-The common query supports one room, no children and 1–4 adults (default one).
-Provider navigation must confirm the requested occupancy and dates. Use exact
-provider autocomplete destinations or verified unambiguous shorthand; ambiguous
-names fail rather than select a different city. `--name`, `--brand`, `--limit`
-and `--room-limit` filter output. Name matching includes the brand; matches are
-ordered by returned distance from the searched destination before applying the limit when available. Limits accept1–10, default3. `--refresh` forces
-live reads; `--json` returns structured results with the same display limits.
-`totalHotelsReturned` and each hotel’s `totalRoomTypesReturned` record the complete
-returned counts before display limits. Report capture time and coverage.
+The request accepts exact check-in/out or an inclusive arrival window plus stay
+length. For a comparison, repeat `--source` and provide one explicit profile alias
+for all sources, or repeat `--profile` in the same order:
+
+```bash
+npm run hotel -- compare --source ihg --source hilton --source marriott \
+  --profile NAME --destination 'Miami, FL, United States' \
+  --check-in 2026-11-23 --check-out 2026-11-25 \
+  --adults 2 --currency USD --payments cash,points --cash-max 600
+```
+
+This interface reports partial failures; it does not mean all listed providers
+already return rates. IHG currently supports one room, 1–4 adults, no children and
+USD. Hilton/Marriott rate retrieval is unfinished. Multi-room, children, mixed
+payment and certificate requests return explicit unsupported/deferred outcomes
+until native provider coverage is implemented. Do not multiply a one-room quote.
+
+- `--rooms 2 --adults 2` means **two adults per room**. For unequal rooms use
+  `--room-adults 2,1`; `--child-ages '[[7],[]]'` supplies ages per room.
+- Flexible dates: `--arrival-from 2026-11-23 --arrival-through 2026-11-25 --nights 2`
+  replaces exact dates. At most 31 arrival dates; `--weekdays-only` excludes
+  Friday/Saturday nights. Report dates actually attempted and any not-run outcomes.
+- `--cash-min` / `--cash-max` apply to the **full stay for all rooms**, in
+  `--currency` (default USD). Unverified mandatory fees cannot pass a hard budget.
+- `--payments cash,points,cash_points` selects payment products (default cash,points).
+  `--points-max` / `--points-min` require `--points-program` such as
+  `'IHG One Rewards'`. Program units are not interchangeable money. Mixed products
+  need both native components and their refund conditions; never synthesize a split.
+- `--scan-limit` bounds hotel pricing (default 10, maximum 30); `--limit` bounds
+  displayed eligible hotels (default 3, maximum 10). Price ranking is only within
+  the priced set. `--room-limit` bounds displayed room types (default 3, maximum 10).
+- `--name` and `--brand` filter hotel candidates before pricing. Use the actual
+  provider-resolved destination; ambiguous locations return suggestions.
+- `--refresh` forces live reads; `--json` returns structured outcomes with the same
+  display limits, scan/payment coverage and separate partial failures. Exact-date
+  `search` returns one hotel result; flexible `search` and `compare` return
+  per-provider/per-stay outcomes.
+
+The comparison stops later stays for a source/profile after an access, account or
+setup failure. Do not manually repeat those blocked attempts or count them as
+no availability. Read the normal actionable error, complete necessary setup, then
+repeat the original request. Provider parser gaps remain gaps, not login requests.
 
 Compare the lowest room-only refundable and non-refundable cash offers per room,
 plus points-only nights when returned. Paid breakfast and other packages are
@@ -143,7 +176,7 @@ Additional reward-night cash fees remain unverified; return property fee rules
 and links so the assistant can explain or calculate a labeled estimate. Do not
 assume cash-rate fees apply to reward nights or that unverified fees are zero.
 
-Hotel summaries and room quotes cache for15minutes per query and account binding.
+Hotel summaries and room quotes cache for 15 minutes per account, dates, occupancy, currency and payment scope.
 Initial lists are not exhaustive inventory; zero local matches do not establish
 no availability. No booking, payment or account mutation is supported.
 
