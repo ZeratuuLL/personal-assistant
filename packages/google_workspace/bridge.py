@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -158,35 +159,60 @@ def _service(args: list[str]) -> str | None:
     return None
 
 
-def _default_runner(args: list[str], env: dict[str, str], cwd: Path, timeout: float, capture: bool) -> ProcessResult:
-    if not capture:
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    # The pinned npm launcher spawns the native gws binary with inherited pipes.
+    # Killing only the launcher leaves that child and its consent listener alive.
+    if os.name == "nt":
         try:
-            completed = subprocess.run(
-                args,
-                env=env,
-                cwd=cwd,
+            subprocess.run(
+                [str(Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"),
+                 "/T", "/F", "/PID", str(process.pid)],
                 stdin=subprocess.DEVNULL,
-                timeout=timeout,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
                 check=False,
             )
-            return ProcessResult(completed.returncode)
-        except subprocess.TimeoutExpired:
-            return ProcessResult(124)
-        except OSError:
-            return ProcessResult(126, start_error=True)
+        except (KeyError, OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if process.poll() is None:
+        process.kill()
 
+
+def _wait_process(process: subprocess.Popen, timeout: float) -> int:
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(process)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        return 124
+
+
+def _default_runner(args: list[str], env: dict[str, str], cwd: Path, timeout: float, capture: bool) -> ProcessResult:
     try:
         process = subprocess.Popen(
             args,
             env=env,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
             close_fds=True,
+            start_new_session=os.name != "nt",
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
         )
     except OSError:
         return ProcessResult(126, start_error=True)
+    if not capture:
+        return ProcessResult(_wait_process(process, timeout))
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     oversized = threading.Event()
     url_emitted = threading.Event()
@@ -231,18 +257,18 @@ def _default_runner(args: list[str], env: dict[str, str], cwd: Path, timeout: fl
     ]
     for thread in threads:
         thread.start()
-    try:
-        process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
-        returncode = 124
-    else:
-        returncode = process.returncode
+    returncode = _wait_process(process, timeout)
     for thread in threads:
         thread.join(timeout=2)
-    for stream in (process.stdout, process.stderr):
-        if stream:
+    if any(thread.is_alive() for thread in threads):
+        _kill_process_tree(process)
+        returncode = 124
+        for thread in threads:
+            thread.join(timeout=2)
+    for thread, stream in zip(threads, (process.stdout, process.stderr)):
+        # Never close a BufferedReader while another thread owns its read lock.
+        # An unexpectedly detached descendant must not defeat the deadline.
+        if stream and not thread.is_alive():
             stream.close()
     return ProcessResult(returncode, bytes(buffers["stdout"][:MAX_CAPTURE]), bytes(buffers["stderr"][:MAX_CAPTURE]), oversized.is_set())
 
@@ -414,7 +440,7 @@ class GwsBridge:
         if result.oversized:
             raise GoogleError("LOGIN_FAILED", "Google login returned too much output; no profile was changed.")
         if result.returncode == 124:
-            raise GoogleError("LOGIN_TIMEOUT", "Google login was not completed within five minutes; retry auth login when ready.", guidance)
+            raise GoogleError("LOGIN_TIMEOUT", "Google login was not completed within five minutes; the consent link has expired. Retry auth login when ready.")
         if result.returncode != 0:
             error_text = result.stderr.decode("utf-8", "ignore").casefold()
             if any(term in error_text for term in ("keychain", "keyring", "encrypt", "credential manager")):

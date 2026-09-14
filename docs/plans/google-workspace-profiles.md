@@ -368,10 +368,27 @@ and code review are complete. The goal remains active for live Gmail/Calendar
 validation. The user selected profile `lifeng_wei` and supplied its exact primary
 email privately on 2026-09-14. The ordinary profile setup command started one
 consent flow and displayed its URL while waiting for the callback; Google's
-sign-in page opened successfully. Account choice and consent are pending with
-the user. After verified setup succeeds, have a fresh consumer repeat the account
+sign-in page opened successfully. Consent was not completed. The live timeout
+exposed an npm-launcher child that survived termination and kept capture pipes
+open, preventing the command from returning. After targeted cleanup of that
+attempt, setup returned LOGIN_TIMEOUT and the normal profile inventory confirmed
+pending state with no saved credentials or verified access. After verified setup
+succeeds, have a fresh consumer repeat the account
 read tests. An actual edit requires a concrete authorized test event. Do not
 label these untested account operations as passed or infer successful consent.
+
+Timeout correction: root Codex and the same Claude Code reviewer inspected the
+pinned launcher's inherited stdio and agreed to terminate its process tree. The
+bridge now creates an isolated POSIX session and kills that process group on a
+deadline; Windows uses the stock taskkill tree operation and a bounded fallback.
+Both captured auth commands and ordinary raw commands use this cleanup. Reader
+cleanup cannot block forever on an inherited pipe. LOGIN_TIMEOUT now omits the
+expired link and returns the selected profile's complete login command. A local
+launcher/grandchild regression verifies deadline return and child lock release in
+both output modes; it is a subprocess regression, not Google consent acceptance.
+`npm run test:google` passes 63 Python tests and 3 Node tests; `npm run check`
+and `git diff --check` pass. Windows cleanup is not live-tested on this macOS host.
+Review and a fresh ordinary login/read attempt are pending for this correction.
 
 Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
 and 3 Node wrapper tests. `npm run check` passed. After building the browser

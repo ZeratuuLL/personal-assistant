@@ -565,6 +565,18 @@ class InfrastructureTest(unittest.TestCase):
         self.assertIsNone(_authorization_url("https://evil.example/auth"))
         self.assertIsNone(_authorization_url("https://user@accounts.google.com/auth"))
 
+    def test_login_timeout_returns_retry_command_without_expired_consent_url(self):
+        from packages.google_workspace.cli import _error_result
+
+        runner = Mock(return_value=ProcessResult(124, stderr=b"https://accounts.google.com/o/oauth2/auth?client_id=expired"))
+        bridge = GwsBridge(binary=Path("/fake/gws"), runner=runner, environ={}, username="tester")
+        with self.assertRaises(GoogleError) as caught:
+            bridge.login(self.legacy, tuple(ALL_SCOPES))
+        result = _error_result(caught.exception, {"source": "google", "profile": "alpha"})
+        self.assertEqual(result['error']['code'], 'LOGIN_TIMEOUT')
+        self.assertEqual(result['error']['details']['nextStep'], './bin/google auth login --source google --profile alpha')
+        self.assertNotIn('authorization_url', result['error']['details'])
+
     def test_secret_bearing_dataclasses_hide_secrets_from_repr(self):
         snapshot = CredentialSnapshot({"refresh_token": "refresh-secret"})
         grant = AccessGrant("access-secret", frozenset())

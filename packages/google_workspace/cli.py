@@ -240,7 +240,7 @@ def _error_result(error, selected):
     if profile and error.code == 'PROFILE_NOT_FOUND':
         details['nextStep'] = f'./bin/google profile setup --source google --profile {profile} --account PRIMARY_EMAIL'
         details['requiredInput'] = 'Replace PRIMARY_EMAIL with the expected primary Google email address for this profile.'
-    elif profile and error.code in {'LOGIN_REQUIRED', 'SCOPE_REQUIRED'}:
+    elif profile and error.code in {'LOGIN_REQUIRED', 'SCOPE_REQUIRED', 'LOGIN_TIMEOUT', 'LOGIN_FAILED'}:
         details['nextStep'] = f'./bin/google auth login --source google --profile {profile}'
     return {'source': 'google', 'profile': profile,
             'error': {'code': error.code, 'message': error.message, **({'details': details} if details else {})}}
