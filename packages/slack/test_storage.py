@@ -265,6 +265,41 @@ class StorageTests(unittest.TestCase):
         with self.store().open() as directory:
             self.assertEqual(snapshot(directory), {})
 
+    def test_arguments_only_source_does_not_block_main_connection(self):
+        private_directory(self.legacy)
+        write_json(self.legacy / 'arguments.json', {'query': 'synthetic query'})
+        old_main = self.base / 'main'
+        self.seed(old_main / '.data' / 'slack')
+        with self.store(extra=old_main).open() as directory:
+            self.assertEqual(read_json(directory / 'tokens.json'), tokens())
+        self.assertFalse((self.legacy / 'arguments.json').exists())
+        self.assertEqual(len(list((self.device / 'archives' / 'slack').glob('*/arguments.json'))), 1)
+
+    def test_arguments_only_source_keeps_unconfigured_status_and_is_preserved(self):
+        private_directory(self.legacy)
+        write_json(self.legacy / 'arguments.json', {'query': 'synthetic query'})
+        with self.store().open() as directory:
+            self.assertFalse((directory / 'config.json').exists())
+            self.assertFalse((directory / 'tokens.json').exists())
+        self.assertFalse((self.legacy / 'arguments.json').exists())
+
+    def test_token_without_config_remains_a_real_conflict(self):
+        self.seed()
+        (self.legacy / 'config.json').unlink()
+        with self.assertRaisesRegex(StateError, 'tokens have no app settings'):
+            with self.store().open():
+                pass
+        self.assertTrue((self.legacy / 'tokens.json').exists())
+
+    def test_unrelated_file_named_migrated_is_archived_before_notice_replacement(self):
+        self.seed()
+        atomic_write(self.legacy / 'MIGRATED', b'unrelated original note')
+        with self.store().open():
+            pass
+        notes = list((self.device / 'archives' / 'slack').glob('*/MIGRATED'))
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0].read_bytes(), b'unrelated original note')
+
     def test_source_permissions_and_foreign_owner_fail_without_deleting(self):
         self.seed()
         (self.legacy / 'tokens.json').chmod(0o644)

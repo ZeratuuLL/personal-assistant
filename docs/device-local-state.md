@@ -3,6 +3,8 @@
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
 setup also prepares/migrates the Slack connection; it does not start new consent.
+An unresolved connection conflict stops setup explicitly. It never reports the
+saved connection ready while silently selecting another login.
 
 On macOS, the application directory is
 `~/Library/Application Support/Personal Assistant/`. Slack uses its `slack/`
@@ -41,10 +43,13 @@ The second command relocates stopped old browser profiles, preserved profile
 backups, cleanup backups and old raw flight captures from this checkout and its
 main checkout. It never imports them over live device profiles. `--from` can select
 an additional old checkout explicitly. Busy/unresolved browser locks stop the
-operation; let the owning browser/tool finish and retry. Stable old lock files
+operation; let the owning browser/tool finish and retry. Rebuildable Playwright
+downloads retained inside an old cleanup backup stay in place; they contain the
+browser installation, not its saved profiles. Stable old lock files
 and nonsecret migration notices can remain in the repository; authenticated state
 and private archives do not. A failed run may have completed earlier items; retry
-is safe, and each external archive contains a movement manifest.
+is safe, and each external archive contains a movement manifest. A resumed run
+can create another archive for the remaining items.
 
 Directories/files holding Slack state and archives are owner-only. Slack retains
 its existing JSON token format; this location change does not introduce a new

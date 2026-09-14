@@ -37,10 +37,20 @@ def walk_error(_error):
     raise StateError('Legacy browser state could not be fully inspected. Repair filesystem access before retrying archival.')
 
 
+def rebuildable_cache(path, legacy_root):
+    relative = path.relative_to(legacy_root)
+    return (legacy_root.name == 'cleanup-backups' and len(relative.parts) == 3
+            and relative.parts[1:] == ('flight-login-local-data', 'playwright-browsers'))
+
+
 def inspect_tree(root):
     locks = []
     for directory, children, files in os.walk(root, followlinks=False, onerror=walk_error):
         owned(directory, directory=True)
+        for name in children:
+            if rebuildable_cache(Path(directory) / name, root):
+                owned(Path(directory) / name, directory=True)
+        children[:] = [name for name in children if not rebuildable_cache(Path(directory) / name, root)]
         for name in children + files:
             path = Path(directory) / name
             if name in ('SingletonLock', '.harness-lock'):
@@ -57,18 +67,22 @@ def inspect_tree(root):
     return locks
 
 
-def movable_parts(root):
+def movable_parts(root, legacy_root=None):
     """Keep every stable .locks tree in place, even inside a preserved backup."""
     root = Path(root)
-    contains_locks = any('.locks' in dirs for _, dirs, _ in os.walk(root, onerror=walk_error))
-    if not contains_locks:
+    legacy_root = legacy_root if legacy_root is not None else root
+    if rebuildable_cache(root, legacy_root):
+        return []
+    retained = any('.locks' in dirs or any(rebuildable_cache(Path(directory) / name, legacy_root) for name in dirs)
+                   for directory, dirs, _ in os.walk(root, onerror=walk_error))
+    if not retained:
         return [root]
     result = []
     for child in sorted(root.iterdir()):
         if child.name == '.locks':
             continue
         if child.is_dir():
-            result.extend(movable_parts(child))
+            result.extend(movable_parts(child, legacy_root))
         else:
             result.append(child)
     return result

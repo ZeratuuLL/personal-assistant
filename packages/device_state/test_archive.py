@@ -59,12 +59,18 @@ class ArchiveTests(unittest.TestCase):
             inode = old_lock.stat().st_ino
         private_directory(backup / 'browser-profiles' / 'united' / 'fixture')
         (backup / 'browser-profiles' / 'united' / 'fixture' / 'synthetic-state').write_bytes(b'backup bytes')
+        cache = backup / 'playwright-browsers'
+        cache.mkdir()
+        (cache / 'binary').write_bytes(b'synthetic downloaded executable')
+        (cache / 'binary-link').symlink_to('binary')
         archives = archive_legacy([self.repo], self.device)
         self.assertEqual(old_lock.stat().st_ino, inode)
         self.assertFalse((backup / 'browser-profiles' / 'united').exists())
         retained = list(Path(archives[-1]).rglob('synthetic-state'))
         self.assertEqual(len(retained), 1)
         self.assertEqual(retained[0].read_bytes(), b'backup bytes')
+        self.assertTrue((cache / 'binary-link').is_symlink())
+        self.assertEqual((cache / 'binary').read_bytes(), b'synthetic downloaded executable')
         self.assertEqual(archive_legacy([self.repo], self.device), [])
         self.assertEqual(status(self.repo, self.device)['legacy_locations'], [])
 

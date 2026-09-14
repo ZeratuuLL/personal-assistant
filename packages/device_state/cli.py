@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from .archive import archive_legacy, walk_error
+from .archive import archive_legacy, rebuildable_cache, walk_error
 from .files import StateError, checkout_roots, device_root, outside_checkout, owned
 from packages.slack.storage import DeviceStore
 
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def has_legacy_data(path):
     for directory, children, files in os.walk(path, followlinks=False, onerror=walk_error):
-        children[:] = [name for name in children if name != '.locks']
+        children[:] = [name for name in children if name != '.locks' and not rebuildable_cache(Path(directory) / name, path)]
         if any(name not in ('connection.lock', 'MIGRATED') for name in files):
             return True
     return False

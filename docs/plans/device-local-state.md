@@ -215,3 +215,27 @@ Additional recovery coverage: a different clone can complete a recorded pending
 migration even if the initiating checkout was subsequently deleted. Recovery
 follows only the private transaction journal's validated source and archive,
 reacquires source locks when present, and never searches arbitrary directories.
+
+### Initial implementation review and corrections
+
+Claude reviewed source commit `41e25c41efb34da646c81870a8da0e8ab4db43ad`
+against D1 and found one blocker: an arguments-only legacy directory was wrongly
+treated as a conflicting connection. It is now archived without contributing a
+connection choice; tokens without config still conflict. New tests cover both an
+arguments-only source beside a real main connection and an otherwise unconfigured
+device. An unrelated file named `MIGRATED` is also archived before replacing it
+with the tool's notice, rather than silently overwritten.
+
+Metadata inspection before live migration found rebuildable Playwright downloads
+inside the preserved cleanup backup, including native-framework symlinks. These
+downloads are within D1's existing dependency/cache exclusion. Archival and status
+now skip only the known `cleanup-backups/*/flight-login-local-data/playwright-browsers`
+subtree; private profile symlink checks remain strict. A fixture verifies the
+download links stay untouched while private backup state moves and status becomes
+clear. No private state or browser sessions have been touched during these checks.
+
+Slack/storage regressions now pass 33 tests; archive regressions pass 6. Other
+previous checks remain applicable because only Python migration/archive code and
+documentation changed. Claude's requested follow-up review is pending. Setup
+intentionally stops on a genuine connection conflict. Resumed archival may create
+another external archive for remaining items; manifests preserve the source map.

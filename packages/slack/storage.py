@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = device_root() / 'slack'
 CONNECTION_FILES = ('config.json', 'tokens.json')
 NOTICE = 'MIGRATED'
+NOTICE_DATA = b'Slack saved state moved to device storage. Use the updated tools; do not recreate a checkout-local login.\n'
 
 
 def validate_config(config):
@@ -65,11 +66,14 @@ def snapshot(directory, *, extras=False):
     names = [p.name for p in directory.iterdir()] if extras else CONNECTION_FILES
     result = {}
     for name in sorted(names):
-        if name in ('connection.lock', NOTICE):
+        if name == 'connection.lock':
             continue
         path = directory / name
         if os.path.lexists(path):
-            result[name] = read_private(path)
+            value = read_private(path)
+            if name == NOTICE and value == NOTICE_DATA:
+                continue
+            result[name] = value
             if sum(len(value) for value in result.values()) > 64 * 1024 * 1024:
                 raise SlackError('Legacy Slack state exceeds the migration size limit. Preserve it and separate unrelated large files before retrying.')
     return result
@@ -121,7 +125,7 @@ class DeviceStore:
                 or not isinstance(hashes, dict) or not hashes):
             raise SlackError('Slack migration needs its original checkout. Retry bin/device-state migrate-slack --from OLD_CHECKOUT; preserve the saved archive.')
         for name, value in hashes.items():
-            if (not isinstance(name, str) or Path(name).name != name or name in ('connection.lock', NOTICE)
+            if (not isinstance(name, str) or Path(name).name != name or name == 'connection.lock'
                     or not re.fullmatch(r'[0-9a-f]{64}', value if isinstance(value, str) else '')):
                 raise SlackError('Slack migration record is invalid. Preserve the archive before retrying.')
         files = snapshot(archive, extras=True)
@@ -140,7 +144,7 @@ class DeviceStore:
             conflict()
         for name in current:
             (source / name).unlink()
-        atomic_write(source / NOTICE, b'Slack saved state moved to device storage. Use the updated tools; do not recreate a checkout-local login.\n')
+        atomic_write(source / NOTICE, NOTICE_DATA)
         sync_directory(source)
 
     def recover(self, sources):
@@ -189,8 +193,6 @@ class DeviceStore:
         candidates = [(source, snapshot(source, extras=True)) for source in sources]
         candidates = [(source, files) for source, files in candidates if files]
         choices = [connection(files) for _, files in candidates]
-        if any(choice is None for choice in choices):
-            raise SlackError('Slack legacy files have no app settings. Preserve them and resolve the old connection before migration.')
         bound = [value for value in [device, *choices] if value]
         if bound:
             configs = [value[0] for value in bound]
