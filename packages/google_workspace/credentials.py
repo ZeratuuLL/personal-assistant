@@ -9,7 +9,7 @@ import sys
 
 from .errors import GoogleError
 from .profiles import validate_profile
-from .transport import MAX_OAUTH_RESPONSE, _valid_secret
+from .transport import Deadline, MAX_OAUTH_RESPONSE, _valid_secret
 
 
 AMBIENT_SELECTORS = frozenset({
@@ -90,15 +90,18 @@ def refresh_material(value: object) -> dict:
 
 
 class CredentialStore:
-    """Backend injection is for synthetic tests; production selects an OS backend."""
-    def __init__(self, *, backend=None):
-        self._backend = backend
-
-    @property
-    def backend(self):
-        if self._backend is None:
-            self._backend = secure_backend()
-        return self._backend
+    """One private helper per operation; injection is for synthetic tests only."""
+    def __init__(self, *, backend=None, runner=None):
+        if backend is not None and runner is not None:
+            raise ValueError("Select one private test injection.")
+        if backend is not None:
+            from ._keychain_helper import perform
+            self._runner = lambda value, deadline: perform(value, backend=backend)
+        elif runner is not None:
+            self._runner = runner
+        else:
+            from ._keychain_process import run_helper
+            self._runner = run_helper
 
     @staticmethod
     def _reference(profile, generation):
@@ -107,35 +110,52 @@ class CredentialStore:
             raise GoogleError("STATE_ERROR", "The selected Google credential reference is malformed; preserve the profile state.")
         return f"personal-assistant.google.{profile}", generation
 
-    def read(self, profile: str, generation: str) -> CredentialSnapshot:
-        reference = self._reference(profile, generation)
+    def _call(self, operation, profile, generation, deadline, *, material=None):
+        self._reference(profile, generation)
+        deadline = deadline if deadline is not None else Deadline()
+        value = {"version": 1, "operation": operation, "profile": profile, "generation": generation}
+        if operation == "write":
+            value["material"] = material
+        reject_ambient()
+        deadline.check()
         try:
-            raw = self.backend.get_password(*reference)
+            response = self._runner(value, deadline)
+        except GoogleError:
+            raise
         except Exception:
             raise _keychain_error() from None
-        if raw is None:
+        deadline.check()
+        if (not isinstance(response, dict) or type(response.get("version")) is not int
+                or response["version"] != 1):
+            raise _keychain_error()
+        status = response.get("status")
+        expected = {"version", "status", "material"} if operation == "read" and status == "found" else {"version", "status"}
+        if set(response) != expected or not isinstance(status, str) or status not in {
+            "read": {"found", "missing", "invalid_material"}, "write": {"written"}, "delete": {"deleted", "missing"},
+        }[operation]:
+            raise _keychain_error()
+        if operation == "read" and status == "found":
+            try:
+                material = refresh_material(response["material"])
+                if set(response["material"]) != set(material):
+                    raise ValueError
+            except (GoogleError, TypeError, ValueError):
+                raise _keychain_error() from None
+            response = {**response, "material": material}
+        return response
+
+    def read(self, profile: str, generation: str, *, deadline: Deadline | None = None) -> CredentialSnapshot:
+        response = self._call("read", profile, generation, deadline)
+        if response["status"] == "missing":
             raise GoogleError("LOGIN_REQUIRED", "The selected secure Google credential is missing; run auth login for this profile.")
-        try:
-            if not isinstance(raw, str) or len(raw.encode()) > MAX_OAUTH_RESPONSE:
-                raise ValueError
-            value = json.loads(raw)
-        except (ValueError, UnicodeError, RecursionError):
-            raise GoogleError("LOGIN_REQUIRED", "Saved Google refresh material is malformed; run auth login for this profile.") from None
-        return CredentialSnapshot(refresh_material(value))
+        if response["status"] == "invalid_material":
+            raise GoogleError("LOGIN_REQUIRED", "Saved Google refresh material is malformed; run auth login for this profile.")
+        return CredentialSnapshot(refresh_material(response["material"]))
 
-    def write(self, profile: str, generation: str, values: dict) -> None:
-        reference = self._reference(profile, generation)
-        payload = json.dumps(refresh_material(values), separators=(",", ":"))
-        try:
-            self.backend.set_password(*reference, payload)
-        except Exception:
-            raise _keychain_error() from None
+    def write(self, profile: str, generation: str, values: dict, *, deadline: Deadline | None = None) -> None:
+        self._call("write", profile, generation, deadline, material=refresh_material(values))
 
-    def delete_candidate(self, profile: str, generation: str) -> None:
-        reference = self._reference(profile, generation)
-        try:
-            self.backend.delete_password(*reference)
-        except Exception:
-            # Best-effort deletion of only the operation's unselected generation.
-            # A failed secure-store write may not have created it at all.
-            pass
+    def delete_candidate(self, profile: str, generation: str, *, deadline: Deadline | None = None) -> bool:
+        # Only positively confirmed deletion/absence permits metadata removal.
+        self._call("delete", profile, generation, deadline)
+        return True

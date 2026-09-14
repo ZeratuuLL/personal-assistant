@@ -75,29 +75,59 @@ def _identity(components: SessionDependencies, binding: Binding, grant: AccessGr
         raise
 
 
-def _cleanup(components, profile, candidate, *, secret_attempted=False):
-    # If selection cannot be read safely, preserve the candidate: a failed
-    # fsync may follow a successful atomic manifest replacement.
-    selected = components.store.read(profile)
-    if selected is not None and selected.generation == candidate.identifier:
-        return
-    if secret_attempted:
-        components.credentials.delete_candidate(profile, candidate.identifier)
-    components.store.cleanup_candidate(profile, candidate)
+@dataclass
+class _CandidateCleanup:
+    """Single in-memory owner makes retained-candidate cleanup idempotent."""
+    attempted: bool = False
+    finished: bool = False
+
+
+def _cleanup(components, profile, candidate, deadline, *, secret_attempted=False, ownership=None):
+    ownership = ownership if ownership is not None else _CandidateCleanup()
+    if ownership.attempted:
+        return ownership.finished
+    ownership.attempted = True
+    try:
+        # No new helper or metadata removal after expiry. If selection is
+        # unreadable, it might already identify this candidate: preserve it.
+        deadline.check()
+        selected = components.store.read(profile)
+        if selected is not None and selected.generation == candidate.identifier:
+            return False
+        if secret_attempted:
+            confirmed = components.credentials.delete_candidate(profile, candidate.identifier, deadline=deadline)
+            if confirmed is not True:
+                return False
+        deadline.check()
+        components.store.cleanup_candidate(profile, candidate)
+        ownership.finished = True
+        return True
+    except (Exception, KeyboardInterrupt):
+        # Preserve the operation's original error and leave identifiable
+        # candidate metadata whenever cleanup cannot be positively confirmed.
+        return False
 
 
 def _promote(components, binding, candidate, grant, account, deadline):
     secret_attempted = False
+    ownership = _CandidateCleanup()
     try:
         deadline.check()
         secret_attempted = True
-        components.credentials.write(binding.profile, candidate.identifier, grant.material)
+        components.credentials.write(binding.profile, candidate.identifier, grant.material, deadline=deadline)
         deadline.check()
         promoted = components.store.promote(binding.profile, candidate, account)
         deadline.check()
         return promoted
-    except Exception:
-        _cleanup(components, binding.profile, candidate, secret_attempted=secret_attempted)
+    except (Exception, KeyboardInterrupt) as error:
+        # Cancellation must return after the owned native call is stopped;
+        # it must not launch another credential prompt for cleanup.
+        cancelled = isinstance(error, KeyboardInterrupt) or (
+            isinstance(error, GoogleError) and error.code == "KEYCHAIN_CANCELLED"
+        )
+        if not cancelled:
+            _cleanup(components, binding.profile, candidate, deadline,
+                     secret_attempted=secret_attempted, ownership=ownership)
         raise
 
 
@@ -106,7 +136,7 @@ def _verify(components: SessionDependencies, binding: Binding) -> Session:
     components.store.selected_config(binding)  # Validate the complete selected private path.
     # Exactly one read of the selected generation under the device-wide lock.
     deadline.check()
-    snapshot = components.credentials.read(binding.profile, binding.generation)
+    snapshot = components.credentials.read(binding.profile, binding.generation, deadline=deadline)
     deadline.check()
     oauth = components.oauth_factory(deadline)
     try:
@@ -169,8 +199,10 @@ def _candidate_with_client(store: ProfileStore, binding: Binding, profile: str, 
 def _login(components, binding, client_json):
     candidate = _candidate_with_client(components.store, binding, binding.profile, client_json)
     oauth = None
+    promotion_owned = False
+    deadline = Deadline()
     try:
-        oauth = components.oauth_factory(Deadline())
+        oauth = components.oauth_factory(deadline)
         try:
             config = _parse_json(files.read_private(candidate.path / CLIENT_FILE, limit=MAX_CLIENT_BYTES))
         except (files.StateError, OSError, ValueError, UnicodeError, RecursionError):
@@ -180,12 +212,14 @@ def _login(components, binding, client_json):
         deadline = oauth.deadline
         session = _identity(components, binding, grant, deadline)
         try:
+            promotion_owned = True  # Promotion alone owns all post-write cleanup.
             promoted = _promote(components, binding, candidate, grant, session.account, deadline)
             return promoted, session.account
         finally:
             _close(session.api)
-    except Exception:
-        _cleanup(components, binding.profile, candidate)
+    except (Exception, KeyboardInterrupt):
+        if not promotion_owned:
+            _cleanup(components, binding.profile, candidate, deadline)
         raise
     finally:
         _close(oauth)
