@@ -1120,7 +1120,7 @@ No wider SDK calls, weakened identity proof or unchanged login retry is justifie
 
 ### Hilton application entry — revision3.4D-Hilton-entry-r1
 
-Status: jointly aligned before implementation. The
+Status: implemented and independently reviewed; fresh live attachment still fails. The
 current bare Honors marketing route has never demonstrated the expected SDK in
 this project, and fresh attachment returned `sdk-missing`. Earlier direct website
 observation verified the official `/en/hilton-honors/login/` application, its normal
@@ -1168,3 +1168,22 @@ logout/invalidation was found in the inspected page module. Uninspected wrappers
 and actual runtime singleton readiness remain unknown and require live verification.
 A separate generic page-observation interface and an additional human inspection
 step were rejected in favor of the already-observed application entry.
+
+
+Entry verification checkpoint130c88c: typecheck/build passed;20focused tests and
+10final tab tests passed. Claude independently reviewed the actual diff and ran
+21touched tests, reporting no blockers. Packaged account and observation fixtures
+passed2tests with no skips. Normal setup and supported reload activated Hotels0.1.3;
+hotel connection/binding/settings/config, installed Flights files and the shared
+credential worker retained their pre-update fingerprints.
+
+A new fresh consumer repeated the same ordinary attachment task once after this
+change. It again failed SESSION_UNKNOWN with `sdk-missing`; no human progress
+event or successful account binding was reported. Its process exited naturally.
+This correction did not establish live account reuse or resolve the observed
+failure. The normal host accepts that result only with cleanup acknowledgement;
+the consumer did not independently inspect browser tabs. Do not repeat this call
+unchanged or claim a working Hilton account connection. The ordinary browser's
+actual document and script initialization remain unobserved by the current
+normal-tool result. Further diagnosis must resolve that specific unknown without
+password retries or repeatedly changing browser launch modes.
