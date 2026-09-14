@@ -134,7 +134,7 @@ test('invalid tokens and malformed hello messages cannot authenticate or consume
 });
 
 test('unsupported version, capabilities and extra hello fields require an extension update', testOptions, async t => {
- for (const changes of [{version: hotelProtocolVersion + 1}, {version:2,capabilities:['hotel-account-v1','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
+ for (const changes of [{version: hotelProtocolVersion + 1}, {version:3,capabilities:['hotel-account-v2','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
   await t.test(JSON.stringify(changes), async child => {
    const {host, open, connect} = await fixture(child);
    const waiting = rejected(host.wait(signal(), 2000), 'update-required');

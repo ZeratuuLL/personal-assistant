@@ -25,6 +25,17 @@ export async function hiltonPage():Promise<HiltonInspection> {
   // A false value during SDK startup is not, by itself, an expired session.
   const signIn=[...document.querySelectorAll('input[type="password"],button,a,[role="button"]')].some(element=>visible(element)&&(element.matches('input[type="password"]')||/^sign in$/i.test((element.textContent??'').trim())));
   if(loggedIn===false&&signIn)return {state:'signed-out'};
+  if(loginStage==='sdk-missing'){
+   // Fixed document facts only: marker presence does not prove script loading,
+   // and a reference-page title is not evidence of an HTTP status/challenge.
+   const title=document.title;
+   if(title==='Hilton Page Reference Code')loginStage='sdk-missing-reference-page';
+   else{
+    const app=!!document.querySelector('script#__NEXT_DATA__,script[src*="/_next/static/"]');
+    if(title==='Hilton Honors Login'&&signIn)loginStage=app?'sdk-missing-login-app':'sdk-missing-login-page';
+    else if(app)loginStage='sdk-missing-app-shell';
+   }
+  }
   return {state:'pending',stage:loginStage};
  }
  if(!client)return {state:'site-changed',stage:'sdk-missing'};

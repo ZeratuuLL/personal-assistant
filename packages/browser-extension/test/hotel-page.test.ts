@@ -4,11 +4,13 @@ import {hiltonPage,type HiltonInspection} from '../src/hotel/page.js';
 
 const identity='123456789';
 const guest=()=>({guest:{hhonors:{hhonorsNumber:identity}}});
-async function inspect(client:unknown,options:{signIn?:boolean;origin?:string;assertion?:()=>void}={}):Promise<HiltonInspection>{
+async function inspect(client:unknown,options:{signIn?:boolean;origin?:string;title?:string;app?:boolean;forbidDocumentEvidence?:boolean;assertion?:()=>void}={}):Promise<HiltonInspection>{
  const visible={getClientRects:()=>[{}],textContent:'Sign in',matches:()=>false};
  const globals:Record<string,unknown>={
   window:{authClient:client},location:{origin:options.origin??'https://www.hilton.com'},
-  document:{querySelectorAll:(selector:string)=>{
+  document:{get title(){assert.notEqual(options.forbidDocumentEvidence,true);return options.title??'Unknown PRIVATE title';},
+   querySelector:(selector:string)=>{assert.notEqual(options.forbidDocumentEvidence,true);assert.equal(selector,'script#__NEXT_DATA__,script[src*="/_next/static/"]');return options.app?{}:null;},
+   querySelectorAll:(selector:string)=>{
    if(selector==='h1,h2,[role="alert"]')return [];
    assert.equal(selector,'input[type="password"],button,a,[role="button"]');
    return options.signIn?[visible]:[];
@@ -104,4 +106,32 @@ test('a failed existing post-await promise descriptor read cannot be mislabeled 
   assert.equal(key,'guestInfoPromise');if(++descriptors===2)throw Error('PRIVATE');return Reflect.getOwnPropertyDescriptor(target,key);
  }});
  assert.deepEqual(await inspect(client),{state:'site-changed',stage:'guest-promise-error'});assert.equal(descriptors,2);
+});
+
+
+test('missing SDK reports fixed document classifications without treating a login control as authentication',async()=>{
+ const cases=[
+  {title:'Hilton Page Reference Code',signIn:true,app:true,stage:'sdk-missing-reference-page'},
+  {title:'Hilton Honors Login',signIn:true,app:true,stage:'sdk-missing-login-app'},
+  {title:'Hilton Honors Login',signIn:true,app:false,stage:'sdk-missing-login-page'},
+  {title:'Hilton Honors Login',signIn:false,app:true,stage:'sdk-missing-app-shell'},
+  {title:'Hilton Honors Login',signIn:false,app:false,stage:'sdk-missing'},
+  {title:'PRIVATE unknown document',signIn:true,app:true,stage:'sdk-missing-app-shell'},
+  {title:'Hilton Page Reference Code PRIVATE',signIn:true,app:false,stage:'sdk-missing'},
+  {title:'Hilton Honors Login PRIVATE',signIn:true,app:false,stage:'sdk-missing'},
+ ];
+ for(const {stage,...options} of cases)for(const client of [undefined,null]){
+  const result=await inspect(client,options);
+  assert.deepEqual(result,{state:'pending',stage});
+  assert.equal(JSON.stringify(result).includes(options.title),false);
+ }
+});
+
+test('document evidence is never read when the SDK or an untrusted origin already explains the result',async()=>{
+ const options={title:'Hilton Page Reference Code',app:true,signIn:true,forbidDocumentEvidence:true};
+ assert.deepEqual(await inspect({getIsLoggedIn:()=>false},options),{state:'signed-out'});
+ assert.deepEqual(await inspect({getIsLoggedIn:()=>undefined},options),{state:'pending',stage:'sdk-pending'});
+ assert.deepEqual(await inspect({},options),{state:'pending',stage:'login-state-unavailable'});
+ assert.deepEqual(await inspect({getIsLoggedIn:()=>true,guestInfoPromise:Promise.resolve(guest())},options),{state:'authenticated',identity});
+ assert.deepEqual(await inspect(undefined,{...options,origin:'https://unrelated.example'}),{state:'site-changed',stage:'origin-mismatch'});
 });

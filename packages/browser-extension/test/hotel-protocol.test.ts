@@ -7,8 +7,8 @@ const request:HotelAccountRequest={source:'hilton',profile:'synthetic',action:'c
 const authenticated={status:'authenticated',proof,confirmation:null};
 
 test('hotel diagnostic protocol versions only the account capability',()=>{
- assert.equal(hotelProtocolVersion,3);
- assert.deepEqual(hotelCapabilities,['hotel-account-v2','hotel-hilton-search-observation-v1']);
+ assert.equal(hotelProtocolVersion,4);
+ assert.deepEqual(hotelCapabilities,['hotel-account-v3','hotel-hilton-search-observation-v1']);
 });
 
 test('every fixed account stage is allowed only on an otherwise exact failure result',()=>{

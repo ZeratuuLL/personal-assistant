@@ -42,8 +42,8 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({...JSON.parse(fs.readFileSync(new URL('manifest.json',bundle),'utf8')),key}));
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
  let context:BrowserContext|undefined;
- const wait=async(predicate:()=>unknown,message:string)=>{const deadline=Date.now()+15000;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
- let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false;const unexpected:string[]=[];
+ const wait=async(predicate:()=>unknown,message:string,timeout=15000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
+ let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false,missingSDK=false;const unexpected:string[]=[];
  try{
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
   await context.route('**/*',async route=>{
@@ -59,6 +59,9 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    }
    if(!['/en/hilton-honors/login/','/en/hilton-honors/guest/my-account/'].includes(url.pathname)){unexpected.push(url.pathname);await route.abort();return;}
    applicationLoads++;
+   if(missingSDK){
+    await route.fulfill({contentType:'text/html',body:'<!doctype html><title>Hilton Honors Login</title><form><input type="password"><button>Sign in</button></form><script id="__NEXT_DATA__" type="application/json">{"privateFixtureData":"PRIVATE_DOCUMENT_CONTENT"}</script>'});return;
+   }
    const body=`<!doctype html><title>Hilton synthetic account</title><form onsubmit="event.preventDefault()"><label>Username<input autocomplete="username"></label><label>Password<input type="password" autocomplete="current-password"></label><button>Sign in</button></form><script>
     let loggedIn=${JSON.stringify(signedIn!==null&&!initializing)};
     let guest={guest:{hhonors:{hhonorsNumber:${JSON.stringify(missingIdentity?'':signedIn??member)}}}};
@@ -78,7 +81,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   const activeTabs=()=>worker.evaluate(async()=>{const tabs=await (globalThis as any).chrome.tabs.query({active:true});return tabs.map((tab:any)=>tab.id);});
   const originalActive=await activeTabs();
   const start=(request:HotelAccountRequest)=>{const operation=randomBytes(16).toString('hex');socket!.send(JSON.stringify({type:'hotel-command',id:operation,request}));return operation;};
-  const finished=async(operation:string,status:string)=>{await wait(()=>results.has(operation),'hotel operation result');const result=results.get(operation)!;assert.equal(result.result.status,status,JSON.stringify(result));assert.equal(result.cleanupComplete,true);assert.equal(result.source,'hilton');assert.equal(result.profile,'synthetic');assert.deepEqual(context!.pages(),baseline);return result;};
+  const finished=async(operation:string,status:string,timeout=15000)=>{await wait(()=>results.has(operation),'hotel operation result',timeout);const result=results.get(operation)!;assert.equal(result.result.status,status,JSON.stringify(result));assert.equal(result.cleanupComplete,true);assert.equal(result.source,'hilton');assert.equal(result.profile,'synthetic');assert.deepEqual(context!.pages(),baseline);return result;};
   const progressed=async(operation:string,event:string)=>wait(()=>progress.some(item=>item.id===operation&&item.event===event),'hotel progress '+event);
   const confirmation=async(operation:string)=>{await progressed(operation,'account-confirmation');let page:Page|undefined;await wait(()=>{page=context!.pages().find(page=>page.url().startsWith('chrome-extension://'+id+'/connect.html'));return page;},'confirmation navigation');assert.ok(page);await page.locator('#connect:enabled').waitFor({timeout:5000});return page;};
   const human=async(operation:string)=>{await progressed(operation,'login-required');let page:Page|undefined;await wait(()=>{page=context!.pages().find(page=>page.url().startsWith('https://www.hilton.com/'));return page;},'login navigation');assert.ok(page);if(signedIn===null)await page.waitForURL('**/hilton-honors/login/',{waitUntil:'domcontentloaded'});return page;};
@@ -100,6 +103,12 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   initializing=true;const startup=start(check);await finished(startup,'authenticated');initializing=false;assert.equal(progress.some(item=>item.id===startup),false);
   missingIdentity=true;const unprotected=start(check);assert.deepEqual((await finished(unprotected,'site-changed')).result,{status:'site-changed',stage:'member-identity-invalid'});missingIdentity=false;
   promiseAccessor=true;const accessor=start(check);assert.deepEqual((await finished(accessor,'site-changed')).result,{status:'site-changed',stage:'guest-promise-accessor'});promiseAccessor=false;assert.equal(guestReads,0,'do not invoke an unknown SDK accessor');
+
+  missingSDK=true;const missing=start(check);
+  assert.deepEqual((await finished(missing,'site-changed',30000)).result,{status:'site-changed',stage:'sdk-missing-login-app'});
+  missingSDK=false;assert.equal(progress.some(item=>item.id===missing),false);assert.deepEqual(await activeTabs(),beforeCheck);
+  assert.equal(JSON.stringify(messages).includes('Hilton Honors Login'),false);
+  assert.equal(JSON.stringify(messages).includes('PRIVATE_DOCUMENT_CONTENT'),false);
 
   signedIn='987654321';const wrong=start(check);await finished(wrong,'identity-mismatch');
   signedIn=member;const changed=start(attach()),changedConsent=await confirmation(changed);
