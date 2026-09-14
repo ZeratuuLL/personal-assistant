@@ -2034,3 +2034,51 @@ grants. Discovery reports `entry-unrecognized` with null evidence/nonzero exit w
 controls, relevant links and static scripts are all empty. Empty metadata is neither
 a useful discovery result nor evidence of refusal. Existing strict operation
 deadlines remain enforced even if a result arrives after expiry.
+
+### Hilton search application compatibility — revision 3.5-Hilton-search-config-r2
+
+Status: Codex and Claude explicitly aligned before implementation. This repairs
+D1's live `entry-account/native-config-unsupported` failure; it does not complete
+hotel pricing. Initial login-page identity verification succeeded. A public,
+cookie-free read of Hilton's official Miami page on 2026-09-14 returned 200 and
+showed `APP_NAME=dx_shop_search_app`, both `DX_GRAPHQL_CLIENT_URI` and
+`BROWSER_DX_GQL_URI` set to `https://www.hilton.com/graphql/customer`, a nonempty
+`DX_AUTH_API_CUSTOMER_APP_ID`, and no `DX_AUTH_APP_ID_OHW`. Its public query-client
+bundle reads the former app-ID and browser-endpoint fields. The guest query is
+byte-identical to the existing auth query (1,141 bytes; SHA-256
+`7af7ee96d8e08daefbd6e4d2e55c83074bb50ebd428b599ceaf1a3134704e288`).
+
+The current classifier assumes the auth application and rejects the search
+application before a native account request. Change it to emit only finite
+`auth`, `search`, `pending` or `unsupported` classifications. The auth branch
+retains its existing APP_NAME/OHW/endpoint rules. The search branch requires the
+exact observed app name, its own nonempty bounded string app-ID field, and both
+observed endpoint fields resolving to the exact same-origin customer URL. Missing,
+foreign, conflicting or accessor-backed fields cannot authorize a request.
+
+The tab driver passes only the finite auth/search value to the isolated native
+reader. The reader validates it before reading session state or requesting the
+network, then chooses one compiled URL: the existing auth URL unchanged, or the
+same URL with `appName=dx_shop_search_app`. Both use `operationName=guest` and the
+same observed query/body. No caller URL, arbitrary app name or operation is added.
+Existing session, member identity, document pinning, request bounds, refusal,
+cleanup and no-focus behavior remain required. SDK-present behavior stays valid;
+the fallback also covers the actual missing-SDK timing observed in the live run.
+
+This changes no account wire shape. Bump the Hotels account capability and overall
+protocol to require the installed worker to reload; keep the extension's existing
+identity and account binding. Test both app classifiers and unknown/accessor/
+endpoint cases, exact selected native URLs, invalid-enum no-I/O, unchanged auth
+behavior, search with and without its SDK, identity change/refusal, and packaged
+background cleanup. Run `npm run check`, focused native-account/tab tests and the
+packaged account/observer fixtures, then update only the Hotels bundle and repeat
+the same documented live observer. A new failing phase remains work to resolve.
+
+Critique resolved: Claude initially confused the classifier's bare endpoint
+literal with the native request URL, which already has auth app/operation query
+parameters. The current code and fixtures disproved that claim; Claude withdrew
+it and aligned on the finite app selector. Both providers agreed the search
+branch requires both observed endpoint fields and the auth branch stays unchanged.
+No second guest query is needed. Availability-URL metadata compatibility is a
+separate adjacent step, based on its own observed call-site contract; do not guess
+an appName/operationName-only allowlist. The full four-source goal is unchanged.
