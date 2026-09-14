@@ -12,6 +12,7 @@ import {resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,ty
 import {Sessions,validate} from './session.js';
 import type {HotelSource} from './sources.js';
 import {HotelError} from './errors.js';
+import {recoverHotel} from './recovery.js';
 
 const exec=promisify(execFile);
 const settingsName='hotel.json',bindingName='account.json';
@@ -107,12 +108,19 @@ export async function openHotelBrowser(source:HotelSource,profile:string,session
   await exec('/usr/bin/open',['-n','-a','Google Chrome','--args','--user-data-dir='+browserDirectory(directory,settings.browserSubdir),'--restore-last-session','chrome://extensions'],{timeout:15000});
  });}catch(error){throw mapError(error);}
 }
-export async function connectHotelBrowser(source:HotelSource,profile:string,action:'setup'|'attach'|'check'|'manual',options:{sessions?:Sessions;signal?:AbortSignal;onProgress?:(event:HotelProgress)=>void;hostFactory?:typeof createHotelHost}={}):Promise<void>{
+interface MissingAccountSession {connection:Connection;binding:HotelBrowserBinding}
+export async function connectHotelBrowser(source:HotelSource,profile:string,action:'setup'|'attach'|'check'|'manual',options:{sessions?:Sessions;signal?:AbortSignal;onProgress?:(event:HotelProgress)=>void;hostFactory?:typeof createHotelHost;recover?:()=>Promise<void>}={}):Promise<void>{
  validate(source,profile);assertSource(source);const sessions=options.sessions??new Sessions();
  const controller=new AbortController(),interrupt=()=>controller.abort();
  if(!options.signal){process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);}
  const signal=options.signal??controller.signal;
- try{await sessions.locked(source,profile,async directory=>{
+ const connect=(recovery?:MissingAccountSession)=>sessions.locked(source,profile,async(directory):Promise<MissingAccountSession|undefined>=>{
+  if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');
+  if(recovery){
+   let current:ReturnType<typeof readBoundHotelConnection>;
+   try{current=readBoundHotelConnection(directory,source,profile);}catch{throw new HotelError('PROFILE_MISMATCH');}
+   if(JSON.stringify(current)!==JSON.stringify(recovery))throw new HotelError('PROFILE_MISMATCH');
+  }
   if(!hasHotelConnection(source,profile,sessions))throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED');
   readSettings(directory,source,profile);const connection=readDeviceConnection(hotelConnectionRoot(directory));
   const binding=readHotelBrowserBinding(directory,source,profile,connection);
@@ -125,6 +133,11 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
   finally{await host?.close();}
   if(!resultMatchesRequest(result!,request))throw new HotelError('UNEXPECTED_RESPONSE');
   if(result!.status!=='authenticated'){
+   if(binding&&(action==='setup'||action==='check')&&(result!.status==='signed-out'||result!.status==='site-changed'&&result!.stage==='native-session-missing')){
+    if(recovery)throw new HotelError('RECOVERY_FAILED',result!.stage);
+    // Created only here after request-scoped validation, never from an error.
+    return {connection,binding};
+   }
    if(result!.status==='site-changed'&&result!.stage==='native-session-missing')throw new HotelError('HOTEL_SESSION_UNAVAILABLE',result!.stage);
    const codes={'signed-out':'SIGNED_OUT','identity-mismatch':'IDENTITY_MISMATCH','access-denied':'ACCESS_DENIED','site-changed':'SESSION_UNKNOWN','browser-required':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED',cancelled:'LOGIN_CANCELLED',timeout:'LOGIN_TIMEOUT','network-error':'NETWORK_ERROR','cleanup-failed':'HOTEL_CLEANUP_FAILED'} as const;
    throw new HotelError(codes[result!.status],result!.stage);
@@ -133,8 +146,17 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
    if(request.action!=='attach'||result!.confirmation!==request.nonce)throw new HotelError('UNEXPECTED_RESPONSE');
    const next:HotelBrowserBinding={version:1,source,profile,extensionId:connection.extensionId,establishedAt:Date.now(),...result!.proof};
    writePrivate(path.join(hotelConnectionRoot(directory),bindingName),JSON.stringify(next)+'\n',true);
+  }else if(JSON.stringify(readBoundHotelConnection(directory,source,profile))!==JSON.stringify({connection,binding}))throw new HotelError('PROFILE_MISMATCH');
+ });
+ try{
+  const missing=await connect();
+  if(missing){
+   // Host and profile lock are closed before the helper obtains that lock.
+   if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');
+   await (options.recover??(()=>recoverHotel(source,profile)))();
+   await connect(missing);
   }
- });}catch(error){throw mapError(error);}
+ }catch(error){throw mapError(error);}
  finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
 }
 

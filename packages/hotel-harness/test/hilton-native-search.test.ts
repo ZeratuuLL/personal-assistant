@@ -62,7 +62,7 @@ function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):
 }
 function hostDouble(behavior:{search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
  const events:string[]=[],requests:HiltonPriceRequest[]=[],connections:Pick<Connection,'port'|'token'|'extensionId'>[]=[],signals:AbortSignal[]=[];
- const host:HotelHost={
+ const host:HotelHost={recover:async()=>{throw Error("Fixture must not submit a credential");},
   async run(){assert.fail('The price service must not issue a separate account action through the injected host');},
   async observe(){assert.fail('The native service must not return to the form observer');},
   async discover(){assert.fail('The price service uses the fixed search request');},
@@ -73,7 +73,7 @@ function hostDouble(behavior:{search?:(request:HiltonPriceRequest,signal:AbortSi
  const hostFactory:typeof createHotelHost=async connection=>{events.push('host');connections.push(structuredClone(connection));return host;};
  return {hostFactory,events,requests,connections,signals};
 }
-const search=(f:Fixture,host:ReturnType<typeof hostDouble>,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal}={},q=query)=>searchHiltonOrdinary(q,criteria,{sessions:f.sessions,hostFactory:host.hostFactory});
+const search=(f:Fixture,host:ReturnType<typeof hostDouble>,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal}={},q=query,recover:()=>Promise<void>=async()=>{assert.fail('Unexpected credential recovery');})=>searchHiltonOrdinary(q,criteria,{sessions:f.sessions,hostFactory:host.hostFactory,recover});
 const denied=(promise:Promise<unknown>,code:HotelError['code'])=>assert.rejects(promise,error=>error instanceof HotelError&&error.code===code);
 
 test('normal search dispatches one bound native host request, closes before publication and writes a private cache',options,async t=>{
@@ -142,7 +142,7 @@ test('a binding changed while the host closes discards otherwise valid prices be
 
 test('provider refusals close the host and retain their distinct errors without caching',options,async t=>{
  const f=fixture(t),before=fs.readFileSync(f.bindingFile,'utf8');
- for(const [status,code] of [['access-denied','ACCESS_DENIED'],['signed-out','SIGNED_OUT'],['identity-mismatch','IDENTITY_MISMATCH'],['challenge','VERIFICATION_REQUIRED'],['rate-limited','ACCESS_DENIED'],['cleanup-failed','HOTEL_CLEANUP_FAILED']] as const){
+ for(const [status,code] of [['access-denied','ACCESS_DENIED'],['identity-mismatch','IDENTITY_MISMATCH'],['challenge','VERIFICATION_REQUIRED'],['rate-limited','ACCESS_DENIED'],['cleanup-failed','HOTEL_CLEANUP_FAILED']] as const){
   const host=hostDouble({search:request=>refusal(request,status)});await denied(search(f,host),code);assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),before);
  }
 });
@@ -177,8 +177,69 @@ test('uncertain mandatory fees stay budget-unverified on fresh and cached servic
  const second=await search(f,host,{budgets:{cash:{min:1000}}});assert.equal(second.cached,true);assert.equal(host.requests.length,1);assert.equal(second.scan?.budgetUnverifiedOffers,2);assert.ok(second.hotels[0]!.offers!.every(offer=>offer.eligibility==='budget-unverified'));
 });
 
-test('missing native session is a session recovery instruction, not a network failure',options,async t=>{
- const f=fixture(t),host=hostDouble({search:request=>({...refusal(request,'timeout'),phase:'initial-account',accountStage:'native-session-missing'})});
- await assert.rejects(search(f,host),{code:'HOTEL_SESSION_UNAVAILABLE',step:'hilton-initial-account-native-session-missing'});
- assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);
+test('validated missing session releases host and profile lock, recovers once and repeats the full request fresh',options,async t=>{
+ const f=fixture(t);let recovered=0;
+ const host=hostDouble({search:request=>recovered?successful(request):({...refusal(request,'timeout'),phase:'initial-account',accountStage:'native-session-missing'})});
+ const criteria={name:'Synthetic',brand:'Hampton',scanLimit:2,limit:1,budgets:{cash:{max:400}}};
+ const output=await search(f,host,criteria,query,async()=>{
+  assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);
+  await f.sessions.locked('hilton',query.profile,async()=>{recovered++;});
+  // A newly written valid cache cannot replace the required fresh original call.
+  const cached=hostDouble();await search(f,cached,criteria);
+ });
+ assert.equal(recovered,1);assert.equal(output.cached,false);assert.equal(host.requests.length,2);
+ assert.deepEqual(host.requests[1],host.requests[0]);assert.deepEqual(host.events,['host','wait','search','close','host','wait','search','close']);
+ for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(output).includes(secret),false);
+});
+
+test('a second signed-out or missing result fails after one recovery and no further attempt',options,async t=>{
+ const f=fixture(t);
+ for(const status of ['signed-out','timeout'] as const){
+  let recoveries=0;
+  const host=hostDouble({search:request=>status==='signed-out'?refusal(request,status):({...refusal(request,status),phase:'final-account',accountStage:'native-session-missing'})});
+  await denied(search(f,host,{},query,async()=>{recoveries++;}),'RECOVERY_FAILED');
+  assert.equal(recoveries,1);assert.equal(host.requests.length,2);assert.deepEqual(f.cacheFiles(),[]);
+ }
+});
+
+test('changed connection or binding after recovery is PROFILE_MISMATCH before any resumed host',options,async t=>{
+ for(const field of ['token','port','extensionDirectory','identityDigest','removed-binding'] as const)await t.test(field,async child=>{
+  const f=fixture(child),host=hostDouble({search:request=>refusal(request,'signed-out')});let calls=0;
+  await denied(search(f,host,{},query,async()=>{
+   calls++;
+   if(field==='removed-binding')fs.rmSync(f.bindingFile);
+   else if(field==='identityDigest')writeJSON(f.bindingFile,{...f.binding,identityDigest:'f'.repeat(64)});
+   else {const next={...f.connection,[field]:field==='token'?'f'.repeat(64):field==='port'?32124:'other-extension'};
+    if(field==='extensionDirectory')fs.mkdirSync(path.join(f.bridge,next.extensionDirectory),{mode:0o700});
+    writeJSON(path.join(f.bridge,'connection.json'),next);}
+  }),'PROFILE_MISMATCH');
+  assert.equal(calls,1);assert.equal(host.requests.length,1);assert.deepEqual(f.cacheFiles(),[]);
+ });
+});
+
+test('general error codes and contradictory failures never create recovery context',options,async t=>{
+ const f=fixture(t);let recoveries=0;
+ for(const code of ['SIGNED_OUT','HOTEL_SESSION_UNAVAILABLE'] as const){
+  const host=hostDouble({search:()=>{throw new HotelError(code,'native-session-missing');}});
+  await denied(search(f,host,{},query,async()=>{recoveries++;}),code);
+ }
+ for(const status of ['access-denied','network-error','cleanup-failed','identity-mismatch','challenge'] as const){
+  const host=hostDouble({search:request=>({...refusal(request,status),phase:'initial-account',accountStage:'native-session-missing'})});
+  await assert.rejects(search(f,host,{},query,async()=>{recoveries++;}));
+ }
+ assert.equal(recoveries,0);
+});
+
+test('helper failure and cancellation do not resume search, and context stays out of errors',options,async t=>{
+ const f=fixture(t),host=hostDouble({search:request=>refusal(request,'signed-out')});
+ await denied(search(f,host,{},query,async()=>{throw new HotelError('CREDENTIAL_REJECTED');}),'CREDENTIAL_REJECTED');assert.equal(host.requests.length,1);
+ const controller=new AbortController(),cancelled=hostDouble({search:request=>refusal(request,'signed-out')});
+ await denied(search(f,cancelled,{signal:controller.signal},query,async()=>{controller.abort();}),'LOGIN_CANCELLED');assert.equal(cancelled.requests.length,1);
+});
+
+test('the resumed request preserves its original query and filters across caller mutations',options,async t=>{
+ const f=fixture(t),q=structuredClone(query),criteria={name:'Synthetic',scanLimit:2,budgets:{cash:{max:400}}};let recovered=false;
+ const host=hostDouble({search:request=>recovered?successful(request):refusal(request,'signed-out')});
+ const result=await search(f,host,criteria,q,async()=>{recovered=true;q.destination='Changed';q.occupancy[0]!.adults=4;criteria.name='Changed';criteria.budgets.cash.max=1;});
+ assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.equal(result.scan?.eligibleHotels,1);
 });

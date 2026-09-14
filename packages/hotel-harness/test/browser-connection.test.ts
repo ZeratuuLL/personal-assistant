@@ -55,6 +55,7 @@ function double(options: {
  const connections: Pick<Connection, 'port' | 'token' | 'extensionId'>[] = [];
  const events: string[] = [];
  const host: HotelHost = {
+  async recover(){throw Error("Fixture must not submit a credential");},
   async search(){throw new Error("Fixture must not request hotel prices");},
   async discover(){throw new Error('Account fixture must not discover entries');},
   async observe(){throw new Error('Account fixture must not observe searches');},
@@ -66,7 +67,7 @@ function double(options: {
  return {hostFactory, requests, connections, events};
 }
 function connect(f: Fixture, action: 'setup' | 'attach' | 'check' | 'manual', host: ReturnType<typeof double>): Promise<void> {
- return connectHotelBrowser(source, profile, action, {sessions: f.sessions, signal: new AbortController().signal, hostFactory: host.hostFactory});
+ return connectHotelBrowser(source, profile, action, {sessions: f.sessions, signal: new AbortController().signal, hostFactory: host.hostFactory, recover:async()=>{assert.fail('Unexpected credential recovery');}});
 }
 function denied(promise: Promise<unknown>, code: HotelError['code']): Promise<void> {
  return assert.rejects(promise, error => error instanceof HotelError && error.code === code);
@@ -430,15 +431,54 @@ test('the exported binding reader rejects a public or symlinked connection root 
 });
 
 
-test('missing native session yields login guidance while preserving the established binding',testOptions,async t=>{
- const f=await initialized(t);await connect(f,'attach',double());
- const prior=fs.readFileSync(f.bindingFile,'utf8');
- const host=double({run:()=>({status:'site-changed',stage:'native-session-missing'})});
- await assert.rejects(connect(f,'check',host),error=>{
-  assert.ok(error instanceof HotelError);assert.equal(error.code,'HOTEL_SESSION_UNAVAILABLE');assert.equal(error.step,'native-session-missing');
-  assert.match(error.message,/auth login/);assert.doesNotMatch(error.message,/expired|rejected|incorrect/);return true;
+test('bound auth setup and check recover only validated missing state after closing and unlocking',testOptions,async t=>{
+ for(const action of ['setup','check'] as const)await t.test(action,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const prior=fs.readFileSync(f.bindingFile,'utf8');let recoveries=0;
+  const host=double({run:request=>recoveries?success(request):{status:'site-changed',stage:'native-session-missing'}});
+  await connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{
+   assert.deepEqual(host.events,['wait','run','close']);
+   await f.sessions.locked(source,profile,async()=>{recoveries++;});
+  }});
+  assert.equal(recoveries,1);assert.deepEqual(host.requests[1],host.requests[0]);assert.deepEqual(host.events,['wait','run','close','wait','run','close']);
+  assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
  });
- assert.deepEqual(host.events,['wait','run','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+});
+
+test('auth does not recover unknown, malformed, access, general error, manual or attachment failures',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());let recoveries=0;
+ for(const result of [{status:'site-changed',stage:'sdk-missing'},{status:'network-error'},{status:'access-denied',stage:'native-session-missing'},
+  {status:'site-changed',stage:'native-session-missing',extra:true}] as const){
+  const host=double({run:()=>result as HotelAccountResult});
+  await assert.rejects(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}));
+ }
+ for(const action of ['manual','attach'] as const){
+  const host=double({run:()=>({status:'site-changed',stage:'native-session-missing'})});
+  await denied(connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'HOTEL_SESSION_UNAVAILABLE');
+ }
+ const host=double({run:()=>{throw new HotelError('SIGNED_OUT');}});
+ await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'SIGNED_OUT');
+ assert.equal(recoveries,0);
+});
+
+test('auth recovery checks full connection and account continuity before the fresh check',testOptions,async t=>{
+ for(const change of ['connection','binding','deleted'] as const)await t.test(change,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());let recoveries=0;
+  const host=double({run:()=>({status:'signed-out'})});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{
+   recoveries++;
+   if(change==='connection')writeJSON(path.join(f.bridge,'connection.json'),{...f.connection,token:'f'.repeat(64)});
+   else if(change==='binding')writeJSON(f.bindingFile,{...readJSON(f.bindingFile),identityDigest:'f'.repeat(64)});
+   else fs.rmSync(f.bindingFile);
+  }}),'PROFILE_MISMATCH');
+  assert.equal(recoveries,1);assert.equal(host.requests.length,1);
+ });
+});
+
+test('auth recovery has one attempt and second missing state becomes RECOVERY_FAILED',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());let recoveries=0;
+ const host=double({run:()=>({status:'signed-out'})});
+ await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'RECOVERY_FAILED');
+ assert.equal(recoveries,1);assert.equal(host.requests.length,2);
 });
 
 test('developer entry discovery uses selected installation without attaching or changing account state',testOptions,async t=>{
@@ -447,7 +487,7 @@ test('developer entry discovery uses selected installation without attaching or 
  const f=await initialized(t),events:string[]=[];
  const previous=process.env.HOTEL_DEV_OBSERVATION;process.env.HOTEL_DEV_OBSERVATION='1';t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
  assert.equal(fs.existsSync(f.bindingFile),false);
- const host:HotelHost={search:async()=>{throw Error("Fixture must not request hotel prices");},wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not check or attach target account');},observe:async()=>{throw Error('Must not perform Hilton search');},discover:async request=>{events.push('discover');return emptyDiscovery(request,'permission-required');},close:async()=>{events.push('close');}};
+ const host:HotelHost={recover:async()=>{throw Error("Fixture must not submit a credential");},search:async()=>{throw Error("Fixture must not request hotel prices");},wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not check or attach target account');},observe:async()=>{throw Error('Must not perform Hilton search');},discover:async request=>{events.push('discover');return emptyDiscovery(request,'permission-required');},close:async()=>{events.push('close');}};
  const result=await discoverHotelEntry('hyatt','synthetic',{source,profile},{sessions:f.sessions,hostFactory:async()=>host});
  assert.equal(result.source,'hyatt');assert.equal(result.context,'unverified-browser');assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','discover','close']);assert.equal(fs.existsSync(f.bindingFile),false);
  await assert.rejects(connect(f,'check',double()),(error:any)=>error.code==='HOTEL_ACCOUNT_CONNECT_REQUIRED');

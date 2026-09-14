@@ -75,3 +75,12 @@ test('ordinary macOS reads use background mode, honoring explicit display choice
  assert.equal(resolveBackground(false,false,'darwin'),false);
  assert.equal(resolveBackground(false,undefined,'linux'),false);
 });
+
+
+test('generic Hilton signed-out errors cannot authorize credential recovery',async()=>{
+ let recoveries=0;
+ for(const code of ['SIGNED_OUT','HOTEL_SESSION_UNAVAILABLE','IDENTITY_UNVERIFIED'] as const){
+  await assert.rejects(withHotelRecovery('hilton','fixture',async()=>{throw new HotelError(code);},async()=>{recoveries++;}),{code});
+ }
+ assert.equal(recoveries,0);
+});

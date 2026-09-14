@@ -19,8 +19,12 @@ export function helperFailure(result:HelperResult):never{
 export function hotelRecoveryInstalled(source:HotelSource,manifestFile?:string):boolean{
   const file=manifestFile??path.join(os.userInfo().homedir,'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
   try{const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return false;
-    const manifest=JSON.parse(fs.readFileSync(file,'utf8'));return Array.isArray(manifest.recovery)&&manifest.recovery.includes(source);
+    const manifest=JSON.parse(fs.readFileSync(file,'utf8'));return Array.isArray(manifest.recovery)&&manifest.recovery.includes(source)&&
+      (source!=='hilton'||manifest.hotelHiltonRecovery==='ordinary-extension-v1');
   }catch{return false;}
+}
+export function assertHotelRecoveryInstalled(source:HotelSource,manifestFile?:string):void{
+  if(!hotelRecoveryInstalled(source,manifestFile))throw new HotelError(source==='hilton'?'CREDENTIAL_WORKER_UPDATE_REQUIRED':'CREDENTIAL_RECOVERY_UNAVAILABLE');
 }
 // Legacy IHG form retained for existing direct consumers. CLI always passes source.
 export function ihgRecoveryInstalled():boolean{return hotelRecoveryInstalled('ihg');}
@@ -33,7 +37,7 @@ export async function hotelCredentials(operation:HelperOperation,sourceOrProfile
   const onVerification=(explicit?verificationOrEvidence:profileOrVerification) as (()=>void)|undefined;
   const onEvidence=(explicit?evidence:verificationOrEvidence) as ((events:RecoveryEvent[])=>void)|undefined;
   const directory=new Sessions().ensure(source,profile);
-  if(operation==='recover'&&!hotelRecoveryInstalled(source))throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE');
+  if(operation==='recover')assertHotelRecoveryInstalled(source);
   try{
     const result=await callCredentialHelper(operation,source,profile,directory,onVerification,onEvidence);
     if(result==='authenticated'||result==='enrolled'||operation==='status'&&result==='not-enrolled')return result;

@@ -1,5 +1,5 @@
 import {recoverMarriottAccount} from './marriott-recovery.js';
-import {recoverHiltonAccount} from './hilton-recovery.js';
+import {recoverHiltonExtensionAccount} from './hilton-extension-recovery.js';
 import {recoverIhgAccount} from './ihg-recovery.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
@@ -34,6 +34,9 @@ async function run(): Promise<RecoveryResult> {
   let result:RecoveryResult='failed';
   let routedEvidence:RoutedRecoveryEvidence|undefined=route&&(source==='delta'||source==='united')?{source,route,passwordSubmission:false,cleanup:'confirmed',human:'none',disposition:'unknown-error'}:undefined;
   const close=()=>{cancelled=true;controller.abort();process.stdin.destroy();void context?.close().catch(()=>{});};
+  // Hilton's overall bound starts before reading the private credential pipe.
+  // Its adapter cancels earlier to leave owned-tab cleanup time within this cap.
+  const hiltonDeadline=source==='hilton'?setTimeout(close,80000):undefined;
   process.once('SIGTERM',close);process.once('SIGINT',close);
   try {
     for await(const part of process.stdin) {
@@ -57,7 +60,7 @@ async function run(): Promise<RecoveryResult> {
     if(source==='marriott'){
       result=await recoverMarriottAccount(directory,profile,credential,{cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else if(source==='hilton'){
-      result=await recoverHiltonAccount(directory,profile,credential,{cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
+      result=await recoverHiltonExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
     } else if(source==='ihg'){
       result=await recoverIhgAccount(directory,profile,credential,{cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else if(source==='alaska') {
@@ -78,6 +81,7 @@ async function run(): Promise<RecoveryResult> {
     try {await context?.close();} catch {result='failed';}
     if(cancelled){result='failed';if(routedEvidence)routedEvidence={...routedEvidence,disposition:'cancelled'};}
     if(bound)writeRecoveryOutcome(directory,routedEvidence?{version:2,helperPid:process.ppid,startedAt,result,events,...routedEvidence}:{version:1,helperPid:process.ppid,startedAt,result,events});
+    clearTimeout(hiltonDeadline);
     process.off('SIGTERM',close);process.off('SIGINT',close);
   }
   return result;

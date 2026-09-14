@@ -87,7 +87,7 @@ async function main(): Promise<void> {
     console.log(result.instructionsText+(result.changed?'Extension files are ready; load them or Reload an existing installation.':'Extension files are unchanged.'));return;
   }
   if(command==='browser open'){await openHotelBrowser(source,values.profile,sessions);console.log('Requested the selected ordinary Chrome profile. Install or enable its hotel extension in Chrome Extensions.');return;}
-  const extensionRoute=hasHotelConnection(source,values.profile,sessions);
+  const extensionRoute=source==='hilton'||hasHotelConnection(source,values.profile,sessions);
   if(command==='auth attach'||(extensionRoute&&['auth setup','auth login','auth check'].includes(command))){
     if(values.headed||values.headless||values.background||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
     const action=command==='auth login'?'manual':command==='auth setup'?'setup':command==='auth attach'?'attach':'check';

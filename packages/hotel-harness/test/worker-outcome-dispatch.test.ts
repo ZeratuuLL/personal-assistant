@@ -16,7 +16,7 @@ test('every hotel dispatch records the same result it returns after cleanup',asy
   const contents=fs.readFileSync(entry,'utf8').replace('os.homedir()',JSON.stringify(root));
   const outfile=path.join(root,'entry.mjs');
   const exports:Record<string,string>={
-   './marriott-recovery.js':'recoverMarriottAccount','./hilton-recovery.js':'recoverHiltonAccount','./ihg-recovery.js':'recoverIhgAccount',
+   './marriott-recovery.js':'recoverMarriottAccount','./hilton-extension-recovery.js':'recoverHiltonExtensionAccount','./ihg-recovery.js':'recoverIhgAccount',
    './extension-recovery.js':'recoverExtensionAccount','./account-recovery.js':'recoverManagedAccount',
    '../../flight-harness/src/providers/alaska-identity.js':'readAlaskaIdentity',
   };

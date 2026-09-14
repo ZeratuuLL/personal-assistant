@@ -11,7 +11,7 @@ import {hotelBinding,hotelBrowser} from '../src/account.js';
 import {newAccountCandidate,establishAccountBinding,isAccountSource} from '../../flight-harness/src/account-binding.js';
 import {cacheKey,roomCacheKey,renderHotels,validateHotelResult} from '../src/search.js';
 import {validateCashQuote,validateRooms,renderCashQuote} from '../src/quotes.js';
-import {hotelRecoveryInstalled} from '../src/credentials.js';
+import {hotelRecoveryInstalled,assertHotelRecoveryInstalled} from '../src/credentials.js';
 import {withHotelRecovery} from '../src/recovery.js';
 import {withObservedHotelPage,waitForSessionState} from '../src/provider-session.js';
 import {HotelError} from '../src/errors.js';
@@ -115,12 +115,15 @@ test('recovery support uses the installed manifest independently for each enroll
   fs.writeFileSync(file,JSON.stringify({sources:['ihg','hilton','marriott'],recovery:['ihg']}));
   assert.equal(hotelRecoveryInstalled('ihg',file),true);assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),false);
   fs.writeFileSync(file,JSON.stringify({recovery:['hilton','marriott']}));
-  assert.equal(hotelRecoveryInstalled('hilton',file),true);assert.equal(hotelRecoveryInstalled('marriott',file),true);
+  assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),true);
+  assert.throws(()=>assertHotelRecoveryInstalled('hilton',file),{code:'CREDENTIAL_WORKER_UPDATE_REQUIRED'});
+  fs.writeFileSync(file,JSON.stringify({recovery:['hilton','marriott'],hotelHiltonRecovery:'ordinary-extension-v1'}));
+  assert.equal(hotelRecoveryInstalled('hilton',file),true);assert.doesNotThrow(()=>assertHotelRecoveryInstalled('hilton',file));
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('each selected source gets one recovery attempt and never recovers access denial',async()=>{
- for(const source of ['ihg','hilton','marriott'] as const){
+ for(const source of ['ihg','marriott'] as const){
   let calls=0,recoveries=0;
   assert.equal(await withHotelRecovery(source,'fixture',async()=>{if(!calls++)throw new HotelError('SIGNED_OUT');return source;},async()=>{recoveries++;}),source);
   assert.equal(calls,2);assert.equal(recoveries,1);
