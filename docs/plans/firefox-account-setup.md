@@ -1459,3 +1459,56 @@ connections. The signed worker matches the new contract; native helper, connecti
 identities, profile bindings and transport selections were unchanged. No airline
 request or credential access occurred during installation. A fresh skill consumer
 is now testing the two specified routes through the ordinary interface.
+
+## P1 — Evidence collector, revision 3
+
+Status: jointly aligned by Codex and Claude before collector implementation.
+P1r2's fresh consumer verified human-login completion and automatic continuation,
+then failed ORD–SEA after about32seconds of resumed retrieval: row17of19 showed a
+shopping-product dialog with no segment hosts, and its response fallback failed
+full flight-signature matching. Overall383.3seconds included recovery/human time.
+The independent HNL request reused the session and failed in14.2seconds on native
+code CD1, header Delta One, with no visible brand names on row0of8. Neither yielded
+fares. These are retrieval failures, not a speed comparison or completed acceptance.
+
+Use a private development collector attached to the existing owned-request path;
+no production protocol/capability/signed-worker change for this evidence step.
+Observe ordinary parser calls and their validated flight response, preserving their
+results and actions. Before/after the ordinary single open-details action, capture
+fixed dialog categories/segment counts and the target's bounded semantic shape.
+Compare the requested row's origin/destination/date, local clocks, arrival date,
+duration, stops and flight sequence against matching response trips. Retain only
+bounded flight-only signatures/discrepancy fields, never a raw response or page dump.
+For HNL inspect up to three rows' complete fare-cell code lists, fixed header/brand
+classifications, availability shape/counts and column count. Read a return layout
+only if the ordinary supported flow actually reaches it. No additional fare
+selection, password operation, broad browser action or new timeout. No screenshots,
+authenticated storage, credential/account values, arbitrary markup or raw labels.
+Store private evidence outside Git; restore the observation wrapper and discard
+its temporary in-memory data after the request. An engineering collector run is
+not consumer acceptance or a latency sample.
+
+This resolves the diagnostic-vs-wire choice: the existing development observation
+hook avoids repeated shared-worker installations. Full-signature divergence is
+proven; the differing field is not yet known. A shared premium-layout cause is
+only a hypothesis. CD1 does not establish an exact fare experience from its spelling.
+The concrete mapping/matching/DOM repair remains gated on this evidence and further
+joint alignment, followed by regression tests and fresh ordinary consumer acceptance.
+
+## PR review record
+
+PR: https://github.com/ZeratuuLL/personal-assistant/pull/8
+Reviewed head: de31d690a0dbf7915f85b5b796352ac379cca6c1.
+Reference: C3 revision4 / P1 revision2. Reviewer: fresh independent Claude Code
+session that did not implement these changes. Verdict: APPROVE, no blocking
+findings. Process completed successfully with no permission denials.
+
+Optional findings: retain the resend checkpoint read as defensive validation;
+matching-launcher persistent-gate success is an additional nonblocking regression
+coverage opportunity. The suggested timing-counter cap was withdrawn after the
+reviewer confirmed observation mode is automatically enabled in this Firefox
+backend; a new terminating cap would contradict the agreed experiment requirement.
+An incorrect source line citation was also corrected. These resolutions did not
+change the approval. The reviewer explicitly approved the recorded commit/spec,
+not the later P1r3 collector or future retrieval changes. Native-layout retrieval
+and matched timing coverage remain open requirements as recorded above.
