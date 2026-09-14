@@ -6,6 +6,11 @@ export interface AccountScope {source:AccountSource;profile:string}
 export interface AccountProof {salt:string;identityDigest:string}
 export interface LoginCredential {username:string;password:string}
 export const accountCapabilities=['account-check','account-recover','account-diagnostics-v8','account-human-verification-v2','account-manual-v1','account-delta-modal-v1','delta-flight-search-v17','united-flight-search-v15','delta-flight-search-v1'] as const;
+// Negotiate only for explicit routed recovery; legacy bindings stay unchanged.
+export const routedAccountRecoveryCapability='account-routed-recovery-v1' as const;
+export type AccountHumanPolicy='allow'|'after-password';
+export type PasswordSubmission=false|true|'unknown';
+export interface AccountRecoveryMetadata {passwordSubmission:PasswordSubmission;cleanup:'confirmed'|'unknown';human:'none'|'completed'|'incomplete'}
 export const accountFailures=['browser-required','verification-required','credential-rejected','credential-field-unusable','site-error','contract-unobserved','network-error','ready-timeout','flow-timeout','injection-failed','permission-required','cancelled','identity-mismatch','signed-out','account-unbound','login-required'] as const;
 export type AccountFailure=typeof accountFailures[number];
 export type AccountStage='browser'|'session'|'sign-out'|'identifier'|'password'|'identity';
@@ -31,9 +36,11 @@ export interface SessionRequestDiagnostic extends IdentityEndpointDiagnostic {he
 export const sessionRequestFailures=['none','injection-failed','ready-timeout','cancelled','contract-unobserved','other'] as const;
 export interface AccountObservation {sessionRequestFailure:typeof sessionRequestFailures[number];sessionRequest:SessionRequestDiagnostic|null;menu:AccountMenuDiagnostic|null;origin:'allowed'|'pending'|'other'|'unavailable';identity:IdentityDiagnostic|null}
 export type AccountDiagnostic={lastPageState:LastPageState;readyOutcome:'ready'|'failed';failureCause:AccountFailure|null;formShape:FormShape|null;observation:AccountObservation|null};
-export type AccountResult={status:'authenticated';identity:string;passwordAttempted:boolean}|{status:AccountFailure;stage:AccountStage;passwordAttempted:boolean;lastPageState:LastPageState;formShape?:FormShape};
+export type LegacyAccountResult={status:'authenticated';identity:string;passwordAttempted:boolean}|{status:AccountFailure;stage:AccountStage;passwordAttempted:boolean;lastPageState:LastPageState;formShape?:FormShape};
+export type RoutedAccountResult=LegacyAccountResult & AccountRecoveryMetadata;
+export type AccountResult=LegacyAccountResult|RoutedAccountResult;
 export type AccountCheck={status:'authenticated';verified:true}|{status:AccountFailure;stage:AccountStage;lastPageState:LastPageState;formShape?:FormShape};
-export type AccountRequest=AccountScope & ({action:'recover';credential:LoginCredential;expected:AccountProof|null}|{action:'check';expected:AccountProof|null}|{action:'manual';expected:AccountProof}|{action:'diagnose'});
+export type AccountRequest=AccountScope & ({action:'recover';credential:LoginCredential;expected:AccountProof|null;humanPolicy?:AccountHumanPolicy}|{action:'check';expected:AccountProof|null}|{action:'manual';expected:AccountProof}|{action:'diagnose'});
 const stages=['browser','session','sign-out','identifier','password','identity'];
 const bounded=(v:unknown,max:number):v is string=>typeof v==='string' && v.trim().length>0 && v.length<=max && !/[\u0000-\u001f\u007f]/.test(v);
 export function validScope(v:Record<string,unknown>):boolean {
@@ -45,7 +52,8 @@ export function validProof(v:unknown):v is AccountProof {
 export function validAccountRequest(v:unknown):v is AccountRequest {
  if(!v || typeof v!=='object')return false;
  const r=v as Record<string,unknown>;
- if(!exactKeys(r,r.action==='recover'?['action','source','profile','credential','expected']:r.action==='diagnose'?['action','source','profile']:['action','source','profile','expected']) || !validScope(r) || (r.action!=='diagnose'&&r.expected!==null&&!validProof(r.expected)))return false;
+ if(!exactKeys(r,r.action==='recover'?['action','source','profile','credential','expected',...(Object.hasOwn(r,'humanPolicy')?['humanPolicy']:[])]:r.action==='diagnose'?['action','source','profile']:['action','source','profile','expected']) || !validScope(r) || (r.action!=='diagnose'&&r.expected!==null&&!validProof(r.expected)))return false;
+ if(Object.hasOwn(r,'humanPolicy')&&r.humanPolicy!=='allow'&&r.humanPolicy!=='after-password')return false;
  if(r.action==='manual')return validProof(r.expected);
  if(r.action==='check'||r.action==='diagnose')return true;
  return r.action==='recover' && exactKeys(r.credential,['username','password']) && bounded(r.credential.username,1024) && typeof r.credential.password==='string' && r.credential.password.length>0 && r.credential.password.length<=4096;
@@ -53,8 +61,29 @@ export function validAccountRequest(v:unknown):v is AccountRequest {
 export function validAccountResult(v:unknown):v is AccountResult {
  if(!v||typeof v!=='object')return false;
  const r=v as Record<string,unknown>;
- if(r.status==='authenticated')return exactKeys(r,['status','identity','passwordAttempted']) && bounded(r.identity,256) && typeof r.passwordAttempted==='boolean';
- return exactKeys(r,['status','stage','passwordAttempted','lastPageState',...('formShape' in r?['formShape']:[])]) && (!('formShape' in r)||validFormShape(r.formShape)) && accountFailures.includes(r.status as AccountFailure) && stages.includes(String(r.stage)) && validPageState(r.lastPageState) && typeof r.passwordAttempted==='boolean';
+ const metadata=['passwordSubmission','cleanup','human'];
+ const routed=metadata.some(key=>Object.hasOwn(r,key));
+ if(routed&&!validRecoveryMetadata(r))return false;
+ const extra=routed?metadata:[];
+ if(r.status==='authenticated')return exactKeys(r,['status','identity','passwordAttempted',...extra]) && bounded(r.identity,256) && typeof r.passwordAttempted==='boolean';
+ return exactKeys(r,['status','stage','passwordAttempted','lastPageState',...('formShape' in r?['formShape']:[]),...extra]) && (!('formShape' in r)||validFormShape(r.formShape)) && accountFailures.includes(r.status as AccountFailure) && typeof r.stage==='string' && stages.includes(r.stage) && validPageState(r.lastPageState) && typeof r.passwordAttempted==='boolean';
+}
+function validRecoveryMetadata(r:Record<string,unknown>):boolean {
+ return (r.passwordSubmission===false||r.passwordSubmission===true||r.passwordSubmission==='unknown')&&
+  (r.cleanup==='confirmed'||r.cleanup==='unknown')&&(r.human==='none'||r.human==='completed'||r.human==='incomplete')&&
+  r.passwordAttempted===(r.passwordSubmission===true)&&
+  (r.status!=='authenticated'||r.human!=='incomplete'&&(r.passwordSubmission!=='unknown'||r.human==='completed'));
+}
+export function validRoutedAccountResult(v:unknown):v is RoutedAccountResult {
+ return validAccountResult(v)&&Object.hasOwn(v,'passwordSubmission');
+}
+export function validAccountResultForRequest(v:unknown,request:AccountRequest):v is AccountResult {
+ if(request.action!=='recover'||!validAccountRequest(request)||!validAccountResult(v))return false;
+ if(request.humanPolicy===undefined)return !Object.hasOwn(v,'passwordSubmission');
+ if(!validRoutedAccountResult(v))return false;
+ if(request.humanPolicy==='after-password'&&v.passwordSubmission===false&&v.human!=='none')return false;
+ if(v.status==='authenticated'&&request.expected===null&&v.passwordSubmission!==true)return false;
+ return v.human==='none'||request.expected!==null||v.passwordSubmission===true;
 }
 export function validAccountCheck(v:unknown):v is AccountCheck {
  if(!v||typeof v!=='object')return false;
