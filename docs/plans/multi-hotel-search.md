@@ -1293,3 +1293,86 @@ and the JSON partialFailures projection excludes these nested failures. Failed
 quote fields were discarded, so the exact validation predicate is unknown; do
 not relax arithmetic or terms checks based on this evidence alone. Explicit
 coverage scope and bounded predicate diagnostics are the next IHG corrections.
+
+
+### Hilton script-loading evidence — revision 3.4D-Hilton-resources-r1
+
+Status: deferred before implementation in favor of the user-authorized temporary
+visibility experiment below; source unchanged. The new live
+login-app result establishes markup without the SDK. Saved public code contains
+generic visibility/idle scheduling but no verified gate on AuthClient creation.
+A foreground probe would change the user's requested experience; it is not the
+automatic recovery design. Existing resource timings can instead positively
+identify script fetch errors when present. They cannot establish hydration or
+execution, and missing retained entries are not proof of unrequested/failed loads.
+
+Only while the SDK is missing, collect an optional exact failure evidence object:
+`{kind: 'hilton-next-resources', scriptCount, observedCount, httpSuccessCount,
+httpErrorCount, unknownStatusCount, capped}`. Counts are integers from 0 to128;
+capped is boolean. Inspect up to128 distinct actual DOM script URLs containing
+`/_next/static/`, matching the already observed application marker, against at
+most1024 retained resource entries with initiatorType script. Choose the latest
+retained entry per matching full URL. Compare URLs internally; never export URLs,
+paths, timing values, bodies, headers, cookies, storage or exception strings.
+Set capped if either input exceeds its bound. Status200–399 counts as observed
+HTTP success,400–599 as HTTP error;0/missing/other is unknown. observedCount must
+not exceed scriptCount; the three status counts sum to observedCount. These are
+nonexhaustive observations; success does not establish script execution.
+Cross-origin no-cors status0 remains unknown, as specified by
+[Resource Timing](https://www.w3.org/TR/resource-timing/).
+
+Collection failure preserves the original pending stage. Carry the latest SDK
+missing stage and evidence together through initial/overall readiness expiry,
+clearing prior evidence if a later inspection has a different kind of stage.
+Validate the exact object only on failures paired with an SDK-missing stage.
+Successful proof envelopes retain their exact prior shape. Pass validated
+evidence to a typed HotelError field and the private ordinary CLI diagnostic;
+normal human-facing output remains concise. No request, listener, global
+configuration, SDK/guest method, deadline, account proof or cleanup change.
+Account protocol4 becomes5, account capabilityv3 becomesv4 and Hotels0.1.4
+becomes0.1.5. Observation/flight/shared-worker behavior is unchanged; this Hilton
+route requires no installed shared-worker replacement.
+
+Implementation: collector and exact validator, paired lifecycle propagation,
+private diagnostic export, focused regressions, compiled account/observation
+checks, independent review, isolated Hotels update, one fresh normal attachment.
+Regression cases include success/error/unknown/no entry, duplicates, cross-origin
+status0, bounds/truncation and unchanged account success/signed-out behavior.
+Reject malformed, leaking or success-with-evidence messages. A compiled fixture
+serves a real matching script with HTTP404 and verifies a positive error count,
+no exported resource URL/body, and owned cleanup through the normal operation.
+
+Acceptance is accurate live diagnostic delivery without foreground/password
+side effects. It is not authenticated account or search acceptance. If entries
+are successful or unavailable, SDK initialization remains unexplained; preserve
+the unknown result rather than weaken proof or start unapproved foreground
+probes. Rollback is the preceding hotel bundle; device identity/configuration
+and other providers' installed files must remain unchanged.
+
+
+### Temporary Hilton visibility test — revision 3.4D-Hilton-visibility-test-r1
+
+Status: jointly aligned for a single controlled experiment. The user explicitly
+authorized foreground testing as temporary diagnosis, correcting our overly
+broad interpretation of the preference for quiet normal searches. Claude
+proposed the visibility comparison; Codex agrees with this bounded design.
+
+Use a scratch-only extension worker and host with the existing HotelTabs
+primitives. Inspect one owned login tab in background for up to20seconds; if
+the SDK stays missing, show that same tab once and inspect up to20seconds.
+Stop at an observed state transition and record elapsed time since show, fixed
+before/after state/stage labels, whether shown and owned cleanup. Strip the
+full identity inside the extension before any response. No password action,
+account binding, confirmation, arbitrary URL/operation or authored provider
+request. Do not treat an observed transition as causal proof: elapsed time is
+a confound. This experiment does not change normal auth policy or search UX.
+
+The scratch host authenticates the existing extension identity/token, holds the
+Hilton/profile OS lock, and swaps only the installed Hotels worker and manifest.
+Temporary version0.1.4.1 and probe-only capability distinguish it from production.
+Restore the exact original0.1.4bytes and verify the production handshake in
+finally, including handled SIGINT/SIGTERM; preserve other installed state.
+Inspect scratch code and syntax before execution, then record actual evidence
+and restoration. No permanent probe code ships. Claude's alignment called out
+explicit identity stripping, transition-relative timing and signal-safe
+restoration; these were checked in the scratch implementation before execution.
