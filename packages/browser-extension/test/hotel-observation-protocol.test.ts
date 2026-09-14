@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validObservationRequest,validObservationResult,validObservationPageResult,observationMatchesRequest,jsonBytes,observationPhases} from '../src/hotel/observation-protocol.js';
+import {validObservationRequest,validObservationResult,validObservationPageResult,observationMatchesRequest,jsonBytes,observationPhases,observationControls,observationOutcomes} from '../src/hotel/observation-protocol.js';
 import {validHotelRequest,validHotelResult} from '../src/hotel/protocol.js';
 import {emptyObservation} from '../src/hotel/observation-flow.js';
 import {observationRequest as request,observationResult} from './hotel-observation-fixtures.js';
@@ -41,4 +41,29 @@ test('page result validation rejects unexpected diagnostics and failure evidence
  assert.equal(validObservationPageResult({outcome:'captured',evidence:observationResult().evidence}),true);
  assert.equal(validObservationPageResult({outcome:'site-changed',evidence:null}),true);
  for(const value of [{outcome:'new-outcome',evidence:null},{outcome:'site-changed',evidence:observationResult().evidence},{outcome:'site-changed',evidence:null,identity:'123456789'},{outcome:'site-changed'}])assert.equal(validObservationPageResult(value),false);
+});
+test('finite controls are allowed only for interaction failures or their outer cleanup failures',()=>{
+ const failed=emptyObservation(request,'interaction-unavailable','controls-capture');
+ for(const control of observationControls){
+  assert.equal(validObservationPageResult({outcome:'interaction-unavailable',evidence:null,control}),true);
+  assert.equal(observationMatchesRequest({...failed,control},request),true);
+  assert.equal(observationMatchesRequest({...emptyObservation(request,'cleanup-failed'),control},request),true);
+  for(const outcome of observationOutcomes){
+   assert.equal(validObservationPageResult({outcome,evidence:outcome==='captured'?observationResult().evidence:null,control}),outcome==='interaction-unavailable');
+   assert.equal(validObservationResult({...failed,outcome,control}),outcome==='interaction-unavailable');
+  }
+  for(const phase of observationPhases){
+   assert.equal(validObservationResult({...failed,phase,control}),phase==='controls-capture');
+   assert.equal(validObservationResult({...emptyObservation(request,'cleanup-failed'),phase,control}),phase==='cleanup');
+  }
+ }
+ for(const control of [undefined,null,'','RAW_MEMBER_123456789','destination-input ','dates-open\n',0,{},['dates-open']]){
+  assert.equal(validObservationPageResult({outcome:'interaction-unavailable',evidence:null,control}),false);
+  assert.equal(validObservationResult({...failed,control}),false);
+  assert.equal(validObservationResult({...emptyObservation(request,'cleanup-failed'),control}),false);
+ }
+ assert.equal(validObservationResult({...observationResult(),control:'submit-control'}),false);
+ assert.equal(validObservationResult({...failed,control:'dates-open',evidence:observationResult().evidence}),false);
+ for(const value of [failed,emptyObservation(request,'cleanup-failed')])assert.equal(validObservationResult({...value,control:'dates-open',stage:'sdk-pending'}),false);
+ assert.equal(validObservationPageResult({outcome:'interaction-unavailable',evidence:null,control:'dates-open',stage:'sdk-pending'}),false);
 });

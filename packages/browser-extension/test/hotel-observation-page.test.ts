@@ -12,7 +12,7 @@ class ElementDouble {
  querySelector(){return this.primary;}click(){this.onClick();}dispatchEvent(event:Event){this.onEvent(event);return true;}
 }
 class InputDouble extends ElementDouble {private current='';get value(){return this.current;}set value(value:string){this.current=value;}}
-type Options={status?:number;body?:unknown;query?:(value:any)=>void;fetchThrow?:unknown;afterFetch?:()=>void;unrelated?:boolean;deadline?:number;laterWrapper?:boolean;destination?:string;primary?:string;detail?:string;duplicate?:boolean;wrongNavigation?:boolean;metadata?:string;appVersion?:unknown;appName?:unknown;configAccessor?:'APP_VER'|'APP_NAME';bodyAccessor?:boolean};
+type Options={status?:number;body?:unknown;query?:(value:any)=>void;fetchThrow?:unknown;afterFetch?:()=>void;unrelated?:boolean;deadline?:number;laterWrapper?:boolean;destination?:string;primary?:string;detail?:string;duplicate?:boolean;wrongNavigation?:boolean;metadata?:string;appVersion?:unknown;appName?:unknown;configAccessor?:'APP_VER'|'APP_NAME';bodyAccessor?:boolean;disabledControl?:'destination-input'|'dates-open'|'check-in'|'check-out'|'flexible-dates'|'dates-done'|'submit-control'};
 async function fixture(options:Options={},assertion?:(state:any)=>void){
  const stay={...observationRequest.stay,destination:options.destination??observationRequest.stay.destination},resolved=[options.primary??'Miami',options.detail??'Florida, USA'].join(', '),member='123456789',url=new URL('https://www.hilton.com/en/locations/usa/florida/miami/');
  const state={submits:0,fetches:0,clones:0,headerReads:0,bodyReads:0,configReads:0,originalOutcome:undefined as Promise<Response>|undefined,seenOutcome:undefined as Promise<Response>|undefined};
@@ -23,6 +23,7 @@ async function fixture(options:Options={},assertion?:(state:any)=>void){
  const format=(value:string,weekday=false)=>new Intl.DateTimeFormat('en-US',{timeZone:'UTC',...(weekday?{weekday:'long' as const}:{}),year:'numeric',month:'long',day:'numeric'}).format(new Date(value+'T00:00:00Z'));
  const arrival=new ElementDouble(),departure=new ElementDouble();arrival.textContent=`Choose ${format(stay.checkIn,true)} as your Check-in date.`;departure.textContent=`Choose ${format(stay.checkOut,true)} as your Check-out date.`;
  done.textContent='Done';done.onClick=()=>{calendar=false;selected=true;toggle.attrs['aria-label']=`Check-in ${format(stay.checkIn)},  Check-out ${format(stay.checkOut)}`;};update.textContent='Update';update.form=form;
+ if(options.disabledControl)({'destination-input':input,'dates-open':toggle,'check-in':arrival,'check-out':departure,'flexible-dates':flex,'dates-done':done,'submit-control':update})[options.disabledControl].disabled=true;
  const native=options.body??{data:{shopMultiPropAvail:observationEvidence().response.nativePayloadSamples,guest:{member:'RAW_ACCOUNT_MUST_NOT_EXPORT'},unknownToken:'RAW_TOKEN_MUST_NOT_EXPORT'}};
  const original=function(...args:any[]):Promise<Response>{
   state.fetches++;if(options.fetchThrow!==undefined)throw options.fetchThrow;
@@ -84,7 +85,14 @@ test('wrong query, currency, unknown schema and oversized responses do not retai
 test('later wrappers survive cleanup and generic resolved destinations must agree with navigation',async()=>{
  const result=await fixture({laterWrapper:true,destination:'Boston',primary:'Boston',detail:'Massachusetts, USA'});assert.equal(result.outcome,'captured');assert.equal(result.evidence?.navigation.destination,'Boston, Massachusetts, USA');
  assert.deepEqual(await fixture({wrongNavigation:true}),{outcome:'query-unverified',evidence:null});
- assert.deepEqual(await fixture({duplicate:true},state=>assert.equal(state.submits,0)),{outcome:'interaction-unavailable',evidence:null});
+ assert.deepEqual(await fixture({duplicate:true},state=>{assert.equal(state.submits,0);assert.equal(state.fetches,0);}),{outcome:'interaction-unavailable',evidence:null,control:'destination-match'});
+});
+test('the fixed function identifies disabled controls without submitting or making a request',async()=>{
+ for(const control of ['destination-input','dates-open','check-in','check-out','flexible-dates','dates-done','submit-control'] as const){
+  const result=await fixture({disabledControl:control},state=>{assert.equal(state.submits,0);assert.equal(state.fetches,0);assert.equal(state.clones,0);});
+  assert.deepEqual(result,{outcome:'interaction-unavailable',evidence:null,control});
+  assert.equal(validObservationResult({...observationResult(),phase:'controls-capture',...result}),true);
+ }
 });
 test('unrelated account operation is forwarded but its body is never cloned',async()=>{
  const result=await fixture({unrelated:true,deadline:120},state=>{assert.equal(state.clones,0);assert.equal(state.fetches,1);});assert.equal(result.evidence,null);assert.ok(['capture-unavailable','timeout'].includes(result.outcome));

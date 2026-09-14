@@ -1,10 +1,11 @@
-import type {HiltonObservationStay,HiltonObservationPageResult,HiltonObservationOutcome,HiltonSearchEvidence,HiltonNativeSample} from './observation-protocol.js';
+import type {HiltonObservationStay,HiltonObservationPageResult,HiltonObservationOutcome,HiltonObservationControl,HiltonSearchEvidence,HiltonNativeSample} from './observation-protocol.js';
 
 // Chrome serializes this function, not its module. All runtime helpers are local;
 // arguments contain data only. No page-global buffer, arbitrary selector or code.
 export async function hiltonObservationPage(stay:HiltonObservationStay,member:string,deadline:number):Promise<HiltonObservationPageResult>{
  const origin='https://www.hilton.com',entry='/en/locations/usa/florida/miami/';
- const result=(outcome:HiltonObservationOutcome,evidence:HiltonSearchEvidence|null=null):HiltonObservationPageResult=>({outcome,evidence});
+ let control:HiltonObservationControl|undefined;
+ const result=(outcome:HiltonObservationOutcome,evidence:HiltonSearchEvidence|null=null):HiltonObservationPageResult=>({outcome,evidence,...(outcome==='interaction-unavailable'&&control?{control}:{})});
  const encoder=new TextEncoder(),size=(value:unknown)=>encoder.encode(JSON.stringify(value)).byteLength;
  const fail=(outcome:HiltonObservationOutcome):never=>{throw outcome;};
  const caught=(error:unknown):HiltonObservationOutcome=>typeof error==='string'&&['capture-unavailable','interaction-unavailable','query-unverified','schema-unrecognized','oversized','timeout','access-denied','network-error'].includes(error)?error as HiltonObservationOutcome:'capture-unavailable';
@@ -162,22 +163,28 @@ export async function hiltonObservationPage(stay:HiltonObservationStay,member:st
  }
  try{
   if(location.origin!==origin||location.pathname!==entry||!/^\d{4,32}$/.test(member))return result('capture-unavailable');
+  control='destination-input';
   const input=await wait(()=>unique(elements('input[name="query"]')) as HTMLInputElement|undefined);
   if(!enabled(input))return result('interaction-unavailable');
   const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return result('interaction-unavailable');
   setter.call(input,stay.destination);input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));
   input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',code:'ArrowDown',bubbles:true}));
+  control='destination-options';
   const options=await wait(()=>{const found=elements('[role="listbox"] [role="option"]');return found.length?found:undefined;});
+  control='destination-match';
   const labels=options.map(element=>{const primary=element.querySelector('[data-testid="autocomplete-text"]');return {element,name:normalize(primary?.textContent??''),detail:normalize(primary?.nextElementSibling?.textContent??'')};});
   if(labels.some(value=>!safe(value.name)||value.detail&&!safe(value.detail)))return result('interaction-unavailable');
   const needle=normalize(stay.destination).toLowerCase(),full=(value:typeof labels[number])=>[value.name,value.detail].filter(Boolean).join(', ');
   const exact=labels.filter(value=>full(value).toLowerCase()===needle),matches=exact.length?exact:labels.filter(value=>value.name.toLowerCase()===needle);
   if(matches.length!==1)return result('interaction-unavailable');
   destination=full(matches[0]!);if(!safe(destination))return result('interaction-unavailable');
+  control='destination-selection';
   (matches[0]!.element as HTMLElement).click();await wait(()=>input.value===destination?true:undefined);
+  control='dates-open';
   const toggle=await wait(()=>unique(elements('#shop-form-dates')) as HTMLButtonElement|undefined);if(!enabled(toggle))return result('interaction-unavailable');toggle.click();
   let calendarMoves=0;
   for(const [date,kind] of [[stay.checkIn,'Check-in'],[stay.checkOut,'Check-out']] as const){
+   control=kind==='Check-in'?'check-in':'check-out';
    const targetName=`Choose ${day(date,true)} as your ${kind} date.`;
    let target:HTMLButtonElement|undefined;
    while(true){
@@ -192,10 +199,14 @@ export async function hiltonObservationPage(stay:HiltonObservationStay,member:st
    }
    if(!target||!enabled(target))return result('interaction-unavailable');target.click();
   }
+  control='flexible-dates';
   const flexible=unique(elements('input[name="dates.datesFlex"]')) as HTMLInputElement|undefined;
   if(!flexible||!enabled(flexible))return result('interaction-unavailable');if(flexible.checked)flexible.click();if(flexible.checked)return result('interaction-unavailable');
+  control='dates-done';
   const done=button('Done');if(!done||!enabled(done))return result('interaction-unavailable');done.click();
+  control='dates-verify';
   await wait(()=>toggle.getAttribute('aria-label')===expectedDateText?true:undefined);
+  control='submit-control';
   const update=button('Update');if(!update||!enabled(update)||!update.form)return result('interaction-unavailable');
   for(const action of [update.form.getAttribute('action'),update.getAttribute('formaction')])if(action){const url=new URL(action,location.href);if(url.origin!==origin||![entry,'/en/search/'].includes(url.pathname))return result('interaction-unavailable');}
   const captured=new Promise<HiltonObservationPageResult>(resolve=>{resolveCapture=resolve;});

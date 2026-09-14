@@ -5,7 +5,7 @@ import {hotelAccountProof} from '../src/hotel/proof.js';
 import {hiltonObservationPage} from '../src/hotel/observation-page.js';
 import {hiltonPage,type HiltonInspection} from '../src/hotel/page.js';
 import {HotelFlowError,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
-import {observationMatchesRequest,type HiltonObservationPageResult} from '../src/hotel/observation-protocol.js';
+import {observationMatchesRequest,observationControls,type HiltonObservationPageResult} from '../src/hotel/observation-protocol.js';
 import {observationRequest,observationResult} from './hotel-observation-fixtures.js';
 
 // Browser API doubles only. Page interaction/real extension execution is a
@@ -112,10 +112,28 @@ test('stale pending account stages clear after authentication and cannot leak in
 });
 
 test('malformed captured results fail in controls/capture and cannot skip validation',async()=>{
- for(const value of [{outcome:'captured',evidence:null},{outcome:'interaction-unavailable',evidence:observationResult().evidence},{outcome:'captured',evidence:observationResult().evidence,identity:'123456789'},{outcome:'cleanup-failed',evidence:null}]){
+ for(const value of [{outcome:'captured',evidence:null},{outcome:'interaction-unavailable',evidence:observationResult().evidence},{outcome:'captured',evidence:observationResult().evidence,identity:'123456789'},{outcome:'cleanup-failed',evidence:null},
+  {outcome:'captured',evidence:observationResult().evidence,control:'submit-control'},
+  {outcome:'interaction-unavailable',evidence:null,control:'RAW_MEMBER_123456789'},
+  {outcome:'interaction-unavailable',evidence:null,control:'dates-open',stage:'sdk-pending'},
+  {outcome:'site-changed',evidence:null,control:'dates-open'},
+ ]){
   const f=await fixture();f.hooks.capture=async()=>value as HiltonObservationPageResult;
-  const result=await f.run();assert.equal(result.result.outcome,'site-changed');assert.equal(result.result.phase,'controls-capture');assert.equal(result.result.evidence,null);assert.equal(f.reads(),3);
+  const result=await f.run();assert.equal(result.result.outcome,'site-changed');assert.equal(result.result.phase,'controls-capture');assert.equal(result.result.evidence,null);assert.equal(f.reads(),3);assert.equal(Object.hasOwn(result.result,'control'),false);
  }
+});
+
+test('validated failed controls propagate without account stages and survive owned cleanup failure',async()=>{
+ for(const control of observationControls)for(const cleanupFailed of [false,true]){
+  const f=await fixture();f.hooks.capture=async()=>({outcome:'interaction-unavailable',evidence:null,control});
+  if(cleanupFailed)f.api.tabs.remove=async()=>{throw Error('synthetic close failure');};
+  const result=await f.run();assert.equal(result.result.outcome,cleanupFailed?'cleanup-failed':'interaction-unavailable');
+  assert.equal(result.result.phase,cleanupFailed?'cleanup':'controls-capture');assert.equal(result.result.control,control);assert.equal(result.result.evidence,null);
+  assert.equal(Object.hasOwn(result.result,'stage'),false);assert.equal(result.cleanupComplete,!cleanupFailed);assert.equal(f.captures(),1);assert.equal(f.reads(),3);
+  if(!cleanupFailed)assert.deepEqual([...f.tabs.keys()],[1]);
+ }
+ const f=await fixture();f.hooks.capture=async()=>({outcome:'interaction-unavailable',evidence:null});
+ assert.equal(Object.hasOwn((await f.run()).result,'control'),false,'legacy failure without a marker stays valid');
 });
 
 test('document replacement, wrong origin and stale query cannot release captured evidence',async()=>{

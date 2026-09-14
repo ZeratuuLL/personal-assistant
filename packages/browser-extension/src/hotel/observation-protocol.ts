@@ -11,6 +11,8 @@ export const observationOutcomes=['captured','capture-unavailable','interaction-
 export type HiltonObservationOutcome=typeof observationOutcomes[number];
 export const observationPhases=['initialization','home-navigation','initial-account','entry-navigation','entry-account','document-pinning','search-account','controls-capture','final-account','final-proof','cleanup','completed'] as const;
 export type HiltonObservationPhase=typeof observationPhases[number];
+export const observationControls=['destination-input','destination-options','destination-match','destination-selection','dates-open','check-in','check-out','flexible-dates','dates-done','dates-verify','submit-control'] as const;
+export type HiltonObservationControl=typeof observationControls[number];
 type Scalar=string|number|boolean|null;
 export interface HiltonNativeSample {
  ctyhocn:string;currencyCode:string;statusCode?:Scalar;lengthOfStay:number;
@@ -25,8 +27,8 @@ export interface HiltonSearchEvidence {
  response:{httpStatus:number;bodyFormat:'json';propertyCount:number;samplesTruncated:boolean;nativePayloadSamples:HiltonNativeSample[]};
  dom:{destinationText:string;dateText:string;bookingLinks:{label:string;ctyhocn:string;arrivalDate:string;departureDate:string;room1NumAdults:'1';flexibleDates:'true'|'false'}[]};
 }
-export interface HiltonObservationResult {kind:typeof observationKind;stay:HiltonObservationStay;proof:AccountProof;observedAt:number;outcome:HiltonObservationOutcome;phase:HiltonObservationPhase;stage?:HotelAccountStage;evidence:HiltonSearchEvidence|null}
-export interface HiltonObservationPageResult {outcome:HiltonObservationOutcome;evidence:HiltonSearchEvidence|null}
+export interface HiltonObservationResult {kind:typeof observationKind;stay:HiltonObservationStay;proof:AccountProof;observedAt:number;outcome:HiltonObservationOutcome;phase:HiltonObservationPhase;stage?:HotelAccountStage;control?:HiltonObservationControl;evidence:HiltonSearchEvidence|null}
+export interface HiltonObservationPageResult {outcome:HiltonObservationOutcome;control?:HiltonObservationControl;evidence:HiltonSearchEvidence|null}
 export const jsonBytes=(value:unknown)=>new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
 const text=(value:unknown,max=160):value is string=>typeof value==='string'&&value.length>0&&value.length<=max&&!/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:access|refresh|session)[_-]?token\s*[:=]|eyJ[A-Za-z0-9_-]{16}/i.test(value);
@@ -73,12 +75,15 @@ export function validObservationEvidence(value:unknown):value is HiltonSearchEvi
  return true;
 }
 export function validObservationPageResult(value:unknown):value is HiltonObservationPageResult {
- return exactKeys(value,['outcome','evidence'])&&observationOutcomes.includes(value.outcome as HiltonObservationOutcome)&&
+ if(!record(value)||!exactKeys(value,['outcome','evidence',...(Object.hasOwn(value,'control')?['control']:[])]))return false;
+ if(Object.hasOwn(value,'control')&&(value.outcome!=='interaction-unavailable'||!observationControls.includes(value.control as HiltonObservationControl)))return false;
+ return observationOutcomes.includes(value.outcome as HiltonObservationOutcome)&&
   (value.outcome==='captured'?validObservationEvidence(value.evidence):value.evidence===null)&&jsonBytes(value)<=observationLimit;
 }
 export function validObservationResult(value:unknown):value is HiltonObservationResult {
- if(!record(value)||!exactKeys(value,['kind','stay','proof','observedAt','outcome','phase','evidence',...(Object.hasOwn(value,'stage')?['stage']:[])])||value.kind!==observationKind||!validObservationStay(value.stay)||!validProof(value.proof)||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||!observationPhases.includes(value.phase as HiltonObservationPhase))return false;
+ if(!record(value)||!exactKeys(value,['kind','stay','proof','observedAt','outcome','phase','evidence',...(Object.hasOwn(value,'stage')?['stage']:[]),...(Object.hasOwn(value,'control')?['control']:[])])||value.kind!==observationKind||!validObservationStay(value.stay)||!validProof(value.proof)||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||!observationPhases.includes(value.phase as HiltonObservationPhase))return false;
  if(Object.hasOwn(value,'stage')&&!hotelAccountStages.includes(value.stage as HotelAccountStage))return false;
+ if(Object.hasOwn(value,'control')&&(!observationControls.includes(value.control as HiltonObservationControl)||Object.hasOwn(value,'stage')||!(value.outcome==='interaction-unavailable'&&value.phase==='controls-capture'||value.outcome==='cleanup-failed'&&value.phase==='cleanup')))return false;
  if(value.outcome==='captured'?(value.phase!=='completed'||Object.hasOwn(value,'stage')):value.phase==='completed')return false;
  if((value.outcome==='cleanup-failed')!==(value.phase==='cleanup'))return false;
  return validObservationPageResult({outcome:value.outcome,evidence:value.evidence})&&jsonBytes(value)<=observationLimit;

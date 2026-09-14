@@ -53,9 +53,9 @@ export async function performHiltonObservation(request:HiltonObservationRequest,
    const candidate={...emptyObservation(request,'captured','completed'),evidence:capture.evidence};
    if(!observationMatchesRequest(candidate,request))throw new HotelFlowError('site-changed');
    result=candidate;
-  }else result=emptyObservation(request,capture.outcome,phase);
+  }else result={...emptyObservation(request,capture.outcome,phase),...(capture.control?{control:capture.control}:{})};
  }catch(error){result=emptyObservation(request,timedOut?'timeout':error instanceof HotelFlowError?error.reason:'capture-unavailable',phase,(error instanceof HotelFlowError?error.stage:undefined)??stage);}
  finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
  const cleanupComplete=await tabs.close();
- return {result:cleanupComplete?result:emptyObservation(request,'cleanup-failed','cleanup',result.stage),cleanupComplete};
+ return {result:cleanupComplete?result:{...emptyObservation(request,'cleanup-failed','cleanup',result.stage),...(result.control?{control:result.control}:{})},cleanupComplete};
 }
