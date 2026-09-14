@@ -1764,3 +1764,52 @@ and auth check switched to headed mode. Because pre-check authentication was not
 established, this observation cannot distinguish provider expiry from mode-change
 or restart effects. No credentials were submitted by that check. Session lifetime
 and the repeated matched latency comparison remain unresolved.
+
+### L2 metadata guard repair 1 — mutable recovery report
+
+Status: Codex and Claude explicitly aligned before applying the private control
+repair. P1r7 fresh skill-only acceptance now passes: HNL initial candidates after
+human recovery (145.167 seconds), actual selected Main returns with session reuse
+(25.077 seconds), and constrained ORD one-way with reuse (26.355 seconds). HNL
+Main Classic quotes were USD647 full round trip; ORD included USD249 nonstop and
+USD285 connecting Main Classic options. The previous user-away login timeout is
+retained separately, not reclassified as retrieval success.
+
+The new repeated cohort completed a 17.277-second Firefox Delta request after its
+required normal restart, then a 172.481-second Chrome request with automatic
+credential recovery and no human prompt. The following United position stopped
+before launch: the private guard incorrectly hashed the normal mutable
+`.recovery-outcome.json` as immutable profile identity. It is the signed worker's
+optional bounded method report, replaced after recovery under the profile lock.
+This is a measurement-control defect, not a flight retrieval failure.
+
+Confine the operational repair to the private `device-guards.mjs` layer. Treat
+only `.recovery-outcome.json` at the two exact resolved source/profile paths as an
+optional mutable report. Validate any present report with production validOutcome
+and descriptor-based no-follow/nonblocking, owner-only regular-file and4096-byte
+bounds. Never write, restore or delete reports. Exclude their hashes and names
+symmetrically from both current and previously recorded immutable metadata sets;
+validate the report instead. All bindings, selectors, connection identities,
+preferences, shared helper/worker and every other metadata filename/hash remain
+protected. Unknown or malformed changes still refuse operation.
+
+Preserve the frozen product/measurement bundles, schedule, timing/selection rules,
+runner/policy/lifecycle hashes and original backup records. Preserve both completed
+observations and the unattempted United infrastructure record; resumption skips
+that recorded position, leaving its explicit coverage gap. Record the guard's
+before/after hashes and reconciliation separately. A change to runner, policy,
+lifecycle or product behavior requires a separately identified cohort instead.
+
+Verify valid report replacement/creation/absence, malformed/unsafe reports,
+recorded-snapshot compatibility, and refusal of binding or unrelated metadata
+changes using disposable fixtures. Re-run offline control checks, validate actual
+protected state without exposing report contents, then resume ordinary collection.
+Restoration must retain all existing bundle/backup checks under the amended guard.
+
+Repair verification: all 35 offline report-guard checks passed, including the old
+snapshot contract and unrelated metadata refusal. The existing schedule, manifest
+and lifecycle checks also pass. Actual protected state, active bundles and optional
+reports validated under both profile locks without profile writes or content
+logging. The original observations and backups remain unchanged. Collection resumed
+at the next United Firefox position; its ordinary tool reached human verification.
+No new product code or public tool behavior is introduced by this control repair.
