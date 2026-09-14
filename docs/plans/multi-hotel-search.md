@@ -910,3 +910,48 @@ afterward: unverified list amounts do not override attached room quote scopes.
 Native multi-room exploration remains incomplete because probe locator guards
 failed before rate selection; those are development probe failures, not provider
 refusal. No verified combined two-room price is claimed.
+
+
+### Hilton observation implementation checkpoint — September13,18:12Pacific
+
+Milestone3.4C-Hilton-observe-r1 is implemented at e735f90. The fixed developer
+driver is documented in `scripts/hotel-observation/README.md`; it is outside the
+normal search interface. The normal Hilton/Marriott pricing guard remains in place.
+The integration passes typecheck and the isolated hotel-extension build. Worker
+regressions passed88focused tests, followed by8expanded page/protocol tests.
+The parent ran the packaged observer fixture:1passed,0failed,0skipped in6.2seconds.
+Its temporary Chrome profile used locally fulfilled synthetic pages and exercised
+capture, a changed account, full document navigation, one native POST, unchanged
+active tab and owned-tab cleanup. No installed extension or credential service
+was changed by that fixture. This is regression evidence, not live Hilton retrieval.
+The existing packaged account fixture subsequently passed1test with no skips or
+failures in23.7seconds, preserving explicit account confirmation, human completion
+and owned-tab cleanup through the updated bundle.
+Independent Claude Code reviewed the actual 0a7a65b..e735f90 diff against this
+aligned milestone and found no blocking or nonblocking issues. It independently
+ran59focused non-browser tests, all passing. This verdict covers e735f90 and
+3.4C-Hilton-observe-r1; it does not establish live provider acceptance.
+
+Live prerequisites remain the selected ordinary-profile extension installation,
+masked account attachment and a normal bound account check, followed by a fresh
+consumer's fixed observation. No live Hilton observation or dated quote has been
+returned. This checkpoint does not satisfy the three-provider completion criteria.
+
+A saved-session-only IHG two-room diagnostic in a separate approved test gap
+returned a signed-out observation before search or rate selection. Its owned
+browser closed cleanly; no credential retry occurred during that restricted gap.
+A read-only audit found the same bound profile and unchanged launcher as the prior
+successful comparison. Expiration versus delayed authentication readiness was not
+established. The ordinary tool's saved-credential recovery remains the next step
+once the shared credential service is available; combined two-room pricing is
+still unverified. Both test gaps were released after cleanup.
+
+
+The normal `hotel browser setup --source hilton --profile PROFILE` operation
+refreshed the selected device's isolated prepared extension bundle after review.
+It opened/reloaded no browser and made no provider or credential call. Before/after
+fingerprints verified unchanged connection identity, account binding, selected
+browser settings and shared credential-worker entry. The user must still Load
+unpacked or Reload this bundle in the successful ordinary Chrome profile. No
+installation, bound account check or live search is inferred from file preparation.
+All fixture/setup processes ended and the shared test gap was released.
