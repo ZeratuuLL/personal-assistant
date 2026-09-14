@@ -227,7 +227,7 @@ Hilton: a fresh consumer completed ordinary-Chrome attachment, masked account
 confirmation and a separate successful account check. The check returned in about
 12 seconds including tool overhead, without a login/confirmation prompt, and
 reported owned-tab cleanup. This verifies immediate session reuse; whether the
-initial attachment required password entry is not yet established. Ordinary-extension Keychain recovery is implemented with bounded form submission, account proof and owned-tab cleanup; live acceptance remains pending. Longer-term session renewal remains unverified. An
+initial attachment required password entry is not yet established. Ordinary-extension Keychain recovery is implemented with bounded form submission, account proof and owned-tab cleanup. A fresh consumer reached submission but received LOGIN_UNCONFIRMED at hilton-recovery-response; password acceptance and live prices remain unverified. Do not retry that saved password automatically. Complete the normal manual login, then repeat the original search. Longer-term session renewal remains unverified. An
 earlier managed-browser reopen received HTTP 403; do not switch modes or repeat
 its unconfirmed password attempt blindly. Dated availability also returned access
 denial. Public directory “from” prices are not dated quotes; the new native room-price implementation has not yet returned live quotes. Its
