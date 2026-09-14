@@ -1,31 +1,15 @@
 #!/bin/bash
 set -euo pipefail
 repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-case "${1:-help}" in
-  setup)
-    shift
-    exec "$repo_dir/bin/gws" --ensure-setup "$@"
-    ;;
-  status)
-    exec "$repo_dir/bin/gws" auth status
-    ;;
-  check)
-    "$repo_dir/bin/gws" gmail users getProfile --params '{"userId":"me","fields":"emailAddress"}'
-    "$repo_dir/bin/gws" calendar calendarList list --params '{"maxResults":1,"fields":"items(id,accessRole),nextPageToken"}'
-    echo 'Gmail and Calendar connection checks passed.'
-    ;;
-  login)
-    exec "$repo_dir/bin/gws" auth login --scopes 'https://www.googleapis.com/auth/gmail.readonly,https://www.googleapis.com/auth/calendar.readonly,https://www.googleapis.com/auth/calendar.events'
-    ;;
+action="${1:-help}"
+if [[ $# -gt 0 ]]; then shift; fi
+case "$action" in
+  setup|adopt) exec "$repo_dir/bin/google" profile "$action" "$@" ;;
+  status|check|login) exec "$repo_dir/bin/google" auth "$action" "$@" ;;
   help|--help|-h)
-    echo 'Usage: ./bin/google-auth {setup [client-json-path]|status|check|login}'
-    echo 'setup: prepare local tooling and authorization; optionally import a downloaded client JSON'
-    echo 'status: inspect saved authorization without starting sign-in'
-    echo 'check: verify Gmail and Calendar access using saved credentials'
-    echo 'login: explicitly start browser consent for initial setup or reauthorization'
+    echo 'Usage: ./bin/google-auth {setup|adopt} --source google --profile NAME --account EMAIL'
+    echo '       ./bin/google-auth {status|check|login} --source google --profile NAME'
+    echo 'setup/login also accept --client-json PATH. Use ./bin/google --help for the full interface.'
     ;;
-  *)
-    echo 'Unknown command. Use: ./bin/google-auth --help' >&2
-    exit 2
-    ;;
+  *) echo 'Unknown auth command. Use ./bin/google-auth --help.' >&2; exit 2 ;;
 esac

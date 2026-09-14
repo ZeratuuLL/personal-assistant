@@ -7,14 +7,16 @@ description: Coordinate meetings from Gmail threads, check Google Calendar avail
 
 Run local commands from the repository root.
 
-Use the shared `./bin/gws` connection, which checks setup before execution.
-When setup needs user involvement, guide the specific missing step using
-`docs/google-workspace.md` from the repository root. For a downloaded Desktop
-client JSON, run `./bin/google-auth setup <path>`, then resume scheduling.
-Resolve Keychain/network restrictions without resetting credentials. Connected
-tools are an alternative when the user prefers that connection.
-If Calendar is unavailable, prepare a proposal and explain that availability
-and event creation have not been verified.
+Use explicit `--source google --profile NAME` on all Google requests, following
+the same source/profile alias concept as airlines/hotels. Resolve the intended
+profile from the user or established context. The tools verify the account within
+each request. For saved profile setup/consent errors, follow
+[gmail-reading](../gmail-reading/SKILL.md#setup-and-failures) and
+[Google setup](../../docs/google-workspace.md); never use implicit global auth.
+Use [calendar-events](../calendar-events/SKILL.md) for typed Calendar reads and
+existing-event edits. The profile-aware raw `./bin/gws --source google --profile
+NAME ...` remains available for free/busy and event creation. If Calendar access
+fails, prepare a proposal and state that availability/creation is unverified.
 
 For email context, read the latest relevant thread using
 [gmail-reading](../gmail-reading/SKILL.md). Resolve the organizer account,
@@ -51,8 +53,9 @@ same meeting to avoid duplicates. Specify calendar, title, start/end, timezone,
 attendees, location, and whether invitations will be sent. Include only relevant
 email context in the description, not private thread history.
 
-For `./bin/gws`, inspect schemas for `calendar.freebusy.query`,
-`calendar.events.list`, and `calendar.events.insert`. Use explicit event fields
+Use profileless `./bin/gws schema METHOD` to inspect schemas for `calendar.freebusy.query`,
+`calendar.events.list`, and `calendar.events.insert`. Execute API calls with
+`./bin/gws --source google --profile NAME calendar ...`. Use explicit event fields
 instead of natural-language quick-add. Set `sendUpdates` deliberately: `all`
 for an authorized invitation to attendees. A private hold without invitations
 is a different outcome and must match the user's request. If Google Meet was
@@ -66,4 +69,6 @@ when supported, retaining it for retries of that same creation attempt.
 After success, return the event link, date/time and timezone, attendees, and
 notification status supported by the tool response. An invitation sent does
 not mean attendees have accepted. Rescheduling, cancelling, or replying to an
-existing invitation requires the user's instruction for that action.
+existing invitation requires the user's instruction for that action. For supported
+existing-event edits, use the typed Calendar skill and its conditional etag checks;
+raw Calendar update/patch is not the ordinary edit path.

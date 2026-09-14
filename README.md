@@ -74,6 +74,15 @@ using the stored session without human help; United setup still needs live accep
 Credentials can be stored independently of an accessor once enrollment supports
 that source. Stored credentials do not mean its password or login was verified.
 
+Gmail and Calendar use explicit `--source google --profile NAME` with
+`./bin/google`. Gmail supports date/keyword/from/to/label searches and decoded
+message/thread reads; Calendar supports list/get and conditional existing-event
+edits. Saved Google profiles reuse device-local OAuth consent across worktrees.
+[Google setup and commands](docs/google-workspace.md) ·
+[Reference spec and acceptance evidence](docs/plans/google-workspace-profiles.md).
+Live verification status is recorded in the spec; tests and dry-runs alone do not
+establish live retrieval or editing.
+
 ## What we tried and learned
 
 - **Checkout-local profiles** caused repeated setup across worktrees. Device-local

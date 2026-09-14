@@ -1,6 +1,6 @@
 # Google Workspace profiles, Gmail reading, and Calendar editing
 
-Revision: GWP-4 (jointly aligned; implementation in progress).
+Revision: GWP-4 (implemented; final review and live validation pending).
 This file serves as both implementation plan and reference spec.
 
 ## Objective and context
@@ -248,7 +248,7 @@ use verified TLS with the fixed original hostname.
 
 Google can revoke consent; requesting a profile does not guarantee live access.
 Preserve credentials on auth errors. Never overwrite binding metadata to cure a
-mismatch. Node cannot guarantee memory zeroization, so never persist private-pipe
+mismatch. The runtime cannot guarantee memory zeroization, so never persist private-pipe
 contents and retain them only for the operation. API quotas, unavailable Gmail
 for an account, and disabled Calendar/Gmail APIs remain explicit access errors.
 Rollback is selecting the previous branch; new device profile data remains intact.
@@ -289,8 +289,44 @@ Codex confirmed exact GWP-4 after reading Claude’s critique; Claude then
 confirmed exact GWP-4 after reading Codex’s design and the recorded resolutions.
 Reconciliation never starts consent or retries a mutation. Losing the shared
 provider Keychain key can affect all profiles; separate keys are not promised.
-Live acceptance evidence: pending.
-PR/review record: no PR created.
+Live acceptance evidence: a fresh consumer used the documented Gmail and Calendar
+skills and ordinary `bin/google` commands on 2026-09-14. The synthetic user task
+was to search `google/lifeng_wei` for the phrase `hotel reservation` during
+September 1–13, and list the primary calendar during September 14–20, all in
+America/Los_Angeles. It used the exclusive bounds September 14 and September 21.
+After granting the documented execution permissions, both calls returned
+PROFILE_NOT_FOUND. The first attempt exposed missing setup guidance. After fixing
+the error response, the same fresh consumer repeated both exact calls and
+confirmed they now supply the complete profile setup command and explain the
+required primary Google email. Missing-profile fallback usability passes; this is
+not a live retrieval pass. No profile was created and no login or Google mutation
+was attempted. A selected primary Google email and consent are still required.
+
+Live gaps: search/read/thread and event list/get, real second-account isolation,
+and an authorized test-event edit remain untested. After consent, repeat the same
+read calls, then read a returned message/thread and event. For the authorized edit,
+exercise preview followed by a single conditional update; inspect retained RSVP
+state and text containing whitespace/Unicode. A message near a requested date
+boundary should also verify the provider's epoch-second search behavior. These
+provider behaviors cannot be established by injected regression fixtures.
+
+Code review: Claude Code inspected the domain commands, wrappers, skills and docs
+against GWP-4. It found one blocking malformed-HTML case that could omit trailing
+text without warning. The decoder now reports incomplete HTML when hidden sections
+are unclosed or mismatched, with a regression preserving the visible prefix.
+The optional auth usage wording and missing-etag response test were also corrected.
+Infrastructure and final fix review are pending. No PR has been created.
+
+Automated verification on 2026-09-14: `npm run test:google` passed 58 Python tests
+and 3 Node wrapper tests. `npm run check` passed. After building the browser
+extension test prerequisite, `npm test` passed 311 tests with 89 optional browser
+tests skipped. Earlier runs without local socket permission and without the
+extension build were environment/setup failures, corrected before this result.
+Changed/new skills passed frontmatter validation. `git diff --check` passed.
+Regression fixtures cover source/profile token selection, credentials and path
+boundaries, consent URL display before process completion, MIME and date handling,
+conditional updates, and no mutation replay. They do not substitute for the live
+gaps above.
 
 ## Supporting references
 

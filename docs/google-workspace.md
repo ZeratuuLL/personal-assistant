@@ -1,133 +1,175 @@
-# Gmail and meeting tools
+# Gmail and Google Calendar with source/profile selection
 
-The email capability uses two shared skills:
+Google uses the same source/profile alias concept as airlines and hotels:
+`--source google --profile NAME`. An alias is bound to one verified primary Google
+account. The same alias may be used for several sources, but each source needs its
+own verified binding. Nothing defaults to whichever browser account is signed in.
 
-- `skills/gmail-reading`: search, read, summarize, and extract actions from Gmail.
-- `skills/meeting-scheduling`: coordinate times and create requested Google
-  Calendar invitations. Google Calendar is the initial assumed provider.
+Run `./bin/google` from the repository root. Python/uv provide the typed tool;
+the pinned [Google Workspace CLI](https://github.com/googleworkspace/cli) 0.22.5
+continues to own browser consent and encrypted OAuth credentials. The CLI is not
+an officially supported Google product. The internal adapter uses the official
+Gmail/Calendar APIs and conditional Calendar writes. No mail is modified by the
+typed commands. No event deletion or typed creation is added by this feature.
 
-Connected agent tools can supply these operations. For a local integration
-usable by both agents, use [Google Workspace CLI](https://github.com/googleworkspace/cli)
-(`./bin/gws`). It covers Gmail and Calendar; the repository does not implement its
-own OAuth client or mail transport. The CLI is published by googleworkspace
-but is not an officially supported Google product.
-
-## Local connection
-
-For ordinary tasks, run the requested `./bin/gws` command directly. The launcher
-installs missing CLI dependencies and checks saved credentials. It reuses valid
-refresh credentials; access-token expiry alone does not trigger sign-in.
-Missing consent starts one login attempt, then the requested command proceeds.
-
-For `GOOGLE_CLIENT_REQUIRED`, guide the user through the Console setup below,
-ask for the downloaded Desktop client JSON path, and run
-`./bin/google-auth setup /path/to/client.json`. This imports it with owner-only
-permissions and starts needed consent. Existing different clients are preserved.
-Resume the original task after setup succeeds. The user should not need to know
-these commands. Node.js and npm are prerequisites; guide installation if absent.
-
-Keychain and network restrictions need execution permissions, not another login.
-API-disabled errors require enabling the named API. Failed operations are never
-automatically replayed; reconcile uncertain writes before retrying.
-
-Run commands from the repository root. Install the pinned CLI with:
+## Profile setup
 
 ```bash
-npm ci --prefix tools/google-workspace
+./bin/google profile list --source google
+./bin/google profile adopt --source google --profile NAME --account primary@example.com
+./bin/google profile setup --source google --profile NAME --account primary@example.com
+./bin/google auth status --source google --profile NAME
+./bin/google auth check --source google --profile NAME
+./bin/google auth login --source google --profile NAME
+```
+
+Choose the user's alias and actual primary Google email. `adopt` explicitly reuses
+the existing `~/.config/gws` connection in place after account and grant verification;
+only one alias may own that legacy store. It never copies or moves its credentials.
+If legacy consent is revoked, `setup` can reuse its Desktop OAuth client while
+establishing separate consent for the specified profile.
+
+`setup` reserves the expected account identity and reuses an established matching
+generation for that alias or starts one bounded consent attempt. A pending setup
+is not an authenticated account. New consent is verified in a candidate directory
+before an atomic metadata update selects it. Wrong-account or failed consent
+leaves the active generation intact. Reauthorizing an adopted profile promotes a
+new isolated generation without replacing the original legacy connection.
+
+`status`/`profile list` report saved setup without starting consent; `check` verifies
+live account and required grants. Ordinary reads reuse consent and return a concise
+login-required error when human action is needed. Access-token expiry alone does
+not trigger login. Never delete credentials or change the keyring backend to fix
+sandbox/Keychain/network errors.
+
+For a new Desktop client configuration:
+
+1. Open [Google Auth Platform clients](https://console.cloud.google.com/auth/clients)
+   and select/create the intended Cloud project.
+2. Enable Gmail API and Google Calendar API, configure OAuth Branding/Audience,
+   and add the account as a test user if the app is in Testing.
+3. Create a **Desktop app** OAuth client and download its JSON outside Git.
+4. The agent runs `./bin/google profile setup --source google --profile NAME
+   --account primary@example.com --client-json /absolute/path/client.json`.
+   The user chooses the intended account and approves consent in the browser.
+
+The requested grants are Gmail readonly, Calendar readonly, and Calendar events.
+Adoption/setup verify actual grants (or documented broader equivalents), not just
+an email match. Missing grants return `SCOPE_REQUIRED`. Gmail-disabled accounts,
+disabled APIs and denied calendar access are reported explicitly.
+
+Google can expire refresh tokens for external OAuth apps in Testing after seven
+days for these scopes. For continued personal use, review the project's Audience
+publishing status and Google's [testing/production guidance](https://support.google.com/cloud/answer/15549945).
+Production permits accounts beyond the test-user list to authorize the client;
+it does not publish mailbox data. Publishing is a deliberate Console decision,
+not something this tool changes. After an authorized status change, reauthorize
+the selected profile. See [verification exceptions](https://support.google.com/cloud/answer/13464323).
+
+## Gmail
+
+```bash
+./bin/google gmail search --source google --profile NAME \
+  --after 2026-09-01 --before 2026-09-15 --timezone America/Los_Angeles \
+  --keyword 'reservation' --from sender@example.com --to recipient@example.com
+./bin/google gmail search --source google --profile NAME --label INBOX --label UNREAD
+./bin/google gmail read --source google --profile NAME --message MESSAGE_ID
+./bin/google gmail thread --source google --profile NAME --thread THREAD_ID
+```
+
+Filters combine with AND. Keyword is a literal phrase; sender/recipient are full
+email addresses. Labels are Gmail IDs (custom IDs can be discovered using raw
+`gmail users labels list`). Date-only bounds require an IANA timezone. Timestamps
+require explicit offsets. Start is inclusive and end is exclusive, so a complete
+September 14 ends at September 15. Each boundary accounts for DST independently.
+
+Search returns useful headers/snippets and IDs. Message/thread reads decode nested
+MIME and charsets, prefer plain text and convert HTML. Attached messages/files are
+listed, not downloaded. Output discloses missing or truncated text (40,000 body
+characters per message; 160,000 across a thread). Threads are chronological and
+may contain context outside the search filters. No read markers are changed.
+
+Lists default to 20 results, maximum 100; up to 10 provider pages are followed per
+call. Continue using returned `--page-token` with the identical account/profile and
+filters. Coverage is explicit. `--json` provides the normalized result structure.
+Gmail IDs are returned without guessing a browser-account URL.
+
+## Calendar
+
+```bash
+./bin/google calendar calendars --source google --profile NAME
+./bin/google calendar list --source google --profile NAME --calendar primary \
+  --after 2026-09-14 --before 2026-09-21 --timezone America/Los_Angeles
+./bin/google calendar get --source google --profile NAME --calendar CALENDAR_ID --event EVENT_ID
+./bin/google calendar edit --source google --profile NAME --calendar CALENDAR_ID \
+  --event EVENT_ID --etag '"RETURNED_ETAG"' --scope event --send-updates none \
+  --title 'Updated title' --dry-run
+```
+
+Replace IDs/etag with returned values, preserving the etag's quotes. Calendar
+selection is explicit, including `primary`. Lists select overlapping events,
+expand recurring occurrences and expose continuation tokens. Whole-second bounds
+are required; all-day end dates are exclusive. `--query` uses Calendar free text.
+
+Edits support title, description, location, explicit clears, paired start/end,
+and attendee add/remove. `--scope event|instance|series` and
+`--send-updates all|externalOnly|none` are always deliberate. Retained attendee
+objects/RSVPs and unspecified event fields are preserved. The organizer cannot be
+removed. Only standard, non-cancelled writable events are editable; recurrence
+rule changes, whole-series time changes and “this and following” are excluded.
+Timed inputs require offsets and any supplied timezone must match. All-day changes
+use paired dates; type conversions explicitly clear the superseded time fields.
+
+A dry-run reads and validates a before/after preview without writing. Omit it only
+for the user's authorized edit. The tool compares the current etag and sends one
+PATCH with `If-Match`. A conflict is not retried. An uncertain write triggers at
+most one read-only reconciliation without login or mutation retry; matching values
+do not prove which request changed the event or whether notifications were sent.
+
+## Existing raw commands and skills
+
+The familiar raw launcher now also requires selection for account operations:
+
+```bash
+./bin/gws --source google --profile NAME gmail users labels list --params '{"userId":"me"}'
+./bin/gws --source google --profile NAME calendar freebusy query --json '{"timeMin":"2026-09-14T09:00:00-07:00","timeMax":"2026-09-14T10:00:00-07:00","items":[{"id":"primary"}]}'
+./bin/gws schema calendar.events.insert
 ./bin/gws --version
 ```
 
-The `bin/gws` launcher uses this isolated installation. The CLI requires a
-Google Cloud project and OAuth client. With `gcloud` available, `./bin/gws auth setup`
-provides interactive setup; otherwise follow upstream manual OAuth setup to
-create a Desktop app client and save it outside this repository.
+The raw subprocess receives the exact already verified access token through its
+private environment. Caller credential/config/keyring selectors are rejected.
+Help/schema/version remain public. Raw auth export/logout are not exposed;
+`bin/google-auth` delegates setup/adopt/status/check/login with source/profile.
+This is an intentional migration from the old implicit shared-account interface.
+Raw creation remains available to the meeting-scheduling skill; typed Calendar
+editing supplies the stronger conditional-write contract. Raw commands retain
+upstream response formats.
 
-With the OAuth client configured, request Gmail reading and Calendar reading
-plus event creation:
+Canonical skills: [Gmail](../skills/gmail-reading/SKILL.md),
+[Calendar](../skills/calendar-events/SKILL.md), and
+[meeting scheduling](../skills/meeting-scheduling/SKILL.md).
+`.agents/skills` and `.claude/skills` both link to `skills/`; restart a session if a
+new skill is not visible. These skills own task guidance; utility internals stay
+inside the tool layer.
 
-```bash
-./bin/google-auth login
-```
+## Storage, errors and verification
 
-The user completes Google consent in a browser. Gmail send/modify access is
-unnecessary for reading or Calendar invitations; add send access only if email
-replies become part of the requested workflow.
+Profile metadata and isolated credential generations are under device-local
+`Personal Assistant/google-workspace/`; adopted consent stays in `~/.config/gws`.
+Metadata stores a salted identity digest. Owner-only files, atomic selection and
+an OS-held Google lock protect saved state across worktrees. A Keychain encryption
+key may be shared by gws under the OS user; profiles do not promise separate keys.
+Their directory, identity binding and fixed verified token isolate account access.
+Provider credentials pass through bounded private pipes and memory, never terminal,
+command arguments or logs. No mailbox/event cache is kept by default.
 
-Keep OAuth credentials in the CLI's credential store, outside Git. Do not put
-tokens, client secrets, or email exports into skill files or agent settings.
+`LOGIN_REQUIRED`, `SCOPE_REQUIRED`, account mismatch, Keychain access, disabled API,
+network, conflict and uncertain-write errors have different recovery paths. Use
+the emitted instruction; do not reset state to get past an error. For uv-cache or
+Keychain sandbox restrictions, grant the necessary execution permissions.
 
-After consent, verify the account and calendar with read-only calls:
-
-```bash
-./bin/gws gmail users getProfile --params '{"userId":"me"}'
-./bin/gws calendar calendarList list --params '{"maxResults":20}'
-```
-
-Skill files alone do not establish an authenticated connection. Live reading,
-availability checks, and invitations must be verified after setup; a dry-run
-does not verify remote access or create an event.
-
-## Persistent authorization on this device
-
-Browser consent is initial setup, not a step to repeat for each agent session.
-Both agents use `./bin/gws` with the same OS user and CLI configuration. The CLI
-stores encrypted OAuth credentials in `~/.config/gws/credentials.enc` and uses
-the OS keyring to protect the encryption key. It reuses the refresh token to
-renew short-lived access tokens. Reinstalling the repository's CLI dependencies
-does not remove that user-level credential store.
-
-Use these commands without starting a new login:
-
-```bash
-./bin/google-auth status
-./bin/google-auth check
-```
-
-`status` should report `encryption_valid: true` and `has_refresh_token: true`.
-`check` ensures setup, then performs read-only Gmail and Calendar calls. It does
-not create an event or prove that a future refresh token will never expire.
-`status` never starts consent; `check` starts it only if setup requires it.
-
-The process needs network and macOS Keychain access. In a restricted agent
-sandbox, `status` can report a decryption failure even on the correct device.
-Retry with the required execution permissions before concluding that login is
-lost. Do not delete credentials or switch keyring backends to fix that error.
-Use the same credential configuration in both agents; environment overrides
-for the CLI config directory, token, credentials file, or keyring backend can
-select a different credential source.
-
-### Avoid weekly consent
-
-For an External OAuth app in **Testing**, Google expires authorizations and
-refresh tokens after seven days when Gmail/Calendar scopes are requested.
-For ongoing personal use:
-
-1. In the project's Google Auth Platform **Audience** page, check Publishing
-   status. If it is Testing, select **Publish app** to move to **In production**.
-2. Review that change: Production allows Google accounts outside the test-user
-   list to authorize this OAuth client. It does not give anyone access to your
-   mailbox or publish this repository.
-3. After switching, run `./bin/google-auth login` once to obtain authorization
-   under the new status, then run `./bin/google-auth check`.
-
-Personal-use apps can qualify for Google's verification exception; an
-unverified-app notice may remain. See [publishing status and seven-day expiry](https://support.google.com/cloud/answer/15549945)
-and [personal-use verification exceptions](https://support.google.com/cloud/answer/13464323).
-The CLI cannot determine the Console publishing status from its saved token.
-
-Reauthorization can still be needed after revocation, token expiration,
-account security changes, or a requested scope change. Keep credentials local;
-a new device requires its own setup. Never commit or copy the encrypted store
-into the repo to make it portable.
-
-## Skill discovery
-
-Canonical instructions live in `skills/`. The entire `.agents/skills` directory
-for Codex and `.claude/skills` directory for Claude Code are symlinks to
-`../skills`. All current and future skills share the same files.
-Restart an agent session if newly added skills do not appear.
-
-Sources: [Codex skills](https://learn.chatgpt.com/docs/build-skills),
-[Claude Code skills](https://code.claude.com/docs/en/skills),
-[Calendar free/busy](https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query),
-[Calendar event creation](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert).
+Implementation spec and current test evidence:
+[Google Workspace profile plan, GWP-4](plans/google-workspace-profiles.md).
+Regressions are separate from live acceptance; mocked responses and dry-runs do
+not prove Google retrieval or live Calendar editing.
