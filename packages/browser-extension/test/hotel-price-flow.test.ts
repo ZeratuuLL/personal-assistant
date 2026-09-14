@@ -118,3 +118,15 @@ test('normalization diagnostics never bypass final account and cleanup failures'
   assert.equal(result.status,status);assert.equal(result.hotels.length,0);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,2);assert.ok(f.removed.length>0);
  }
 });
+
+test('bounded evidence crosses the proved flow only with matching request lengths and survives no final failure',async()=>{
+ const evidence={kind:'cancellation',desiredRefundable:false,aggregateRefundable:null,selectedRefundable:[false],nonRefundable:null,isAfterCxlDeadline:null};
+ for(const final of [member,'9999999999']){
+  const f=fixture({final,nativeMutate(result){result.coverage[1].validationReason='cancellation';result.coverage[1].validationEvidence=evidence;}}),{result,cleanupComplete}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+  assert.equal(cleanupComplete,true);assert.deepEqual(f.removed,[2]);
+  if(final!==member){assert.equal(result.status,'identity-mismatch');assert.equal(result.hotels.length,0);continue;}
+  assert.equal(priceResultMatchesRequest(result,request),true);assert.deepEqual(result.hotels[0]!.prices.coverage[1]!.validationEvidence,evidence);
+  const bad=structuredClone(result),entry=bad.hotels[0]!.prices.coverage[1]!;entry.validationEvidence={...evidence,kind:'cancellation',selectedRefundable:[false,false]};assert.equal(priceResultMatchesRequest(bad,request),false);
+  entry.validationEvidence={...evidence,kind:'cancellation'};delete entry.validationReason;assert.equal(priceResultMatchesRequest(bad,request),false);
+ }
+});

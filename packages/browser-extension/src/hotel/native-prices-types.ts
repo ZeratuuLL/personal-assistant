@@ -15,6 +15,14 @@ export const hiltonNativePriceReasons=['response-metadata','malformed-json','mal
 export type HiltonNativePriceReason=typeof hiltonNativePriceReasons[number];
 export const hiltonNativeValidationReasons=['totals-shape','room-count','currency','cash-total','cash-reconciliation','points-total','add-ons','room-selection','room-metadata','occupancy','confidential-cash','retail-rate','cancellation','payment-amounts','policy-text','fee-details','room-name','base-award-unverified'] as const;
 export type HiltonNativeValidationReason=typeof hiltonNativeValidationReasons[number];
+export type HiltonNativeValidationEvidence={
+ kind:'room-selection';failingIndex:number;
+ selected:{roomTypeCode:string|null;ratePlanCode:string|null}[];
+ returned:{roomTypeCode:string|null;ratePlanCode:string|null;nestedRoomTypeCode:string|null;nestedRatePlanCode:string|null}[];
+}|{
+ kind:'cancellation';desiredRefundable:boolean;aggregateRefundable:boolean|null;
+ selectedRefundable:(boolean|null)[];nonRefundable:boolean|null;isAfterCxlDeadline:boolean|null;
+};
 export interface HiltonNativePriceRoom {
  roomTypeCode:string;roomTypeName:string;ratePlanCode:string;ratePlanName:string;
  adults:number;childAges:number[];
@@ -38,7 +46,7 @@ export interface HiltonNativePriceResult {
  requestCount:number;
  cacheOrigin:'existing'|'ephemeral'|null;
  quotes:HiltonNativePriceQuote[];
- coverage:{strategy:HiltonNativePriceStrategy;status:'quoted'|'unavailable'|'unverified'|'unsupported';reason?:HiltonNativePriceReason;validationReason?:HiltonNativeValidationReason}[];
+ coverage:{strategy:HiltonNativePriceStrategy;status:'quoted'|'unavailable'|'unverified'|'unsupported';reason?:HiltonNativePriceReason;validationReason?:HiltonNativeValidationReason;validationEvidence?:HiltonNativeValidationEvidence}[];
 }
 
 const object=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
@@ -51,6 +59,20 @@ const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.t
 const occupancy=(v:unknown):v is HiltonNativePriceInput['occupancy']=>Array.isArray(v)&&v.length>=1&&v.length<=9&&v.every(r=>object(r)&&exact(r,['adults','childAges'])&&integer(r.adults,1,8)&&Array.isArray(r.childAges)&&r.childAges.length<=6&&r.childAges.every(a=>integer(a,0,17)));
 const strategies=['cash-refundable','cash-nonrefundable','points','cash_points'];
 const payments=['cash','points','cash_points'];
+
+function validValidationEvidence(e:unknown,reason:unknown,strategy:string,expectedRooms?:number):boolean {
+ if(reason!=='room-selection'&&reason!=='cancellation'||reason==='cancellation'&&!['cash-refundable','cash-nonrefundable'].includes(strategy))return false;
+ if(!object(e)||e.kind!==reason)return false;
+ const tri=(v:unknown):v is boolean|null=>v===null||typeof v==='boolean';
+ const safe=(v:unknown)=>v===null||code(v);
+ if(e.kind==='room-selection'){
+  if(!exact(e,['kind','failingIndex','selected','returned'])||!Array.isArray(e.selected)||e.selected.length<1||e.selected.length>9||!Array.isArray(e.returned)||e.returned.length!==e.selected.length||expectedRooms!==undefined&&e.selected.length!==expectedRooms||!integer(e.failingIndex,0,e.selected.length-1))return false;
+  return e.selected.every(r=>object(r)&&exact(r,['roomTypeCode','ratePlanCode'])&&safe(r.roomTypeCode)&&safe(r.ratePlanCode))&&e.returned.every(r=>object(r)&&exact(r,['roomTypeCode','ratePlanCode','nestedRoomTypeCode','nestedRatePlanCode'])&&safe(r.roomTypeCode)&&safe(r.ratePlanCode)&&safe(r.nestedRoomTypeCode)&&safe(r.nestedRatePlanCode));
+ }
+ if(!exact(e,['kind','desiredRefundable','aggregateRefundable','selectedRefundable','nonRefundable','isAfterCxlDeadline'])||e.desiredRefundable!==(strategy==='cash-refundable')||!tri(e.aggregateRefundable)||!tri(e.nonRefundable)||!tri(e.isAfterCxlDeadline)||!Array.isArray(e.selectedRefundable)||e.selectedRefundable.length<1||e.selectedRefundable.length>9||expectedRooms!==undefined&&e.selectedRefundable.length!==expectedRooms||!e.selectedRefundable.every(tri))return false;
+ const derived=e.nonRefundable===true||e.isAfterCxlDeadline===true?false:e.nonRefundable===false&&e.isAfterCxlDeadline===false?true:null;
+ return e.aggregateRefundable===derived&&e.aggregateRefundable!==e.desiredRefundable;
+}
 
 export function validHiltonNativePriceInput(value:unknown):value is HiltonNativePriceInput {
  if(!object(value)||!exact(value,['ctyhocn','checkIn','checkOut','occupancy','currency','payments'],['timeoutMs']))return false;
@@ -71,10 +93,11 @@ export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativ
  if(Object.hasOwn(value,'reason')&&(value.status!=='query-unverified'||!['shop-availability','room-rates','payment-totals','mixed-totals'].includes(value.phase)||!hiltonNativePriceReasons.includes(value.reason as HiltonNativePriceReason)))return false;
  const seen=new Set<string>();
  for(const entry of value.coverage){
-  if(!object(entry)||!exact(entry,['strategy','status'],['reason','validationReason'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
+  if(!object(entry)||!exact(entry,['strategy','status'],['reason','validationReason','validationEvidence'])||typeof entry.strategy!=='string'||!strategies.includes(entry.strategy)||seen.has(entry.strategy)||!['quoted','unavailable','unverified','unsupported'].includes(String(entry.status)))return false;
   if(Object.hasOwn(entry,'reason')&&Object.hasOwn(entry,'validationReason'))return false;
   if(Object.hasOwn(entry,'reason')&&(entry.strategy!=='cash_points'||entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||value.quotes.length===0||!hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))return false;
   if(Object.hasOwn(entry,'validationReason')&&(entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||!hiltonNativeValidationReasons.includes(entry.validationReason as HiltonNativeValidationReason)||entry.validationReason==='base-award-unverified'&&entry.strategy!=='cash_points'))return false;
+  if(Object.hasOwn(entry,'validationEvidence')&&(entry.status!=='unverified'||!['partial','timeout'].includes(value.status)||!validValidationEvidence(entry.validationEvidence,entry.validationReason,entry.strategy,expected?.occupancy.length)))return false;
   seen.add(entry.strategy);
  }
  if(value.coverage.some(e=>object(e)&&e.validationReason==='base-award-unverified')&&value.coverage.some(e=>object(e)&&e.strategy==='points'&&e.status==='quoted'))return false;

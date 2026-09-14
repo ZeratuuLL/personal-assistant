@@ -280,3 +280,17 @@ test('validated normalization diagnostics survive partial caching with and witho
   const cacheHost=hostDouble(),cached=await search(f,cacheHost,{},q);assert.equal(cached.cached,true);assert.deepEqual(cacheHost.events,[]);assert.deepEqual(cached.paymentCoverage,live.paymentCoverage);assert.equal(cached.hotels[0]!.offers!.length,keepCash?1:0);
  }
 });
+
+test('bounded selection and cancellation evidence persists only in the normal validated private raw cache',options,async t=>{
+ const f=fixture(t),q:HotelQuery={...query,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash','points','cash_points']};
+ const cancellation={kind:'cancellation' as const,desiredRefundable:true,aggregateRefundable:false,selectedRefundable:[true,true],nonRefundable:true,isAfterCxlDeadline:false};
+ const selection={kind:'room-selection' as const,failingIndex:1,selected:[{roomTypeCode:'KING',ratePlanCode:'AWARD'},{roomTypeCode:'KING',ratePlanCode:'AWARD'}],returned:[{roomTypeCode:'KING',ratePlanCode:'AWARD',nestedRoomTypeCode:'KING',nestedRatePlanCode:'AWARD'},{roomTypeCode:'KING',ratePlanCode:'CHANGED',nestedRoomTypeCode:'KING',nestedRatePlanCode:'CHANGED'}]};
+ const host=hostDouble({search(request){
+  const raw=successful({...request,query:{...request.query,payments:['cash']}}),prices=raw.hotels[0]!.prices;raw.query=structuredClone(request.query);raw.status='partial';prices.status='partial';prices.quotes=[prices.quotes[1]!];
+  prices.coverage=[{strategy:'cash-refundable',status:'unverified',validationReason:'cancellation',validationEvidence:cancellation},{strategy:'cash-nonrefundable',status:'quoted'},{strategy:'points',status:'unverified',validationReason:'room-selection',validationEvidence:selection},{strategy:'cash_points',status:'unverified',validationReason:'base-award-unverified'}];
+  assert.equal(priceResultMatchesRequest(raw,request),true);return raw;
+ }});
+ const first=await search(f,host,{},q);assert.equal(first.hotels[0]!.offers!.length,1);assert.doesNotMatch(JSON.stringify(first),/validationEvidence|CHANGED|selectedRefundable/);assert.equal(f.cacheFiles().length,1);
+ const cachedRaw=JSON.parse(fs.readFileSync(f.cacheFiles()[0]!,'utf8')) as HiltonPriceResult;assert.equal(fs.statSync(f.cacheFiles()[0]!).mode&0o777,0o600);assert.deepEqual(cachedRaw.hotels[0]!.prices.coverage[0]!.validationEvidence,cancellation);assert.deepEqual(cachedRaw.hotels[0]!.prices.coverage[2]!.validationEvidence,selection);
+ const cacheHost=hostDouble(),cached=await search(f,cacheHost,{},q);assert.equal(cached.cached,true);assert.deepEqual(cacheHost.events,[]);assert.deepEqual(cached.paymentCoverage,first.paymentCoverage);assert.doesNotMatch(JSON.stringify(cached),/validationEvidence|CHANGED|selectedRefundable/);
+});
