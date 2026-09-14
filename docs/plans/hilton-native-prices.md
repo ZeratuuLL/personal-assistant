@@ -1,4 +1,4 @@
-# 3.6-Hilton-native-prices-r4 — aligned implementation spec
+# 3.6-Hilton-native-prices-r5 — aligned implementation spec
 
 Objective: turn the successful ordinary saved-session Hilton booking path into real dated room-only prices through the normal hotel search tool. All-four-provider acceptance remains the parent goal. Credential recovery is covered separately by docs/plans/hilton-extension-recovery.md. Codex and Claude explicitly aligned r3 before its implementation. The parent spec is docs/plans/multi-hotel-search.md; all-four live acceptance remains binding.
 
@@ -316,3 +316,70 @@ The consumer correctly distinguished IHG wallet points (78000+USD99 and
 This establishes ordinary two-source retrieval and payment interpretation, not
 four-source acceptance. Do not adopt its unsupported comparative valuations
 between different rooms or infer an exact expired deadline without a timezone.
+
+
+## R5 — bounded native selection evidence and known-tax display
+
+Status: Codex and Claude explicitly aligned r5 before implementation. R4's fresh
+ordinary two-room Hampton request returnedUSD1192.66 nonrefundable cash, with
+refundable cancellation rejection, reward room-selection rejection and skipped
+mixed base award. Equal row counts passed, but selected/returned identity pairs
+were unequal. This does not prove a valid award transformation or absent refunds.
+A prior YOTEL refundable quote rules out a provider-wide refundable failure.
+
+Objective: obtain the decisive public selection/guarantee evidence from the next
+normal request, without weakening any quote validation or adding provider reads.
+Repeated finer reason enums were rejected because they still hide actual code
+and multiplicity differences. The existing r4 reasons remain unchanged.
+
+- Add optional strictly bounded validationEvidence to native coverage only for
+  room-selection and cancellation rejections. For selection, record the first
+  failing index0–8, complete selected and returned identity arrays (1–9 entries,
+  equal requested lengths at this rejection), each containing room/rate codes;
+  returned nested room/rate codes may also appear. Every exported code passes the
+  existing safe code predicate, otherwise null. Never export unchecked strings,
+  account identifiers, amounts, descriptions, cookie/token/context or raw bodies.
+- Cancellation evidence records desired refundable boolean, aggregate refundable
+  tri-state, each selected candidate's guarantee tri-state, and native final
+  nonRefundable/isAfterCxlDeadline boolean-or-null flags. No interpretation change.
+- Exact wire validation gates each variant to its reason, strategy and unverified
+  partial/timeout coverage; validate array lengths, safe codes and index bounds.
+  An evidence field without its matching reason is invalid. Preserve evidence on
+  timeout; clear it alongside both reasons on other fatal failures. Oversized
+  coverage rebuilding already omits extra fields. Keep selected-room metadata
+  internal to this read; no query, input tuple or accepted result changes.
+- Use existing raw native cache persistence: after mandatory final account proof
+  and owned-tab cleanup the validated complete/partial result is saved mode0600
+  under the selected device profile. Engineering inspection reads only this
+  request's bounded evidence after its ordinary call. No new public CLI option,
+  generic probe, diagnostic file plumbing, normal result noise or shared worker
+  change. Existing cached results lacking evidence remain valid.
+- Host text rendering must show available validated TAX charges as well as fees,
+  retaining existing full-stay amount and inclusion wording. A known included tax
+  must not be hidden merely because additional fees are unverified. Never add it
+  again or promote an unknown final total. This also affects IHG output and needs
+  its existing included-tax regression coverage. No amount/filter/cache change.
+
+Sequence: native types/collector/rejection and validator tests in an isolated
+implementation worktree; host rendering and affected IHG/Hilton tests; review
+actual diff; Hotels-only version bump/install preserving protocol11/exactcaps,
+shared credential worker/helper and private bindings; fresh ordinary same-room
+request, then scoped parent read of only that result's evidence. Any semantic
+price correction follows separately from actual evidence, not these diagnostics.
+
+Verification: unchanged existing fixture inputs, same requests/guard order/quote
+acceptance; malformed evidence, unsafe or private-looking codes, lengths/index,
+reason/status mismatch, zero-quote partial/timeout and fatal/oversized stripping;
+normal cache round trip; typecheck and focused native/flow/protocol/host/service
+checks. Render regression must distinguish known included tax from unverified
+fees for Hilton and preserve IHG totals. Fresh consumer uses documented skill and
+normal request only, reports actual partial prices/taxes; parent checks saved
+bounded evidence without exposing private context. No live reward pass is claimed.
+
+Critique resolution: Claude withdrew an enum-only plan and agreed full arrays
+are needed to distinguish changed codes, room substitutions and multiplicity.
+Codex accepted its use of already-existing raw cache instead of new user output,
+and explicit IHG render coverage. Both aligned on r5's unchanged quote boundary,
+privacy limits and single normal followup. All-four search, Marriott/Hyatt access,
+IHG multiroom, unknown fees and renewal reliability remain open. Recovery keeps
+original extension bytes for rollback; ambiguous evidence leaves rates unverified.
