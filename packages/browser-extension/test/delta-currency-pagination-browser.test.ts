@@ -1,3 +1,4 @@
+import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import {chromium} from 'playwright-core';import {transform} from 'esbuild';
 import {deltaDomFixturePage} from './delta-dom-search-fixture.js';import {validDeltaDomPageResult} from '../src/delta-dom-search-protocol.js';
 const proof=(count:number)=>{
@@ -10,7 +11,7 @@ test('response USD permits only guarded pagination until the complete list match
  const browser=await chromium.launch({executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true});try{
  const page=await browser.newPage(),query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',outboundFlight:null,outboundFare:null};let count=38;
  await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:deltaDomFixturePage(count===50?'pagination-50':'pagination')}));
- const call=async(action:string,extra:Record<string,unknown>={})=>{const r=await page.evaluate(({fn,action,input})=>(0,eval)(fn+';deltaDomSearchPage')(action,input),{fn:code,action,input:{query,phase:'outbound',currencyRows:proof(count),...extra}});assert.ok(validDeltaDomPageResult(r),JSON.stringify(r));return r;};
+ const call=async(action:string,extra:Record<string,unknown>={})=>{const r=await page.evaluate(({fn,action,input,catalog})=>(0,eval)(fn+';deltaDomSearchPage')(action,input,catalog),{catalog:deltaDomNativeCatalog,fn:code,action,input:{query,phase:'outbound',currencyRows:proof(count),...extra}});assert.ok(validDeltaDomPageResult(r),JSON.stringify(r));return r;};
  const load=async()=>{await page.goto('https://www.delta.com/flightsearch/search-results');await page.waitForSelector('[role="tab"]');await call('open-filter');await page.evaluate(()=>document.querySelector('[data-testid="shopping-price-in-tabs"]')!.remove());};
  for(count of [38,50]){await load();assert.equal((await call('state')).state,'waiting');assert.deepEqual(await call('show-more-results',{expectedRows:20}),{state:'acted'});if(count===50){assert.equal((await call('state')).state,'waiting');assert.deepEqual(await call('show-more-results',{expectedRows:40}),{state:'acted'});}const full=await call('state');assert.equal(full.state,'rows');assert.equal(full.rows!.length,count);assert.equal(await page.evaluate(()=>document.body.dataset.moreClicks),count===38?'1':'2');}
  count=38;

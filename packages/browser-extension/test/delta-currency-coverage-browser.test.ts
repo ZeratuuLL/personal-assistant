@@ -1,3 +1,4 @@
+import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {transform} from 'esbuild';import {chromium} from 'playwright-core';
@@ -77,7 +78,7 @@ test('Delta currency coverage permits navigation but refuses uncovered retained 
   const page=await browser.newPage();await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:deltaOneWayPage('pagination')}));await page.goto('https://www.delta.com/flightsearch/search-results');
   await page.waitForSelector('[role="tab"][aria-selected="true"]');
   const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:null,outboundFlight:null,outboundFare:null};
-  const call=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({code,action,input})=>new Function(code+';return deltaDomSearchPage')()(action,input),{code,action,input:{query,phase:'outbound',...extra}});
+  const call=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({code,action,input,catalog})=>new Function(code+';return deltaDomSearchPage')()(action,input,catalog),{catalog:deltaDomNativeCatalog,code,action,input:{query,phase:'outbound',...extra}});
   await call('open-filter');await call('show-more-results',{expectedRows:20});const rows=(await call('state')).rows;
   const identity=(r:any)=>JSON.stringify([r.origin,r.destination,query.depart,r.departureTime,r.arrivalDate,r.arrivalTime,r.stops,r.flightNumbers]);const currencyKeys=rows.slice(0,20).map(identity).sort();
   await page.locator('[role="tab"]').evaluateAll(nodes=>nodes.forEach(n=>n.remove()));

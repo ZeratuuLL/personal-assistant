@@ -1,3 +1,4 @@
+import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {transform} from 'esbuild';import {chromium} from 'playwright-core';
@@ -75,7 +76,7 @@ test('Delta responsive controls require consensus, matching proof and complete h
  try{
   const page=await browser.newPage();await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:responsivePage(true)}));
   const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:null,outboundFlight:null,outboundFare:null};
-  const call=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({code,action,input})=>new Function(code+';return deltaDomSearchPage')()(action,input),{code,action,input:{query,phase:'outbound',...extra}});
+  const call=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({code,action,input,catalog})=>new Function(code+';return deltaDomSearchPage')()(action,input,catalog),{catalog:deltaDomNativeCatalog,code,action,input:{query,phase:'outbound',...extra}});
   const load=()=>page.goto('https://www.delta.com/flightsearch/search-results');
   const proof=['independently-validated-proof-from-flow'];
   await load();assert.equal((await call('open-filter')).reason,'fare-currency-widget-hidden');assert.equal((await call('open-filter',{currencyRows:proof})).state,'acted');

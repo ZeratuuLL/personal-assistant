@@ -9,21 +9,34 @@ export const deltaDomProducts={
 } as const;
 export type DeltaDomProduct=keyof typeof deltaDomProducts;
 export const deltaProductTier=(product:DeltaDomProduct):Tier=>product==='Main Basic'?'Saver':product.startsWith('First')?'First':'Main';
-export const deltaCabinFamilies=['Main','Comfort','First','Premium Select'] as const;
+export const deltaCabinFamilies=['Main','Comfort','First','Premium Select','One'] as const;
 export type DeltaCabinFamily=typeof deltaCabinFamilies[number];
 export const deltaProductFamily=(product:DeltaDomProduct):DeltaCabinFamily=>product.slice(0,product.lastIndexOf(' ')) as DeltaCabinFamily;
+export type DeltaDomCabin=typeof deltaDomProducts[DeltaDomProduct]|'CD1';
+export type DeltaDomNativeCatalog=Record<DeltaDomCabin,{family:DeltaCabinFamily;product:DeltaDomProduct|null}>;
+// Native inventory is broader than exact fare support. CD1 proves Delta One,
+// but neither its prefix nor family label proves a Classic/Extra experience.
+// Pass this data explicitly into the serialized page parser to avoid closures.
+export const deltaDomNativeCatalog:DeltaDomNativeCatalog={
+ ...Object.fromEntries(Object.entries(deltaDomProducts).map(([product,code])=>[code,{family:deltaProductFamily(product as DeltaDomProduct),product:product as DeltaDomProduct}])) as Omit<DeltaDomNativeCatalog,'CD1'>,
+ CD1:{family:'One',product:null},
+};
+export const deltaDomCabins=Object.keys(deltaDomNativeCatalog) as DeltaDomCabin[];
+export const deltaFamilyTier=(family:DeltaCabinFamily):Tier=>family==='First'||family==='One'?'First':'Main';
+export function deltaFamilyTiers(family:DeltaCabinFamily,mixed?:DeltaCabinFamily[]):Tier[] {
+ const tiers=new Set([deltaFamilyTier(family),...(mixed??[]).map(deltaFamilyTier)]);
+ return (['Saver','Main','First'] as const).filter(t=>tiers.has(t));
+}
 // Mixed family labels do not identify per-leg fare experiences. Preserve the
 // native product tier and add every explicitly advertised cabin family tier.
 export function deltaProductTiers(product:DeltaDomProduct,mixed?:DeltaCabinFamily[]):Tier[] {
- const tiers=new Set<Tier>([deltaProductTier(product),...(mixed??[]).map((family):Tier=>family==='First'?'First':'Main')]);
+ const tiers=new Set<Tier>([deltaProductTier(product),...(mixed??[]).map(deltaFamilyTier)]);
  return (['Saver','Main','First'] as const).filter(t=>tiers.has(t));
 }
 // Outbound cells open a family; return cells quote one exact product.
 export function deltaCabinProducts(cabin:DeltaDomCabin,phase:'outbound'|'return'):DeltaDomProduct[] {
  return (Object.keys(deltaDomProducts) as DeltaDomProduct[]).filter(product=>phase==='return'?deltaDomProducts[product]===cabin:deltaDomProducts[product].slice(1)===cabin.slice(1));
 }
-export const deltaDomCabins=Object.values(deltaDomProducts);
-export type DeltaDomCabin=typeof deltaDomCabins[number];
 export interface DeltaDomSearchQuery {origin:string;destination:string;depart:string;returnDate:string|null;outboundFlight:string|null;outboundFare:DeltaDomProduct|null}
 export interface DeltaDomSearchRequest {action:'delta-dom-search';source:'delta';profile:string;expected:AccountProof;query:DeltaDomSearchQuery;captureFilters?:CaptureScope}
 export interface DeltaDomRow {key:string;origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDate:string;durationMinutes:number;stops:number;flightNumbers:string[];cabins:DeltaDomCabin[];mixedCabins?:Partial<Record<DeltaDomCabin,DeltaCabinFamily[]>>}
@@ -117,20 +130,20 @@ function scopedKeys(v:unknown,required:string[]):v is Record<string,unknown> {
 }
 export function validDeltaDomSearchRequest(v:unknown):v is DeltaDomSearchRequest {return scopedKeys(v,['action','source','profile','expected','query'])&&v.action==='delta-dom-search'&&v.source==='delta'&&validScope(v)&&validProof(v.expected)&&validDeltaDomQuery(v.query);}
 const rowKeys=['key','origin','destination','departureTime','arrivalTime','arrivalDate','durationMinutes','stops','flightNumbers','cabins'];
-function validMix(v:unknown,product:DeltaDomProduct,max=4):v is DeltaCabinFamily[] {
- return arr(v,max,f=>deltaCabinFamilies.includes(f as DeltaCabinFamily),2)&&new Set(v as unknown[]).size===(v as unknown[]).length&&(v as string[]).includes(deltaProductFamily(product));
+function validMix(v:unknown,family:DeltaCabinFamily,max=4):v is DeltaCabinFamily[] {
+ return arr(v,max,f=>deltaCabinFamilies.includes(f as DeltaCabinFamily),2)&&new Set(v as unknown[]).size===(v as unknown[]).length&&(v as string[]).includes(family);
 }
 export function validDeltaDomRow(v:unknown,option=false):v is DeltaDomRow {
  const mixed=!!v&&typeof v==='object'&&Object.hasOwn(v,'mixedCabins');
- if(!exactKeys(v,[...(option?[...rowKeys,'segments','fares']:rowKeys),...(mixed?['mixedCabins']:[])])||!text(v.key,1600)||!code(v.origin)||!code(v.destination)||v.origin===v.destination||!time(v.departureTime)||!time(v.arrivalTime)||!date(v.arrivalDate)||!integer(v.durationMinutes,1,10080)||!integer(v.stops,0,3)||!arr(v.flightNumbers,4,f=>typeof f==='string'&&/^[A-Z0-9]{2}\d{1,4}$/.test(f),1)||!arr(v.cabins,11,c=>deltaDomCabins.includes(c as DeltaDomCabin),option?1:0)||new Set(v.cabins as unknown[]).size!==(v.cabins as unknown[]).length)return false;
+ if(!exactKeys(v,[...(option?[...rowKeys,'segments','fares']:rowKeys),...(mixed?['mixedCabins']:[])])||!text(v.key,1600)||!code(v.origin)||!code(v.destination)||v.origin===v.destination||!time(v.departureTime)||!time(v.arrivalTime)||!date(v.arrivalDate)||!integer(v.durationMinutes,1,10080)||!integer(v.stops,0,3)||!arr(v.flightNumbers,4,f=>typeof f==='string'&&/^[A-Z0-9]{2}\d{1,4}$/.test(f),1)||!arr(v.cabins,deltaDomCabins.length,c=>deltaDomCabins.includes(c as DeltaDomCabin),option?1:0)||new Set(v.cabins as unknown[]).size!==(v.cabins as unknown[]).length)return false;
  if(!mixed)return true;
  const mixes=v.mixedCabins;if(!mixes||typeof mixes!=='object'||Array.isArray(mixes)||!Object.keys(mixes).length)return false;
- return Object.entries(mixes).every(([c,labels])=>(v.cabins as string[]).includes(c)&&validMix(labels,(Object.keys(deltaDomProducts) as DeltaDomProduct[]).find(p=>deltaDomProducts[p]===c)!,Math.min(4,(v.flightNumbers as string[]).length)));
+ return Object.entries(mixes).every(([c,labels])=>(v.cabins as string[]).includes(c)&&validMix(labels,deltaDomNativeCatalog[c as DeltaDomCabin].family,Math.min(4,(v.flightNumbers as string[]).length)));
 }
 export function validDeltaDomSegment(v:unknown):v is DeltaDomSegment {
  return exactKeys(v,['origin','destination','departureTime','arrivalTime','departureDate','arrivalDate','durationMinutes','connectionMinutes','flightNumber','operatingAirline'])&&code(v.origin)&&code(v.destination)&&v.origin!==v.destination&&time(v.departureTime)&&time(v.arrivalTime)&&date(v.departureDate)&&date(v.arrivalDate)&&integer(v.durationMinutes,1,10080)&&(v.connectionMinutes===null||integer(v.connectionMinutes,0,10080))&&typeof v.flightNumber==='string'&&/^[A-Z0-9]{2}\d{1,4}$/.test(v.flightNumber)&&(v.operatingAirline===null||text(v.operatingAirline));
 }
-export function validDeltaDomFare(v:unknown):v is DeltaDomFare {return exactKeys(v,['product','available','amount','from',...(!!v&&typeof v==='object'&&Object.hasOwn(v,'mixedCabins')?['mixedCabins']:[])])&&validDeltaDomProduct(v.product)&&(!Object.hasOwn(v,'mixedCabins')||validMix(v.mixedCabins,v.product))&&typeof v.available==='boolean'&&(v.available?typeof v.amount==='number'&&Number.isFinite(v.amount)&&v.amount>=0&&v.amount<=1000000:v.amount===null)&&typeof v.from==='boolean';}
+export function validDeltaDomFare(v:unknown):v is DeltaDomFare {return exactKeys(v,['product','available','amount','from',...(!!v&&typeof v==='object'&&Object.hasOwn(v,'mixedCabins')?['mixedCabins']:[])])&&validDeltaDomProduct(v.product)&&(!Object.hasOwn(v,'mixedCabins')||validMix(v.mixedCabins,deltaProductFamily(v.product)))&&typeof v.available==='boolean'&&(v.available?typeof v.amount==='number'&&Number.isFinite(v.amount)&&v.amount>=0&&v.amount<=1000000:v.amount===null)&&typeof v.from==='boolean';}
 export function validDeltaDomOption(v:unknown):v is DeltaDomOption {
  if(!validDeltaDomRow(v,true))return false;const row=v as DeltaDomOption;
  if(!arr(row.segments,4,validDeltaDomSegment,1)||!arr(row.fares,11,validDeltaDomFare,1)||new Set(row.fares.map(f=>f.product)).size!==row.fares.length)return false;

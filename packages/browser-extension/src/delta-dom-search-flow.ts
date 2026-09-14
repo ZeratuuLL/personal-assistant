@@ -10,7 +10,7 @@ import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
 import {airlineIdentity} from './account-page.js';
 import {initialAccountIdentity,checkDeltaSession} from './account-flow.js';
 import {deltaDomSearchPage} from './delta-dom-search-page.js';
-import {deltaProductTiers,deltaCabinProducts,validDeltaDomSearchRequest,validDeltaDomCapture,validDeltaDomPageResult,deltaDomProducts,type DeltaDomSearchRequest,type DeltaDomSearchResult,type DeltaDomSearchFailure,type DeltaDomPageAction,type DeltaDomPageInput,type DeltaDomPageResult,type DeltaDomRow,type DeltaDomOption,type DeltaDomCabin,type DeltaCurrencyDiagnostic,type DeltaFarePanelDiagnostic,type DeltaListDiagnostic,type DeltaQueryDiagnostic,type DeltaLayoutDiagnostic} from './delta-dom-search-protocol.js';
+import {deltaDomNativeCatalog,deltaFamilyTiers,deltaProductTiers,deltaCabinProducts,validDeltaDomSearchRequest,validDeltaDomCapture,validDeltaDomPageResult,deltaDomProducts,type DeltaDomSearchRequest,type DeltaDomSearchResult,type DeltaDomSearchFailure,type DeltaDomPageAction,type DeltaDomPageInput,type DeltaDomPageResult,type DeltaDomRow,type DeltaDomOption,type DeltaDomCabin,type DeltaCurrencyDiagnostic,type DeltaFarePanelDiagnostic,type DeltaListDiagnostic,type DeltaQueryDiagnostic,type DeltaLayoutDiagnostic} from './delta-dom-search-protocol.js';
 class SearchFailure extends Error {constructor(readonly reason:DeltaDomSearchFailure,readonly currency?:DeltaCurrencyDiagnostic,readonly list?:DeltaListDiagnostic,readonly query?:DeltaQueryDiagnostic,readonly layout?:DeltaLayoutDiagnostic){super(reason);}}
 // The clock is injectable for the polling-boundary regression; production keeps
 // the same twenty-second preparation allowance and owned-document guards.
@@ -42,7 +42,11 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
  const mark=(stage:DeltaDomTiming['stage'])=>timings.push({stage,elapsedMs:Math.floor(performance.now()-began)});
  const measured=(result:DeltaDomSearchResult):DeltaDomSearchResult=>observeTiming?{...result,timings}:result;
  const scope=request.captureFilters;
- const allowedCabin=(cabin:DeltaDomCabin,phase:'outbound'|'return',row:DeltaDomRow)=>deltaCabinProducts(cabin,phase).some(product=>deltaProductTiers(product,row.mixedCabins?.[cabin]).every(tier=>matchesCaptureTier(scope,tier)));
+ const allowedCabin=(cabin:DeltaDomCabin,phase:'outbound'|'return',row:DeltaDomRow)=>{
+  const native=deltaDomNativeCatalog[cabin],mixed=row.mixedCabins?.[cabin];
+  return native.product===null?deltaFamilyTiers(native.family,mixed).every(tier=>matchesCaptureTier(scope,tier)):
+   deltaCabinProducts(cabin,phase).some(product=>deltaProductTiers(product,mixed).every(tier=>matchesCaptureTier(scope,tier)));
+ };
  const controller=new AbortController(),cancel=()=>controller.abort();signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
  let timedOut=false;const timer=observeTiming?undefined:setTimeout(()=>{timedOut=true;controller.abort();},timeout);
  let farePanel:DeltaFarePanelDiagnostic|undefined,panelKey:string|undefined;const panelRows=new Map<string,{rowIndex:number;rowCount:number}>();
@@ -63,7 +67,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
    const bridge=action==='select'&&input.phase==='outbound'&&observed.state==='watching'?selectionEvidence:undefined;
    const currencyKeys=observed.state==='captured'?deltaCurrencyIdentities(observed.data,formQuery,input.phase):bridge?.currencyKeys;
    const currencyRows=observed.state==='captured'?deltaCurrencyRows(observed.data,formQuery,input.phase):bridge?.currencyRows;
-   let result=await owned.run('ISOLATED',deltaDomSearchPage,action,{...input,...(currencyKeys?{currencyKeys}:{}),...(currencyRows?{currencyRows}:{})});
+   let result=await owned.run('ISOLATED',deltaDomSearchPage,action,{...input,...(currencyKeys?{currencyKeys}:{}),...(currencyRows?{currencyRows}:{})},deltaDomNativeCatalog);
    if(!validDeltaDomPageResult(result))throw new SearchFailure('invalid-response');
    if(action==='open-fares'&&farePanel&&result.state==='acted'&&result.fareOpen)farePanel.open=result.fareOpen;
    if(action==='read-fares'&&farePanel&&result.state==='waiting'&&result.farePanel)farePanel.last=result.farePanel;
@@ -121,7 +125,15 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
    const candidates=control?initial.filter(row=>row.flightNumbers.join(',')===request.query.outboundFlight):[];
    if(control&&candidates.length!==1)throw new SearchFailure('selection-unavailable');
    initial.forEach((row,rowIndex)=>panelRows.set(phase+':'+row.key,{rowIndex,rowCount:initial.length}));
-   const retainedRows=initial.filter(row=>control?row.key===candidates[0]!.key:matchesCaptureLeg(scope,phase,row)&&row.cabins.some(c=>allowedCabin(c,phase,row)));
+   // Inventory every required cabin before any secondary reads. A supported
+   // cabin earlier in the row must not hide a later unquotable family.
+   const requiredCabins=new Map<string,DeltaDomCabin[]>();
+   const retainedRows=initial.filter(row=>{
+    if(control?row.key!==candidates[0]!.key:!matchesCaptureLeg(scope,phase,row))return false;
+    const required=row.cabins.filter(cabin=>control?deltaCabinProducts(cabin,'outbound').includes(request.query.outboundFare!):allowedCabin(cabin,phase,row));
+    if(required.some(cabin=>deltaDomNativeCatalog[cabin].product===null))throw new SearchFailure('unsupported-products');
+    requiredCabins.set(row.key,required);return control||required.length>0;
+   });
    const observed=await owned.run('MAIN',deltaSearchObserver,'delta','read');
    let responseRefusal:DeltaDomSearchFailure='details-response-unavailable';const responseRefusals=new Map<string,DeltaDomSearchFailure>();
    const responseSegments=observed.state==='captured'?deltaResponseSegments(observed.data,formQuery,phase,retainedRows,(reason,rowKey)=>{if(rowKey)responseRefusals.set(rowKey,reason);else responseRefusal=reason;}):undefined;
@@ -142,8 +154,7 @@ export async function performDeltaDomSearch(request:DeltaDomSearchRequest,api:Ta
     // A selected summary is control data only after its details confirm identity.
     if(segments.map(s=>s.flightNumber).join(',')!==row.flightNumbers.join(','))throw new SearchFailure('row-flight-numbers');
     const fares:DeltaDomOption['fares']=[];
-    for(const cabin of row.cabins){
-     if(control?!deltaCabinProducts(cabin,'outbound').includes(request.query.outboundFare!):!allowedCabin(cabin,phase,row))continue;
+    for(const cabin of requiredCabins.get(row.key)!){
      if(phase==='outbound')await act('open-fares',{...input,cabin});const result=await read('read-fares',{...input,cabin},'fares');
      if(result.state!=='fares')throw new SearchFailure('invalid-response');fares.push(...result.fares);
     }

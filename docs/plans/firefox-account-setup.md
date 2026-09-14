@@ -1512,3 +1512,167 @@ An incorrect source line citation was also corrected. These resolutions did not
 change the approval. The reviewer explicitly approved the recorded commit/spec,
 not the later P1r3 collector or future retrieval changes. Native-layout retrieval
 and matched timing coverage remain open requirements as recorded above.
+
+## P1 — Duration component evidence, revision 4
+
+Status: Codex and Claude jointly aligned before private collector changes; actual
+production decoder and native-fare changes remain gated on evidence.
+
+The ordinary ORD–SEA engineering request reproduced one exact signature mismatch:
+DL1477/DL903, January12 15:00 to January13 00:09, one stop. DOM elapsed duration
+was669minutes; the projected response was2109minutes. All other signature fields
+matched. The ordinary Details anchor was outside a fare cell; its single click
+changed no-dialog state into a shopping-product dialog with no expected segment
+hosts. This establishes the observed click transition, not the dialog's full contract.
+
+The shared response duration decoder adds dayCnt*1440+hourCnt*60+minuteCnt for
+both totalTripTime and leg.duration. The projection has discarded the original
+components:2109 could mean1day+11hours9minutes or0days+35hours9minutes. Observe the
+exact bounded numeric components at the already-observed flight response's projection
+boundary before changing this behavior. Use a private collector-only instrumented
+copy of that fixed observer, preserve its actions/results and existing query/USD
+checks, and add no fetch. Keep all raw response/account/opaque fields out of logs.
+Capture only validated flight identities, local scheduled times, numeric duration
+components with fixed presence/type classifications, and matching DOM duration
+signatures. Include the failing crossing-midnight trip and a same-day control;
+include an actual over24hour trip if the ordinary response exposes one. Absence
+of such a live sample must stay explicit; do not invent it or infer multi-day
+support from a fixture. Preserve the original production decoder during evidence
+collection. Restore the wrapper and remove every temporary flight-only store.
+Engineering evidence remains outside acceptance and latency samples.
+
+Codex accepts Claude's critique that components and leg semantics must be observed
+before a fix. Both reject silently replacing inconsistent response duration with
+a derived total. The existing normalizer may still validate provider leg elapsed
+time plus same-airport connection time; it cannot establish the unknown decoder
+contract by itself. Regression tests must exercise the compiled serialized observer
+and prove unchanged original outputs, no replay, bounds/privacy and cleanup.
+
+HNL evidence is now separate: the first3of8rows have4columns. Headers are Main,
+Comfort, Premium Select and Delta One. Rows0/1 substitute a First cell for the
+Premium Select header position and show CD1 explicitly Sold Out; row2 has a priced
+CD1 cell advertising mixed First/Delta One. This establishes an available native
+family as well as unavailable cells, but not its exact Classic/Extra experience.
+Do not infer CD1=Classic or silently omit that priced column. A further aligned
+native-family/product plan is required before quoting or bypassing it.
+
+## P1 — Recognized families and exact fares, revision 5 final
+
+Status: Codex and Claude explicitly aligned before production edits. This is the
+reference for the HNL repair; duration work proceeds under P1r4 and both changes
+will use one coordinated deployment after verification.
+
+Separate native cabin-code/family observation from supported exact fare products.
+Keep row.cabins as native codes if practical; recognize the observed CD1 as family
+One (native label Delta One), coarse First scope bucket, with no quotable product.
+Do not infer Classic/Extra from C or create a new global tier. Existing Comfort
+and Premium Select coarse Main bucketing stays unchanged. Mixed-family validation
+includes One and must agree with the cell's classified family; headers provide
+count/layout context, while cell code and brands identify the actual family.
+This preserves CFIRST cells beneath the observed CDPS header position. Unknown
+codes, duplicate/count/route/date/currency mismatches continue to fail.
+
+Apply hard leg restrictions first. For relevant rows, determine every required
+cabin, then reject an in-scope unquotable family with unsupported-products before
+any secondary details/fare read. Never use an empty product list as silent exclusion.
+Recognized out-of-scope CD1 remains in validated row inventory/identity and is never
+quoted. Retain observed CD1 even when sold out so broad/First scope fails explicitly
+rather than treating an unsupported product as covered. Supported-product sold-out
+behavior otherwise remains unchanged. Every advertised mixed tier must match the
+scope. Selected-outbound control needs only its explicitly selected supported fare;
+unrelated CD1 must not block a Main selection. Return labels require conservative
+family evidence; an unobserved shape still fails until live evidence supports it.
+
+Public outboundFare remains an exact supported product: unknown exact products keep
+INVALID_INPUT rejection before account/browser work. Never submit an unsupported
+selection. A live page that routes a supported selection into an unquotable family
+fails with an unsupported/selection error. Fare validators remain exact-products-only;
+row/mixed-family validators widen only for the recognized native inventory. Keep
+recognized-code classification consistent between the standalone serialized parser
+and worker/harness validators and test their parity. Preserve captureFilters and
+account/cache provenance: narrower Main captures cannot serve broader requests.
+The complete DOM row key intentionally includes cabin inventory; the separate
+flight-response signature omits cabins. Keep both boundaries and change detection.
+
+Verification: Main-only HNL initial and selected-return fixtures exclude CD1 without
+quoting it; First, unfiltered and inclusive Main-or-higher requests that need CD1
+fail before secondary reads, including sold-out CD1. Excluded flight rows do not
+trigger irrelevant secondary reads. Unknown codes, mixed/sold-out layout, count and
+row-identity drift, cache broadening, supported Main selection, unsupported input and
+wrong return query/product retain explicit rejection. Typecheck and affected compiled
+browser fixtures; fresh ordinary skill consumer HNL initial plus selected return,
+and ORD after the duration repair. Mocked returns do not prove live return support.
+
+Deploy once with capability v17 and distinct Chrome/Firefox candidate versions;
+rebuild the matching combined signed worker preserving all six recoverers, stable
+native helper, account bindings, and flight extension name. Do not install until
+both repair candidates and their checks are ready. Unobserved exact Delta One fare
+products and unfamiliar live return layouts remain limitations, not invented support.
+
+Critique resolutions: explicit per-row quotability preflight prevents the existing
+some() short circuit from hiding CD1 under broader scope. Cabin mixed-family proof
+must use native classification instead of an absent exact-product lookup. Public
+unsupported fare input stays preflight-invalid rather than widening the API merely
+to return a different error. Native Delta One uses First only for filtering, never
+as an emitted First fare. Collector and fare-panel discovery are not new public tools.
+
+## P1 — Calendar offsets and elapsed duration, revision 6 final
+
+Status: Codex and Claude explicitly aligned before production edits. P1r6-final
+adds the duration repair to P1r5-final's native-family repair; both deploy together.
+
+Live evidence from 19 matched ORD–SEA trips includes 18 same-day controls and one
+overnight connection. DL1477/DL903 has totalTripTime {dayCnt:1,hourCnt:11,minuteCnt:9}
+and a displayed 669-minute total. Its legs contain 127 minutes and
+{dayCnt:1,hourCnt:5,minuteCnt:34}; 127 + 208 connection + 334 = 669. Both parent
+segment durations are absent. The current decoder incorrectly adds 1440 minutes
+to the total and second leg, which breaks the exact response-to-row match and
+forces an unsupported details dialog. The observed dayCnt is a calendar-date
+offset, not another elapsed-day component. No live trip over 24 hours was observed.
+
+Decode trip and leg elapsed minutes as hourCnt*60+minuteCnt, without modulo or an
+additive dayCnt. Accept whole bounded numeric or numeric-string components; omitted
+components default to zero, explicit null/nonnumeric/negative components fail.
+Require minute 0–59, hour 0–168, day 0–7, valid local scheduled calendar dates, and
+dayCnt equal to the arrival-date minus departure-date offset. Invalid input returns
+null for existing fallback/refusal. Missing parent durations remain null. Preserve
+the final 10000-minute bound, full query/USD/flight signatures, per-leg and parent
+validation, same-airport connection arithmetic and normalization. Do not replace
+inconsistent provider totals with derived totals. This is a guarded observed
+contract; unfamiliar layouts remain unsupported.
+
+Verification uses the compiled serialized observer with synthetic network input:
+exact observed overnight and same-day data, numeric strings, missing/invalid dates,
+bad components and offsets, absent parent durations, unchanged response ownership
+and one fetch. Integration must match response segments and normalization without
+DOM fallback and retain rejection of identity/route/duration inconsistencies. A
+synthetic 29h09 connection proves hours are neither truncated nor moduloed; a
+remainder-style 5h09 total against that row must fail. This is fixture coverage,
+not evidence of live multi-day support. Correct existing fixture dayCnt values to
+calendar offsets. Typecheck and affected tests precede the coordinated v17 build
+and fresh ordinary-consumer ORD and HNL initial/selected-return acceptance.
+
+Critique resolution: observing original components was required to distinguish an
+additive-day error from a different malformed total. Both providers now align on
+the same evidence and decoder; missing or bad timestamps must fail without throwing.
+This changes duration values, not wire shape; it rides the v17 deployment required
+by P1r5's native inventory/validator change.
+
+Pre-deployment code review caught a distinction required by P1r6: a supplied but
+invalid parent-segment duration must not become the same null used for absence.
+Reject that malformed projection through existing invalid-response/fallback; keep
+only truly missing parent durations nullable. Compiled raw-input regressions cover
+wrong calendar offset, minute overflow, null/array/bad components and a valid
+numeric-string parent. This preserves the specified provided-parent consistency.
+
+P1r5/r6 implementation checkpoint: native-family inventory, early quotability
+preflight and duration corrections are implemented. Typecheck passed. The full
+local suite passed 494 tests with 97 opt-in skips before the supplied-parent
+follow-up; all 10 focused duration/response tests pass after that follow-up. New
+compiled and packaged family fixtures, 13 affected existing browser cases, the
+three-case packaged ordinary-search suite and observer invalidation fixture pass.
+These are regression checks, not live retrieval acceptance. Chrome 0.6.79 and
+Firefox 0.7.3 activated with fresh v17 connections and the matching signed worker,
+preserving the native helper, all six recoverers and protected profile metadata.
+A fresh skill consumer is now testing ORD and HNL through the ordinary interface.
+Retrieval acceptance and the repeated matched benchmark remain pending.

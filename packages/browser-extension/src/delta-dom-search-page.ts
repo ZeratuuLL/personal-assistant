@@ -1,15 +1,15 @@
-import type {DeltaDomPageAction,DeltaDomPageInput,DeltaDomPageResult,DeltaDomSearchFailure,DeltaDomRow,DeltaDomSegment,DeltaDomFare,DeltaDomCabin,DeltaCabinFamily,DeltaDomProduct,DeltaCurrencyDiagnostic,DeltaCurrencyMatch,DeltaCurrencyNode,DeltaFarePanelState,DeltaListDiagnostic,DeltaQueryDiagnostic,DeltaLayoutDiagnostic,DeltaLayoutFamily} from './delta-dom-search-protocol.js';
+import type {DeltaDomNativeCatalog,DeltaDomPageAction,DeltaDomPageInput,DeltaDomPageResult,DeltaDomSearchFailure,DeltaDomRow,DeltaDomSegment,DeltaDomFare,DeltaDomCabin,DeltaCabinFamily,DeltaDomProduct,DeltaCurrencyDiagnostic,DeltaCurrencyMatch,DeltaCurrencyNode,DeltaFarePanelState,DeltaListDiagnostic,DeltaQueryDiagnostic,DeltaLayoutDiagnostic,DeltaLayoutFamily} from './delta-dom-search-protocol.js';
 // Serialized into the isolated world. Helpers are intentionally inside this
 // function; callers supply validated criteria, never selectors, URLs or scripts.
-export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageInput):DeltaDomPageResult {
+export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageInput,nativeCatalog:DeltaDomNativeCatalog):DeltaDomPageResult {
  let currency:DeltaCurrencyDiagnostic|undefined,query:DeltaQueryDiagnostic|undefined,layout:DeltaLayoutDiagnostic|undefined;
  const error=(reason:DeltaDomSearchFailure):DeltaDomPageResult=>({state:'error',reason,...(layout&&((reason==='unsupported-products'&&layout.kind==='products')||(reason==='details-modal-unsupported'&&layout.kind==='details'))?{layout}:{}),...(reason==='query-mismatch'&&query?{query}:{}),...(currency&&reason.startsWith('fare-currency')?{currency}:{})});
  const reject=(reason:DeltaDomSearchFailure):never=>{throw reason;};
  const queryError=(check:DeltaQueryDiagnostic['check'])=>{query={phase:input.phase,action,check};return error('query-mismatch');};
  const rejectQuery=(check:DeltaQueryDiagnostic['check']):never=>{queryError(check);throw 'query-mismatch';};
- const products:Record<string,DeltaDomProduct>={BMAIN:'Main Basic',CMAIN:'Main Classic',EMAIN:'Main Extra',BDCP:'Comfort Basic',CDCP:'Comfort Classic',EDCP:'Comfort Extra',BFIRST:'First Basic',CFIRST:'First Classic',EFIRST:'First Extra',CDPS:'Premium Select Classic',EDPS:'Premium Select Extra'};
+ const products=Object.fromEntries(Object.entries(nativeCatalog).filter(([,native])=>native.product).map(([code,native])=>[code,native.product])) as Partial<Record<DeltaDomCabin,DeltaDomProduct>>;
  const familyOf=(product:DeltaDomProduct)=>product.slice(0,product.lastIndexOf(' '));
- const families=['Main','Comfort','First','Premium Select'];
+ const families=[...new Set(Object.values(nativeCatalog).map(native=>native.family))];
  const visible=(e:Element)=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
  const text=(e:Element|null|undefined)=>(e?.textContent??'').replace(/\s+/g,' ').trim();
  const all=(selector:string,root:ParentNode=document)=>[...root.querySelectorAll(selector)].filter(visible);
@@ -138,7 +138,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
     return ({Main:'main',Comfort:'comfort',First:'first','Premium Select':'premium-select',One:'delta-one','Basic Business':'basic-business','':'empty'} as Record<string,DeltaLayoutFamily>)[clean]??'other';
    };
    const codePrefix='grid-row-'+index+'-fare-cell-desktop-';
-   const unknown=cells.filter(c=>c.id.startsWith(codePrefix)&&!Object.hasOwn(products,c.id.slice(codePrefix.length)));
+   const unknown=cells.filter(c=>c.id.startsWith(codePrefix)&&!Object.hasOwn(nativeCatalog,c.id.slice(codePrefix.length)));
    if(unknown.length){
     let truncated=unknown.length>8;
     const entries=unknown.slice(0,8).map(c=>{const suffix=c.id.slice(codePrefix.length),code=/^[A-Z][A-Z0-9]{0,15}$/.test(suffix)?suffix:null,brands=all('.brand-name',c).map(text);
@@ -148,15 +148,15 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
     layout={kind:'products',phase,action,rowIndex:index,rowCount:total,truncated,products:entries};reject('unsupported-products');
    }
    const mixedCabins:Partial<Record<DeltaDomCabin,DeltaCabinFamily[]>>={};
-   const codes=cells.map(c=>{const prefix=`grid-row-${index}-fare-cell-desktop-`;if(!c.id.startsWith(prefix))reject('row-cabins');const code=c.id.slice(prefix.length);if(!Object.hasOwn(products,code))reject('unsupported-products');return code as DeltaDomCabin;});
+   const codes=cells.map(c=>{const prefix=`grid-row-${index}-fare-cell-desktop-`;if(!c.id.startsWith(prefix))reject('row-cabins');const code=c.id.slice(prefix.length);if(!Object.hasOwn(nativeCatalog,code))reject('unsupported-products');return code as DeltaDomCabin;});
    if(!codes.length||new Set(codes).size!==codes.length||codes.length!==all('[id^="mach-cabin-header-desktop-"]').length)reject('row-cabins');
    const cabins=codes.filter((code,i)=>{
     const c=cells[i]!,names=all('.brand-name',c).map(text),sold=all('.sold-out-fare-cell',c);
-    if(names.length<=1&&!names.some(Boolean)&&sold.length===1&&text(sold[0])==='Sold Out'&&!all('.rounded-amount',c).length)return phase==='return';
+    if(names.length<=1&&!names.some(Boolean)&&sold.length===1&&text(sold[0])==='Sold Out'&&!all('.rounded-amount',c).length)return phase==='return'||!nativeCatalog[code].product;
     if(sold.length)reject('fare-brand-name');
     if(oneWay&&(field('.fare-cell-trip-type',c)!=='One-Way'||field('.from-label',c)))reject('fare-price-disclaimer');
-    const family=familyOf(products[code]!);
-    if(names.length===1&&(names[0]==='Delta '+(phase==='outbound'?family:products[code])||oneWay&&names[0]===code))return true;
+    const native=nativeCatalog[code],family=native.family;
+    if(names.length===1&&(names[0]==='Delta '+(phase==='outbound'||!native.product?family:native.product)||oneWay&&!!native.product&&names[0]===code))return true;
     // Only the observed outbound family-list grammar is supported. Return
     // experience-list layouts require independent provider evidence.
     if(phase!=='outbound'||names.length<2||names.length>Math.min(4,numbers.length))reject('fare-brand-name');
@@ -240,6 +240,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
    return {state:'details',segments};
   }
   const cabin=input.cabin;if(!cabin||!row.cabins.includes(cabin))return error('selection-unavailable');
+  if(!nativeCatalog[cabin].product)return error('unsupported-products');
   const cell=one(`#grid-row-${idx}-fare-cell-desktop-${cabin}`,element);if(!cell)return error('fare-cell-missing');
   const panelState=():DeltaFarePanelState=>{
    let truncated=false;const cap=(n:number)=>{if(n>32)truncated=true;return Math.min(n,32);};
@@ -294,7 +295,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
     const product=field('[data-testid="drawer-card-brand-name"]',card) as DeltaDomProduct;
     const money=one('[data-testid="drawer-footer-price-revenue-amount"]',card);
     if(field('[data-testid="drawer-card-sold-out"]',card)==='Sold Out'){if(money||one('[data-testid="drawer-card-select-button"]',card))reject('fare-drawer-card');return {product,available:false,amount:null,from:!oneWay};}
-    const button=one('[data-testid="drawer-card-select-button"]',card),code=Object.keys(products).find(k=>products[k]===product)!;
+    const button=one('[data-testid="drawer-card-select-button"]',card),code=Object.keys(products).find(k=>products[k as DeltaDomCabin]===product)!;
     if(!money||field('[data-testid="drawer-footer-price-revenue-label"]',card)!==(oneWay?'One-Way':'Round Trip From')||button?.id!==`drawer-select-cta-${code}`)reject('fare-drawer-card');
     return {product,available:true,amount:amount(text(money)),from:!oneWay};
    });
@@ -303,7 +304,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
   if(action==='read-fares')return {state:'fares',fares};
   if(action==='select'){
    if(phase!=='outbound'||!input.product||!fares.some(f=>f.product===input.product&&f.available))return error('selection-unavailable');
-   const code=Object.keys(products).find(k=>products[k]===input.product)!;
+   const code=Object.keys(products).find(k=>products[k as DeltaDomCabin]===input.product)!;
    if(input.product.endsWith(' Basic')){
     const check=one('[data-testid="drawer-card-restriction-checkbox"]',element) as HTMLInputElement|null;
     if(!check||check.tagName!=='INPUT'||check.type!=='checkbox')return error('selection-unavailable');

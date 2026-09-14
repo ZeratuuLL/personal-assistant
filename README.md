@@ -247,3 +247,5 @@ continuation is optional. A working login fallback alone does not prove retrieva
   real parser, selection and authentication failures keep their original handling.
   Controlled tool tests verify retry limits and cleanup; live reliability is
   reported separately from those tests.
+
+- **Overnight Delta durations and Hawaii cabins** exposed two independent parsing defects. The response’s day count tracks a calendar change; adding it to elapsed hours counted an overnight trip twice. Hawaii pages also contain Delta One alongside Main. The parser now checks the calendar offset, preserves elapsed hours, and can exclude recognized Delta One inventory from Main-only requests without guessing an exact fare product. Broader requests that need an unsupported product still fail explicitly. Regression tests pass; fresh live retrieval and repeated browser timing remain in progress.

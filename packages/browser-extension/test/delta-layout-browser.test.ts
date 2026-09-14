@@ -1,3 +1,4 @@
+import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,7 +15,7 @@ test('compiled Delta reader distinguishes foreign modal, legitimate details load
   const page=await browser.newPage(),query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',outboundFlight:null,outboundFare:null};
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:deltaDomFixturePage('normal')}));
   const call=async(action:DeltaDomPageAction,extra:Partial<DeltaDomPageInput>={}):Promise<DeltaDomPageResult>=>{
-   const result=await page.evaluate(({code,action,input})=>(0,eval)(code+';deltaDomSearchPage')(action,input),{code,action,input:{query,phase:'outbound' as const,...extra}});
+   const result=await page.evaluate(({code,action,input,catalog})=>(0,eval)(code+';deltaDomSearchPage')(action,input,catalog),{catalog:deltaDomNativeCatalog,code,action,input:{query,phase:'outbound' as const,...extra}});
    assert.ok(validDeltaDomPageResult(result),JSON.stringify(result));return result;
   };
   await page.goto('https://www.delta.com/flightsearch/search-results');await page.waitForSelector('[role="tab"]');await call('open-filter');

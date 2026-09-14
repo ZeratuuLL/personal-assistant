@@ -36,7 +36,7 @@ test('private account channel pins source/profile',async()=>{
 
 test('old authenticated extension reports reload before any account command', async () => {
  for (const hello of [
-  {...binding(),capabilities:binding().capabilities.map(c=>c==='delta-flight-search-v16'?'delta-flight-search-v15':c)},
+  {...binding(),capabilities:binding().capabilities.map(c=>c==='delta-flight-search-v17'?'delta-flight-search-v16':c)},
   {...binding(),capabilities:binding().capabilities.map(c=>c==='united-flight-search-v15'?'united-flight-search-v14':c)},
   { version: 2, source: 'delta', profile: 'fixture', capabilities: ['delta-resources', 'delta-session-probe'] },
   { version: 3, capabilities: ['delta-resources', 'delta-session-probe'] },

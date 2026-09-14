@@ -1,3 +1,4 @@
+import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import {validDeltaFarePanelState,validDeltaFarePanelDiagnostic} from '../src/delta-dom-search-protocol.js';
 import {extensionSession} from '../../flight-harness/src/providers/extension-session.js';
 import test from 'node:test';
@@ -98,7 +99,7 @@ test('Delta DOM guards refuse changed queries, currencies, counts, dates and sel
   const page=await browser.newPage();let mode:DeltaDomFixtureMode='normal',back=false;
   const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',outboundFlight:null as string|null,outboundFare:null as string|null};
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:deltaDomFixturePage(mode,back,'Main Basic')}));
-  const rawCall=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({fn,action,input})=>(0,eval)(fn+';deltaDomSearchPage')(action,input),{fn:code,action,input:{query,phase:back?'return':'outbound',...extra}});
+  const rawCall=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({fn,action,input,catalog})=>(0,eval)(fn+';deltaDomSearchPage')(action,input,catalog),{catalog:deltaDomNativeCatalog,fn:code,action,input:{query,phase:back?'return':'outbound',...extra}});
   const call=async(action:string,extra:Record<string,unknown>={})=>{const {currency,query:queryDiagnostic,...result}=await rawCall(action,extra);return result;};
   const load=async()=>{await page.goto('https://www.delta.com/flightsearch/search-results'+(back?'/return':''));await page.waitForSelector('#flight-results-grid-'+(back?1:2));await page.waitForSelector('[data-testid="shopping-price-in-tabs"] [role="tab"]');};
   for(const [variant,reason]of [['query','query-mismatch'],['miles','fare-currency-miles'],['provider','provider-error']] as const){mode=variant;await load();assert.deepEqual(await call('open-filter'),{state:'error',reason});}
@@ -160,7 +161,7 @@ test('Delta fare drawer accepts complete variable lists and refuses partial or c
   const page=await browser.newPage();
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:deltaDomFixturePage()}));
   const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',outboundFlight:null,outboundFare:null};
-  const call=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({fn,action,input})=>(0,eval)(fn+';deltaDomSearchPage')(action,input),{fn:code,action,input:{query,phase:'outbound',...extra}});
+  const call=(action:string,extra:Record<string,unknown>={})=>page.evaluate(({fn,action,input,catalog})=>(0,eval)(fn+';deltaDomSearchPage')(action,input,catalog),{catalog:deltaDomNativeCatalog,fn:code,action,input:{query,phase:'outbound',...extra}});
   await page.goto('https://www.delta.com/flightsearch/search-results');await page.waitForSelector('#flight-results-grid-2');await page.waitForSelector('[role="tab"]');
   await call('open-filter');const state=await call('state'),row=state.rows[0],input={key:row.key,cabin:'BMAIN'};
   const opened=await call('open-fares',input);assert.equal(opened.fareOpen.disposition,'clicked');assert.ok(validDeltaFarePanelState(opened.fareOpen.before));assert.equal(opened.fareOpen.before.cards,0);assert.equal(opened.fareOpen.before.skeletons,0);
