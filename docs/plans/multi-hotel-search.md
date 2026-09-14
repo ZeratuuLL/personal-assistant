@@ -831,7 +831,7 @@ The page's request/response must establish those constraints; missing echo stays
 unverified. Do not infer hotel-code/location binding from a URL change alone.
 
 Export only bounded known-field projections: operation/date/occupancy/currency
-metadata, explicitly observed property codes, status/content-type class, and at
+metadata, explicitly observed property codes, status/parsed body-format class, and at
 most3samples of known shopMultiPropAvail public property/currency/status/length-of-
 stay/summary-lowest-rate fields. Preserve native field names without calculating
 or claiming total/refund semantics. Unknown structure yields bounded key/type
@@ -877,7 +877,10 @@ revision before source implementation. Critique resolution fixed the one-call
 hook lifecycle, reference-only reuse of Playwright control knowledge, unknown
 navigation style, shared discriminated pending slot and old-bundle sequencing.
 Claude accepted the decision to exclude visible fallback because the user rejects
-focus/tab disturbance. No material design disagreement remains.
+focus/tab disturbance. During implementation, content-type metadata was clarified
+to parsed body-format metadata (successful bounded JSON parsing); no HTTP headers
+are read. This removes a wording conflict without expanding access. No material
+design disagreement remains.
 
 
 ### Fresh native mixed-payment consumer — September13,17:41Pacific
