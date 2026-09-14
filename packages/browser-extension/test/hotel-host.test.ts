@@ -454,3 +454,55 @@ test('price results require exact query, account, bounded fields and owned clean
   if(scenario==='success')assert.deepEqual(await answer,value);else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
  });
 });
+
+const recoveryRequest=()=>({source:'hilton' as const,profile:'synthetic',action:'recover' as const,expected:{...proof},credential:{username:'synthetic@example.test',password:'synthetic-password'},automaticTimeoutMs:1000});
+test('recovery sends the fixed secret payload once, immediately scrubs it and retains immutable nonsecret scope',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),request=recoveryRequest();
+ const before=structuredClone(request),incoming=message(client),answer=host.recover(request,signal());void answer.catch(()=>{});
+ assert.deepEqual(request.credential,{username:'',password:''});
+ const sent=await incoming;assert.deepEqual(sent.request,before);
+ // Response validation must not depend on caller-owned mutable proof or credentials.
+ request.expected.identityDigest='f'.repeat(64);
+ const busy=recoveryRequest();await rejected(host.recover(busy,signal()),'busy');assert.deepEqual(busy.credential,{username:'',password:''});
+ send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:{status:'authenticated',proof},cleanupComplete:true});
+ assert.deepEqual(await answer,{status:'authenticated',proof});
+});
+
+test('recovery scrubs connection and validation failures and never returns private error details',testOptions,async t=>{
+ const {host}=await fixture(t);
+ const request=recoveryRequest();await rejected(host.recover(request,signal()),'connection-required');assert.deepEqual(request.credential,{username:'',password:''});
+ const invalid={...recoveryRequest(),url:'https://example.test'};
+ try{await host.recover(invalid,signal());assert.fail('must reject');}catch(error){assert.equal(error instanceof HotelHostError,true);assert.equal((error as HotelHostError).reason,'invalid-response');assert.equal(JSON.stringify(error).includes('synthetic-password'),false);}
+ assert.deepEqual(invalid.credential,{username:'',password:''});
+});
+
+test('recovery rejects wrong proof, unbounded response fields and missing cleanup',testOptions,async t=>{
+ for(const kind of ['proof','extra','cleanup'] as const)await t.test(kind,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.recover(recoveryRequest(),signal());void answer.catch(()=>{});
+  const sent=await incoming;const value:Record<string,unknown>={status:'authenticated',proof:kind==='proof'?{...proof,identityDigest:'f'.repeat(64)}:proof};
+  if(kind==='extra')value.raw='private';
+  send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:value,cleanupComplete:kind!=='cleanup'});
+  await rejected(answer,kind==='cleanup'?'cleanup-failed':'invalid-response');
+ });
+});
+
+test('genuine recovery progress extends only once and cancellation still waits for cleanup',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),controller=new AbortController(),incoming=message(client);
+ let progress=0;const request=recoveryRequest(),answer=observed(host.recover(request,controller.signal,()=>{progress++;assert.deepEqual(request.credential,{username:'',password:''});}));
+ const sent=await incoming;
+ send(client,{type:'hotel-progress',id:sent.id,source:'hilton',profile:'synthetic',event:'verification-ready'});
+ await new Promise(resolve=>setTimeout(resolve,1100));assert.equal(progress,1);assert.equal(answer.settled(),false);
+ const cancellation=message(client);controller.abort();assert.deepEqual(await cancellation,{type:'hotel-cancel',id:sent.id});assert.equal(answer.settled(),false);
+ send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:{status:'cancelled'},cleanupComplete:true});await rejected(answer.promise,'cancelled');
+});
+
+test('duplicate or mismatched recovery verification progress cannot extend the operation',testOptions,async t=>{
+ for(const kind of ['duplicate','scope','event'] as const)await t.test(kind,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client);let calls=0;
+  const answer=host.recover(recoveryRequest(),signal(),()=>{calls++;});void answer.catch(()=>{});const sent=await incoming;
+  const progress={type:'hotel-progress',id:sent.id,source:'hilton',profile:'synthetic',event:'verification-ready'};
+  if(kind==='duplicate'){send(client,progress);await ping(client);assert.equal(calls,1);}
+  send(client,{...progress,...(kind==='scope'?{profile:'other'}:kind==='event'?{event:'login-required'}:{})});
+  await rejected(answer,'invalid-response');assert.equal(calls,kind==='duplicate'?1:0);
+ });
+});

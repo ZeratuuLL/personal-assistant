@@ -1,3 +1,4 @@
+import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult,type HiltonRecoveryScope,type HiltonRecoveryProgress} from './recovery-protocol.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,priceResponseLimit,type HiltonPriceRequest,type HiltonPriceResult} from './price-protocol.js';
 import {validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest,type HotelDiscoveryResult} from './discovery-protocol.js';
 import {validObservationRequest,observationMatchesRequest,type HiltonObservationRequest,type HiltonObservationResult} from './observation-protocol.js';
@@ -17,6 +18,7 @@ export interface HotelHost {
  observe(request:HiltonObservationRequest,signal:AbortSignal,timeout?:number):Promise<HiltonObservationResult>;
  discover(request:HotelDiscoveryRequest,signal:AbortSignal,timeout?:number):Promise<HotelDiscoveryResult>;
  search(request:HiltonPriceRequest,signal:AbortSignal,timeout?:number):Promise<HiltonPriceResult>;
+ recover(request:HiltonRecoveryRequest,signal:AbortSignal,onVerification?:(event:HiltonRecoveryProgress)=>void):Promise<HiltonRecoveryResult>;
  close():Promise<void>;
 }
 export async function createHotelHost(connection:Pick<Connection,'port'|'token'|'extensionId'>,
@@ -24,9 +26,9 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||
   !/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new HotelHostError('invalid-response');
  let browser:WebSocket|undefined,closed=false,closing:Promise<void>|undefined;
- type BrowserResult=HotelAccountResult|HiltonObservationResult|HotelDiscoveryResult|HiltonPriceResult;
- type PendingBase={id:string;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;finish:(error?:HotelHostError,result?:BrowserResult)=>void;done:Promise<void>};
- type Pending=PendingBase&({kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest});
+ type BrowserResult=HotelAccountResult|HiltonObservationResult|HotelDiscoveryResult|HiltonPriceResult|HiltonRecoveryResult;
+ type PendingBase={id:string;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;finish:(error?:HotelHostError,result?:BrowserResult)=>void;done:Promise<void>;renewDeadline:(ms:number)=>void};
+ type Pending=PendingBase&({kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest}|{kind:'recovery';request:HiltonRecoveryScope;progress?:(event:HiltonRecoveryProgress)=>void;verificationSeen:boolean});
  let pending:Pending|undefined;
  const waiters=new Set<{resolve:()=>void;reject:(error:HotelHostError)=>void}>();
  const fail=(reason:HotelHostError['reason'])=>{
@@ -66,6 +68,10 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    const current=pending;if(!current)return;
    if(!value||typeof value!=='object'||(value as {id?:unknown}).id!==current.id)return;
    const message=value as Record<string,unknown>;
+   if(current.kind==='recovery'&&message.type==='hotel-progress'&&exactKeys(message,['type','id','source','profile','event'])&&
+     message.source===current.request.source&&message.profile===current.request.profile&&message.event==='verification-ready'&&!current.verificationSeen){
+    if(!current.cancelReason){current.verificationSeen=true;current.renewDeadline(recoveryHumanTimeoutMs+10000);try{current.progress?.('verification-ready');}catch{cancel('cancelled');}}return;
+   }
    if(message.type==='hotel-progress'&&exactKeys(message,['type','id','source','profile','event'])&&
       message.source===current.request.source&&message.profile===current.request.profile&&
       (message.event==='login-required'||message.event==='account-confirmation')&&current.kind==='account'&&current.request.action!=='check'){
@@ -73,7 +79,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    }
    if(!exactKeys(message,['type','id','source','profile','result','cleanupComplete'])||message.type!=='hotel-result'||
      message.source!==current.request.source||message.profile!==current.request.profile||
-     !(current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):current.kind==='observation'?observationMatchesRequest(message.result,current.request):current.kind==='discovery'?discoveryMatchesRequest(message.result,current.request):priceResultMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
+     !(current.kind==='recovery'?recoveryResultMatchesRequest(message.result,current.request):current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):current.kind==='observation'?observationMatchesRequest(message.result,current.request):current.kind==='discovery'?discoveryMatchesRequest(message.result,current.request):priceResultMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
     current.finish(new HotelHostError('invalid-response'));ws.terminate();return;
    }
    if(!message.cleanupComplete){current.finish(new HotelHostError('cleanup-failed'));ws.terminate();return;}
@@ -97,16 +103,16 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  })();
  try{await new Promise<void>((resolve,reject)=>{listener.once('error',reject);listener.listen(connection.port,'127.0.0.1',()=>{listener.off('error',reject);resolve();});});}
  catch{await close();throw new HotelHostError('busy');}
- const run=(kind:'account'|'observation'|'discovery'|'prices',request:HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest,signal:AbortSignal,timeout?:number,onProgress?:(event:HotelProgress)=>void)=>new Promise<BrowserResult>((resolve,reject)=>{
-   if(!(kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
+ const run=(kind:'account'|'observation'|'discovery'|'prices'|'recovery',request:HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
+   if(!(kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
    if(pending){reject(new HotelHostError('busy'));return;}
    if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
    const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
    const done=new Promise<void>(r=>{finishDone=r;});
    const abort=()=>cancel('cancelled');
-   const timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='prices'?255000:kind==='discovery'?60000:kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
-   const current:Pending={id,done,...(kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress}:kind==='observation'?{kind,request:request as HiltonObservationRequest}:kind==='discovery'?{kind,request:request as HotelDiscoveryRequest}:{kind,request:request as HiltonPriceRequest}),finish:(error,result)=>{
+   let timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='recovery'?(request as HiltonRecoveryRequest).automaticTimeoutMs:kind==='prices'?255000:kind==='discovery'?60000:kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
+   const current:Pending={id,done,renewDeadline:ms=>{clearTimeout(timer);timer=setTimeout(()=>cancel('timeout'),ms);},...(kind==='recovery'?{kind,request:{source:'hilton' as const,profile:request.profile,expected:{...(request as HiltonRecoveryRequest).expected}},progress:onProgress as ((event:HiltonRecoveryProgress)=>void)|undefined,verificationSeen:false}:kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress as ((event:HotelProgress)=>void)|undefined}:kind==='observation'?{kind,request:request as HiltonObservationRequest}:kind==='discovery'?{kind,request:request as HotelDiscoveryRequest}:{kind,request:request as HiltonPriceRequest}),finish:(error,result)=>{
     if(pending!==current)return;
     pending=undefined;clearTimeout(timer);clearTimeout(current.cancelTimer);signal.removeEventListener('abort',abort);
     finishDone();if(error)reject(error);else resolve(result!);
@@ -126,6 +132,12 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
   }),
   run:(request,signal,timeout,onProgress)=>run('account',request,signal,timeout,onProgress) as Promise<HotelAccountResult>,
   observe:(request,signal,timeout)=>run('observation',request,signal,timeout) as Promise<HiltonObservationResult>,
+  recover:(request,signal,onVerification)=>{
+   // The synchronous dispatcher serializes once; pending state contains scope only.
+   // Scrub even validation/connection failures and never include requests in errors.
+   try{return run('recovery',request,signal,undefined,onVerification) as Promise<HiltonRecoveryResult>;}
+   finally{clearRecoveryCredential(request);}
+  },
   search:(request,signal,timeout)=>run('prices',request,signal,timeout) as Promise<HiltonPriceResult>,
   discover:(request,signal,timeout)=>run('discovery',request,signal,timeout) as Promise<HotelDiscoveryResult>,
  };
