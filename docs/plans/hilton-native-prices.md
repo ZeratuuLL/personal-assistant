@@ -1,4 +1,4 @@
-# 3.6-Hilton-native-prices-r3 — aligned implementation spec
+# 3.6-Hilton-native-prices-r4 — aligned implementation spec
 
 Objective: turn the successful ordinary saved-session Hilton booking path into real dated room-only prices through the normal hotel search tool. All-four-provider acceptance remains the parent goal. Credential recovery is covered separately by docs/plans/hilton-extension-recovery.md. Codex and Claude explicitly aligned r3 before its implementation. The parent spec is docs/plans/multi-hotel-search.md; all-four live acceptance remains binding.
 
@@ -202,3 +202,86 @@ requested; requested JSON must use multiline formatting so standard file reads
 can paginate it. Preserve the data schema and limits. Repeat a fresh same-trip
 consumer after this narrow output correction. The later cached plain output
 correctly treated Hilton reward cash as payable alongside points.
+
+
+## R4 — finite normalization diagnostics
+
+Status: Codex and Claude explicitly aligned amended revision
+3.6-Hilton-native-prices-r4 before source changes. Implementation and live
+acceptance are pending. This extends r3 with diagnostics, not different prices,
+eligibility, request builders or availability claims.
+
+Objective/evidence: the fresh unequal-two-room Hampton result returned native
+nonrefundable cash for both rooms. Refundable and base-award selections reached
+payment but failed an undisclosed normalization guard; unverified base award
+prevented a PAM request. No specific malformed input or bad price guard is
+established. Report the first rejected guard before considering a semantic fix.
+
+Design and invariants:
+- Add optional `validationReason` to an unverified strategy coverage row, separate
+  from r3 `reason`. Centralize a finite enum: totals-shape, room-count, currency,
+  cash-total, cash-reconciliation, points-total, add-ons, room-selection,
+  room-metadata, occupancy, confidential-cash, retail-rate, cancellation,
+  payment-amounts, policy-text, fee-details, room-name, base-award-unverified.
+  Each existing normalization rejection sets its first applicable category.
+  Export no raw values, response/error text, identifiers or extra page data.
+- Decompose existing compound guards in exactly their current evaluation order,
+  preserving short-circuit safety and the accepted/rejected input set. Existing
+  fixture inputs must remain unchanged; assertions may add diagnostic fields.
+  Do not dereference a nested object before its existing shape/code guard.
+- `validationReason` is valid only on unverified coverage with native status
+  partial or timeout. Zero-quote partial/timeout is allowed by existing rules.
+  Existing phase validation already requires completed for partial. Quoted,
+  unavailable and unsupported rows cannot have this field. The reason
+  base-award-unverified belongs only to requested mixed coverage after the
+  internally selected base award fails normalization; no PAM request is issued.
+  An unrequested supporting award never becomes a public quote.
+- Retain both diagnostic fields on timeout, as independently valid quotes are
+  retained. R3 reason still requires cash_points/unverified and at least one
+  verified requested quote; its valid result statuses become partial or timeout.
+  This keeps the status rule uniform even though a current r3-demotion-then-timeout
+  path is not established. Do not inherit r3's nonempty-quote rule for r4 reasons.
+  Other terminal failures clear both fields and keep existing quote clearing.
+  The oversized path already rebuilds reasonless coverage via explicit
+  strategy/status destructuring; preserve that behavior.
+- R3 request-contract reason continues to stop later property pricing.
+  validationReason never adds a stop, retry or request: later strategies and
+  properties run exactly as before. Final account proof and owned-tab cleanup
+  remain mandatory; their failure discards all prices. Do not reinterpret a
+  validation rejection as expired login or unavailable inventory.
+- Normal payment coverage prose names the unverified component and finite reason.
+  Existing validated partial caching preserves diagnostics and exact query scope;
+  no cache-key/schema-version change is required. Old entries with no optional
+  diagnostics remain valid and cannot claim extra coverage.
+- Keep protocol11 and its exact capability list byte-for-byte unchanged. Only
+  search result fields are extended; the installed shared credential worker's
+  unused bundled pricing reader does not require replacing it. Build/reload only
+  a new Hotels extension version after review, preserving private configuration,
+  binding, connection and shared worker/helper. No alternative browser access.
+
+Implementation sequence: typed enum/coverage validation, native first-rejection
+instrumentation and terminal cleanup, normal payment prose/cache tests, code
+review and extension-only installation, then one fresh ordinary multiroom request.
+Any later pricing correction requires actual returned reason and another scoped
+agreement; this revision itself fixes no missing reward availability.
+
+Acceptance/verification: preserve all existing malformed-input fixtures, adding
+reason assertions for totals, multiset/metadata, occupancy, confidentiality,
+cancellation and public-field bounds. Reject unknown/misplaced reasons; verify
+zero-quote partials, timeout retention and fatal/oversized stripping. Assert
+mixed skip/privacy after invalid base award, unchanged request counts and later
+property continuation, final proof/cleanup and cached partial display. Run
+`npm run check` and affected native/price-flow/protocol/host/Hilton harness suites.
+A fresh consumer uses the ordinary tool for the same realistic two-room request,
+with no implementation hints or ad hoc probe. It must return the exact rejected
+category while retaining independently verified cash, or report a real terminal
+failure. Diagnostics are not a successful multiroom reward quote. Parent all-four
+acceptance, Marriott/Hyatt, IHG multiroom, fees and other payment gaps remain open.
+
+Critique resolution: Claude verified that completed-phase and zero-quote partial
+rules already exist, requested timeout retention to avoid losing the useful
+rejection when later work times out, and required exact evaluation-order parity.
+Codex accepted all three. Both explicitly aligned this amended r4, including the
+separate nonempty-quote constraint for r3 reason and unchanged shared credentials.
+Recovery: retain the previous Hotels extension files for rollback; preserve
+validation rather than relaxing it if new provider evidence remains ambiguous.
