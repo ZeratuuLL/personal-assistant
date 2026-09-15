@@ -75,3 +75,10 @@ Follow-up live response verification: after the recipient replied, an ordinary
 initial `needsAction`, with complete attendee coverage. This verifies that the
 organizer can read an actual recipient response. No RSVP was fabricated or
 changed by the assistant, and the test event remains active.
+
+
+A subsequent user-authorized live guest replacement removed the accepted test
+recipient and added the newly specified recipient. Ordinary get/conditional edit/
+attendees calls all exited 0. The edit changed only attendee membership, requested
+notifications, and advanced the etag. Readback confirmed exactly the new guest
+with needsAction and complete coverage. No unrelated event was changed.
