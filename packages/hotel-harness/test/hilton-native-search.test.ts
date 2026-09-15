@@ -237,6 +237,21 @@ test('helper failure and cancellation do not resume search, and context stays ou
  await denied(search(f,cancelled,{signal:controller.signal},query,async()=>{controller.abort();}),'LOGIN_CANCELLED');assert.equal(cancelled.requests.length,1);
 });
 
+test('recovery failure retains its finite entry stage without exporting private context',options,async t=>{
+ const f=fixture(t);
+ for(const recoveryStep of [undefined,'hilton-recovery-response']){
+  let attempts=0;
+  const host=hostDouble({search:request=>({...refusal(request,'timeout'),phase:'initial-account',accountStage:'native-session-missing'})});
+  await assert.rejects(search(f,host,{},query,async()=>{attempts++;throw new HotelError('CREDENTIAL_ACCESS_DENIED',recoveryStep);}),error=>{
+   assert.ok(error instanceof HotelError);assert.equal(error.code,'CREDENTIAL_ACCESS_DENIED');
+   assert.equal(error.step,recoveryStep??'hilton-initial-account-native-session-missing');
+   for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(error).includes(secret),false);
+   return true;
+  });
+  assert.equal(attempts,1);assert.deepEqual(host.events,['host','wait','search','close']);assert.equal(host.requests.length,1);assert.deepEqual(f.cacheFiles(),[]);
+ }
+});
+
 test('the resumed request preserves its original query and filters across caller mutations',options,async t=>{
  const f=fixture(t),q=structuredClone(query),criteria={name:'Synthetic',scanLimit:2,budgets:{cash:{max:400}}};let recovered=false;
  const host=hostDouble({search:request=>recovered?successful(request):refusal(request,'signed-out')});

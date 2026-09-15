@@ -85,3 +85,22 @@ Packaging acceptance: the signed worker must start from its installed device dir
 Live consumer result (2026-09-14): a fresh Claude consumer read the documented hotel skill and requested Miami, November 23–26, one adult, cash/points/native mixed, refreshed through the ordinary command. After the packaging correction, the saved-credential flow reached submission but returned LOGIN_UNCONFIRMED at hilton-recovery-response, with no prices. This does not establish password acceptance or rejection and must not be replayed automatically. The consumer started the documented manual fallback, but its background job was killed on agent exit; root restarted that normal fallback in a retained terminal and is awaiting human completion. Retest the same normal price request after verified login.
 
 Verification after the packaging correction: 44 affected integration tests passed, including official bundled startup outside the checkout; the separately composed deployment candidate and actual installed app passed the same no-input startup check. Earlier integrated recovery coverage was 183 passing tests with one optional IHG browser fixture skipped. Claude reviewed the concrete extraction and found no blockers. These checks establish regression/packaging behavior only. All-provider goal remains open: IHG is the only provider with real dated-price acceptance; Marriott/Hyatt grants, binding and price adapters remain unresolved.
+
+### Diagnostic correction r2.1 — recovery entry stage
+
+Status: specified before implementation. A live search reached Keychain access
+failure but its diagnostic omitted the validated account stage that initiated
+recovery. Preserve that finite search phase/account stage when a typed recovery
+error has no more-specific step. Keep an existing recovery step unchanged. Never
+export the private connection/binding recovery context or arbitrary error text.
+Authentication, retry, lock, cache and credential behavior remain unchanged.
+Acceptance: a service regression retains `CREDENTIAL_ACCESS_DENIED` plus the
+initial missing-session stage, makes only one recovery attempt, publishes no
+cache, and excludes connection/account secrets. Existing typed recovery steps
+remain intact; the next normal live request supplies empirical evidence separately.
+
+r2.1 implementation checkpoint: 29 service regression tests and `npm run check`
+passed. The existing recovery error code and any more-specific recovery step are
+preserved; the fallback stage contains only validated finite phase/stage names.
+The earlier live credential-access failure remains unresolved pending normal OS
+authorization; these checks do not establish successful session renewal.

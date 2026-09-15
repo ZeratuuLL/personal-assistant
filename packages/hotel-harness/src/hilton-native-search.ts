@@ -84,7 +84,13 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   // The native helper acquires this same profile lock. Host cleanup and lock
   // release above must finish before it is invoked exactly once.
   if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');
-  await (dependencies.recover??(()=>recoverHotel('hilton',query.profile)))();
+  try{await (dependencies.recover??(()=>recoverHotel('hilton',query.profile)))();}
+  catch(error){
+   // Keep only the finite validated entry stage when recovery failed before
+   // producing its own diagnostic. The private binding/connection stays local.
+   if(error instanceof HotelError&&!error.step)throw new HotelError(error.code,first.step);
+   throw error;
+  }
   const resumed=await search(first);
   if('kind' in resumed)throw new HotelError('RECOVERY_FAILED',resumed.step);
   return resumed;
