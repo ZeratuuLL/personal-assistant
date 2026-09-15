@@ -6,7 +6,8 @@ Reference spec: `docs/plans/google-calendar-invitations.md`, **GCI-1**.
 - Reviewed head: `c43a76b7c8b313d87e3a374995c25633c26ae213`.
 - Reviewer: Claude Code, independent of implementation, read-only Plan mode.
 - Verdict: **No blocking findings** at the exact head and spec above.
-- Local branch: `codex/google-calendar-invitations`. No PR, push or merge requested.
+- Local branch: `codex/google-calendar-invitations`. This records the pre-PR review;
+  the user subsequently authorized PR publication and a post-PR review, not merge.
 - Raw transcripts, session metadata and private live output are outside Git.
 
 ## Scope and findings
@@ -45,12 +46,14 @@ assertions.
   the documented device lock (BUSY); the identical sequential read succeeded.
   These were execution/locking responses, not authentication failures.
 
-## Remaining live acceptance
+## Accepted verification limits
 
-**The feature is not yet fully live-write validated.** Real RSVP changes,
-provider-side attendee-only merge behavior, response note preservation/clearing,
-and real cancellation still require a sufficiently specified authorized test.
+**The user accepted the live test flow for PR submission on 2026-09-14.**
+Actual invitee-account RSVP writes, provider-side attendee-only merge behavior,
+response note preservation/clearing and cancellation have not been exercised live.
 Neither mocked HTTP nor dry-runs establish those behaviors on Google's service.
+These remain disclosed limits, not claims of passing unexecuted tests; the user
+has accepted the completed flow without requiring further live mutations.
 
 The user rejected the proposed secondary-calendar/self-invite test and instead
 authorized a clearly labelled test invitation on the profile's primary calendar
@@ -60,10 +63,10 @@ fresh consumer created exactly one invitation and verified it through ordinary
 get/attendees reads. List, freebusy, create, get and attendees all exited 0. The
 recipient initially has needsAction (awaiting reply); notifications were requested
 with sendUpdates=all. Readback matched the requested test title, description,
-interval and sole recipient. The event remains active for the recipient to accept.
+interval and sole recipient. The event remained active for the recipient to respond.
 This does not authorize editing the recipient's RSVP or replying to unrelated
 invitations. The rejected secondary-calendar test must not be executed. Own-account
-RSVP mutation and cancellation verification remain separate pending checks.
+RSVP mutation and cancellation verification remain separate untested paths.
 
 Native time-proposal sending/retrieval is absent from Google's documented API.
 This increment provides an unsent draft and Calendar UI handoff. Browser fallback
@@ -82,3 +85,11 @@ recipient and added the newly specified recipient. Ordinary get/conditional edit
 attendees calls all exited 0. The edit changed only attendee membership, requested
 notifications, and advanced the etag. Readback confirmed exactly the new guest
 with needsAction and complete coverage. No unrelated event was changed.
+
+
+The replacement recipient subsequently declined; an ordinary live attendee read
+returned `declined` with complete coverage and no note. The user confirmed both
+the first acceptance and the replacement decline were correct, considered the
+test passed, and authorized filing a PR and requesting code review. The prior
+request for additional live test authorization is no longer a PR readiness gate.
+See `google-workspace-pr.md` for the separate review of the complete PR diff.

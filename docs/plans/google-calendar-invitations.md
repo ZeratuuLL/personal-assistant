@@ -1,6 +1,6 @@
 # Google Calendar invitation management
 
-Revision: GCI-1. Status: jointly aligned; implementation authorized.
+Revision: GCI-1. Status: implemented; user accepted the live invitation test flow and authorized a PR on 2026-09-14. Verification limits below remain explicit.
 
 ## Objective and context
 
@@ -128,8 +128,9 @@ reason to weaken validation or claim live writes passed.
    record reads/previews separately from actual RSVP/cancellation writes.
 6. Claude Code reviews actual final diff against this revision and actual evidence.
    Resolve findings; save reviewed commit, verdict and gaps in a tracked record.
-   No push/PR/merge is requested. If a PR is later created, request its required
-   independent other-provider review then.
+   The user authorized publishing a PR after accepting the live invitation test
+   flow. Request independent Claude Code review of its exact base/head and both
+   specs. No merge is authorized.
 
 ## Acceptance and risks
 
@@ -178,8 +179,9 @@ Validation: 129 Google tests passed, including 20 new invitation cases through
 the actual generated SDK and bounded HTTP executor (synthetic HTTP). Typecheck
 passed. Source formatting check passed. A fresh consumer's live reads/proposals/
 reply and cancellation previews and independent Claude review are in progress.
-Real RSVP and cancellation writes remain unverified until a concrete test is
-authorized; deterministic fixtures and previews do not establish those writes.
+Own-account RSVP and cancellation writes have not been tested live; deterministic
+fixtures and previews do not establish those writes. They are retained as
+verification limits under the user-accepted PR readiness decision below.
 
 ## Final review and current acceptance status
 
@@ -190,9 +192,9 @@ previews, then unchanged event data/etags. Normal execution permission and one
 sequential retry after BUSY were needed; no credential reset occurred.
 [Review and evidence](../reviews/google-calendar-invitations-gci1.md).
 
-Implementation and independent code review are complete. Full live-write
-acceptance remains pending a specifically authorized disposable invitation test;
-no existing real invitation was modified. Native Google time-proposal submission
+Implementation and the pre-PR independent code review are complete. The user
+accepted the completed invitation/response flow for PR submission, without claiming
+that every mutation path was exercised live. Native Google time-proposal submission
 is outside this API-only increment; the tool prepares an explicitly unsent draft.
 
 
@@ -204,7 +206,7 @@ one supplied recipient. A fresh consumer completed ordinary list/freebusy/create
 get/attendees calls, all exit 0. Creation and readback matched; the recipient
 response is initially needsAction. Notifications requested with sendUpdates=all.
 The rejected secondary-calendar test was not performed, and no guest RSVP was
-edited. The invitation remains active for acceptance. This establishes live
+edited. The invitation remained active for the recipient response. This establishes live
 invitation creation and attendee-status reads, not the still-separate own-account
 RSVP/cancellation write paths. See the review record for the evidence boundary.
 
@@ -221,3 +223,27 @@ recipient and added the newly specified recipient. Ordinary get/conditional edit
 attendees calls all exited 0. The edit changed only attendee membership, requested
 notifications, and advanced the etag. Readback confirmed exactly the new guest
 with needsAction and complete coverage. No unrelated event was changed.
+
+
+## User acceptance and PR submission
+
+A final ordinary attendee read observed the replacement recipient's `declined`
+response, with complete coverage and no response note. Together with the first
+recipient's observed `accepted` response, this verifies both real reply states
+after live invitation creation and guest replacement. The user confirmed both
+observations were correct, explicitly considered the test passed, and authorized
+a PR and code review on 2026-09-14. This acceptance replaces the earlier pending
+request for additional test authorization; no further live mutation is required
+for this PR's acceptance gate.
+
+Verification limits remain factual: the assistant has not performed a real
+invitee-account RSVP write, note change/clear, or cancellation in this increment.
+Those paths have generated-SDK regression coverage and live previews where
+available. Native new-time submission is not exposed by the API and remains an
+explicitly unsent proposal/Calendar UI handoff. The active test event is left in
+place; submitting the PR does not authorize cancellation.
+
+The PR includes the underlying GWP-5.1 Google SDK/profile implementation and this
+GCI-1 invitation increment. Post-PR review must cover the full diff against main,
+not only the invitation increment. Review status and exact base/head will be
+recorded in `docs/reviews/google-workspace-pr.md`.
