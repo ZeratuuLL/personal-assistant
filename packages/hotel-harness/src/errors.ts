@@ -29,6 +29,7 @@ const explanations = {
   CREDENTIAL_SETUP_REQUIRED:'Shared Keychain support needs setup. Run npm run setup:credentials, then hotel auth setup for this source/profile.',
   CREDENTIAL_LOCKED:'The login Keychain is locked. Unlock it in macOS and repeat this request.',
   CREDENTIAL_ACCESS_DENIED:'macOS did not allow the installed helper to read this credential. Use hotel auth authorize for this profile to request normal OS authorization.',
+  CREDENTIAL_AUTHORIZATION_NOT_PERSISTED:'Background Keychain authorization remains incomplete: a fresh helper process was denied access after interactive authorization. Run hotel auth login for this source/profile while Keychain access is investigated; do not repeat auth authorize.',
   CREDENTIAL_REJECTED:'The hotel provider rejected the saved credential. Update it through the native enrollment dialog; no automatic password retry was made.',
   CREDENTIAL_RECOVERY_UNAVAILABLE:'The installed worker does not support recovery for this source yet. Run npm run setup:credentials after building a worker with recovery for this source.',
   CREDENTIAL_WORKER_UPDATE_REQUIRED:'The installed credential worker lacks ordinary-Chrome Hilton recovery. Update the signed worker with npm run setup:credentials, then repeat this command. The old recovery worker was not invoked.',

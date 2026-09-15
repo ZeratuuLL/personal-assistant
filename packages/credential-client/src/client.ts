@@ -40,8 +40,10 @@ export class HelperOutput {
     return parseHelperResult(this.output,exit);
   }
 }
-export async function callCredentialHelper(operation:HelperOperation, source:string, profile:string, directory:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void):Promise<HelperResult> {
+export interface HelperInvocationOptions {verifyAccess?:boolean}
+export async function callCredentialHelper(operation:HelperOperation, source:string, profile:string, directory:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void, options:HelperInvocationOptions={}):Promise<HelperResult> {
   if(!/^[a-z0-9_-]{1,32}$/.test(source)||!/^[a-z0-9_-]{1,32}$/.test(profile))throw new CredentialClientError('INVALID_INPUT');
+  if(options.verifyAccess!==undefined&&(operation!=='status'||typeof options.verifyAccess!=='boolean'))throw new CredentialClientError('INVALID_INPUT');
   const expected=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   if(directory!==expected)throw new CredentialClientError('INVALID_INPUT');
   const file=fs.lstatSync(helperExecutable,{throwIfNoEntry:false});
@@ -49,7 +51,7 @@ export async function callCredentialHelper(operation:HelperOperation, source:str
   if(!file.isFile()||file.isSymbolicLink()||file.uid!==process.getuid?.()) throw new CredentialClientError('KEYCHAIN_ACCESS_DENIED');
   return new Promise((resolve,reject)=>{
     const startedAfter=Date.now();
-    const child=spawn(helperExecutable,[operation,source,profile],{
+    const child=spawn(helperExecutable,[operation,source,profile,...(options.verifyAccess?['--verify-access']:[])],{
       stdio:['ignore','pipe','ignore'],
       env:{PATH:'/usr/bin:/bin',HOME:os.homedir(),LANG:'en_US.UTF-8',TMPDIR:os.tmpdir()},
     });

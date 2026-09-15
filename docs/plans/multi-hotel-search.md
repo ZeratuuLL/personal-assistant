@@ -2418,3 +2418,13 @@ existing multiroom guard; no enhancement navigation or cart action was performed
 Public modules inspected: `chunk-USYMN5P6.js`, `chunk-O4MNRUUK.js`, and
 `chunk-5XH3VNAH.js` from find-hotels version14.148.0. This closes that particular
 static lead; it is not evidence that the provider lacks multiroom pricing.
+
+Entry r3.1 live checkpoint: one changed-entry read per provider through installed
+Hotels0.1.18 completed. Marriott's fixed homepage remained entry-unrecognized,
+with31 light-DOM elements and no native controls or scripts. Hyatt completed the
+open-shadow inspection (842 elements,26 open shadow hosts,24 native controls,
+7 visible) but returned no supported search controls; it retained15 directory
+links and the same public Bellhop0.35.0 asset. Neither observation establishes
+account state, a login cause, rates or provider refusal. The changed collector
+therefore did not resolve the entry contract. Do not repeat the unchanged probes;
+Marriott/Hyatt pricing and the four-provider comparison remain unfinished.

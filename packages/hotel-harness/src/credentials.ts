@@ -40,6 +40,13 @@ export async function hotelCredentials(operation:HelperOperation,sourceOrProfile
   if(operation==='recover')assertHotelRecoveryInstalled(source);
   try{
     const result=await callCredentialHelper(operation,source,profile,directory,onVerification,onEvidence);
+    if(operation==='authorize'){
+      if(result!=='enrolled')return helperFailure(result);
+      const verified=await callCredentialHelper('status',source,profile,directory,undefined,undefined,{verifyAccess:true});
+      if(verified==='access-denied')throw new HotelError('CREDENTIAL_AUTHORIZATION_NOT_PERSISTED');
+      if(verified!=='enrolled')return helperFailure(verified);
+      return verified;
+    }
     if(result==='authenticated'||result==='enrolled'||operation==='status'&&result==='not-enrolled')return result;
     return helperFailure(result);
   }catch(error){

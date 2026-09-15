@@ -81,6 +81,12 @@ a non-zero exit as success.
 
 ### authorize: deliberate native maintenance
 
+A successful native `authorize` means one interactive read succeeded. Hotel
+callers now wait for that process to exit, then run a fresh `status --verify-access`
+before reporting successful background authorization. If that check is denied,
+report incomplete authorization rather than automatically repeating the prompt.
+This verification does not itself repair an existing permission rule.
+
 After a native helper upgrade (`--upgrade-helper`), macOS treats the new build as
 a different partition and non-interactive reads return `access-denied`.
 `authorize SOURCE PROFILE` runs the same bundle validation and profile lock as

@@ -69,7 +69,7 @@ test('old Hilton worker capability blocks the actual credential client before he
    const child=spawnSync(process.execPath,[outfile,operation,source],{encoding:'utf8',timeout:10000});assert.equal(child.error,undefined);assert.equal(child.stderr,'');return child;
   };
   const old=invoke('recover');assert.equal(old.status,1);assert.equal(old.stdout,'CREDENTIAL_WORKER_UPDATE_REQUIRED\n');
-  for(const operation of ['status','enroll','authorize']){const child=invoke(operation);assert.equal(child.status,0);assert.equal(child.stdout,'SYNTHETIC_HELPER_CALLED\nenrolled\n');}
+  for(const operation of ['status','enroll','authorize']){const child=invoke(operation);assert.equal(child.status,0);assert.equal(child.stdout,'SYNTHETIC_HELPER_CALLED\n'.repeat(operation==='authorize'?2:1)+'enrolled\n');}
   assert.equal(invoke('recover','ihg').stdout,'SYNTHETIC_HELPER_CALLED\nauthenticated\n');
   fs.writeFileSync(manifest,JSON.stringify({recovery:['ihg','hilton'],hotelHiltonRecovery:'ordinary-extension-v1'}));
   const updated=invoke('recover');assert.equal(updated.status,0);assert.equal(updated.stdout,'SYNTHETIC_HELPER_CALLED\nauthenticated\n');

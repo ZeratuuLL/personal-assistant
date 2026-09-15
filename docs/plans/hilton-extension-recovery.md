@@ -106,3 +106,70 @@ The earlier live credential-access failure remains unresolved pending normal OS
 authorization; these checks do not establish successful session renewal.
 
 Claude reviewed the r2.1 implementation commit `782b97b` against this diagnostic contract and found no blockers. This is source review only.
+
+### Authorization persistence correction r2.2
+
+Status: jointly aligned by Codex and Claude before implementation. A successful
+interactive Keychain read does not establish that the next background process can
+read the item. An observed native helper upgrade changed its code identity; the
+user's Always Allow choice was recorded, but a fresh noninteractive check still
+failed and the item's stored partition did not include the current identity.
+The exact reason the rule was not persisted remains unresolved. Do not infer a
+missed user action, blame provider credentials, or claim re-enrollment repairs it.
+
+After `hotel auth authorize` finishes successfully, the host must invoke one new
+helper process with `status --verify-access`. Return `enrolled` only if this second
+process succeeds. A denied verification returns
+`CREDENTIAL_AUTHORIZATION_NOT_PERSISTED`, explaining that background authorization
+is unresolved and offering ordinary manual provider login while access is
+investigated. Do not automatically authorize again. Preserve distinct locked,
+missing-item, busy, invalid-helper and malformed-response errors. A failed first
+invocation must not start verification. Plain `auth status` remains an existence
+check. The shared TypeScript client accepts `verifyAccess` only for `status` and
+rejects invalid combinations before spawning.
+
+Scope: host-side verification and truthful errors only. No native helper/worker
+rebuild, credential read in the host, permission/partition changes, enrollment
+replacement, browser changes or extra password attempts. Existing session-first
+search behavior is unchanged. Apple source confirms the standard Always Allow
+handler attempts to extend the partition; whether that update reaches storage
+must not be inferred from the prompt alone.
+
+Acceptance: regression tests exercise process-close sequencing, exact arguments,
+authorize-success/verify-denied, both-success, early denial, lock/missing/busy and
+invalid option combinations without accessing real credentials. Run targeted
+tests and `npm run check`, then Claude review of the actual diff. Live acceptance
+requires a fresh consumer using the documented command and a successful separate
+background check. Until it happens, report this behavior as regression-tested
+only; neither a fixture nor an existence-only status proves persistence.
+
+Critique resolution: both providers agree on r2.2. Claude withdrew unsupported
+claims that a second password prompt is required and that updating an existing
+credential necessarily repairs its partition. Public source references:
+[Apple securityd ACL implementation](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/acls.cpp)
+and [Apple prompt handling](https://github.com/apple-oss-distributions/Security/blob/main/securityd/src/acl_keychain.cpp).
+
+r2.2 regression checkpoint: implemented the host/client correction without
+changing either installed native app. TypeScript checks and45 targeted
+subprocess, routing and shared-helper tests passed, with no failures or skips.
+These include distinct process IDs and delayed stdout closure before actual exit.
+The previously recorded user approval still failed a separate live background
+check; no further interactive authorization was launched merely to repeat that
+failure. Native approval persistence, hotel recovery and the new authorization
+command's live success remain unverified. No completed-feature claim is made.
+
+Public-source follow-up locates the expected persistence path: the special ACL
+return code is handled by `IPCKEY` in `OSX/libsecurityd/lib/sstransit.h`, which
+calls `ClientSession::notifyAclChange`, then the registered
+`SSCSPDLSession::didChangeKeyAcl` callback and `SSKey::didChangeAcl`. Persistent
+keys are encoded and their database records modified. No retained client log
+establishes which step failed in this incident. A nearby SecurityAgent XPC
+connection-close message does not prove that failure and must not be presented
+as its cause. Both the authorization and the failed verification were run with
+required system access; the workspace filesystem sandbox is not established as
+the cause.
+
+Claude reviewed the exact r2.2 source diff and new subprocess tests: no blocking
+findings. The code-type observation is resolved by the existing `keyof typeof
+explanations` error-code type and passing TypeScript check. The verdict covers
+the host/client implementation, not native permission repair or live acceptance.
