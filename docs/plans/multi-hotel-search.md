@@ -2350,3 +2350,16 @@ IHG multiroom and Marriott/Hyatt dated pricing remain unverified.
 
 
 Hilton follow-up: Codex and Claude aligned [native price spec](hilton-native-prices.md)3.6-Hilton-native-prices-r6, revisionr6.2. The actual payment application establishes native per-room code/index initialization; r6 will support a bounded explicit award/mixed selection with strict final per-room verification. This is not a live multiroom reward pass. Marriott/Hyatt and the four-source comparison remain open.
+
+
+# Provider entry readiness — revision 3.5-entry-readiness-r1
+
+Status: implementation specification, 2026-09-14. This is a bounded readiness repair within the existing 3.5-four-source-pricing-r2 discovery contract; provider pricing and account support remain unfinished.
+
+The entry collector currently stops at the first interactive/complete document. A loaded HTML document does not establish that client-rendered search controls are ready. Real Marriott entry inspection returned zero supported descriptors; Hyatt returned generic hotel-directory links and one public script but no search controls. These observations do not establish the cause of either login-form problem, nor a provider refusal. The Hyatt public script GET returned403; do not repeat that request or switch browser modes.
+
+Change only readiness in the existing one-tab, fixed-entry operation. If a validated read has search controls, finish as today. If it has no controls, allow up to8seconds of additional passive inspection, at500ms intervals, in the same owned tab and within the existing45second overall deadline. Keep no prior document evidence: finish with the latest validated pinned read. Generic links/scripts may still produce a metadata-only ready result after that allowance; all-empty evidence remains entry-unrecognized with no account/price claim. A refusal, challenge, invalid result, navigation error, abort or overall timeout stops immediately and preserves current cleanup. No new URLs, fields, permissions, form actions, fetches, credentials, browser launch or shared runtime changes.
+
+Acceptance: controlled delayed-control fixture becomes ready after one navigation; all-empty and metadata-only pages terminate within the allowance; late refusal wins over earlier metadata; abort and cleanup remain enforced. Run discovery page/flow/protocol tests, typecheck and Hotels-only build, then one normal developer entry call per provider with fresh output. A live entry failure remains a failure, not a hotel-price pass. The full four-provider fresh-consumer price comparison remains required.
+
+Readiness implementation checkpoint: Hotels0.1.16 adds the bounded same-tab allowance. All24focused page/flow checks passed; the final pending-cadence alignment passed13flow checks again. Typecheck and Hotels-only build passed. Independent Codex source review approved the change; its sole nonblocking250ms pending-cadence note was corrected to the specified remaining-time-capped500ms. Provider live acceptance is recorded separately; these fixtures do not establish enabled search/login controls or prices.

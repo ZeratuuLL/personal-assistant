@@ -252,7 +252,7 @@ consumer retrieved a native Points & Money split for Hampton Miami/Brickell:
 5,000 points plus USD826.36 for November23–26, one adult/room. Other splits and
 separate cash/points refund rules remain unverified. A partial pricing error is
 a pricing gap, not a reason to sign in again. A two-room cash example also passed with exact adult counts2 and1 and a native
-combined USD1192.66 total. Multiroom reward/mixed and the final four-provider comparison still need live acceptance. The r6 native selection correction is installed; its fresh live retest stopped at LOGIN_UNCONFIRMED before pricing, so acceptance remains pending. Do not treat fixtures as live success. A weekday arrival-window example verified date filtering and honest exclusion of prices with unknown fees, while a positive hard-budget example remains unverified. No mode switch or repeated
+combined USD1192.66 total. Multiroom reward/mixed and the final four-provider comparison still need live acceptance. After human login, the r6 live retest reused the verified session and again returned the two-room USD1192.66 cash total. Both points and mixed remained unverified because the returned second-room rate could not be reconciled with the selected award. This is a pricing gap; another login is not required by that result. Do not treat fixtures as live success. A weekday arrival-window example verified date filtering and honest exclusion of prices with unknown fees, while a positive hard-budget example remains unverified. No mode switch or repeated
 unconfirmed credential attempt is justified by a pricing error.
 
 Marriott: authentication implementation has passed fixture tests and independent

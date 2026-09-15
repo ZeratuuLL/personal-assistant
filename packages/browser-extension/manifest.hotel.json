@@ -1,7 +1,7 @@
 {
  "manifest_version": 3,
  "name": "Personal Assistant \u2014 Hotels",
- "version": "0.1.15",
+ "version": "0.1.16",
  "minimum_chrome_version": "120",
  "description": "Read supported hotel prices and verify selected accounts through fixed website operations.",
  "permissions": [

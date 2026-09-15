@@ -51,3 +51,40 @@ test('discovery tabs cannot call account, confirmation or focus operations',asyn
  await assert.rejects(tabs.inspect(id));await assert.rejects(tabs.searchDocument(id));await assert.rejects(tabs.show(id));await assert.rejects(tabs.confirmation(id,'a'.repeat(64)));await assert.rejects(tabs.open('confirmation','a'.repeat(64)));
  assert.equal(f.injections.length,0);assert.equal(await tabs.close(),true);
 });
+
+
+test('client-rendered search controls get one bounded readiness allowance in the same tab',async()=>{
+ const f=fixture();let reads=0;
+ f.hooks.read=()=>({state:'ready',evidence:++reads<3?{...evidence(),readyState:'interactive',controls:[],links:[],scripts:[]}:evidence()});
+ const {result,cleanupComplete}=await f.run();
+ assert.equal(result.outcome,'ready');assert.equal(result.evidence?.controls[0]?.name,'destination');
+ assert.equal(reads,3);assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+test('late refusal overrides an earlier shell without retaining its metadata',async()=>{
+ const f=fixture();let reads=0;
+ f.hooks.read=()=>++reads===1?{state:'ready',evidence:{...evidence(),controls:[]}}:{state:'access-denied',evidence:null};
+ const {result,cleanupComplete}=await f.run();
+ assert.equal(result.outcome,'access-denied');assert.equal(result.evidence,null);assert.equal(reads,2);
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
+});
+test('metadata-only pages finish after the bounded allowance with the latest read',async t=>{
+ const f=fixture();let now=1000,reads=0;t.mock.method(Date,'now',()=>now);
+ f.hooks.read=()=>{now+=4000;reads++;return {state:'ready',evidence:{...evidence(),controls:[],links:[{label:'Find a hotel',path:'/search/latest'+reads+'.mi'}]}};};
+ const {result,cleanupComplete}=await f.run();
+ assert.equal(result.outcome,'ready');assert.equal(reads,3);assert.equal(result.evidence?.links[0]?.path,'/search/latest3.mi');
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
+});
+test('cancellation during control readiness closes only the owned tab',async()=>{
+ const f=fixture(),abort=new AbortController();let reads=0;
+ f.hooks.read=()=>{reads++;queueMicrotask(()=>abort.abort());return {state:'ready',evidence:{...evidence(),controls:[]}};};
+ const {result,cleanupComplete}=await f.run(abort.signal);
+ assert.equal(result.outcome,'cancelled');assert.equal(reads,1);assert.equal(cleanupComplete,true);assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('a later pending document cannot restart the allowance or revive shell evidence',async t=>{
+ const f=fixture();let now=1000,reads=0;t.mock.method(Date,'now',()=>now);
+ f.hooks.read=()=>{now+=4000;return ++reads===1?{state:'ready',evidence:{...evidence(),controls:[]}}:{state:'pending',evidence:null};};
+ const {result,cleanupComplete}=await f.run();
+ assert.equal(result.outcome,'timeout');assert.equal(result.evidence,null);assert.equal(reads,3);
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
+});

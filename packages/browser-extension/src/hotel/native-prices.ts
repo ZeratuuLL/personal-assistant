@@ -173,9 +173,10 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
   const clear=(strategy:HiltonNativePriceStrategy)=>{const entry=coverage.find(c=>c.strategy===strategy);if(entry){delete entry.reason;delete entry.validationReason;delete entry.validationEvidence;}};
   const selectionEvidence=(selected:Selection[],rows:unknown[],failingIndex:number):HiltonNativeValidationEvidence|undefined=>{
    const safe=(v:unknown):string|null=>code(v)?v:null;
+   const kind=(v:unknown):'missing'|'null'|'empty'|'string'|'other'=>v===undefined?'missing':v===null?'null':v===''?'empty':typeof v==='string'?'string':'other';
    return selected.length>=1&&selected.length<=9&&rows.length===selected.length?{kind:'room-selection',failingIndex,
     selected:selected.map(r=>({roomTypeCode:safe(r.roomTypeCode),ratePlanCode:safe(r.ratePlanCode)})),
-    returned:rows.map(v=>{const r=obj(v);return {roomTypeCode:safe(r?.roomTypeCode),ratePlanCode:safe(r?.ratePlanCode),nestedRoomTypeCode:safe(obj(r?.roomType)?.roomTypeCode),nestedRatePlanCode:safe(obj(r?.ratePlan)?.ratePlanCode)};}),
+    returned:rows.map(v=>{const r=obj(v),counterpart=obj(r?.pamEligibleRoomRate);return {roomTypeCode:safe(r?.roomTypeCode),ratePlanCode:safe(r?.ratePlanCode),nestedRoomTypeCode:safe(obj(r?.roomType)?.roomTypeCode),nestedRatePlanCode:safe(obj(r?.ratePlan)?.ratePlanCode),nativeLinkage:{currentRedemptionKind:kind(obj(r?.ratePlan)?.redemptionType),counterpartPresent:!!counterpart,counterpartRatePlanCode:safe(counterpart?.ratePlanCode),counterpartRedemptionKind:kind(obj(counterpart?.ratePlan)?.redemptionType)}};}),
    }:undefined;
   };
   const normalize=(hotel:Record<string,any>,selected:Selection[],strategy:HiltonNativePriceStrategy):HiltonNativePriceQuote|null=>{

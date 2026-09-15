@@ -299,14 +299,14 @@ const twoRoomInput:HiltonNativePriceInput={...input,occupancy:[{adults:2,childAg
 test('selection evidence preserves complete ordered code arrays and the first failing duplicate index',async()=>{
  const {result,requests}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.ratePlanCode='CHANGED';row.roomType.roomTypeCode='NESTEDROOM';row.ratePlan.ratePlanCode='NESTEDRATE';}}});
  assert.equal(requests.length,5);assert.equal(result.quotes.length,0);assert.equal(result.coverage[0]!.validationReason,'room-selection');
- assert.deepEqual(result.coverage[0]!.validationEvidence,{kind:'room-selection',failingIndex:1,selected:[{roomTypeCode:'K1',ratePlanCode:'AWARD'},{roomTypeCode:'K1',ratePlanCode:'AWARD'}],returned:[{roomTypeCode:'K1',ratePlanCode:'AWARD',nestedRoomTypeCode:'K1',nestedRatePlanCode:'AWARD'},{roomTypeCode:'K1',ratePlanCode:'CHANGED',nestedRoomTypeCode:'NESTEDROOM',nestedRatePlanCode:'NESTEDRATE'}]});
+ assert.deepEqual(result.coverage[0]!.validationEvidence,{kind:'room-selection',failingIndex:1,selected:[{roomTypeCode:'K1',ratePlanCode:'AWARD'},{roomTypeCode:'K1',ratePlanCode:'AWARD'}],returned:[{roomTypeCode:'K1',ratePlanCode:'AWARD',nestedRoomTypeCode:'K1',nestedRatePlanCode:'AWARD',nativeLinkage:{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'PAM',counterpartRedemptionKind:'missing'}},{roomTypeCode:'K1',ratePlanCode:'CHANGED',nestedRoomTypeCode:'NESTEDROOM',nestedRatePlanCode:'NESTEDRATE',nativeLinkage:{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'PAM',counterpartRedemptionKind:'missing'}}]});
  assert.equal(validHiltonNativePriceResult(result,twoRoomInput),true);assert.equal(validHiltonNativePriceResult({...result,status:'timeout',phase:'payment-totals'},twoRoomInput),true);
  for(const r of requests)assert.doesNotMatch(JSON.stringify(r.variables),/candidateRefundable|validationEvidence/);
 });
 test('selection evidence converts malformed and private-looking codes to null without exporting other values',async()=>{
  for(const malformed of [guest,member,'person@example.test','bad\ncode','X'.repeat(33),123,{token:privateValue},null]){
   const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.roomTypeCode=malformed;row.ratePlanCode=malformed;row.roomType.roomTypeCode=malformed;row.ratePlan.ratePlanCode=malformed;row.raw=privateValue;}}});
-  const e=result.coverage[0]!.validationEvidence;assert.equal(e?.kind,'room-selection');if(e?.kind!=='room-selection')assert.fail();assert.equal(e.failingIndex,1);assert.deepEqual(e.returned[1],{roomTypeCode:null,ratePlanCode:null,nestedRoomTypeCode:null,nestedRatePlanCode:null});
+  const e=result.coverage[0]!.validationEvidence;assert.equal(e?.kind,'room-selection');if(e?.kind!=='room-selection')assert.fail();assert.equal(e.failingIndex,1);assert.deepEqual(e.returned[1],{roomTypeCode:null,ratePlanCode:null,nestedRoomTypeCode:null,nestedRatePlanCode:null,nativeLinkage:{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'PAM',counterpartRedemptionKind:'missing'}});
  }
 });
 test('cancellation evidence retains selected and final tri-states without inferring missing flags',async()=>{
@@ -431,4 +431,26 @@ test('corrective points reason remains strict nonempty partial metadata and cann
  const {result}=await invoke({input:selectionInput,mutate:selectionFixture(),response(r){if(fullCorrection(r))return contractFailures[6].response();}});
  assert.equal(validHiltonNativePriceResult({...result,status:'timeout',phase:'payment-totals'},selectionInput),true);
  for(const mutate of [(r:any)=>r.quotes=[],(r:any)=>r.status='complete',(r:any)=>r.coverage[2].status='unavailable',(r:any)=>r.coverage[2].reason=privateValue,(r:any)=>r.coverage[2].validationReason='room-selection',(r:any)=>r.coverage[2].validationEvidence={kind:'room-selection',failingIndex:0,selected:[],returned:[]},(r:any)=>{delete r.coverage[2].reason;r.coverage[0].reason='graphql-errors';}]){const bad=copy(result);mutate(bad);assert.equal(validHiltonNativePriceResult(bad,selectionInput),false);}
+});
+
+
+test('native linkage exports only structural kinds and safe counterpart codes',async()=>{
+ const kinds:[unknown,string][]=[[undefined,'missing'],[null,'null'],['','empty'],[privateValue,'string'],[false,'other'],[0,'other'],[{},'other']];
+ for(const [value,kind] of kinds){
+  const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.ratePlanCode='CHANGED';row.ratePlan.redemptionType=value;row.pamEligibleRoomRate={ratePlanCode:'AWARD',ratePlan:{redemptionType:value},amount:privateValue,balance:member};}});
+  const e=result.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();
+  assert.deepEqual(e.returned[1]!.nativeLinkage,{currentRedemptionKind:kind,counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:kind});
+ }
+ for(const counterpart of [undefined,null,[],false,member,{}, {ratePlanCode:member},{ratePlanCode:'person@example.test'}]){
+  const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.ratePlanCode='CHANGED';row.pamEligibleRoomRate=counterpart;}});
+  const e=result.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();
+  assert.deepEqual(e.returned[1]!.nativeLinkage,{currentRedemptionKind:'string',counterpartPresent:!!counterpart&&typeof counterpart==='object'&&!Array.isArray(counterpart),counterpartRatePlanCode:null,counterpartRedemptionKind:'missing'});
+ }
+});
+test('native linkage validation is exact and accepts legacy evidence without the block',async()=>{
+ const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates[1].ratePlanCode='CHANGED';}});
+ for(const value of [null,undefined,{},[],{currentRedemptionKind:['string'],counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing'},{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:null},{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing',amount:42},{currentRedemptionKind:'secret',counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing'},{currentRedemptionKind:'string',counterpartPresent:1,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing'},{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:member,counterpartRedemptionKind:'missing'}]){
+  const bad=copy(result),e=bad.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();(e.returned[1] as any).nativeLinkage=value;assert.equal(validHiltonNativePriceResult(bad,twoRoomInput),false);
+ }
+ const legacy=copy(result),e=legacy.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();for(const row of e.returned)delete row.nativeLinkage;assert.equal(validHiltonNativePriceResult(legacy,twoRoomInput),true);
 });

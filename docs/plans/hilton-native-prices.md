@@ -498,3 +498,23 @@ Known-tax display now also passed a fresh ordinary IHG cross-month cash request.
 The renderer lists included amenity fees, their taxes, city tax and sales tax
 without adding them again. This completes r5's diagnostic/display acceptance;
 it does not complete multiroom award/mixed pricing or the four-provider goal.
+
+
+### Post-login r6.2 live retest — 2026-09-14
+
+The normal human-login command verified the selected Hilton account and acknowledged owned-tab cleanup. The same fresh consumer then repeated the ordinary two-room Miami November23–26 request (adults2,1; all three payments; Hampton Miami/Brickell). It planned/priced one hotel and made15native requests. Nonrefundable cash again returnedUSD1192.66 for both rooms, includingUSD137.20tax; additional mandatory-fee completeness remains unverified. Refundable capture returned explicit nonrefundable/after-cancellation-deadline terms and was rejected, not classified as missing terms.
+
+Both points and mixed remained unverified at room selection: the second selected KXTD/LHHSRR returned KXTD/LHHH1P, with matching nested returned metadata. Preparation did not issue a corrective payment query. No returned counterpart fields were saved, so their presence/linkage and the cause of this substitution remain unknown. Do not infer insufficient points, unavailable rewards, or an authentication problem. This retest proves immediate saved-session reuse and cash retrieval; r6.2 multiroom reward/mixed acceptance failed. Automatic saved-password acceptance, one-room r6 regression and the full four-provider comparison remain outstanding.
+
+
+### 3.6-Hilton-linkage-evidence-r1 — aligned diagnostic refinement
+
+Status: Codex and Claude explicitly aligned before source edits. The live r6.2 result leaves the native counterpart relationship unknown. This refinement records the structure already present in the existing payment response; it does not change pricing acceptance.
+
+Each returned row in optional room-selection validation evidence may include an exact nativeLinkage object: currentRedemptionKind (`missing`, `null`, `empty`, `string`, or `other`), counterpartPresent (whether pamEligibleRoomRate is a non-array object), counterpartRatePlanCode (existing safe public code or null), and counterpartRedemptionKind (same enum). No redemption-string content or positional selected/returned pairing assertion is exported. Existing safe code arrays support cross-reference. No amounts, balances, account data, auth bodies, additional provider fields/queries or booking actions are introduced. Emission retains the existing one-to-nine-room/equal-length guard; the validator accepts legacy evidence without this block and enforces exact fields/types when present. Unverified partial/timeout gating and65KiB limit remain unchanged.
+
+Install the matching Hotels extension and harness together. Protocol11, capabilities, shared worker/helper, quote validation and cache acceptance stay unchanged. Tests cover kind partition, counterpart absence/malformed structure, safe-code filtering, arbitrary extra keys/wrong types, omitted-block compatibility, and no private payload or amount leakage. Run native-price/protocol/flow tests and typecheck/build, then repeat one ordinary live query after activation. A diagnostic result is not reward-price acceptance. Recovery is the previous matched checkout/bundle; preserve connection identity and shared runtime.
+
+Critiques resolved: Claude withdrew the claimed duplicate-selection defect after confirming roomOccupancy is capacity, not an adult-count echo; existing guards remain. The proposed redemptionMatchesOriginal field was dropped to avoid asserting a correspondence during a failed match. The unrelated malformed-increment missing-reason gap remains recorded for the phase where it occurs. The all-four-source goal remains open; local current grant state supersedes stale provider-state commentary in the code-only review.
+
+Linkage-r1 implementation checkpoint: all83focused native-price/price-flow/protocol checks passed; typecheck and Hotels-only build passed. Independent Codex source review found no blocking issue and confirmed pricing acceptance and native queries are unchanged. Hotels0.1.16 was installed with unchanged shared runtime, connection and account binding. Live diagnostic acceptance remains separate from these checks.

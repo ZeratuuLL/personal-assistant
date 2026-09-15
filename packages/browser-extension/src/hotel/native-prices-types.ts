@@ -15,10 +15,11 @@ export const hiltonNativePriceReasons=['response-metadata','malformed-json','mal
 export type HiltonNativePriceReason=typeof hiltonNativePriceReasons[number];
 export const hiltonNativeValidationReasons=['totals-shape','room-count','currency','cash-total','cash-reconciliation','points-total','add-ons','room-selection','room-metadata','occupancy','confidential-cash','retail-rate','cancellation','payment-amounts','policy-text','fee-details','room-name','base-award-unverified'] as const;
 export type HiltonNativeValidationReason=typeof hiltonNativeValidationReasons[number];
+export type HiltonNativeRedemptionKind='missing'|'null'|'empty'|'string'|'other';
 export type HiltonNativeValidationEvidence={
  kind:'room-selection';failingIndex:number;
  selected:{roomTypeCode:string|null;ratePlanCode:string|null}[];
- returned:{roomTypeCode:string|null;ratePlanCode:string|null;nestedRoomTypeCode:string|null;nestedRatePlanCode:string|null}[];
+ returned:{roomTypeCode:string|null;ratePlanCode:string|null;nestedRoomTypeCode:string|null;nestedRatePlanCode:string|null;nativeLinkage?:{currentRedemptionKind:HiltonNativeRedemptionKind;counterpartPresent:boolean;counterpartRatePlanCode:string|null;counterpartRedemptionKind:HiltonNativeRedemptionKind}}[];
 }|{
  kind:'cancellation';desiredRefundable:boolean;aggregateRefundable:boolean|null;
  selectedRefundable:(boolean|null)[];nonRefundable:boolean|null;isAfterCxlDeadline:boolean|null;
@@ -65,9 +66,10 @@ function validValidationEvidence(e:unknown,reason:unknown,strategy:string,expect
  if(!object(e)||e.kind!==reason)return false;
  const tri=(v:unknown):v is boolean|null=>v===null||typeof v==='boolean';
  const safe=(v:unknown)=>v===null||code(v);
+ const linkage=(v:unknown)=>object(v)&&exact(v,['currentRedemptionKind','counterpartPresent','counterpartRatePlanCode','counterpartRedemptionKind'])&&typeof v.currentRedemptionKind==='string'&&['missing','null','empty','string','other'].includes(v.currentRedemptionKind)&&typeof v.counterpartPresent==='boolean'&&safe(v.counterpartRatePlanCode)&&typeof v.counterpartRedemptionKind==='string'&&['missing','null','empty','string','other'].includes(v.counterpartRedemptionKind);
  if(e.kind==='room-selection'){
   if(!exact(e,['kind','failingIndex','selected','returned'])||!Array.isArray(e.selected)||e.selected.length<1||e.selected.length>9||!Array.isArray(e.returned)||e.returned.length!==e.selected.length||expectedRooms!==undefined&&e.selected.length!==expectedRooms||!integer(e.failingIndex,0,e.selected.length-1))return false;
-  return e.selected.every(r=>object(r)&&exact(r,['roomTypeCode','ratePlanCode'])&&safe(r.roomTypeCode)&&safe(r.ratePlanCode))&&e.returned.every(r=>object(r)&&exact(r,['roomTypeCode','ratePlanCode','nestedRoomTypeCode','nestedRatePlanCode'])&&safe(r.roomTypeCode)&&safe(r.ratePlanCode)&&safe(r.nestedRoomTypeCode)&&safe(r.nestedRatePlanCode));
+  return e.selected.every(r=>object(r)&&exact(r,['roomTypeCode','ratePlanCode'])&&safe(r.roomTypeCode)&&safe(r.ratePlanCode))&&e.returned.every(r=>object(r)&&exact(r,['roomTypeCode','ratePlanCode','nestedRoomTypeCode','nestedRatePlanCode'],['nativeLinkage'])&&safe(r.roomTypeCode)&&safe(r.ratePlanCode)&&safe(r.nestedRoomTypeCode)&&safe(r.nestedRatePlanCode)&&(!Object.hasOwn(r,'nativeLinkage')||linkage(r.nativeLinkage)));
  }
  if(!exact(e,['kind','desiredRefundable','aggregateRefundable','selectedRefundable','nonRefundable','isAfterCxlDeadline'])||e.desiredRefundable!==(strategy==='cash-refundable')||!tri(e.aggregateRefundable)||!tri(e.nonRefundable)||!tri(e.isAfterCxlDeadline)||!Array.isArray(e.selectedRefundable)||e.selectedRefundable.length<1||e.selectedRefundable.length>9||expectedRooms!==undefined&&e.selectedRefundable.length!==expectedRooms||!e.selectedRefundable.every(tri))return false;
  const derived=e.nonRefundable===true||e.isAfterCxlDeadline===true?false:e.nonRefundable===false&&e.isAfterCxlDeadline===false?true:null;
