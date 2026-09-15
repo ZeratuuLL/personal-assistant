@@ -24,15 +24,17 @@ test('fixed account operations use inactive owned tabs and select A/B/A with one
   host=await createAccountHost(connection);
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,
    ignoreDefaultArgs:['--disable-extensions'],args:[`--disable-extensions-except=${prepared.extension}`,`--load-extension=${prepared.extension}`]});
-  let account:string|null=null,passwords=0,logouts=0,holdResource=false,heldResources=0;let mode:'normal'|'challenge'|'rejected'|'wrong'|'bearer-only'='normal';
+  let account:string|null=null,passwords=0,logouts=0,loginNavigations=0,holdResource=false,heldResources=0,emptyHome=false,entryHome=false;let mode:'normal'|'challenge'|'rejected'|'wrong'|'bearer-only'='normal';
   const unexpected:string[]=[];
   await context.route('**/*',async route=>{
    const request=route.request(),url=new URL(request.url());
    if(url.origin!=='https://www.delta.com'){unexpected.push('origin');await route.abort();return;}
    if(url.pathname==='/'){
+    if(entryHome){await route.fulfill({contentType:'text/html',body:'<idp-root><idp-login-wrapper><idp-login><div id="mach-core-login-button-container"><button id="login-trigger" role="button" data-acdl-name="log in" aria-label="Log in, opens in new popup">Log in</button></div></idp-login></idp-login-wrapper></idp-root>'});return;}
+    if(emptyHome){await route.fulfill({contentType:'text/html',body:'<idp-root><idp-login-wrapper><idp-login></idp-login></idp-login-wrapper></idp-root>'});return;}
     await route.fulfill({contentType:'text/html',body:account?"<button onclick=\"fetch('/fixture/logout',{method:'POST'}).then(()=>location.href='/fixture/logged-out')\">Sign out</button>":loginHtml+(holdResource?'<img src="/fixture/held">':'')});return;
    }
-   if(url.pathname==='/skymiles/login'){await route.fulfill({contentType:'text/html',body:loginHtml+(holdResource?'<img src="/fixture/held">':'')});return;}
+   if(url.pathname==='/skymiles/login'){loginNavigations++;await route.fulfill({contentType:'text/html',body:loginHtml+(holdResource?'<img src="/fixture/held">':'')});return;}
    if(url.pathname==='/fixture/held'){heldResources++;return;}
    if(url.pathname==='/fixture/login'){
     passwords++;const data=request.postDataJSON();assert.equal(data.siteSdk,'fixture-sdk');assert.equal(data.password,'SYNTHETIC_PASSWORD');
@@ -80,6 +82,23 @@ test('fixed account operations use inactive owned tabs and select A/B/A with one
   const captured=await host.run({action:'recover',source:'delta',profile:'capture',credential:{username:'SYNTHETIC_CAPTURE',password:'SYNTHETIC_PASSWORD'},expected:null},signal);
   assert.equal(captured.status,'authenticated');assert.ok('identity' in captured);assert.equal(captured.identity,'SYNTHETIC_CAPTURE');
   assert.deepEqual(await browserState(),baseline);assert.equal(context.pages().length,pageCount);assert.deepEqual(unexpected,[]);
+  // Observed empty homepage: one known entry fallback enables normal recovery;
+  // the observational check cannot enter the login route or alter fixture state.
+  emptyHome=true;account='SYNTHETIC_account_a';mode='bearer-only';const beforeEmpty=passwords,beforeLogin=loginNavigations;
+  const emptyCheck=await host.run({action:'check',source:'delta',profile:'account_a',expected:proofs.get('account_a')!},signal);
+  assert.equal(emptyCheck.status,'login-required');assert.ok('lastPageState' in emptyCheck);assert.equal(emptyCheck.lastPageState,'unknown');assert.equal(passwords,beforeEmpty);
+  assert.equal(loginNavigations,beforeLogin);assert.equal(account,'SYNTHETIC_account_a');account=null;
+  const emptyRecovery=await host.run({action:'recover',source:'delta',profile:'account_a',expected:proofs.get('account_a')!,credential:{username:'SYNTHETIC_account_a',password:'SYNTHETIC_PASSWORD'}},signal);
+  assert.equal(emptyRecovery.status,'authenticated');assert.ok('passwordAttempted' in emptyRecovery&&emptyRecovery.passwordAttempted);assert.equal(passwords,beforeEmpty+1);
+  assert.equal(context.pages().length,pageCount);emptyHome=false;
+  // A recognized homepage entry can open an unrecognized popup. Explicit
+  // recovery navigates to the known standalone form without clicking that popup.
+  entryHome=true;account=null;const beforeEntry=passwords;
+  const entryCheck=await host.run({action:'check',source:'delta',profile:'account_a',expected:proofs.get('account_a')!},signal);
+  assert.equal(entryCheck.status,'login-required');assert.equal(passwords,beforeEntry);
+  const entryRecovery=await host.run({action:'recover',source:'delta',profile:'account_a',expected:proofs.get('account_a')!,credential:{username:'SYNTHETIC_account_a',password:'SYNTHETIC_PASSWORD'}},signal);
+  assert.equal(entryRecovery.status,'authenticated');assert.equal(passwords,beforeEntry+1);entryHome=false;
+
   // An unfinished image keeps Chrome's tab loading, but does not block usable DOM.
   account=null;mode='normal';holdResource=true;
   const heldBefore=passwords;
@@ -102,7 +121,7 @@ test('fixed account operations use inactive owned tabs and select A/B/A with one
   const cleanupDeadline=Date.now()+5000;
   while(context.pages().length!==pageCount&&Date.now()<cleanupDeadline)await new Promise(r=>setTimeout(r,50));
   assert.equal(context.pages().length,pageCount);assert.deepEqual(await browserState(),baseline);
-  host=await createAccountHost(connection);await host.wait(signal,10000);
+  host=await createAccountHost(connection);await host.wait(signal);
   const final=await host.run({action:'check',source:'delta',profile:'account_a',expected:proofs.get('account_a')!},signal);
   assert.ok(final.status==='signed-out'||final.status==='identity-mismatch');
   assert.equal(context.pages().length,pageCount);

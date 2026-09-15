@@ -27,7 +27,7 @@ test('United timing metadata is finite, ordered, phase-specific and excludes pri
  const back=['account-before','search-navigation','outbound-capture','return-capture','account-after'].map((stage,i)=>({stage,elapsedMs:i*100}));
  assert.ok(validUnitedTimings(outbound,'outbound'));assert.ok(validUnitedTimings(back,'return'));
  assert.equal(validUnitedTimings(outbound,'return'),false);assert.equal(validUnitedTimings(back,'outbound'),false);
- for(const invalid of [[],outbound.slice(1),[...outbound].reverse(),outbound.map((v,i)=>i===1?{...v,stage:'PRIVATE'}:v),outbound.map((v,i)=>i===1?{...v,elapsedMs:-1}:v),outbound.map((v,i)=>i===1?{...v,elapsedMs:1.2}:v),outbound.map((v,i)=>i===1?{...v,elapsedMs:300001}:v),outbound.map((v,i)=>i===1?{...v,url:'PRIVATE'}:v)])assert.equal(validUnitedTimings(invalid),false);
+ for(const invalid of [[],outbound.slice(1),[...outbound].reverse(),outbound.map((v,i)=>i===1?{...v,stage:'PRIVATE'}:v),outbound.map((v,i)=>i===1?{...v,elapsedMs:-1}:v),outbound.map((v,i)=>i===1?{...v,elapsedMs:1.2}:v),outbound.map((v,i)=>i===1?{...v,elapsedMs:Number.MAX_SAFE_INTEGER+1}:v),outbound.map((v,i)=>i===1?{...v,url:'PRIVATE'}:v)])assert.equal(validUnitedTimings(invalid),false);
  const option={key:'one',origin:'SEA',destination:'SFO',departureTime:'17:23',arrivalTime:'19:38',arrivalDate:'2026-11-09',durationMinutes:135,stops:0,cabins:['ECO-BASIC'],segments:[{origin:'SEA',destination:'SFO',departureTime:'17:23',arrivalTime:'19:38',arrivalDayOffset:0,durationMinutes:135,connectionMinutes:null,flightNumber:'UA677',operatingAirline:null}],fares:[{product:'Economy Basic',amount:157,from:true}]};
  const result={status:'captured',data:{phase:'outbound',options:[option],selectedOutbound:null}};
  assert.ok(validUnitedSearchResult(result));assert.ok(validUnitedSearchResult({...result,timings:outbound}));
@@ -48,7 +48,7 @@ test('United failures allow a strict completed timing prefix and four finite cos
  assert.ok(validUnitedSearchResult(failure));assert.ok(validUnitedCost(cost));
  for(let i=0;i<=5;i++)assert.ok(validUnitedTimingPrefix(timings.slice(0,i)));
  for(const invalid of [timings.slice(1),[...timings].reverse(),[...timings,timings[0]],timings.map((t,i)=>i===1?{...t,elapsedMs:-1}:t),[{stage:'PRIVATE',elapsedMs:0}],[{...timings[0],private:'PRIVATE'}]])assert.equal(validUnitedSearchResult({...failure,timings:invalid}),false);
- for(const invalid of [{...cost,private:'PRIVATE'},{...cost,calls:10001},{...cost,readyMs:300001},{...cost,runMs:-1},{...cost,pollMs:1.5},null,{}])assert.equal(validUnitedSearchResult({...failure,cost:invalid}),false);
+ for(const invalid of [{...cost,private:'PRIVATE'},{...cost,calls:Number.MAX_SAFE_INTEGER+1},{...cost,readyMs:Number.MAX_SAFE_INTEGER+1},{...cost,runMs:-1},{...cost,pollMs:1.5},null,{}])assert.equal(validUnitedSearchResult({...failure,cost:invalid}),false);
  assert.equal(validUnitedSearchResult({...failure,private:'PRIVATE'}),false);
  // Partial metadata is valid only for a failure, never a successful capture.
  const row={key:'one',origin:'SEA',destination:'SFO',departureTime:'17:23',arrivalTime:'19:38',arrivalDate:'2026-11-09',durationMinutes:135,stops:0,cabins:['ECO-BASIC'],segments:[{origin:'SEA',destination:'SFO',departureTime:'17:23',arrivalTime:'19:38',arrivalDayOffset:0,durationMinutes:135,connectionMinutes:null,flightNumber:'UA677',operatingAirline:null}],fares:[{product:'Economy Basic',amount:157,from:true}]};

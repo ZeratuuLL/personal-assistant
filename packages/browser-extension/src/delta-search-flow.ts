@@ -1,6 +1,6 @@
 import {matchesAccount} from './account-protocol.js';
 import {AccountTab,AccountTabError,pause,type TabsApi} from './account-tabs.js';
-import {airlineIdentity,accountPage,type PageState} from './account-page.js';
+import {airlineIdentity,accountPage,deltaLoginEntryUnavailable,type PageState} from './account-page.js';
 import {initialAccountIdentity,runAccountFlow} from './account-flow.js';
 import {deltaSearchObserver,deltaSearchForm} from './delta-search-page.js';
 import {validDeltaSearchRequest,validDeltaCapture,deltaCaptureMatches,type DeltaSearchRequest,type DeltaSearchResult} from './delta-search-protocol.js';
@@ -13,6 +13,7 @@ export async function performDeltaSearch(request:DeltaSearchRequest,api:TabsApi,
   tab=await AccountTab.open(api,'delta',signal,[deltaSearchObserver,airlineIdentity]);const owned=tab;
   const check=await runAccountFlow({action:'check',source:'delta',profile:request.profile,expected:request.expected},{
    observeIdentity:()=>owned.run('MAIN',airlineIdentity,'delta','observe'),
+   recoveryEntryUnavailable:()=>owned.run('ISOLATED',deltaLoginEntryUnavailable),
    identity:()=>initialAccountIdentity(owned,'delta',signal),
    page:async action=>{if(action!=='inspect')throw new AccountTabError('contract-unobserved');await owned.ready();return owned.run('ISOLATED',accountPage,'delta','inspect') as Promise<PageState>;},
    beforePassword:async()=>{throw new AccountTabError('contract-unobserved');},wait:()=>pause(400,signal),

@@ -24,6 +24,8 @@ automatically. This README is for development, not ordinary user assistance.
   network/challenge failures from expired sessions. Never bypass verification.
 - Use uv for Python and locked dependencies. Keep skills and tools reusable across
   assistant products and devices; device credentials stay local.
+- Start collaborator reviews with a brief description of fixes, new behavior and
+  validation. Share additional diagnostics only to answer specific review questions.
 - New or materially changed tools need a fresh subagent's realistic end-to-end
   task through the documented interface. Record observed success, failure and human
   intervention. Fixtures or session reuse cannot prove live password acceptance.
@@ -32,16 +34,26 @@ automatically. This README is for development, not ordinary user assistance.
 
 | Source | Access method | Observed support |
 | --- | --- | --- |
-| Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched November SEA–LAX outbound and selected-return choices live in 27 and 21 seconds. Currency and automatic password recovery need separate verification. |
-| Delta | Ordinary-Chrome extension; website parsing | A fresh consumer fetched November SEA–LAX outbound and selected-return choices live in 66 and 39 seconds without human help. An October SEA–JFK request still fails currency validation on a partially loaded list; reliability across layouts remains unresolved. |
-| United | Ordinary-Chrome extension; website parsing | The three-airline consumer test completed November SEA–LAX search after human verification: initial retrieval took 180 seconds including that interaction; selected returns reused the session and took 115 seconds. Speed remains unresolved. |
+| Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched eight live nonstop SEA–SFO options in 15.9 seconds. Currency and automatic password recovery need separate verification. |
+| Delta | Firefox container; automatic Chrome extension fallback; website parsing | Repaired Firefox retrieval passed 12/12 uncached calls, averaging 22.9 seconds. A separate fresh routed round-trip consumer passed in 23s and 22s without human help. Controlled Firefox outages verified automatic Chrome password recovery and subsequent Chrome session reuse. |
+| United | Chrome extension; website parsing | Chrome is the selected default. Historical repeated measurement passed 15/15 Chrome calls. After renewed human login, a fresh consumer returned nine live nonstop SEA–SFO options in 92.8s without another prompt. |
 | IHG | Separate hotel worktree, saved browser session | Hotel implementation is developed separately; this branch does not yet integrate its credential recovery. |
 | Marriott / Hilton | Planned | No hotel accessor implemented here. |
 
-One fresh subagent completed a live SEA–LAX November 16–19 comparison through the
-skill and ordinary tools: five selected-return recommendations, with Alaska, Delta
-and United represented. Every successful call fetched live data; United needed
-human verification. This is a working example, not universal route acceptance.
+Each airline owns its access route. Alaska keeps headless Chrome, Delta tries
+Firefox then Chrome, and United uses Chrome. The tool considers reusable sessions
+before Keychain recovery, verifies the selected profile on each route, and keeps
+browser caches separate. Confirmed empty results finish normally. Unknown cleanup,
+conflicting account proofs or an uncertain password submission stop recovery;
+these conditions cannot justify another password attempt. Browser choice stays
+inside the tool and does not change the public search command.
+
+A fresh subagent completed an April 13, 2027 SEA–SFO comparison through the skill
+and ordinary tool: five Main/standard-economy recommendations covering all three
+airlines. United quoted USD 129, Delta USD 197, and Alaska 173.74 with currency
+unverified. The successful captures were live but spread over several hours;
+Delta and United needed earlier human verification. This establishes retrieval
+after setup, not universal unattended login or a simultaneous price comparison.
 
 All three flight sources support one-way searches by omitting the return date.
 Trips arriving and departing at different airports use two independent one-way
@@ -73,6 +85,44 @@ existing Keychain dialog and login flow. Fresh Delta setup passed in 41 seconds
 using the stored session without human help; United setup still needs live acceptance.
 Credentials can be stored independently of an accessor once enrollment supports
 that source. Stored credentials do not mean its password or login was verified.
+
+The Firefox experiment isolates source/profile sessions in containers inside one
+managed browser, with the same flight skill and public commands. Both United and
+Delta still needed human verification within hours; longer session life has not
+been demonstrated. Early searches exposed form, protection-page and session-write
+failures. Normal browser shutdown now verifies the session write before restart;
+a fresh consumer completed human verification, automatic continuation and a
+background Delta search. Installation packaging remains deferred.
+
+The latest fresh skill-only consumer verified the repaired Delta Hawaii and
+Chicago paths. SEA–HNL February 2–9 returned Main Classic round-trip quotes of
+USD647 per person. Initial retrieval took145 seconds including human recovery;
+selected returns took25 seconds with session reuse. ORD–SEA January12 returned
+Main Classic nonstop and connecting options in26 seconds with reuse. These are
+successful examples, not a timing distribution or proof of longer sessions.
+
+Before the Firefox navigation repair, a four-scenario, three-repeat measurement completed63 calls:54 successes,
+eight natural failures and one operator-censored call. Nine conditional return
+positions were not run. Chrome succeeded33/33; Firefox21/30. Five successful United
+queries returned zero matching nonstops. The following averages include only
+successful fare searches with session reuse; recovery, failures and empty results
+are excluded. They describe different surviving subsets and are not browser
+speed comparisons. Experimental search deadlines and observation settings were
+aligned; these are not production Chrome latency figures.
+
+| Source/browser | One-way mean seconds (n) | Initial + selected-return mean seconds (n) |
+| --- | ---: | ---: |
+| Delta Chrome | 108.4 (4) | 229.6 (6) |
+| Delta Firefox | 35.1 (4) | 61.0 (2) |
+| United Chrome | 92.5 (5) | 173.1 (3) |
+| United Firefox | 104.5 (4) | 217.1 (3) |
+
+Round-trip sums are active tool time. United round trips cover only the San
+Francisco scenario; Delta pools San Francisco and Hawaii. No category completed
+all six matched warm pairs, so those observations alone did not establish an overall speed or session-lifetime advantage. The repaired Delta cohort below is separate. The existing
+[Firefox experiment plan](docs/plans/firefox-account-setup.md) records medians,
+ranges, failure durations, recovery and both cohorts separately. Normal browser
+bundles were restored after measurement.
 
 Gmail and Calendar use explicit `--source google --profile NAME` with
 `./bin/google`. Gmail supports date/keyword/from/to/label searches and decoded
@@ -160,6 +210,10 @@ tool returns an explicitly unsent draft and event link.
   no password was submitted. Acceptance now distinguishes those claims explicitly.
 - **Rebuilding the native Keychain helper** complicated access permissions. A stable
   signed helper with a separately replaceable signed worker preserves that identity.
+- **Interactive Keychain approval** succeeded while the next background read was
+  still denied. Authorization now checks access in a separate noninteractive helper
+  process before reporting success. Normal OS authorization restored background
+  access for Delta and United; that does not establish airline login success.
 
 Keep these observations current when a later fix changes the evidence. Detailed
 requirements and test results belong in the existing feature spec, not this overview.
@@ -217,3 +271,15 @@ continuation is optional. A working login fallback alone does not prove retrieva
   real parser, selection and authentication failures keep their original handling.
   Controlled tool tests verify retry limits and cleanup; live reliability is
   reported separately from those tests.
+
+- **Overnight Delta durations and Hawaii cabins** exposed two independent parsing defects. The response’s day count tracks a calendar change; adding it to elapsed hours counted an overnight trip twice. Hawaii pages also contain Delta One alongside Main. The parser now checks the calendar offset, preserves elapsed hours, and can exclude recognized Delta One inventory from Main-only requests without guessing an exact fare product. Broader requests that need an unsupported product still fail explicitly. Live Chicago retrieval now passes, including connections. A later Hawaii request exposed unfamiliar fares on connecting flights that the user had excluded: flight summaries now pass through the shared hard filters before their fares are parsed. Relevant unknown fares still fail explicitly. Regression tests and fresh skill-only Hawaii initial/selected-return and Chicago acceptance now pass. The repeated comparison above preserves remaining failures.
+- **Already-closed Firefox tabs** could leave an ownership entry behind and cause
+  the host to reject a valid result. After failed removal, a successful complete
+  native tab inventory now confirms absence before clearing that entry. Unknown
+  cleanup still fails safely. The actual producer reproduction and focused
+  regressions pass; a fresh ordinary-tool consumer returned three United nonstop
+  Economy Standard options in35.8seconds without human verification. This does
+  not establish the cause of earlier live failures.
+
+- **Delta Firefox navigation timing** let a read reach the previous document after a successful search or fare selection. A read-only results-readiness gate now waits for the expected results document before reading filters or fares. It never repeats the selection. A fresh consumer then completed 12/12 uncached one-way, initial and selected-return searches without human help or retries (mean 22.9s, range 17.7–30.9s). This supports the repair for those scenarios; it does not prove longer sessions.
+- **Cross-browser recovery** needs explicit route, cleanup and password-submission evidence. Legacy boolean results could not safely authorize another credential attempt. The installed route contract preserves account identity across independent browser proofs and stops on contradictory or missing evidence. A fresh consumer passed Alaska but reached Keychain access denial for Delta and United after the native helper upgrade. The misleading account-binding error was corrected and background Keychain access was subsequently verified. Two controlled Firefox outages then proved live Chrome fallback: saved-password recovery without human help (151.4s overall), followed by session reuse (121.6s). Both include the normal 35s unavailable-browser check and are separate from the Firefox latency cohort.

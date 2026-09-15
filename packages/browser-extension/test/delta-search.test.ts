@@ -11,5 +11,5 @@ test('Delta search is a fixed source/profile/query/account contract with strict 
  const url=new URL(deltaSearchUrl(deltaQuery));assert.equal(url.origin,'https://www.delta.com');assert.equal(url.searchParams.get('departureDate'),'11/09/2026');
  assert.equal(validDeltaSearchResult({status:'account-required',account:{status:'authenticated',verified:true}}),false);
  assert.equal(validDeltaSearchResult({status:'search-error',reason:'provider-error',private:'secret'}),false);
- assert.ok(binding().capabilities.includes('delta-flight-search-v15'));assert.ok(binding().capabilities.includes('united-flight-search-v15'));assert.ok(binding().capabilities.includes('delta-flight-search-v1'));assert.equal(binding().capabilities.includes('delta-flight-search-v2'),false);assert.ok(binding().capabilities.includes('account-delta-modal-v1'));assert.ok(binding().capabilities.includes('account-human-verification-v2'));
+ assert.ok(binding().capabilities.includes('delta-flight-search-v17'));assert.ok(binding().capabilities.includes('united-flight-search-v15'));assert.ok(binding().capabilities.includes('delta-flight-search-v1'));assert.equal(binding().capabilities.includes('delta-flight-search-v2'),false);assert.ok(binding().capabilities.includes('account-delta-modal-v1'));assert.ok(binding().capabilities.includes('account-human-verification-v2'));
 });

@@ -26,6 +26,7 @@ export async function searchWithRecovery<T>(query:FlightSearch, adapter:Pick<Sou
         // leave directly, never entering the fetch retry loop.
         await adapter.login(query.profile, {interactive:false, allowEnrollment:false});
         diagnosticStep('search-resumed');
+        console.log(`Sign-in verified for profile '${query.profile}' with ${query.provider}. Continuing flight search.`);
         continue;
       }
       if (error instanceof FlightError && error.code === 'NETWORK_ERROR' && networkRetries > 0) {

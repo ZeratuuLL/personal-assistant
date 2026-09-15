@@ -1,6 +1,7 @@
 import type {CaptureScope} from '../../browser-extension/src/capture-scope.js';
 import path from 'node:path';
 import {searchWithRecovery} from './search-recovery.js';
+import {routedSearch} from './route-search.js';
 import {FlightError} from './errors.js';
 import type { LoginOptions } from './providers/airline-session.js';
 import { SearchCache, cachedSearch } from './cache.js';
@@ -33,6 +34,7 @@ export function createSearchService(store=profiles, resolveAdapter=adapterFor) {
     adapter.validateSearch?.(query);
     adapter.validateFilters?.(options.filters??{});
     const dir=store.require(source,query.profile);
+    if(source!=='alaska'&&adapter.routeAdapters)return routedSearch(source,dir,query,options,adapter.routeAdapters());
     const provenance=()=>adapter.cacheProvenance(dir,query.profile);
     const cache=new SearchCache(path.join(dir,'.flight-cache'),Date.now,provenance);
     const guarded={...adapter,search:async(q:FlightSearch,capture?:CaptureScope)=>{

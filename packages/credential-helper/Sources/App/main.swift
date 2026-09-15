@@ -52,8 +52,8 @@ let context = Operations.Context(onProgress: reportProgress, note: note)
 switch command {
 case .status(let source, let profile, let verifyAccess):
     emit(Operations.status(source: source, profile: profile, verifyAccess: verifyAccess, context: context))
-case .recover(let source, let profile):
-    emit(Operations.recover(source: source, profile: profile, context: context))
+case .recover(let source, let profile, let route):
+    emit(Operations.recover(source: source, profile: profile, route: route, context: context))
 case .authorize(let source, let profile):
     emit(Operations.authorize(source: source, profile: profile, context: context))
 case .enroll(let source, let profile):

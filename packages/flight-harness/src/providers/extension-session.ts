@@ -1,18 +1,19 @@
+import {accountBrowser,readAccountConnection,readAccountBinding,accountHostOptions} from '../browser-transport.js';
 import {accountRecoveryAllowed} from '../recoverability.js';
 import {profiles,type ProfileStore} from '../profile.js';
-import {readExtensionBinding,extensionBindingProvenance} from '../extension-binding.js';
+import {extensionBindingProvenance} from '../extension-binding.js';
 import {recoverCredentials} from '../credential-helper.js';
 import {diagnosticStep} from '../diagnostics.js';
 import {FlightError,SignedOutError,IdentityRequiredError,type ErrorCode} from '../errors.js';
 import {BridgeError} from '../../../browser-extension/src/errors.js';
-import {readDeviceConnection,defaultStateRoot} from '../../../browser-extension/src/install.js';
+import {defaultStateRoot} from '../../../browser-extension/src/install.js';
 import {createAccountHost,AccountHostError} from '../../../credential-worker/src/extension-host.js';
 import type {AccountCheck,AccountSource} from '../../../browser-extension/src/account-protocol.js';
 import type {LoginOptions} from './airline-session.js';
 export function mapExtensionTransport(error:unknown):never {
  if(error instanceof FlightError)throw error;
  if(error instanceof BridgeError){
-  const code:ErrorCode=error.code==='BRIDGE_SETUP_REQUIRED'?'EXTENSION_SETUP_REQUIRED':error.code==='BRIDGE_STATE_INVALID'?'ACCOUNT_BINDING_INVALID':error.code==='BRIDGE_PORT_BUSY'?'PROFILE_BUSY':'UNEXPECTED_RESPONSE';
+  const code:ErrorCode=error.code==='BRIDGE_SETUP_REQUIRED'?'EXTENSION_SETUP_REQUIRED':error.code==='BRIDGE_STATE_INVALID'?'ACCOUNT_BINDING_INVALID':(error.code==='BRIDGE_PORT_BUSY'||error.code==='PROFILE_BUSY')?'PROFILE_BUSY':error.code==='CANCELLED'?'LOGIN_CANCELLED':error.code==='BROWSER_CONNECTION_REQUIRED'?'BROWSER_CONNECTION_REQUIRED':'UNEXPECTED_RESPONSE';
   throw new FlightError(code);
  }
  if(error instanceof AccountHostError){
@@ -38,22 +39,22 @@ export function extensionSession(source:AccountSource,store:ProfileStore=profile
  const stateRoot=dependencies.stateRoot??defaultStateRoot();
  const cacheProvenance=(directory:string,profile:string):string|undefined=>{
   try {
-   const connection=readDeviceConnection(stateRoot);
-   const binding=readExtensionBinding(directory,source,profile,connection.extensionId);
+   const connection=readAccountConnection(directory,stateRoot);
+   const binding=readAccountBinding(directory,source,profile,connection);
    return binding?extensionBindingProvenance(binding):undefined;
   }catch(error){mapExtensionTransport(error);}
  };
  const accountOperation=async(profile:string,action:'check'|'manual',onReady?:()=>void)=>{
   try {await store.withLock(source,profile,async directory=>{
-   const connection=readDeviceConnection(stateRoot);
-   const binding=readExtensionBinding(directory,source,profile,connection.extensionId);
+   const connection=readAccountConnection(directory,stateRoot);
+   const binding=readAccountBinding(directory,source,profile,connection);
    if(!binding)throw new IdentityRequiredError();
    const controller=new AbortController();const cancel=()=>controller.abort();
    process.once('SIGTERM',cancel);process.once('SIGINT',cancel);
    let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
    try {
-    host=await createAccountHost(connection);await host.wait(controller.signal);
-    const result=await host.run({action,source,profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest}},controller.signal,undefined,onReady);
+    host=await createAccountHost(connection,accountHostOptions(connection,'headed',controller.signal));await host.wait(controller.signal);
+    const result=await host.run({action,source,profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest}},controller.signal,accountBrowser(connection)==='firefox'&&source==='delta'&&action==='check'?null:undefined,onReady);
     // The transport enforces the check-only response schema, which excludes IDs.
     requireVerifiedAccount(result as AccountCheck);
    }finally {await host?.close();process.off('SIGTERM',cancel);process.off('SIGINT',cancel);}

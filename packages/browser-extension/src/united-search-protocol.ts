@@ -14,7 +14,7 @@ export type UnitedProduct=keyof typeof unitedProducts;
 export const unitedCabins=['ECO-BASIC','ECONOMY-MERCH-EPLUS','ECO-PREMIUM','MIN-BUSINESS-OR-FIRST'] as const;
 export type UnitedCabin=typeof unitedCabins[number];
 export interface UnitedSearchQuery {origin:string;destination:string;depart:string;returnDate:string|null;outboundFlight:string|null;outboundFare:UnitedProduct|null}
-export interface UnitedSearchRequest {action:'united-search';source:'united';profile:string;expected:AccountProof;query:UnitedSearchQuery;captureFilters?:CaptureScope}
+export interface UnitedSearchRequest {action:'united-search';source:'united';profile:string;expected:AccountProof;secondaryExpected?:AccountProof;query:UnitedSearchQuery;captureFilters?:CaptureScope}
 export interface UnitedRow {key:string;origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDate:string;durationMinutes:number;stops:number;cabins:UnitedCabin[]}
 export interface UnitedSegment {origin:string;destination:string;departureTime:string;arrivalTime:string;arrivalDayOffset:number;durationMinutes:number;connectionMinutes:number|null;flightNumber:string;operatingAirline:string|null}
 export interface UnitedFare {product:UnitedProduct;amount:number;from:boolean}
@@ -35,17 +35,17 @@ export interface UnitedTiming {stage:typeof unitedTimingStages[number];elapsedMs
 export function validUnitedTimings(value:unknown,phase?:UnitedCapture['phase']):value is UnitedTiming[] {
  if(!Array.isArray(value)||(value.length!==4&&value.length!==5))return false;
  const expected=(phase??(value.length===5?'return':'outbound'))==='return'?unitedTimingStages:unitedTimingStages.filter(s=>s!=='return-capture');
- return value.length===expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&Number(v.elapsedMs)<=300000&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs));
+ return value.length===expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs));
 }
 // Failed operations retain only completed milestones, never a fabricated final mark.
 export function validUnitedTimingPrefix(value:unknown):value is UnitedTiming[] {
  if(!Array.isArray(value)||value.length>5)return false;
  const sequences=[unitedTimingStages,unitedTimingStages.filter(s=>s!=='return-capture')];
- return sequences.some(expected=>value.length<=expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&Number(v.elapsedMs)<=300000&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs)));
+ return sequences.some(expected=>value.length<=expected.length&&value.every((v,i)=>exactKeys(v,['stage','elapsedMs'])&&v.stage===expected[i]&&Number.isSafeInteger(v.elapsedMs)&&Number(v.elapsedMs)>=0&&(i===0||Number(v.elapsedMs)>=value[i-1].elapsedMs)));
 }
 export interface UnitedCost {calls:number;readyMs:number;runMs:number;pollMs:number}
 export function validUnitedCost(value:unknown):value is UnitedCost {
- return exactKeys(value,['calls','readyMs','runMs','pollMs'])&&Number.isInteger(value.calls)&&Number(value.calls)>=0&&Number(value.calls)<=10000&&['readyMs','runMs','pollMs'].every(k=>Number.isInteger(value[k])&&Number(value[k])>=0&&Number(value[k])<=300000);
+ return exactKeys(value,['calls','readyMs','runMs','pollMs'])&&Number.isSafeInteger(value.calls)&&Number(value.calls)>=0&&['readyMs','runMs','pollMs'].every(k=>Number.isSafeInteger(value[k])&&Number(value[k])>=0);
 }
 function keysWithOptional(v:unknown,required:string[],optional:string[]):v is Record<string,unknown> {
  return !!v&&typeof v==='object'&&!Array.isArray(v)&&required.every(k=>Object.hasOwn(v,k))&&Object.keys(v).every(k=>required.includes(k)||optional.includes(k));
@@ -71,7 +71,7 @@ export function validUnitedQuery(v:unknown):v is UnitedSearchQuery {
  return exactKeys(v,['origin','destination','depart','returnDate','outboundFlight','outboundFare'])&&code(v.origin)&&code(v.destination)&&v.origin!==v.destination&&date(v.depart)&&(v.returnDate===null||date(v.returnDate)&&String(v.returnDate)>=String(v.depart))&&
   (v.outboundFlight===null&&v.outboundFare===null||v.returnDate!==null&&typeof v.outboundFlight==='string'&&/^[A-Z0-9]{2}\d{1,4}(?:,[A-Z0-9]{2}\d{1,4}){0,3}$/.test(v.outboundFlight)&&validUnitedProduct(v.outboundFare));
 }
-export function validUnitedSearchRequest(v:unknown):v is UnitedSearchRequest {return keysWithOptional(v,['action','source','profile','expected','query'],['captureFilters'])&&(!('captureFilters' in v)||validCaptureScope(v.captureFilters))&&v.action==='united-search'&&v.source==='united'&&validScope(v)&&validProof(v.expected)&&validUnitedQuery(v.query);}
+export function validUnitedSearchRequest(v:unknown):v is UnitedSearchRequest {return keysWithOptional(v,['action','source','profile','expected','query'],['captureFilters','secondaryExpected'])&&(!Object.hasOwn(v,'secondaryExpected')||validProof(v.secondaryExpected))&&(!('captureFilters' in v)||validCaptureScope(v.captureFilters))&&v.action==='united-search'&&v.source==='united'&&validScope(v)&&validProof(v.expected)&&validUnitedQuery(v.query);}
 const rowKeys=['key','origin','destination','departureTime','arrivalTime','arrivalDate','durationMinutes','stops','cabins'];
 export function validUnitedRow(v:unknown,option=false):v is UnitedRow {
  return exactKeys(v,option?[...rowKeys,'segments','fares']:rowKeys)&&text(v.key,600)&&code(v.origin)&&code(v.destination)&&v.origin!==v.destination&&time(v.departureTime)&&time(v.arrivalTime)&&date(v.arrivalDate)&&integer(v.durationMinutes,1,10080)&&integer(v.stops,0,3)&&arr(v.cabins,4,c=>unitedCabins.includes(c as UnitedCabin),1)&&new Set(v.cabins as unknown[]).size===(v.cabins as unknown[]).length;

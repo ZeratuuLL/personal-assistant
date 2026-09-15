@@ -1,15 +1,17 @@
+import {readAccountConnection,accountHostOptions,readAccountBinding,readAccountIdentityAnchor,accountBrowser} from '../../flight-harness/src/browser-transport.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import {readDeviceConnection,defaultStateRoot} from '../../browser-extension/src/install.js';
 import {createAccountHost,AccountHostError} from './extension-host.js';
-import {readExtensionBinding,establishExtensionBinding,extensionAccountMatches} from '../../flight-harness/src/extension-binding.js';
+import {establishExtensionBinding,extensionAccountMatches} from '../../flight-harness/src/extension-binding.js';
 import type {AccountSource,LoginCredential} from '../../browser-extension/src/account-protocol.js';
 import type {RecoveryEvent,RecoveryResult} from './outcome.js';
 export async function recoverExtensionAccount(directory:string,source:AccountSource,profile:string,credential:LoginCredential,
  signal:AbortSignal,emit:(event:RecoveryEvent)=>void,onVerificationReady?:()=>void):Promise<RecoveryResult> {
- const connection=readDeviceConnection(defaultStateRoot());
- const expected=readExtensionBinding(directory,source,profile,connection.extensionId);
- const host=await createAccountHost(connection);
+ const connection=readAccountConnection(directory);
+ const saved=readAccountBinding(directory,source,profile,connection);
+ const anchor=readAccountIdentityAnchor(directory,source,profile,connection);
+ const expected=saved??anchor;
+ const host=await createAccountHost(connection,accountHostOptions(connection,'headed',signal));
  try {
   await host.wait(signal);
   const result=await host.run({action:'recover',source,profile,credential,expected:expected?{salt:expected.salt,identityDigest:expected.identityDigest}:null},signal,undefined,onVerificationReady?()=>{emit('verification-ready');onVerificationReady();}:undefined);
@@ -17,9 +19,9 @@ export async function recoverExtensionAccount(directory:string,source:AccountSou
   if(result.passwordAttempted)emit('password-form-action');
   if(result.status==='authenticated'&&'identity' in result){
    if(expected&&!extensionAccountMatches(expected,result.identity)){emit('account-mismatch');return 'failed';}
-   if(!expected){
-    if(!result.passwordAttempted){emit('unknown-page');return 'unknown-page';}
-    establishExtensionBinding(directory,source,profile,connection.extensionId,result.identity,{passwordAttempted:true});emit('account-bound');
+   if(!saved){
+    if(!result.passwordAttempted&&!anchor){emit('unknown-page');return 'unknown-page';}
+    establishExtensionBinding(directory,source,profile,connection.extensionId,result.identity,{passwordAttempted:result.passwordAttempted,identityAnchor:anchor?{salt:anchor.salt,identityDigest:anchor.identityDigest}:undefined},undefined,accountBrowser(connection));emit('account-bound');
    }
    emit('account-verified');emit('session-authenticated');
    fs.rmSync(path.join(directory,'.flight-cache'),{recursive:true,force:true});return 'authenticated';

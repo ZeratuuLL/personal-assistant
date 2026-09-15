@@ -6,13 +6,13 @@ import {chromium,type Page} from 'playwright-core';
 import {unitedFixturePage} from './united-search-fixture.js';
 import {unitedSearchUrl,type UnitedPageAction,type UnitedPageInput,type UnitedPageResult} from '../src/united-search-protocol.js';
 const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:'2026-11-11',outboundFlight:null,outboundFare:null};
-const options={skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:30000};
-async function fixture(run:(page:Page,call:(action:UnitedPageAction,input?:Partial<UnitedPageInput>)=>Promise<UnitedPageResult>)=>Promise<void>){
+const options={skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:60000};
+async function fixture(run:(page:Page,call:(action:UnitedPageAction,input?:Partial<UnitedPageInput>)=>Promise<UnitedPageResult>)=>Promise<void>,observeTiming=false){
  const source=fs.readFileSync(new URL('../src/united-search-page.ts',import.meta.url),'utf8').replace('export function unitedSearchPage','function unitedSearchPage');
  const {code}=await transform(source,{loader:'ts',minify:true,target:'chrome120'});
  const browser=await chromium.launch({executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true});
  try{
-  const page=await browser.newPage();
+  const page=await browser.newPage();page.setDefaultTimeout(10000);
   await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:unitedFixturePage()}));
   await page.addInitScript(()=>{
    const w=window as any,NativeObserver=MutationObserver,set=window.setTimeout,clear=window.clearTimeout;
@@ -30,9 +30,9 @@ async function fixture(run:(page:Page,call:(action:UnitedPageAction,input?:Parti
    w.panelStats=()=>({observers:active.size,timers:timers.size,listeners,clicks});
   });
   await page.goto(unitedSearchUrl(query));
-  const call=(action:UnitedPageAction,input:Partial<UnitedPageInput>={})=>page.evaluate(({fn,action,input})=>{
-   const parse=(0,eval)(fn+';unitedSearchPage');return parse(action,input);
-  },{fn:code,action,input:{query,phase:'outbound',...input}}) as Promise<UnitedPageResult>;
+  const call=(action:UnitedPageAction,input:Partial<UnitedPageInput>={})=>page.evaluate(({fn,action,input,observeTiming})=>{
+   const parse=(0,eval)(fn+';unitedSearchPage');return parse(action,input,observeTiming);
+  },{fn:code,action,observeTiming,input:{query,phase:'outbound',...input}}) as Promise<UnitedPageResult>;
   await run(page,call);
  }finally{await browser.close();}
 }
@@ -86,8 +86,8 @@ test('combined capture refuses row replacement, pagehide and changed query/price
     },30);
    };
   },mutation);
-  const expected:Record<string,string>={remove:'query-mismatch',replace:'query-mismatch',pagehide:'query-mismatch',query:'query-mismatch',locale:'page-unrecognized',count:'incomplete-results',product:'unsupported-products',date:'date-unrecognized',key:'query-mismatch'};
-  assert.deepEqual(await call('capture-details',input),{state:'error',reason:expected[mutation]},mutation);await clean(page,1);
+  const expected:Record<string,string>={remove:'query-mismatch',replace:'query-mismatch',pagehide:'query-mismatch',query:'query-mismatch',locale:'page-unrecognized',count:'results-count-partial',product:'unsupported-products',date:'date-unrecognized',key:'query-mismatch'};
+  assert.deepEqual(await call('capture-details',input),{state:'error',reason:expected[mutation],...(mutation==='count'?{list:{displayed:3,total:4,visibleRows:3,truncated:false,controls:[]}}:{})},mutation);await clean(page,1);
  }
 }));
 
@@ -110,3 +110,24 @@ test('observer reads validate the target row; full state still validates all row
  assert.equal((await call('capture-details',input)).state,'details');await clean(page,1);
  assert.deepEqual(await call('state'),{state:'error',reason:'unsupported-products'});
 }));
+
+test('observation panel waits beyond five seconds and cleans its observer after completion',options,async()=>fixture(async(page,call)=>{
+ const input={key:await key(call)};
+ await page.evaluate(()=>{
+  const row=document.querySelector('[data-index="0"]')!,button=row.querySelector('[data-details]') as HTMLButtonElement;
+  button.onclick=()=>{button.setAttribute('aria-expanded','true');setTimeout(()=>{
+   const slot=row.querySelector('[data-details-slot]') as HTMLElement;slot.innerHTML=slot.dataset.html!;
+  },6200);};
+ });
+ const started=Date.now();assert.equal((await call('capture-details',input)).state,'details');
+ assert.ok(Date.now()-started>=6100);await clean(page,1);
+},true));
+
+test('observation panel page closure still cleans resources without a timeout',options,async()=>fixture(async(page,call)=>{
+ const input={key:await key(call)};
+ await page.evaluate(()=>{
+  const button=document.querySelector('[data-index="0"] [data-details]') as HTMLButtonElement;
+  button.onclick=()=>{button.setAttribute('aria-expanded','true');setTimeout(()=>window.dispatchEvent(new Event('pagehide')),25);};
+ });
+ assert.deepEqual(await call('capture-details',input),{state:'error',reason:'query-mismatch'});await clean(page,1);
+},true));

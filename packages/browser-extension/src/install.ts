@@ -135,7 +135,8 @@ function bundleFiles(bundleDir: string): {worker: string; manifest: Record<strin
   try {
     const worker=fs.readFileSync(path.join(bundleDir,'worker.js'),'utf8');
     const manifest=JSON.parse(fs.readFileSync(path.join(bundleDir,'manifest.json'),'utf8'));
-    if (manifest.manifest_version !== 3 || !worker || worker.length > 2*1024*1024) throw Error();
+    if (manifest.manifest_version !== 3 || typeof manifest.name !== 'string' || !manifest.name.trim() ||
+        !worker || worker.length > 2*1024*1024) throw Error();
     const reloadHtml=fs.readFileSync(path.join(bundleDir,'reload.html'),'utf8');
     const reloadJs=fs.readFileSync(path.join(bundleDir,'reload.js'),'utf8');
     if(!reloadHtml||!reloadJs||reloadHtml.length>65536||reloadJs.length>65536)throw Error();
@@ -148,7 +149,7 @@ function writeExtension(root: string, state: Connection, bundle: ReturnType<type
     ['worker.js',bundle.worker],
     ['reload.html',bundle.reloadHtml],['reload.js',bundle.reloadJs],
     ['config.js','const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+state.port+'/browser',token:state.token})+';\n'],
-    ['manifest.json',JSON.stringify({...bundle.manifest,key:state.publicKey,name:'Personal Assistant — Browser'},null,2)+'\n'],
+    ['manifest.json',JSON.stringify({...bundle.manifest,key:state.publicKey},null,2)+'\n'],
   ];
   let changed=false;
   for (const [name,contents] of files) {
@@ -192,7 +193,7 @@ export async function install(root: string, source?: string, profile?: string, b
   const changed=writeExtension(root,state,bundle);
   const extension=extensionDirectory(root,state.extensionDirectory);
   const instructions=path.join(root,'instructions.txt');
-  atomicWrite(instructions,'Install Personal Assistant once in the intended ordinary Chrome profile on this device.\n'+
+  atomicWrite(instructions,`Install ${bundle.manifest.name} once in the intended ordinary Chrome profile on this device.\n`+
     'Open chrome://extensions, enable Developer mode, choose Load unpacked.\n'+
     'Use Command+Shift+G on macOS to select this folder:\n'+extension+'\n'+
     'One extension serves all requested account aliases. Each command selects its source/profile.\n'+

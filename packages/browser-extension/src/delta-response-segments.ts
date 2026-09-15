@@ -58,14 +58,14 @@ function completeResponseSegments(value:unknown,query:DeltaSearchQuery,phase:'ou
 
 // Validate only retained rows; unrelated offers cannot force extra DOM reads.
 // A conflicting/missing row has no map entry and takes the existing DOM fallback.
-export function deltaResponseSegments(value:unknown,query:DeltaSearchQuery,phase:'outbound'|'return',rows:DeltaDomRow[],onRefusal?:(reason:DeltaDomSearchFailure)=>void):Map<string,DeltaDomSegment[]>|undefined {
+export function deltaResponseSegments(value:unknown,query:DeltaSearchQuery,phase:'outbound'|'return',rows:DeltaDomRow[],onRefusal?:(reason:DeltaDomSearchFailure,rowKey?:string)=>void):Map<string,DeltaDomSegment[]>|undefined {
  if(!validDeltaCapture(value)||!rows.length||rows.length>50||!rows.every(row=>validDeltaDomRow(row))||new Set(rows.map(row=>row.key)).size!==rows.length){onRefusal?.('details-response-invalid');return;}
  if(!deltaCurrencyIdentities(value,query,phase)){onRefusal?.('details-response-query-currency');return;}
  const date=phase==='outbound'?query.depart:query.returnDate!,result=new Map<string,DeltaDomSegment[]>();
  if(new Set(rows.map(row=>rowSignature(row,date))).size!==rows.length){onRefusal?.('details-response-flight-set');return;}
  for(const row of rows){
   const offers=value.offers.filter(offer=>offer.trips.some(trip=>trip.origin===row.origin&&trip.destination===row.destination&&trip.departure.slice(0,10)===date&&JSON.stringify(trip.segments.map(s=>(s.marketingCarrier??'')+(s.flightNumber??'')))===JSON.stringify(row.flightNumbers)));
-  const matched=completeResponseSegments({...value,offers},query,phase,[row],onRefusal)?.get(row.key);
+  const matched=completeResponseSegments({...value,offers},query,phase,[row],reason=>onRefusal?.(reason,row.key))?.get(row.key);
   if(matched)result.set(row.key,matched);
  }
  return result.size?result:undefined;

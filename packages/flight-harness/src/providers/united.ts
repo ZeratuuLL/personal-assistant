@@ -1,4 +1,4 @@
-import {extensionSession} from './extension-session.js';
+import {routedSession} from './routed-session.js';
 import type { Page } from 'playwright-core';
 import { diagnosticStep } from '../diagnostics.js';
 import { airlineSessionState, type AirlineSessionState } from './airline-session.js';
@@ -52,4 +52,4 @@ export async function inspectUnitedLogin(page: Page): Promise<AirlineSessionStat
   return inspectUnitedSession(page);
 }
 
-export const unitedSession = extensionSession('united');
+export const unitedSession = routedSession('united');

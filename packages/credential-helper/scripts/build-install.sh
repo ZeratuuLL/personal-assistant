@@ -47,7 +47,7 @@ WORKER_ID="com.personal-assistant.credential-worker"
 HELPER_APP="PersonalAssistantHelper.app"
 WORKER_APP="PersonalAssistantWorker.app"
 HELPER_EXE="PersonalAssistantHelper"
-HELPER_PROTOCOL=1
+HELPER_PROTOCOL=2
 
 fail() { echo "build-install: $*" >&2; exit 1; }
 say() { echo "build-install: $*" >&2; }
@@ -211,7 +211,7 @@ build_worker() {
   plutil -replace PAWorkerSources -json "$json" "$app/Contents/Info.plist"
   plutil -lint "$app/Contents/Info.plist" >/dev/null
   cp -R "$WORKER_DIR"/. "$app/Contents/Resources/worker/"
-  rm -f "$app/Contents/Resources/worker/manifest.json"
+  # Preserve public capability metadata inside the signed worker resources.
   [ -f "$app/Contents/Resources/worker/entry.js" ] || fail "packaged worker lost entry.js"
   local links
   links="$(find "$app" -type l -print -quit)"

@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {parseRecoveryRoute, recoveryRouteArguments, validPasswordSubmission, validRecoveryRoute} from '../src/recovery-route.js';
+
+test('route flags preserve legacy calls and round-trip only supported explicit routes', () => {
+  for (const source of ['alaska', 'delta', 'united', 'ihg', 'hilton']) {
+    assert.equal(parseRecoveryRoute(source, []), undefined);
+    assert.deepEqual(recoveryRouteArguments(source), []);
+  }
+  for (const [source, browser] of [['delta', 'firefox'], ['delta', 'chrome'], ['united', 'chrome']] as const) {
+    for (const humanPolicy of ['allow', 'after-password'] as const) {
+      const route = {browser, humanPolicy};
+      assert.deepEqual(parseRecoveryRoute(source, recoveryRouteArguments(source, route)), route);
+      assert.deepEqual(parseRecoveryRoute(source, ['--human-policy', humanPolicy, '--browser', browser]), route);
+    }
+  }
+});
+
+test('partial, repeated, malformed and wrong-source flags cannot select a route', () => {
+  for (const source of ['alaska', 'ihg', 'hilton', 'Delta']) {
+    assert.throws(() => parseRecoveryRoute(source, ['--browser', 'chrome', '--human-policy', 'allow']));
+  }
+  for (const args of [
+    ['--browser', 'firefox', '--human-policy', 'allow'],
+    ['--browser', 'chrome'], ['--human-policy', 'allow'],
+    ['--browser', 'chrome', '--browser', 'chrome'],
+    ['--browser', 'chrome', '--human-policy', 'allow', 'extra'],
+    ['--browser', 'webkit', '--human-policy', 'allow'],
+    ['--browser', 'chrome', '--human-policy', 'never'],
+    ['--browser', 'chrome', '--profile', 'other'],
+  ]) assert.throws(() => parseRecoveryRoute('united', args));
+  assert.equal(validRecoveryRoute('delta', {browser: ['firefox'], humanPolicy: 'allow'}), false);
+  assert.equal(validRecoveryRoute('delta', {browser: 'firefox', humanPolicy: 'allow', extra: true}), false);
+});
+
+test('submission uncertainty is explicit and cannot be coerced into no attempt', () => {
+  for (const value of [false, true, 'unknown']) assert.equal(validPasswordSubmission(value), true);
+  for (const value of [null, undefined, 0, 1, '', 'false', ['unknown'], {}]) assert.equal(validPasswordSubmission(value), false);
+});

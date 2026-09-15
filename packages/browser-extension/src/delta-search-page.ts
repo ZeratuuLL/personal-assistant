@@ -18,13 +18,32 @@ export function deltaSearchObserver(source:AccountSource,action:'install'|'read'
  const flag=(v:unknown):boolean|null=>typeof v==='boolean'?v:null;
  const code=(v:unknown):string|null=>typeof v==='string'&&/^[A-Z0-9_-]{1,32}$/.test(v)?v:null;
  const list=(v:unknown,max:number):any[]=>{if(!Array.isArray(v)||v.length>max)throw Error();return v;};
- const duration=(v:any):number|null=>{
-  if(!v||typeof v!=='object')return null;
-  const entries=[v.dayCnt??0,v.hourCnt??0,v.minuteCnt??0].map(num);
-  return entries.some(x=>x===null)?null:entries[0]!*1440+entries[1]!*60+entries[2]!;
+ const duration=(v:any,departure:unknown,arrival:unknown):number|null=>{
+  if(!v||typeof v!=='object'||Array.isArray(v))return null;
+  const entries=[v.dayCnt,v.hourCnt,v.minuteCnt].map(x=>x===undefined?0:num(x));
+  if(entries.some(x=>x===null||!Number.isInteger(x)||x<0))return null;
+  const [days,hours,minutes]=entries as number[];
+  if(days!>7||hours!>168||minutes!>59)return null;
+  const calendar=(stamp:unknown)=>{
+   if(typeof stamp!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(stamp))return null;
+   const date=stamp.slice(0,10),value=Date.parse(date+'T00:00:00Z');
+   return Number.isFinite(value)&&new Date(value).toISOString().slice(0,10)===date?value/86400000:null;
+  };
+  const from=calendar(departure),to=calendar(arrival);
+  if(from===null||to===null||to-from!==days)return null;
+  // Delta's dayCnt tracks the local calendar change; hourCnt already includes
+  // elapsed hours. Adding days again double-counts overnight trips and legs.
+  return hours!*60+minutes!;
  };
- const leg=(v:any)=>({origin:v.originAirportCode,destination:v.destinationAirportCode,departure:v.scheduledDepartureLocalTs,arrival:v.scheduledArrivalLocalTs,marketingCarrier:code(v.marketingCarrier?.carrierCode??v.carrierCode),operatingCarrier:code(v.operatingCarrier?.carrierCode),durationMinutes:duration(v.duration)});
- const trip=(v:any)=>({origin:v.originAirportCode,destination:v.destinationAirportCode,departure:v.scheduledDepartureLocalTs,arrival:v.scheduledArrivalLocalTs,stops:num(v.stopCnt),durationMinutes:duration(v.totalTripTime),segments:list(v.flightSegment,8).map(s=>({...leg(s),flightNumber:s.marketingCarrier?.carrierNum===undefined?null:String(s.marketingCarrier.carrierNum),legs:list(s.flightLeg,8).map(leg)}))});
+ const leg=(v:any)=>({origin:v.originAirportCode,destination:v.destinationAirportCode,departure:v.scheduledDepartureLocalTs,arrival:v.scheduledArrivalLocalTs,marketingCarrier:code(v.marketingCarrier?.carrierCode??v.carrierCode),operatingCarrier:code(v.operatingCarrier?.carrierCode),durationMinutes:duration(v.duration,v.scheduledDepartureLocalTs,v.scheduledArrivalLocalTs)});
+ const segment=(v:any)=>{
+  const parent=leg(v);
+  // A missing parent duration is expected; a supplied malformed value is not.
+  // Do not erase a contradiction into null and accept the child's duration.
+  if(v.duration!==undefined&&parent.durationMinutes===null)throw Error();
+  return {...parent,flightNumber:v.marketingCarrier?.carrierNum===undefined?null:String(v.marketingCarrier.carrierNum),legs:list(v.flightLeg,8).map(leg)};
+ };
+ const trip=(v:any)=>({origin:v.originAirportCode,destination:v.destinationAirportCode,departure:v.scheduledDepartureLocalTs,arrival:v.scheduledArrivalLocalTs,stops:num(v.stopCnt),durationMinutes:duration(v.totalTripTime,v.scheduledDepartureLocalTs,v.scheduledArrivalLocalTs),segments:list(v.flightSegment,8).map(segment)});
  const fare=(v:any)=>{
   const p=v.additionalOfferProperties??{},brandCodes:string[]=[],prices:{amount:number|null;label:string|null}[]=[];
   for(const item of list(v.offerItems??[],32))for(const retail of list(item.retailItems??[],32))for(const f of list(retail.retailItemMetaData?.fareInformation??[],32)){
@@ -141,7 +160,9 @@ export async function deltaSearchForm(action:'submit'|'state',query:DeltaSearchQ
  for(const [label,code,control]of [['Origin',query.origin,origin],['Destination',query.destination,destination]] as const){
   const prefix=label+', '+code+', ',name=control?.getAttribute('aria-label')??'';
   if(name.startsWith(prefix)&&name.slice(prefix.length).trim())continue;
-  const input=one('idp-predictive-search-mach-core input[id^="predictive_search_"]');
+  const inputs=[...document.querySelectorAll('idp-predictive-search-mach-core input[id^="predictive_search_"]')].filter(visible);
+  if(inputs.length>1)return 'unrecognized';
+  const input=inputs[0];
   if(input){
    if(!(input instanceof HTMLInputElement)||input.disabled)return 'unrecognized';
    const picker=input.closest('idp-predictive-search-mach-core');
@@ -150,6 +171,15 @@ export async function deltaSearchForm(action:'submit'|'state',query:DeltaSearchQ
    if(input.dataset.personalAssistantAirport!==code){
     const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return 'unrecognized';
     input.dataset.personalAssistantAirport=code;setter.call(input,code);input.dispatchEvent(new Event('input',{bubbles:true}));
+   }else if(input.value===code){
+    // A dropped first input event leaves an empty picker indefinitely. After
+    // that priming pass has returned, replay once per field/search document,
+    // including across remounted inputs. Existing options and picks win.
+    const replayKey=label==='Origin'?'personalAssistantOriginReplayed':'personalAssistantDestinationReplayed';
+    const hasOptions=[...picker.querySelectorAll('[role="option"]')].some(visible);
+    if(!hasOptions&&document.documentElement.dataset[replayKey]!==code){
+     document.documentElement.dataset[replayKey]=code;input.dispatchEvent(new Event('input',{bubbles:true}));
+    }
    }
    if(input.value!==code)return 'unrecognized';
    // One injection owns this wait and click. Background extension round trips

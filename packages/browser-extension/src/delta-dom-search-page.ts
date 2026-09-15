@@ -1,15 +1,15 @@
-import type {DeltaDomPageAction,DeltaDomPageInput,DeltaDomPageResult,DeltaDomSearchFailure,DeltaDomRow,DeltaDomSegment,DeltaDomFare,DeltaDomCabin,DeltaCabinFamily,DeltaDomProduct,DeltaCurrencyDiagnostic,DeltaCurrencyMatch,DeltaCurrencyNode,DeltaFarePanelState,DeltaListDiagnostic,DeltaQueryDiagnostic} from './delta-dom-search-protocol.js';
+import type {DeltaDomNativeCatalog,DeltaDomPageAction,DeltaDomPageInput,DeltaDomPageResult,DeltaDomSearchFailure,DeltaDomRow,DeltaDomSegment,DeltaDomFare,DeltaDomCabin,DeltaCabinFamily,DeltaDomProduct,DeltaCurrencyDiagnostic,DeltaCurrencyMatch,DeltaCurrencyNode,DeltaFarePanelState,DeltaListDiagnostic,DeltaQueryDiagnostic,DeltaLayoutDiagnostic,DeltaLayoutFamily} from './delta-dom-search-protocol.js';
 // Serialized into the isolated world. Helpers are intentionally inside this
 // function; callers supply validated criteria, never selectors, URLs or scripts.
-export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageInput):DeltaDomPageResult {
- let currency:DeltaCurrencyDiagnostic|undefined,query:DeltaQueryDiagnostic|undefined;
- const error=(reason:DeltaDomSearchFailure):DeltaDomPageResult=>({state:'error',reason,...(reason==='query-mismatch'&&query?{query}:{}),...(currency&&reason.startsWith('fare-currency')?{currency}:{})});
+export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageInput,nativeCatalog:DeltaDomNativeCatalog):DeltaDomPageResult {
+ let currency:DeltaCurrencyDiagnostic|undefined,query:DeltaQueryDiagnostic|undefined,layout:DeltaLayoutDiagnostic|undefined;
+ const error=(reason:DeltaDomSearchFailure):DeltaDomPageResult=>({state:'error',reason,...(layout&&((reason==='unsupported-products'&&layout.kind==='products')||(reason==='details-modal-unsupported'&&layout.kind==='details'))?{layout}:{}),...(reason==='query-mismatch'&&query?{query}:{}),...(currency&&reason.startsWith('fare-currency')?{currency}:{})});
  const reject=(reason:DeltaDomSearchFailure):never=>{throw reason;};
  const queryError=(check:DeltaQueryDiagnostic['check'])=>{query={phase:input.phase,action,check};return error('query-mismatch');};
  const rejectQuery=(check:DeltaQueryDiagnostic['check']):never=>{queryError(check);throw 'query-mismatch';};
- const products:Record<string,DeltaDomProduct>={BMAIN:'Main Basic',CMAIN:'Main Classic',EMAIN:'Main Extra',BDCP:'Comfort Basic',CDCP:'Comfort Classic',EDCP:'Comfort Extra',BFIRST:'First Basic',CFIRST:'First Classic',EFIRST:'First Extra',CDPS:'Premium Select Classic',EDPS:'Premium Select Extra'};
+ const products=Object.fromEntries(Object.entries(nativeCatalog).filter(([,native])=>native.product).map(([code,native])=>[code,native.product])) as Partial<Record<DeltaDomCabin,DeltaDomProduct>>;
  const familyOf=(product:DeltaDomProduct)=>product.slice(0,product.lastIndexOf(' '));
- const families=['Main','Comfort','First','Premium Select'];
+ const families=[...new Set(Object.values(nativeCatalog).map(native=>native.family))];
  const visible=(e:Element)=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden'&&getComputedStyle(e).display!=='none';
  const text=(e:Element|null|undefined)=>(e?.textContent??'').replace(/\s+/g,' ').trim();
  const all=(selector:string,root:ParentNode=document)=>[...root.querySelectorAll(selector)].filter(visible);
@@ -27,6 +27,14 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
  };
  const amount=(v:string)=>{if(!/^\$(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?$/.test(v))reject('fare-amount-format');const n=Number(v.slice(1).replaceAll(',',''));if(!Number.isFinite(n)||n<0||n>1000000)reject('fare-amount-format');return n;};
  try {
+  // Summary keys prove the complete ordered flight list; action/retained keys
+  // still prove full rows, including cabins. Never interchange these domains.
+  const guarded=Object.hasOwn(input,'expectedSummaryKeys')||Object.hasOwn(input,'cabinSummaryKeys');
+  const expected=input.expectedSummaryKeys,allowed=input.cabinSummaryKeys;
+  const keys=(value:unknown):value is string[]=>Array.isArray(value)&&value.length<=50&&value.every(k=>typeof k==='string'&&k.length>0&&k.length<=1600)&&new Set(value).size===value.length;
+  if(guarded&&(!keys(expected)||!expected.length||!keys(allowed)||!allowed.every(k=>expected.includes(k))))return error('results-changed');
+  if(input.summaryOnly!==undefined&&input.summaryOnly!==true)return error('results-changed');
+  if(input.summaryOnly&&(action!=='state'&&action!=='show-more-results'||input.key!==undefined||input.retainedKeys!==undefined))return error('selection-unavailable');
   // Chrome scripting drops null object properties after protocol validation.
   const q={...input.query,returnDate:input.query.returnDate??null},phase=input.phase,oneWay=q.returnDate===null;
   if(oneWay&&(phase!=='outbound'||q.outboundFlight!=null||q.outboundFare!=null))return queryError('phase-label');
@@ -98,18 +106,20 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
    if(!brand||native!=='Delta '+q.outboundFare||!label.includes(',')||duration(label.slice(label.indexOf(',')+1).trim())!==selected.durationMinutes)return queryError('selected-product');
   }
   const filter=one('[data-testid="sort-and-filter-desktop"]');
-  if(action==='open-filter'){
+  if(action==='open-filter'&&!guarded){
    if(!filter)click(one('[data-testid="sort-and-filter-button"] button'));
    return {state:'acted'};
   }
-  if(action==='close-filter'){if(filter)click(one('button[aria-label="Close Sort & Filter"]',filter));return {state:'acted'};}
+  if(action==='close-filter'&&!guarded){if(filter)click(one('button[aria-label="Close Sort & Filter"]',filter));return {state:'acted'};}
   // Count fields may remain in DOM after the panel closes; they must have been
   // positively observed by the flow before capture. Keep it open during reading.
   if(!filter)return {state:'waiting',reason:'results-filter-missing'};
   const count=/^(\d+) Flight Results$/.exec(field('.results-label',filter));
   if(!count)return error('results-count-label');if(field('.sort-filter__footer-filter-count',filter)!=='0')return error('results-active-filters');
   const total=Number(count[1]);if(total>50)return error('results-limit');if(total===0)return error('no-results');
-  const grid=all('[id^="flight-results-grid-"]');let partialList:DeltaListDiagnostic|undefined;if(grid.length!==total){
+  const grid=all('[id^="flight-results-grid-"]');
+  if(guarded&&(total!==expected!.length||grid.length!==total))return error('results-changed');
+  let partialList:DeltaListDiagnostic|undefined;if(grid.length!==total){
    let truncated=false;const cap=(n:number)=>{if(n>10000){truncated=true;return 10000;}return n;};
    const indexed=grid.filter(e=>/^flight-results-grid-\d+$/.test(e.id));
    if(indexed.length>51)truncated=true;
@@ -125,37 +135,62 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
    list.truncated=truncated;partialList=list;if(action!=='show-more-results')return {state:'waiting',reason:'row-count-mismatch',list};
   }
   if(partialList&&(partialList.truncated||grid.length<=0||grid.length>=total||input.expectedRows!==grid.length||partialList.allGrids!==grid.length||partialList.indexedGrids!==grid.length||partialList.otherGrids!==0||partialList.indices.some((value,index)=>value!==index)))return {state:'waiting',reason:'row-count-mismatch',list:partialList};
-  const rows:DeltaDomRow[]=grid.map((e,index)=>{
+  const summaries:DeltaDomRow[]=grid.map((e,index)=>{
    if(e.id!==`flight-results-grid-${index}`)reject('row-index');
    const line=one('[role="group"][aria-label^="Flight from "]',e);if(!line||line.getAttribute('aria-label')!==`Flight from ${route[0]} to ${route[1]}`)rejectQuery('row-route');
    const numbers=all('[data-analytics-id="flight-card-number-link"]',e).map(x=>{const m=/^([A-Z0-9]{2}\d{1,4})(?:\s|,|$)/.exec(text(x));if(!m)reject('page-unrecognized');return m![1]!;});
    if(numbers.length<1||numbers.length>4)reject('row-flight-numbers');
    const departureTime=clock(field('.flight-line__times-origin',line!)),arrivalTime=clock(field('.flight-line__times-destination',line!));
    const advisory=field('.flight-line__date-status-destination',line!);const arrivalDate=advisory?resolveDate(advisory,base):base;
+   const durationFields=all('[data-testid="flight-card-header-duration"]',e).map(text).filter(Boolean);if(durationFields.length!==1)reject('date-unrecognized');const durationMinutes=duration(durationFields[0]!);
+   if(durationMinutes<1)reject('date-unrecognized');
+   const row={origin:route[0]!,destination:route[1]!,departureTime,arrivalTime,arrivalDate,durationMinutes,stops:numbers.length-1,flightNumbers:numbers,cabins:[] as DeltaDomCabin[]};
+   return {key:JSON.stringify(row),...row};
+  });
+  const summaryKeys=summaries.map(r=>r.key);
+  if(new Set(summaryKeys).size!==summaries.length)return error('row-duplicates');
+  if(guarded&&JSON.stringify(summaryKeys)!==JSON.stringify(expected))return error('results-changed');
+  const rows:DeltaDomRow[]=summaries.map((summary,index)=>{
+   if(input.summaryOnly||guarded&&!allowed!.includes(summary.key))return summary;
+   const e=grid[index]!,numbers=summary.flightNumbers;
    const cells=all('.fare-cell-desktop',e);
+   const familyLabel=(value:string):DeltaLayoutFamily=>{
+    const clean=value.replace(/^Delta\s+/,'').replace(/[®,]+$/,'').trim();
+    return ({Main:'main',Comfort:'comfort',First:'first','Premium Select':'premium-select',One:'delta-one','Basic Business':'basic-business','':'empty'} as Record<string,DeltaLayoutFamily>)[clean]??'other';
+   };
+   const codePrefix='grid-row-'+index+'-fare-cell-desktop-';
+   const unknown=cells.filter(c=>c.id.startsWith(codePrefix)&&!Object.hasOwn(nativeCatalog,c.id.slice(codePrefix.length)));
+   if(unknown.length){
+    let truncated=unknown.length>8;
+    const entries=unknown.slice(0,8).map(c=>{const suffix=c.id.slice(codePrefix.length),code=/^[A-Z][A-Z0-9]{0,15}$/.test(suffix)?suffix:null,brands=all('.brand-name',c).map(text);
+     if(code===null||brands.length>4)truncated=true;
+     return {code,header:code?familyLabel(field('#mach-cabin-header-desktop-'+code)):'other' as DeltaLayoutFamily,brands:brands.slice(0,4).map(familyLabel)};
+    });
+    layout={kind:'products',phase,action,rowIndex:index,rowCount:total,truncated,products:entries};reject('unsupported-products');
+   }
    const mixedCabins:Partial<Record<DeltaDomCabin,DeltaCabinFamily[]>>={};
-   const codes=cells.map(c=>{const prefix=`grid-row-${index}-fare-cell-desktop-`;if(!c.id.startsWith(prefix))reject('row-cabins');const code=c.id.slice(prefix.length);if(!Object.hasOwn(products,code))reject('unsupported-products');return code as DeltaDomCabin;});
+   const codes=cells.map(c=>{const prefix=`grid-row-${index}-fare-cell-desktop-`;if(!c.id.startsWith(prefix))reject('row-cabins');const code=c.id.slice(prefix.length);if(!Object.hasOwn(nativeCatalog,code))reject('unsupported-products');return code as DeltaDomCabin;});
    if(!codes.length||new Set(codes).size!==codes.length||codes.length!==all('[id^="mach-cabin-header-desktop-"]').length)reject('row-cabins');
    const cabins=codes.filter((code,i)=>{
     const c=cells[i]!,names=all('.brand-name',c).map(text),sold=all('.sold-out-fare-cell',c);
-    if(names.length<=1&&!names.some(Boolean)&&sold.length===1&&text(sold[0])==='Sold Out'&&!all('.rounded-amount',c).length)return phase==='return';
+    if(names.length<=1&&!names.some(Boolean)&&sold.length===1&&text(sold[0])==='Sold Out'&&!all('.rounded-amount',c).length)return phase==='return'||!nativeCatalog[code].product;
     if(sold.length)reject('fare-brand-name');
     if(oneWay&&(field('.fare-cell-trip-type',c)!=='One-Way'||field('.from-label',c)))reject('fare-price-disclaimer');
-    const family=familyOf(products[code]!);
-    if(names.length===1&&(names[0]==='Delta '+(phase==='outbound'?family:products[code])||oneWay&&names[0]===code))return true;
+    const native=nativeCatalog[code],family=native.family;
+    const familyName=(name:string,f:DeltaCabinFamily,suffix='')=>name==='Delta '+f+suffix||f==='One'&&name==='Delta One®'+suffix;
+    if(names.length===1&&((phase==='outbound'||!native.product?familyName(names[0]!,family):names[0]==='Delta '+native.product)||oneWay&&!!native.product&&names[0]===code))return true;
     // Only the observed outbound family-list grammar is supported. Return
     // experience-list layouts require independent provider evidence.
     if(phase!=='outbound'||names.length<2||names.length>Math.min(4,numbers.length))reject('fare-brand-name');
     const labels=names.map((name,j)=>{
      const suffix=j<names.length-1?',':'';
-     const label=families.find(f=>name==='Delta '+f+suffix);if(!label)reject('fare-brand-name');return label as DeltaCabinFamily;
+     const label=families.find(f=>familyName(name,f,suffix));if(!label)reject('fare-brand-name');return label as DeltaCabinFamily;
     });
     if(new Set(labels).size!==labels.length||!labels.includes(family as DeltaCabinFamily))reject('fare-brand-name');
     mixedCabins[code]=labels;return true;
    });
-   const durationFields=all('[data-testid="flight-card-header-duration"]',e).map(text).filter(Boolean);if(durationFields.length!==1)reject('date-unrecognized');const durationMinutes=duration(durationFields[0]!);
-   if(durationMinutes<1)reject('date-unrecognized');
-   const row={origin:route[0]!,destination:route[1]!,departureTime,arrivalTime,arrivalDate,durationMinutes,stops:numbers.length-1,flightNumbers:numbers,cabins,...(Object.keys(mixedCabins).length?{mixedCabins}:{})};
+   const {key:summaryKey,...fields}=summary;
+   const row={...fields,cabins,...(Object.keys(mixedCabins).length?{mixedCabins}:{})};
    return {key:JSON.stringify(row),...row};
   });
   if(new Set(rows.map(r=>r.key)).size!==rows.length)return error('row-duplicates');
@@ -185,6 +220,8 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
     return error('fare-currency-response-mismatch');
    }
   }
+  if(action==='open-filter')return {state:'acted'};
+  if(action==='close-filter'){click(one('button[aria-label="Close Sort & Filter"]',filter));return {state:'acted'};}
   if(action==='show-more-results'){
    if(!partialList)return {state:'acted'};
    const buttons=all('button.see-more-button').filter(e=>text(e)==='See More Results');
@@ -192,13 +229,20 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
    click(buttons[0]!);return {state:'acted'};
   }
   if(action==='state')return {state:'rows',rows};
-  const idx=rows.findIndex(r=>r.key===input.key),row=rows[idx],element=grid[idx];if(!row||!element)return error('selection-unavailable');
+  const idx=rows.findIndex(r=>r.key===input.key),row=rows[idx],element=grid[idx];if(!row||!element||guarded&&!allowed!.includes(summaries[idx]!.key))return error('selection-unavailable');
   if(action==='open-details'){
-   if(one('dialog[open]'))return error('page-unrecognized');click(one('[data-analytics-id="flight-card-details-link"]',element));return {state:'acted'};
+   if(all('dialog[open]').length)return error('page-unrecognized');click(one('[data-analytics-id="flight-card-details-link"]',element));return {state:'acted'};
   }
   if(action==='close-details'){const dialog=one('dialog[open].flight-details-modal');if(dialog)click(one('[aria-label="close"]',dialog));return {state:'acted'};}
   if(action==='read-details'){
-   const dialog=one('dialog[open].flight-details-modal');if(!dialog)return {state:'waiting',reason:'details-dialog-missing'};
+   const dialogs=all('dialog[open]'),expected=dialogs.filter(d=>d.classList.contains('flight-details-modal'));
+   if(expected.length>1||!expected.length&&dialogs.some(d=>!d.querySelector('idp-flight-segment-card'))){
+    const snapshots=dialogs.slice(0,4).map(d=>({kind:d.classList.contains('flight-details-modal')?'flight-details' as const:d.classList.contains('shopping-product-modal')?'shopping-product' as const:'other' as const,segmentHosts:d.querySelectorAll('idp-flight-segment-card').length,visibleSegmentNumbers:all('.segment-flight-number',d).length}));
+    const truncated=dialogs.length>4||snapshots.some(d=>d.segmentHosts>16||d.visibleSegmentNumbers>16);
+    layout={kind:'details',phase,action,rowIndex:idx,rowCount:total,truncated,dialogs:snapshots.map(d=>({...d,segmentHosts:Math.min(16,d.segmentHosts),visibleSegmentNumbers:Math.min(16,d.visibleSegmentNumbers)}))};
+    return error('details-modal-unsupported');
+   }
+   const dialog=expected[0];if(!dialog)return {state:'waiting',reason:'details-dialog-missing'};
    // Component hosts may use display:contents and have no box of their own.
    // Require visible flight/sequence fields, then validate every segment field.
    const hosts=[...dialog.querySelectorAll('idp-flight-segment-card')];
@@ -219,6 +263,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
    return {state:'details',segments};
   }
   const cabin=input.cabin;if(!cabin||!row.cabins.includes(cabin))return error('selection-unavailable');
+  if(!nativeCatalog[cabin].product)return error('unsupported-products');
   const cell=one(`#grid-row-${idx}-fare-cell-desktop-${cabin}`,element);if(!cell)return error('fare-cell-missing');
   const panelState=():DeltaFarePanelState=>{
    let truncated=false;const cap=(n:number)=>{if(n>32)truncated=true;return Math.min(n,32);};
@@ -273,7 +318,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
     const product=field('[data-testid="drawer-card-brand-name"]',card) as DeltaDomProduct;
     const money=one('[data-testid="drawer-footer-price-revenue-amount"]',card);
     if(field('[data-testid="drawer-card-sold-out"]',card)==='Sold Out'){if(money||one('[data-testid="drawer-card-select-button"]',card))reject('fare-drawer-card');return {product,available:false,amount:null,from:!oneWay};}
-    const button=one('[data-testid="drawer-card-select-button"]',card),code=Object.keys(products).find(k=>products[k]===product)!;
+    const button=one('[data-testid="drawer-card-select-button"]',card),code=Object.keys(products).find(k=>products[k as DeltaDomCabin]===product)!;
     if(!money||field('[data-testid="drawer-footer-price-revenue-label"]',card)!==(oneWay?'One-Way':'Round Trip From')||button?.id!==`drawer-select-cta-${code}`)reject('fare-drawer-card');
     return {product,available:true,amount:amount(text(money)),from:!oneWay};
    });
@@ -282,7 +327,7 @@ export function deltaDomSearchPage(action:DeltaDomPageAction,input:DeltaDomPageI
   if(action==='read-fares')return {state:'fares',fares};
   if(action==='select'){
    if(phase!=='outbound'||!input.product||!fares.some(f=>f.product===input.product&&f.available))return error('selection-unavailable');
-   const code=Object.keys(products).find(k=>products[k]===input.product)!;
+   const code=Object.keys(products).find(k=>products[k as DeltaDomCabin]===input.product)!;
    if(input.product.endsWith(' Basic')){
     const check=one('[data-testid="drawer-card-restriction-checkbox"]',element) as HTMLInputElement|null;
     if(!check||check.tagName!=='INPUT'||check.type!=='checkbox')return error('selection-unavailable');

@@ -1,0 +1,34 @@
+{
+  "manifest_version": 2,
+  "name": "Personal Assistant — Account Containers",
+  "version": "0.7.8",
+  "description": "Isolated airline accounts for the Personal Assistant tools.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "personal-assistant@local.invalid",
+      "strict_min_version": "155.0"
+    }
+  },
+  "permissions": [
+    "alarms",
+    "scripting",
+    "contextualIdentities",
+    "cookies",
+    "tabs",
+    "https://www.delta.com/*",
+    "https://signin.delta.com/*",
+    "https://www.united.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "scripts": [
+      "config.js",
+      "worker.js"
+    ],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_title": "Personal Assistant background connection"
+  },
+  "content_security_policy": "script-src 'self'; object-src 'self'; connect-src 'self' https://www.delta.com https://signin.delta.com https://www.united.com http://127.0.0.1:* ws://127.0.0.1:*"
+}

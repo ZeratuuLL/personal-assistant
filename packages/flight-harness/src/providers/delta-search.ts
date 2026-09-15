@@ -1,7 +1,7 @@
+import {readAccountConnection,readAccountBinding,accountHostOptions} from '../browser-transport.js';
 import {profiles,type ProfileStore} from '../profile.js';
-import {readExtensionBinding} from '../extension-binding.js';
 import {FlightError,IdentityRequiredError} from '../errors.js';
-import {readDeviceConnection,defaultStateRoot,type Connection} from '../../../browser-extension/src/install.js';
+import {type Connection} from '../../../browser-extension/src/install.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
 import {validDeltaQuery,validDeltaCapture,deltaCaptureMatches,type DeltaOffersCapture,type DeltaSearchQuery} from '../../../browser-extension/src/delta-search-protocol.js';
 import {mapExtensionTransport,requireVerifiedAccount} from './extension-session.js';
@@ -11,13 +11,13 @@ import {diagnosticStep} from '../diagnostics.js';
 export async function captureDeltaSearch(profile:string,query:DeltaSearchQuery,store:ProfileStore=profiles,dependencies:{connection?:()=>Connection;host?:typeof createAccountHost}={}):Promise<DeltaOffersCapture> {
  if(!validDeltaQuery(query))throw new FlightError('INVALID_INPUT');
  try{return await store.withLock('delta',profile,async directory=>{
-  const connection=(dependencies.connection??(()=>readDeviceConnection(defaultStateRoot())))();
-  const binding=readExtensionBinding(directory,'delta',profile,connection.extensionId);
+  const connection=(dependencies.connection??(()=>readAccountConnection(directory)))();
+  const binding=readAccountBinding(directory,'delta',profile,connection);
   if(!binding)throw new IdentityRequiredError();
   const controller=new AbortController(),cancel=()=>controller.abort();process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
   let host:Awaited<ReturnType<typeof createAccountHost>>|undefined;
   try{
-   host=await(dependencies.host??createAccountHost)(connection);await host.wait(controller.signal);
+   host=await(dependencies.host??createAccountHost)(connection,accountHostOptions(connection,'headed',controller.signal));await host.wait(controller.signal);
    const result=await host.run({action:'delta-search',source:'delta',profile,expected:{salt:binding.salt,identityDigest:binding.identityDigest},query},controller.signal,180000);
    if(result.status==='account-required'){requireVerifiedAccount(result.account);throw new FlightError('UNEXPECTED_RESPONSE');}
    if(result.status==='search-error'){diagnosticStep(`delta-search-${result.reason}`);throw new FlightError(result.reason==='browser-required'?'BROWSER_CONNECTION_REQUIRED':result.reason==='cancelled'?'LOGIN_CANCELLED':'UNEXPECTED_RESPONSE');}

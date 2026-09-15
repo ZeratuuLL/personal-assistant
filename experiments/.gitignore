@@ -1,0 +1,12 @@
+# Experiment scratch — runtime downloads, temp browser profiles, raw evidence.
+# Only source, fixtures, docs and finite result summaries are committed.
+.scratch/
+*.log
+*-profile/
+firefox/
+node_modules/
+
+node_modules/
+MIDPOINT.md
+firefox-ext/config.js
+firefox-nav-ext/config.js

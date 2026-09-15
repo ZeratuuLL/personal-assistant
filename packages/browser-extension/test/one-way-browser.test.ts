@@ -1,3 +1,4 @@
+import {deltaDomNativeCatalog} from '../src/delta-dom-search-protocol.js';
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {transform} from 'esbuild';import {chromium} from 'playwright-core';
@@ -71,7 +72,7 @@ test('serialized one-way page guards reject round-trip pages and return/purchase
   await page.route('**/*',r=>r.fulfill({contentType:'text/html',body:source==='delta'?(round?deltaDomFixturePage():deltaOneWayPage()):(round?unitedFixturePage():unitedOneWayPage())}));
   const url=source==='delta'?'https://www.delta.com/flightsearch/search-results':'https://www.united.com/en/us/fsr/choose-flights?f=SEA&t=SFO&d=2026-11-09&tt=1&tqp=R&px=1,0,0,0,0,0,0,0';
   const query={origin:'SEA',destination:'SFO',depart:'2026-11-09',returnDate:null,outboundFlight:null,outboundFare:null};
-  const call=(action:string,input:any)=>page.evaluate(({code,name,action,input})=>new Function(code+';return '+name+';')()(action,input),{code,name,action,input});
+  const call=(action:string,input:any)=>page.evaluate(({code,name,action,input,catalog})=>new Function(code+';return '+name+';')()(action,input,catalog),{catalog:deltaDomNativeCatalog,code,name,action,input});
   await page.goto(url);assert.equal((await call('select',{query,phase:'outbound'})).reason,'selection-unavailable');assert.equal((await call('state',{query,phase:'return'})).reason,'query-mismatch');
   round=true;await page.reload();assert.equal((await call(source==='delta'?'open-filter':'state',{query,phase:'outbound'})).state,'error');
   round=false;await page.reload();if(source==='delta'){await page.getByRole('tab',{name:'$USD',exact:true}).waitFor();await call('open-filter',{query,phase:'outbound'});}

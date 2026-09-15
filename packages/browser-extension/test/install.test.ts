@@ -9,7 +9,7 @@ function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'extension-install-test-'));
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
  fs.writeFileSync(path.join(bundle,'reload.html'),'<script src="reload.js"></script>');fs.writeFileSync(path.join(bundle,'reload.js'),'// reload fixture');
- fs.writeFileSync(path.join(bundle,'worker.js'),'// fixture');fs.writeFileSync(path.join(bundle,'manifest.json'),'{"manifest_version":3,"version":"0.4.0"}');
+ fs.writeFileSync(path.join(bundle,'worker.js'),'// fixture');fs.writeFileSync(path.join(bundle,'manifest.json'),'{"manifest_version":3,"name":"Personal Assistant — Browser","version":"0.4.0"}');
  return {root,bundle,setup:(target:string)=>install(target,undefined,undefined,bundle)};
 }
 async function legacy(root:string,bundle:string,profile:string){
@@ -39,11 +39,26 @@ test('one device setup serves all aliases; repeats and bundle updates preserve i
   assert.deepEqual(readDeviceConnection(first),state);
   const manifest=JSON.parse(fs.readFileSync(path.join(a.extension,'manifest.json'),'utf8'));
   assert.equal(manifest.key,state.publicKey);assert.equal(manifest.name,'Personal Assistant — Browser');
+  assert.equal(manifest.version,'0.4.0');
+  fs.writeFileSync(path.join(bundle,'manifest.json'),JSON.stringify({...manifest,name:'Personal Assistant — Hotels',version:'0.1.1'}));
+  assert.equal((await setup(first)).changed,true);
+  assert.deepEqual(readDeviceConnection(first),state);
+  const updated=JSON.parse(fs.readFileSync(path.join(a.extension,'manifest.json'),'utf8'));
+  assert.equal(updated.name,'Personal Assistant — Hotels');assert.equal(updated.version,'0.1.1');
+  assert.equal(updated.key,state.publicKey);
+  assert.match(fs.readFileSync(a.instructions,'utf8'),/Install Personal Assistant — Hotels once/);
+  assert.equal((await setup(first)).changed,false);
   const config=fs.readFileSync(path.join(a.extension,'config.js'),'utf8');
   assert.ok(!config.includes('profile'));assert.ok(!config.includes('source'));
   await setup(second);const other=readDeviceConnection(second);assert.notEqual(other.token,state.token);assert.notEqual(other.extensionId,state.extensionId);
   assert.ok(!JSON.stringify(a).includes(state.token));
   assert.equal(fs.statSync(path.join(first,'connection.json')).mode&0o777,0o600);
+  for(const name of [undefined, '', '   ']){
+   fs.writeFileSync(path.join(bundle,'manifest.json'),JSON.stringify({...manifest,name}));
+   await assert.rejects(setup(first),{code:'BRIDGE_BUILD_REQUIRED'});
+   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(a.extension,'manifest.json'),'utf8')),updated);
+   assert.deepEqual(readDeviceConnection(first),state);
+  }
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('one legacy installation migrates in place and preserves its connection without exposing secrets',async()=>{

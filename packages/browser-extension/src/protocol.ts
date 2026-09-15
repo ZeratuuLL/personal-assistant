@@ -1,11 +1,11 @@
-import {accountCapabilities} from './account-protocol.js';
+import {accountCapabilities,routedAccountRecoveryCapability} from './account-protocol.js';
 import { BridgeError } from './errors.js';
 // Connection schema 1 pins wire protocol 2; device schema 2 pins wire protocol 3.
 export const protocolVersion = 3;
 export const capabilities = ['delta-resources', 'delta-session-probe'] as const;
 export interface RequestContext { source: string; profile: string }
 export interface Binding { version: number; capabilities: readonly string[]; source?: string; profile?: string }
-export function binding(): Binding { return {version:protocolVersion, capabilities:[...capabilities,...accountCapabilities]}; }
+export function binding(): Binding { return {version:protocolVersion, capabilities:[...capabilities,...accountCapabilities,routedAccountRecoveryCapability]}; }
 export function legacyBinding(source: string, profile: string): Binding {
   requestContext(source,profile); return {version:2,source,profile,capabilities};
 }
