@@ -33,8 +33,8 @@ automatically. This README is for development, not ordinary user assistance.
 | Source | Access method | Observed support |
 | --- | --- | --- |
 | Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched November SEA–LAX outbound and selected-return choices live in 27 and 21 seconds. Currency and automatic password recovery need separate verification. |
-| Delta | Firefox container; automatic Chrome extension fallback; website parsing | Repaired Firefox retrieval passed 12/12 uncached calls, averaging 22.9 seconds. Routing is installed; new live acceptance stopped at Keychain access denial after the helper upgrade. |
-| United | Chrome extension; website parsing | Chrome is the selected default. Historical repeated measurement passed 15/15 Chrome calls; new live acceptance reached the same Keychain access denial. |
+| Delta | Firefox container; automatic Chrome extension fallback; website parsing | Repaired Firefox retrieval passed 12/12 uncached calls, averaging 22.9 seconds. Routing is installed; after renewed Keychain authorization, the latest ordinary search reached human verification. Chrome fallback acceptance remains pending. |
+| United | Chrome extension; website parsing | Chrome is the selected default. Historical repeated measurement passed 15/15 Chrome calls. Keychain access after the helper upgrade is now verified; renewed live retrieval acceptance remains pending. |
 | IHG | Separate hotel worktree, saved browser session | Hotel implementation is developed separately; this branch does not yet integrate its credential recovery. |
 | Marriott / Hilton | Planned | No hotel accessor implemented here. |
 
@@ -189,6 +189,10 @@ bundles were restored after measurement.
   no password was submitted. Acceptance now distinguishes those claims explicitly.
 - **Rebuilding the native Keychain helper** complicated access permissions. A stable
   signed helper with a separately replaceable signed worker preserves that identity.
+- **Interactive Keychain approval** succeeded while the next background read was
+  still denied. Authorization now checks access in a separate noninteractive helper
+  process before reporting success. Normal OS authorization restored background
+  access for Delta and United; that does not establish airline login success.
 
 Keep these observations current when a later fix changes the evidence. Detailed
 requirements and test results belong in the existing feature spec, not this overview.
@@ -257,4 +261,4 @@ continuation is optional. A working login fallback alone does not prove retrieva
   not establish the cause of earlier live failures.
 
 - **Delta Firefox navigation timing** let a read reach the previous document after a successful search or fare selection. A read-only results-readiness gate now waits for the expected results document before reading filters or fares. It never repeats the selection. A fresh consumer then completed 12/12 uncached one-way, initial and selected-return searches without human help or retries (mean 22.9s, range 17.7–30.9s). This supports the repair for those scenarios; it does not prove longer sessions.
-- **Cross-browser recovery** needs explicit route, cleanup and password-submission evidence. Legacy boolean results could not safely authorize another credential attempt. The installed route contract preserves account identity across independent browser proofs and stops on contradictory or missing evidence. A fresh consumer passed Alaska but reached Keychain access denial for Delta and United after the native helper upgrade. The misleading account-binding error was corrected; normal macOS authorization and live fallback acceptance remain pending.
+- **Cross-browser recovery** needs explicit route, cleanup and password-submission evidence. Legacy boolean results could not safely authorize another credential attempt. The installed route contract preserves account identity across independent browser proofs and stops on contradictory or missing evidence. A fresh consumer passed Alaska but reached Keychain access denial for Delta and United after the native helper upgrade. The misleading account-binding error was corrected and background Keychain access was subsequently verified; live fallback acceptance remains pending.

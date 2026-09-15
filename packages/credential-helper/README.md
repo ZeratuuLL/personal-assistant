@@ -88,7 +88,10 @@ recovery, then reads the item with the OS's normal Keychain authorization prompt
 permitted once. It prints only `enrolled` or a failure status; no value is
 exposed. The user controls any OS authorization; the helper does not edit ACLs or
 partition lists. Prompt-free access after native-upgrade authorization must be
-verified separately. Production `recover` stays non-interactive.
+verified separately. The flight wrapper `npm run flight -- auth authorize --source
+SOURCE --profile NAME` performs that separate `status --verify-access` process
+automatically and reports background authorization only if both calls succeed.
+Production `recover` stays non-interactive.
 
 ### Progress line for human verification
 

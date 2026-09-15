@@ -46,11 +46,12 @@ export class HelperOutput {
   }
 }
 export interface RecoveryPrompts {allowEnrollment?:boolean; onEnrollmentReady?:()=>void; onVerificationReady?:()=>void; onEvidence?:(events:RecoveryEvent[])=>void}
-export interface HelperInvocationOptions {route?:RecoveryRoute;signal?:AbortSignal;onOutcome?:(outcome:WorkerRecoveryOutcome)=>void}
+export interface HelperInvocationOptions {route?:RecoveryRoute;verifyAccess?:boolean;signal?:AbortSignal;onOutcome?:(outcome:WorkerRecoveryOutcome)=>void}
 export async function callCredentialHelper(operation:HelperOperation, source:SourceName, profile:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void,options:HelperInvocationOptions={}):Promise<HelperResult> {
   validateProfileName(profile);
   if(source!=='alaska' && source!=='delta' && source!=='united') throw new FlightError('KEYCHAIN_RECOVERY_UNAVAILABLE');
   if(options.route&&operation!=='recover')throw new FlightError('INVALID_INPUT');
+  if(options.verifyAccess!==undefined&&(operation!=='status'||typeof options.verifyAccess!=='boolean'))throw new FlightError('INVALID_INPUT');
   let routeArgs:string[];try{routeArgs=recoveryRouteArguments(source,options.route);}catch{throw new FlightError('INVALID_INPUT');}
   if(options.signal?.aborted)throw new FlightError('LOGIN_CANCELLED');
   const directory=profiles.require(source,profile);
@@ -59,7 +60,7 @@ export async function callCredentialHelper(operation:HelperOperation, source:Sou
   if(!file.isFile()||file.isSymbolicLink()||file.uid!==process.getuid?.()) throw new FlightError('KEYCHAIN_ACCESS_DENIED');
   return new Promise((resolve,reject)=>{
     const startedAfter=Date.now();
-    const child=spawn(helperExecutable,[operation,source,profile,...routeArgs],{
+    const child=spawn(helperExecutable,[operation,source,profile,...routeArgs,...(options.verifyAccess?['--verify-access']:[])],{
       stdio:['ignore','pipe','ignore'],
       env:{PATH:'/usr/bin:/bin',HOME:os.homedir(),LANG:'en_US.UTF-8',TMPDIR:os.tmpdir()},
     });
@@ -149,6 +150,8 @@ export async function authorizeCredentials(source:SourceName,profile:string):Pro
   diagnosticStep('credential-authorization');
   const result=await callCredentialHelper('authorize',source,profile);
   if(result!=='enrolled')fail(result);
+  const verified=await callCredentialHelper('status',source,profile,undefined,undefined,{verifyAccess:true});
+  if(verified!=='enrolled')fail(verified);
 }
 
 // The route coordinator consumes this receipt, never the legacy first-event

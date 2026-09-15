@@ -2428,3 +2428,41 @@ labelled, controlled Firefox handshake outage. The controlled pause is not a
 search deadline or a natural Firefox failure; the process is resumed by an
 independent watchdog and checked afterward. Chrome fallback and post-upgrade
 password recovery remain unproven until those requests finish successfully.
+
+#### B revision5 — verify reusable authorization
+
+Status: scoped CLI correction; native binaries and browser protocols stay unchanged.
+The first successful interactive authorization was followed by a fresh ordinary
+consumer: Alaska passed in15.95s; Delta failed in33.66s and United in18.28s with
+`KEYCHAIN_ACCESS_DENIED`. A separate noninteractive Delta access check also failed.
+Interactive permission therefore did not prove access for the next process; the
+user's exact first dialog choice is unknown. A second normal Delta authorization
+and a fresh noninteractive helper access check then both passed.
+
+`auth authorize` must verify reusable access itself: after interactive success,
+start a separate helper `status --verify-access` invocation before printing success.
+Only that second invocation's successful status establishes background access.
+Preserve denied, locked, cancelled and other typed failures; do not retry, enroll,
+submit provider credentials or edit Keychain ACLs. Allow the verify-access invocation
+option only for status, validated before spawning. Explain that the OS's optional
+Always Allow choice permits reuse, without assuming it was selected.
+
+Acceptance covers authorization success followed by noninteractive denial,
+both checks succeeding, first-step failure without a second invocation, invalid
+option/operation combinations before launch, and unchanged recovery invocations.
+Use focused subprocess fixtures for the CLI boundary and a live ordinary
+authorization followed by the documented search. No new native-helper build is
+needed, so installed helper/worker hashes and browser bundles remain unchanged.
+
+Implementation verification:75 focused tests passed without skips, including34
+new subprocess cases with isolated synthetic helper executables. The real CLI
+must observe two different helper PIDs, reject interactive success followed by
+background denial, preserve typed failures and keep recovery arguments unchanged.
+Typechecking and whitespace checks passed. These are regression fixtures; fresh
+live authorization-command acceptance and review of this correction are pending.
+
+Independent Claude Code review of preceding head
+6b655e85caacff83eee8c7fcf30bfdff941eb159 approved the access-denial classification
+fix with no blocking findings, provider errors or permission denials. Its later
+read-only diagnosis also agreed with the fresh-process authorization correction;
+that discussion is not a review of the final implementation.

@@ -21,12 +21,27 @@ npm run flight -- auth enroll --source SOURCE --profile NAME
 
 Keep the process handle until completion. Enrolling updates only that source/profile
 entry and does not log into the website. Reuse already enrolled credentials.
-For Alaska, `auth setup` combines enrollment if missing with account verification.
-The other airlines’ normal login does not open enrollment.
+For all three airlines, `auth setup` combines enrollment if missing with account
+verification. Ordinary search does not open credential enrollment.
+
+After a deliberate native-helper upgrade or a reported `KEYCHAIN_ACCESS_DENIED`,
+use the normal maintenance command for the affected source/profile:
+
+```bash
+npm run flight -- auth authorize --source SOURCE --profile NAME
+```
+
+The tool permits the normal macOS authorization dialog, then verifies access in a
+separate noninteractive helper process. If the OS offers Always Allow, the user
+can select it for future background access. A one-time approval may fail the
+second check; relay that failure rather than claiming setup is complete or
+re-enrolling. A successful command verifies credential access, not provider login.
+Keep the process handle until it exits. No credential value is printed.
 
 A normal login request verifies a reusable session, then attempts saved credentials
 once if recovery is needed, followed by a separate account check. Alaska uses its
-managed browser; Delta and United use the shared extension. Delta also permits this
+managed browser; Delta uses Firefox with Chrome fallback and United uses Chrome.
+Delta also permits this
 one attempt from its recognized homepage login entry when the existing session
 cannot be verified. Generic unknown pages and network failures are not sign-out.
 Only the verified provider identity can establish or match the selected alias.
@@ -51,7 +66,7 @@ Delta/United require an existing binding. A missing binding needs secure initial
 - Method evidence matters: session reuse does not prove password acceptance, and a
   password form action does not prove a network submission or successful login.
 
-Live status: Delta credential login and an immediate check succeeded once, but
-later reuse failed. United reached verification; live completion is unverified.
-Controlled tests cover account switching and human verification. Delta and United
-flight extraction remains `SEARCH_NOT_IMPLEMENTED`; login success does not change it.
+Live flight retrieval and human-login continuation have passed for all three
+airlines in earlier runs. Session lifetimes remain limited; renewed route and
+credential-recovery acceptance is tracked in the source descriptions in
+[SKILL.md](../SKILL.md). Multi-account switching remains unverified live.

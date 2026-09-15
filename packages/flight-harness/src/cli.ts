@@ -71,9 +71,9 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights, 
       case "auth-authorize": {
         const logPath = startDiagnosticLog(context);
         if (logPath) console.log("Authorization diagnostics: " + logPath);
-        console.log("Requesting macOS authorization for the updated credential helper. Any OS verification stays in the macOS dialog.");
+        console.log("Requesting macOS authorization for the updated credential helper. If the OS offers Always Allow, choose it to permit future background access. Any OS verification stays in the macOS dialog.");
         await authorizeCredentials(command.source, command.profile);
-        console.log("Helper access to the enrolled Keychain credential is verified. Provider login has not been checked.");
+        console.log("Background helper access to the enrolled Keychain credential is verified. Provider login has not been checked.");
         break;
       }
       case "auth-check": await core.checkAuthentication(command.source, command.profile); console.log(`${command.source} profile '${command.profile}' is authenticated.`); break;
