@@ -119,9 +119,9 @@ candidates under the existing caps. Low-priority complete records may be omitted
 to meet the byte limit; absence from these bounded samples does not prove absence
 from the page.
 
-The installed Hotels bundle must support discovery implementation revision 3
-(Hotels 0.1.20); the action and result schema remain v2. Legacy v1 callers keep
-the original homepage entry. See plan revision `3.5-provider-entry-r3.3`. The host checks that support
+The installed Hotels bundle must support discovery implementation revision 4
+(Hotels 0.1.21); the action and result schema remain v2. Legacy v1 callers keep
+the original homepage entry. See plan revision `3.5-resource-evidence-r3.4`. The host checks that support
 before opening a tab and returns an update error for older bundles. The global
 protocol 11 handshake and v1 discovery route remain available for existing callers;
 account and credential recovery do not use the new negotiation. Marriott and Hyatt access is
@@ -143,3 +143,12 @@ npm run build:hotel-browser-extension
 HOTEL_DISCOVERY_BROWSER_TEST=1 node --import tsx --test \
   packages/browser-extension/test/hotel-discovery-packaged.test.ts
 ```
+
+
+Hyatt's current developer inspection also supplements DOM script URLs from the
+page's Resource Timing buffer. It reads only names, applying the same public
+static URL filter and combined24-script cap. It performs no fetch or timing/body
+read. An unavailable/oversized buffer contributes nothing, preserving DOM
+metadata. This is a bounded, possibly incomplete asset sample; it establishes
+neither a cached file nor a working search. See `3.5-resource-evidence-r3.4` in the
+multi-hotel plan for the single-read stopping rule and remaining acceptance.

@@ -243,6 +243,24 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    }
   }
   evidence.links=links.map(({label,path})=>({label,path}));
+  if(source==='hyatt'){
+   // Resource names can reveal already-loaded modules absent from DOM scripts.
+   // No fetch, timing/property dump or observer; reuse the literal static filter.
+   const supplemental:string[]=[];
+   try{
+    const resources=performance.getEntriesByType('resource');
+    if(Array.isArray(resources)&&resources.length<=2048){
+     for(const resource of resources){
+      const name=resource.name,url=typeof name==='string'?publicUrl(name,true):null;
+      if(url&&evidence.scripts.length+supplemental.length<24&&!evidence.scripts.includes(url)&&!supplemental.includes(url))supplemental.push(url);
+     }
+    }
+    evidence.scripts.push(...supplemental);
+   }catch{
+    // A supplementary source failure must not erase valid DOM evidence. Partial
+    // additions are discarded because the append occurs only after enumeration.
+   }
+  }
   // ISOLATED usually has no page __ENV. Never cross into MAIN, invoke a root
   // accessor, or inspect configuration values/hydration bodies to fill that gap.
   const environment=Object.getOwnPropertyDescriptor(globalThis,'__ENV');

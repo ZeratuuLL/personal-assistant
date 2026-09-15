@@ -97,7 +97,7 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
   URL,TextEncoder,ShadowRoot:FixtureShadowRoot,fetch:blocked,XMLHttpRequest:blocked,setTimeout:blocked,
   getComputedStyle:(element:FixtureElement)=>({display:element.shown?element.display:'none',visibility:element.visibility,opacity:element.opacity}),
  });
- vm.runInContext(`getterCalls=0;
+ vm.runInContext(`getterCalls=0;performance={getEntriesByType:()=>[]};
  for(const key of ['localStorage','sessionStorage','authClient'])Object.defineProperty(globalThis,key,{get(){throw Error('No private globals');}});
  ${options.setup??''}`,context);
  const result=copy(vm.runInContext('('+(options.legacy?legacySource:source)+')('+JSON.stringify(provider)+')',context) as HotelEntryPageResult);
@@ -559,4 +559,48 @@ test('the retained v1 collector preserves its original serialized shape and sele
  assert.deepEqual(result.evidence?.controls,[{tag:'input',type:'text',name:'destination',id:null,role:null,testId:null,label:'Destination'}]);
  assert.equal(Object.hasOwn(result.evidence!.controls[0]!,'relevance'),false);
  assert.equal(result.evidence?.layout?.nativeControls,4);assert.equal(result.evidence?.layout?.authExcludedControls,1);
+});
+
+test('Hyatt supplements DOM scripts with filtered resource names and reads no other properties',()=>{
+ const base='https://www.hyatt.com/assets/';
+ const result=invoke([el('script',{src:base+'entry.js'})],{provider:'hyatt',setup:`
+ performance={getEntriesByType(type){if(type!=='resource')throw Error('Wrong type');return [
+  {name:'${base}entry.js'},
+  {name:'${base}search.js',get initiatorType(){getterCalls++;throw Error('No initiator');},get duration(){getterCalls++;throw Error('No timing');},get responseStatus(){getterCalls++;throw Error('No status');},get body(){getterCalls++;throw Error('No body');}},
+  {name:'${base}search.js'},
+  ...['https://other.example/assets/code.js','${base}code.js?token=PRIVATE_SYNTHETIC_VALUE','${base}code.js#private','${base}person@example.com.js','${base}account/code.js','${base}eyJabcdefghijklmno0123456789.js','${base}file.json','https://www.hyatt.com/api/code.js','https://user:password@www.hyatt.com/assets/code.js'].map(name=>({name})),
+  {name:42}
+ ];}};`});
+ assert.deepEqual(result.evidence?.scripts,[base+'entry.js',base+'search.js']);
+});
+
+test('resource enumeration preserves DOM evidence on oversize, failure or malformed results',()=>{
+ const base='https://www.hyatt.com/assets/';
+ for(const expression of [
+  `(()=>{throw Error('Unavailable');})()`,
+  `[...Array(2049)].map(()=>({get name(){getterCalls++;throw Error('Must not inspect oversized buffer');}}))`,
+  `[{name:'${base}partial.js'},{get name(){throw Error('Late resource failure');}}]`,
+  `null`,
+ ]){
+  const result=invoke([el('script',{src:base+'entry.js'}),el('input',{name:'destination'})],{provider:'hyatt',setup:`performance={getEntriesByType:()=>${expression}};`});
+  assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,1);
+  assert.deepEqual(result.evidence?.scripts,[base+'entry.js']);
+ }
+});
+
+test('resource additions obey combined cap and complete-record byte eviction',()=>{
+ const base='https://www.hyatt.com/assets/';
+ let result=invoke([el('script',{src:base+'entry.js'})],{provider:'hyatt',setup:`performance={getEntriesByType:()=>Array.from({length:40},(_,i)=>({name:'${base}chunk-'+i+'.js'}))};`});
+ assert.equal(result.evidence?.scripts.length,24);assert.equal(result.evidence?.scripts[0],base+'entry.js');assert.equal(result.evidence?.scripts[23],base+'chunk-22.js');
+ result=invoke([el('script',{src:base+'entry.js'}),...Array.from({length:40},()=>el('input',{name:'destination','aria-label':'x'.repeat(120)}))],{provider:'hyatt',setup:`performance={getEntriesByType:()=>Array.from({length:24},(_,i)=>({name:'${base}'+('a'.repeat(940))+'-'+i+'.js'}))};`});
+ assert.equal(result.state,'ready');assert.ok(result.evidence!.scripts.length>1&&result.evidence!.scripts.length<24);
+ assert.ok(new TextEncoder().encode(JSON.stringify(result.evidence)).byteLength<=23*1024);
+ assert.equal(result.evidence?.scripts[0],base+'entry.js');assert.ok(result.evidence?.scripts.every(url=>url.endsWith('.js')));
+});
+
+test('Marriott, legacy Hyatt and refusals do not access resource timing',()=>{
+ const setup=`Object.defineProperty(globalThis,'performance',{get(){getterCalls++;throw Error('No resource access');}});`;
+ assert.equal(invoke([],{setup}).state,'ready');
+ assert.equal(invoke([],{provider:'hyatt',legacy:true,setup}).state,'ready');
+ assert.equal(invoke([el('h1',{},'Access Denied')],{provider:'hyatt',setup}).state,'access-denied');
 });
