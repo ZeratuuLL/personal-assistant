@@ -41,8 +41,9 @@ or its own freshly opened, completed human-login fallback.
 - `delta` — Delta Air Lines. Cash one-way and round-trip searches for one adult.
   The repaired Firefox path passed 12 fresh uncached one-way, initial and selected-
   return searches without human help or consumer retries, averaging 22.9 seconds.
-  Chrome is its automatic fallback. The new fallback route still needs live
-  acceptance; preserve reported errors rather than improvising browser operations.
+  Chrome is its automatic fallback. Controlled Firefox outages verified live
+  Chrome saved-password recovery without human help and subsequent session reuse.
+  Preserve reported errors rather than improvising browser operations.
   Initial round-trip prices are starting-from quotes; choose an outbound flight
   and fare for priced return choices. Multi-account switching remains unverified live.
 - `united` — United Airlines. Uses the shared extension with exact account

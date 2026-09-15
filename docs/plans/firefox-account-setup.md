@@ -2031,7 +2031,8 @@ successor is identified separately in the PR description.
 
 ### P1r9 — Delta stability and airline-owned routes
 
-Status: active. The user now chooses Alaska's existing headless accessor, Firefox
+Status: implemented; live acceptance complete. The user chooses Alaska's existing
+headless accessor, Firefox
 as Delta's primary with Chrome fallback, and Chrome for United. This supersedes
 the earlier experiment's recommendation to leave both airlines on Chrome. The
 historical measurements remain unchanged; a Chrome rescue cannot count as Firefox
@@ -2489,8 +2490,55 @@ retry or human help. DL351 outbound with DL673, DL359 or DL440 return each quote
 USD897 per adult for Main Classic, full round-trip price. These two current-routing
 calls are separate from the earlier12-call A2 cohort; do not pool their averages.
 
-United's unchanged ordinary SEA–SFO request has emitted genuine human-verification
-readiness and remains pending. Three-source recommendation coverage, controlled
+At this checkpoint, United's unchanged ordinary SEA–SFO request had emitted genuine
+human-verification readiness and was still pending. Three-source recommendation coverage, controlled
 Chrome session rescue and Chrome credential rescue with Firefox unavailable are
 still open. The prepared outage check must wait for current native operations to
 finish; no fallback result has been claimed from the preparation or fixture tests.
+
+#### B revision5 — completed routed retrieval and fallback acceptance
+
+The prior United human-verification request ended with VERIFICATION_REQUIRED after
+942.349s including its human wait; the page had already closed when the user returned.
+A fresh documented manual login opened a new page and detected authentication
+without requiring a chat completion signal. The same skill-only consumer then
+repeated its ordinary SEA–SFO April 13, 2027 search once: exit 0 in 92.836s, nine live
+nonstop Economy Standard options at USD 129, without another human request.
+
+The consumer's five recommendations cover all three sources: United UA737
+09:02–11:20, UA1129 11:44–13:53 and UA677 17:30–19:43 at USD 129; Alaska AS1463
+15:44–17:56 Main amount 173.74 with currency unverified; Delta DL1412 09:50–12:12
+Main Classic USD 197. Prices are per adult, one-way; times are airport-local.
+Captures span 23:51 UTC September 14 to 03:09 UTC September 15. Every underlying call
+fetched live; these are representative source-covering choices, not a simultaneous
+or guaranteed global cheapest-five comparison. Basic/Saver products were excluded
+from recommendations by their exact names, not by claiming that the coarse cabin
+comparison is a strict no-Basic output filter.
+
+Two separately labelled controlled Firefox handshake outages then exercised the
+unmodified ordinary Delta tool with forced refresh: SEA–SFO April 20, 2027, one adult,
+nonstop, Main, departures 18:00–23:59. An independently armed watchdog resumed only
+the verified managed Firefox process after 50s. Both commands returned live DL2635,
+SEA 21:25–SFO 23:41, Main Classic USD 197 per person one-way. Neither requested human
+help. These outages are deliberate fallback tests, not natural Firefox failures,
+Firefox stability passes or representative search-latency measurements.
+
+| Controlled fallback case | Total command seconds | Actual route evidence |
+| --- | ---: | --- |
+| Chrome credential recovery | 151.389 | Firefox unavailable 35.167s; Chrome session required 22.184s; Chrome recovery 38.676s with validated-v2 acknowledged password submission, no human action and verified account; live Chrome retrieval 54.070s. |
+| Chrome session reuse | 121.586 | Firefox unavailable, then live Chrome session retrieval 84.704s; no recovery or password call. |
+
+Both tests confirmed owned-command exit, a fresh Firefox hello afterward, unchanged
+protected profile/binding/configuration metadata and positive route cleanup.
+Thus current live gates now cover healthy Firefox, Chrome session rescue, Chrome
+saved-credential rescue with Firefox unavailable, and actual human continuation.
+The 12/12 A2 stability cohort and the two newer routed round-trip calls remain
+separate. The latest source code is unchanged from 6a9f308; this checkpoint updates
+evidence only. PR8 records the final commit-specific independent review verdict.
+
+Remaining limits: longer Delta/United session lifetime was not demonstrated; a
+provider can require human verification again. Multiple real accounts were not
+available for live switching tests; account conflict/isolation remains regression
+coverage. Alaska currency is unverified. Firefox installation packaging remains
+deferred; Delta/United retain their documented one-adult cash and supported-fare
+constraints. These limits are not converted into successful live claims.
