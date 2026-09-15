@@ -17,7 +17,7 @@ export function hiltonResult(query:HotelQuery,raw:HiltonPriceResult,criteria:Sea
  const hotels:HotelOption[]=raw.hotels.map(h=>{
   const hotel:HotelOption={code:h.code,name:h.name,brand:h.brand,address:h.address,currency:query.currency,availability:h.prices.quotes.length?'OPEN':'UNVERIFIED',priceBasis:'unverified',
    roomLink:hiltonBookingURL(h.code,raw.query),scanned:true,roomsCapturedAt:new Date(raw.observedAt).toISOString(),roomsCached:cached,
-   roomsCoverage:'One native room type per attempted rate strategy; returned selections cover the requested rooms and nights. Other room types and mixed-payment splits were not exhaustively checked.'};
+   roomsCoverage:'One native room type per attempted rate strategy; returned selections cover the requested rooms and nights. Other room types, mixed-payment room allocations and splits were not exhaustively checked.'};
   hotel.offers=normalizeHiltonNativeOffers(query,hotel,h.prices,criteria);
   hotel.paymentCoverage=hiltonNativePaymentCoverage(query,h.prices);
   if(!h.prices.quotes.length&&!['complete','unavailable'].includes(h.prices.status))hotel.roomsError=h.prices.status+' at '+h.prices.phase;
@@ -52,7 +52,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   const {connection,binding}=bound;
   const {source,profile,...q}=query;
   const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v1',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,scanLimit:criteria.scanLimit??3,name:criteria.name??null,brand:criteria.brand??null};
-  const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([2,bindingIdentity,request])).digest('hex');
+  const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([3,bindingIdentity,request])).digest('hex');
   const file=path.join(directory,'.hotel-cache','hilton-native',key+'.json');
   let cached:HiltonPriceResult|undefined;
   if(!criteria.refresh&&!recovery){

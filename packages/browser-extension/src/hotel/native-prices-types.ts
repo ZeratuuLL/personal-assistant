@@ -38,7 +38,7 @@ export interface HiltonNativePriceQuote {
  cash:{currency:string;totalMinor:number;totalMajor:number;currencyExponent:number;taxes:number|null;serviceCharges:number|null;mandatoryFees:'verified'|'unverified';serviceChargeDetails:{description:string;amount:number}[]};
  points:number;
  cancellation:{refundable:boolean|null;descriptions:string[]};
- mixed?:{mechanism:'hilton-points-and-money';splitCoverage:'one-of-multiple'};
+ mixed?:{mechanism:'hilton-points-and-money';splitCoverage:'one-of-multiple';roomAllocations:('points-and-money'|'cash')[]};
 }
 export interface HiltonNativePriceResult {
  status:HiltonNativePriceStatus;
@@ -122,7 +122,7 @@ export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativ
   if(!object(cancel)||!exact(cancel,['refundable','descriptions'])||![true,false,null].includes(cancel.refundable as boolean|null)||!Array.isArray(cancel.descriptions)||cancel.descriptions.length>20||!cancel.descriptions.every(d=>text(d,512)))return false;
   if(q.strategy==='cash-refundable'&&cancel.refundable!==true||q.strategy==='cash-nonrefundable'&&cancel.refundable!==false)return false;
   if(q.payment==='cash_points'){
-   if(!object(q.mixed)||!exact(q.mixed,['mechanism','splitCoverage'])||q.mixed.mechanism!=='hilton-points-and-money'||q.mixed.splitCoverage!=='one-of-multiple')return false;
+   if(!object(q.mixed)||!exact(q.mixed,['mechanism','splitCoverage','roomAllocations'])||q.mixed.mechanism!=='hilton-points-and-money'||q.mixed.splitCoverage!=='one-of-multiple'||!Array.isArray(q.mixed.roomAllocations)||q.mixed.roomAllocations.length!==q.rooms.length||!Array.from(q.mixed.roomAllocations).every(a=>a==='points-and-money'||a==='cash')||!q.mixed.roomAllocations.includes('points-and-money'))return false;
   }else if(Object.hasOwn(q,'mixed'))return false;
   if(!value.coverage.some(e=>object(e)&&e.strategy===q.strategy&&e.status==='quoted'))return false;
   if(expected&&(q.ctyhocn!==expected.ctyhocn||q.checkIn!==expected.checkIn||q.checkOut!==expected.checkOut||c.currency!==expected.currency||JSON.stringify(q.occupancy)!==JSON.stringify(expected.occupancy)||!expected.payments.includes(q.payment as HiltonNativePayment)))return false;

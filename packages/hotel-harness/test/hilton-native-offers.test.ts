@@ -15,7 +15,7 @@ function quote(payment:HiltonNativePriceQuote['payment']='cash'):HiltonNativePri
   rooms:[{roomTypeCode:'KING',roomTypeName:'King room',ratePlanCode:payment==='cash'?'FLEX':'REWARD',ratePlanName:payment==='cash'?'Room-only flexible':'Standard room reward',adults:2,childAges:[]}],
   cash:{currency:'USD',totalMinor:cash,totalMajor:cash/100,currencyExponent:2,taxes:10,serviceCharges:2,mandatoryFees:'verified',serviceChargeDetails:[{description:'Destination service charge',amount:2}]},
   points:payment==='cash'?0:payment==='points'?90000:60000,cancellation:{refundable:true,descriptions:['Refundable under the selected stay guarantee.']},
-  ...(payment==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const}}:{})};
+  ...(payment==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const,roomAllocations:['points-and-money' as const]}}:{})};
 }
 function result(quotes:HiltonNativePriceQuote[]=[quote()],q:HotelQuery=query):HiltonNativePriceResult {
  const rows:HiltonNativePriceResult['coverage']=[{strategy:'cash-refundable',status:quotes.some(q=>q.strategy==='cash-refundable')?'quoted':'unavailable'},
@@ -129,6 +129,18 @@ test('Hilton Points & Money preserves both amounts and selected cancellation wit
  native.cash.mandatoryFees='unverified';const unknown=normalize(native,{budgets:{cash:{max:1000}}});assert.equal(unknown.eligibility,'budget-unverified');assert.match(renderOffer(unknown),/cash component as quoted; final total unverified/);
 });
 
+test('mixed room allocation is explicit in normal offer and payment-coverage prose',()=>{
+ const native=quote('cash_points');native.occupancy.push({adults:1,childAges:[]});native.rooms.push({...structuredClone(native.rooms[0]!),ratePlanCode:'RETAIL',ratePlanName:'Retail room rate',adults:1});native.mixed!.roomAllocations.push('cash');
+ const q={...query,occupancy:structuredClone(native.occupancy)},offer=normalize(native,{},q),output=renderOffer(offer),coverage=hiltonNativePaymentCoverage(q,result([native],q));
+ assert.match(output,/1 room Points & Money plus 1 room cash; one allocation checked, others untested/);
+ assert.match(coverage.cash_points.detail!,/1 room Points & Money plus 1 room cash/);assert.match(coverage.cash_points.detail!,/other allocations and splits were not checked/);
+ assert.equal(offer.points?.amount,60000);assert.equal(offer.cash?.amount,87.5);assert.doesNotMatch(output,/per.room points|30,000/);
+ native.mixed!.roomAllocations=['points-and-money','points-and-money'];assert.match(renderOffer(normalize(native,{},q)),/2 rooms Points & Money; one allocation checked, others untested/);
+ for(const edit of [(m:any)=>delete m.roomAllocations,(m:any)=>m.roomAllocations=['points-and-money'],(m:any)=>m.roomAllocations=['cash','cash'],(m:any)=>m.roomAllocations=['points-and-money','invalid']]){
+  const bad=structuredClone(native);edit(bad.mixed);assert.throws(()=>normalize(bad,{},q),{code:'SITE_CHANGED'});
+ }
+});
+
 test('refundable and nonrefundable strategies retain final cancellation or unknown independently',()=>{
  const refundable=quote(),advance=quote();advance.strategy='cash-nonrefundable';advance.rooms[0]!.ratePlanCode='ADVANCE';advance.rooms[0]!.ratePlanName='Room-only advance';advance.cancellation={refundable:false,descriptions:['Selected advance terms.']};
  const offers=normalizeHiltonNativeOffers(query,hotel,result([refundable,advance]));assert.deepEqual(offers.map(offer=>offer.cancellation.refundable),[true,false]);assert.notEqual(offers[0]?.id,offers[1]?.id);
@@ -165,7 +177,7 @@ test('native payment coverage keeps bounded availability, unknown, unsupported a
  const unknown=result([]);unknown.status='partial';for(const row of unknown.coverage)if(row.strategy==='cash-nonrefundable'||row.strategy==='cash_points')row.status='unverified';
  assert.equal(hiltonNativePaymentCoverage(query,unknown).cash.status,'unverified');assert.equal(hiltonNativePaymentCoverage(query,unknown).cash_points.status,'unverified');
  const phantom=result([]);phantom.coverage.find(row=>row.strategy==='points')!.status='quoted';assert.throws(()=>hiltonNativePaymentCoverage(query,phantom),{code:'SITE_CHANGED'},'quoted coverage without a quote violates the shared boundary');
- const all=hiltonNativePaymentCoverage(query,result([quote(),quote('points'),quote('cash_points')]));assert.deepEqual(Object.values(all).map(row=>row.status),['available','available','available']);assert.match(all.cash_points.detail??'',/One native Points & Money split.*other splits were not checked/);
+ const all=hiltonNativePaymentCoverage(query,result([quote(),quote('points'),quote('cash_points')]));assert.deepEqual(Object.values(all).map(row=>row.status),['available','available','available']);assert.match(all.cash_points.detail??'',/One native Points & Money allocation.*other allocations and splits were not checked/);
  const cashQuery:HotelQuery={...query,payments:['cash']};const onlyCash=hiltonNativePaymentCoverage(cashQuery,result([quote()],cashQuery));assert.equal(onlyCash.points.status,'not-requested');assert.equal(onlyCash.cash_points.status,'not-requested');
  const timed=result([quote()]);timed.status='timeout';const timedCoverage=hiltonNativePaymentCoverage(query,timed);assert.equal(timedCoverage.cash.status,'available');assert.equal(timedCoverage.cash.failureCount,1);assert.equal(timedCoverage.points.status,'error');assert.match(timedCoverage.cash.detail??'',/timeout; coverage is incomplete/);
 });

@@ -163,10 +163,24 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
    finally{clearTimeout(timer);controller.abort();}
   };
   const specialRates=(award:boolean)=>({hhonors:award});
-  type Selection={roomTypeCode:string;ratePlanCode:string;roomTypeName:string;ratePlanName:string;adults:number;childAges:number[];pamIncrementIndex:number|null;candidateRefundable:boolean|null;awardPoints:number|null;redemptionType:string|null;expectedPoints:number|null};
+  type Selection={roomTypeCode:string;ratePlanCode:string;roomTypeName:string;ratePlanName:string;adults:number;childAges:number[];pamIncrementIndex:number|null;candidateRefundable:boolean|null;awardPoints:number|null;redemptionType:string|null;expectedPoints:number|null;allocation:'points-and-money'|'cash';retailCodes:string[];retailOverflow:boolean};
   const tuple=(r:Selection,payment:boolean)=>({numAdults:r.adults,numChildren:r.childAges.length,ratePlanCode:r.ratePlanCode,roomTypeCode:r.roomTypeCode,adjoiningRoom:false,addOns:null,...payment?{pamIncrementIndex:r.pamIncrementIndex,childAges:null}:{}});
   const variables=(room:number,selected:Selection[],award:boolean)=>({arrivalDate:input.checkIn,departureDate:input.checkOut,ctyhocn:input.ctyhocn,language:'en',numAdults:input.occupancy[room]!.adults,numChildren:0,numRooms:input.occupancy.length,displayCurrency:input.currency,guestId,specialRates:specialRates(award),cacheId,knownGuest:true,modifyingReservation:false,childAges:null,adjoiningRoomStay:false,...input.occupancy.length>1?{selectedRoomRateCodes:selected.map(r=>tuple(r,false))}:{}});
   const retail=(r:Record<string,any>)=>obj(r.ratePlan)?.confidentialRates===false&&(r.ratePlan.specialRateType===null||r.ratePlan.specialRateType===undefined||r.ratePlan.specialRateType==='');
+  const noRedemption=(v:unknown)=>v===undefined||v===null||v==='';
+  const cashLeg=(r:Record<string,any>)=>r.totalCostPoints===0&&noRedemption(obj(r.ratePlan)?.redemptionType)&&num(r.amountBeforeTax)&&r.amountBeforeTax>0&&retail(r);
+  const retailProvenance=(room:Record<string,any>,roomTypeCode:string):{retailCodes:string[];retailOverflow:boolean}=>{
+   const codes=new Set<string>();
+   if(Array.isArray(room.roomOnlyRates))for(const value of room.roomOnlyRates){
+    const parent=obj(value);if(!parent)continue;
+    for(const r of [parent,obj(parent.hhonorsDiscountRate)]){
+     if(!r||!code(r.ratePlanCode)||obj(r.ratePlan)?.ratePlanCode!==r.ratePlanCode||r.roomTypeCode!==roomTypeCode||!publicText(r.ratePlan.ratePlanName,180)||!retail(r))continue;
+     if(!codes.has(r.ratePlanCode)&&codes.size===128)return {retailCodes:[],retailOverflow:true};
+     codes.add(r.ratePlanCode);
+    }
+   }
+   return {retailCodes:[...codes].sort(),retailOverflow:false};
+  };
   const refundable=(g:unknown):boolean|null=>{const v=obj(g);if(!v)return null;if(v.nonRefundable===true||v.isAfterCxlDeadline===true)return false;return v.nonRefundable===false&&v.isAfterCxlDeadline===false?true:null;};
   const payment=async(selected:Selection[],award:boolean)=>request(paymentQuery,'getShopPaymentOptions',{arrivalDate:input.checkIn,departureDate:input.checkOut,ctyhocn:input.ctyhocn,language:'en',guestId,specialRates:specialRates(award),cacheId,selectedRoomRateCodes:selected.map(r=>tuple(r,true)),numAdults:selected[0]!.adults,numRooms:input.occupancy.length,isAddOnsQtySelectorEnabled:false,displayInCurrencyCode:input.currency});
   const rejectStrategy=(strategy:HiltonNativePriceStrategy,validationReason:HiltonNativeValidationReason,validationEvidence?:HiltonNativeValidationEvidence):null=>{const entry=coverage.find(c=>c.strategy===strategy);if(entry){entry.validationReason=validationReason;delete entry.validationEvidence;if(validationEvidence!==undefined)entry.validationEvidence=validationEvidence;}return null;};
@@ -212,10 +226,13 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
    if(!cash){
     let points=0;
     for(let i=0;i<matched.length;i++){const r=matched[i]!,s=selected[i]!;
-     if(!s.redemptionType||publicText(r.ratePlan.redemptionType,96)!==s.redemptionType||!int(r.totalCostPoints,1)||s.expectedPoints!==null&&r.totalCostPoints!==s.expectedPoints)return reject('points-total');
+     if(strategy==='cash_points'&&s.allocation==='cash'){
+      if(!cashLeg(r))return reject('payment-amounts');
+     }else if(!s.redemptionType||publicText(r.ratePlan.redemptionType,96)!==s.redemptionType||!int(r.totalCostPoints,1)||s.expectedPoints!==null&&r.totalCostPoints!==s.expectedPoints)return reject('points-total');
      points+=r.totalCostPoints;if(!int(points))return reject('points-total');
     }
     if(points!==totals.totalCostPoints)return reject('points-total');
+    if(strategy==='cash_points'&&!selected.some(s=>s.allocation==='points-and-money'))return reject('payment-amounts');
    }
    const descriptions:string[]=[];const addText=(value:unknown)=>{if(value===null||value===undefined||value==='')return true;const s=publicText(value);if(!s)return false;if(!descriptions.includes(s))descriptions.push(s);return descriptions.length<=20;};
    if(!addText(options.bookGuarantee?.cxlPolicyDesc)||!addText(options.bookGuarantee?.guarPolicyDesc))return reject('policy-text');
@@ -231,11 +248,11 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
    const fees='unverified' as const; // Native fee-period frequency is not selected; never infer its scope.
    const rooms:HiltonNativePriceQuote['rooms']=[];
    for(let i=0;i<selected.length;i++){const s=selected[i]!,r=matched[i]!,roomTypeName=publicText(r.roomType.roomTypeName,180),ratePlanName=publicText(r.ratePlan.ratePlanName,180);if(!roomTypeName||!ratePlanName)return reject('room-name');rooms.push({roomTypeCode:s.roomTypeCode,ratePlanCode:s.ratePlanCode,roomTypeName,ratePlanName,adults:s.adults,childAges:[...s.childAges]});}
-   return {payment:cash?'cash':strategy==='points'?'points':'cash_points',strategy,ctyhocn:input.ctyhocn,checkIn:input.checkIn,checkOut:input.checkOut,occupancy:input.occupancy.map(r=>({adults:r.adults,childAges:[...r.childAges]})),scope:'all_rooms_stay',rooms,cash:{currency:input.currency,totalMinor:totals.totalAmountAfterTaxInMinorUnits,totalMajor:totals.totalAmountAfterTaxInMinorUnits/10**exponent,currencyExponent:exponent,taxes,serviceCharges:charges,mandatoryFees:fees,serviceChargeDetails:details},points:totals.totalCostPoints,cancellation:{refundable:ref,descriptions},...strategy==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const}}:{}};
+   return {payment:cash?'cash':strategy==='points'?'points':'cash_points',strategy,ctyhocn:input.ctyhocn,checkIn:input.checkIn,checkOut:input.checkOut,occupancy:input.occupancy.map(r=>({adults:r.adults,childAges:[...r.childAges]})),scope:'all_rooms_stay',rooms,cash:{currency:input.currency,totalMinor:totals.totalAmountAfterTaxInMinorUnits,totalMajor:totals.totalAmountAfterTaxInMinorUnits/10**exponent,currencyExponent:exponent,taxes,serviceCharges:charges,mandatoryFees:fees,serviceChargeDetails:details},points:totals.totalCostPoints,cancellation:{refundable:ref,descriptions},...strategy==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const,roomAllocations:selected.map(s=>s.allocation)}}:{}};
   };
   // Native payment modules6253/61612 orient the current redemption row and its
   // linked cash counterpart. Increment arrays always belong to the nested row.
-  const ambiguous=(selected:Selection[],fullPoints=false)=>selected.findIndex((s,i)=>selected.slice(0,i).some(p=>p.roomTypeCode===s.roomTypeCode&&p.ratePlanCode===s.ratePlanCode&&(p.adults!==s.adults||JSON.stringify(p.childAges)!==JSON.stringify(s.childAges)||fullPoints&&p.awardPoints!==s.awardPoints||p.redemptionType!==s.redemptionType||p.expectedPoints!==s.expectedPoints)));
+  const ambiguous=(selected:Selection[],fullPoints=false)=>selected.findIndex((s,i)=>selected.slice(0,i).some(p=>p.roomTypeCode===s.roomTypeCode&&p.ratePlanCode===s.ratePlanCode&&(p.adults!==s.adults||JSON.stringify(p.childAges)!==JSON.stringify(s.childAges)||fullPoints&&p.awardPoints!==s.awardPoints||p.redemptionType!==s.redemptionType||p.expectedPoints!==s.expectedPoints||p.allocation!==s.allocation)));
   const prepare=(hotel:Record<string,any>,selected:Selection[],strategy:'points'|'cash_points'):Selection[]|null=>{
    const rejected=(reason:HiltonNativeValidationReason,evidence?:HiltonNativeValidationEvidence):null=>{
     // A failed original award keeps its first rejection and bounded evidence.
@@ -250,22 +267,59 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
    if(Math.abs(totals.totalAmountAfterTax*10**exponent-totals.totalAmountAfterTaxInMinorUnits)>1.000001)return rejected('cash-reconciliation');
    if(!int(totals.totalCostPoints))return rejected('points-total');
    if(!num(totals.totalAddOnsAmount)||totals.totalAddOnsAmount!==0)return rejected('add-ons');
-   const used=new Set<number>(),matched:{selected:Selection;row:Record<string,any>;counterpart:Record<string,any>|null;pam:Record<string,any>}[]=[];
-   for(const s of selected){
-    const index=rows.findIndex((v:unknown,i:number)=>{const r=obj(v);return !used.has(i)&&r?.roomTypeCode===s.roomTypeCode&&(r?.ratePlanCode===s.ratePlanCode||!obj(r?.ratePlan)?.redemptionType&&obj(r?.pamEligibleRoomRate)?.ratePlanCode===s.ratePlanCode);});
-    if(index<0)return rejected('room-selection',selectionEvidence(selected,rows,matched.length));
-    used.add(index);const r=obj(rows[index])!,plan=obj(r.ratePlan),counterpart=obj(r.pamEligibleRoomRate);
-    if(!code(r.roomTypeCode)||!code(r.ratePlanCode)||obj(r.roomType)?.roomTypeCode!==r.roomTypeCode||plan?.ratePlanCode!==r.ratePlanCode)return rejected('room-metadata');
-    if(!int(obj(r.roomType)?.roomOccupancy,s.adults))return rejected('occupancy');
-    const isPAM=!!plan.redemptionType,pam=isPAM?r:counterpart,cash=isPAM?counterpart:r;
-    if(!s.redemptionType||!pam||!code(pam.ratePlanCode)||pam.ratePlanCode!==s.ratePlanCode||publicText(obj(pam.ratePlan)?.redemptionType,96)!==s.redemptionType||cash&&(!code(cash.ratePlanCode)||cash.ratePlanCode===pam.ratePlanCode)||!isPAM&&plan.redemptionType!==null&&plan.redemptionType!==undefined&&plan.redemptionType!=='')return rejected('room-selection',selectionEvidence(selected,rows,matched.length));
-    matched.push({selected:s,row:r,counterpart,pam});
+   type Match={selected:Selection;row:Record<string,any>;counterpart:Record<string,any>|null;pam:Record<string,any>|null};
+   const matched:Match[]=[];
+   if(strategy==='cash_points'){
+    if(selected.some(s=>s.retailOverflow))return rejected('room-selection');
+    for(const value of rows){const r=obj(value);if(!r||!code(r.roomTypeCode)||!code(r.ratePlanCode)||obj(r.roomType)?.roomTypeCode!==r.roomTypeCode||obj(r.ratePlan)?.ratePlanCode!==r.ratePlanCode)return rejected('room-metadata');}
+    const signature=(s:Selection)=>JSON.stringify(s);
+    const groups=new Map<string,{selections:Selection[];rows:Match[]}>();
+    for(const s of selected){const key=signature(s),group=groups.get(key);if(group)group.selections.push(s);else groups.set(key,{selections:[s],rows:[]});}
+    // Evaluate every possible original selection before assigning any row.
+    // Different complete selections are intentionally not globally disambiguated.
+    for(let index=0;index<rows.length;index++){
+     const r=obj(rows[index])!,plan=obj(r.ratePlan)!,counterpart=obj(r.pamEligibleRoomRate);
+     // Metadata for every row was verified before candidate disambiguation.
+     const candidates:Match[]=[];
+     for(const s of selected){
+      if(r.roomTypeCode!==s.roomTypeCode||!int(obj(r.roomType)?.roomOccupancy,s.adults))continue;
+      const linked=r.ratePlanCode===s.ratePlanCode||noRedemption(plan.redemptionType)&&counterpart?.ratePlanCode===s.ratePlanCode;
+      if(linked){
+       const isPAM=!noRedemption(plan.redemptionType),pam=isPAM?r:counterpart,cash=isPAM?counterpart:r;
+       if(!s.redemptionType||!pam||!code(pam.ratePlanCode)||pam.ratePlanCode!==s.ratePlanCode||publicText(obj(pam.ratePlan)?.redemptionType,96)!==s.redemptionType||cash&&(!code(cash.ratePlanCode)||cash.ratePlanCode===pam.ratePlanCode))continue;
+       candidates.push({selected:s,row:r,counterpart,pam});
+      }else if(s.retailCodes.includes(r.ratePlanCode)&&cashLeg(r)){
+       // Native module71905 retains a non-PAM room's own cash code without an
+       // increment index, backed by this original room query's provenance.
+       candidates.push({selected:s,row:r,counterpart,pam:null});
+      }
+     }
+     const keys=new Set(candidates.map(c=>signature(c.selected)));
+     if(keys.size!==1)return rejected('room-selection',selectionEvidence(selected,rows,index));
+     groups.get(keys.values().next().value!)!.rows.push(candidates[0]!);
+    }
+    for(const group of groups.values())if(group.rows.length!==group.selections.length)return rejected('room-selection',selectionEvidence(selected,rows,0));
+    // Pair only within interchangeable groups, preserving requested room order.
+    for(const s of selected){const match=groups.get(signature(s))!.rows.shift()!;matched.push({...match,selected:s});}
+   }else{
+    const used=new Set<number>();
+    for(const s of selected){
+     const index=rows.findIndex((v:unknown,i:number)=>{const r=obj(v);return !used.has(i)&&r?.roomTypeCode===s.roomTypeCode&&(r?.ratePlanCode===s.ratePlanCode||!obj(r?.ratePlan)?.redemptionType&&obj(r?.pamEligibleRoomRate)?.ratePlanCode===s.ratePlanCode);});
+     if(index<0)return rejected('room-selection',selectionEvidence(selected,rows,matched.length));
+     used.add(index);const r=obj(rows[index])!,plan=obj(r.ratePlan),counterpart=obj(r.pamEligibleRoomRate);
+     if(!code(r.roomTypeCode)||!code(r.ratePlanCode)||obj(r.roomType)?.roomTypeCode!==r.roomTypeCode||plan?.ratePlanCode!==r.ratePlanCode)return rejected('room-metadata');
+     if(!int(obj(r.roomType)?.roomOccupancy,s.adults))return rejected('occupancy');
+     const isPAM=!!plan.redemptionType,pam=isPAM?r:counterpart,cash=isPAM?counterpart:r;
+     if(!s.redemptionType||!pam||!code(pam.ratePlanCode)||pam.ratePlanCode!==s.ratePlanCode||publicText(obj(pam.ratePlan)?.redemptionType,96)!==s.redemptionType||cash&&(!code(cash.ratePlanCode)||cash.ratePlanCode===pam.ratePlanCode)||!isPAM&&!noRedemption(plan.redemptionType))return rejected('room-selection',selectionEvidence(selected,rows,matched.length));
+     matched.push({selected:s,row:r,counterpart,pam});
+    }
    }
    const duplicate=ambiguous(selected,strategy==='points');if(duplicate>=0)return rejected('room-selection',selectionEvidence(selected,rows,duplicate));
    let points=0;for(const {row} of matched){if(!int(row.totalCostPoints))return rejected('points-total');points+=row.totalCostPoints;if(!int(points))return rejected('points-total');}
    if(points!==totals.totalCostPoints)return rejected('points-total');
    const prepared:Selection[]=[];
    for(const {selected:s,row,counterpart,pam} of matched){
+    if(!pam){prepared.push({...s,ratePlanCode:row.ratePlanCode,pamIncrementIndex:null,expectedPoints:0,redemptionType:null,allocation:'cash'});continue;}
     const increments=counterpart?.pamIncrements;
     if(!Array.isArray(increments)||increments.length===0){
      if(strategy==='cash_points'&&(row.pamEligibleRoomRate===null||Array.isArray(increments)&&increments.length===0)){
@@ -279,6 +333,7 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
     if(index<0)return rejected('payment-amounts');
     prepared.push({...s,ratePlanCode:pam.ratePlanCode,pamIncrementIndex:index,expectedPoints:increments[index].totalCostPoints});
    }
+   if(strategy==='cash_points'&&!prepared.some(s=>s.allocation==='points-and-money'))return rejected('payment-amounts');
    const duplicatePrepared=ambiguous(prepared);if(duplicatePrepared>=0)return rejected('room-selection',selectionEvidence(selected,rows,duplicatePrepared));
    return prepared;
   };
@@ -308,7 +363,7 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
     candidates=candidates.filter(rate=>code(rate.ratePlanCode)&&rate.roomTypeCode===chosen.roomTypeCode&&publicText(rate.ratePlan?.ratePlanName,180));
     if(!award){const desired=strategy==='cash-refundable';candidates=candidates.filter(rate=>refundable(rate.guarantee)===desired||refundable(rate.guarantee)===null).sort((a,b)=>Number(refundable(a.guarantee)===null)-Number(refundable(b.guarantee)===null)||(num(a.rateAmount)&&num(b.rateAmount)?a.rateAmount-b.rateAmount:0));}
     const rate=candidates[0];if(!rate)return null;
-    selected.push({roomTypeCode:chosen.roomTypeCode,ratePlanCode:rate.ratePlanCode,roomTypeName:chosen.roomTypeName,ratePlanName:rate.ratePlan.ratePlanName,adults:input.occupancy[room]!.adults,childAges:[],pamIncrementIndex:null,candidateRefundable:refundable(rate.guarantee),awardPoints:award&&int(rate.totalCostPoints,1)?rate.totalCostPoints:null,redemptionType:award?publicText(rate.ratePlan?.redemptionType,96):null,expectedPoints:null});
+    selected.push({roomTypeCode:chosen.roomTypeCode,ratePlanCode:rate.ratePlanCode,roomTypeName:chosen.roomTypeName,ratePlanName:rate.ratePlan.ratePlanName,adults:input.occupancy[room]!.adults,childAges:[],pamIncrementIndex:null,candidateRefundable:refundable(rate.guarantee),awardPoints:award&&int(rate.totalCostPoints,1)?rate.totalCostPoints:null,redemptionType:award?publicText(rate.ratePlan?.redemptionType,96):null,expectedPoints:null,allocation:award?'points-and-money':'cash',...award?retailProvenance(r,chosen.roomTypeCode):{retailCodes:[],retailOverflow:false}});
    }
    phase='payment-totals';return {selected,hotel:await payment(selected,award)};
   };

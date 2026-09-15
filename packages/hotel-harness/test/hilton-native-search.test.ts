@@ -295,16 +295,18 @@ test('bounded selection and cancellation evidence persists only in the normal va
  const cacheHost=hostDouble(),cached=await search(f,cacheHost,{},q);assert.equal(cached.cached,true);assert.deepEqual(cacheHost.events,[]);assert.deepEqual(cached.paymentCoverage,first.paymentCoverage);assert.doesNotMatch(JSON.stringify(cached),/validationEvidence|CHANGED|selectedRefundable/);
 });
 
-test('revision-1 native captures cannot bypass the strengthened per-room price reader',options,async t=>{
+test('revision-1 and revision-2 native captures cannot bypass the per-room allocation guarantee',options,async t=>{
+ for(const revision of [1,2]){
  const f=fixture(t),first=hostDouble();await search(f,first);
  const currentFile=f.cacheFiles()[0]!,saved=fs.readFileSync(currentFile,'utf8');
- // The previously shipped cache key had revision1. Its structurally valid
- // response lacks the new per-room acceptance guarantees and must be ignored.
- const legacyKey=createHash('sha256').update(JSON.stringify([1,JSON.stringify(f.binding),first.requests[0]])).digest('hex');
+ // Previously shipped native captures lack the current allocation guarantee.
+ // Even structurally valid cash-only responses must be read again at revision3.
+ const legacyKey=createHash('sha256').update(JSON.stringify([revision,JSON.stringify(f.binding),first.requests[0]])).digest('hex');
  const legacyFile=path.join(f.cacheDirectory,legacyKey+'.json');fs.renameSync(currentFile,legacyFile);
  const freshHost=hostDouble(),fresh=await search(f,freshHost);
  assert.equal(fresh.cached,false);assert.deepEqual(freshHost.events,['host','wait','search','close']);
  assert.equal(fs.readFileSync(legacyFile,'utf8'),saved,'old private state is preserved, not migrated into a trusted capture');
  assert.equal(f.cacheFiles().length,2);const cachedHost=hostDouble();
  assert.equal((await search(f,cachedHost)).cached,true);assert.deepEqual(cachedHost.events,[]);
+ }
 });
