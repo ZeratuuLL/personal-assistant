@@ -104,3 +104,5 @@ passed. The existing recovery error code and any more-specific recovery step are
 preserved; the fallback stage contains only validated finite phase/stage names.
 The earlier live credential-access failure remains unresolved pending normal OS
 authorization; these checks do not establish successful session renewal.
+
+Claude reviewed the r2.1 implementation commit `782b97b` against this diagnostic contract and found no blockers. This is source review only.

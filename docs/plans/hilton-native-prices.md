@@ -544,3 +544,13 @@ Every new cash_points quote requires `mixed.roomAllocations`, an array of `point
 **Alignment.** Codex and Claude explicitly align this revision before implementation. Claude withdrew its counterpart-only recommendation after confirming the native non-PAM branch and withdrew its cash-run-context objection because provenance is from the award run. Both selected conservative equivalence grouping over general matching, deferred the linked-no-increment fallback, and required positive cash per cash leg plus explicit output allocation. No unresolved design blocker; empirical acceptance remains pending.
 
 R7.3 implementation checkpoint:136 focused native-price, price-flow/protocol, offer and service/cache tests passed; typecheck/diff checks passed. Parent inspected and integrated the scoped implementation. Claude reviewed the actual source/test diff against r7.3 and found no blocking issues. Nonblocking notes concern predicate consistency for already-rejected malformed metadata, diagnostic precision and redundant allocation prose; no acceptance guard was relaxed in response. Required allocation schema and cache revision3 are implemented. Build/matched deployment and fresh live mixed/one-room acceptance remain pending.
+
+### r7.3 live acceptance checkpoint
+
+The fresh consumer's ordinary two-room Miami request stopped before pricing with
+`CREDENTIAL_ACCESS_DENIED`; it did not verify r7.3 mixed allocations. The earlier
+r6 two-room cash result remains valid historical evidence. The next prerequisite
+is normal macOS authorization for the existing credential, then the same ordinary
+request. Recovery diagnostics now retain the finite entry stage when the helper
+fails before returning its own stage (recovery spec r2.1). No new password
+acceptance, session lifetime or price coverage is claimed by this result.

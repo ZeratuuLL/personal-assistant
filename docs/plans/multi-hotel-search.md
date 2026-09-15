@@ -2403,3 +2403,18 @@ Use bounded custom-host tag names in both account-exclusion and search-context c
 IHG multiroom evidence checkpoint: newer public website source supersedes early no-handler observations. The Select component advances client state for the first room, but final multiroom selection calls the shopping cart create/update service before payment navigation; reservation/hold semantics remain unknown. The same source defines a separate availability multiRooms POST/GET client and aggregate totals mapper, but no caller, request builder, identifier provenance or live aggregate response is yet established. These are investigation leads, not permission to synthesize totals or assert read-only semantics. Keep the normal multiroom guard and the original all-four/multiroom goal.
 
 Entry r3.1 implementation checkpoint:64 focused serialized-page, flow/protocol and tab tests passed, with no skips; typecheck passed. Parent inspected the implementation and Claude reviewed the exact source/test diff against r3.1, finding no blocking issue. Nonblocking limits include bounded repeated context classification, no shadow descent during label text collection, and unclassified traversal failures. These are unchanged evidence limits, not price claims. The combined Hilton-r7.3/entry-r3.1 Hotels0.1.18 candidate builds and typechecks; live acceptance remains pending.
+
+### IHG enhancement-route source follow-up
+
+Further public literal imports from the captured find-hotels application trace
+`select-enhance-stay` through its store and view service into the singular
+`getRoomWithUpsellAndAdditionalOffers` method, using the first room entry after
+upstream criteria transformation. That transformation was not independently traced.
+They do not establish a caller or path-ID provenance for the separate multiRooms
+availability methods. The enhancement data-fetch error handler can call the same
+`redirectToPay` path that creates or updates carts for multiple room items. Thus
+entering that route is not established as a passive quote observation. Keep the
+existing multiroom guard; no enhancement navigation or cart action was performed.
+Public modules inspected: `chunk-USYMN5P6.js`, `chunk-O4MNRUUK.js`, and
+`chunk-5XH3VNAH.js` from find-hotels version14.148.0. This closes that particular
+static lead; it is not evidence that the provider lacks multiroom pricing.
