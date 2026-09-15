@@ -18,13 +18,22 @@ const secret='PRIVATE_SYNTHETIC_VALUE';
 const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
 
 class FixtureNode {
- parentNode:FixtureElement|null=null;
+ parentNode:FixtureElement|FixtureShadowRoot|null=null;
  constructor(readonly nodeType:number,readonly nodeValue:string|null=null){}
  get firstChild():FixtureNode|null{return null;}
  get nextSibling():FixtureNode|null{
   const siblings=this.parentNode?.children??[];return siblings[siblings.indexOf(this)+1]??null;
  }
- get parentElement():FixtureElement|null{return this.parentNode;}
+ get parentElement():FixtureElement|null{return this.parentNode instanceof FixtureElement?this.parentNode:null;}
+ getRootNode():FixtureNode{let root:FixtureNode=this;while(root.parentNode)root=root.parentNode;return root;}
+}
+class FixtureShadowRoot extends FixtureNode {
+ children:FixtureNode[]=[];
+ constructor(readonly host:FixtureElement,...children:(FixtureNode|string)[]){
+  super(11);
+  for(const child of children){const node=typeof child==='string'?new FixtureNode(3,child):child;node.parentNode=this;this.children.push(node);}
+ }
+ get firstChild(){return this.children[0]??null;}
 }
 class FixtureElement extends FixtureNode {
  readonly tagName:string;
@@ -32,7 +41,9 @@ class FixtureElement extends FixtureNode {
  shown=true;
  visibility='visible';
  opacity='1';
+ display='block';
  shadowRoot:object|null=null;
+ assignedSlot:FixtureElement|null=null;
  associatedForm:FixtureElement|null=null;
  labels:FixtureElement[]=[];
  attributeReads:string[]=[];
@@ -46,7 +57,7 @@ class FixtureElement extends FixtureNode {
  get firstChild(){return this.children[0]??null;}
  get form():FixtureElement|null{
   if(this.associatedForm)return this.associatedForm;
-  for(let node=this.parentNode;node;node=node.parentNode)if(node.tagName==='FORM')return node;
+  for(let node=this.parentElement;node;node=node.parentElement)if(node.tagName==='FORM')return node;
   return null;
  }
  getAttribute(name:string){
@@ -55,7 +66,7 @@ class FixtureElement extends FixtureNode {
  hasAttribute(name:string){return name in this.attributes;}
  getClientRects():unknown[]{
   if(this.tagName==='INPUT'&&this.attributes.type==='hidden')return [];
-  for(let node:FixtureElement|null=this;node;node=node.parentNode)if(!node.shown||node.hasAttribute('hidden'))return [];
+  for(let node:FixtureElement|null=this;node;node=node.parentElement)if(!node.shown||node.hasAttribute('hidden'))return [];
   return [{}];
  }
  get value():never{throw Error('No input/select value reads');}
@@ -65,8 +76,11 @@ class FixtureElement extends FixtureNode {
  click():never{throw Error('No clicks');}
  submit():never{throw Error('No submissions');}
  querySelectorAll():never{throw Error('No unbounded selector enumeration');}
+ assignedNodes():never{throw Error('No slot expansion');}
+ assignedElements():never{throw Error('No slot expansion');}
 }
 const el=(tag:string,attributes:Record<string,string>={},...children:(FixtureNode|string)[])=>new FixtureElement(tag,attributes,children);
+const shadow=(host:FixtureElement,...children:(FixtureNode|string)[])=>{host.shadowRoot=new FixtureShadowRoot(host,...children);return host;};
 type Options={provider?:'marriott'|'hyatt';origin?:string;readyState?:string;setup?:string;root?:FixtureElement|null};
 function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResult {
  const provider=options.provider??'marriott',root=options.root===undefined?el('html',{},el('head'),el('body',{},...children)):options.root;
@@ -75,9 +89,9 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
   get body():never{throw Error('No body text');},querySelectorAll():never{throw Error('No unbounded enumeration');},
  };
  const blocked=()=>{throw Error('No requests or mutation');};
- const context=vm.createContext({document,location:{origin:options.origin??origins[provider],pathname:provider==='marriott'?'/search/default.mi':'/'},
-  URL,TextEncoder,fetch:blocked,XMLHttpRequest:blocked,setTimeout:blocked,
-  getComputedStyle:(element:FixtureElement)=>({display:element.shown?'block':'none',visibility:element.visibility,opacity:element.opacity}),
+ const context=vm.createContext({document,location:{origin:options.origin??origins[provider],pathname:'/'},
+  URL,TextEncoder,ShadowRoot:FixtureShadowRoot,fetch:blocked,XMLHttpRequest:blocked,setTimeout:blocked,
+  getComputedStyle:(element:FixtureElement)=>({display:element.shown?element.display:'none',visibility:element.visibility,opacity:element.opacity}),
  });
  vm.runInContext(`getterCalls=0;
  for(const key of ['localStorage','sessionStorage','authClient'])Object.defineProperty(globalThis,key,{get(){throw Error('No private globals');}});
@@ -114,7 +128,7 @@ test('only search-related public controls are described, without reading any val
  assert.equal(result.evidence?.controls[1]?.label,'Check-in date');
  assert.equal(result.evidence?.controls[2]?.tag,'select');
  assert.equal(result.evidence?.controls[3]?.label,'Find hotels');
- assert.deepEqual(hidden.attributeReads,['type','type']);
+ assert.deepEqual(hidden.attributeReads,['type','autocomplete','type']);
  assert.ok(password.attributeReads.every(name=>['type','aria-hidden'].includes(name)));
 });
 
@@ -157,6 +171,132 @@ test('auth forms and externally associated controls are excluded even when passw
   el('button',{'aria-label':'Search member 765432109'}),
  ]);
  assert.deepEqual(result.evidence?.controls,[]);
+});
+
+test('Hyatt reads nested open components with the same descriptor schema; Marriott stays light-only',()=>{
+ const destination=el('input',{id:'shared-id','aria-label':'Destination'});
+ const rooms=el('select',{id:'shared-id','aria-label':'Rooms'});
+ const nested=shadow(el('hotel-guests'),rooms);
+ const host=shadow(el('hotel-search'),destination,nested,el('button',{},'Find hotels'),el('a',{href:'/hotels/miami'},'Miami hotel'));
+ const result=invoke([host],{provider:'hyatt'});
+ assert.equal(result.state,'ready');
+ assert.deepEqual(result.evidence?.controls.map(control=>[control.tag,control.id,control.label]),[['input','shared-id','Destination'],['select','shared-id','Rooms'],['button',null,'Find hotels']]);
+ assert.deepEqual(result.evidence?.links,[{label:'Miami hotel',path:'/hotels/miami'}]);
+ assert.deepEqual(result.evidence?.layout,{totalElements:9,nativeControls:3,visibleNativeControls:3,authExcludedControls:0,openShadowHosts:2,frames:0});
+ const marriott=invoke([host]);
+ assert.deepEqual(marriott.evidence?.controls,[]);
+ assert.deepEqual(marriott.evidence?.layout,{totalElements:4,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:1,frames:0});
+});
+
+test('composed visibility crosses outer hosts, slots and labels without requiring host geometry',()=>{
+ for(const conceal of [(host:FixtureElement)=>{host.attributes['aria-hidden']='true';},(host:FixtureElement)=>{host.opacity='0';},(host:FixtureElement)=>{host.visibility='hidden';},(host:FixtureElement)=>{host.display='none';}]){
+  const host=shadow(el('hotel-search'),shadow(el('hotel-rooms'),el('input',{name:'destination'})));
+  conceal(host);const result=invoke([host],{provider:'hyatt'});
+  assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.visibleNativeControls,0);
+ }
+ const host=el('hotel-search');host.display='contents';
+ Object.defineProperty(host,'getClientRects',{value:()=>[]});
+ const hiddenLabel=el('span',{'aria-hidden':'true'},secret);
+ const button=el('button',{},'Find hotels',hiddenLabel);
+ const label=el('label',{},'Destination'),input=el('input',{name:'destination'});input.labels=[label];
+ const hiddenLabelHost=shadow(el('ui-label'),label);hiddenLabelHost.opacity='0';
+ shadow(host,button,input,hiddenLabelHost);
+ const result=invoke([host],{provider:'hyatt'});
+ assert.equal(result.evidence?.controls[0]?.label,'Find hotels');assert.equal(result.evidence?.controls[1]?.label,null);
+ const slot=el('slot',{'aria-hidden':'true'}),slotted=el('input',{name:'destination'});slotted.assignedSlot=slot;
+ const slottedHost=shadow(el('hotel-search',{},slotted),slot);
+ const hidden=invoke([slottedHost],{provider:'hyatt'});
+ assert.deepEqual(hidden.evidence?.controls,[]);assert.equal(hidden.evidence?.layout?.nativeControls,1);
+});
+
+test('slot ancestry supplies search and auth context while each light control is visited once',()=>{
+ const slot=el('slot'),control=el('input',{'aria-label':'City'});control.assignedSlot=slot;
+ const host=shadow(el('ui-shell',{},control),el('hotel-search',{},slot));
+ let result=invoke([host],{provider:'hyatt'});
+ assert.equal(result.evidence?.controls.length,1);assert.equal(result.evidence?.layout?.nativeControls,1);
+ assert.equal(result.evidence?.layout?.totalElements,7);
+ const authSlot=el('slot'),privateControl=el('input',{name:'destination'});privateControl.assignedSlot=authSlot;
+ Object.defineProperty(privateControl,'labels',{get(){throw Error('No slotted account labels');}});
+ result=invoke([shadow(el('hotel-search',{},privateControl),el('member-panel',{},authSlot))],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.authExcludedControls,1);
+});
+
+test('custom host names provide symmetric search and account context through nested roots',()=>{
+ const search=shadow(el('hotel-search'),el('input',{'aria-label':'City'}));
+ const account=shadow(el('member-search'),shadow(el('hotel-search'),el('input',{name:'destination'})));
+ const result=invoke([search,account],{provider:'hyatt'});
+ assert.equal(result.evidence?.controls.length,1);assert.equal(result.evidence?.controls[0]?.label,'City');
+ assert.equal(result.evidence?.layout?.authExcludedControls,1);
+ const oversized=shadow(el('x'.repeat(129)+'-search'),el('input',{'aria-label':'City'}));
+ assert.deepEqual(invoke([oversized],{provider:'hyatt'}).evidence?.controls,[]);
+});
+
+test('later shadow private fields taint their immediate host and native form before any candidate labels',()=>{
+ for(const privateType of ['password','email']){
+  const candidate=el('input',{name:'destination'}),privateInput=el('input',{type:privateType});
+  Object.defineProperty(candidate,'labels',{get(){throw Error('No labels from a private component');}});
+  const host=shadow(el('ui-shell'),candidate,privateInput,el('button',{},'Find hotels'));
+  assert.equal(privateInput.form,null);
+  const result=invoke([host],{provider:'hyatt'});
+  assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.authExcludedControls,2);
+ }
+ const sibling=el('input',{name:'destination'}),external=el('button',{'aria-label':'Find hotels'});
+ const auth=el('form',{},el('input',{type:'password'}));external.associatedForm=auth;
+ const host=shadow(el('hotel-search'),sibling,auth,external);
+ const result=invoke([host],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.authExcludedControls,2);
+});
+
+test('sensitive autocomplete tokens exclude fields and taint native forms and shadow hosts before labels',()=>{
+ for(const token of ['cc-name','CC-NUMBER','current-password','new-password','one-time-code']){
+  for(const tag of ['input','select','textarea']){
+   const privateField=el(tag,{name:'destination',autocomplete:'section-payment shipping '+token});
+   Object.defineProperty(privateField,'labels',{get(){throw Error('No private autocomplete labels');}});
+   const candidate=el('input',{name:'destination'});
+   Object.defineProperty(candidate,'labels',{get(){throw Error('No sibling labels for private autocomplete');}});
+   const form=el('form',{},privateField),associated=el('button',{'aria-label':'Find hotels'});associated.associatedForm=form;
+   const host=shadow(el('ui-shell'),candidate,form,associated);
+   const result=invoke([host],{provider:'hyatt'});
+   assert.deepEqual(result.evidence?.controls,[],tag+' '+token);assert.equal(result.evidence?.layout?.authExcludedControls,2);
+  }
+ }
+ assert.equal(invoke([el('input',{name:'destination',autocomplete:'address-level2'})]).evidence?.controls.length,1);
+ assert.deepEqual(invoke([el('form',{},el('input',{name:'destination'}),el('input',{autocomplete:'x'.repeat(257)}))]).evidence?.controls,[]);
+});
+
+test('composed depth and shadow-root depth fail closed independently of auth classification',()=>{
+ const wrap=(child:FixtureElement,count:number)=>{for(let i=0;i<count;i++)child=el('div',{},child);return child;};
+ assert.equal(invoke([wrap(el('input',{name:'destination'}),61)]).evidence?.controls.length,1,'64 composed elements are allowed');
+ const deep=invoke([wrap(el('input',{name:'destination'}),62)]);
+ assert.deepEqual(deep.evidence?.controls,[]);assert.equal(deep.evidence?.layout?.authExcludedControls,0);
+ const privateDepth=invoke([el('member-panel',{},wrap(el('input',{name:'destination'}),62))]);
+ assert.equal(privateDepth.evidence?.layout?.authExcludedControls,0,'depth rejection is not counted as auth evidence');
+ const nested=(count:number)=>{let child=el('input',{name:'destination'});for(let i=0;i<count;i++)child=shadow(el('ui-shell'),child);return child;};
+ assert.equal(invoke([nested(32)],{provider:'hyatt'}).evidence?.controls.length,1);
+ assert.deepEqual(invoke([nested(33)],{provider:'hyatt'}),{state:'site-changed',evidence:null});
+ const slot=el('slot'),input=el('input',{name:'destination'});input.assignedSlot=slot;slot.assignedSlot=slot;
+ const cyclic=invoke([shadow(el('hotel-search',{},input),slot)],{provider:'hyatt'});
+ assert.deepEqual(cyclic.evidence?.controls,[]);assert.equal(cyclic.evidence?.layout?.authExcludedControls,0);
+});
+
+test('Hyatt applies one global traversal budget and preserves complete counts beyond export caps',()=>{
+ const controls=Array.from({length:45},()=>el('input',{name:'destination'}));
+ const result=invoke([shadow(el('hotel-search'),...controls)],{provider:'hyatt'});
+ assert.equal(result.evidence?.controls.length,40);assert.equal(result.evidence?.layout?.nativeControls,45);
+ assert.equal(result.evidence?.layout?.totalElements,49);
+ const atLimit=()=>shadow(el('ui-shell'),...Array.from({length:23995},()=>el('div')));
+ assert.equal(invoke([atLimit()],{provider:'hyatt'}).state,'ready','23999 elements plus one root consume 24000 steps');
+ assert.deepEqual(invoke([atLimit(),el('div')],{provider:'hyatt'}),{state:'site-changed',evidence:null});
+});
+
+test('closed components and frame contents remain unread and shadow refusal markers retain terminal behavior',()=>{
+ const closed=el('hotel-search'),unexposed=new FixtureShadowRoot(closed,el('input',{name:'destination'}));
+ Object.defineProperty(unexposed,'firstChild',{get(){throw Error('No closed roots');}});
+ const frame=el('iframe');
+ for(const name of ['src','contentDocument','contentWindow','firstChild'])Object.defineProperty(frame,name,{get(){throw Error('No frame reads');}});
+ const result=invoke([closed,shadow(el('ui-shell'),frame)],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.frames,1);assert.equal(result.evidence?.layout?.openShadowHosts,1);
+ assert.deepEqual(invoke([shadow(el('ui-shell'),el('h1',{},'Access Denied'))],{provider:'hyatt'}),{state:'access-denied',evidence:null});
 });
 
 test('explicit rendered markers classify refusal, challenge and rate limiting before readiness or evidence',()=>{

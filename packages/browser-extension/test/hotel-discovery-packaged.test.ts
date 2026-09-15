@@ -13,7 +13,7 @@ import type {HotelEntryEvidence} from '../src/hotel/discovery-page.js';
 // Revision3.5-four-source-pricing-r2. Run after building the final hotel bundle.
 // Temporary profiles and intercepted synthetic pages verify packaged behavior;
 // this opt-in test is neither a live provider request nor price acceptance.
-const entries={marriott:'https://www.marriott.com/search/default.mi',hyatt:'https://www.hyatt.com/'} as const;
+const entries={marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'} as const;
 type Source=keyof typeof entries;
 type Scenario='ready'|'access-denied'|'challenge'|'rate-limited';
 interface DiscoveryReply {

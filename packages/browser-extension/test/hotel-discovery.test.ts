@@ -15,6 +15,7 @@ function fixture(){
  return {api,hooks,tabs,updates,injections,created,run:(signal=new AbortController().signal)=>performHotelDiscovery(request,api,signal)};
 }
 test('fixed discovery requests cannot carry account proof or browser control arguments',()=>{
+ assert.deepEqual(discoveryEntries,{marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'});
  assert.ok(validDiscoveryRequest(request));assert.ok(validDiscoveryRequest({...request,source:'hyatt'}));
  for(const extra of ['url','script','selector','tabId','origin','expected'])assert.equal(validDiscoveryRequest({...request,[extra]:'untrusted'}),false);
  for(const source of ['hilton','ihg','unknown'])assert.equal(validDiscoveryRequest({...request,source}),false);

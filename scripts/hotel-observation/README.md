@@ -89,11 +89,24 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
 ```
 
 Use `--source hyatt` for Hyatt. These are the only four data flags. Marriott opens
-its fixed official search entry; Hyatt opens its official homepage. Each request
+its fixed official homepage; Hyatt opens its official homepage. Each request
 uses one inactive owned tab and returns only bounded search-control descriptors,
 relevant public links and static script URLs, with no form values or account data.
 It performs no clicks, submissions, password actions or programmatic site requests.
 The browser's ordinary navigation still loads the provider's page resources.
+
+Hyatt inspection includes standard open shadow roots under one 24,000-step
+traversal budget and at most 32 nested roots; Marriott stays light-DOM-only.
+Visibility and account exclusions follow slots and shadow hosts, with a 64-ancestor
+bound. Password/email and sensitive-autocomplete fields exclude their native form
+and immediate shadow host before label reads. No closed roots or frame contents
+are inspected, and assigned nodes are not enumerated a second time. Label text
+remains bounded to its local subtree. Hyatt layout counts include visited shadow
+elements, so counts across providers are not directly comparable. Duplicate IDs
+across roots can appear in descriptors; these are evidence, not unique locators
+for a later action. Traversal overflow returns `site-changed` without evidence;
+that outcome does not prove that the document changed or that the provider refused
+access. See plan revision `3.5-provider-entry-r3.1`.
 
 The installed Hotels bundle must support protocol 11. Marriott and Hyatt access is
 optional so updating the bundle preserves Hilton access. A `permission-required`
