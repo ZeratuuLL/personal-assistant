@@ -95,7 +95,7 @@ relevant public links and static script URLs, with no form values or account dat
 It performs no clicks, submissions, password actions or programmatic site requests.
 The browser's ordinary navigation still loads the provider's page resources.
 
-The installed Hotels bundle must support protocol 9. Marriott and Hyatt access is
+The installed Hotels bundle must support protocol 11. Marriott and Hyatt access is
 optional so updating the bundle preserves Hilton access. A `permission-required`
 result opens no provider tab. Grant the specific site through the installed Hotels
 extension icon's site-access popup, backed by packaged `sites.html` (Chrome displays its normal permission
@@ -103,7 +103,7 @@ prompt), then repeat the same developer command. The tool does not auto-grant si
 permissions. An unavailable browser connection requires Chrome with the existing
 Hotels extension enabled; the collector never launches or repairs a browser.
 
-`ready` returns nonempty sanitized search metadata after owned cleanup. A zero-signal page returns `entry-unrecognized` with null evidence and a nonzero exit; this does not classify a provider refusal. Provider refusal, challenge,
+`ready` returns nonempty sanitized search metadata after owned cleanup. A zero-signal page returns `entry-unrecognized` and a nonzero exit; it may retain the latest empty descriptor arrays with bounded layout counts. Legacy responses may have null evidence. This does not classify a provider refusal. Layout reports element/control counts, excluded controls, open-shadow hosts and frames; these counts guide further inspection and do not prove where the search UI is located. Provider refusal, challenge,
 rate limit, timeout, document changes and cleanup failures return finite outcomes
 with null evidence. No visible fallback or repeated navigation follows a refusal.
 
