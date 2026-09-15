@@ -89,6 +89,7 @@ for(const phase of ['authorization','verification'])for(const [response,code] of
   const result=await fake.run(authorize());
   const expectedCode=phase==='verification'&&response==='access-denied'?'CREDENTIAL_AUTHORIZATION_NOT_PERSISTED':code;
   assert.equal(result.exit,1,result.stderr);assert.equal(result.stdout,'');assert.match(result.stderr,new RegExp(expectedCode+':'));
+  if(expectedCode==='CREDENTIAL_ACCESS_DENIED')assert.match(result.stderr,/already selected Always Allow, do not repeat authorization/);
   assert.deepEqual(fake.calls().map(call=>call.argv),expectedCalls().slice(0,phase==='authorization'?1:2));
  });
 }

@@ -173,3 +173,19 @@ Claude reviewed the exact r2.2 source diff and new subprocess tests: no blocking
 findings. The code-type observation is resolved by the existing `keyof typeof
 explanations` error-code type and passing TypeScript check. The verdict covers
 the host/client implementation, not native permission repair or live acceptance.
+
+Fresh ordinary-consumer rerun after the user approval still returned
+`CREDENTIAL_ACCESS_DENIED`, without prices. It exposed a guidance gap: the generic
+error still suggested repeating authorization even when Always Allow had already
+been chosen. Extend r2.2 guidance only: authorize once if this installed helper has
+not been approved; if already approved, explicitly stop repeating it and offer
+manual provider login while access is investigated. No new state, prompt or
+recovery behavior is added. Retest the ordinary command's response with the same
+independent consumer; a correct error remains a failed price acceptance.
+
+The generic guidance correction passed its targeted CLI subprocess regression
+and TypeScript check. Claude reviewed the additive diff with no blocking findings.
+Known pre-existing limitation: local helper ownership/symlink failures share the
+access-denied code; no automatic repair is attempted for them. The new text
+relies on whether this installed helper was already approved, rather than adding
+a device approval marker in this diagnostic revision.
