@@ -2458,11 +2458,39 @@ Implementation verification:75 focused tests passed without skips, including34
 new subprocess cases with isolated synthetic helper executables. The real CLI
 must observe two different helper PIDs, reject interactive success followed by
 background denial, preserve typed failures and keep recovery arguments unchanged.
-Typechecking and whitespace checks passed. These are regression fixtures; fresh
-live authorization-command acceptance and review of this correction are pending.
+Typechecking and whitespace checks passed. These are regression fixtures. A fresh
+skill-only consumer then ran ordinary United `auth authorize` once: exit0 in1.920s,
+with verified background access and no additional human action. No airline login
+or password acceptance is implied by that maintenance result.
 
 Independent Claude Code review of preceding head
 6b655e85caacff83eee8c7fcf30bfdff941eb159 approved the access-denial classification
 fix with no blocking findings, provider errors or permission denials. Its later
 read-only diagnosis also agreed with the fresh-process authorization correction;
-that discussion is not a review of the final implementation.
+that discussion is not a review of the final implementation. Subsequent actual-diff
+review of committed head6a9f3084890c49258d1c29bb7d7737f9aad3fd43 returned APPROVE
+with no blocking findings, material suggestions, provider errors or permission
+denials. This records the review of that implementation, not of later changes.
+
+#### B revision5 — post-authorization live retrieval
+
+The unchanged Delta SEA–SFO April13 request resumed after actual human verification
+and returned five fresh nonstop options. Total tool time was694.397s including
+human waiting. Diagnostics independently confirmed: Firefox session required,
+Chrome session required, then Firefox recovery with validated-v2 evidence,
+acknowledged password-form action, completed human verification and confirmed
+cleanup. Firefox's subsequent live retrieval took35.669s. The successful recovery
+does not establish unattended password acceptance or a normal latency sample.
+
+A separate fresh skill-only consumer completed SEA–HNL March16–23 initial and
+selected-return searches in23s and22s. Both used the ordinary public command with
+forced refresh, returned through Firefox with confirmed cleanup, and needed no
+retry or human help. DL351 outbound with DL673, DL359 or DL440 return each quoted
+USD897 per adult for Main Classic, full round-trip price. These two current-routing
+calls are separate from the earlier12-call A2 cohort; do not pool their averages.
+
+United's unchanged ordinary SEA–SFO request has emitted genuine human-verification
+readiness and remains pending. Three-source recommendation coverage, controlled
+Chrome session rescue and Chrome credential rescue with Firefox unavailable are
+still open. The prepared outage check must wait for current native operations to
+finish; no fallback result has been claimed from the preparation or fixture tests.
