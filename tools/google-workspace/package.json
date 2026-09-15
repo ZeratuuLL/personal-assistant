@@ -1,8 +1,0 @@
-{
-  "name": "personal-assistant-google-workspace",
-  "private": true,
-  "version": "0.1.0",
-  "dependencies": {
-    "@googleworkspace/cli": "0.22.5"
-  }
-}

@@ -1,20 +1,23 @@
 ---
 name: meeting-scheduling
-description: Coordinate meetings from Gmail threads, check Google Calendar availability, propose times, and create requested calendar invitations.
+description: Coordinate meetings from Gmail and Google Calendar, check availability, manage invitations and attendee reply status, accept or decline, prepare time proposals, and create or reschedule meetings.
 ---
 
 # Meeting scheduling
 
 Run local commands from the repository root.
 
-Use the shared `./bin/gws` connection, which checks setup before execution.
-When setup needs user involvement, guide the specific missing step using
-`docs/google-workspace.md` from the repository root. For a downloaded Desktop
-client JSON, run `./bin/google-auth setup <path>`, then resume scheduling.
-Resolve Keychain/network restrictions without resetting credentials. Connected
-tools are an alternative when the user prefers that connection.
-If Calendar is unavailable, prepare a proposal and explain that availability
-and event creation have not been verified.
+Use explicit `--source google --profile NAME` on all Google requests, following
+the same source/profile alias concept as airlines/hotels. Resolve the intended
+profile from the user or established context. The tools verify the account within
+each request. For saved profile setup/consent errors, follow
+[gmail-reading](../gmail-reading/SKILL.md#setup-and-failures) and
+[Google setup](../../docs/google-workspace.md); never use implicit global auth.
+Use [calendar-events](../calendar-events/SKILL.md) for typed Calendar reads and
+existing-event edits, attendee response inspection, own-account replies, organizer
+cancellation, and unsent alternative-time proposals. Use typed `calendar freebusy`
+and `calendar create` below.
+If Calendar access fails, prepare a proposal and state that availability/creation is unverified.
 
 For email context, read the latest relevant thread using
 [gmail-reading](../gmail-reading/SKILL.md). Resolve the organizer account,
@@ -33,7 +36,18 @@ Check the relevant calendars over the requested interval. Prefer free/busy
 queries when event details are unnecessary. Respect working hours and buffers
 the user provided; do not silently treat preferences as established facts.
 Calendar access errors or missing attendee calendars mean unknown availability,
-not free time. Say whose availability was checked.
+not free time. Say whose availability was checked. The tool reports each calendar's
+busy intervals and errors with explicit coverage.
+
+```bash
+./bin/google calendar freebusy --source google --profile NAME \
+  --calendar primary --calendar attendee@example.com \
+  --after 2026-09-14T09:00:00-07:00 --before 2026-09-14T17:00:00-07:00 \
+  --timezone America/Los_Angeles
+```
+
+Use the requested dates and actual calendar IDs. Repeat `--calendar` up to 50 times;
+group expansion is not supported. Date-only bounds need `--timezone`.
 
 Offer a small set of suitable slots with dates, start/end times, timezone, and
 any unresolved attendee availability. Draft an email proposal in the response
@@ -51,19 +65,49 @@ same meeting to avoid duplicates. Specify calendar, title, start/end, timezone,
 attendees, location, and whether invitations will be sent. Include only relevant
 email context in the description, not private thread history.
 
-For `./bin/gws`, inspect schemas for `calendar.freebusy.query`,
-`calendar.events.list`, and `calendar.events.insert`. Use explicit event fields
-instead of natural-language quick-add. Set `sendUpdates` deliberately: `all`
-for an authorized invitation to attendees. A private hold without invitations
-is a different outcome and must match the user's request. If Google Meet was
-requested, inspect the conference-data fields; report the returned link only
-after its creation succeeds.
+```bash
+./bin/google calendar create --source google --profile NAME --calendar primary \
+  --title 'Project discussion' --start 2026-09-14T10:00:00-07:00 \
+  --end 2026-09-14T10:30:00-07:00 --timezone America/Los_Angeles \
+  --attendee attendee@example.com --send-updates all --google-meet --dry-run
+```
 
-On an uncertain create result, reconcile against the calendar before retrying;
-do not blindly submit another invitation. Use a stable client-supplied event ID
-when supported, retaining it for retries of that same creation attempt.
+Use the agreed title, dates and actual attendees. Optional `--description` and
+`--location` carry the relevant meeting details. Repeat `--attendee` up to 100 times.
+The typed creation command supports ordinary nonrecurring events. All-day events
+use paired dates without timezone and an exclusive end. Set `--send-updates`
+deliberately: `all` for authorized invitations, `externalOnly` when requested, or
+`none` for an authorized hold without updates. Only request `--google-meet` when
+the user wants conferencing; report its returned link if available and disclose
+pending/failed Meet creation separately from the event result.
+
+`--dry-run` reads calendar access and returns the exact proposed event without
+writing. Keep its `eventId` with `--event-id ID` when submitting the reviewed event.
+Omit `--dry-run` for the authorized creation. A sufficiently specified authorized
+meeting may be created directly. `./bin/google schema calendar.events.insert
+--resolve-refs` is available locally for schema inspection, without authentication.
+
+The tool attempts one INSERT and never replays it. `WRITE_OUTCOME_UNKNOWN` includes
+a stable event ID and at most one read-only reconciliation. Inspect that ID before
+considering a retry; matching observations cannot prove this attempt created the
+event or sent invitations. Do not blindly submit another invitation or start a
+login/retry loop.
 
 After success, return the event link, date/time and timezone, attendees, and
 notification status supported by the tool response. An invitation sent does
 not mean attendees have accepted. Rescheduling, cancelling, or replying to an
-existing invitation requires the user's instruction for that action.
+existing invitation requires the user's instruction for that action. For supported
+existing-event edits, use the typed Calendar skill and its conditional etag checks;
+raw Calendar update/patch is not the ordinary edit path.
+
+For received invitations, `calendar attendees` shows visible RSVP status and
+response notes. `calendar respond` accepts `accepted`, `tentative`, or `declined`
+for the selected profile's own primary-calendar participant. Reply comments are
+visible to other invitees. `calendar cancel` is for the organizer copy; declining
+an invitation is a reply, not cancellation of the whole meeting. These operations
+require current etags and an explicit event/instance/series scope.
+
+`calendar propose-time` prepares an unsent proposal with the event link. Google's
+API does not expose native time-proposal submission or retrieval. Native sending
+requires the Calendar UI, and a proposal draft is not a reschedule. Follow the
+exact commands and uncertainty guidance in the Calendar skill.

@@ -74,6 +74,23 @@ using the stored session without human help; United setup still needs live accep
 Credentials can be stored independently of an accessor once enrollment supports
 that source. Stored credentials do not mean its password or login was verified.
 
+Gmail and Calendar use explicit `--source google --profile NAME` with
+`./bin/google`. Gmail supports date/keyword/from/to/label searches and decoded
+message/thread reads and label discovery; Calendar supports list/get, free/busy,
+conditional edits and ordinary event creation. Official Google Python libraries
+and secure OS credential storage replace the gws runtime. Saved profiles preserve
+account identity across worktrees; v1 profiles require explicit reauthorization.
+[Google setup and commands](docs/google-workspace.md) ·
+[Reference spec and acceptance evidence](docs/plans/google-workspace-profiles.md).
+Live verification status is recorded in the spec; tests and dry-runs alone do not
+establish live retrieval or editing.
+
+Calendar invitation management adds visible attendee response counts and notes,
+own-account accept/tentative/decline, organizer cancellation, and alternative-time
+proposal drafts. Native Google time proposals require the Calendar UI; the API
+tool returns an explicitly unsent draft and event link.
+[Invitation behavior and acceptance](docs/plans/google-calendar-invitations.md).
+
 ## What we tried and learned
 
 - **Checkout-local profiles** caused repeated setup across worktrees. Device-local
