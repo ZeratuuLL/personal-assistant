@@ -68,3 +68,10 @@ RSVP mutation and cancellation verification remain separate pending checks.
 Native time-proposal sending/retrieval is absent from Google's documented API.
 This increment provides an unsent draft and Calendar UI handoff. Browser fallback
 is an optional, unanswered user preference, not an implemented capability.
+
+
+Follow-up live response verification: after the recipient replied, an ordinary
+`calendar attendees` call exited 0 and observed `accepted`, changed from the
+initial `needsAction`, with complete attendee coverage. This verifies that the
+organizer can read an actual recipient response. No RSVP was fabricated or
+changed by the assistant, and the test event remains active.

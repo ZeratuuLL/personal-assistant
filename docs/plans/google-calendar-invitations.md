@@ -207,3 +207,10 @@ The rejected secondary-calendar test was not performed, and no guest RSVP was
 edited. The invitation remains active for acceptance. This establishes live
 invitation creation and attendee-status reads, not the still-separate own-account
 RSVP/cancellation write paths. See the review record for the evidence boundary.
+
+
+Follow-up live response verification: after the recipient replied, an ordinary
+`calendar attendees` call exited 0 and observed `accepted`, changed from the
+initial `needsAction`, with complete attendee coverage. This verifies that the
+organizer can read an actual recipient response. No RSVP was fabricated or
+changed by the assistant, and the test event remains active.
