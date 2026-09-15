@@ -7,7 +7,9 @@ export const discoveryKind='hotel-entry-evidence-v2';
 export const discoveryLimit=24*1024;
 export const discoverySources=['marriott','hyatt'] as const;
 export type HotelDiscoverySource=typeof discoverySources[number];
-export const discoveryEntries={marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'} as const;
+// Implementation revision includes the fixed entry, independent of evidence schema v2.
+export const discoveryRevision=3;
+export const discoveryEntries={marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/en-US/home?searchLang=en'} as const;
 export const discoveryPhases=['initialization','entry-navigation','entry-document','inspection','cleanup','completed'] as const;
 export type HotelDiscoveryPhase=typeof discoveryPhases[number];
 export type HotelDiscoveryOutcome=HotelBrowserFailure|'ready'|'entry-unrecognized'|'challenge'|'rate-limited';

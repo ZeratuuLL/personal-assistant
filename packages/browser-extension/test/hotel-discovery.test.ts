@@ -17,7 +17,7 @@ function fixture(){
 test('fixed discovery requests cannot carry account proof or browser control arguments',()=>{
  assert.equal(discoveryAction,'dev-discover-hotel-entry-v2');assert.equal(discoveryKind,'hotel-entry-evidence-v2');
  assert.equal(validDiscoveryRequest({...request,action:'dev-discover-hotel-entry-v1'}),false);
- assert.deepEqual(discoveryEntries,{marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'});
+ assert.deepEqual(discoveryEntries,{marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/en-US/home?searchLang=en'});
  assert.ok(validDiscoveryRequest(request));assert.ok(validDiscoveryRequest({...request,source:'hyatt'}));
  for(const extra of ['url','script','selector','tabId','origin','expected'])assert.equal(validDiscoveryRequest({...request,[extra]:'untrusted'}),false);
  for(const source of ['hilton','ihg','unknown'])assert.equal(validDiscoveryRequest({...request,source}),false);

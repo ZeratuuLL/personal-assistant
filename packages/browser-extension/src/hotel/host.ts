@@ -1,6 +1,6 @@
 import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult,type HiltonRecoveryScope,type HiltonRecoveryProgress} from './recovery-protocol.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,priceResponseLimit,type HiltonPriceRequest,type HiltonPriceResult} from './price-protocol.js';
-import {validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest,type HotelDiscoveryResult} from './discovery-protocol.js';
+import {discoveryRevision,validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest,type HotelDiscoveryResult} from './discovery-protocol.js';
 import {validObservationRequest,observationMatchesRequest,type HiltonObservationRequest,type HiltonObservationResult} from './observation-protocol.js';
 import http from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
@@ -70,7 +70,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    if(exactKeys(value,['type'])&&value.type==='ping'){ws.send(JSON.stringify({type:'pong'}));return;}
    if(discoveryProbe?.socket===ws&&value&&typeof value==='object'&&
       ((value as {id?:unknown}).id===discoveryProbe.id||(value as {type?:unknown}).type==='hotel-discovery-version')){
-    const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-discovery-version'&&value.id===discoveryProbe.id&&value.version===2;
+    const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-discovery-version'&&value.id===discoveryProbe.id&&value.version===discoveryRevision;
     discoveryProbe.finish(valid?undefined:'update-required');return;
    }
    const current=pending;if(!current)return;

@@ -89,7 +89,8 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
 ```
 
 Use `--source hyatt` for Hyatt. These are the only four data flags. Marriott opens
-its fixed official homepage; Hyatt opens its official homepage. Each request
+its fixed official homepage; Hyatt opens the published reservations entry
+`https://www.hyatt.com/en-US/home?searchLang=en` (ordinary same-origin redirects are allowed). Each request
 uses one inactive owned tab and returns only bounded search-control descriptors,
 relevant public links and static script URLs, with no form values or account data.
 It performs no clicks, submissions, password actions or programmatic site requests.
@@ -118,7 +119,9 @@ candidates under the existing caps. Low-priority complete records may be omitted
 to meet the byte limit; absence from these bounded samples does not prove absence
 from the page.
 
-The installed Hotels bundle must support discovery v2. The host checks that support
+The installed Hotels bundle must support discovery implementation revision 3
+(Hotels 0.1.20); the action and result schema remain v2. Legacy v1 callers keep
+the original homepage entry. See plan revision `3.5-provider-entry-r3.3`. The host checks that support
 before opening a tab and returns an update error for older bundles. The global
 protocol 11 handshake and v1 discovery route remain available for existing callers;
 account and credential recovery do not use the new negotiation. Marriott and Hyatt access is

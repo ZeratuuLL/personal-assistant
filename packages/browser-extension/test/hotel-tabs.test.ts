@@ -232,3 +232,21 @@ test('server refusal remains terminal even when the page navigates during its re
   assert.deepEqual(await owned.inspect(root,{human:true}),{state:'access-denied'});assert.equal(f.counts().nativeReads,1);assert.equal(await owned.close(),true);
  }
 });
+
+
+test('Hyatt reservations entry changes only current discovery; legacy and other sources preserve their fixed routes',async()=>{
+ for(const [source,legacy,url] of [
+  ['hyatt',false,'https://www.hyatt.com/en-US/home?searchLang=en'],
+  ['hyatt',true,'https://www.hyatt.com/'],
+  ['marriott',false,'https://www.marriott.com/'],
+  ['marriott',true,'https://www.marriott.com/'],
+  ['hilton',false,'https://www.hilton.com/en/hilton-honors/login/'],
+ ] as const){
+  const f=fixture(),owned=new HotelTabs(f.api,new AbortController().signal,source,legacy);
+  f.api.permissions.contains=async options=>{assert.deepEqual(options.origins,[new URL(url).origin+'/*']);return true;};
+  f.api.windows.update=async()=>{throw Error('Must not focus');};
+  await owned.initialize();const id=await owned.open('home');
+  assert.equal(f.tabs.get(id)?.url,url);assert.equal((f.tabs.get(id) as any).active,false);
+  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
+ }
+});

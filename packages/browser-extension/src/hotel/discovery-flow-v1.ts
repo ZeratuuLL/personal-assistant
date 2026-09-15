@@ -9,7 +9,7 @@ export async function performHotelDiscovery(request:HotelDiscoveryRequest,api:Ho
  const controller=new AbortController(),abort=()=>controller.abort();let timedOut=false;
  signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
  const deadline=Date.now()+45000,timer=setTimeout(()=>{timedOut=true;controller.abort();},45000);
- const tabs=new HotelTabs(api,controller.signal,request.source);
+ const tabs=new HotelTabs(api,controller.signal,request.source,true);
  let phase:HotelDiscoveryPhase='initialization',result=emptyDiscovery(request,'site-changed');
  let controlsDeadline:number|null=null;
  try{

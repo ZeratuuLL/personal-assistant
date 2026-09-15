@@ -2,7 +2,7 @@ import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCre
 import {performHiltonRecovery} from './recovery-flow.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,type HiltonPriceRequest} from './price-protocol.js';
 import {performHiltonPriceSearch,emptyPriceResult} from './price-flow.js';
-import {validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest} from './discovery-protocol.js';
+import {discoveryRevision,validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest} from './discovery-protocol.js';
 import {performHotelDiscovery,emptyDiscovery} from './discovery-flow.js';
 import {validDiscoveryRequest as validLegacyDiscovery,discoveryMatchesRequest as legacyDiscoveryMatches,type HotelDiscoveryRequest as LegacyDiscoveryRequest} from './discovery-protocol-v1.js';
 import {performHotelDiscovery as performLegacyDiscovery,emptyDiscovery as emptyLegacyDiscovery} from './discovery-flow-v1.js';
@@ -74,7 +74,7 @@ function connect():void{
   // Additive developer feature negotiation leaves the global v11 hello intact
   // for installed credential workers. This message cannot open a provider tab.
   if(exactKeys(message,['type','id'])&&message.type==='hotel-discovery-version'&&typeof message.id==='string'&&/^[a-f0-9]{32}$/.test(message.id)){
-   current.send(JSON.stringify({type:'hotel-discovery-version',id:message.id,version:2}));return;
+   current.send(JSON.stringify({type:'hotel-discovery-version',id:message.id,version:discoveryRevision}));return;
   }
   if(exactKeys(message,['type'])&&message.type==='ping'){current.send(JSON.stringify({type:'pong'}));return;}
   if(exactKeys(message,['type','id'])&&message.type==='hotel-cancel'&&message.id===active?.id){active?.controller.abort();return;}

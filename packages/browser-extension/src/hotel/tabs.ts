@@ -1,5 +1,6 @@
 import {hotelDiscoveryPage as hotelDiscoveryPageV1,type HotelEntryPageResult as LegacyEntryPageResult} from './discovery-page-v1.js';
 import {hotelDiscoveryPage,type HotelEntryPageResult} from './discovery-page.js';
+import {discoveryEntries as legacyDiscoveryEntries} from './discovery-protocol-v1.js';
 import {discoveryEntries,type HotelDiscoverySource} from './discovery-protocol.js';
 import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from './native-account.js';
 import {hiltonObservationPage} from './observation-page.js';
@@ -39,7 +40,7 @@ export class HotelTabs {
  private readonly nativeDocuments=new Set<string>();
  private humanNativeChecks=0;
  private readonly created=(tab:HotelTab)=>{if(Number.isInteger(tab.id)&&this.owned.has(tab.openerTabId??-1)){this.owned.add(tab.id!);if(this.closing)void this.api.tabs.remove(tab.id!).catch(()=>{});}};
- constructor(readonly api:HotelBrowserApi,readonly signal:AbortSignal,readonly entrySource:'hilton'|HotelDiscoverySource='hilton'){api.tabs.onCreated.addListener(this.created);}
+ constructor(readonly api:HotelBrowserApi,readonly signal:AbortSignal,readonly entrySource:'hilton'|HotelDiscoverySource='hilton',private readonly legacyEntry=false){api.tabs.onCreated.addListener(this.created);}
  async initialize():Promise<void>{
   this.check();
   if(!await hotelBounded(this.api.permissions.contains({permissions:['scripting'],origins:[this.entrySource==='hilton'?'https://www.hilton.com/*':new URL(discoveryEntries[this.entrySource]).origin+'/*']}),5000,this.signal))throw new HotelFlowError('permission-required');
@@ -64,7 +65,7 @@ export class HotelTabs {
   this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');
   if(this.entrySource!=='hilton'){
    if(kind!=='home')throw new HotelFlowError('site-changed');
-   await hotelBounded(this.api.tabs.update(id,{url:discoveryEntries[this.entrySource]}),5000,this.signal);return;
+   await hotelBounded(this.api.tabs.update(id,{url:(this.legacyEntry?legacyDiscoveryEntries:discoveryEntries)[this.entrySource]}),5000,this.signal);return;
   }
   if(kind==='login'){
    const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
