@@ -279,3 +279,14 @@ trip-wide experience warning is mandatory. Public scope rejects unsupported quer
 before authentication. See the flight skill for inputs and the repository README
 for the synthetic consumer task. Packaged tests, anonymous DOM reads and fresh
 consumer acceptance passed; live bound-account acceptance is still pending.
+
+The fixed Hyatt static-code investigation in plan `3.5-hyatt-cache-r3.5` uses
+`HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/static-cache.mts --profile <alias> --connection-profile <existing-hilton-connection-alias>`.
+It reads only the four literal modules documented in that plan through native
+ISOLATED cache-only Fetch, with no asset network fallback or source execution.
+It requires a running Chrome version whose transport semantics have been checked
+(current evidence:152.0.7977.77), Hotels0.1.22/revision5, and the existing Hyatt
+grant. Normal entry navigation still loads the website. Private output contains
+public code and provenance; it is not an account check or hotel quote. A miss
+means unavailable from that context, not absent from every browser cache.
+Do not retry this investigation with other cache modes, URLs, worlds or headers.

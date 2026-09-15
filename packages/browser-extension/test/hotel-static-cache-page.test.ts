@@ -1,0 +1,147 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {transformSync} from 'esbuild';
+import {staticCacheUrls,validStaticCacheFiles} from '../src/hotel/static-cache-protocol.js';
+import type {HotelStaticCachePageResult} from '../src/hotel/static-cache-page.js';
+
+const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/static-cache-page.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
+const moduleContext=vm.createContext({module:{exports:{}},exports:{}});
+vm.runInContext(compiled.code,moduleContext);
+const source=vm.runInContext('module.exports.hotelStaticCachePage.toString()',moduleContext) as string;
+const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
+const encoded=(value:string)=>new TextEncoder().encode(value);
+interface FixtureResponse {
+ response:Response;reads:number;cancelled:number;released:number;headerReads:string[];
+}
+function response(url:string,options:{status?:number;mime?:string|null;cacheControl?:string|null;redirected?:boolean;chunks?:Uint8Array[];noBody?:boolean;read?:()=>Promise<ReadableStreamReadResult<Uint8Array>>}={}):FixtureResponse {
+ const chunks=options.chunks??[encoded('export const publicFixture=1;')];
+ const fixture:FixtureResponse={response:undefined as unknown as Response,reads:0,cancelled:0,released:0,headerReads:[]};
+ const cancel=async()=>{fixture.cancelled++;};
+ const reader={read:async()=>{fixture.reads++;return options.read?options.read():fixture.reads<=chunks.length?{done:false,value:chunks[fixture.reads-1]!}:{done:true,value:undefined};},cancel,releaseLock:()=>{fixture.released++;}};
+ fixture.response={url,status:options.status??200,redirected:options.redirected??false,headers:{get:(name:string)=>{fixture.headerReads.push(name);return name==='content-type'?(options.mime===undefined?'text/javascript':options.mime):name==='cache-control'?(options.cacheControl??'public, max-age=31536000, immutable'):null;}},body:options.noBody?null:{getReader:()=>reader,cancel}} as unknown as Response;
+ return fixture;
+}
+function start(options:{location?:string;readyState?:string;fetch?:(url:string,options:RequestInit,fixture:ReturnType<typeof state>)=>Promise<Response>;setup?:(context:vm.Context)=>void}={}) {
+ function state(){return {calls:[] as {url:string;options:RequestInit}[],responses:[] as FixtureResponse[],timers:new Map<number,()=>void>(),location:new URL(options.location??'https://www.hyatt.com/en-US/home?searchLang=en'),document:{readyState:options.readyState??'complete'}};}
+ const fixture=state();let sequence=0;
+ const context=vm.createContext({URL,TextDecoder,TextEncoder,Uint8Array,AbortController,btoa,atob,document:fixture.document,location:fixture.location,
+  setTimeout:(callback:()=>void,ms:number)=>{assert.equal(ms,8000);const id=++sequence;fixture.timers.set(id,callback);return id;},
+  clearTimeout:(id:number)=>fixture.timers.delete(id),
+  fetch:async(url:string,request:RequestInit)=>{fixture.calls.push({url,options:request});if(options.fetch)return options.fetch(url,request,fixture);const row=response(url);fixture.responses.push(row);return row.response;},
+ });
+ // Any access to application state, resource timing, service workers or storage
+ // is an error. Only the injected native-world fetch and documented fields exist.
+ vm.runInContext("for(const key of ['window','performance','navigator','localStorage','sessionStorage'])Object.defineProperty(globalThis,key,{get(){throw Error('Forbidden page-global read');}});",context);
+ options.setup?.(context);
+ const promise=(vm.runInContext('('+source+')()',context) as Promise<HotelStaticCachePageResult>).then(copy);
+ return {...fixture,context,promise};
+}
+
+test('serialized native-world function reads exactly the four fixed files sequentially with cache-only options',async()=>{
+ let inFlight=0;
+ const f=start({fetch:async(url,options,fixture)=>{
+  assert.equal(inFlight++,0);await Promise.resolve();inFlight--;
+  const row=response(url,{mime:'Text/JavaScript; charset=utf-8',chunks:[encoded('export const x="'),encoded('✓";')]});fixture.responses.push(row);return row.response;
+ }});
+ const result=await f.promise;
+ assert.equal(result.state,'ready');assert.ok(validStaticCacheFiles(result.files));
+ assert.deepEqual(f.calls.map(call=>call.url),[...staticCacheUrls]);
+ for(const call of f.calls){
+  assert.deepEqual(Object.keys(call.options).sort(),['cache','credentials','mode','redirect','signal']);
+  assert.equal(call.options.cache,'only-if-cached');assert.equal(call.options.mode,'same-origin');assert.equal(call.options.credentials,'omit');assert.equal(call.options.redirect,'error');assert.ok(call.options.signal instanceof AbortSignal);
+ }
+ assert.equal(new Set(f.calls.map(call=>call.options.signal)).size,4);
+ for(const file of result.files){assert.equal(file.mime,'text/javascript');assert.equal(Buffer.from(file.body!,'base64').toString('utf8'),'export const x="✓";');}
+ assert.ok(f.responses.every(row=>row.cancelled===1&&row.released===1));assert.equal(f.timers.size,0);
+ assert.ok(f.responses.every(row=>row.headerReads.join(',')==='content-type,cache-control'));
+});
+test('Hyatt HTTPS origin and settled document readiness are required before fetching',async()=>{
+ for(const invalid of [
+  {location:'http://www.hyatt.com/en-US/home?searchLang=en'},
+  {location:'https://hyatt.com/en-US/home?searchLang=en'},
+  {location:'https://evil.example/en-US/home?searchLang=en'},
+  {readyState:'loading'},
+ ]){const f=start(invalid);assert.deepEqual(await f.promise,{state:'site-changed',files:[]});assert.equal(f.calls.length,0);assert.equal(f.timers.size,0);}
+ const ready=start({readyState:'interactive'});assert.equal((await ready.promise).state,'ready');
+});
+test('a settled same-origin redirect is accepted and its URL never leaves the page',async()=>{
+ // Synthetic redirect fixture only; this does not establish a live redirect.
+ for(const location of ['https://www.hyatt.com/loyalty/en-US?searchLang=en','https://www.hyatt.com/loyalty/en-US?searchLang=en#search']){
+  const f=start({location}),result=await f.promise;
+  assert.equal(result.state,'ready');assert.ok(validStaticCacheFiles(result.files));
+  assert.deepEqual(f.calls.map(call=>call.url),[...staticCacheUrls]);
+  assert.equal(JSON.stringify(result).includes('/loyalty/en-US'),false);
+ }
+});
+test('cache misses are finite unavailable slots and never retry a file or alter options',async()=>{
+ const f=start({fetch:async(url,_options,fixture)=>{if(fixture.calls.length%2===1)throw new TypeError('Synthetic cache miss');return response(url).response;}});
+ const result=await f.promise;
+ assert.equal(result.state,'ready');assert.deepEqual(result.files.map(file=>file.status),['unavailable','cached','unavailable','cached']);assert.equal(f.calls.length,4);assert.ok(validStaticCacheFiles(result.files));assert.equal(f.timers.size,0);
+});
+test('non-200 status, wrong URL, redirect, private caching and non-JavaScript MIME discard bodies',async()=>{
+ const cases=[
+  {status:403},{status:404},{status:504},{status:204},{redirected:true},{mime:'application/json'},{mime:'text/html'},{mime:null},{mime:'text/javascriptx'},{mime:'x'.repeat(257)},
+  {cacheControl:'private'},{cacheControl:'public, PRIVATE="x,y"'},{cacheControl:'public, no-store'},{cacheControl:'x'.repeat(4097)},
+ ];
+ for(const options of cases){
+  const f=start({fetch:async(url,_options,fixture)=>{const row=response(url,options);fixture.responses.push(row);return row.response;}});const result=await f.promise;
+  assert.equal(result.state,'ready');assert.ok(result.files.every(file=>file.status==='rejected'&&file.body===null&&file.mime===null&&file.bytes===0));assert.ok(validStaticCacheFiles(result.files));assert.ok(f.responses.every(row=>row.reads===0&&row.cancelled===1));
+ }
+ const wrong=start({fetch:async()=>response('https://www.hyatt.com/assets/other.js').response});assert.ok((await wrong.promise).files.every(file=>file.status==='rejected'));
+});
+test('only normalized JavaScript MIME variants are retained',async()=>{
+ for(const mime of ['application/javascript','text/javascript','application/ecmascript','text/ecmascript']){
+  const f=start({fetch:async url=>response(url,{mime:mime.toUpperCase()+'; charset=UTF-8'}).response});
+  const result=await f.promise;assert.ok(validStaticCacheFiles(result.files));assert.ok(result.files.every(file=>file.mime===mime));
+ }
+});
+test('invalid UTF-8 is rejected; empty, missing and interrupted bodies are unavailable',async()=>{
+ for(const options of [{chunks:[new Uint8Array([0xff])]}, {chunks:[new Uint8Array([0xe2,0x82])]}]){
+  const f=start({fetch:async url=>response(url,options).response});assert.ok((await f.promise).files.every(file=>file.status==='rejected'));
+ }
+ for(const options of [{chunks:[]},{noBody:true},{read:async()=>{throw Error('Synthetic body unavailable');}}]){
+  const f=start({fetch:async url=>response(url,options).response});assert.ok((await f.promise).files.every(file=>file.status==='unavailable'));
+ }
+});
+test('stream byte bounds admit exactly one MiB per file and four MiB total',async()=>{
+ const chunk=new Uint8Array(1024*1024).fill(32);
+ const f=start({fetch:async url=>response(url,{chunks:[chunk]}).response});const result=await f.promise;
+ assert.equal(result.state,'ready');assert.ok(result.files.every(file=>file.status==='cached'&&file.bytes===1024*1024));assert.equal(result.files.reduce((n,file)=>n+file.bytes,0),4*1024*1024);assert.ok(validStaticCacheFiles(result.files));
+ for(const chunks of [[new Uint8Array(1024*1024+1)],[chunk,new Uint8Array([32])]]){
+  const tooLarge=start({fetch:async(url,_options,fixture)=>{const row=response(url,{chunks});fixture.responses.push(row);return row.response;}});const result=await tooLarge.promise;
+  assert.ok(result.files.every(file=>file.status==='too-large'&&file.bytes===0&&file.body===null));assert.ok(tooLarge.responses.every(row=>row.cancelled===1&&row.released===1));assert.ok(validStaticCacheFiles(result.files));
+ }
+});
+test('any later path, query, hash or origin change discards all earlier bodies and cancels the late response',async()=>{
+ for(const later of ['https://www.hyatt.com/account','https://www.hyatt.com/loyalty/en-US?searchLang=es','https://www.hyatt.com/loyalty/en-US?searchLang=en#other','https://evil.example/loyalty/en-US?searchLang=en']){
+  const f=start({location:'https://www.hyatt.com/loyalty/en-US?searchLang=en',fetch:async(url,_options,fixture)=>{const row=response(url);fixture.responses.push(row);if(fixture.calls.length===2)fixture.location.href=later;return row.response;}});
+  assert.deepEqual(await f.promise,{state:'site-changed',files:[]});assert.equal(f.calls.length,2);assert.equal(f.responses[1]!.reads,0);assert.equal(f.responses[1]!.cancelled,1);assert.equal(f.timers.size,0);
+ }
+});
+test('navigation or document replacement during streaming discards all bodies and releases the stream',async()=>{
+ for(const replace of [false,true]){
+  let f:ReturnType<typeof start>;
+  f=start({fetch:async(url,_options,fixture)=>{
+   const row=response(url,{read:async()=>{if(replace)vm.runInContext("document={readyState:'complete'}",f.context);else fixture.location.search='?searchLang=es';return {done:false,value:encoded('export const x=1;')};}});fixture.responses.push(row);return row.response;
+  }});
+  assert.deepEqual(await f.promise,{state:'site-changed',files:[]});assert.equal(f.calls.length,1);assert.equal(f.responses[0]!.released,1);assert.equal(f.responses[0]!.cancelled,1);
+ }
+});
+test('fetch deadline aborts, discards all files, makes no retry and clears its timer',async()=>{
+ let resolveLate:((value:Response)=>void)|undefined;
+ const f=start({fetch:async(url,_options,fixture)=>{
+  if(fixture.calls.length===1)return response(url).response;
+  queueMicrotask(()=>{[...fixture.timers.values()][0]!();});
+  return new Promise<Response>(resolve=>{resolveLate=resolve;});
+ }});
+ assert.deepEqual(await f.promise,{state:'timeout',files:[]});assert.equal(f.calls.length,2);assert.ok(f.calls[1]!.options.signal!.aborted);assert.equal(f.timers.size,0);
+ const late=response(staticCacheUrls[1]);resolveLate!(late.response);await new Promise(resolve=>setImmediate(resolve));assert.equal(late.reads,0);assert.equal(late.cancelled,1);assert.equal(f.calls.length,2);
+});
+test('stream deadline aborts and cancels an outstanding read without waiting on its promise',async()=>{
+ const f=start({fetch:async(url,_options,fixture)=>{
+  const row=response(url,{read:async()=>{queueMicrotask(()=>{[...fixture.timers.values()][0]!();});return new Promise(()=>{});}});fixture.responses.push(row);return row.response;
+ }});
+ assert.deepEqual(await f.promise,{state:'timeout',files:[]});assert.equal(f.calls.length,1);assert.ok(f.calls[0]!.options.signal!.aborted);assert.ok(f.responses[0]!.cancelled>=1);assert.equal(f.responses[0]!.released,1);assert.equal(f.timers.size,0);
+});

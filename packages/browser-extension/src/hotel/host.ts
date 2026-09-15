@@ -1,3 +1,4 @@
+import {staticCacheLimit,validStaticCacheRequest,staticCacheMatchesRequest,type HotelStaticCacheRequest,type HotelStaticCacheResult} from './static-cache-protocol.js';
 import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult,type HiltonRecoveryScope,type HiltonRecoveryProgress} from './recovery-protocol.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,priceResponseLimit,type HiltonPriceRequest,type HiltonPriceResult} from './price-protocol.js';
 import {discoveryRevision,validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest,type HotelDiscoveryResult} from './discovery-protocol.js';
@@ -17,6 +18,7 @@ export interface HotelHost {
  run(request:HotelAccountRequest,signal:AbortSignal,timeout?:number,onProgress?:(event:HotelProgress)=>void):Promise<HotelAccountResult>;
  observe(request:HiltonObservationRequest,signal:AbortSignal,timeout?:number):Promise<HiltonObservationResult>;
  discover(request:HotelDiscoveryRequest,signal:AbortSignal,timeout?:number):Promise<HotelDiscoveryResult>;
+ cacheAssets(request:HotelStaticCacheRequest,signal:AbortSignal,timeout?:number):Promise<HotelStaticCacheResult>;
  search(request:HiltonPriceRequest,signal:AbortSignal,timeout?:number):Promise<HiltonPriceResult>;
  recover(request:HiltonRecoveryRequest,signal:AbortSignal,onVerification?:(event:HiltonRecoveryProgress)=>void):Promise<HiltonRecoveryResult>;
  close():Promise<void>;
@@ -26,9 +28,9 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||
   !/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new HotelHostError('invalid-response');
  let browser:WebSocket|undefined,closed=false,closing:Promise<void>|undefined;
- type BrowserResult=HotelAccountResult|HiltonObservationResult|HotelDiscoveryResult|HiltonPriceResult|HiltonRecoveryResult;
+ type BrowserResult=HotelStaticCacheResult|HotelAccountResult|HiltonObservationResult|HotelDiscoveryResult|HiltonPriceResult|HiltonRecoveryResult;
  type PendingBase={id:string;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;finish:(error?:HotelHostError,result?:BrowserResult)=>void;done:Promise<void>;renewDeadline:(ms:number)=>void};
- type Pending=PendingBase&({kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest}|{kind:'recovery';request:HiltonRecoveryScope;progress?:(event:HiltonRecoveryProgress)=>void;verificationSeen:boolean});
+ type Pending=PendingBase&({kind:'static-cache';request:HotelStaticCacheRequest}|{kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest}|{kind:'recovery';request:HiltonRecoveryScope;progress?:(event:HiltonRecoveryProgress)=>void;verificationSeen:boolean});
  let pending:Pending|undefined;
  let discoverySupported=false;
  let discoveryProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
@@ -40,7 +42,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  };
  const listener=http.createServer((request,response)=>{request.resume();response.writeHead(404,{'Cache-Control':'no-store'});response.end();});
  listener.requestTimeout=5000;listener.headersTimeout=5000;
- const peers=new WebSocketServer({noServer:true,maxPayload:priceResponseLimit+8192});
+ const peers=new WebSocketServer({noServer:true,maxPayload:staticCacheLimit});
  listener.on('upgrade',(request,socket,head)=>{
   if(closed||request.url!=='/browser'||request.headers.host!=='127.0.0.1:'+connection.port||
     request.headers.origin!=='chrome-extension://'+connection.extensionId){socket.destroy();return;}
@@ -55,6 +57,11 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
   });
   ws.on('message',raw=>{
    let value:unknown;try{value=JSON.parse(raw.toString());}catch{ws.terminate();return;}
+   // Preserve the old transport ceiling for every unrelated frame/kind.
+   const frameBytes=Array.isArray(raw)?raw.reduce((n,b)=>n+b.length,0):raw.byteLength;
+   if(frameBytes>priceResponseLimit+8192&&(!authenticated||browser!==ws||pending?.kind!=='static-cache'||!value||typeof value!=='object'||(value as {type?:unknown}).type!=='hotel-result'||(value as {id?:unknown}).id!==pending.id)){
+    if(browser===ws)fail('invalid-response');ws.terminate();return;
+   }
    if(!authenticated){
     if(!value||typeof value!=='object'||Array.isArray(value)){ws.terminate();return;}
     const hello=value as Record<string,unknown>;
@@ -87,7 +94,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    }
    if(!exactKeys(message,['type','id','source','profile','result','cleanupComplete'])||message.type!=='hotel-result'||
      message.source!==current.request.source||message.profile!==current.request.profile||
-     !(current.kind==='recovery'?recoveryResultMatchesRequest(message.result,current.request):current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):current.kind==='observation'?observationMatchesRequest(message.result,current.request):current.kind==='discovery'?discoveryMatchesRequest(message.result,current.request):priceResultMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
+     !(current.kind==='static-cache'?staticCacheMatchesRequest(message.result,current.request):current.kind==='recovery'?recoveryResultMatchesRequest(message.result,current.request):current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):current.kind==='observation'?observationMatchesRequest(message.result,current.request):current.kind==='discovery'?discoveryMatchesRequest(message.result,current.request):priceResultMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
     current.finish(new HotelHostError('invalid-response'));ws.terminate();return;
    }
    if(!message.cleanupComplete){current.finish(new HotelHostError('cleanup-failed'));ws.terminate();return;}
@@ -111,16 +118,16 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  })();
  try{await new Promise<void>((resolve,reject)=>{listener.once('error',reject);listener.listen(connection.port,'127.0.0.1',()=>{listener.off('error',reject);resolve();});});}
  catch{await close();throw new HotelHostError('busy');}
- const run=(kind:'account'|'observation'|'discovery'|'prices'|'recovery',request:HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
-   if(!(kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
+ const run=(kind:'static-cache'|'account'|'observation'|'discovery'|'prices'|'recovery',request:HotelStaticCacheRequest|HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
+   if(!(kind==='static-cache'?validStaticCacheRequest(request):kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
    if(pending||discoveryProbe){reject(new HotelHostError('busy'));return;}
    if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
    const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
    const done=new Promise<void>(r=>{finishDone=r;});
    const abort=()=>cancel('cancelled');
-   let timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='recovery'?(request as HiltonRecoveryRequest).automaticTimeoutMs:kind==='prices'?255000:kind==='discovery'?60000:kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
-   const current:Pending={id,done,renewDeadline:ms=>{clearTimeout(timer);timer=setTimeout(()=>cancel('timeout'),ms);},...(kind==='recovery'?{kind,request:{source:'hilton' as const,profile:request.profile,expected:{...(request as HiltonRecoveryRequest).expected}},progress:onProgress as ((event:HiltonRecoveryProgress)=>void)|undefined,verificationSeen:false}:kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress as ((event:HotelProgress)=>void)|undefined}:kind==='observation'?{kind,request:request as HiltonObservationRequest}:kind==='discovery'?{kind,request:request as HotelDiscoveryRequest}:{kind,request:request as HiltonPriceRequest}),finish:(error,result)=>{
+   let timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='static-cache'?75000:kind==='recovery'?(request as HiltonRecoveryRequest).automaticTimeoutMs:kind==='prices'?255000:kind==='discovery'?60000:kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
+   const current:Pending={id,done,renewDeadline:ms=>{clearTimeout(timer);timer=setTimeout(()=>cancel('timeout'),ms);},...(kind==='static-cache'?{kind,request:request as HotelStaticCacheRequest}:kind==='recovery'?{kind,request:{source:'hilton' as const,profile:request.profile,expected:{...(request as HiltonRecoveryRequest).expected}},progress:onProgress as ((event:HiltonRecoveryProgress)=>void)|undefined,verificationSeen:false}:kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress as ((event:HotelProgress)=>void)|undefined}:kind==='observation'?{kind,request:request as HiltonObservationRequest}:kind==='discovery'?{kind,request:request as HotelDiscoveryRequest}:{kind,request:request as HiltonPriceRequest}),finish:(error,result)=>{
     if(pending!==current)return;
     pending=undefined;clearTimeout(timer);clearTimeout(current.cancelTimer);signal.removeEventListener('abort',abort);
     finishDone();if(error)reject(error);else resolve(result!);
@@ -165,6 +172,11 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    // Scrub even validation/connection failures and never include requests in errors.
    try{return run('recovery',request,signal,undefined,onVerification) as Promise<HiltonRecoveryResult>;}
    finally{clearRecoveryCredential(request);}
+  },
+  cacheAssets:async(request,signal,timeout)=>{
+   if(!validStaticCacheRequest(request))throw new HotelHostError('invalid-response');
+   await ensureDiscovery(signal);
+   return run('static-cache',request,signal,timeout) as Promise<HotelStaticCacheResult>;
   },
   search:(request,signal,timeout)=>run('prices',request,signal,timeout) as Promise<HiltonPriceResult>,
   discover:async(request,signal,timeout)=>{

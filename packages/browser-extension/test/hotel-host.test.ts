@@ -422,7 +422,7 @@ test('provider discovery uses the existing single slot and exact source/result s
  const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});
  const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');
  await rejected(host.run(check,signal()),'busy');
- const next=message(client);send(client,{...probe,version:4});const command=await next;
+ const next=message(client);send(client,{...probe,version:5});const command=await next;
  await rejected(host.run(check,signal()),'busy');await rejected(host.observe(observationRequest,signal()),'busy');
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:emptyDiscovery(request,'permission-required'),cleanupComplete:true});
  const received=await answer;assert.equal(received.outcome,'permission-required');assert.equal(received.context,'unverified-browser');assert.equal(received.evidence,null);
@@ -435,7 +435,7 @@ test('a discovery result cannot accept a bound account proof',testOptions,async 
  const {discoveryAction}=await import('../src/hotel/discovery-protocol.js');
  const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
  const request={source:'marriott' as const,profile:'synthetic',action:discoveryAction,step:'entry'} as const;
- const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const probe=await incoming;const next=message(client);send(client,{...probe,version:4});const command=await next;
+ const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const probe=await incoming;const next=message(client);send(client,{...probe,version:5});const command=await next;
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:{...emptyDiscovery(request,'permission-required'),proof},cleanupComplete:true});
  await rejected(answer,'invalid-response');
 });
@@ -539,7 +539,7 @@ test('old v11 extension fails discovery negotiation before any provider command'
  const account=await command(host,client,check);send(client,result(account.command,checked));assert.deepEqual(await account.answer,checked);
 });
 test('discovery rejects malformed and unsupported negotiation without opening a tab',testOptions,async t=>{
- for(const invalid of [{version:1},{version:2},{version:3},{version:5},{version:4,extra:true},{type:'error',version:4}])await t.test(JSON.stringify(invalid),async child=>{
+ for(const invalid of [{version:1},{version:2},{version:3},{version:4},{version:6},{version:5,extra:true},{type:'error',version:5}])await t.test(JSON.stringify(invalid),async child=>{
   const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.discover(discoveryRequest,signal());void answer.catch(()=>{});
   const probe=await incoming;send(client,{...probe,...invalid});await rejected(answer,'update-required');
   await ping(client);
@@ -557,4 +557,43 @@ test('negotiation handles cancellation and disconnect and never caches across so
 test('close cancels a pending discovery probe promptly',testOptions,async t=>{
  const {host,connect}=await fixture(t),client=await connect(),incoming=message(client),answer=host.discover(discoveryRequest,signal());void answer.catch(()=>{});
  await incoming;await host.close();await rejected(answer,'cancelled');
+});
+
+const staticRequest={source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v1'} as const;
+async function staticCommand(host:HotelHost,client:WebSocket,abortSignal=signal()){
+ const incoming=message(client),answer=host.cacheAssets(staticRequest,abortSignal,4000);void answer.catch(()=>{});
+ const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');const next=message(client);send(client,{...probe,version:5});return {command:await next,answer};
+}
+test('static cache result accepts bounded code larger than the old frame cap only in its own kind',testOptions,async t=>{
+ const {staticCacheUrls,emptyStaticCache}=await import('../src/hotel/static-cache-protocol.js');
+ const {host,connect}=await fixture(t),client=await connect(),run=await staticCommand(host,client);
+ assert.deepEqual(run.command.request,staticRequest);await rejected(host.run(check,signal()),'busy');
+ const bytes=Buffer.from('/*'+'a'.repeat(220000)+'*/');
+ const value={...emptyStaticCache(staticRequest,'ready'),files:staticCacheUrls.map(url=>({url,status:'cached',mime:'text/javascript',bytes:bytes.length,body:bytes.toString('base64')}))};
+ send(client,{type:'hotel-result',id:run.command.id,source:'hyatt',profile:'synthetic',result:value,cleanupComplete:true});assert.deepEqual(await run.answer,value);
+});
+test('static cache rejects wrong result kind and failed cleanup',testOptions,async t=>{
+ const {emptyStaticCache}=await import('../src/hotel/static-cache-protocol.js');
+ for(const cleanup of [true,false])await t.test(String(cleanup),async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),run=await staticCommand(host,client);
+  send(client,{type:'hotel-result',id:run.command.id,source:'hyatt',profile:'synthetic',result:cleanup?checked:emptyStaticCache(staticRequest,'permission-required'),cleanupComplete:cleanup});
+  await rejected(run.answer,cleanup?'invalid-response':'cleanup-failed');
+ });
+});
+test('static cache cancellation waits for owned cleanup and discards bytes',testOptions,async t=>{
+ const {emptyStaticCache}=await import('../src/hotel/static-cache-protocol.js');
+ const {host,connect}=await fixture(t),client=await connect(),abort=new AbortController(),run=await staticCommand(host,client,abort.signal);
+ const incoming=message(client);abort.abort();assert.deepEqual(await incoming,{type:'hotel-cancel',id:run.command.id});
+ send(client,{type:'hotel-result',id:run.command.id,source:'hyatt',profile:'synthetic',result:emptyStaticCache(staticRequest,'cancelled'),cleanupComplete:true});await rejected(run.answer,'cancelled');
+});
+test('cache revision4 fails before any fixed cache command',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),incoming=message(client),answer=host.cacheAssets(staticRequest,signal());void answer.catch(()=>{});
+ const probe=await incoming;send(client,{...probe,version:4});await rejected(answer,'update-required');await ping(client);
+});
+test('unrelated oversized frames retain the old ceiling including during a cache request',testOptions,async t=>{
+ for(const cache of [true,false])await t.test(String(cache),async child=>{
+  const {host,connect}=await fixture(child),client=await connect();
+  const run=cache?await staticCommand(host,client):await command(host,client,check);
+  send(client,{type:'unrelated',id:run.command.id,padding:'a'.repeat(280000)});await rejected(run.answer,'invalid-response');
+ });
 });

@@ -1,3 +1,4 @@
+import {hotelStaticCachePage,type HotelStaticCachePageResult} from './static-cache-page.js';
 import {hotelDiscoveryPage as hotelDiscoveryPageV1,type HotelEntryPageResult as LegacyEntryPageResult} from './discovery-page-v1.js';
 import {hotelDiscoveryPage,type HotelEntryPageResult} from './discovery-page.js';
 import {discoveryEntries as legacyDiscoveryEntries} from './discovery-protocol-v1.js';
@@ -184,6 +185,36 @@ export class HotelTabs {
    await hotelPause(150,this.signal);
   }
   throw new HotelFlowError('timeout');
+ }
+ // Fixed developer cache read. Never expose a general script/URL primitive.
+ async readStaticCache(id:number):Promise<HotelStaticCachePageResult|{state:HotelEntryPageResult['state'];files:[]}>{
+  this.check();if(this.entrySource!=='hyatt'||!this.owned.has(id))throw new HotelFlowError('site-changed');
+  const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(tab.pendingUrl||tab.url==='about:blank'||(!tab.url&&tab.status!=='complete'))return {state:'pending',files:[]};
+  if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
+  let entry:URL;try{entry=new URL(tab.url??'');}catch{throw new HotelFlowError('site-changed');}
+  if(entry.origin!=='https://www.hyatt.com'||entry.username||entry.password)throw new HotelFlowError('site-changed');
+  const found=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id},injectImmediately:true,world:'ISOLATED',func:hotelEntryDocument,args:['hyatt']}),2500,this.signal);
+  this.check();const doc=found.length===1?found[0]:undefined;
+  if(!doc?.documentId||!['ready','loading'].includes(doc.result??''))throw new HotelFlowError('site-changed');
+  if(doc.result==='loading')return {state:'pending',files:[]};
+  const inspect=async()=>{
+   const reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[doc.documentId!]},injectImmediately:true,world:'ISOLATED',func:hotelDiscoveryPage,args:['hyatt']}),4000,this.signal);
+   this.check();const read=reads.length===1?reads[0]:undefined;if(!read||read.documentId!==doc.documentId||!read.result)throw new HotelFlowError('site-changed');
+   return read.result;
+  };
+  const before=await inspect();if(before.state!=='ready')return {state:before.state,files:[]};
+  const current=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(current.pendingUrl||current.url!==tab.url)throw new HotelFlowError('site-changed');
+  const reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[doc.documentId]},injectImmediately:true,world:'ISOLATED',func:hotelStaticCachePage,args:[]}),34000,this.signal);
+  this.check();if(reads.length!==1||reads[0]?.documentId!==doc.documentId||!reads[0].result)throw new HotelFlowError('site-changed');
+  const after=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(after.pendingUrl||after.url!==tab.url)throw new HotelFlowError('site-changed');
+  const final=await inspect();
+  // A post-read navigation/pending state must never cause another cache attempt.
+  if(final.state==='pending')throw new HotelFlowError('site-changed');
+  if(final.state!=='ready')return {state:final.state,files:[]};
+  return reads[0].result;
  }
  async discoverEntry(id:number):Promise<HotelEntryPageResult>{return this.readDiscoveryEntry(id,hotelDiscoveryPage);}
  async discoverEntryLegacy(id:number):Promise<LegacyEntryPageResult>{return this.readDiscoveryEntry(id,hotelDiscoveryPageV1);}
