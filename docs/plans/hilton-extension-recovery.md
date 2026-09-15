@@ -189,3 +189,10 @@ Known pre-existing limitation: local helper ownership/symlink failures share the
 access-denied code; no automatic repair is attempted for them. The new text
 relies on whether this installed helper was already approved, rather than adding
 a device approval marker in this diagnostic revision.
+
+Fresh live guidance retest on the normal skill/tool search returned
+`CREDENTIAL_ACCESS_DENIED` in approximately45seconds. Its response explicitly
+said not to repeat authorization after Always Allow; the independent consumer
+stopped without further setup, login or prompts. Guidance acceptance passed only.
+No room prices, fees or refund terms returned, and native authorization
+persistence remains unresolved. The full hotel goal is still incomplete.
