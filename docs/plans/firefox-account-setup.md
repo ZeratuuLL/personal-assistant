@@ -2542,3 +2542,21 @@ available for live switching tests; account conflict/isolation remains regressio
 coverage. Alaska currency is unverified. Firefox installation packaging remains
 deferred; Delta/United retain their documented one-adult cash and supported-fare
 constraints. These limits are not converted into successful live claims.
+
+#### P1r9 — integration with Google workspace PR9
+
+Main update 4483406 adds Google account, Gmail and Calendar utilities; merging it
+also brings the earlier device-state/setup changes from PR7. Preserve both README
+additions and both test entry points. No flight/provider/recovery behavior changes
+are intended. Acceptance: production flight, browser, worker and native-helper
+source matches reviewed parent 3015ef0; Google, device-state, setup and private
+capture utilities match main; typechecking and the existing Node, Google,
+device-state and Slack suites pass. Existing live flight acceptance remains
+applicable because the manual conflict resolution changes documentation only.
+Independent review of the merge result is required before pushing the resolved PR.
+
+Integration verification: typechecking passed; Node tests passed840 with100 optional
+browser fixtures skipped and no failures; Google129, device-state15 and Slack44
+checks passed through the frozen uv environment. Production flight/authentication
+source is unchanged, and imported Google/device-state/setup/capture files match
+main exactly. This is merge regression validation, not a new live-provider test.

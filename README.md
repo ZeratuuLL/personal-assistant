@@ -13,7 +13,9 @@ automatically. This README is for development, not ordinary user assistance.
 - Apply hard requirements at the earliest stage that has enough verified data.
   Share filtering and cache-coverage rules across sources; keep website parsing
   and native selections in each adapter. Skip secondary reads for excluded flights.
-- Keep credentials in macOS Keychain and private browser state outside checkouts.
+- Keep passwords and API keys in macOS Keychain. Provider OAuth stores and private
+  browser state belong outside checkouts. Slack retains its owner-only JSON OAuth
+  store in device application data; see [device storage](docs/device-local-state.md).
   Never put secrets in chat, arguments, logs or Git. Verify the selected account;
   a signed-in browser alone does not prove it belongs to the requested profile.
 - Separate credential storage, authentication and information access. Supporting
@@ -121,6 +123,23 @@ all six matched warm pairs, so those observations alone did not establish an ove
 [Firefox experiment plan](docs/plans/firefox-account-setup.md) records medians,
 ranges, failure durations, recovery and both cohorts separately. Normal browser
 bundles were restored after measurement.
+
+Gmail and Calendar use explicit `--source google --profile NAME` with
+`./bin/google`. Gmail supports date/keyword/from/to/label searches and decoded
+message/thread reads and label discovery; Calendar supports list/get, free/busy,
+conditional edits and ordinary event creation. Official Google Python libraries
+and secure OS credential storage replace the gws runtime. Saved profiles preserve
+account identity across worktrees; v1 profiles require explicit reauthorization.
+[Google setup and commands](docs/google-workspace.md) ·
+[Reference spec and acceptance evidence](docs/plans/google-workspace-profiles.md).
+Live verification status is recorded in the spec; tests and dry-runs alone do not
+establish live retrieval or editing.
+
+Calendar invitation management adds visible attendee response counts and notes,
+own-account accept/tentative/decline, organizer cancellation, and alternative-time
+proposal drafts. Native Google time proposals require the Calendar UI; the API
+tool returns an explicitly unsent draft and event link.
+[Invitation behavior and acceptance](docs/plans/google-calendar-invitations.md).
 
 ## What we tried and learned
 

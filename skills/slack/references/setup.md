@@ -2,7 +2,7 @@
 
 The shared CLI uses Slack's official hosted MCP server. Its endpoint and scopes
 are declared in `packages/slack/dependency.json`; Python dependencies are locked
-in `uv.lock`. All harnesses call the same client and use the same repo-local auth.
+in `uv.lock`. All harnesses and checkouts use the same device-local connection.
 
 ## Setup
 
@@ -12,7 +12,7 @@ in `uv.lock`. All harnesses call the same client and use the same repo-local aut
    Generate its manifest with `./bin/slack manifest`.
 2. Find **Client ID** under the app's **Basic Information**, then run
    `./bin/slack configure --client-id CLIENT_ID`. A client secret is not needed
-   for this PKCE flow. The user's app identity stays in ignored local storage.
+   for this PKCE flow. The user's app identity stays in private device storage.
    For an existing app, open **App Manifest**, set `settings.is_mcp_enabled` to
    `true`, and save while preserving other settings. Successful OAuth alone does
    not enable MCP access; a disabled app can return HTTP 400 after sign-in.
@@ -34,17 +34,30 @@ eligible app and workspace. Setup cannot automate provider consent or approval.
 
 ## Saved connection
 
-`.data/slack/config.json` contains the client ID and callback;
-`.data/slack/tokens.json` contains tokens and their absolute expiry. These are
-unencrypted JSON files with owner-only permissions in a private directory ignored
-by Git. No agent-global config or Keychain entry is needed by this client. Never
-commit, log, or put tokens in chat. A new clone requires its own setup and consent;
-do not copy the repository author's credentials.
+On macOS the default directory is
+`~/Library/Application Support/Personal Assistant/slack/`. Its `config.json`
+contains the client ID and callback; `tokens.json` contains tokens and their
+absolute expiry. These retain the existing unencrypted JSON format, with
+owner-only files (0600) and directories (0700), outside every Git checkout.
+Linux uses the XDG data directory; Windows uses LocalAppData. No agent-global
+OAuth configuration or new Keychain item is needed. Never commit, log, or put
+tokens in chat. All clones/worktrees on this OS account reuse the device store;
+a different device/user completes its own setup and consent.
+
+Normal commands and repository setup automatically promote an old connection
+from this checkout or its main checkout. Verified originals and private argument
+files are retained in an external archive before removing checkout-local copies.
+The old lock file remains in place. Use the updated tool after migration; an old
+checkout's code does not understand the new storage path. Conflicting saved
+connections stop explicitly, including different tokens for the same app. Do not
+copy whichever token looks newest or trigger new consent to bypass the conflict.
+For an unrelated old clone, run
+`./bin/device-state migrate-slack --from /absolute/old/checkout`.
 
 `status` reports local setup without network calls or token output. `ensure`
 verifies access and starts consent only when necessary. `login` explicitly requests
 fresh consent. Tokens are refreshed when supported; provider expiry or revocation
-can still require consent. A per-checkout lock prevents concurrent token refreshes;
+can still require consent. A shared device lock prevents concurrent token refreshes;
 retry a busy connection after the other operation finishes.
 
 ## Calling from any harness
@@ -55,7 +68,7 @@ The shared skill can use the CLI directly; native MCP registration is optional:
 ./bin/slack status
 ./bin/slack ensure
 ./bin/slack tools
-./bin/slack call TOOL --arguments-file .data/slack/arguments.json
+./bin/slack call TOOL --arguments-file /absolute/private/arguments.json
 ```
 
 For an MCP-capable harness, configure a **local stdio** server whose command is the

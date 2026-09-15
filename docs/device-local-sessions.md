@@ -32,6 +32,9 @@ reset after errors, delete an original on a failed check, or run an old checkout
 legacy copy after migrating. An old checkout must receive this code before it
 can use the device-local path. Remove or relocate redundant originals only after
 verification; their temporary presence in ignored legacy storage is migration debt.
+After verification, `bin/device-state archive-legacy` relocates stopped originals
+and preserved backups to private device archives while leaving stable lock files
+in place. See [device storage](device-local-state.md).
 
 The agent handles a PROFILE_MIGRATION_REQUIRED result instead of creating an empty
 replacement. An unversioned legacy lock has no reliable owner metadata: inspect
