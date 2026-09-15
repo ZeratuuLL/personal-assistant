@@ -23,8 +23,9 @@ export async function performHotelDiscovery(request:HotelDiscoveryRequest,api:Ho
    phase='inspection';
    if(read.state==='ready'&&validDiscoveryEvidence(read.evidence,request.source)){
     // The HTML shell can finish before client-rendered search controls exist.
-    // Wait in this same owned document; never keep metadata from an earlier read.
-    if(read.evidence.controls.length===0){
+    // Unknown controls do not establish search readiness. Wait in this same
+    // owned document; never keep metadata from an earlier read.
+    if(!read.evidence.controls.some(control=>control.relevance==='search')){
      controlsDeadline??=Math.min(deadline,Date.now()+8000);
      if(Date.now()<controlsDeadline){await hotelPause(Math.min(500,controlsDeadline-Date.now()),controller.signal);continue;}
     }

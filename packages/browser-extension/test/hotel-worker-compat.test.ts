@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {build} from 'esbuild';
+import {hotelProtocolVersion,hotelCapabilities} from '../src/hotel/protocol.js';
+
+// Exercise the actual bundled router without launching Chrome or reading a profile.
+test('new hotel worker preserves v11 recovery and v1 discovery while negotiating v2',async()=>{
+ const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'});
+ const sent:any[]=[],sockets:any[]=[],event={addListener(){},removeListener(){}};let tabsOpened=0;
+ class Socket {
+  static OPEN=1;static CONNECTING=0;readyState=1;onopen?:()=>void;onmessage?:(event:{data:string})=>void;
+  constructor(){sockets.push(this);}send(raw:string){sent.push(JSON.parse(raw));}
+ }
+ const context=vm.createContext({crypto:webcrypto,URL,TextEncoder,AbortController,Date,Promise,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},WebSocket:Socket,importScripts(){},
+  BRIDGE:{url:'ws://127.0.0.1:23456/browser',token:'a'.repeat(64)},
+  chrome:{permissions:{contains:async()=>false},tabs:{onCreated:event,query:async()=>[],create:async()=>{tabsOpened++;throw Error('Must not open');}},
+   action:{setBadgeText:async()=>{}},alarms:{get:async()=>true,onAlarm:event},runtime:{onInstalled:event,onStartup:event,onMessage:event}}});
+ vm.runInContext(bundle.outputFiles[0]!.text,context);
+ const settle=async()=>{for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));};
+ await settle();assert.equal(sockets.length,1);const socket=sockets[0];socket.onopen();
+ assert.equal(hotelProtocolVersion,11);assert.deepEqual(hotelCapabilities,['hotel-account-v6','hotel-hilton-search-observation-v4','hotel-entry-discovery-v1','hotel-prices-v1','hotel-hilton-recovery-v1']);
+ assert.deepEqual(sent.shift(),{type:'hello',token:'a'.repeat(64),version:11,capabilities:[...hotelCapabilities]});
+ const receive=(value:unknown)=>socket.onmessage({data:JSON.stringify(value)});
+ receive({type:'ready'});receive({type:'hotel-discovery-version',id:'b'.repeat(32)});
+ assert.deepEqual(sent.shift(),{type:'hotel-discovery-version',id:'b'.repeat(32),version:2});
+ const proof={salt:'c'.repeat(64),identityDigest:'d'.repeat(64)};
+ const cases=[
+  {source:'hilton',profile:'synthetic',action:'check',expected:proof},
+  {source:'hilton',profile:'synthetic',action:'recover',expected:proof,credential:{username:'synthetic',password:'synthetic'},automaticTimeoutMs:60000},
+  {source:'hyatt',profile:'synthetic',action:'dev-discover-hotel-entry-v1',step:'entry'},
+  {source:'hyatt',profile:'synthetic',action:'dev-discover-hotel-entry-v2',step:'entry'},
+ ];
+ for(const request of cases){
+  receive({type:'hotel-command',id:'e'.repeat(32),request});await settle();
+  const reply=sent.shift();assert.equal(reply?.type,'hotel-result',request.action);assert.equal(reply.cleanupComplete,true);
+  if(request.action.startsWith('dev-')){assert.equal(reply.result.outcome,'permission-required');assert.equal(reply.result.kind,request.action.endsWith('v1')?'hotel-entry-evidence-v1':'hotel-entry-evidence-v2');}
+  else assert.equal(reply.result.status,'permission-required');
+ }
+ assert.equal(tabsOpened,0);assert.equal(sent.length,0);
+});

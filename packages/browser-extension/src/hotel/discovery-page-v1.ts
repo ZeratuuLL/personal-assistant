@@ -1,0 +1,232 @@
+export interface HotelEntryControl {
+ tag:'input'|'button'|'select';type:string|null;name:string|null;id:string|null;
+ role:string|null;testId:string|null;label:string|null;
+}
+export interface HotelEntryLayout {
+ totalElements:number;nativeControls:number;visibleNativeControls:number;
+ authExcludedControls:number;openShadowHosts:number;frames:number;
+}
+export interface HotelEntryEvidence {
+ readyState:'interactive'|'complete';controls:HotelEntryControl[];
+ links:{label:string;path:string}[];scripts:string[];
+ config:{nextData:boolean;nextRoot:boolean;envKeys:string[]};
+ layout?:HotelEntryLayout;
+}
+export interface HotelEntryPageResult {
+ state:'ready'|'pending'|'access-denied'|'challenge'|'rate-limited'|'site-changed';
+ evidence:HotelEntryEvidence|null;
+}
+
+// executeScript serializes this function alone. It runs in ISOLATED, reads no
+// control values or application bodies, and neither invokes nor installs code.
+export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResult {
+ const result=(state:HotelEntryPageResult['state'],evidence:HotelEntryEvidence|null=null):HotelEntryPageResult=>({state,evidence});
+ const origin=source==='marriott'?'https://www.marriott.com':source==='hyatt'?'https://www.hyatt.com':null;
+ const privateText=/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:access|refresh|session)[_-]?token\s*[:=]|eyJ[A-Za-z0-9_-]{16}|\d{7,}/i;
+ const accountText=/account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|log[\s_-]?out|sign[\s_-]?out|register|enroll|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt/i;
+ const searchText=/\b(?:search|find\s+(?:a\s+)?hotel|destination|location|check\s*(?:in|out)|arrival|departure|dates?|rooms?|guests?|adults?|children|child\s*ages?|nights?|use\s*points)\b/i;
+ const searchRelated=(value:string)=>searchText.test(value.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' '));
+ const clean=(raw:unknown,max=128):string|null=>typeof raw==='string'&&raw.length>0&&raw.length<=max&&!privateText.test(raw)?raw:null;
+ const attribute=(element:Element,name:string)=>element.getAttribute(name);
+ const composedParent=(element:Element):Element|null=>{
+  if(element.assignedSlot)return element.assignedSlot;
+  if(element.parentElement)return element.parentElement;
+  return element.parentNode instanceof ShadowRoot?element.parentNode.host:null;
+ };
+ const visibility=new Map<Element,boolean>();
+ const visible=(element:Element):boolean=>{
+  const cached=visibility.get(element);if(cached!==undefined)return cached;
+  const finish=(value:boolean)=>{visibility.set(element,value);return value;};
+  if(element.getClientRects().length===0)return finish(false);
+  let ancestor:Element|null=element,depth=0;
+  while(ancestor){
+   if(++depth>64||ancestor.hasAttribute('hidden')||attribute(ancestor,'aria-hidden')==='true')return finish(false);
+   const style=getComputedStyle(ancestor);
+   if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse'||style.opacity==='0')return finish(false);
+   ancestor=composedParent(ancestor);
+  }
+  return finish(true);
+ };
+ // Both traversal steps and raw text are bounded. textContent/innerText on a
+ // parent could traverse an arbitrarily large subtree or include hidden data.
+ function walk(root:Node,limit:number,visit:(node:Node)=>boolean,shadow=false):boolean {
+  const pending:{node:Node;roots:number;siblings:boolean}[]=[{node:root,roots:0,siblings:false}],seen=new Set<Node>();
+  let steps=0;
+  while(pending.length){
+   const {node,roots,siblings}=pending.pop()!;
+   // Every node/root transition consumes the same budget; slots are not expanded.
+   if(++steps>limit||seen.has(node))return false;seen.add(node);
+   if(siblings&&node.nextSibling)pending.push({node:node.nextSibling,roots,siblings:true});
+   if(!visit(node))continue;
+   if(shadow&&node.nodeType===1){
+    const open=(node as Element).shadowRoot;
+    if(open){
+     if(!(open instanceof ShadowRoot)||open.host!==node||roots>=32)return false;
+     pending.push({node:open,roots:roots+1,siblings:false});
+    }
+   }
+   if(node.firstChild)pending.push({node:node.firstChild,roots,siblings:true});
+  }
+  return true;
+ }
+ function textLabel(element:Element,max=128):string|null {
+  let raw='',tooLong=false;
+  const complete=walk(element,96,node=>{
+   if(node.nodeType===1){
+    const child=node as Element;
+    return !['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','INPUT','TEXTAREA','SELECT','IFRAME'].includes(child.tagName)&&visible(child);
+   }
+   if(node.nodeType===3){
+    const text=node.nodeValue??'';
+    if(text.length>512-raw.length)tooLong=true;
+    else if(!tooLong)raw+=text;
+   }
+   return !tooLong;
+  });
+  return complete&&!tooLong?clean(raw.replace(/\s+/g,' ').trim(),max):null;
+ }
+ function publicUrl(raw:string|null,script:boolean):string|null {
+  if(!raw||raw.length>2048)return null;
+  try{
+   const url=new URL(raw,origin+location.pathname),path=url.pathname;
+   if(url.origin!==origin||url.username||url.password||!/^\/[A-Za-z0-9/_.~-]*$/.test(path)||accountText.test(path)||/reservation|checkout/i.test(path))return null;
+   if(script){
+    // Queries are not discarded from scripts: only literal public static assets
+    // are evidence. Build hashes may contain long numbers, unlike control IDs.
+    if(url.search||url.hash||!path.endsWith('.js')||!/static|clientlib|assets|bundle|scripts|dist|chunks/i.test(path)||/eyJ[A-Za-z0-9_-]{16}/.test(path))return null;
+    return url.href.length<=1024?url.href:null;
+   }
+   return clean(path,512)&&/search|find|hotel|room|rate|destination/i.test(path)?path:null;
+  }catch{return null;}
+ }
+ function metadata(element:Element):string {
+  // This string stays in the page and is never returned. Large attributes cannot
+  // turn privacy classification into an unbounded regular-expression scan.
+  const tag=element.tagName.includes('-')&&element.tagName.length<=128?element.tagName:'';
+  return [tag,...['id','name','role','data-testid','aria-label','autocomplete'].map(key=>{
+   const raw=attribute(element,key);return raw&&raw.length<=256?raw:'';
+  })].join(' ');
+ }
+ function sensitiveAutocomplete(element:Element):boolean {
+  const raw=attribute(element,'autocomplete');
+  // Oversized metadata cannot safely establish that a field is public.
+  return !!raw&&(raw.length>256||raw.split(/\s+/).some(token=>/^(?:cc-.*|current-password|new-password|one-time-code)$/i.test(token)));
+ }
+ try{
+  if(!origin||location.origin!==origin)return result('site-changed');
+  const root=document.documentElement;if(!root)return result('pending');
+  const elements:Element[]=[],authForms=new Set<Element>(),privateControls=new Set<Element>();
+  const config:HotelEntryEvidence['config']={nextData:false,nextRoot:false,envKeys:[]};
+  const complete=walk(root,24000,node=>{
+   if(node.nodeType!==1)return true;
+   const element=node as Element,tag=element.tagName,id=['DIV','SCRIPT'].includes(tag)?attribute(element,'id'):null;
+   if(id==='__NEXT_DATA__')config.nextData=true;
+   if(id==='__next')config.nextRoot=true;
+   elements.push(element);
+   return !['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','TEXTAREA','IFRAME'].includes(tag);
+  },source==='hyatt');
+  if(!complete)return result('site-changed');
+  const layout:HotelEntryLayout={totalElements:elements.length,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0};
+  // First identify auth forms, including controls associated by a form= ID. A
+  // password appearing after a search-named input must still exclude that form.
+  for(const element of elements){
+   const tag=element.tagName;
+   if(element.shadowRoot)layout.openShadowHosts++;
+   if(tag==='IFRAME')layout.frames++;
+   if(['INPUT','BUTTON','SELECT'].includes(tag)){
+    layout.nativeControls++;
+    if(visible(element))layout.visibleNativeControls++;
+   }
+   if(tag==='FORM'&&(accountText.test(metadata(element))||accountText.test((attribute(element,'action')??'').slice(0,512))))authForms.add(element);
+   if(['INPUT','BUTTON','SELECT','TEXTAREA'].includes(tag)){
+    const type=(attribute(element,'type')??'text').toLowerCase();
+    if(tag==='INPUT'&&['password','email'].includes(type)||sensitiveAutocomplete(element)){
+     privateControls.add(element);
+     const form=(element as HTMLInputElement|HTMLButtonElement|HTMLSelectElement|HTMLTextAreaElement).form;if(form)authForms.add(form);
+     const tree=element.getRootNode();if(tree instanceof ShadowRoot)authForms.add(tree.host);
+    }
+   }
+  }
+  // Refusal text is inspected only on narrow, visibly rendered status elements.
+  // No title/body dump, HTTP-status guess, or hidden challenge scaffold counts.
+  let refusal:HotelEntryPageResult['state']|null=null,markerCount=0;
+  for(const element of elements){
+   if(['INPUT','BUTTON','SELECT','TEXTAREA','SCRIPT','STYLE','TEMPLATE'].includes(element.tagName))continue;
+   if(!['H1','H2','H3'].includes(element.tagName)&&attribute(element,'role')!=='alert')continue;
+   if(++markerCount>80)return result('site-changed');
+   if(!visible(element))continue;
+   const label=textLabel(element,240);if(!label)continue;
+   if(/^(?:access denied|forbidden|request (?:was )?(?:blocked|rejected)|you (?:do not|don't) have permission to access(?: this (?:page|site|server))?)[.!]?$/i.test(label))refusal='access-denied';
+   else if(/^(?:verify (?:that )?you are (?:a )?human|please verify (?:that )?you are (?:a )?human|verify your identity|security (?:check|verification)|are you a robot\?|checking your browser(?: before accessing)?|complete the (?:captcha|security check))[.!]?$/i.test(label)&&refusal!=='access-denied')refusal='challenge';
+   else if(/^(?:(?:429\s*[-:]?\s*)?too many requests|rate limit(?:ed| exceeded)?|you (?:have |are )?(?:sent|sending|making) too many requests)[.!]?$/i.test(label)&&!refusal)refusal='rate-limited';
+  }
+  if(refusal)return result(refusal);
+  if(!['interactive','complete'].includes(document.readyState))return result('pending');
+  const evidence:HotelEntryEvidence={readyState:document.readyState as HotelEntryEvidence['readyState'],controls:[],links:[],scripts:[],config,layout};
+  function context(element:Element):{allowed:boolean;search:boolean;auth:boolean} {
+   const tag=element.tagName;
+   const form=['INPUT','BUTTON','SELECT'].includes(tag)?(element as HTMLInputElement|HTMLButtonElement|HTMLSelectElement).form:null;
+   let ancestor:Element|null=element,depth=0,search=false,auth=!!form&&authForms.has(form);
+   while(ancestor){
+    if(++depth>64)return {allowed:false,search:false,auth:false};
+    if(authForms.has(ancestor))auth=true;
+    const description=metadata(ancestor);
+    if(accountText.test(description)||ancestor.tagName==='FOOTER')auth=true;
+    if(ancestor!==element&&(attribute(ancestor,'role')==='search'||searchRelated(description)))search=true;
+    ancestor=composedParent(ancestor);
+   }
+   return {allowed:!auth,search,auth};
+  }
+  function label(element:Element):string|null {
+   for(const name of ['aria-label','placeholder','title']){
+    const raw=attribute(element,name);if(raw!==null)return clean(raw);
+   }
+   if(element.tagName==='BUTTON')return textLabel(element);
+   const labels=(element as HTMLInputElement|HTMLSelectElement).labels;
+   if(labels&&labels.length>0&&labels.length<=4){
+    for(let index=0;index<labels.length;index++){
+     const associated=labels[index];if(associated&&visible(associated)){const found=textLabel(associated);if(found)return found;}
+    }
+   }
+   return null;
+  }
+  for(const element of elements){
+   const tag=element.tagName;
+   if(['INPUT','BUTTON','SELECT'].includes(tag)){
+    const type=attribute(element,'type');
+    if(privateControls.has(element)||tag==='INPUT'&&['hidden','password','email'].includes((type??'text').toLowerCase()))continue;
+    if(!visible(element))continue;
+    const scope=context(element);if(!scope.allowed){if(scope.auth)layout.authExcludedControls++;continue;}
+    // Layout counts cover the complete bounded traversal, not the export cap.
+    if(evidence.controls.length>=40)continue;
+    const description=metadata(element),displayLabel=label(element);
+    if(accountText.test(description)||displayLabel&&accountText.test(displayLabel)||!scope.search&&!searchRelated(description+' '+(displayLabel??''))&&type!=='search')continue;
+    evidence.controls.push({tag:tag.toLowerCase() as HotelEntryControl['tag'],type:clean(type),name:clean(attribute(element,'name')),id:clean(attribute(element,'id')),role:clean(attribute(element,'role')),testId:clean(attribute(element,'data-testid')),label:displayLabel});
+   }else if(tag==='A'&&evidence.links.length<15&&visible(element)){
+    const scope=context(element);if(!scope.allowed)continue;
+    const path=publicUrl(attribute(element,'href'),false);if(!path)continue;
+    const displayLabel=clean(attribute(element,'aria-label'),120)??textLabel(element,120);
+    if(!displayLabel||accountText.test(displayLabel)||evidence.links.some(link=>link.path===path&&link.label===displayLabel))continue;
+    evidence.links.push({label:displayLabel,path});
+   }else if(tag==='SCRIPT'&&evidence.scripts.length<24){
+    const url=publicUrl(attribute(element,'src'),true);
+    if(url&&!evidence.scripts.includes(url))evidence.scripts.push(url);
+   }
+  }
+  // ISOLATED usually has no page __ENV. Never cross into MAIN, invoke a root
+  // accessor, or inspect configuration values/hydration bodies to fill that gap.
+  const environment=Object.getOwnPropertyDescriptor(globalThis,'__ENV');
+  if(environment&&'value' in environment&&environment.value&&typeof environment.value==='object'&&!Array.isArray(environment.value)){
+   const prototype=Object.getPrototypeOf(environment.value);
+   if(prototype===null||prototype===Object.prototype){
+    const keys=Object.getOwnPropertyNames(environment.value);
+    for(let index=0;index<Math.min(keys.length,128)&&config.envKeys.length<20;index++){
+     const key=keys[index];if(key&&clean(key)&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(key))config.envKeys.push(key);
+    }
+   }
+  }
+  // Leave space for the host's source/profile/time/phase envelope inside24 KiB.
+  if(location.origin!==origin||new TextEncoder().encode(JSON.stringify(evidence)).byteLength>23*1024)return result('site-changed');
+  return result('ready',evidence);
+ }catch{return result('site-changed');}
+}

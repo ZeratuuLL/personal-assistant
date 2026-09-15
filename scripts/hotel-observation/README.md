@@ -106,9 +106,22 @@ elements, so counts across providers are not directly comparable. Duplicate IDs
 across roots can appear in descriptors; these are evidence, not unique locators
 for a later action. Traversal overflow returns `site-changed` without evidence;
 that outcome does not prove that the document changed or that the provider refused
-access. See plan revision `3.5-provider-entry-r3.1`.
+access. See plan revision `3.5-provider-entry-r3.2`.
 
-The installed Hotels bundle must support protocol 11. Marriott and Hyatt access is
+Discovery v2 retains safe native controls with `relevance: search` or `unknown`;
+the heuristic does not establish that a control can perform a hotel search.
+Hyatt may also return `tag: element` with an explicit button/searchbox/combobox
+role and an attribute-only label, including a form container with such a role.
+These descriptors do not establish that clicking or filling is appropriate. Unknown controls do not end the eight-second
+readiness allowance early. Search candidates and search links rank before other
+candidates under the existing caps. Low-priority complete records may be omitted
+to meet the byte limit; absence from these bounded samples does not prove absence
+from the page.
+
+The installed Hotels bundle must support discovery v2. The host checks that support
+before opening a tab and returns an update error for older bundles. The global
+protocol 11 handshake and v1 discovery route remain available for existing callers;
+account and credential recovery do not use the new negotiation. Marriott and Hyatt access is
 optional so updating the bundle preserves Hilton access. A `permission-required`
 result opens no provider tab. Grant the specific site through the installed Hotels
 extension icon's site-access popup, backed by packaged `sites.html` (Chrome displays its normal permission

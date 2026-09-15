@@ -2,8 +2,8 @@ import {exactKeys} from '../protocol.js';
 import {hotelFailures,type HotelBrowserFailure} from './protocol.js';
 import type {HotelEntryEvidence,HotelEntryLayout} from './discovery-page.js';
 
-export const discoveryAction='dev-discover-hotel-entry-v1';
-export const discoveryKind='hotel-entry-evidence-v1';
+export const discoveryAction='dev-discover-hotel-entry-v2';
+export const discoveryKind='hotel-entry-evidence-v2';
 export const discoveryLimit=24*1024;
 export const discoverySources=['marriott','hyatt'] as const;
 export type HotelDiscoverySource=typeof discoverySources[number];
@@ -26,7 +26,7 @@ function validDiscoveryLayout(value:unknown):value is HotelEntryLayout {
 export function validDiscoveryEvidence(value:unknown,source:HotelDiscoverySource):value is HotelEntryEvidence {
  if(!(exactKeys(value,['readyState','controls','links','scripts','config'])||exactKeys(value,['readyState','controls','links','scripts','config','layout']))||!['interactive','complete'].includes(String(value.readyState))||!Array.isArray(value.controls)||value.controls.length>40||!Array.isArray(value.links)||value.links.length>15||!Array.isArray(value.scripts)||value.scripts.length>24)return false;
  if(Object.hasOwn(value,'layout')&&!validDiscoveryLayout(value.layout))return false;
- if(value.controls.some(c=>!exactKeys(c,['tag','type','name','id','role','testId','label'])||!['input','button','select'].includes(String(c.tag))||[c.type,c.name,c.id,c.role,c.testId,c.label].some(v=>!optional(v))||['password','hidden','email'].includes(String(c.type).toLowerCase())))return false;
+ if(value.controls.some(c=>!exactKeys(c,['tag','type','name','id','role','testId','label','relevance'])||typeof c.tag!=='string'||!['input','button','select','element'].includes(c.tag)||typeof c.relevance!=='string'||!['search','unknown'].includes(c.relevance)||[c.type,c.name,c.id,c.role,c.testId,c.label].some(v=>!optional(v))||['password','hidden','email'].includes(String(c.type).toLowerCase())||c.tag==='element'&&(source!=='hyatt'||c.type!==null||!['button','searchbox','combobox'].includes(String(c.role)))))return false;
  const origin=new URL(discoveryEntries[source]).origin;
  if(value.links.some(link=>!exactKeys(link,['label','path'])||!safeText(link.label,120)||!safeText(link.path,512)||!link.path.startsWith('/')||link.path.startsWith('//')||/[?#]|account|profile|confirmation|payment|checkout|receipt|password|sign.?in|login/i.test(link.path)||!/search|find|hotel|room|rate|destination/i.test(link.path)))return false;
  if(value.scripts.some(script=>{

@@ -1,3 +1,4 @@
+import {hotelDiscoveryPage as hotelDiscoveryPageV1,type HotelEntryPageResult as LegacyEntryPageResult} from './discovery-page-v1.js';
 import {hotelDiscoveryPage,type HotelEntryPageResult} from './discovery-page.js';
 import {discoveryEntries,type HotelDiscoverySource} from './discovery-protocol.js';
 import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from './native-account.js';
@@ -183,9 +184,11 @@ export class HotelTabs {
   }
   throw new HotelFlowError('timeout');
  }
- async discoverEntry(id:number):Promise<HotelEntryPageResult>{
+ async discoverEntry(id:number):Promise<HotelEntryPageResult>{return this.readDiscoveryEntry(id,hotelDiscoveryPage);}
+ async discoverEntryLegacy(id:number):Promise<LegacyEntryPageResult>{return this.readDiscoveryEntry(id,hotelDiscoveryPageV1);}
+ private async readDiscoveryEntry<T extends HotelEntryPageResult|LegacyEntryPageResult>(id:number,inspect:(source:'marriott'|'hyatt')=>T):Promise<T>{
   this.check();if(this.entrySource==='hilton'||!this.owned.has(id))throw new HotelFlowError('site-changed');
-  const pending:HotelEntryPageResult={state:'pending',evidence:null};
+  const pending={state:'pending',evidence:null} as T;
   const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
   if(tab.pendingUrl||tab.url==='about:blank'||(!tab.url&&tab.status!=='complete'))return pending;
   if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
@@ -195,7 +198,7 @@ export class HotelTabs {
   const doc=found.length===1?found[0]:undefined;
   if(!doc?.documentId||!['ready','loading'].includes(doc.result??''))throw new HotelFlowError('site-changed');
   if(doc.result==='loading')return pending;
-  const read=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[doc.documentId]},injectImmediately:true,world:'ISOLATED',func:hotelDiscoveryPage,args:[this.entrySource]}),4000,this.signal);
+  const read=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[doc.documentId]},injectImmediately:true,world:'ISOLATED',func:inspect,args:[this.entrySource]}),4000,this.signal);
   this.check();if(read.length!==1||read[0]?.documentId!==doc.documentId||!read[0].result)throw new HotelFlowError('site-changed');
   const current=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
   if(current.pendingUrl||current.url!==tab.url)return pending;

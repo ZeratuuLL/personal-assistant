@@ -30,9 +30,12 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  type PendingBase={id:string;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;finish:(error?:HotelHostError,result?:BrowserResult)=>void;done:Promise<void>;renewDeadline:(ms:number)=>void};
  type Pending=PendingBase&({kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest}|{kind:'recovery';request:HiltonRecoveryScope;progress?:(event:HiltonRecoveryProgress)=>void;verificationSeen:boolean});
  let pending:Pending|undefined;
+ let discoverySupported=false;
+ let discoveryProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
  const waiters=new Set<{resolve:()=>void;reject:(error:HotelHostError)=>void}>();
  const fail=(reason:HotelHostError['reason'])=>{
   const error=new HotelHostError(reason);pending?.finish(error);
+  discoveryProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
   for(const waiter of [...waiters])waiter.reject(error);
  };
  const listener=http.createServer((request,response)=>{request.resume();response.writeHead(404,{'Cache-Control':'no-store'});response.end();});
@@ -48,7 +51,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
   ws.on('error',()=>{});
   ws.on('close',()=>{
    clearTimeout(helloTimer);
-   if(browser===ws){browser=undefined;fail(pending?'cleanup-failed':'connection-required');}
+   if(browser===ws){browser=undefined;discoverySupported=false;fail(pending?'cleanup-failed':'connection-required');}
   });
   ws.on('message',raw=>{
    let value:unknown;try{value=JSON.parse(raw.toString());}catch{ws.terminate();return;}
@@ -65,6 +68,11 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    }
    if(browser!==ws)return;
    if(exactKeys(value,['type'])&&value.type==='ping'){ws.send(JSON.stringify({type:'pong'}));return;}
+   if(discoveryProbe?.socket===ws&&value&&typeof value==='object'&&
+      ((value as {id?:unknown}).id===discoveryProbe.id||(value as {type?:unknown}).type==='hotel-discovery-version')){
+    const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-discovery-version'&&value.id===discoveryProbe.id&&value.version===2;
+    discoveryProbe.finish(valid?undefined:'update-required');return;
+   }
    const current=pending;if(!current)return;
    if(!value||typeof value!=='object'||(value as {id?:unknown}).id!==current.id)return;
    const message=value as Record<string,unknown>;
@@ -106,7 +114,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  const run=(kind:'account'|'observation'|'discovery'|'prices'|'recovery',request:HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
    if(!(kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-   if(pending){reject(new HotelHostError('busy'));return;}
+   if(pending||discoveryProbe){reject(new HotelHostError('busy'));return;}
    if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
    const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
    const done=new Promise<void>(r=>{finishDone=r;});
@@ -121,6 +129,25 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    try{browser.send(JSON.stringify({type:'hotel-command',id,request}),error=>{if(error)current.finish(new HotelHostError('cleanup-failed'));});}
    catch{current.finish(new HotelHostError('cleanup-failed'));}
   });
+ // Negotiate only this optional developer operation. Old extensions ignore
+ // unknown messages, so failure returns an update instruction without a tab.
+ const ensureDiscovery=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
+  if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
+  if(pending||discoveryProbe){reject(new HotelHostError('busy'));return;}
+  if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
+  if(discoverySupported){resolve();return;}
+  const socket=browser,id=randomBytes(16).toString('hex');
+  const abort=()=>probe.finish('cancelled');
+  const timer=setTimeout(()=>probe.finish('update-required'),3000);
+  const probe={id,socket,finish:(reason?:HotelHostError['reason'])=>{
+   if(discoveryProbe!==probe)return;
+   discoveryProbe=undefined;clearTimeout(timer);signal.removeEventListener('abort',abort);
+   if(reason)reject(new HotelHostError(reason));else{discoverySupported=true;resolve();}
+  }};
+  discoveryProbe=probe;signal.addEventListener('abort',abort,{once:true});
+  try{socket.send(JSON.stringify({type:'hotel-discovery-version',id}),error=>{if(error)probe.finish('update-required');});}
+  catch{probe.finish('update-required');}
+ });
  return {close,
   wait:(signal,timeout=35000)=>new Promise<void>((resolve,reject)=>{
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
@@ -140,6 +167,10 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    finally{clearRecoveryCredential(request);}
   },
   search:(request,signal,timeout)=>run('prices',request,signal,timeout) as Promise<HiltonPriceResult>,
-  discover:(request,signal,timeout)=>run('discovery',request,signal,timeout) as Promise<HotelDiscoveryResult>,
+  discover:async(request,signal,timeout)=>{
+   if(!validDiscoveryRequest(request))throw new HotelHostError('invalid-response');
+   await ensureDiscovery(signal);
+   return run('discovery',request,signal,timeout) as Promise<HotelDiscoveryResult>;
+  },
  };
 }

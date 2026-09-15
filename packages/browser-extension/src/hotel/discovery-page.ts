@@ -1,6 +1,6 @@
 export interface HotelEntryControl {
- tag:'input'|'button'|'select';type:string|null;name:string|null;id:string|null;
- role:string|null;testId:string|null;label:string|null;
+ tag:'input'|'button'|'select'|'element';type:string|null;name:string|null;id:string|null;
+ role:string|null;testId:string|null;label:string|null;relevance:'search'|'unknown';
 }
 export interface HotelEntryLayout {
  totalElements:number;nativeControls:number;visibleNativeControls:number;
@@ -24,10 +24,24 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
  const origin=source==='marriott'?'https://www.marriott.com':source==='hyatt'?'https://www.hyatt.com':null;
  const privateText=/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:access|refresh|session)[_-]?token\s*[:=]|eyJ[A-Za-z0-9_-]{16}|\d{7,}/i;
  const accountText=/account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|log[\s_-]?out|sign[\s_-]?out|register|enroll|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt/i;
- const searchText=/\b(?:search|find\s+(?:a\s+)?hotel|destination|location|check\s*(?:in|out)|arrival|departure|dates?|rooms?|guests?|adults?|children|child\s*ages?|nights?|use\s*points)\b/i;
+ const searchText=/\b(?:search|find\s+(?:a\s+)?hotels?|destination|location|check\s*(?:in|out)|arrival|departure|dates?|rooms?|guests?|adults?|children|child\s*ages?|nights?|use\s*points)\b/i;
  const searchRelated=(value:string)=>searchText.test(value.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' '));
  const clean=(raw:unknown,max=128):string|null=>typeof raw==='string'&&raw.length>0&&raw.length<=max&&!privateText.test(raw)?raw:null;
  const attribute=(element:Element,name:string)=>element.getAttribute(name);
+ const nativeControl=(tag:string)=>['INPUT','BUTTON','SELECT'].includes(tag);
+ const genericControl=(element:Element)=>source==='hyatt'&&!['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','TEXTAREA','IFRAME','INPUT','BUTTON','SELECT'].includes(element.tagName)&&['button','searchbox','combobox'].includes(attribute(element,'role')??'');
+ // Generic widgets have no trustworthy native .form property. Do not invoke a
+ // custom component getter to locate their ordinary containing form.
+ const containingForm=(element:Element):Element|null=>{
+  if(element.tagName==='FORM')return element;
+  let ancestor=composedParent(element),depth=0;
+  while(ancestor){
+   if(++depth>64)throw Error('form ancestry bound');
+   if(ancestor.tagName==='FORM')return ancestor;
+   ancestor=composedParent(ancestor);
+  }
+  return null;
+ };
  const composedParent=(element:Element):Element|null=>{
   if(element.assignedSlot)return element.assignedSlot;
   if(element.parentElement)return element.parentElement;
@@ -115,7 +129,7 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
  try{
   if(!origin||location.origin!==origin)return result('site-changed');
   const root=document.documentElement;if(!root)return result('pending');
-  const elements:Element[]=[],authForms=new Set<Element>(),privateControls=new Set<Element>();
+  const elements:Element[]=[],authForms=new Set<Element>(),privateControls=new Set<Element>(),genericControls=new Set<Element>();
   const config:HotelEntryEvidence['config']={nextData:false,nextRoot:false,envKeys:[]};
   const complete=walk(root,24000,node=>{
    if(node.nodeType!==1)return true;
@@ -133,16 +147,17 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    const tag=element.tagName;
    if(element.shadowRoot)layout.openShadowHosts++;
    if(tag==='IFRAME')layout.frames++;
-   if(['INPUT','BUTTON','SELECT'].includes(tag)){
+   if(nativeControl(tag)){
     layout.nativeControls++;
     if(visible(element))layout.visibleNativeControls++;
    }
+   const generic=genericControl(element);if(generic)genericControls.add(element);
    if(tag==='FORM'&&(accountText.test(metadata(element))||accountText.test((attribute(element,'action')??'').slice(0,512))))authForms.add(element);
-   if(['INPUT','BUTTON','SELECT','TEXTAREA'].includes(tag)){
+   if(nativeControl(tag)||tag==='TEXTAREA'||generic){
     const type=(attribute(element,'type')??'text').toLowerCase();
-    if(tag==='INPUT'&&['password','email'].includes(type)||sensitiveAutocomplete(element)){
+    if((tag==='INPUT'||generic)&&['password','email'].includes(type)||sensitiveAutocomplete(element)){
      privateControls.add(element);
-     const form=(element as HTMLInputElement|HTMLButtonElement|HTMLSelectElement|HTMLTextAreaElement).form;if(form)authForms.add(form);
+     const form=generic?containingForm(element):(element as HTMLInputElement|HTMLButtonElement|HTMLSelectElement|HTMLTextAreaElement).form;if(form)authForms.add(form);
      const tree=element.getRootNode();if(tree instanceof ShadowRoot)authForms.add(tree.host);
     }
    }
@@ -177,10 +192,14 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    }
    return {allowed:!auth,search,auth};
   }
-  function label(element:Element):string|null {
+  function label(element:Element,generic=false):string|null {
    for(const name of ['aria-label','placeholder','title']){
-    const raw=attribute(element,name);if(raw!==null)return clean(raw);
+    const raw=attribute(element,name);
+    // Empty benign metadata may fall through. A nonempty rejected attribute,
+    // including oversized whitespace, must not be hidden by another source.
+    if(raw!==null){if(raw.length<=128&&!privateText.test(raw)&&/^\s*$/.test(raw))continue;return clean(raw);}
    }
+   if(generic)return null;
    if(element.tagName==='BUTTON')return textLabel(element);
    const labels=(element as HTMLInputElement|HTMLSelectElement).labels;
    if(labels&&labels.length>0&&labels.length<=4){
@@ -190,29 +209,40 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    }
    return null;
   }
+  const links:{label:string;path:string;search:boolean}[]=[];
   for(const element of elements){
-   const tag=element.tagName;
-   if(['INPUT','BUTTON','SELECT'].includes(tag)){
-    const type=attribute(element,'type');
-    if(privateControls.has(element)||tag==='INPUT'&&['hidden','password','email'].includes((type??'text').toLowerCase()))continue;
+   const tag=element.tagName,generic=genericControls.has(element),native=nativeControl(tag);
+   if(native||generic){
+    const type=attribute(element,'type'),privateType=['hidden','password','email'].includes((type??'text').toLowerCase());
+    if(privateControls.has(element)||(tag==='INPUT'||generic)&&privateType)continue;
     if(!visible(element))continue;
-    const scope=context(element);if(!scope.allowed){if(scope.auth)layout.authExcludedControls++;continue;}
-    // Layout counts cover the complete bounded traversal, not the export cap.
-    if(evidence.controls.length>=40)continue;
-    const description=metadata(element),displayLabel=label(element);
-    if(accountText.test(description)||displayLabel&&accountText.test(displayLabel)||!scope.search&&!searchRelated(description+' '+(displayLabel??''))&&type!=='search')continue;
-    evidence.controls.push({tag:tag.toLowerCase() as HotelEntryControl['tag'],type:clean(type),name:clean(attribute(element,'name')),id:clean(attribute(element,'id')),role:clean(attribute(element,'role')),testId:clean(attribute(element,'data-testid')),label:displayLabel});
-   }else if(tag==='A'&&evidence.links.length<15&&visible(element)){
+    const scope=context(element);if(!scope.allowed){if(native&&scope.auth)layout.authExcludedControls++;continue;}
+    const description=metadata(element),displayLabel=label(element,generic);
+    if(accountText.test(description)||displayLabel&&accountText.test(displayLabel))continue;
+    const relevance=scope.search||searchRelated(description+' '+(displayLabel??''))||native&&type==='search'?'search':'unknown';
+    const control:HotelEntryControl={tag:generic?'element':tag.toLowerCase() as HotelEntryControl['tag'],type:generic?null:clean(type),name:clean(attribute(element,'name')),id:clean(attribute(element,'id')),role:clean(attribute(element,'role')),testId:clean(attribute(element,'data-testid')),label:displayLabel,relevance};
+    const firstUnknown=evidence.controls.findIndex(candidate=>candidate.relevance==='unknown');
+    if(relevance==='search'&&firstUnknown>=0)evidence.controls.splice(firstUnknown,0,control);else evidence.controls.push(control);
+    if(evidence.controls.length>40)evidence.controls.pop();
+   }
+   // An accessible anchor can be both a widget descriptor and a public route.
+   // Private or excluded control candidates already continued above.
+   if(tag==='A'&&visible(element)){
     const scope=context(element);if(!scope.allowed)continue;
     const path=publicUrl(attribute(element,'href'),false);if(!path)continue;
-    const displayLabel=clean(attribute(element,'aria-label'),120)??textLabel(element,120);
-    if(!displayLabel||accountText.test(displayLabel)||evidence.links.some(link=>link.path===path&&link.label===displayLabel))continue;
-    evidence.links.push({label:displayLabel,path});
+    const rawLabel=attribute(element,'aria-label');
+    const displayLabel=rawLabel===null||rawLabel.length<=120&&!privateText.test(rawLabel)&&/^\s*$/.test(rawLabel)?textLabel(element,120):clean(rawLabel,120);
+    if(!displayLabel||accountText.test(displayLabel)||links.some(link=>link.path===path&&link.label===displayLabel))continue;
+    const search=/\b(?:search|find\s+(?:a\s+)?hotels?)\b/i.test(displayLabel)||/(?:^|[/_.~-])(?:search|find|rooms?|rates?)(?=$|[/_.~-])/i.test(path);
+    const link={label:displayLabel,path,search},firstDirectory=links.findIndex(candidate=>!candidate.search);
+    if(search&&firstDirectory>=0)links.splice(firstDirectory,0,link);else links.push(link);
+    if(links.length>15)links.pop();
    }else if(tag==='SCRIPT'&&evidence.scripts.length<24){
     const url=publicUrl(attribute(element,'src'),true);
     if(url&&!evidence.scripts.includes(url))evidence.scripts.push(url);
    }
   }
+  evidence.links=links.map(({label,path})=>({label,path}));
   // ISOLATED usually has no page __ENV. Never cross into MAIN, invoke a root
   // accessor, or inspect configuration values/hydration bodies to fill that gap.
   const environment=Object.getOwnPropertyDescriptor(globalThis,'__ENV');
@@ -225,8 +255,19 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
     }
    }
   }
+  // Arrays are bounded samples, additionally subject to complete-record byte
+  // eviction. Omission never proves a control/link is absent from the page.
+  const bytes=()=>new TextEncoder().encode(JSON.stringify(evidence)).byteLength;
+  while(bytes()>23*1024){
+   if(links.length&&!links[links.length-1]!.search){links.pop();evidence.links.pop();}
+   else if(evidence.scripts.length)evidence.scripts.pop();
+   else if(evidence.controls.length&&evidence.controls[evidence.controls.length-1]!.relevance==='unknown')evidence.controls.pop();
+   else if(evidence.links.length){links.pop();evidence.links.pop();}
+   else if(evidence.controls.length)evidence.controls.pop();
+   else return result('site-changed');
+  }
   // Leave space for the host's source/profile/time/phase envelope inside24 KiB.
-  if(location.origin!==origin||new TextEncoder().encode(JSON.stringify(evidence)).byteLength>23*1024)return result('site-changed');
+  if(location.origin!==origin)return result('site-changed');
   return result('ready',evidence);
  }catch{return result('site-changed');}
 }

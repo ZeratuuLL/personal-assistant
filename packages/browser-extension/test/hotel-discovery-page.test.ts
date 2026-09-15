@@ -7,12 +7,16 @@ import type {HotelEntryPageResult} from '../src/hotel/discovery-page.js';
 
 // Compile first and serialize into an otherwise empty world, as Chrome does.
 // A tsx-imported function can carry lexical helpers and would miss this failure.
-const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/discovery-page.ts',import.meta.url),'utf8'),{
- loader:'ts',format:'cjs',target:'chrome120',keepNames:false,
-});
-const moduleContext=vm.createContext({module:{exports:{}},exports:{}});
-vm.runInContext(compiled.code,moduleContext);
-const source=vm.runInContext('module.exports.hotelDiscoveryPage.toString()',moduleContext) as string;
+function compilePage(file:string):string {
+ const compiled=transformSync(fs.readFileSync(new URL(file,import.meta.url),'utf8'),{
+  loader:'ts',format:'cjs',target:'chrome120',keepNames:false,
+ });
+ const moduleContext=vm.createContext({module:{exports:{}},exports:{}});
+ vm.runInContext(compiled.code,moduleContext);
+ return vm.runInContext('module.exports.hotelDiscoveryPage.toString()',moduleContext) as string;
+}
+const source=compilePage('../src/hotel/discovery-page.ts');
+const legacySource=compilePage('../src/hotel/discovery-page-v1.ts');
 const origins={marriott:'https://www.marriott.com',hyatt:'https://www.hyatt.com'};
 const secret='PRIVATE_SYNTHETIC_VALUE';
 const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
@@ -81,7 +85,7 @@ class FixtureElement extends FixtureNode {
 }
 const el=(tag:string,attributes:Record<string,string>={},...children:(FixtureNode|string)[])=>new FixtureElement(tag,attributes,children);
 const shadow=(host:FixtureElement,...children:(FixtureNode|string)[])=>{host.shadowRoot=new FixtureShadowRoot(host,...children);return host;};
-type Options={provider?:'marriott'|'hyatt';origin?:string;readyState?:string;setup?:string;root?:FixtureElement|null};
+type Options={legacy?:boolean;provider?:'marriott'|'hyatt';origin?:string;readyState?:string;setup?:string;root?:FixtureElement|null};
 function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResult {
  const provider=options.provider??'marriott',root=options.root===undefined?el('html',{},el('head'),el('body',{},...children)):options.root;
  const document={documentElement:root,readyState:options.readyState??'complete',
@@ -96,7 +100,7 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
  vm.runInContext(`getterCalls=0;
  for(const key of ['localStorage','sessionStorage','authClient'])Object.defineProperty(globalThis,key,{get(){throw Error('No private globals');}});
  ${options.setup??''}`,context);
- const result=copy(vm.runInContext('('+source+')('+JSON.stringify(provider)+')',context) as HotelEntryPageResult);
+ const result=copy(vm.runInContext('('+(options.legacy?legacySource:source)+')('+JSON.stringify(provider)+')',context) as HotelEntryPageResult);
  assert.equal(vm.runInContext('getterCalls',context),0,'no application getters run');
  assert.deepEqual(Object.keys(result).sort(),['evidence','state']);
  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_SYNTHETIC_VALUE|person@example\.com|765432109|eyJabcdefghijklmno0123456789/);
@@ -116,18 +120,19 @@ test('compiled function is self-contained and both provider origins produce exac
  assert.equal(invoke([],{readyState:'interactive'}).evidence?.readyState,'interactive');
 });
 
-test('only search-related public controls are described, without reading any values',()=>{
+test('public native controls retain relevance without reading any values',()=>{
  const destination=el('input',{id:'destination','name':'destination','type':'text','data-testid':'destination-input','aria-label':'Destination'});
  const checkIn=el('input',{id:'checkInDate','type':'date'}),dateLabel=el('label',{'for':'checkInDate'},'Check-in date');checkIn.labels=[dateLabel];
  const rooms=el('select',{name:'rooms','aria-label':'Rooms'},el('option',{'value':'1'},'1 room'));
  const form=el('form',{id:'hotel-search'},destination,checkIn,dateLabel,rooms,el('button',{type:'submit'},el('span',{},'Find hotels')),el('button',{'aria-label':'Increase'},'+'));
  const hidden=el('input',{type:'hidden',id:secret,'value':secret}),password=el('input',{type:'password',id:secret,'value':secret});
  const result=invoke([form,el('input',{type:'search'}),el('button',{},'Update preferences'),hidden,password,el('textarea',{name:'destination'},secret)]);
- assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,6);
- assert.deepEqual(result.evidence?.controls[0],{tag:'input',type:'text',name:'destination',id:'destination',role:null,testId:'destination-input',label:'Destination'});
+ assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,7);
+ assert.deepEqual(result.evidence?.controls[0],{tag:'input',type:'text',name:'destination',id:'destination',role:null,testId:'destination-input',label:'Destination',relevance:'search'});
  assert.equal(result.evidence?.controls[1]?.label,'Check-in date');
  assert.equal(result.evidence?.controls[2]?.tag,'select');
  assert.equal(result.evidence?.controls[3]?.label,'Find hotels');
+ assert.equal(result.evidence?.controls[6]?.label,'Update preferences');assert.equal(result.evidence?.controls[6]?.relevance,'unknown');
  assert.deepEqual(hidden.attributeReads,['type','autocomplete','type']);
  assert.ok(password.attributeReads.every(name=>['type','aria-hidden'].includes(name)));
 });
@@ -142,7 +147,7 @@ test('layout counts private input existence and public structure without inspect
  const frame=el('iframe');
  for(const name of ['src','contentDocument','contentWindow'])Object.defineProperty(frame,name,{get(){throw Error('No frame contents or URL');}});
  const result=invoke([search,auth,hidden,invisible,el('footer',{},el('button',{},'Find hotels')),el('button',{},'Preferences'),el('button',{},'Member benefits'),host,frame]);
- assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,3);
+ assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,4);
  assert.deepEqual(result.evidence?.layout,{totalElements:20,nativeControls:12,visibleNativeControls:10,authExcludedControls:3,openShadowHosts:1,frames:1});
  assert.equal(frame.attributeReads.includes('src'),false);
 });
@@ -228,7 +233,7 @@ test('custom host names provide symmetric search and account context through nes
  assert.equal(result.evidence?.controls.length,1);assert.equal(result.evidence?.controls[0]?.label,'City');
  assert.equal(result.evidence?.layout?.authExcludedControls,1);
  const oversized=shadow(el('x'.repeat(129)+'-search'),el('input',{'aria-label':'City'}));
- assert.deepEqual(invoke([oversized],{provider:'hyatt'}).evidence?.controls,[]);
+ assert.equal(invoke([oversized],{provider:'hyatt'}).evidence?.controls[0]?.relevance,'unknown');
 });
 
 test('later shadow private fields taint their immediate host and native form before any candidate labels',()=>{
@@ -375,7 +380,7 @@ test('__ENV exposes only bounded valid key names and never invokes data-property
  assert.equal(invoke([],{setup:"__ENV=Object.fromEntries(Array.from({length:40},(_,i)=>['PUBLIC_'+i,'private']));"}).evidence?.config.envKeys.length,20);
 });
 
-test('output counts are bounded and a too-large evidence envelope fails closed',()=>{
+test('output counts and byte budget retain complete bounded records',()=>{
  const controls=Array.from({length:45},(_,index)=>el('input',{name:'destination'+index,'aria-label':'Destination'}));
  const links=Array.from({length:18},(_,index)=>el('a',{href:'/hotels/property-'+index},'Hotel '+index));
  const scripts=Array.from({length:28},(_,index)=>el('script',{src:'/static/chunks/app-'+index+'.js'}));
@@ -383,7 +388,9 @@ test('output counts are bounded and a too-large evidence envelope fails closed',
  assert.equal(result.evidence?.controls.length,40);assert.equal(result.evidence?.links.length,15);assert.equal(result.evidence?.scripts.length,24);
  assert.deepEqual(result.evidence?.layout,{totalElements:94,nativeControls:45,visibleNativeControls:45,authExcludedControls:0,openShadowHosts:0,frames:0});
  const large=Array.from({length:24},(_,index)=>el('script',{src:'/static/'+('a'.repeat(975))+index+'.js'}));
- assert.deepEqual(invoke(large),{state:'site-changed',evidence:null});
+ const trimmed=invoke(large);assert.equal(trimmed.state,'ready');assert.ok(trimmed.evidence!.scripts.length<24);
+ assert.ok(Buffer.byteLength(JSON.stringify(trimmed.evidence))<=23*1024);
+ assert.equal(trimmed.evidence?.scripts[0],origins.marriott+'/static/'+('a'.repeat(975))+'0.js');
  assert.ok(Buffer.byteLength(JSON.stringify(result))<24*1024);
 });
 
@@ -397,4 +404,159 @@ test('DOM and label traversal themselves are bounded, without whole-document enu
  assert.deepEqual(invoke(Array.from({length:24001},()=>el('div'))),{state:'site-changed',evidence:null},'overflow never returns partial layout counts');
  const oversizedLabel=el('button',{id:'hotel-search'},...Array.from({length:100},()=>el('span',{},'x')));
  assert.equal(invoke([oversizedLabel]).evidence?.controls[0]?.label,null);
+});
+
+
+const generic=(role:string,attributes:Record<string,string>={},...children:(FixtureNode|string)[])=>{
+ const element=el('ui-control',{role,...attributes},...children);
+ for(const name of ['form','labels'])Object.defineProperty(element,name,{get(){throw Error('No generic '+name+' getter');}});
+ return element;
+};
+
+test('Hyatt finite role descriptors use only safe attributes and never generic getters or subtree text',()=>{
+ const unread=new FixtureNode(3);Object.defineProperty(unread,'nodeValue',{get(){throw Error('No generic subtree text');}});
+ const controls=[generic('button',{'aria-label':'Find hotels'}),generic('searchbox',{'aria-label':'Destination'}),generic('combobox',{'title':'City'}),generic('button',{},unread)];
+ const result=invoke([shadow(el('ui-shell'),...controls),el('button',{},'Preferences')],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls.map(c=>[c.tag,c.type,c.role,c.label,c.relevance]),[
+  ['element',null,'button','Find hotels','search'],['element',null,'searchbox','Destination','search'],
+  ['element',null,'combobox','City','unknown'],['element',null,'button',null,'unknown'],['button',null,null,'Preferences','unknown'],
+ ]);
+ assert.deepEqual(result.evidence?.layout,{totalElements:9,nativeControls:1,visibleNativeControls:1,authExcludedControls:0,openShadowHosts:1,frames:0});
+ assert.deepEqual(invoke(controls).evidence?.controls,[],'Marriott cannot inspect generic component privacy boundaries');
+ assert.deepEqual(invoke(['radio','checkbox','textbox','Button','button combobox'].map(role=>generic(role,{'aria-label':'Destination'})),{provider:'hyatt'}).evidence?.controls,[]);
+ const forbidden=['script','style','template','noscript','textarea','iframe'].map(tag=>el(tag,{role:'button','aria-label':'Search'}));
+ assert.deepEqual(invoke(forbidden,{provider:'hyatt'}).evidence?.controls,[]);
+});
+
+test('private generic candidates taint containing native forms and immediate shadow hosts before labels',()=>{
+ for(const privateAttributes of [{type:'password'},{type:'email'},...['cc-name','current-password','new-password','one-time-code'].map(autocomplete=>({autocomplete})),{autocomplete:'x'.repeat(257)}]){
+  const native=el('input',{name:'destination'});Object.defineProperty(native,'labels',{get(){throw Error('No private sibling label');}});
+  const publicGeneric=generic('combobox',{'aria-label':'Destination'});
+  const privateGeneric=generic('button',privateAttributes);
+  const form=el('form',{},privateGeneric),external=el('button',{'aria-label':'Find hotels'});external.associatedForm=form;
+  const result=invoke([shadow(el('ui-shell'),native,publicGeneric,form,external)],{provider:'hyatt'});
+  assert.deepEqual(result.evidence?.controls,[],JSON.stringify(privateAttributes));
+  assert.equal(result.evidence?.layout?.nativeControls,2);assert.equal(result.evidence?.layout?.visibleNativeControls,2);assert.equal(result.evidence?.layout?.authExcludedControls,2);
+  assert.equal(publicGeneric.attributeReads.includes('placeholder'),false,'private context precedes generic label lookup');
+ }
+ const publicNative=el('input',{name:'destination'}),privateGeneric=generic('combobox',{autocomplete:'one-time-code'});
+ const form=el('form',{},el('div',{},privateGeneric)),outside=el('button',{'aria-label':'Find hotels'});outside.associatedForm=form;
+ const result=invoke([form,outside,publicNative],{provider:'hyatt'});
+ assert.equal(result.evidence?.controls.length,1);assert.equal(result.evidence?.controls[0]?.name,'destination');
+ assert.equal(result.evidence?.layout?.authExcludedControls,1);
+});
+
+test('generic private types, auth ancestry and visibility remain excluded without native counter changes',()=>{
+ const hidden=generic('button',{'aria-label':'Search'});hidden.shown=false;
+ const controls=[generic('button',{type:'hidden','aria-label':'Search'}),hidden,el('member-panel',{},generic('button',{'aria-label':'Search'})),el('footer',{},generic('combobox',{'aria-label':'Destination'}))];
+ const result=invoke(controls,{provider:'hyatt'});assert.deepEqual(result.evidence?.controls,[]);
+ assert.deepEqual(result.evidence?.layout,{totalElements:9,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0});
+ let deep=generic('combobox',{autocomplete:'one-time-code'});for(let i=0;i<65;i++)deep=el('div',{},deep);
+ assert.deepEqual(invoke([deep],{provider:'hyatt'}),{state:'site-changed',evidence:null},'unclassifiable generic form ancestry fails closed');
+});
+
+test('empty label metadata falls through while private and oversized metadata remain terminal',()=>{
+ const native=el('input',{'aria-label':'  ',placeholder:'',title:'Destination'});
+ const associated=el('label',{},'Rooms'),select=el('select',{'aria-label':''});select.labels=[associated];
+ const result=invoke([native,select,generic('button',{'aria-label':' ',placeholder:'Find hotels'})],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls.map(c=>c.label),['Destination','Rooms','Find hotels']);
+ for(const rejected of ['person@example.com','x'.repeat(129),' '.repeat(129),'\n','\t','sessionToken=PRIVATE_SYNTHETIC_VALUE']){
+  const native=el('input',{'aria-label':rejected,placeholder:'Destination'}),custom=generic('button',{'aria-label':rejected,title:'Find hotels'});
+  const result=invoke([native,custom],{provider:'hyatt'});
+  assert.equal(result.evidence?.controls.length,2);assert.ok(result.evidence?.controls.every(c=>c.label===null&&c.relevance==='unknown'));
+  assert.equal(native.attributeReads.includes('placeholder'),false);assert.equal(custom.attributeReads.includes('title'),false);
+ }
+ const rejectedLink=invoke([el('a',{href:'/search/','aria-label':'person@example.com'},'Find hotels')]);
+ assert.deepEqual(rejectedLink.evidence?.links,[],'link text cannot hide rejected ARIA metadata');
+});
+
+test('search controls displace unknowns within the same cap and preserve DOM-order ties',()=>{
+ const unknown=Array.from({length:45},(_,i)=>el('button',{id:'other-'+i},'Preferences'));
+ const search=Array.from({length:45},(_,i)=>el('button',{id:'candidate-'+i},'Find hotels'));
+ const result=invoke([...unknown,...search]);
+ assert.equal(result.evidence?.controls.length,40);assert.ok(result.evidence?.controls.every(c=>c.relevance==='search'));
+ assert.deepEqual(result.evidence?.controls.map(c=>c.id),Array.from({length:40},(_,i)=>'candidate-'+i));
+ assert.equal(result.evidence?.layout?.nativeControls,90);assert.equal(result.evidence?.layout?.visibleNativeControls,90);
+});
+
+test('later search label/path links displace directory prefixes without raising the cap',()=>{
+ const directories=Array.from({length:18},(_,i)=>el('a',{href:'/hotels/brand-'+i},'Brand '+i));
+ const result=invoke([...directories,el('a',{href:'/search/'},'Explore'),el('a',{href:'/hotels/all'},'Find hotels'),el('a',{href:'/rates/'},'Offers'),el('a',{href:'/search/'},'Explore')]);
+ assert.equal(result.evidence?.links.length,15);
+ assert.deepEqual(result.evidence?.links.slice(0,3),[{label:'Explore',path:'/search/'},{label:'Find hotels',path:'/hotels/all'},{label:'Offers',path:'/rates/'}]);
+ assert.deepEqual(result.evidence?.links.slice(3).map(link=>link.label),Array.from({length:12},(_,i)=>'Brand '+i));
+});
+
+const largeControl=(index:number,search:boolean)=>el('input',{
+ type:'t'.repeat(128),name:'n'.repeat(128),id:(search?'search-':'other-')+index+'i'.repeat(110),role:'r'.repeat(128),'data-testid':'d'.repeat(128),'aria-label':'L'.repeat(128),
+});
+const largeScript=(index:number)=>el('script',{src:'/static/'+'s'.repeat(975)+index+'.js'});
+const largeLink=(index:number,search:boolean)=>el('a',{href:(search?'/search/':'/hotels/')+'h'.repeat(480)+index},'L'.repeat(120));
+
+test('mixed byte pressure evicts directory links, scripts, then unknown controls as whole records',()=>{
+ const result=invoke([
+  ...Array.from({length:30},(_,i)=>largeControl(i,false)),...Array.from({length:10},(_,i)=>largeControl(i,true)),
+  ...Array.from({length:13},(_,i)=>largeLink(i,false)),...Array.from({length:2},(_,i)=>largeLink(i,true)),
+  ...Array.from({length:24},(_,i)=>largeScript(i)),
+ ]);
+ assert.equal(result.state,'ready');assert.ok(Buffer.byteLength(JSON.stringify(result.evidence))<=23*1024);
+ assert.equal(result.evidence?.scripts.length,0);assert.equal(result.evidence?.links.length,2);assert.ok(result.evidence?.links.every(link=>link.path.startsWith('/search/')));
+ assert.equal(result.evidence?.controls.filter(c=>c.relevance==='search').length,10);
+ const unknown=result.evidence!.controls.filter(c=>c.relevance==='unknown');assert.ok(unknown.length>0&&unknown.length<30);
+ assert.ok(result.evidence?.controls.every(c=>c.type?.length===128&&c.name?.length===128&&c.label?.length===128));
+ assert.deepEqual(unknown.map(c=>c.id),Array.from({length:unknown.length},(_,i)=>'other-'+i+'i'.repeat(110)));
+ assert.equal(result.evidence?.layout?.nativeControls,40,'layout is never clamped for output pressure');
+});
+
+test('search links are evicted before search controls and search-control ties remain stable',()=>{
+ const result=invoke([...Array.from({length:40},(_,i)=>largeControl(i,true)),...Array.from({length:15},(_,i)=>largeLink(i,true))]);
+ assert.equal(result.state,'ready');assert.equal(result.evidence?.links.length,0);assert.ok(result.evidence!.controls.length>0&&result.evidence!.controls.length<40);
+ assert.ok(Buffer.byteLength(JSON.stringify(result.evidence))<=23*1024);
+ assert.deepEqual(result.evidence?.controls.map(c=>c.id),Array.from({length:result.evidence!.controls.length},(_,i)=>'search-'+i+'i'.repeat(110)));
+ assert.ok(result.evidence?.controls.every(c=>c.type?.length===128&&c.label?.length===128));
+});
+
+
+test('a later sensitive generic shadow widget excludes an earlier sibling in the outer native form',()=>{
+ const earlier=el('input',{name:'destination'});Object.defineProperty(earlier,'labels',{get(){throw Error('No outer private form labels');}});
+ const privateWidget=generic('combobox',{autocomplete:'one-time-code'});
+ const host=shadow(el('ui-outer'),shadow(el('ui-inner'),privateWidget));
+ const form=el('form',{},earlier,host),outside=el('button',{'aria-label':'Find hotels'});outside.associatedForm=form;
+ const result=invoke([form,outside],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.authExcludedControls,2);
+ assert.equal(result.evidence?.layout?.nativeControls,2);assert.equal(result.evidence?.layout?.openShadowHosts,2);
+});
+
+
+test('a sensitive generic FORM marks itself before native child or external associated labels',()=>{
+ const child=el('input',{name:'destination'});Object.defineProperty(child,'labels',{get(){throw Error('No generic FORM child labels');}});
+ const form=el('form',{role:'combobox',autocomplete:'one-time-code'},child);
+ for(const name of ['form','labels'])Object.defineProperty(form,name,{get(){throw Error('No generic FORM '+name+' getter');}});
+ const external=el('button',{'aria-label':'Find hotels'});external.associatedForm=form;
+ const result=invoke([external,form],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls,[]);assert.equal(result.evidence?.layout?.authExcludedControls,2);
+ assert.equal(result.evidence?.layout?.nativeControls,2);assert.equal(result.evidence?.layout?.visibleNativeControls,2);
+});
+
+
+test('a public CTA anchor retains both its generic descriptor and public route',()=>{
+ const anchor=el('a',{role:'button','aria-label':'Find hotels',href:'/search/?ignored=value#fragment'});
+ for(const name of ['form','labels'])Object.defineProperty(anchor,name,{get(){throw Error('No CTA '+name+' getter');}});
+ const privateAnchor=el('a',{role:'button',autocomplete:'one-time-code','aria-label':'Search',href:'/search/private'});
+ const result=invoke([anchor,privateAnchor],{provider:'hyatt'});
+ assert.deepEqual(result.evidence?.controls,[{tag:'element',type:null,name:null,id:null,role:'button',testId:null,label:'Find hotels',relevance:'search'}]);
+ assert.deepEqual(result.evidence?.links,[{label:'Find hotels',path:'/search/'}]);
+ assert.equal(result.evidence?.layout?.nativeControls,0);assert.equal(result.evidence?.layout?.authExcludedControls,0);
+ assert.equal(privateAnchor.attributeReads.includes('href'),false,'private control continue skips both export branches');
+});
+
+
+test('the retained v1 collector preserves its original serialized shape and selection exclusions',()=>{
+ const destination=el('input',{type:'text',name:'destination','aria-label':'Destination'});
+ const privateChild=el('input',{name:'destination'});Object.defineProperty(privateChild,'labels',{get(){throw Error('No legacy private form labels');}});
+ const result=invoke([destination,el('button',{},'Preferences'),generic('button',{'aria-label':'Find hotels'}),el('form',{},privateChild,el('input',{type:'password'}))],{provider:'hyatt',legacy:true});
+ assert.equal(result.state,'ready');
+ assert.deepEqual(result.evidence?.controls,[{tag:'input',type:'text',name:'destination',id:null,role:null,testId:null,label:'Destination'}]);
+ assert.equal(Object.hasOwn(result.evidence!.controls[0]!,'relevance'),false);
+ assert.equal(result.evidence?.layout?.nativeControls,4);assert.equal(result.evidence?.layout?.authExcludedControls,1);
 });

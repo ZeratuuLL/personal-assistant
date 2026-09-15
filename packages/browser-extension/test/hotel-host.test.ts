@@ -420,7 +420,9 @@ test('provider discovery uses the existing single slot and exact source/result s
  const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
  const request={source:'hyatt' as const,profile:'synthetic',action:discoveryAction,step:'entry'} as const;
  const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});
- const command=await incoming;
+ const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');
+ await rejected(host.run(check,signal()),'busy');
+ const next=message(client);send(client,{...probe,version:2});const command=await next;
  await rejected(host.run(check,signal()),'busy');await rejected(host.observe(observationRequest,signal()),'busy');
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:emptyDiscovery(request,'permission-required'),cleanupComplete:true});
  const received=await answer;assert.equal(received.outcome,'permission-required');assert.equal(received.context,'unverified-browser');assert.equal(received.evidence,null);
@@ -433,7 +435,7 @@ test('a discovery result cannot accept a bound account proof',testOptions,async 
  const {discoveryAction}=await import('../src/hotel/discovery-protocol.js');
  const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
  const request={source:'marriott' as const,profile:'synthetic',action:discoveryAction,step:'entry'} as const;
- const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const command=await incoming;
+ const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const probe=await incoming;const next=message(client);send(client,{...probe,version:2});const command=await next;
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:{...emptyDiscovery(request,'permission-required'),proof},cleanupComplete:true});
  await rejected(answer,'invalid-response');
 });
@@ -526,4 +528,33 @@ test('host accepts a corrective-points partial only with prior quotes and comple
   send(client,{type:'hotel-result',id:sent.id,source:'hilton',profile:'synthetic',result:value,cleanupComplete:scenario!=='cleanup'});
   if(scenario==='valid')assert.deepEqual(await answer,value);else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
  });
+});
+
+const discoveryRequest={source:'hyatt',profile:'synthetic',action:'dev-discover-hotel-entry-v2',step:'entry'} as const;
+test('old v11 extension fails discovery negotiation before any provider command',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),seen:unknown[]=[];
+ client.on('message',raw=>seen.push(JSON.parse(raw.toString())));
+ await rejected(host.discover(discoveryRequest,signal()),'update-required');
+ assert.equal(seen.length,1);assert.equal((seen[0] as any).type,'hotel-discovery-version');
+ const account=await command(host,client,check);send(client,result(account.command,checked));assert.deepEqual(await account.answer,checked);
+});
+test('discovery rejects malformed and unsupported negotiation without opening a tab',testOptions,async t=>{
+ for(const invalid of [{version:1},{version:3},{version:2,extra:true},{type:'error',version:2}])await t.test(JSON.stringify(invalid),async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.discover(discoveryRequest,signal());void answer.catch(()=>{});
+  const probe=await incoming;send(client,{...probe,...invalid});await rejected(answer,'update-required');
+  await ping(client);
+ });
+});
+test('negotiation handles cancellation and disconnect and never caches across sockets',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect();
+ let incoming=message(client);const abort=new AbortController(),cancelled=host.discover(discoveryRequest,abort.signal);void cancelled.catch(()=>{});
+ await incoming;abort.abort();await rejected(cancelled,'cancelled');
+ incoming=message(client);const disconnected=host.discover(discoveryRequest,signal());void disconnected.catch(()=>{});await incoming;
+ client.terminate();await rejected(disconnected,'update-required');
+ const replacement=await connect();incoming=message(replacement);const again=host.discover(discoveryRequest,signal());void again.catch(()=>{});
+ const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');send(replacement,{...probe,version:1});await rejected(again,'update-required');
+});
+test('close cancels a pending discovery probe promptly',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),incoming=message(client),answer=host.discover(discoveryRequest,signal());void answer.catch(()=>{});
+ await incoming;await host.close();await rejected(answer,'cancelled');
 });

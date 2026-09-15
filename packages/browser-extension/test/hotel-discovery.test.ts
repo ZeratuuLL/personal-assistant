@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {discoveryAction,discoveryEntries,validDiscoveryRequest,validDiscoveryResult,discoveryMatchesRequest,type HotelDiscoveryRequest} from '../src/hotel/discovery-protocol.js';
+import {discoveryAction,discoveryKind,discoveryEntries,validDiscoveryEvidence,validDiscoveryRequest,validDiscoveryResult,discoveryMatchesRequest,type HotelDiscoveryRequest} from '../src/hotel/discovery-protocol.js';
 import {emptyDiscovery,performHotelDiscovery} from '../src/hotel/discovery-flow.js';
 import {hotelEntryDocument,HotelTabs,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
 import {validHotelRequest,hotelFailures} from '../src/hotel/protocol.js';
 import {hotelDiscoveryPage,type HotelEntryEvidence,type HotelEntryPageResult} from '../src/hotel/discovery-page.js';
 const request:HotelDiscoveryRequest={source:'marriott',profile:'synthetic',step:'entry',action:discoveryAction};
-const evidence=():HotelEntryEvidence=>({readyState:'complete',controls:[{tag:'input',type:'text',name:'destination',id:null,role:null,testId:null,label:'Destination'}],links:[{label:'Find a hotel',path:'/search/default.mi'}],scripts:['https://www.marriott.com/assets/search.js'],config:{nextData:false,nextRoot:false,envKeys:[]}});
+const evidence=():HotelEntryEvidence=>({readyState:'complete',controls:[{tag:'input',type:'text',name:'destination',id:null,role:null,testId:null,label:'Destination',relevance:'search'}],links:[{label:'Find a hotel',path:'/search/default.mi'}],scripts:['https://www.marriott.com/assets/search.js'],config:{nextData:false,nextRoot:false,envKeys:[]}});
 const layout=()=>({totalElements:20,nativeControls:10,visibleNativeControls:8,authExcludedControls:4,openShadowHosts:2,frames:1});
 function fixture(){
  const tabs=new Map<number,HotelTab>([[1,{id:1,windowId:1,url:'https://unrelated.example/'}]]),updates:unknown[]=[],injections:unknown[]=[],created=new Set<(tab:HotelTab)=>void>();let next=2;
@@ -15,6 +15,8 @@ function fixture(){
  return {api,hooks,tabs,updates,injections,created,run:(signal=new AbortController().signal)=>performHotelDiscovery(request,api,signal)};
 }
 test('fixed discovery requests cannot carry account proof or browser control arguments',()=>{
+ assert.equal(discoveryAction,'dev-discover-hotel-entry-v2');assert.equal(discoveryKind,'hotel-entry-evidence-v2');
+ assert.equal(validDiscoveryRequest({...request,action:'dev-discover-hotel-entry-v1'}),false);
  assert.deepEqual(discoveryEntries,{marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'});
  assert.ok(validDiscoveryRequest(request));assert.ok(validDiscoveryRequest({...request,source:'hyatt'}));
  for(const extra of ['url','script','selector','tabId','origin','expected'])assert.equal(validDiscoveryRequest({...request,[extra]:'untrusted'}),false);
@@ -128,4 +130,42 @@ test('invalid latest layout and the overall deadline discard all earlier evidenc
  let now=1000;t.mock.method(Date,'now',()=>now);const expired=fixture();
  expired.hooks.read=()=>{now+=45000;return {state:'ready',evidence:{...evidence(),layout:layout()}};};
  const timedOut=await expired.run();assert.equal(timedOut.result.outcome,'timeout');assert.equal(timedOut.result.evidence,null);assert.equal(timedOut.cleanupComplete,true);
+});
+
+
+test('v2 controls require finite relevance and Hyatt-only exact generic role/type variants',()=>{
+ const check=(control:unknown,source:'marriott'|'hyatt'='hyatt')=>validDiscoveryEvidence({...evidence(),controls:[control],scripts:[]},source);
+ const native=evidence().controls[0]!;assert.ok(check(native));assert.ok(check({...native,relevance:'unknown'}));
+ for(const relevance of [undefined,null,'',false,'known','SEARCH',0,['search'],{value:'search'}])assert.equal(check({...native,relevance}),false);
+ const {relevance,...missing}=native;assert.equal(check(missing),false);
+ for(const role of ['button','searchbox','combobox']){
+  const element={...native,tag:'element',type:null,role};assert.ok(check(element));assert.equal(check(element,'marriott'),false);
+  for(const type of ['button','text','search','hidden','password','email',''])assert.equal(check({...element,type}),false);
+ }
+ for(const role of [null,'radio','checkbox','textbox','Button','button combobox',''])assert.equal(check({...native,tag:'element',type:null,role}),false);
+ for(const tag of ['div',['input'],['element'],{value:'input'}])assert.equal(check({...native,tag}),false);assert.equal(check({...native,extra:'unexpected'}),false);
+ assert.equal(validDiscoveryResult({...emptyDiscovery(request,'ready','completed'),kind:'hotel-entry-evidence-v1',evidence:evidence()}),false);
+});
+
+test('unknown controls preserve the readiness allowance until later search controls appear',async()=>{
+ const f=fixture();let reads=0;
+ f.hooks.read=()=>({state:'ready',evidence:++reads<3?{...evidence(),controls:[{...evidence().controls[0]!,relevance:'unknown',name:'preferences'}]}:evidence()});
+ const {result,cleanupComplete}=await f.run();assert.equal(reads,3);assert.equal(result.outcome,'ready');
+ assert.equal(result.evidence?.controls[0]?.relevance,'search');assert.equal(result.evidence?.controls[0]?.name,'destination');
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
+});
+
+test('unknown-only controls return the latest descriptors after the full bounded allowance',async t=>{
+ const f=fixture();let now=1000,reads=0;t.mock.method(Date,'now',()=>now);
+ f.hooks.read=()=>{now+=4000;reads++;return {state:'ready',evidence:{...evidence(),controls:[{...evidence().controls[0]!,relevance:'unknown',name:'candidate-'+reads}],links:[],scripts:[]}};};
+ const {result,cleanupComplete}=await f.run();assert.equal(reads,3);assert.equal(result.outcome,'ready');
+ assert.equal(result.evidence?.controls[0]?.name,'candidate-3');assert.equal(result.evidence?.controls[0]?.relevance,'unknown');
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
+});
+
+test('late refusal overrides unknown control descriptors without retaining evidence',async()=>{
+ const f=fixture();let reads=0;
+ f.hooks.read=()=>++reads===1?{state:'ready',evidence:{...evidence(),controls:[{...evidence().controls[0]!,relevance:'unknown'}]}}:{state:'access-denied',evidence:null};
+ const {result,cleanupComplete}=await f.run();assert.equal(reads,2);assert.equal(result.outcome,'access-denied');assert.equal(result.evidence,null);
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
 });
