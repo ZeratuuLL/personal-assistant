@@ -32,6 +32,7 @@ class FixtureElement extends FixtureNode {
  shown=true;
  visibility='visible';
  opacity='1';
+ shadowRoot:object|null=null;
  associatedForm:FixtureElement|null=null;
  labels:FixtureElement[]=[];
  attributeReads:string[]=[];
@@ -53,6 +54,7 @@ class FixtureElement extends FixtureNode {
  }
  hasAttribute(name:string){return name in this.attributes;}
  getClientRects():unknown[]{
+  if(this.tagName==='INPUT'&&this.attributes.type==='hidden')return [];
   for(let node:FixtureElement|null=this;node;node=node.parentNode)if(!node.shown||node.hasAttribute('hidden'))return [];
   return [{}];
  }
@@ -90,7 +92,7 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
 test('compiled function is self-contained and both provider origins produce exact empty evidence',()=>{
  assert.doesNotMatch(source,/__name|module\.exports/);
  for(const provider of ['marriott','hyatt'] as const){
-  assert.deepEqual(invoke([],{provider}),{state:'ready',evidence:{readyState:'complete',controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]}}});
+  assert.deepEqual(invoke([],{provider}),{state:'ready',evidence:{readyState:'complete',controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:3,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0}}});
  }
  assert.equal(invoke([],{origin:'https://account.marriott.com'}).state,'site-changed');
  assert.equal(invoke([],{origin:'https://www.marriott.com.evil.example'}).state,'site-changed');
@@ -113,7 +115,34 @@ test('only search-related public controls are described, without reading any val
  assert.equal(result.evidence?.controls[2]?.tag,'select');
  assert.equal(result.evidence?.controls[3]?.label,'Find hotels');
  assert.deepEqual(hidden.attributeReads,['type','type']);
- assert.deepEqual(password.attributeReads,['type','type']);
+ assert.ok(password.attributeReads.every(name=>['type','aria-hidden'].includes(name)));
+});
+
+test('layout counts private input existence and public structure without inspecting their contents',()=>{
+ const search=el('form',{id:'hotel-search'},el('input',{name:'destination'}),el('button',{},'Find hotels'),el('select',{name:'rooms'}));
+ const candidate=el('input',{name:'destination'});
+ Object.defineProperty(candidate,'labels',{get(){throw Error('No labels for an excluded control');}});
+ const auth=el('form',{},candidate,el('input',{type:'password'}),el('input',{type:'email'}),el('button',{},'Search'));
+ const hidden=el('input',{type:'hidden'}),invisible=el('input',{name:'destination'});invisible.shown=false;
+ const host=el('div');host.shadowRoot=new Proxy({},{get(){throw Error('No shadow content reads');},ownKeys(){throw Error('No shadow enumeration');}});
+ const frame=el('iframe');
+ for(const name of ['src','contentDocument','contentWindow'])Object.defineProperty(frame,name,{get(){throw Error('No frame contents or URL');}});
+ const result=invoke([search,auth,hidden,invisible,el('footer',{},el('button',{},'Find hotels')),el('button',{},'Preferences'),el('button',{},'Member benefits'),host,frame]);
+ assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,3);
+ assert.deepEqual(result.evidence?.layout,{totalElements:20,nativeControls:12,visibleNativeControls:10,authExcludedControls:3,openShadowHosts:1,frames:1});
+ assert.equal(frame.attributeReads.includes('src'),false);
+});
+
+test('layout counts continue past the descriptor cap and exclude auth context before label reads',()=>{
+ const controls=Array.from({length:45},()=>el('input',{name:'destination'}));
+ const excluded=Array.from({length:4},()=>{
+  const control=el('input',{name:'destination'});
+  Object.defineProperty(control,'labels',{get(){throw Error('No excluded labels after export cap');}});
+  return control;
+ });
+ const result=invoke([...controls,el('form',{},...excluded,el('input',{type:'password'}),el('input',{type:'email'}))]);
+ assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,40);
+ assert.deepEqual(result.evidence?.layout,{totalElements:55,nativeControls:51,visibleNativeControls:51,authExcludedControls:4,openShadowHosts:0,frames:0});
 });
 
 test('auth forms and externally associated controls are excluded even when password follows the candidate',()=>{
@@ -212,6 +241,7 @@ test('output counts are bounded and a too-large evidence envelope fails closed',
  const scripts=Array.from({length:28},(_,index)=>el('script',{src:'/static/chunks/app-'+index+'.js'}));
  const result=invoke([...controls,...links,...scripts]);assert.equal(result.state,'ready');
  assert.equal(result.evidence?.controls.length,40);assert.equal(result.evidence?.links.length,15);assert.equal(result.evidence?.scripts.length,24);
+ assert.deepEqual(result.evidence?.layout,{totalElements:94,nativeControls:45,visibleNativeControls:45,authExcludedControls:0,openShadowHosts:0,frames:0});
  const large=Array.from({length:24},(_,index)=>el('script',{src:'/static/'+('a'.repeat(975))+index+'.js'}));
  assert.deepEqual(invoke(large),{state:'site-changed',evidence:null});
  assert.ok(Buffer.byteLength(JSON.stringify(result))<24*1024);
@@ -224,6 +254,7 @@ test('DOM and label traversal themselves are bounded, without whole-document enu
  root.append(endless);
  assert.deepEqual(invoke([],{root}),{state:'site-changed',evidence:null});
  assert.ok(nextReads<=48000,'finite traversal even for a changing or malicious fixture tree');
+ assert.deepEqual(invoke(Array.from({length:24001},()=>el('div'))),{state:'site-changed',evidence:null},'overflow never returns partial layout counts');
  const oversizedLabel=el('button',{id:'hotel-search'},...Array.from({length:100},()=>el('span',{},'x')));
  assert.equal(invoke([oversizedLabel]).evidence?.controls[0]?.label,null);
 });

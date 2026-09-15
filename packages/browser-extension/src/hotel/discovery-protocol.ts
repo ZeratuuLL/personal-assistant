@@ -1,6 +1,6 @@
 import {exactKeys} from '../protocol.js';
 import {hotelFailures,type HotelBrowserFailure} from './protocol.js';
-import type {HotelEntryEvidence} from './discovery-page.js';
+import type {HotelEntryEvidence,HotelEntryLayout} from './discovery-page.js';
 
 export const discoveryAction='dev-discover-hotel-entry-v1';
 export const discoveryKind='hotel-entry-evidence-v1';
@@ -19,8 +19,13 @@ const optional=(value:unknown)=>value===null||safeText(value,128);
 export function validDiscoveryRequest(value:unknown):value is HotelDiscoveryRequest {
  return exactKeys(value,['source','profile','action','step'])&&discoverySources.includes(value.source as HotelDiscoverySource)&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&value.action===discoveryAction&&value.step==='entry';
 }
+function validDiscoveryLayout(value:unknown):value is HotelEntryLayout {
+ if(!exactKeys(value,['totalElements','nativeControls','visibleNativeControls','authExcludedControls','openShadowHosts','frames'])||Object.values(value).some(count=>!Number.isSafeInteger(count)||Number(count)<0||Number(count)>24000))return false;
+ return Number(value.visibleNativeControls)<=Number(value.nativeControls)&&Number(value.nativeControls)<=Number(value.totalElements)&&Number(value.authExcludedControls)<=Number(value.visibleNativeControls)&&Number(value.openShadowHosts)<=Number(value.totalElements)&&Number(value.frames)<=Number(value.totalElements);
+}
 export function validDiscoveryEvidence(value:unknown,source:HotelDiscoverySource):value is HotelEntryEvidence {
- if(!exactKeys(value,['readyState','controls','links','scripts','config'])||!['interactive','complete'].includes(String(value.readyState))||!Array.isArray(value.controls)||value.controls.length>40||!Array.isArray(value.links)||value.links.length>15||!Array.isArray(value.scripts)||value.scripts.length>24)return false;
+ if(!(exactKeys(value,['readyState','controls','links','scripts','config'])||exactKeys(value,['readyState','controls','links','scripts','config','layout']))||!['interactive','complete'].includes(String(value.readyState))||!Array.isArray(value.controls)||value.controls.length>40||!Array.isArray(value.links)||value.links.length>15||!Array.isArray(value.scripts)||value.scripts.length>24)return false;
+ if(Object.hasOwn(value,'layout')&&!validDiscoveryLayout(value.layout))return false;
  if(value.controls.some(c=>!exactKeys(c,['tag','type','name','id','role','testId','label'])||!['input','button','select'].includes(String(c.tag))||[c.type,c.name,c.id,c.role,c.testId,c.label].some(v=>!optional(v))||['password','hidden','email'].includes(String(c.type).toLowerCase())))return false;
  const origin=new URL(discoveryEntries[source]).origin;
  if(value.links.some(link=>!exactKeys(link,['label','path'])||!safeText(link.label,120)||!safeText(link.path,512)||!link.path.startsWith('/')||link.path.startsWith('//')||/[?#]|account|profile|confirmation|payment|checkout|receipt|password|sign.?in|login/i.test(link.path)||!/search|find|hotel|room|rate|destination/i.test(link.path)))return false;
@@ -35,6 +40,7 @@ export function validDiscoveryEvidence(value:unknown,source:HotelDiscoverySource
 export function validDiscoveryResult(value:unknown):value is HotelDiscoveryResult {
  if(!exactKeys(value,['kind','source','profile','context','observedAt','outcome','phase','evidence'])||value.kind!==discoveryKind||!discoverySources.includes(value.source as HotelDiscoverySource)||typeof value.profile!=='string'||!/^[a-z0-9_-]{1,32}$/.test(value.profile)||value.context!=='unverified-browser'||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||!discoveryPhases.includes(value.phase as HotelDiscoveryPhase)||![...hotelFailures,'ready','entry-unrecognized','challenge','rate-limited'].includes(value.outcome as HotelDiscoveryOutcome)||discoveryBytes(value)>discoveryLimit)return false;
  if(value.outcome==='ready')return value.phase==='completed'&&validDiscoveryEvidence(value.evidence,value.source as HotelDiscoverySource)&&!!(value.evidence.controls.length+value.evidence.links.length+value.evidence.scripts.length);
+ if(value.outcome==='entry-unrecognized'&&value.evidence!==null)return value.phase==='inspection'&&validDiscoveryEvidence(value.evidence,value.source as HotelDiscoverySource)&&value.evidence.layout!==undefined&&value.evidence.controls.length+value.evidence.links.length+value.evidence.scripts.length===0;
  return value.evidence===null&&value.phase!=='completed'&&((value.outcome==='cleanup-failed')===(value.phase==='cleanup'));
 }
 export function discoveryMatchesRequest(result:unknown,request:HotelDiscoveryRequest):result is HotelDiscoveryResult {

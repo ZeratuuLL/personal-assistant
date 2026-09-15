@@ -29,7 +29,7 @@ export async function performHotelDiscovery(request:HotelDiscoveryRequest,api:Ho
      if(Date.now()<controlsDeadline){await hotelPause(Math.min(500,controlsDeadline-Date.now()),controller.signal);continue;}
     }
     const useful=read.evidence.controls.length+read.evidence.links.length+read.evidence.scripts.length>0;
-    result=useful?{...emptyDiscovery(request,'ready','completed'),evidence:read.evidence}:emptyDiscovery(request,'entry-unrecognized',phase);
+    result=useful?{...emptyDiscovery(request,'ready','completed'),evidence:read.evidence}:{...emptyDiscovery(request,'entry-unrecognized',phase),evidence:read.evidence.layout?read.evidence:null};
    }else result=emptyDiscovery(request,read.state==='ready'?'site-changed':read.state,phase);
    break;
   }

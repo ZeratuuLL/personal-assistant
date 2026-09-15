@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {discoveryAction,discoveryEntries,validDiscoveryRequest,validDiscoveryResult,discoveryMatchesRequest,type HotelDiscoveryRequest} from '../src/hotel/discovery-protocol.js';
 import {emptyDiscovery,performHotelDiscovery} from '../src/hotel/discovery-flow.js';
 import {hotelEntryDocument,HotelTabs,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
-import {validHotelRequest} from '../src/hotel/protocol.js';
+import {validHotelRequest,hotelFailures} from '../src/hotel/protocol.js';
 import {hotelDiscoveryPage,type HotelEntryEvidence,type HotelEntryPageResult} from '../src/hotel/discovery-page.js';
 const request:HotelDiscoveryRequest={source:'marriott',profile:'synthetic',step:'entry',action:discoveryAction};
 const evidence=():HotelEntryEvidence=>({readyState:'complete',controls:[{tag:'input',type:'text',name:'destination',id:null,role:null,testId:null,label:'Destination'}],links:[{label:'Find a hotel',path:'/search/default.mi'}],scripts:['https://www.marriott.com/assets/search.js'],config:{nextData:false,nextRoot:false,envKeys:[]}});
+const layout=()=>({totalElements:20,nativeControls:10,visibleNativeControls:8,authExcludedControls:4,openShadowHosts:2,frames:1});
 function fixture(){
  const tabs=new Map<number,HotelTab>([[1,{id:1,windowId:1,url:'https://unrelated.example/'}]]),updates:unknown[]=[],injections:unknown[]=[],created=new Set<(tab:HotelTab)=>void>();let next=2;
  const hooks={allowed:true,read:():HotelEntryPageResult=>({state:'ready',evidence:evidence()}),remove:async(id:number)=>{tabs.delete(id);}};
@@ -26,6 +27,29 @@ test('results require exact unverified context, matching scope, bounded safe met
  for(const control of ['password','hidden','email'])assert.equal(validDiscoveryResult({...result,evidence:{...evidence(),controls:[{...evidence().controls[0],type:control}]}}),false);
  assert.equal(validDiscoveryResult({...result,evidence:{...evidence(),config:{...evidence().config,extra:'x'.repeat(30000)}}}),false);
 });
+test('optional layout requires six exact bounded integer counts and their structural relationships',()=>{
+ const result={...emptyDiscovery(request,'ready','completed'),evidence:{...evidence(),layout:layout()}};
+ assert.ok(validDiscoveryResult(result));assert.ok(validDiscoveryResult({...result,evidence:evidence()}),'legacy ready evidence remains valid');
+ const check=(value:unknown)=>validDiscoveryResult({...result,evidence:{...evidence(),layout:value}});
+ for(const field of Object.keys(layout())){
+  for(const invalid of [-1,0.5,24001,NaN,Infinity,'1',null,true,undefined])assert.equal(check({...layout(),[field]:invalid}),false,field+' invalid count');
+  const missing:Record<string,number>={...layout()};delete missing[field];assert.equal(check(missing),false,field+' required');
+ }
+ for(const invalid of [null,undefined,[],{...layout(),extra:1},{...layout(),totalElements:9},{...layout(),visibleNativeControls:11},{...layout(),authExcludedControls:9},{...layout(),openShadowHosts:21},{...layout(),frames:21}])assert.equal(check(invalid),false);
+ assert.ok(check(Object.fromEntries(Object.keys(layout()).map(key=>[key,24000]))),'inclusive numeric upper boundary');
+});
+test('only empty unrecognized inspection evidence may retain layout; legacy null and metadata-only ready remain valid',()=>{
+ const empty={...evidence(),controls:[],links:[],scripts:[],layout:layout()};
+ const result={...emptyDiscovery(request,'entry-unrecognized','inspection'),evidence:empty};
+ assert.ok(validDiscoveryResult(result));assert.ok(validDiscoveryResult(emptyDiscovery(request,'entry-unrecognized','inspection')));
+ assert.equal(validDiscoveryResult({...result,evidence:{...empty,layout:undefined}}),false);
+ assert.equal(validDiscoveryResult({...result,evidence:{...evidence(),controls:[],links:[],scripts:[]}}),false);
+ for(const field of ['controls','links','scripts'] as const)assert.equal(validDiscoveryResult({...result,evidence:{...empty,[field]:evidence()[field]}}),false);
+ for(const phase of ['initialization','entry-document','completed','cleanup'])assert.equal(validDiscoveryResult({...result,phase}),false);
+ for(const outcome of [...hotelFailures,'challenge','rate-limited'])assert.equal(validDiscoveryResult({...result,outcome,phase:outcome==='cleanup-failed'?'cleanup':'inspection'}),false);
+ assert.ok(validDiscoveryResult({...emptyDiscovery(request,'ready','completed'),evidence:{...evidence(),controls:[]}}));
+ assert.ok(validDiscoveryResult({...emptyDiscovery(request,'ready','completed'),evidence:{...evidence(),controls:[],layout:layout()}}));
+});
 test('discovery reads one fixed owned inactive page then acknowledges cleanup',async()=>{
  const f=fixture(),result=await f.run();assert.equal(result.result.outcome,'ready');assert.equal(result.result.phase,'completed');assert.equal(result.cleanupComplete,true);assert.deepEqual(f.updates,[{url:discoveryEntries.marriott}]);assert.deepEqual([...f.tabs.keys()],[1]);assert.equal(f.created.size,0);assert.ok(discoveryMatchesRequest(result.result,request));
 });
@@ -36,7 +60,7 @@ test('refusal and challenge end the operation after one navigation without retry
  for(const state of ['access-denied','challenge','rate-limited'] as const){const f=fixture();f.hooks.read=()=>({state,evidence:null});const result=await f.run();assert.equal(result.result.outcome,state);assert.equal(result.result.evidence,null);assert.equal(result.result.phase,'inspection');assert.equal(f.updates.length,1);assert.deepEqual([...f.tabs.keys()],[1]);}
 });
 test('cleanup failure overrides usable evidence; cancellation is finite and has no focus',async()=>{
- const f=fixture();f.hooks.remove=async()=>{throw Error('Cannot remove synthetic tab');};const result=await f.run();assert.equal(result.cleanupComplete,false);assert.equal(result.result.outcome,'cleanup-failed');assert.equal(result.result.phase,'cleanup');assert.equal(result.result.evidence,null);
+ const f=fixture();f.hooks.read=()=>({state:'ready',evidence:{...evidence(),layout:layout()}});f.hooks.remove=async()=>{throw Error('Cannot remove synthetic tab');};const result=await f.run();assert.equal(result.cleanupComplete,false);assert.equal(result.result.outcome,'cleanup-failed');assert.equal(result.result.phase,'cleanup');assert.equal(result.result.evidence,null);
  const cancelled=fixture(),abort=new AbortController();abort.abort();const stopped=await cancelled.run(abort.signal);assert.equal(stopped.result.outcome,'cancelled');assert.deepEqual([...cancelled.tabs.keys()],[1]);
 });
 
@@ -45,6 +69,14 @@ test('zero-signal discovery is unrecognized rather than successful or refused',a
  const {result,cleanupComplete}=await f.run();assert.equal(result.outcome,'entry-unrecognized');assert.equal(result.phase,'inspection');assert.equal(result.evidence,null);assert.equal(cleanupComplete,true);assert.equal(f.updates.length,1);
  assert.equal(validDiscoveryResult({...emptyDiscovery(request,'ready','completed'),evidence:empty}),false);
  assert.equal(validDiscoveryResult(emptyDiscovery(request,'network-error','cleanup')),false);
+});
+test('unrecognized output keeps only the latest bounded layout after the existing readiness allowance',async t=>{
+ const f=fixture();let now=1000,reads=0;t.mock.method(Date,'now',()=>now);
+ f.hooks.read=()=>{now+=4000;reads++;return {state:'ready',evidence:{...evidence(),controls:[],links:[],scripts:[],layout:{...layout(),totalElements:20+reads}}};};
+ const {result,cleanupComplete}=await f.run();
+ assert.equal(result.outcome,'entry-unrecognized');assert.equal(result.phase,'inspection');assert.equal(reads,3);
+ assert.equal(result.evidence?.layout?.totalElements,23);assert.ok(validDiscoveryResult(result));
+ assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
 });
 test('discovery tabs cannot call account, confirmation or focus operations',async()=>{
  const f=fixture(),tabs=new HotelTabs(f.api,new AbortController().signal,'marriott');await tabs.initialize();const id=await tabs.open('home');
@@ -62,7 +94,7 @@ test('client-rendered search controls get one bounded readiness allowance in the
 });
 test('late refusal overrides an earlier shell without retaining its metadata',async()=>{
  const f=fixture();let reads=0;
- f.hooks.read=()=>++reads===1?{state:'ready',evidence:{...evidence(),controls:[]}}:{state:'access-denied',evidence:null};
+ f.hooks.read=()=>++reads===1?{state:'ready',evidence:{...evidence(),controls:[],layout:layout()}}:{state:'access-denied',evidence:null};
  const {result,cleanupComplete}=await f.run();
  assert.equal(result.outcome,'access-denied');assert.equal(result.evidence,null);assert.equal(reads,2);
  assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
@@ -76,15 +108,23 @@ test('metadata-only pages finish after the bounded allowance with the latest rea
 });
 test('cancellation during control readiness closes only the owned tab',async()=>{
  const f=fixture(),abort=new AbortController();let reads=0;
- f.hooks.read=()=>{reads++;queueMicrotask(()=>abort.abort());return {state:'ready',evidence:{...evidence(),controls:[]}};};
+ f.hooks.read=()=>{reads++;queueMicrotask(()=>abort.abort());return {state:'ready',evidence:{...evidence(),controls:[],layout:layout()}};};
  const {result,cleanupComplete}=await f.run(abort.signal);
- assert.equal(result.outcome,'cancelled');assert.equal(reads,1);assert.equal(cleanupComplete,true);assert.deepEqual([...f.tabs.keys()],[1]);
+ assert.equal(result.outcome,'cancelled');assert.equal(result.evidence,null);assert.equal(reads,1);assert.equal(cleanupComplete,true);assert.deepEqual([...f.tabs.keys()],[1]);
 });
 
 test('a later pending document cannot restart the allowance or revive shell evidence',async t=>{
  const f=fixture();let now=1000,reads=0;t.mock.method(Date,'now',()=>now);
- f.hooks.read=()=>{now+=4000;return ++reads===1?{state:'ready',evidence:{...evidence(),controls:[]}}:{state:'pending',evidence:null};};
+ f.hooks.read=()=>{now+=4000;return ++reads===1?{state:'ready',evidence:{...evidence(),controls:[],layout:layout()}}:{state:'pending',evidence:null};};
  const {result,cleanupComplete}=await f.run();
  assert.equal(result.outcome,'timeout');assert.equal(result.evidence,null);assert.equal(reads,3);
  assert.equal(f.updates.length,1);assert.equal(cleanupComplete,true);
+});
+test('invalid latest layout and the overall deadline discard all earlier evidence',async t=>{
+ const f=fixture();let reads=0;
+ f.hooks.read=()=>({state:'ready',evidence:{...evidence(),controls:[],layout:{...layout(),frames:++reads===1?1:21}}});
+ const invalid=await f.run();assert.equal(invalid.result.outcome,'site-changed');assert.equal(invalid.result.evidence,null);assert.equal(reads,2);assert.equal(invalid.cleanupComplete,true);
+ let now=1000;t.mock.method(Date,'now',()=>now);const expired=fixture();
+ expired.hooks.read=()=>{now+=45000;return {state:'ready',evidence:{...evidence(),layout:layout()}};};
+ const timedOut=await expired.run();assert.equal(timedOut.result.outcome,'timeout');assert.equal(timedOut.result.evidence,null);assert.equal(timedOut.cleanupComplete,true);
 });

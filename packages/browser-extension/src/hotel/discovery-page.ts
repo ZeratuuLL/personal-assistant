@@ -2,10 +2,15 @@ export interface HotelEntryControl {
  tag:'input'|'button'|'select';type:string|null;name:string|null;id:string|null;
  role:string|null;testId:string|null;label:string|null;
 }
+export interface HotelEntryLayout {
+ totalElements:number;nativeControls:number;visibleNativeControls:number;
+ authExcludedControls:number;openShadowHosts:number;frames:number;
+}
 export interface HotelEntryEvidence {
  readyState:'interactive'|'complete';controls:HotelEntryControl[];
  links:{label:string;path:string}[];scripts:string[];
  config:{nextData:boolean;nextRoot:boolean;envKeys:string[]};
+ layout?:HotelEntryLayout;
 }
 export interface HotelEntryPageResult {
  state:'ready'|'pending'|'access-denied'|'challenge'|'rate-limited'|'site-changed';
@@ -101,10 +106,17 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    return !['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','TEXTAREA'].includes(tag);
   });
   if(!complete)return result('site-changed');
+  const layout:HotelEntryLayout={totalElements:elements.length,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0};
   // First identify auth forms, including controls associated by a form= ID. A
   // password appearing after a search-named input must still exclude that form.
   for(const element of elements){
    const tag=element.tagName;
+   if(element.shadowRoot)layout.openShadowHosts++;
+   if(tag==='IFRAME')layout.frames++;
+   if(['INPUT','BUTTON','SELECT'].includes(tag)){
+    layout.nativeControls++;
+    if(visible(element))layout.visibleNativeControls++;
+   }
    if(tag==='FORM'&&(accountText.test(metadata(element))||accountText.test((attribute(element,'action')??'').slice(0,512))))authForms.add(element);
    if(tag==='INPUT'){
     const type=(attribute(element,'type')??'text').toLowerCase();
@@ -128,7 +140,7 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   }
   if(refusal)return result(refusal);
   if(!['interactive','complete'].includes(document.readyState))return result('pending');
-  const evidence:HotelEntryEvidence={readyState:document.readyState as HotelEntryEvidence['readyState'],controls:[],links:[],scripts:[],config};
+  const evidence:HotelEntryEvidence={readyState:document.readyState as HotelEntryEvidence['readyState'],controls:[],links:[],scripts:[],config,layout};
   function context(element:Element):{allowed:boolean;search:boolean} {
    const tag=element.tagName;
    const form=['INPUT','BUTTON','SELECT'].includes(tag)?(element as HTMLInputElement|HTMLButtonElement|HTMLSelectElement).form:null;
@@ -159,11 +171,13 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   }
   for(const element of elements){
    const tag=element.tagName;
-   if(['INPUT','BUTTON','SELECT'].includes(tag)&&evidence.controls.length<40){
+   if(['INPUT','BUTTON','SELECT'].includes(tag)){
     const type=attribute(element,'type');
     if(tag==='INPUT'&&['hidden','password','email'].includes((type??'text').toLowerCase()))continue;
     if(!visible(element))continue;
-    const scope=context(element);if(!scope.allowed)continue;
+    const scope=context(element);if(!scope.allowed){layout.authExcludedControls++;continue;}
+    // Layout counts cover the complete bounded traversal, not the export cap.
+    if(evidence.controls.length>=40)continue;
     const description=metadata(element),displayLabel=label(element);
     if(accountText.test(description)||displayLabel&&accountText.test(displayLabel)||!scope.search&&!searchRelated(description+' '+(displayLabel??''))&&type!=='search')continue;
     evidence.controls.push({tag:tag.toLowerCase() as HotelEntryControl['tag'],type:clean(type),name:clean(attribute(element,'name')),id:clean(attribute(element,'id')),role:clean(attribute(element,'role')),testId:clean(attribute(element,'data-testid')),label:displayLabel});
