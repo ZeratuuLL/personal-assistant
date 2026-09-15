@@ -2377,3 +2377,5 @@ Decision discipline: excluded controls justify auditing classification, not auto
 Verify exact counters and relationships, no value/body/private getter reads, overflow and failure precedence, metadata-only/null legacy compatibility, invalid count/type/extra-field rejection, typecheck/build and a single live developer entry per provider after activation. Preserve unrelated tabs. Recovery is the prior matched Hotels bundle with unchanged device binding/shared runtime.
 
 Critiques resolved: count private input types but never their values; drop searchCandidates and associated label reads; use existing traversal overflow rather than saturated counts; reject causal interpretations unsupported by counts. Both providers align r2; no unresolved design blocker.
+
+Entry-layout r2 implementation checkpoint: all30 focused page/flow/protocol tests passed, with no skips; typecheck and diff checks passed. Parent inspected the five-file implementation and integrated it. Hotels0.1.17 is the matched deployment candidate; provider live layout reads remain pending. No pricing or authentication behavior changed.
