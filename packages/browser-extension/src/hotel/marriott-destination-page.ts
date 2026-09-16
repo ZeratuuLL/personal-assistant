@@ -123,6 +123,23 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   }
   return {elements,ids,publicContext,contextReason,publicContainer,label,refusal};
  }
+ // Selection reads only the observed public control contract. Reacquisition
+ // never enters the one-time focus/setter/event sequence below.
+ function selectInput(current:ReturnType<typeof scan>){
+  const inputs:HTMLInputElement[]=[];
+  let unavailable:MarriottDestinationDiagnosticReason='input-missing',invalid:MarriottDestinationDiagnosticReason|null=null;
+  for(const element of current.elements){
+   if(!(element instanceof HTMLInputElement)||attr(element,'name')!=='input-text-Destination')continue;
+   if((attr(element,'type')??'text').toLowerCase()!=='text'){invalid='input-changed';continue;}
+   if(element.matches(':disabled')||element.hasAttribute('readonly')||attr(element,'aria-disabled')==='true'){unavailable='input-disabled';continue;}
+   if(!visible(element)){unavailable='input-hidden';continue;}
+   const exclusion=current.contextReason(element);if(exclusion){invalid=exclusion;continue;}
+   inputs.push(element);
+  }
+  if(inputs.length>1)return {input:undefined,reason:'input-ambiguous' as const,terminal:true};
+  if(inputs.length===1)return {input:inputs[0],reason:null,terminal:false};
+  return {input:undefined,reason:invalid??unavailable,terminal:invalid!==null};
+ }
  try{
   let guard=pinReason();if(guard)return changed(guard);
   if(!safe(destination,120)||!Number.isSafeInteger(operationDeadline)||Date.now()>=operationDeadline)return changed('invalid-input');
@@ -132,32 +149,46 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   while(!input){
    guard=pinReason();if(guard)return changed(guard);
    const first=scan();if(first.refusal)return result(first.refusal);
-   const inputs:HTMLInputElement[]=[];let unavailable:MarriottDestinationDiagnosticReason='input-missing';
-   for(const element of first.elements){
-    if(!(element instanceof HTMLInputElement)||attr(element,'name')!=='input-text-Destination')continue;
-    if((attr(element,'type')??'text').toLowerCase()!=='text'){unavailable='input-changed';continue;}
-    if(element.matches(':disabled')||element.hasAttribute('readonly')||attr(element,'aria-disabled')==='true'){unavailable='input-disabled';continue;}
-    if(!visible(element)){unavailable='input-hidden';continue;}
-    const exclusion=first.contextReason(element);if(exclusion){unavailable=exclusion;continue;}
-    inputs.push(element);
-   }
-   if(inputs.length>1)return changed('input-ambiguous');
-   input=inputs[0] as HTMLInputElement|undefined;
-   if(!input){if(Date.now()>=inputDeadline)return changed(unavailable);await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));}
+   const selected=selectInput(first);if(selected.reason==='input-ambiguous')return changed(selected.reason);
+   input=selected.input;
+   if(!input){if(Date.now()>=inputDeadline)return changed(selected.reason!);await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));}
   }
   stage='fill';const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return changed('setter-unavailable');
   stage='focus';HTMLElement.prototype.focus.call(input,{preventScroll:true});guard=pinReason();if(guard)return changed(guard);
+  // Focus can synchronously remount the control. Rescan with fresh caches before
+  // the first setter; never focus a replacement or restart readiness timing.
+  if(!input.isConnected)stage='pre-fill-reacquisition';
+  while(true){
+   guard=pinReason();if(guard)return changed(guard);
+   const current=scan();if(current.refusal)return result(current.refusal);
+   const selected=selectInput(current);
+   if(input.isConnected){if(selected.input!==input)return changed(selected.reason??'input-changed');break;}
+   if(selected.input){input=selected.input;break;}
+   if(selected.terminal||Date.now()>=inputDeadline)return changed(selected.reason!);
+   await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));
+  }
   stage='fill';setter.call(input,destination);
   stage='input-event';input.dispatchEvent(new Event('input',{bubbles:true}));guard=pinReason();if(guard)return changed(guard);
   stage='change-event';input.dispatchEvent(new Event('change',{bubbles:true}));
   const deadline=Math.min(operationDeadline,Date.now()+10000);
   stage='catalog-read';
   while(true){
-   guard=pinReason();if(guard)return changed(guard);if(!input.isConnected)return changed('input-detached');
+   stage=input.isConnected?'catalog-read':'input-reacquisition';
+   guard=pinReason();if(guard)return changed(guard);
    const current=scan();if(current.refusal)return result(current.refusal);
+   if(!input.isConnected){
+    const selected=selectInput(current);
+    if(selected.input)input=selected.input;
+    else{
+     if(selected.terminal||Date.now()>=deadline)return changed(selected.reason!);
+     await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,deadline-Date.now())));continue;
+    }
+   }
+   stage='catalog-read';
    const exclusion=current.contextReason(input);if(exclusion)return changed(exclusion);
    if(!visible(input))return changed('input-hidden');
-   if(attr(input,'name')!=='input-text-Destination')return changed('input-changed');
+   if((attr(input,'type')??'text').toLowerCase()!=='text'||attr(input,'name')!=='input-text-Destination')return changed('input-changed');
+   if(input.matches(':disabled')||input.hasAttribute('readonly')||attr(input,'aria-disabled')==='true')return changed('input-disabled');
    const owners:{element:Element;owner:'input'|'combobox'}[]=[{element:input,owner:'input'}];
    let ancestor=input.parentElement,depth=0;
    while(ancestor&&++depth<=8){

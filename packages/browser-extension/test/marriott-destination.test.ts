@@ -18,7 +18,7 @@ function fixture(){
  return {api,hooks,tabs,updates,injections,created,run:(signal=new AbortController().signal)=>performMarriottDestination(request,api,signal)};
 }
 test('destination requests allow only the fixed operation and explicit safe destination',()=>{
- assert.equal(marriottDestinationAction,'dev-observe-marriott-destination-v1');assert.equal(marriottDestinationKind,'hotel-marriott-destination-v1');assert.equal(marriottDestinationVersion,2);assert.ok(validMarriottDestinationRequest(request));
+ assert.equal(marriottDestinationAction,'dev-observe-marriott-destination-v1');assert.equal(marriottDestinationKind,'hotel-marriott-destination-v1');assert.equal(marriottDestinationVersion,3);assert.ok(validMarriottDestinationRequest(request));
  for(const extra of ['url','script','selector','tabId','account','proof','expected','step'])assert.equal(validMarriottDestinationRequest({...request,[extra]:'untrusted'}),false);
  for(const destination of ['',null,42,[],{},' ', 'x'.repeat(121),'a\nb','person@example.com','sessionToken=secret','Bearer secret','Account 12345','https://example.com','password=secret','token=secret','api_key=private','secret=private','authorization=private'])assert.equal(validMarriottDestinationRequest({...request,destination}),false);
  for(const source of ['hilton','hyatt',null,[]])assert.equal(validMarriottDestinationRequest({...request,source}),false);
@@ -72,6 +72,7 @@ test('diagnostics require exact finite stage/reason and only accompany site-chan
  const result={...emptyMarriottDestination(request,'site-changed','destination'),diagnostic};
  assert.ok(validMarriottDestinationResult(result));
  assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic}));
+ for(const stage of ['pre-fill-reacquisition','input-reacquisition'])assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic:{stage,reason:'input-missing'}}));
  for(const bad of [null,{},[],{...diagnostic,stage:'private metadata'},{...diagnostic,reason:'person@example.com'},{...diagnostic,error:'private'},{...diagnostic,stage:['input-readiness']},{...diagnostic,reason:null}]){
   assert.equal(validMarriottDestinationDiagnostic(bad),false);assert.equal(validMarriottDestinationResult({...result,diagnostic:bad}),false);
  }
@@ -105,10 +106,10 @@ test('injection errors, malformed page diagnostics and extra fields cannot leak 
  }
 });
 test('a validated terminal page diagnostic survives later navigation, but cleanup failure discards it',async()=>{
- for(const cleanup of [true,false]){
-  const f=fixture();f.hooks.read=async()=>{f.tabs.get(2)!.url='https://www.marriott.com/changed';return {outcome:'site-changed',evidence:null,diagnostic:{stage:'input-readiness',reason:'context-footer'}};};
+ for(const stage of ['input-readiness','pre-fill-reacquisition','input-reacquisition'] as const)for(const cleanup of [true,false]){
+  const f=fixture();f.hooks.read=async()=>{f.tabs.get(2)!.url='https://www.marriott.com/changed';return {outcome:'site-changed',evidence:null,diagnostic:{stage,reason:'context-footer'}};};
   if(!cleanup)f.hooks.remove=async()=>{throw Error('Synthetic cleanup failure');};
   const {result}=await f.run();assert.equal(result.outcome,cleanup?'site-changed':'cleanup-failed');assert.equal(result.evidence,null);
-  assert.deepEqual(result.diagnostic,cleanup?{stage:'input-readiness',reason:'context-footer'}:null);
+  assert.deepEqual(result.diagnostic,cleanup?{stage,reason:'context-footer'}:null);
  }
 });

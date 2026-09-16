@@ -3,7 +3,7 @@ import {hotelFailures,type HotelBrowserFailure} from './protocol.js';
 
 export const marriottDestinationAction='dev-observe-marriott-destination-v1';
 export const marriottDestinationKind='hotel-marriott-destination-v1';
-export const marriottDestinationVersion=2;
+export const marriottDestinationVersion=3;
 export const marriottDestinationLimit=24*1024;
 export const marriottDestinationPhases=['initialization','entry-navigation','document-pinning','destination','cleanup','completed'] as const;
 export type MarriottDestinationPhase=typeof marriottDestinationPhases[number];
@@ -13,7 +13,7 @@ export interface MarriottDestinationEvidence {
  relationships:{owner:'input'|'combobox';attribute:'aria-controls'|'aria-owns'|'aria-activedescendant'|'list';ids:string[]}[];
  options:{id:string;label:string}[];
 }
-export const marriottDestinationDiagnosticStages=['initial-pin','pre-fill-pin','page-execution','input-readiness','focus','fill','input-event','change-event','catalog-read','final-pin','result-validation'] as const;
+export const marriottDestinationDiagnosticStages=['initial-pin','pre-fill-pin','page-execution','input-readiness','focus','pre-fill-reacquisition','fill','input-event','change-event','input-reacquisition','catalog-read','final-pin','result-validation'] as const;
 export const marriottDestinationDiagnosticReasons=['origin-mismatch','url-changed','document-changed','document-not-ready','document-unavailable','invalid-input','input-missing','input-ambiguous','input-hidden','input-disabled','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized','ancestor-limit','input-detached','input-changed','dom-limit','refusal-marker-limit','catalog-limit','evidence-limit','setter-unavailable','script-failed','page-result-invalid','unexpected-exception'] as const;
 export type MarriottDestinationDiagnosticStage=typeof marriottDestinationDiagnosticStages[number];
 export type MarriottDestinationDiagnosticReason=typeof marriottDestinationDiagnosticReasons[number];

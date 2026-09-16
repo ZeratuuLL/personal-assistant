@@ -525,8 +525,10 @@ test('Marriott destination developer wrapper validates before I/O and holds the 
  const answer=observeMarriottDestination('marriott','target','Miami',selection,options);void answer.catch(()=>{});
  try{await entered;await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'PROFILE_BUSY');}finally{release();}
  const result=await answer;assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','destination','close']);assert.equal(fs.existsSync(f.bindingFile),false);
- events.length=0;host.marriottDestination=async request=>emptyMarriottDestination(request,'site-changed','destination',{stage:'input-readiness',reason:'context-account'});
- const diagnosed=await observeMarriottDestination('marriott','target','Miami',selection,options);assert.deepEqual(diagnosed.diagnostic,{stage:'input-readiness',reason:'context-account'});assert.equal(diagnosed.evidence,null);assert.deepEqual(events,['wait','close']);
+ for(const stage of ['input-readiness','pre-fill-reacquisition','input-reacquisition'] as const){
+  events.length=0;host.marriottDestination=async request=>emptyMarriottDestination(request,'site-changed','destination',{stage,reason:'context-account'});
+  const diagnosed=await observeMarriottDestination('marriott','target','Miami',selection,options);assert.deepEqual(diagnosed.diagnostic,{stage,reason:'context-account'});assert.equal(diagnosed.evidence,null);assert.deepEqual(events,['wait','close']);
+ }
  events.length=0;host.marriottDestination=async request=>({...emptyMarriottDestination(request,'permission-required'),profile:'different'});
  await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
 });

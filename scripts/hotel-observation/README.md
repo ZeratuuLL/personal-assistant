@@ -178,8 +178,8 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-des
 Only these five explicit data flags are accepted, once each. Destination is a
 nonempty public place name of at most 120 characters. Account identifiers,
 credentials, email addresses, tokens and control characters are rejected.
-The installed Hotels bundle must support Marriott destination operation version 2
-(Hotels 0.1.25). A fresh authenticated operation-specific negotiation rejects
+The installed Hotels bundle must support Marriott destination operation version 3
+(Hotels 0.1.26). A fresh authenticated operation-specific negotiation rejects
 missing or stale support before any provider tab opens. The global v11 protocol,
 shared native helper and credential worker remain unchanged.
 
@@ -249,3 +249,12 @@ rejections; `path-rejected` includes unsafe declaration origins as well as paths
 A `public` frame with null origin represents a blank/srcdoc declaration and makes
 no claim about its loaded origin. Custom-host counts are structural descendants,
 not a claim that every counted field is public, visible or ready for interaction.
+
+
+`3.8-marriott-remount-r2` handles a Destination component replacing its native
+input. After the single focus, it can find the replacement before its first and
+only fill. Later replacements are read only. Reacquisition keeps the original
+deadlines and public-field checks; it does not repeat focus, values or events.
+A catalog obtained this way does not prove query acceptance. A focus-triggered
+listbox may remain closed on an unfocused replacement, so `no-catalog` is also
+inconclusive about the site's capabilities.

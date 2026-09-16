@@ -21,7 +21,8 @@ const catalog=(body=option,id='locations')=>`<ul role="listbox" id="${id}">${bod
 function fixture(html=input+catalog()){
  const dom=new JSDOM(html,{url:'https://www.marriott.com/',runScripts:'outside-only',pretendToBeVisual:true});
  const w=dom.window,events={input:0,change:0,focus:0,set:0,click:0,submit:0};
- let now=1000,scheduled=false;
+ const setTargets:HTMLInputElement[]=[],dispatches:{target:HTMLInputElement;type:string;connected:boolean}[]=[];
+ let now=1000,scheduled=false,closed=false;
  const timers:{at:number;callback:()=>void}[]=[];
  Object.defineProperty(w.Date,'now',{value:()=>now});
  Object.defineProperty(w.Element.prototype,'getClientRects',{value:function(this:Element){
@@ -32,26 +33,32 @@ function fixture(html=input+catalog()){
  Object.defineProperty(w,'setTimeout',{value:(callback:()=>void,delay:number)=>{
   timers.push({at:now+delay,callback});
   if(!scheduled){scheduled=true;setImmediate(function run(){
-   const timer=timers.sort((a,b)=>a.at-b.at).shift();if(!timer){scheduled=false;return;}
+   const timer=timers.sort((a,b)=>a.at-b.at).shift();if(!timer||closed){scheduled=false;return;}
    now=timer.at;timer.callback();setImmediate(run);
   });}return timers.length;
  }});
  Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
  const value=Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value')!;
- Object.defineProperty(w.HTMLInputElement.prototype,'value',{...value,set:function(this:HTMLInputElement,v:string){events.set++;value.set!.call(this,v);}});
+ Object.defineProperty(w.HTMLInputElement.prototype,'value',{...value,set:function(this:HTMLInputElement,v:string){assert.equal(this.isConnected,true,'The sole setter must target a connected input');events.set++;setTargets.push(this);value.set!.call(this,v);}});
+ const dispatch=w.EventTarget.prototype.dispatchEvent;
+ w.EventTarget.prototype.dispatchEvent=function(event){
+  if(this instanceof w.HTMLInputElement&&['input','change'].includes(event.type))dispatches.push({target:this,type:event.type,connected:this.isConnected});
+  return dispatch.call(this,event);
+ };
  const focus=w.HTMLElement.prototype.focus;
  w.HTMLElement.prototype.focus=function(options){events.focus++;return focus.call(this,options);};
  for(const event of ['input','change','click','submit'] as const)w.document.addEventListener(event,()=>{events[event]++;});
  const context=dom.getInternalVMContext();
  const fn=vm.runInContext('('+serialized+')',context) as typeof marriottDestinationPage;
- return {w,events,nativeValue:(element:Element)=>value.get!.call(element),
+ return {w,events,setTargets,dispatches,elapsed:()=>now-1000,nativeValue:(element:Element)=>value.get!.call(element),
   run:async(destination='Miami')=>{
    try{
     const result=JSON.parse(JSON.stringify(await fn(destination,w.location.href,45000))) as MarriottDestinationPageResult;
     assert.ok(validMarriottDestinationPageResult(result));
     assert.equal(events.click,0);assert.equal(events.submit,0);assert.ok(events.set<=1);assert.ok(events.focus<=1);assert.ok(events.input<=1);assert.ok(events.change<=1);
+    assert.ok(dispatches.filter(event=>event.type==='input').length<=1);assert.ok(dispatches.filter(event=>event.type==='change').length<=1);
     if(result.evidence)assert.ok(validMarriottDestinationEvidence(result.evidence));return result;
-   }finally{dom.window.close();}
+   }finally{closed=true;dom.window.close();}
   }};
 }
 
@@ -194,15 +201,132 @@ test('readiness, focus, native setter and event failures expose finite stages wi
  const missing=fixture();Object.defineProperty(missing.w.HTMLInputElement.prototype,'value',{get(){throw Error('No value reads');},set:undefined});
  assert.deepEqual((await missing.run()).diagnostic,{stage:'fill',reason:'setter-unavailable'});
 });
-test('post-fill detachment, document changes and catalog bounds report their specific causes',async()=>{
+test('post-fill document changes, input mutations and catalog bounds report their specific causes',async()=>{
  const cases:[(f:ReturnType<typeof fixture>)=>void,string][]=[
-  [f=>f.w.document.querySelector('input')!.remove(),'input-detached'],
   [f=>f.w.history.replaceState(null,'','/changed'),'url-changed'],
   [f=>f.w.document.documentElement.replaceWith(f.w.document.createElement('html')),'document-changed'],
   [f=>f.w.document.querySelector('input')!.setAttribute('name','other'),'input-changed'],
   [f=>f.w.document.querySelector('input')!.setAttribute('style','display:none'),'input-hidden'],
  ];
- for(const [mutate,reason] of cases){const f=fixture(input+catalog(''));f.w.document.querySelector('input')!.addEventListener('change',()=>mutate(f));const result=await f.run();assert.deepEqual(result.diagnostic,{stage:'catalog-read',reason});}
+ for(const [mutate,reason] of cases){const f=fixture(input+catalog(''));f.w.document.querySelector('input')!.addEventListener('change',()=>mutate(f));const result=await f.run();assert.deepEqual(result.diagnostic,{stage:reason==='document-changed'?'input-reacquisition':'catalog-read',reason});}
  assert.deepEqual((await fixture(input+catalog('<span></span>'.repeat(2050))).run()).diagnostic,{stage:'catalog-read',reason:'catalog-limit'});
  assert.deepEqual((await fixture(input+catalog()+'<h2></h2>'.repeat(81)).run()).diagnostic,{stage:'input-readiness',reason:'refusal-marker-limit'});
+});
+
+test('a synchronous focus remount uses fresh visibility and context before the only connected setter',async()=>{
+ const f=fixture(input+'<section id="account-panel" hidden>'+input+'</section>'+catalog());
+ const original=f.w.document.querySelector('input')!,container=f.w.document.querySelector('section')!,replacement=container.querySelector('input')!;
+ original.addEventListener('focus',()=>{original.remove();container.removeAttribute('hidden');container.setAttribute('id','public-booking');});
+ Object.defineProperty(replacement,'value',{get(){throw Error('Replacement value must not be read');},set(){throw Error('Custom setter must not run');}});
+ const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(f.setTargets,[replacement]);
+ assert.deepEqual(f.dispatches.map(event=>[event.target,event.type,event.connected]),[[replacement,'input',true],[replacement,'change',true]]);
+ assert.equal(f.events.focus,1);
+});
+
+test('pre-fill reacquisition waits for delayed, hidden and disabled replacements without a second focus',async()=>{
+ for(const state of ['absent','hidden','disabled'] as const){
+  const f=fixture(),original=f.w.document.querySelector('input')!;let replacement:HTMLInputElement|undefined;
+  original.addEventListener('focus',()=>{
+   original.remove();
+   const mount=()=>{f.w.document.body.insertAdjacentHTML('afterbegin',input);replacement=f.w.document.querySelector('input')!;};
+   if(state==='absent')f.w.setTimeout(mount,500);
+   else{mount();if(state==='hidden')replacement!.style.display='none';else replacement!.disabled=true;
+    f.w.setTimeout(()=>{replacement!.style.display='';replacement!.disabled=false;},500);}
+  });
+  assert.equal((await f.run()).outcome,'catalog',state);assert.deepEqual(f.setTargets,[replacement]);assert.equal(f.events.focus,1);assert.equal(f.elapsed(),500);
+ }
+});
+
+test('pre-fill replacement never resets the original readiness deadline',async()=>{
+ const f=fixture(catalog());
+ f.w.setTimeout(()=>{
+  f.w.document.body.insertAdjacentHTML('afterbegin',input);
+  f.w.document.querySelector('input')!.addEventListener('focus',event=>(event.target as Element).remove());
+ },7750);
+ const result=await f.run();assert.deepEqual(result.diagnostic,{stage:'pre-fill-reacquisition',reason:'input-missing'});
+ assert.equal(f.elapsed(),8000);assert.equal(f.events.focus,1);assert.equal(f.events.set,0);assert.deepEqual(f.dispatches,[]);
+});
+
+test('input and change remounts keep the sole event pair on the filled element',async()=>{
+ for(const remountEvent of ['input','change']){
+  const f=fixture(),original=f.w.document.querySelector('input')!;let replacement:HTMLInputElement|undefined,directChanges=0;
+  original.addEventListener('change',()=>{directChanges++;});
+  original.addEventListener(remountEvent,()=>{original.outerHTML=input;replacement=f.w.document.querySelector('input')!;});
+  const result=await f.run();assert.equal(result.outcome,'catalog',remountEvent);assert.deepEqual(f.setTargets,[original]);
+  assert.deepEqual(f.dispatches.map(event=>[event.target,event.type,event.connected]),[[original,'input',true],[original,'change',remountEvent!=='input']]);
+  assert.equal(directChanges,1);assert.ok(replacement);assert.equal(f.nativeValue(replacement),'');assert.equal(f.events.focus,1);
+ }
+});
+
+test('read-only reacquisition can follow repeated delayed remounts and only exports current relationships',async()=>{
+ const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
+ original.addEventListener('change',()=>{
+  original.remove();
+  for(const [at,id,ready] of [[250,'first',false],[500,'second',false],[750,'third',true]] as const)f.w.setTimeout(()=>{
+   f.w.document.querySelector('input')?.remove();
+   f.w.document.body.insertAdjacentHTML('afterbegin',input.replace('locations',id)+catalog(ready?option:'',id));
+  },at);
+ });
+ const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(result.evidence?.relationships,[{owner:'input',attribute:'aria-controls',ids:['third']}]);
+ assert.deepEqual(f.setTargets,[original]);assert.deepEqual(f.dispatches.map(event=>event.target),[original,original]);assert.equal(f.elapsed(),750);
+});
+
+test('catalog replacement waits for current visibility and enabled state without reading or mutating its value',async()=>{
+ for(const state of ['hidden','disabled'] as const){
+  const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
+  original.addEventListener('change',()=>{
+   original.outerHTML=input;const replacement=f.w.document.querySelector('input')!;
+   if(state==='hidden')replacement.style.display='none';else replacement.disabled=true;
+   Object.defineProperty(replacement,'value',{get(){throw Error('Replacement value must not be read');},set(){throw Error('Replacement value must not be written');}});
+   f.w.setTimeout(()=>{replacement.style.display='';replacement.disabled=false;f.w.document.querySelector('ul')!.innerHTML=option;},500);
+  });
+  assert.equal((await f.run()).outcome,'catalog',state);assert.equal(f.elapsed(),500);assert.deepEqual(f.setTargets,[original]);
+ }
+});
+
+test('missing or ineligible replacement reports the current reason at the original catalog deadline',async()=>{
+ for(const state of ['absent','hidden','disabled'] as const){
+  const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
+  original.addEventListener('change',()=>f.w.setTimeout(()=>{
+   original.remove();if(state==='absent')return;
+   f.w.document.body.insertAdjacentHTML('afterbegin',input);const replacement=f.w.document.querySelector('input')!;
+   if(state==='hidden')replacement.hidden=true;else replacement.disabled=true;
+  },9500));
+  const result=await f.run();assert.deepEqual(result.diagnostic,{stage:'input-reacquisition',reason:state==='absent'?'input-missing':state==='hidden'?'input-hidden':'input-disabled'});
+  assert.equal(result.evidence,null);assert.equal(f.elapsed(),10000);assert.deepEqual(f.setTargets,[original]);
+ }
+});
+
+test('ambiguous, private and malformed replacements fail before any new mutation',async()=>{
+ for(const remountEvent of ['focus','change'])for(const [replacement,reason] of [
+  [input+input,'input-ambiguous'],['<section id="account-panel">'+input+'</section>','context-account'],
+  ['<form>'+input+'<input type="password"></form>','context-auth-form'],[input.replace('type="text"','type="email"'),'input-changed'],
+ ] as const){
+  const f=fixture(),original=f.w.document.querySelector('input')!;
+  original.addEventListener(remountEvent,()=>{original.outerHTML=replacement;});
+  const result=await f.run();assert.deepEqual(result.diagnostic,{stage:remountEvent==='focus'?'pre-fill-reacquisition':'input-reacquisition',reason});
+  assert.equal(result.evidence,null);assert.equal(f.elapsed(),0);assert.equal(f.events.focus,1);assert.equal(f.events.set,remountEvent==='focus'?0:1);
+ }
+ for(const remountEvent of ['focus','change']){
+  const f=fixture('<section>'+input+'</section>'+catalog()),original=f.w.document.querySelector('input')!,container=original.parentElement!;
+  original.addEventListener(remountEvent,()=>{container.setAttribute('id','account-panel');original.outerHTML=input;});
+  const result=await f.run();assert.deepEqual(result.diagnostic,{stage:remountEvent==='focus'?'pre-fill-reacquisition':'input-reacquisition',reason:'context-account'});
+  assert.equal(f.events.set,remountEvent==='focus'?0:1);
+ }
+});
+
+test('refusals and full URL or document changes stop replacement waiting with no replay',async()=>{
+ for(const remountEvent of ['focus','change'])for(const mutation of ['refusal','url','document'] as const){
+  const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
+  original.addEventListener(remountEvent,()=>{
+   original.remove();f.w.setTimeout(()=>{
+    if(mutation==='refusal')f.w.document.body.insertAdjacentHTML('afterbegin','<h1>Access Denied</h1>'+input+catalog());
+    else if(mutation==='url')f.w.history.replaceState(null,'','/?changed=1');
+    else f.w.document.documentElement.replaceWith(f.w.document.createElement('html'));
+   },500);
+  });
+  const result=await f.run();assert.equal(result.outcome,mutation==='refusal'?'access-denied':'site-changed');assert.equal(result.evidence,null);
+  assert.deepEqual(result.diagnostic,mutation==='refusal'?null:{stage:remountEvent==='focus'?'pre-fill-reacquisition':'input-reacquisition',reason:mutation==='url'?'url-changed':'document-changed'});
+  assert.equal(f.elapsed(),500);assert.equal(f.events.set,remountEvent==='focus'?0:1);assert.equal(f.events.focus,1);
+ }
 });
