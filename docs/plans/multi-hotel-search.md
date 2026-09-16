@@ -2769,3 +2769,43 @@ conflict resolution and passing offline regression evidence. The existing-tab CL
 now explains a browser read failure and asks only that the same page remain open;
 it does not infer a login failure or open a replacement. The unavailable-tab live
 result and all-four price acceptance remain unchanged.
+
+### r3.12 current-document acceptance and destination follow-up
+
+A fresh consumer subsequently read a newly opened official Marriott homepage in
+the existing ordinary Chrome connection. The first invocation stopped at local
+sandbox access before browser work; the same documented command through normal
+scoped permissions exited0 with `ready`/`completed`, empty stderr and
+`inspection: existing-tab`. It returned seven public controls, including
+Destination, date-picker and Find Hotels, from2433 elements with49 native
+controls, eight visible controls and no open shadow roots. This passes passive
+public-control visibility for that document. It does not establish account
+identity, date/query acceptance or prices. Another login was not requested.
+
+The same fresh consumer then made one distinct documented Miami destination
+observation through the normal owned inactive-tab flow. It exited0 with
+`structure`/`completed`: the destination field was located and filled, but its
+scope remained unresolved and the result contained no form controls, catalogs,
+candidates or options. The combobox's `aria-controls` relationship was reported
+as mismatched. No failure-context capture or login was required. Native
+suggestion selection and dated hotel retrieval remain unverified.
+
+The earlier31-element document's cause remains unknown. Current evidence does
+not establish a frame, shadow-root, account or permission defect in that read.
+Only the two manual test tabs created for this follow-up were closed afterward;
+the destination tool separately cleaned up its owned tab. All-four ordinary
+hotel-price acceptance remains incomplete.
+
+The current fresh Hyatt passive-entry check also completed through the documented
+interface: five navigation controls, all marked unknown, with no exported
+search controls. Its layout had841 elements,24 native controls,seven visible,
+26 open-shadow hosts and six hidden frames. This remains diagnostic capture,
+not search readiness or a reason to request another login.
+
+The next Marriott investigation is tracked in
+[marriott-cached-application.md](marriott-cached-application.md), revision
+3.13-marriott-cached-application-r2. Its implementation passed232 focused offline
+checks and Claude review. The installed fresh consumer retrieved zero of22 code
+files; all were rejected by undifferentiated response checks. No usable-code or
+price acceptance resulted. Continue from the actual readable native booking
+form and this explicitly failed cache outcome, without guessing login failure.

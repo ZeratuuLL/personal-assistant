@@ -27,6 +27,9 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  assert.deepEqual(sent.shift(),{type:'hotel-discovery-version',id:'b'.repeat(32),version:11});
  receive({type:'hotel-marriott-destination-version',id:'f'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-marriott-destination-version',id:'f'.repeat(32),version:5});
+ receive({type:'hotel-marriott-static-cache-version',id:'9'.repeat(32)});
+ assert.deepEqual(sent.shift(),{type:'hotel-marriott-static-cache-version',id:'9'.repeat(32),version:1});
+ assert.equal(tabsOpened,0);
  const proof={salt:'c'.repeat(64),identityDigest:'d'.repeat(64)};
  const cases=[
   {source:'marriott',profile:'synthetic',action:'dev-observe-marriott-destination-v1',destination:'Miami'},
@@ -36,13 +39,16 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
   {source:'hyatt',profile:'synthetic',action:'dev-discover-hotel-entry-v2',step:'entry'},
   {source:'marriott',profile:'synthetic',action:'dev-discover-hotel-entry-v2',step:'existing-entry',tabId:321},
   {source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v1'},
+  {source:'marriott',profile:'synthetic',action:'dev-read-marriott-static-cache-v1'},
  ];
  for(const request of cases){
   receive({type:'hotel-command',id:'e'.repeat(32),request});await settle();
   const reply=sent.shift();assert.equal(reply?.type,'hotel-result',request.action);assert.equal(reply.cleanupComplete,true);
-  if(request.action.startsWith('dev-')){assert.equal(reply.result.outcome,'permission-required');assert.equal(reply.result.kind,request.action==='dev-observe-marriott-destination-v1'?'hotel-marriott-destination-v1':request.action==='dev-read-hyatt-static-cache-v1'?'hotel-static-cache-v1':request.action.endsWith('v1')?'hotel-entry-evidence-v1':'hotel-entry-evidence-v2');}
+  if(request.action.startsWith('dev-')){assert.equal(reply.result.outcome,'permission-required');assert.equal(reply.result.kind,request.action==='dev-observe-marriott-destination-v1'?'hotel-marriott-destination-v1':request.action.startsWith('dev-read-')?'hotel-static-cache-v1':request.action.endsWith('v1')?'hotel-entry-evidence-v1':'hotel-entry-evidence-v2');}
   else assert.equal(reply.result.status,'permission-required');
   assert.equal(reply.result.inspection,request.step==='existing-entry'?'existing-tab':undefined);
  }
+ for(const request of [{source:'hyatt',profile:'synthetic',action:'dev-read-marriott-static-cache-v1'},{source:'marriott',profile:'synthetic',action:'dev-read-marriott-static-cache-v1',url:'https://www.marriott.com/other.js'}]){receive({type:'hotel-command',id:'8'.repeat(32),request});await settle();}
+ receive({type:'hotel-marriott-static-cache-version',id:'7'.repeat(32),url:'extra'});
  assert.equal(tabsOpened,0);assert.equal(sent.length,0);
 });

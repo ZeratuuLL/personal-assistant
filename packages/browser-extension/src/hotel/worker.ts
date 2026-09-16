@@ -1,4 +1,4 @@
-import {validStaticCacheRequest,staticCacheMatchesRequest,emptyStaticCache,type HotelStaticCacheRequest} from './static-cache-protocol.js';
+import {marriottStaticCacheVersion,validStaticCacheRequest,staticCacheMatchesRequest,emptyStaticCache,type HotelStaticCacheRequest} from './static-cache-protocol.js';
 import {performHotelStaticCache} from './static-cache-flow.js';
 import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,type HiltonRecoveryRequest} from './recovery-protocol.js';
 import {performHiltonRecovery} from './recovery-flow.js';
@@ -84,6 +84,9 @@ function connect():void{
   }
   if(exactKeys(message,['type','id'])&&message.type==='hotel-marriott-destination-version'&&typeof message.id==='string'&&/^[a-f0-9]{32}$/.test(message.id)){
    current.send(JSON.stringify({type:'hotel-marriott-destination-version',id:message.id,version:marriottDestinationVersion}));return;
+  }
+  if(exactKeys(message,['type','id'])&&message.type==='hotel-marriott-static-cache-version'&&typeof message.id==='string'&&/^[a-f0-9]{32}$/.test(message.id)){
+   current.send(JSON.stringify({type:'hotel-marriott-static-cache-version',id:message.id,version:marriottStaticCacheVersion}));return;
   }
   if(exactKeys(message,['type'])&&message.type==='ping'){current.send(JSON.stringify({type:'pong'}));return;}
   if(exactKeys(message,['type','id'])&&message.type==='hotel-cancel'&&message.id===active?.id){active?.controller.abort();return;}

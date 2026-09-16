@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {hotelFailures} from '../src/hotel/protocol.js';
-import {staticCacheAction,staticCacheKind,staticCacheLimit,staticCacheUrls,validStaticCacheRequest,validStaticCacheFiles,validStaticCacheResult,staticCacheMatchesRequest,emptyStaticCache,type HotelStaticCacheRequest,type HotelStaticCacheFile} from '../src/hotel/static-cache-protocol.js';
+import {marriottStaticCacheAction,marriottStaticCacheUrls,staticCacheAction,staticCacheKind,staticCacheLimit,staticCacheUrls,validStaticCacheRequest,validStaticCacheFiles,validStaticCacheResult,staticCacheMatchesRequest,emptyStaticCache,type HotelStaticCacheRequest,type HotelStaticCacheFile} from '../src/hotel/static-cache-protocol.js';
 
 const request:HotelStaticCacheRequest={source:'hyatt',profile:'synthetic',action:staticCacheAction};
 const files=():HotelStaticCacheFile[]=>staticCacheUrls.map(url=>({url,status:'cached',mime:'text/javascript',bytes:3,body:'Ly8K'}));
@@ -52,4 +52,25 @@ test('result context, timestamp, source, scope and exact shape cannot claim acco
  assert.equal(staticCacheMatchesRequest({...result(),profile:'other'},request),false);
  assert.equal(staticCacheMatchesRequest(result(),{...request,action:'invalid'} as unknown as HotelStaticCacheRequest),false);
  const {files:missing,...withoutFiles}=result();assert.equal(validStaticCacheResult(withoutFiles),false);
+});
+
+test('Marriott action and literal positional allowlist reject arbitrary URL input and cross-source responses',()=>{
+ const request={source:'marriott',profile:'synthetic',action:marriottStaticCacheAction} as const;
+ const slots=marriottStaticCacheUrls.map(url=>({url,status:'cached' as const,mime:'text/javascript',bytes:3,body:'Ly8K'}));
+ assert.equal(slots.length,22);assert.equal(new Set(slots.map(file=>file.url)).size,22);assert.ok(validStaticCacheRequest(request));assert.ok(validStaticCacheFiles(slots,'marriott'));assert.ok(staticCacheMatchesRequest({...emptyStaticCache(request,'ready'),files:slots},request));
+ for(const source of ['hyatt','hilton','ihg'])assert.equal(validStaticCacheRequest({...request,source}),false);
+ for(const key of ['url','urls','script','selector','headers','tabId'])assert.equal(validStaticCacheRequest({...request,[key]:'caller'}),false);
+ for(const malformed of [slots.slice(1),slots.slice().reverse(),[...slots.slice(0,-1),slots[0]],slots.map((file,i)=>i?file:{...file,url:file.url+'?x=1'})])assert.equal(validStaticCacheFiles(malformed,'marriott'),false);
+ assert.equal(validStaticCacheFiles(slots),false);assert.equal(staticCacheMatchesRequest(result(),request),false);
+ assert.equal(staticCacheMatchesRequest({...emptyStaticCache(request,'ready'),files:slots},{...request,profile:'other'}),false);
+});
+test('Marriott aggregate decoded and wire limits reject oversized cached and unavailable envelopes',()=>{
+ const request={source:'marriott',profile:'synthetic',action:marriottStaticCacheAction} as const;
+ const slots:HotelStaticCacheFile[]=marriottStaticCacheUrls.map(url=>({url,status:'unavailable',mime:null,bytes:0,body:null}));
+ const full=Buffer.alloc(1024*1024,32).toString('base64');
+ for(let i=0;i<4;i++)slots[i]={...slots[i]!,status:'cached',mime:'text/javascript',bytes:1024*1024,body:full};
+ const value={...emptyStaticCache(request,'ready'),files:slots};assert.ok(validStaticCacheResult(value));assert.ok(Buffer.byteLength(JSON.stringify(value))<staticCacheLimit);
+ slots[4]={...slots[4]!,status:'cached',mime:'text/javascript',bytes:1,body:'IA=='};assert.equal(validStaticCacheResult(value),false);
+ slots[4]={...slots[4]!,status:'cached',mime:'text/javascript',bytes:1024*1024+1,body:full+'AAAA'};assert.equal(validStaticCacheResult(value),false);
+ slots[4]={...slots[4]!,status:'cached',mime:'text/javascript',bytes:1,body:'x'.repeat(staticCacheLimit)};assert.equal(validStaticCacheResult(value),false);
 });

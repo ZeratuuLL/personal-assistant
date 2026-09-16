@@ -712,3 +712,45 @@ test('existing Marriott entry read preserves explicit target and provenance acro
   else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
  });
 });
+
+const marriottCacheRequest={source:'marriott',profile:'synthetic',action:'dev-read-marriott-static-cache-v1'} as const;
+test('Marriott cache rejects old or mismatched capability before any hotel command',{timeout:10000},async t=>{
+ for(const scenario of ['old','wrong-id','extra','ignored'] as const)await t.test(scenario,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.cacheAssets(marriottCacheRequest,signal());void answer.catch(()=>{});
+  const probe=await incoming;assert.equal(probe.type,'hotel-marriott-static-cache-version');await rejected(host.run(check,signal()),'busy');
+  if(scenario!=='ignored')send(client,{...probe,version:scenario==='old'?0:1,...(scenario==='wrong-id'?{id:'f'.repeat(32)}:scenario==='extra'?{extra:'untrusted'}:{})});
+  await rejected(answer,'update-required');await ping(client);
+ });
+});
+test('Marriott cache capability is fresh for each call and precedes bounded results with matched scope',testOptions,async t=>{
+ const {emptyStaticCache}=await import('../src/hotel/static-cache-protocol.js');
+ const {host,connect}=await fixture(t),client=await connect();let previous='';
+ for(let i=0;i<2;i++){
+  const incoming=message(client),answer=host.cacheAssets(marriottCacheRequest,signal());void answer.catch(()=>{});
+  const probe=await incoming;assert.equal(probe.type,'hotel-marriott-static-cache-version');assert.notEqual(probe.id,previous);previous=String(probe.id);
+  const next=message(client);send(client,{...probe,version:1});const command=await next;assert.deepEqual(command.request,marriottCacheRequest);
+  const result=emptyStaticCache(marriottCacheRequest,'permission-required');send(client,{type:'hotel-result',id:command.id,source:'marriott',profile:'synthetic',result,cleanupComplete:true});assert.deepEqual(await answer,result);
+ }
+});
+test('Marriott cache pending capability handles cancel, close and disconnect without commands',testOptions,async t=>{
+ for(const scenario of ['cancel','close','disconnect'] as const)await t.test(scenario,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),abort=new AbortController(),answer=host.cacheAssets(marriottCacheRequest,abort.signal);void answer.catch(()=>{});
+  await incoming;if(scenario==='cancel')abort.abort();else if(scenario==='close')await host.close();else client.terminate();await rejected(answer,scenario==='disconnect'?'update-required':'cancelled');
+ });
+});
+test('Marriott cache source/action mismatch and extra URL fail before capability probe',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect();
+ for(const request of [{...marriottCacheRequest,action:staticRequest.action},{...marriottCacheRequest,url:'https://www.marriott.com/other.js'}])await rejected(host.cacheAssets(request as never,signal()),'invalid-response');await ping(client);
+});
+
+test('destination and Marriott cache capability probes reject each other as busy',testOptions,async t=>{
+ const {marriottDestinationAction}=await import('../src/hotel/marriott-destination-protocol.js');
+ const {host,connect}=await fixture(t),client=await connect();
+ const destination={source:'marriott',profile:'synthetic',action:marriottDestinationAction,destination:'Miami'} as const;
+ for(const first of ['destination','cache'] as const){
+  const incoming=message(client),abort=new AbortController();
+  const answer=first==='destination'?host.marriottDestination(destination,abort.signal):host.cacheAssets(marriottCacheRequest,abort.signal);void answer.catch(()=>{});await incoming;
+  await rejected(first==='destination'?host.cacheAssets(marriottCacheRequest,signal()):host.marriottDestination(destination,signal()),'busy');
+  abort.abort();await rejected(answer,'cancelled');await ping(client);
+ }
+});

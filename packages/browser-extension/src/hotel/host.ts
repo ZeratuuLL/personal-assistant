@@ -1,4 +1,4 @@
-import {staticCacheLimit,validStaticCacheRequest,staticCacheMatchesRequest,type HotelStaticCacheRequest,type HotelStaticCacheResult} from './static-cache-protocol.js';
+import {marriottStaticCacheVersion,staticCacheLimit,validStaticCacheRequest,staticCacheMatchesRequest,type HotelStaticCacheRequest,type HotelStaticCacheResult} from './static-cache-protocol.js';
 import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult,type HiltonRecoveryScope,type HiltonRecoveryProgress} from './recovery-protocol.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,priceResponseLimit,type HiltonPriceRequest,type HiltonPriceResult} from './price-protocol.js';
 import {discoveryRevision,validDiscoveryRequest,discoveryMatchesRequest,type HotelDiscoveryRequest,type HotelDiscoveryResult} from './discovery-protocol.js';
@@ -37,11 +37,13 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  let discoverySupported=false;
  let discoveryProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
  let marriottProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
+ let cacheProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
  const waiters=new Set<{resolve:()=>void;reject:(error:HotelHostError)=>void}>();
  const fail=(reason:HotelHostError['reason'])=>{
   const error=new HotelHostError(reason);pending?.finish(error);
   discoveryProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
   marriottProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
+  cacheProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
   for(const waiter of [...waiters])waiter.reject(error);
  };
  const listener=http.createServer((request,response)=>{request.resume();response.writeHead(404,{'Cache-Control':'no-store'});response.end();});
@@ -90,6 +92,11 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
     const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-marriott-destination-version'&&value.id===marriottProbe.id&&value.version===marriottDestinationVersion;
     marriottProbe.finish(valid?undefined:'update-required');return;
    }
+   if(cacheProbe?.socket===ws&&value&&typeof value==='object'&&
+      ((value as {id?:unknown}).id===cacheProbe.id||(value as {type?:unknown}).type==='hotel-marriott-static-cache-version')){
+    const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-marriott-static-cache-version'&&value.id===cacheProbe.id&&value.version===marriottStaticCacheVersion;
+    cacheProbe.finish(valid?undefined:'update-required');return;
+   }
    const current=pending;if(!current)return;
    if(!value||typeof value!=='object'||(value as {id?:unknown}).id!==current.id)return;
    const message=value as Record<string,unknown>;
@@ -131,7 +138,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  const run=(kind:'marriott-destination'|'static-cache'|'account'|'observation'|'discovery'|'prices'|'recovery',request:MarriottDestinationRequest|HotelStaticCacheRequest|HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
    if(!(kind==='marriott-destination'?validMarriottDestinationRequest(request):kind==='static-cache'?validStaticCacheRequest(request):kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-   if(pending||discoveryProbe||marriottProbe){reject(new HotelHostError('busy'));return;}
+   if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
    if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
    const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
    const done=new Promise<void>(r=>{finishDone=r;});
@@ -150,7 +157,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  // unknown messages, so failure returns an update instruction without a tab.
  const ensureDiscovery=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-  if(pending||discoveryProbe||marriottProbe){reject(new HotelHostError('busy'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
   if(discoverySupported){resolve();return;}
   const socket=browser,id=randomBytes(16).toString('hex');
@@ -169,7 +176,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  // earlier discovery or destination answers cannot authorize this action.
  const ensureMarriottDestination=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-  if(pending||discoveryProbe||marriottProbe){reject(new HotelHostError('busy'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
   const socket=browser,id=randomBytes(16).toString('hex');
   const abort=()=>probe.finish('cancelled'),timer=setTimeout(()=>probe.finish('update-required'),3000);
@@ -180,6 +187,22 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
   }};
   marriottProbe=probe;signal.addEventListener('abort',abort,{once:true});
   try{socket.send(JSON.stringify({type:'hotel-marriott-destination-version',id}),error=>{if(error)probe.finish('update-required');});}
+  catch{probe.finish('update-required');}
+ });
+ // A distinct per-operation probe rejects pre-0.1.31 bundles before tab creation.
+ const ensureMarriottStaticCache=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
+  if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
+  if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
+  const socket=browser,id=randomBytes(16).toString('hex');
+  const abort=()=>probe.finish('cancelled'),timer=setTimeout(()=>probe.finish('update-required'),3000);
+  const probe={id,socket,finish:(reason?:HotelHostError['reason'])=>{
+   if(cacheProbe!==probe)return;
+   cacheProbe=undefined;clearTimeout(timer);signal.removeEventListener('abort',abort);
+   if(reason)reject(new HotelHostError(reason));else resolve();
+  }};
+  cacheProbe=probe;signal.addEventListener('abort',abort,{once:true});
+  try{socket.send(JSON.stringify({type:'hotel-marriott-static-cache-version',id}),error=>{if(error)probe.finish('update-required');});}
   catch{probe.finish('update-required');}
  });
  return {close,
@@ -202,7 +225,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
   },
   cacheAssets:async(request,signal,timeout)=>{
    if(!validStaticCacheRequest(request))throw new HotelHostError('invalid-response');
-   await ensureDiscovery(signal);
+   if(request.source==='marriott')await ensureMarriottStaticCache(signal);else await ensureDiscovery(signal);
    return run('static-cache',request,signal,timeout) as Promise<HotelStaticCacheResult>;
   },
   search:(request,signal,timeout)=>run('prices',request,signal,timeout) as Promise<HiltonPriceResult>,

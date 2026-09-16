@@ -566,3 +566,16 @@ test('existing Marriott entry wrapper validates before I/O and rejects provenanc
  host.discover=async request=>{const {inspection,...ordinary}=emptyDiscovery(request,'permission-required');return ordinary;};
  await denied(discoverHotelEntry('marriott','fixture',{source,profile},opts),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);assert.equal(fs.existsSync(f.bindingFile),false);
 });
+
+test('Marriott cache wrapper validates before device I/O, preserves source scope and closes its selected host',testOptions,async t=>{
+ const {readHotelStaticCache}=await import('../src/hotel-static-cache.js');const {emptyStaticCache}=await import('../../browser-extension/src/hotel/static-cache-protocol.js');
+ const previous=process.env.HOTEL_DEV_OBSERVATION;t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ let accessed=false;const blocked=new Proxy({},{get(){accessed=true;throw Error('Unexpected I/O');}});
+ process.env.HOTEL_DEV_OBSERVATION='1';for(const source of ['hilton','ihg','MARriott'])await denied(readHotelStaticCache(source as never,'synthetic',profile,{sessions:blocked as Sessions}),'INVALID_SEARCH');
+ await denied(readHotelStaticCache('marriott','INVALID',profile,{sessions:blocked as Sessions}),'INVALID_SEARCH');assert.equal(accessed,false);
+ const f=await initialized(t),events:string[]=[],forbidden=async()=>{throw Error('Cannot access account credentials search or entry');};
+ const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,marriottDestination:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},cacheAssets:async request=>{events.push('cache');assert.deepEqual(request,{source:'marriott',profile:'synthetic',action:'dev-read-marriott-static-cache-v1'});return emptyStaticCache(request,'permission-required');}};
+ const options={sessions:f.sessions,hostFactory:async()=>host};delete process.env.HOTEL_DEV_OBSERVATION;await denied(readHotelStaticCache('marriott','synthetic',profile,options),'INVALID_SEARCH');assert.deepEqual(events,[]);
+ process.env.HOTEL_DEV_OBSERVATION='1';assert.equal((await readHotelStaticCache('marriott','synthetic',profile,options)).source,'marriott');assert.deepEqual(events,['wait','cache','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ events.length=0;host.cacheAssets=async request=>({...emptyStaticCache(request,'permission-required'),source:'hyatt'});await denied(readHotelStaticCache('marriott','synthetic',profile,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
+});

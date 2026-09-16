@@ -336,3 +336,42 @@ they neither identify a new entry URL nor authorize interaction with the user ta
 No controls remains inconclusive about rendering or provider access. Make one
 planned read, record the result, and use concrete evidence for the next change.
 Ordinary hotel prices still use the normal hotel skill and search command.
+
+
+## Public static cache evidence
+
+Plan/spec `docs/plans/marriott-cached-application.md` revision
+`3.13-marriott-cached-application-r2` adds Marriott in Hotels0.1.31. Use the existing
+Hotels connection and the source's existing site permission:
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/static-cache.mts \
+  --source marriott --profile PROFILE --connection-profile INSTALLED_PROFILE
+```
+
+Omit `--source` for the compatible Hyatt default, or pass `--source hyatt`.
+Both profile arguments are explicit. No URL, script or tab input is supported.
+Marriott requires the cache capability from Hotels0.1.31 before tab creation;
+`HOTEL_BROWSER_UPDATE_REQUIRED` means Reload the installed Hotels extension.
+
+The command opens one owned inactive homepage tab and reads only its fixed public
+script allowlist through native ISOLATED cache-only Fetch. Marriott reads its
+same-build manifest followed by21 fixed application modules. Hyatt retains its
+four fixed Bellhop modules. Misses report `unavailable` and never request network
+revalidation or another route. Private/no-store responses, redirects, non-script
+MIME, changed documents and invalid UTF8 are rejected. Limits are1MiB/file,
+4MiB retained bodies and6MiB transport. Marriott's in-page read has30seconds;
+each file has at most8seconds within the remaining allowance. Hyatt keeps its
+existing per-file timing. The operation has60seconds plus separate bounded owned
+tab cleanup. Timeout, cancellation, document change or cleanup failure discards
+all bodies. A file exceeding the aggregate budget is omitted without losing
+previous files; after the budget fills, later files are marked `too-large` without
+body reads.
+
+Output is a private temporary directory of decoded public scripts and a manifest
+with source, status, URL, byte count and SHA256 provenance. A ready result with
+some unavailable files can still provide useful evidence. No account state,
+cookies, response headers or hotel prices are exported. Read the code as evidence;
+do not execute it. Cached code retrieval does not establish a native search
+contract or dated hotel-price acceptance. Make one planned call; missing code is
+a research gap, not permission to retry the previously refused anonymous fetch.

@@ -271,3 +271,22 @@ through `npm run hotel --` and its supported-provider responses.
 `PRICING_UNAVAILABLE` means rate retrieval is unfinished in this checkout. Report
 that limitation; do not retry authentication or invent rates. `ACCESS_DENIED` is
 a real provider access refusal, and `SITE_CHANGED` indicates an unexpected contract.
+
+
+For an explicitly requested public-code investigation, Hotels0.1.31 supports the
+bounded cached Marriott application reader under plan/spec
+`docs/plans/marriott-cached-application.md` revision
+`3.13-marriott-cached-application-r2`. Follow
+`scripts/hotel-observation/README.md` and invoke once:
+
+```bash
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/static-cache.mts \
+  --source marriott --profile PROFILE --connection-profile INSTALLED_PROFILE
+```
+
+This uses the selected existing Hotels connection and source site permission,
+requires the explicit cache capability before opening one owned inactive tab,
+and saves private public-code evidence with provenance. Omit `--source` for the
+unchanged Hyatt default. No network fallback, login or credential action follows
+a missing/refused asset. Code retrieval is a development diagnostic; account,
+search-contract and dated-price acceptance remain unverified by this command.

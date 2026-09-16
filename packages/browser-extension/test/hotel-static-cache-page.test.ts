@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {transformSync} from 'esbuild';
-import {staticCacheUrls,validStaticCacheFiles} from '../src/hotel/static-cache-protocol.js';
+import {staticCacheUrls,marriottStaticCacheUrls,staticCacheConfigurations,validStaticCacheFiles} from '../src/hotel/static-cache-protocol.js';
 import type {HotelStaticCachePageResult} from '../src/hotel/static-cache-page.js';
 
 const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/static-cache-page.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
@@ -23,11 +23,13 @@ function response(url:string,options:{status?:number;mime?:string|null;cacheCont
  fixture.response={url,status:options.status??200,redirected:options.redirected??false,headers:{get:(name:string)=>{fixture.headerReads.push(name);return name==='content-type'?(options.mime===undefined?'text/javascript':options.mime):name==='cache-control'?(options.cacheControl??'public, max-age=31536000, immutable'):null;}},body:options.noBody?null:{getReader:()=>reader,cancel}} as unknown as Response;
  return fixture;
 }
-function start(options:{location?:string;readyState?:string;fetch?:(url:string,options:RequestInit,fixture:ReturnType<typeof state>)=>Promise<Response>;setup?:(context:vm.Context)=>void}={}) {
- function state(){return {calls:[] as {url:string;options:RequestInit}[],responses:[] as FixtureResponse[],timers:new Map<number,()=>void>(),location:new URL(options.location??'https://www.hyatt.com/en-US/home?searchLang=en'),document:{readyState:options.readyState??'complete'}};}
+function start(options:{source?:'hyatt'|'marriott';now?:()=>number;location?:string;readyState?:string;fetch?:(url:string,options:RequestInit,fixture:ReturnType<typeof state>)=>Promise<Response>;setup?:(context:vm.Context)=>void}={}) {
+ const configuration=staticCacheConfigurations[options.source??'hyatt'];
+ const timerDelays:number[]=[];
+ function state(){return {calls:[] as {url:string;options:RequestInit}[],responses:[] as FixtureResponse[],timers:new Map<number,()=>void>(),location:new URL(options.location??configuration.origin+'/en-US/home?searchLang=en'),document:{readyState:options.readyState??'complete'}};}
  const fixture=state();let sequence=0;
- const context=vm.createContext({URL,TextDecoder,TextEncoder,Uint8Array,AbortController,btoa,atob,document:fixture.document,location:fixture.location,
-  setTimeout:(callback:()=>void,ms:number)=>{assert.equal(ms,8000);const id=++sequence;fixture.timers.set(id,callback);return id;},
+ const context=vm.createContext({URL,Date:{now:options.now??Date.now},TextDecoder,TextEncoder,Uint8Array,AbortController,btoa,atob,document:fixture.document,location:fixture.location,
+  setTimeout:(callback:()=>void,ms:number)=>{if(options.source!=='marriott')assert.equal(ms,8000);timerDelays.push(ms);const id=++sequence;fixture.timers.set(id,callback);return id;},
   clearTimeout:(id:number)=>fixture.timers.delete(id),
   fetch:async(url:string,request:RequestInit)=>{fixture.calls.push({url,options:request});if(options.fetch)return options.fetch(url,request,fixture);const row=response(url);fixture.responses.push(row);return row.response;},
  });
@@ -35,8 +37,8 @@ function start(options:{location?:string;readyState?:string;fetch?:(url:string,o
  // is an error. Only the injected native-world fetch and documented fields exist.
  vm.runInContext("for(const key of ['window','performance','navigator','localStorage','sessionStorage'])Object.defineProperty(globalThis,key,{get(){throw Error('Forbidden page-global read');}});",context);
  options.setup?.(context);
- const promise=(vm.runInContext('('+source+')()',context) as Promise<HotelStaticCachePageResult>).then(copy);
- return {...fixture,context,promise};
+ const promise=(vm.runInContext('('+source+')('+JSON.stringify(configuration.urls)+','+JSON.stringify(configuration.origin)+','+JSON.stringify(configuration.pageTimeoutMs)+')',context) as Promise<HotelStaticCachePageResult>).then(copy);
+ return {...fixture,context,promise,timerDelays};
 }
 
 test('serialized native-world function reads exactly the four fixed files sequentially with cache-only options',async()=>{
@@ -144,4 +146,32 @@ test('stream deadline aborts and cancels an outstanding read without waiting on 
   const row=response(url,{read:async()=>{queueMicrotask(()=>{[...fixture.timers.values()][0]!();});return new Promise(()=>{});}});fixture.responses.push(row);return row.response;
  }});
  assert.deepEqual(await f.promise,{state:'timeout',files:[]});assert.equal(f.calls.length,1);assert.ok(f.calls[0]!.options.signal!.aborted);assert.ok(f.responses[0]!.cancelled>=1);assert.equal(f.responses[0]!.released,1);assert.equal(f.timers.size,0);
+});
+
+test('Marriott reads its manifest first and exactly 21 app URLs using native cache-only options without miss fallback',async()=>{
+ const f=start({source:'marriott',fetch:async(url,_options,fixture)=>{if(fixture.calls.length===1)throw new TypeError('Synthetic cache miss');return response(url).response;}}),result=await f.promise;
+ assert.equal(result.state,'ready');assert.ok(validStaticCacheFiles(result.files,'marriott'));assert.equal(result.files[0]!.status,'unavailable');assert.ok(result.files.slice(1).every(file=>file.status==='cached'));
+ assert.equal(f.calls.length,22);assert.deepEqual(f.calls.map(call=>call.url),marriottStaticCacheUrls);assert.match(f.calls[0]!.url,/_buildManifest\.js$/);
+ for(const {options} of f.calls){assert.deepEqual(Object.keys(options).sort(),['cache','credentials','mode','redirect','signal']);assert.equal(options.cache,'only-if-cached');assert.equal(options.mode,'same-origin');assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');}
+ assert.equal(f.timers.size,0);
+});
+test('Marriott aggregate overflow preserves earlier files and a full aggregate never reads later bodies',async()=>{
+ const mib=1024*1024;
+ const f=start({source:'marriott',fetch:async(url,_options,fixture)=>{const n=fixture.calls.length;const row=response(url,{chunks:[new Uint8Array(n<=3?mib:n===4?mib/2:n===5?mib:n===6?mib/2:1).fill(32)]});fixture.responses.push(row);return row.response;}}),result=await f.promise;
+ assert.equal(result.state,'ready');assert.ok(validStaticCacheFiles(result.files,'marriott'));
+ assert.deepEqual(result.files.slice(0,6).map(file=>file.status),['cached','cached','cached','cached','too-large','cached']);assert.ok(result.files.slice(6).every(file=>file.status==='too-large'&&file.body===null));
+ assert.equal(result.files.reduce((total,file)=>total+file.bytes,0),4*mib);assert.equal(f.calls.length,6);assert.equal(f.responses[4]!.reads,1);assert.equal(f.responses[4]!.released,1);assert.equal(f.timers.size,0);
+});
+test('Marriott whole-page deadline bounds each file by remaining time and discards earlier bodies',async()=>{
+ let now=1000;
+ const f=start({source:'marriott',now:()=>now,fetch:async(url,_options,fixture)=>{now+=7000;return response(url).response;}});
+ assert.deepEqual(await f.promise,{state:'timeout',files:[]});assert.equal(f.calls.length,5);assert.deepEqual(f.timerDelays,[8000,8000,8000,8000,2000]);assert.ok(f.calls[4]!.options.signal!.aborted);assert.equal(f.timers.size,0);
+});
+test('Marriott deadline aborts an outstanding stream even when fetch ignores abort',async()=>{
+ const f=start({source:'marriott',fetch:async(url,_options,fixture)=>{const row=response(url,{read:async()=>{queueMicrotask(()=>[...fixture.timers.values()][0]!());return new Promise(()=>{});}});fixture.responses.push(row);return row.response;}});
+ assert.deepEqual(await f.promise,{state:'timeout',files:[]});assert.equal(f.calls.length,1);assert.ok(f.calls[0]!.options.signal!.aborted);assert.ok(f.responses[0]!.cancelled>=1);assert.equal(f.responses[0]!.released,1);assert.equal(f.timers.size,0);
+});
+test('Marriott refuses wrong final response URLs and document changes without keeping bodies',async()=>{
+ const wrong=start({source:'marriott',fetch:async()=>response('https://www.marriott.com/other.js').response});assert.ok((await wrong.promise).files.every(file=>file.status==='rejected'));
+ const changed=start({source:'marriott',fetch:async(url,_options,fixture)=>{if(fixture.calls.length===2)fixture.location.hash='#changed';return response(url).response;}});assert.deepEqual(await changed.promise,{state:'site-changed',files:[]});assert.equal(changed.calls.length,2);
 });
