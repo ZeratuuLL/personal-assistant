@@ -16,6 +16,6 @@ try{
  const diagnostic=result.diagnostic?` Diagnostic: ${result.diagnostic.stage}/${result.diagnostic.reason}.`:'';
  console.log(`Marriott destination observation: ${result.outcome} at ${result.phase}.${diagnostic} Unverified browser context; not an account check or price quote.\nSanitized observation: ${file}`);
  if(result.outcome==='permission-required')console.error('Allow www.marriott.com: click the Personal Assistant — Hotels extension icon, then Allow Marriott. Repeat this command after Chrome grants site access.');
- if(result.outcome==='no-catalog'||result.outcome==='unsupported-relationship')console.error('No supported public destination options were observed. This closes this fixed probe; it does not establish hotel search or price availability.');
- if(result.outcome!=='catalog')process.exitCode=1;
+ if(result.evidence){const e=result.evidence;console.log(`Public booking structure: scope ${e.scopeStatus}; ${e.formControls.length} form controls; ${e.relationships.length} relationship attributes; ${e.catalogCount} referenced catalogs; ${e.candidates.length} candidate controls; ${e.options.length} catalog options. No query acceptance, selection, calendar, account or prices verified.`);if(!e.options.length)console.log('No exportable catalog options found; candidate controls are not verified destination suggestions.');}
+ if(result.outcome!=='catalog'&&result.outcome!=='structure')process.exitCode=1;
 }catch(error){console.error(error instanceof HotelError?`${error.code}: ${error.message}`:'MARRIOTT_DESTINATION_FAILED: Check the fixed arguments and private output directory.');process.exitCode=1;}

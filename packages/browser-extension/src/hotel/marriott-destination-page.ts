@@ -140,6 +140,107 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   if(inputs.length===1)return {input:inputs[0],reason:null,terminal:false};
   return {input:undefined,reason:invalid??unavailable,terminal:invalid!==null};
  }
+ const enabled=(element:Element)=>!element.matches(':disabled')&&!element.hasAttribute('readonly')&&attr(element,'aria-disabled')!=='true';
+ const candidateKey=(candidate:MarriottDestinationEvidence['candidates'][number])=>JSON.stringify({...candidate,appeared:false});
+ function inspect(current:ReturnType<typeof scan>,input:HTMLInputElement,before:Set<string>|null):MarriottDestinationEvidence {
+  const evidence:MarriottDestinationEvidence={relationships:[],options:[],scopeStatus:'unresolved',catalogCount:0,formControls:[],candidates:[]};
+  const idOf=(element:Element)=>{const id=attr(element,'id');return safeId(id)&&current.ids.get(id)?.length===1?id:null;};
+  const labelOf=(element:Element)=>{
+   for(const name of ['aria-label','placeholder','title']){const value=attr(element,name);if(value!==null)return safe(value,160)?value:null;}
+   return element.tagName==='INPUT'?null:current.label(element,160);
+  };
+  const owners:{element:Element;owner:'input'|'combobox'}[]=[{element:input,owner:'input'}];
+  let ancestor=input.parentElement,depth=0;
+  while(ancestor&&++depth<=8){
+   if(attr(ancestor,'role')==='combobox'){
+    if(!ancestor.tagName.includes('-')&&current.publicContainer(ancestor)&&visible(ancestor))owners.push({element:ancestor,owner:'combobox'});
+    break;
+   }ancestor=ancestor.parentElement;
+  }
+  const catalogs=new Set<Element>();
+  for(const {element,owner} of owners)for(const attribute of ['aria-controls','aria-owns','aria-activedescendant','list'] as const){
+   if(owner==='combobox'&&attribute==='list')continue;
+   const raw=attr(element,attribute);if(raw===null)continue;
+   const refs=raw.trim().split(/\s+/);
+   if(raw.length>1031||refs.length>8||!refs.every(safeId)||new Set(refs).size!==refs.length||['list','aria-activedescendant'].includes(attribute)&&refs.length!==1){
+    evidence.relationships.push({owner,attribute,status:'malformed',ids:[]});continue;
+   }
+   const resolved:Element[]=[];let unresolved=false,excluded=false,mismatched=false;
+   for(const ref of refs){
+    const matches=current.ids.get(ref);if(matches?.length!==1){unresolved=true;continue;}
+    let target=matches[0]!;
+    if(!current.publicContainer(target)){excluded=true;continue;}
+    if(attribute==='aria-activedescendant'){
+     if(attr(target,'role')!=='option'){mismatched=true;continue;}
+     let parent=target.parentElement,n=0;
+     while(parent&&++n<=8&&attr(parent,'role')!=='listbox')parent=parent.parentElement;
+     if(!parent||n>8){mismatched=true;continue;}
+     if(!current.publicContainer(parent)){excluded=true;continue;}target=parent;
+    }else if(attribute==='list'?target.tagName!=='DATALIST':attr(target,'role')!=='listbox'){mismatched=true;continue;}
+    resolved.push(target);
+   }
+   const status=excluded?'excluded':unresolved?'unresolved':mismatched?'mismatched':'resolved';
+   evidence.relationships.push({owner,attribute,status,ids:excluded?[]:refs});
+   if(status==='resolved')for(const target of resolved)catalogs.add(target);
+  }
+  evidence.catalogCount=catalogs.size;
+  const seenCandidates=new Set<Element>();
+  const candidate=(element:Element,relation:'aria-target'|'scope-descendant')=>{
+   if(seenCandidates.has(element)||evidence.candidates.length>=12||!enabled(element))return;
+   const tag=element.tagName.toLowerCase(),role=attr(element,'role');
+   if(!['input','button','a','li','div','span','option'].includes(tag)||role!==null&&!['option','button','link','menuitem'].includes(role))return;
+   const affordance=tag==='option'||role==='option'?'option':tag==='button'||role==='button'||tag==='input'&&['button','submit','reset'].includes((attr(element,'type')??'').toLowerCase())?'button':tag==='a'&&element.hasAttribute('href')||role==='link'?'link':null;
+   const label=labelOf(element);if(!affordance||!label)return;
+   const row:MarriottDestinationEvidence['candidates'][number]={tag:tag as MarriottDestinationEvidence['candidates'][number]['tag'],role:role as MarriottDestinationEvidence['candidates'][number]['role'],id:idOf(element),label,affordance,relation,appeared:false};
+   row.appeared=before!==null&&!before.has(candidateKey(row));seenCandidates.add(element);evidence.candidates.push(row);
+  };
+  for(const catalog of catalogs){
+   if(!walk(catalog,2048,node=>{
+    if(node.nodeType!==1)return true;const element=node as Element;
+    if(skipped.has(element.tagName)||!current.publicContext(element)||!visible(element))return false;
+    if(element!==catalog&&(attr(element,'role')==='listbox'||element.tagName==='DATALIST'))return false;
+    candidate(element,'aria-target');
+    if(catalog.tagName==='DATALIST'?element.tagName==='OPTION':attr(element,'role')==='option'){
+     const id=idOf(element);
+     if(catalogs.size===1&&evidence.options.length<12&&id){const label=current.label(element,160);if(label)evidence.options.push({id,label});}
+     return false;
+    }return true;
+   }))throw new InspectionFailure('catalog-limit');
+  }
+  // The known Find Hotels control anchors a small native booking context. A
+  // form association or a matching city label alone never establishes scope.
+  ancestor=input.parentElement;depth=0;
+  while(ancestor&&++depth<=8){
+   if(['BODY','HTML'].includes(ancestor.tagName))break;
+   if(ancestor.tagName.includes('-')){ancestor=ancestor.parentElement;continue;}
+   const elements:Element[]=[];let controls=0,tooLarge=false;
+   const complete=walk(ancestor,24000,node=>{
+    if(node.nodeType!==1)return true;const element=node as Element;
+    if(elements.length>=400){tooLarge=true;return false;}elements.push(element);
+    if(['INPUT','BUTTON','SELECT','TEXTAREA'].includes(element.tagName)&&++controls>24)tooLarge=true;
+    return !tooLarge&&!skipped.has(element.tagName);
+   });
+   if(!complete||tooLarge){evidence.scopeStatus='too-large';break;}
+   const submits=elements.filter(element=>element.tagName==='BUTTON'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(element)?.replace(/\s+/g,' ').trim()==='Find Hotels');
+   if(submits.length){
+    if(!current.publicContainer(ancestor)){evidence.scopeStatus='excluded';break;}
+    if(submits.length!==1||selectInput({...current,elements}).input!==input){evidence.scopeStatus='ambiguous';break;}
+    evidence.scopeStatus='captured';
+    const dates=elements.filter(element=>element instanceof HTMLInputElement&&(attr(element,'type')??'text').toLowerCase()==='text'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(element)==='date-picker');
+    const formControl=(element:Element,kind:MarriottDestinationEvidence['formControls'][number]['kind'])=>{
+     const role=attr(element,'role');if(role!==null&&!(kind==='submit'?['button']:['textbox','searchbox','combobox']).includes(role))return;
+     evidence.formControls.push({kind,tag:kind==='submit'?'button':'input',role:role as MarriottDestinationEvidence['formControls'][number]['role'],id:idOf(element),label:labelOf(element)});
+    };
+    formControl(input,'destination');if(dates.length===1)formControl(dates[0]!,'date-opener');formControl(submits[0]!,'submit');
+    const knownControls=new Set<Element>([input,...dates,...submits]);
+    for(const element of elements)if(!knownControls.has(element)&&!skipped.has(element.tagName)&&current.publicContext(element)&&visible(element))candidate(element,'scope-descendant');
+    break;
+   }
+   ancestor=ancestor.parentElement;
+  }
+  if(new TextEncoder().encode(JSON.stringify(evidence)).byteLength>23*1024)throw new InspectionFailure('evidence-limit');
+  return evidence;
+ }
  try{
   let guard=pinReason();if(guard)return changed(guard);
   if(!safe(destination,120)||!Number.isSafeInteger(operationDeadline)||Date.now()>=operationDeadline)return changed('invalid-input');
@@ -153,11 +254,12 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    input=selected.input;
    if(!input){if(Date.now()>=inputDeadline)return changed(selected.reason!);await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));}
   }
+  stage='catalog-read';const baseline=inspect(scan(),input,null),before=new Set(baseline.candidates.map(candidateKey));
   stage='fill';const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return changed('setter-unavailable');
   stage='focus';HTMLElement.prototype.focus.call(input,{preventScroll:true});guard=pinReason();if(guard)return changed(guard);
-  // Focus can synchronously remount the control. Rescan with fresh caches before
-  // the first setter; never focus a replacement or restart readiness timing.
-  if(!input.isConnected)stage='pre-fill-reacquisition';
+  // A first focus remount permits one focus on its replacement before the only
+  // setter. A second focus remount fails rather than chasing another input.
+  const needsRefocus=!input.isConnected;if(needsRefocus)stage='pre-fill-reacquisition';
   while(true){
    guard=pinReason();if(guard)return changed(guard);
    const current=scan();if(current.refusal)return result(current.refusal);
@@ -167,9 +269,14 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    if(selected.terminal||Date.now()>=inputDeadline)return changed(selected.reason!);
    await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));
   }
+  if(needsRefocus){
+   stage='refocus';HTMLElement.prototype.focus.call(input,{preventScroll:true});guard=pinReason();if(guard)return changed(guard);
+   if(!input.isConnected)return changed('input-detached');
+   const current=scan();if(current.refusal)return result(current.refusal);
+   const selected=selectInput(current);if(selected.input!==input)return changed(selected.reason??'input-changed');
+  }
   stage='fill';setter.call(input,destination);
   stage='input-event';input.dispatchEvent(new Event('input',{bubbles:true}));guard=pinReason();if(guard)return changed(guard);
-  stage='change-event';input.dispatchEvent(new Event('change',{bubbles:true}));
   const deadline=Math.min(operationDeadline,Date.now()+10000);
   stage='catalog-read';
   while(true){
@@ -189,62 +296,10 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    if(!visible(input))return changed('input-hidden');
    if((attr(input,'type')??'text').toLowerCase()!=='text'||attr(input,'name')!=='input-text-Destination')return changed('input-changed');
    if(input.matches(':disabled')||input.hasAttribute('readonly')||attr(input,'aria-disabled')==='true')return changed('input-disabled');
-   const owners:{element:Element;owner:'input'|'combobox'}[]=[{element:input,owner:'input'}];
-   let ancestor=input.parentElement,depth=0;
-   while(ancestor&&++depth<=8){
-    if(attr(ancestor,'role')==='combobox'){
-     // Custom widgets' properties and shadow internals are never inspected.
-     if(!ancestor.tagName.includes('-')&&current.publicContainer(ancestor)&&visible(ancestor))owners.push({element:ancestor,owner:'combobox'});
-     break;
-    }
-    ancestor=ancestor.parentElement;
-   }
-   const relationships:MarriottDestinationEvidence['relationships']=[],catalogs=new Set<Element>();let unsupported=false;
-   for(const {element,owner} of owners)for(const attribute of ['aria-controls','aria-owns','aria-activedescendant','list'] as const){
-    if(owner==='combobox'&&attribute==='list')continue;
-    const raw=attr(element,attribute);if(raw===null)continue;
-    if(raw.length>1031){unsupported=true;continue;}
-    const refs=raw.trim().split(/\s+/);
-    if(refs.length>8||!refs.every(safeId)||new Set(refs).size!==refs.length||['list','aria-activedescendant'].includes(attribute)&&refs.length!==1){unsupported=true;continue;}
-    const resolved:Element[]=[];let valid=true;
-    for(const ref of refs){
-     const matches=current.ids.get(ref);if(matches?.length!==1){valid=false;break;}
-     let target=matches[0]!;
-     if(!current.publicContainer(target)){valid=false;break;}
-     if(attribute==='aria-activedescendant'){
-      if(attr(target,'role')!=='option'){valid=false;break;}
-      let parent=target.parentElement,n=0;
-      while(parent&&++n<=8&&attr(parent,'role')!=='listbox')parent=parent.parentElement;
-      if(!parent||n>8||!current.publicContainer(parent)){valid=false;break;}target=parent;
-     }else if(attribute==='list'?target.tagName!=='DATALIST':attr(target,'role')!=='listbox'){valid=false;break;}
-     resolved.push(target);
-    }
-    if(!valid){unsupported=true;continue;}
-    for(const catalog of resolved)catalogs.add(catalog);
-    relationships.push({owner,attribute,ids:refs});
-   }
-   if(catalogs.size>1)unsupported=true;
-   const evidence:MarriottDestinationEvidence={relationships:unsupported?[]:relationships,options:[]};
-   if(!unsupported&&catalogs.size===1){
-    const catalog=[...catalogs][0]!;
-    // Datalist option values are never read; only visibly rendered labels count.
-    const complete=walk(catalog,2048,node=>{
-     if(node.nodeType!==1)return true;const element=node as Element;
-     if(skipped.has(element.tagName)||!current.publicContext(element)||!visible(element))return false;
-     if(element!==catalog&&(attr(element,'role')==='listbox'||element.tagName==='DATALIST'))return false;
-     if((catalog.tagName==='DATALIST'?element.tagName==='OPTION':attr(element,'role')==='option')){
-      const id=attr(element,'id');
-      if(evidence.options.length<12&&safeId(id)&&current.ids.get(id)?.length===1){const text=current.label(element,160);if(text)evidence.options.push({id,label:text});}
-      return false;
-     }
-     return true;
-    });
-    if(!complete)return changed('catalog-limit');
-   }
-   if(new TextEncoder().encode(JSON.stringify(evidence)).byteLength>23*1024)return changed('evidence-limit');
+   const evidence=inspect(current,input,before);
    guard=pinReason();if(guard)return changed(guard);
    if(evidence.options.length)return result('catalog',evidence);
-   if(Date.now()>=deadline)return result(unsupported||catalogs.size===0?'unsupported-relationship':'no-catalog',evidence);
+   if(Date.now()>=deadline)return result('structure',evidence);
    await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,deadline-Date.now())));
   }
  }catch(error){return changed(error instanceof InspectionFailure?error.reason:'unexpected-exception');}

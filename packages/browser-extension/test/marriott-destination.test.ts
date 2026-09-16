@@ -5,7 +5,7 @@ import {performMarriottDestination} from '../src/hotel/marriott-destination-flow
 import {marriottDestinationPage} from '../src/hotel/marriott-destination-page.js';
 import {hotelEntryDocument,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
 const request:MarriottDestinationRequest={source:'marriott',profile:'synthetic',action:marriottDestinationAction,destination:'Miami'};
-const evidence=():MarriottDestinationEvidence=>({relationships:[{owner:'input',attribute:'aria-controls',ids:['locations']}],options:[{id:'miami',label:'Miami, Florida, USA'}]});
+const evidence=():MarriottDestinationEvidence=>({relationships:[{owner:'input',attribute:'aria-controls',status:'resolved',ids:['locations']}],options:[{id:'miami',label:'Miami, Florida, USA'}],scopeStatus:'unresolved',catalogCount:1,formControls:[],candidates:[]});
 function fixture(){
  const tabs=new Map<number,HotelTab>([[1,{id:1,url:'https://unrelated.example/'}]]),updates:unknown[]=[],injections:unknown[]=[],created=new Set<(tab:HotelTab)=>void>();
  const hooks={allowed:true,doc:'doc-a',pin:()=>{},read:async():Promise<MarriottDestinationPageResult>=>({outcome:'catalog',evidence:evidence(),diagnostic:null}),remove:async(id:number)=>{tabs.delete(id);}};
@@ -18,7 +18,7 @@ function fixture(){
  return {api,hooks,tabs,updates,injections,created,run:(signal=new AbortController().signal)=>performMarriottDestination(request,api,signal)};
 }
 test('destination requests allow only the fixed operation and explicit safe destination',()=>{
- assert.equal(marriottDestinationAction,'dev-observe-marriott-destination-v1');assert.equal(marriottDestinationKind,'hotel-marriott-destination-v1');assert.equal(marriottDestinationVersion,3);assert.ok(validMarriottDestinationRequest(request));
+ assert.equal(marriottDestinationAction,'dev-observe-marriott-destination-v1');assert.equal(marriottDestinationKind,'hotel-marriott-destination-v1');assert.equal(marriottDestinationVersion,4);assert.ok(validMarriottDestinationRequest(request));
  for(const extra of ['url','script','selector','tabId','account','proof','expected','step'])assert.equal(validMarriottDestinationRequest({...request,[extra]:'untrusted'}),false);
  for(const destination of ['',null,42,[],{},' ', 'x'.repeat(121),'a\nb','person@example.com','sessionToken=secret','Bearer secret','Account 12345','https://example.com','password=secret','token=secret','api_key=private','secret=private','authorization=private'])assert.equal(validMarriottDestinationRequest({...request,destination}),false);
  for(const source of ['hilton','hyatt',null,[]])assert.equal(validMarriottDestinationRequest({...request,source}),false);
@@ -29,9 +29,10 @@ test('exact public evidence/result schemas enforce finite outcomes, scope, caps 
  for(const bad of [{...base,source:'hyatt'},{...base,profile:'different'},{...base,context:'authenticated'},{...base,proof:{}},{...base,phase:'destination'},{...base,outcome:'ready'},{...base,observedAt:0},{...base,evidence:null}])assert.equal(marriottDestinationMatchesRequest(bad,request),false);
  const relation=evidence().relationships[0]!,option=evidence().options[0]!;
  for(const bad of [{...evidence(),extra:1},{...evidence(),options:Array.from({length:13},()=>option)},{...evidence(),options:[option,option]},{...evidence(),options:[{...option,value:'private'}]},{...evidence(),options:[{...option,label:'person@example.com'}]},{...evidence(),options:[{...option,id:'history-option'}]},{...evidence(),relationships:[]},{...evidence(),relationships:Array.from({length:9},()=>relation)},...['owner','attribute','ids'].map(key=>({...evidence(),relationships:[{...relation,[key]:undefined}]})),{...evidence(),relationships:[relation,relation]},{...evidence(),relationships:[{...relation,attribute:'onclick'}]},{...evidence(),relationships:[{...relation,ids:['locations','locations']}]},{...evidence(),relationships:[{...relation,attribute:'list',ids:['a','b']}]},{...evidence(),relationships:[{...relation,owner:'combobox',attribute:'list'}]}])assert.equal(validMarriottDestinationEvidence(bad),false);
- assert.ok(validMarriottDestinationResult({...base,outcome:'no-catalog',phase:'destination',evidence:{...evidence(),options:[]}}));
- assert.ok(validMarriottDestinationResult({...base,outcome:'unsupported-relationship',phase:'destination',evidence:{relationships:[],options:[]}}));
- assert.equal(validMarriottDestinationResult({...base,outcome:'no-catalog',phase:'destination',evidence:{relationships:[],options:[]}}),false);
+ assert.ok(validMarriottDestinationResult({...base,outcome:'structure',evidence:{...evidence(),options:[]}}));
+ assert.ok(validMarriottDestinationResult({...base,outcome:'structure',evidence:{...evidence(),relationships:[],options:[],catalogCount:0}}));
+ for(const outcome of ['no-catalog','unsupported-relationship'])assert.equal(validMarriottDestinationResult({...base,outcome}),false);
+ assert.equal(validMarriottDestinationResult({...base,outcome:'structure',phase:'destination'}),false);
  assert.ok(validMarriottDestinationResult(emptyMarriottDestination(request,'cleanup-failed','cleanup')));
  assert.equal(validMarriottDestinationResult(emptyMarriottDestination(request,'cleanup-failed','destination')),false);
  assert.equal(validMarriottDestinationResult({...base,outcome:'access-denied',phase:'destination'}),false);
@@ -72,13 +73,13 @@ test('diagnostics require exact finite stage/reason and only accompany site-chan
  const result={...emptyMarriottDestination(request,'site-changed','destination'),diagnostic};
  assert.ok(validMarriottDestinationResult(result));
  assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic}));
- for(const stage of ['pre-fill-reacquisition','input-reacquisition'])assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic:{stage,reason:'input-missing'}}));
+ for(const stage of ['pre-fill-reacquisition','refocus','input-reacquisition'])assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic:{stage,reason:'input-missing'}}));
  for(const bad of [null,{},[],{...diagnostic,stage:'private metadata'},{...diagnostic,reason:'person@example.com'},{...diagnostic,error:'private'},{...diagnostic,stage:['input-readiness']},{...diagnostic,reason:null}]){
   assert.equal(validMarriottDestinationDiagnostic(bad),false);assert.equal(validMarriottDestinationResult({...result,diagnostic:bad}),false);
  }
  const {diagnostic:removed,...legacy}=result;assert.equal(validMarriottDestinationResult(legacy),false);
  assert.equal(validMarriottDestinationResult({...result,evidence:evidence()}),false);
- for(const outcome of ['catalog','no-catalog','unsupported-relationship','permission-required','access-denied','cancelled','timeout','cleanup-failed'])assert.equal(validMarriottDestinationResult({...result,outcome}),false);
+ for(const outcome of ['catalog','structure','permission-required','access-denied','cancelled','timeout','cleanup-failed'])assert.equal(validMarriottDestinationResult({...result,outcome}),false);
  assert.equal(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic,extra:'private'}),false);
  for(const label of ['Bonvoy Miami','Worldofhyatt Miami'])assert.equal(validMarriottDestinationEvidence({...evidence(),options:[{id:'public',label}]}),false);
 });
@@ -112,4 +113,56 @@ test('a validated terminal page diagnostic survives later navigation, but cleanu
   const {result}=await f.run();assert.equal(result.outcome,cleanup?'site-changed':'cleanup-failed');assert.equal(result.evidence,null);
   assert.deepEqual(result.diagnostic,cleanup?{stage,reason:'context-footer'}:null);
  }
+});
+
+test('structure survives final pinning and owned cleanup as completed developer evidence',async()=>{
+ const f=fixture();f.hooks.read=async()=>({outcome:'structure',diagnostic:null,evidence:{...evidence(),relationships:[],options:[],catalogCount:0}});
+ const {result,cleanupComplete}=await f.run();assert.equal(result.outcome,'structure');assert.equal(result.phase,'completed');assert.equal(cleanupComplete,true);assert.equal(result.evidence?.scopeStatus,'unresolved');assert.deepEqual([...f.tabs.keys()],[1]);
+});
+
+test('strict schema validates relationship statuses, exact catalog counts and scope invariants',()=>{
+ const base={...evidence(),options:[]};
+ for(const status of ['malformed','unresolved','excluded','mismatched'] as const){
+  const relation={...base.relationships[0]!,status,ids:['malformed','excluded'].includes(status)?[]:['locations']};
+  assert.ok(validMarriottDestinationEvidence({...base,catalogCount:0,relationships:[relation]}));
+  assert.equal(validMarriottDestinationEvidence({...base,relationships:[relation]}),false);
+ }
+ for(const count of [-1,1.5,36,'1',null])assert.equal(validMarriottDestinationEvidence({...base,catalogCount:count}),false);
+ for(const relation of [
+  {...base.relationships[0]!,status:'unknown'},
+  {...base.relationships[0]!,status:'malformed',ids:['locations']},
+  {...base.relationships[0]!,status:'excluded',ids:['locations']},
+  {...base.relationships[0]!,status:'unresolved',ids:[]},
+  {...base.relationships[0]!,ids:['person@example.com']},
+ ])assert.equal(validMarriottDestinationEvidence({...base,relationships:[relation]}),false);
+ const controls:MarriottDestinationEvidence['formControls']=[{kind:'destination',tag:'input',role:'textbox',id:null,label:'Destination'},{kind:'submit',tag:'button',role:null,id:null,label:'Find Hotels'}];
+ const candidate:MarriottDestinationEvidence['candidates'][number]={tag:'div',role:'option',id:null,label:'Miami',affordance:'option',relation:'scope-descendant',appeared:true};
+ const captured={...base,scopeStatus:'captured',formControls:controls,candidates:[candidate]};assert.ok(validMarriottDestinationEvidence(captured));
+ for(const scopeStatus of ['unresolved','too-large','excluded','ambiguous']){
+  assert.equal(validMarriottDestinationEvidence({...captured,scopeStatus}),false);
+  assert.equal(validMarriottDestinationEvidence({...captured,scopeStatus,formControls:[]}),false);
+  assert.ok(validMarriottDestinationEvidence({...captured,scopeStatus,formControls:[],candidates:[{...candidate,relation:'aria-target'}]}));
+ }
+ for(const bad of [
+  {...captured,scopeStatus:'private'},
+  {...captured,formControls:[...controls,controls[0]]},
+  {...captured,formControls:[{...controls[0],tag:'div'}]},
+  {...captured,formControls:[{...controls[1],role:'textbox'}]},
+  {...captured,formControls:[{...controls[0],label:'person@example.com'}]},
+  {...captured,formControls:[{...controls[0],id:'123456789'}]},
+  {...captured,candidates:Array.from({length:13},()=>candidate)},
+  ...[{tag:'custom-element'},{role:'tab'},{affordance:'submit'},{affordance:'link'},{relation:'nearby'},{appeared:1},{id:'123456789'},{label:'person@example.com'},{href:'/place'}].map(change=>({...captured,candidates:[{...candidate,...change}]})),
+ ])assert.equal(validMarriottDestinationEvidence(bad),false);
+ assert.equal(validMarriottDestinationEvidence({...captured,catalogCount:0,relationships:[],candidates:[{...candidate,relation:'aria-target'}]}),false);
+});
+
+test('catalogCount permits thirty-five distinct references without allowing ambiguous options',()=>{
+ const relationships:MarriottDestinationEvidence['relationships']=[];let next=0;
+ for(const owner of ['input','combobox'] as const)for(const attribute of ['aria-controls','aria-owns','aria-activedescendant','list'] as const){
+  if(owner==='combobox'&&attribute==='list')continue;
+  relationships.push({owner,attribute,status:'resolved',ids:Array.from({length:['list','aria-activedescendant'].includes(attribute)?1:8},()=>`catalog-${next++}`)});
+ }
+ const ambiguous={...evidence(),catalogCount:35,relationships,options:[]};assert.ok(validMarriottDestinationEvidence(ambiguous));
+ assert.equal(validMarriottDestinationEvidence({...ambiguous,options:evidence().options}),false);
+ const result={...emptyMarriottDestination(request,'structure','completed'),evidence:ambiguous};assert.ok(validMarriottDestinationResult(result));assert.equal(validMarriottDestinationResult({...result,outcome:'catalog'}),false);
 });

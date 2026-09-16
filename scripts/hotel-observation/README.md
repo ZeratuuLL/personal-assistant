@@ -163,10 +163,10 @@ strings, fragments, srcdoc content and other origins are not returned. The
 aggregate `layout.frames` still includes omitted frames. No frame is entered,
 navigated or clicked, and supplemental metadata is not search-readiness proof.
 
-## Fixed Marriott destination interaction
+## Fixed Marriott native booking-form observation
 
-Plan/spec `3.6-marriott-form-r3` in `docs/plans/multi-hotel-search.md` adds a
-destination-only developer operation. Use the already prepared Hotels connection:
+Plan/spec `3.10-marriott-native-booking-evidence-r2` in
+`docs/plans/multi-hotel-search.md` uses the existing Hotels connection:
 
 ```sh
 HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-destination.mts \
@@ -175,60 +175,60 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-des
   --destination Miami
 ```
 
-Only these five explicit data flags are accepted, once each. Destination is a
-nonempty public place name of at most 120 characters. Account identifiers,
-credentials, email addresses, tokens and control characters are rejected.
-The installed Hotels bundle must support Marriott destination operation version 3
-(Hotels 0.1.26). A fresh authenticated operation-specific negotiation rejects
-missing or stale support before any provider tab opens. The global v11 protocol,
-shared native helper and credential worker remain unchanged.
+Only these five data flags are accepted once each. Destination is a public place
+name up to120 characters; account identifiers, credentials, email addresses,
+tokens and control characters are rejected. Marriott operation version4
+(Hotels0.1.28) is negotiated before any provider tab opens. Global protocol11 and
+the shared native apps are unchanged.
 
-This command holds the selected connection profile's lock, requires existing
-Marriott site permission, and opens one owned inactive page at the fixed Marriott
-homepage. It allows initial same-origin redirects, then pins the settled document
-and URL. Within an eight-second initial readiness allowance it locates exactly
-one visible enabled observed Destination text input, focuses that DOM input once,
-uses its native value setter once, and sends one input/change event pair. No tab
-or OS window is activated. It never reads preexisting input values or private
-application state. The returned evidence does not prove the input value was
-accepted by Marriott's application.
+The command holds the selected connection profile lock, requires existing Marriott
+site permission, and opens one inactive owned tab at the official homepage. After
+ordinary initial redirects it pins the full URL and document. It finds the uniquely
+eligible visible Destination text input within eight seconds, focuses it, fills it
+once with the native setter and sends one input event. If the first focus replaces
+the input, it may focus the fresh eligible replacement once before filling. A second
+focus-time replacement fails without entering text. It does not send synthetic
+change or keyboard events, read control values, select options, open the calendar,
+submit the form, activate the tab or focus Chrome. Later replacements are inspected
+read-only within the original ten-second observation allowance.
 
-For up to ten seconds after the fill, it checks only explicit input or nearest
-ordinary combobox relationships (`aria-controls`, `aria-owns`,
-`aria-activedescendant`, `list`). Unambiguous public listboxes or datalists can
-establish a relationship; at most twelve visible public option ID/label pairs
-are returned. Browser-drawn native datalist popups are not inspected: their
-non-rendered DOM options yield `no-catalog`. Private/auth/footer/history/recent
-and saved contexts are excluded. No option is selected, date changed or form
-submitted. No account verification, credentials, asset request, additional page,
-fallback navigation or automatic install/launch is attempted.
+The result preserves each declared public relationship separately, including finite
+malformed, unresolved, excluded, mismatched or resolved status; one rejected
+attribute cannot erase another. Explicitly linked public catalogs can be outside
+the form. Options require exactly one resolved catalog and safe unique IDs.
 
-`catalog` means bounded public suggestions were observed after the single fill
-and owned-tab cleanup succeeded. `no-catalog` means a supported relationship
-yielded no visible safe options within the allowance; `unsupported-relationship`
-means no unambiguous supported relationship resolved. Both close this exact probe
-without guessed URLs or parameters. Refusal, permission, changed document,
-timeout and cancellation remain distinct; a cleanup failure discards evidence.
-The entire browser operation has a 45-second deadline plus bounded owned cleanup.
+The additional form scope is the nearest bounded public ancestor containing the
+Destination input and a visible Find Hotels button. It excludes body/html, broad
+subtrees, private/auth/history/saved/footer contexts, and arbitrarily associated
+forms. It reports safe native form-control descriptors and up to12 candidate controls
+within that scope or an explicitly linked public catalog. Candidates may lack IDs.
+Marketing links or an Accordion button are generic controls, not verified destination
+suggestions. No href, whole-container text, hidden content, HTML or application
+payload is returned. The appeared flag compares bounded descriptors before and after
+entry; remounting and lazy content can change it without establishing a Miami match.
 
-The result context is always `unverified-browser` and stdout explicitly says this
-is not an account check or price quote. Sanitized diagnostics use the existing
-owner-only OS temporary `hotel-dev-observations` directory and a 24 KiB message
-budget. No full URL, HTML, control value or account state is exported. This
-bootstrap and its DOM regressions do not establish Marriott hotel-price retrieval.
+`catalog` means public catalog options were captured. `structure` means bounded
+structure and relationship status were captured, possibly with no usable form or
+candidates. Both exit0 after owned cleanup; stdout reports scope and counts and
+explicitly states what remains unverified. Neither proves accepted destination,
+selection, calendar behavior, account readiness or hotel prices. The finite
+scopeStatus distinguishes captured, unresolved, oversized, excluded and ambiguous
+form scopes. Refusal/challenge, permissions, document changes, timeout/cancellation
+and cleanup failures remain distinct; failures discard evidence. The full operation
+has a45-second deadline plus bounded owned cleanup.
 
-Portable DOM regression tests use jsdom and the actual serialized page function,
-with native input events and asynchronous fixture population. They do not launch
-Chrome or contact Marriott:
+Sanitized evidence is saved owner-only in the OS temporary `hotel-dev-observations`
+directory. There is no credential request, additional page, fallback navigation,
+arbitrary selector/URL, asset request or automatic setup/browser launch. A consumer
+uses this documented command once after a planned correction; returned controls
+guide later freshly validated native selection and calendar work.
+
+Portable regressions serialize the actual production page function with jsdom;
+they do not contact Marriott or replace live acceptance:
 
 ```sh
 node --import tsx --test packages/browser-extension/test/marriott-destination*.test.ts
 ```
-
-After guarded Hotels-only activation, a fresh consumer must use the documented
-command for Miami. Live acceptance and later selection/calendar/dated-price work
-remain separate from these regressions.
-
 
 Plan/spec `3.7-native-booking-diagnosis-r2` keeps these commands and adds bounded
 failure information. Marriott reports finite diagnostic stages/reasons for input,
@@ -249,15 +249,6 @@ rejections; `path-rejected` includes unsafe declaration origins as well as paths
 A `public` frame with null origin represents a blank/srcdoc declaration and makes
 no claim about its loaded origin. Custom-host counts are structural descendants,
 not a claim that every counted field is public, visible or ready for interaction.
-
-
-`3.8-marriott-remount-r2` handles a Destination component replacing its native
-input. After the single focus, it can find the replacement before its first and
-only fill. Later replacements are read only. Reacquisition keeps the original
-deadlines and public-field checks; it does not repeat focus, values or events.
-A catalog obtained this way does not prove query acceptance. A focus-triggered
-listbox may remain closed on an unfocused replacement, so `no-catalog` is also
-inconclusive about the site's capabilities.
 
 
 ## Temporary Hyatt active-tab comparison

@@ -55,21 +55,21 @@ function fixture(html=input+catalog()){
    try{
     const result=JSON.parse(JSON.stringify(await fn(destination,w.location.href,45000))) as MarriottDestinationPageResult;
     assert.ok(validMarriottDestinationPageResult(result));
-    assert.equal(events.click,0);assert.equal(events.submit,0);assert.ok(events.set<=1);assert.ok(events.focus<=1);assert.ok(events.input<=1);assert.ok(events.change<=1);
-    assert.ok(dispatches.filter(event=>event.type==='input').length<=1);assert.ok(dispatches.filter(event=>event.type==='change').length<=1);
+    assert.equal(events.click,0);assert.equal(events.submit,0);assert.ok(events.set<=1);assert.ok(events.focus<=2);assert.ok(events.input<=1);assert.equal(events.change,0);
+    assert.ok(dispatches.filter(event=>event.type==='input').length<=1);assert.equal(dispatches.filter(event=>event.type==='change').length,0);
     if(result.evidence)assert.ok(validMarriottDestinationEvidence(result.evidence));return result;
    }finally{closed=true;dom.window.close();}
   }};
 }
 
-test('serialized native setter invokes actual input/change listeners once without a preexisting value read',async()=>{
+test('serialized native setter invokes one input event and no change event without a preexisting value read',async()=>{
  const f=fixture(input+catalog(''));const field=f.w.document.querySelector('input')!;
  Object.defineProperty(field,'value',{get(){throw Error('Preexisting input value must not be read');},set(){throw Error('Custom setter must not be invoked');}});
  field.addEventListener('input',()=>{assert.equal(f.nativeValue(field),'Miami');});
- field.addEventListener('change',()=>{f.w.setTimeout(()=>{f.w.document.querySelector('ul')!.innerHTML=option;},500);});
+ field.addEventListener('input',()=>{f.w.setTimeout(()=>{f.w.document.querySelector('ul')!.innerHTML=option;},500);});
  const result=await f.run();assert.equal(result.outcome,'catalog');
- assert.deepEqual(result.evidence,{relationships:[{owner:'input',attribute:'aria-controls',ids:['locations']}],options:[{id:'miami',label:'Miami, Florida, USA'}]});
- assert.deepEqual(f.events,{input:1,change:1,focus:1,set:1,click:0,submit:0});
+ assert.deepEqual(result.evidence?.relationships,[{owner:'input',attribute:'aria-controls',status:'resolved',ids:['locations']}]);assert.deepEqual(result.evidence?.options,[{id:'miami',label:'Miami, Florida, USA'}]);
+ assert.deepEqual(f.events,{input:1,change:0,focus:1,set:1,click:0,submit:0});
 });
 test('delayed input hydration precedes one fill and async relationship/catalog population remains eligible',async()=>{
  const f=fixture('<main></main>');
@@ -79,7 +79,7 @@ test('delayed input hydration precedes one fill and async relationship/catalog p
  },1000);
  assert.equal((await f.run()).outcome,'catalog');assert.equal(f.events.set,1);
  const late=fixture('<input name="input-text-Destination">');
- late.w.document.querySelector('input')!.addEventListener('change',()=>late.w.setTimeout(()=>{
+ late.w.document.querySelector('input')!.addEventListener('input',()=>late.w.setTimeout(()=>{
   late.w.document.querySelector('input')!.setAttribute('aria-controls','locations');late.w.document.body.insertAdjacentHTML('beforeend',catalog());
  },500));
  assert.equal((await late.run()).outcome,'catalog');
@@ -107,18 +107,18 @@ test('missing, duplicate, ambiguous and unsupported relationships cannot export 
   '<custom-widget role="combobox" aria-controls="locations"><input name="input-text-Destination"></custom-widget>'+catalog(),
   '<input name="input-text-Destination" aria-activedescendant="miami">'+option,
  ];
- for(const html of cases){const f=fixture(html),result=await f.run();assert.equal(result.outcome,'unsupported-relationship',html);assert.deepEqual(result.evidence?.options,[]);assert.equal(f.events.set,1);}
+ for(const html of cases){const f=fixture(html),result=await f.run();assert.equal(result.outcome,'structure',html);assert.deepEqual(result.evidence?.options,[]);assert.equal(f.events.set,1);}
 });
 test('private, footer, history, recent and saved containers/options export no protected text or IDs',async()=>{
  for(const wrapper of ['<footer>','<section id="account-panel">','<section aria-label="Recent searches">','<section class="saved-destinations">','<form><input type="password">']){
   const end=wrapper.startsWith('<form>')?'</form>':wrapper.startsWith('<footer>')?'</footer>':'</section>';
-  const result=await fixture(input+wrapper+catalog()+end).run();assert.equal(result.outcome,'unsupported-relationship');assert.deepEqual(result.evidence,{relationships:[],options:[]});
+  const result=await fixture(input+wrapper+catalog()+end).run();assert.equal(result.outcome,'structure');assert.deepEqual(result.evidence?.relationships,[{owner:'input',attribute:'aria-controls',status:'excluded',ids:[]}]);assert.deepEqual(result.evidence?.options,[]);assert.deepEqual(result.evidence?.candidates,[]);
  }
  const result=await fixture(input+catalog('<li role="option" id="recent-place">Private recent destination</li><li role="option" id="saved-place">Private saved destination</li><li role="option" id="public"><span hidden>person@example.com</span>Miami</li>')).run();
  assert.deepEqual(result.evidence?.options,[{id:'public',label:'Miami'}]);
  for(const sensitive of ['<input type="password">','<input type="email">','<input autocomplete="cc-number">']){
-  const privateCatalog=await fixture(input+catalog(sensitive+option)).run();assert.equal(privateCatalog.outcome,'unsupported-relationship');
-  const combo=await fixture(`<div role="combobox" aria-controls="locations"><input name="input-text-Destination">${sensitive}</div>`+catalog()).run();assert.equal(combo.outcome,'unsupported-relationship');
+  const privateCatalog=await fixture(input+catalog(sensitive+option)).run();assert.equal(privateCatalog.outcome,'structure');
+  const combo=await fixture(`<div role="combobox" aria-controls="locations"><input name="input-text-Destination">${sensitive}</div>`+catalog()).run();assert.equal(combo.outcome,'structure');
  }
 });
 test('exactly one visible enabled public input is needed and private preexisting values stay untouched',async()=>{
@@ -128,31 +128,31 @@ test('exactly one visible enabled public input is needed and private preexisting
 });
 test('catalogs with no safe visible options differ from missing relationships at the deadline',async()=>{
  for(const body of ['',option.replace('role="option"','hidden role="option"'),option.replace('Miami, Florida, USA','person@example.com'),option.replace('id="miami"','id="123456789"'),option.replace('id="miami"',''),option+option]){
-  const result=await fixture(input+catalog(body)).run();assert.equal(result.outcome,'no-catalog');assert.deepEqual(result.evidence?.options,[]);assert.equal(result.evidence?.relationships.length,1);
+  const result=await fixture(input+catalog(body)).run();assert.equal(result.outcome,'structure');assert.deepEqual(result.evidence?.options,[]);assert.equal(result.evidence?.relationships.length,1);
  }
  // Native datalist suggestions have no DOM rectangles. Resolve the public
  // relationship but do not claim browser-rendered popup options were inspected.
  const result=await fixture('<input name="input-text-Destination" list="locations"><datalist id="locations"><option id="miami" value="PRIVATE_VALUE">Miami</option></datalist>').run();
- assert.equal(result.outcome,'no-catalog');assert.equal(result.evidence?.relationships[0]?.attribute,'list');
+ assert.equal(result.outcome,'structure');assert.equal(result.evidence?.relationships[0]?.attribute,'list');
 });
 test('refusal detection takes precedence over form mutations and later public options',async()=>{
  for(const [marker,outcome] of [['Access Denied','access-denied'],['Verify you are human','challenge'],['Too many requests','rate-limited']]){
   const f=fixture(`<h1>${marker}</h1>`+input+catalog());assert.equal((await f.run()).outcome,outcome);assert.equal(f.events.set,0);
-  const later=fixture(input+catalog(''));later.w.document.querySelector('input')!.addEventListener('change',()=>later.w.setTimeout(()=>{later.w.document.body.insertAdjacentHTML('beforeend',`<h1>${marker}</h1>`);later.w.document.querySelector('ul')!.innerHTML=option;},500));
+  const later=fixture(input+catalog(''));later.w.document.querySelector('input')!.addEventListener('input',()=>later.w.setTimeout(()=>{later.w.document.body.insertAdjacentHTML('beforeend',`<h1>${marker}</h1>`);later.w.document.querySelector('ul')!.innerHTML=option;},500));
   const result=await later.run();assert.equal(result.outcome,outcome);assert.equal(result.evidence,null);
  }
 });
 test('same-origin URL changes and document replacement discard evidence without refilling',async()=>{
  for(const change of [(w:JSDOM['window'])=>w.history.replaceState(null,'','/changed'),(w:JSDOM['window'])=>{w.document.documentElement.replaceWith(w.document.createElement('html'));}]){
-  const f=fixture(input+catalog(''));f.w.document.querySelector('input')!.addEventListener('change',()=>f.w.setTimeout(()=>change(f.w),250));
+  const f=fixture(input+catalog(''));f.w.document.querySelector('input')!.addEventListener('input',()=>f.w.setTimeout(()=>change(f.w),250));
   const result=await f.run();assert.equal(result.outcome,'site-changed');assert.equal(result.evidence,null);assert.equal(f.events.set,1);
  }
 });
 test('caps bound option labels, references, traversal and output without accepting ambiguous IDs',async()=>{
  const many=Array.from({length:20},(_,i)=>`<li role="option" id="place-${i}">Public place ${i}</li>`).join('');
  assert.equal((await fixture(input+catalog(many)).run()).evidence?.options.length,12);
- assert.equal((await fixture(input+catalog(option.replace('Miami, Florida, USA','x'.repeat(161)))).run()).outcome,'no-catalog');
- assert.equal((await fixture(input.replace('locations','x'.repeat(129))+catalog()).run()).outcome,'unsupported-relationship');
+ assert.equal((await fixture(input+catalog(option.replace('Miami, Florida, USA','x'.repeat(161)))).run()).outcome,'structure');
+ assert.equal((await fixture(input.replace('locations','x'.repeat(129))+catalog()).run()).outcome,'structure');
  assert.equal((await fixture(input+catalog('<span></span>'.repeat(2050))).run()).outcome,'site-changed');
  for(const destination of ['','x'.repeat(121),'person@example.com','password=secret','sessionToken=secret','token=secret','api_key=private','secret=private','authorization=private','123456789','Miami\nFlorida']){const f=fixture();assert.equal((await f.run(destination)).outcome,'site-changed');assert.equal(f.events.set,0);}
 });
@@ -167,8 +167,8 @@ test('numeric public ancestor IDs and brand-only metadata do not prevent one nat
  }
  for(const brand of ['bonvoy','worldofhyatt']){
   assert.equal((await fixture(`<form action="https://www.marriott.com/${brand}/search">${input}${catalog()}</form>`).run()).outcome,'catalog');
-  assert.equal((await fixture(input+catalog(option.replace('id="miami"',`id="${brand}-miami"`))).run()).outcome,'no-catalog');
-  assert.equal((await fixture(input+catalog(option.replace('Miami, Florida, USA',brand+' Miami'))).run()).outcome,'no-catalog');
+  assert.equal((await fixture(input+catalog(option.replace('id="miami"',`id="${brand}-miami"`))).run()).outcome,'structure');
+  assert.equal((await fixture(input+catalog(option.replace('Miami, Florida, USA',brand+' Miami'))).run()).outcome,'structure');
  }
 });
 test('genuine account, form, history, footer and oversize metadata exclusions retain finite reasons',async()=>{
@@ -190,12 +190,12 @@ test('readiness, focus, native setter and event failures expose finite stages wi
  for(const [html,reason] of [['<main></main>','input-missing'],[input+input+catalog(),'input-ambiguous'],['<main hidden>'+input+'</main>'+catalog(),'input-hidden'],[input.replace('type="text"','disabled type="text"')+catalog(),'input-disabled']]){
   const result=await fixture(html).run();assert.deepEqual(result.diagnostic,{stage:'input-readiness',reason});
  }
- for(const stage of ['focus','fill','input-event','change-event'] as const){
+ for(const stage of ['focus','fill','input-event'] as const){
   const f=fixture(),field=f.w.document.querySelector('input')!;
   const fail=()=>{throw Error('PRIVATE_EXCEPTION_VALUE');};
   if(stage==='focus')f.w.HTMLElement.prototype.focus=fail;
   else if(stage==='fill')Object.defineProperty(f.w.HTMLInputElement.prototype,'value',{set:fail});
-  else {const dispatch=field.dispatchEvent;field.dispatchEvent=function(event){if(event.type===(stage==='input-event'?'input':'change'))return fail();return dispatch.call(this,event);};}
+  else {const dispatch=field.dispatchEvent;field.dispatchEvent=function(event){if(event.type==='input')return fail();return dispatch.call(this,event);};}
   const result=await f.run();assert.deepEqual(result.diagnostic,{stage,reason:'unexpected-exception'});assert.equal(result.evidence,null);assert.doesNotMatch(JSON.stringify(result),/PRIVATE_EXCEPTION_VALUE/);
  }
  const missing=fixture();Object.defineProperty(missing.w.HTMLInputElement.prototype,'value',{get(){throw Error('No value reads');},set:undefined});
@@ -208,7 +208,7 @@ test('post-fill document changes, input mutations and catalog bounds report thei
   [f=>f.w.document.querySelector('input')!.setAttribute('name','other'),'input-changed'],
   [f=>f.w.document.querySelector('input')!.setAttribute('style','display:none'),'input-hidden'],
  ];
- for(const [mutate,reason] of cases){const f=fixture(input+catalog(''));f.w.document.querySelector('input')!.addEventListener('change',()=>mutate(f));const result=await f.run();assert.deepEqual(result.diagnostic,{stage:reason==='document-changed'?'input-reacquisition':'catalog-read',reason});}
+ for(const [mutate,reason] of cases){const f=fixture(input+catalog(''));f.w.document.querySelector('input')!.addEventListener('input',()=>mutate(f));const result=await f.run();assert.deepEqual(result.diagnostic,{stage:['document-changed','url-changed'].includes(reason)?'input-event':'catalog-read',reason});}
  assert.deepEqual((await fixture(input+catalog('<span></span>'.repeat(2050))).run()).diagnostic,{stage:'catalog-read',reason:'catalog-limit'});
  assert.deepEqual((await fixture(input+catalog()+'<h2></h2>'.repeat(81)).run()).diagnostic,{stage:'input-readiness',reason:'refusal-marker-limit'});
 });
@@ -219,11 +219,11 @@ test('a synchronous focus remount uses fresh visibility and context before the o
  original.addEventListener('focus',()=>{original.remove();container.removeAttribute('hidden');container.setAttribute('id','public-booking');});
  Object.defineProperty(replacement,'value',{get(){throw Error('Replacement value must not be read');},set(){throw Error('Custom setter must not run');}});
  const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(f.setTargets,[replacement]);
- assert.deepEqual(f.dispatches.map(event=>[event.target,event.type,event.connected]),[[replacement,'input',true],[replacement,'change',true]]);
- assert.equal(f.events.focus,1);
+ assert.deepEqual(f.dispatches.map(event=>[event.target,event.type,event.connected]),[[replacement,'input',true]]);
+ assert.equal(f.events.focus,2);
 });
 
-test('pre-fill reacquisition waits for delayed, hidden and disabled replacements without a second focus',async()=>{
+test('pre-fill reacquisition waits for delayed, hidden and disabled replacements before one refocus',async()=>{
  for(const state of ['absent','hidden','disabled'] as const){
   const f=fixture(),original=f.w.document.querySelector('input')!;let replacement:HTMLInputElement|undefined;
   original.addEventListener('focus',()=>{
@@ -233,7 +233,7 @@ test('pre-fill reacquisition waits for delayed, hidden and disabled replacements
    else{mount();if(state==='hidden')replacement!.style.display='none';else replacement!.disabled=true;
     f.w.setTimeout(()=>{replacement!.style.display='';replacement!.disabled=false;},500);}
   });
-  assert.equal((await f.run()).outcome,'catalog',state);assert.deepEqual(f.setTargets,[replacement]);assert.equal(f.events.focus,1);assert.equal(f.elapsed(),500);
+  assert.equal((await f.run()).outcome,'catalog',state);assert.deepEqual(f.setTargets,[replacement]);assert.equal(f.events.focus,2);assert.equal(f.elapsed(),500);
  }
 });
 
@@ -247,34 +247,32 @@ test('pre-fill replacement never resets the original readiness deadline',async()
  assert.equal(f.elapsed(),8000);assert.equal(f.events.focus,1);assert.equal(f.events.set,0);assert.deepEqual(f.dispatches,[]);
 });
 
-test('input and change remounts keep the sole event pair on the filled element',async()=>{
- for(const remountEvent of ['input','change']){
-  const f=fixture(),original=f.w.document.querySelector('input')!;let replacement:HTMLInputElement|undefined,directChanges=0;
-  original.addEventListener('change',()=>{directChanges++;});
-  original.addEventListener(remountEvent,()=>{original.outerHTML=input;replacement=f.w.document.querySelector('input')!;});
-  const result=await f.run();assert.equal(result.outcome,'catalog',remountEvent);assert.deepEqual(f.setTargets,[original]);
-  assert.deepEqual(f.dispatches.map(event=>[event.target,event.type,event.connected]),[[original,'input',true],[original,'change',remountEvent!=='input']]);
-  assert.equal(directChanges,1);assert.ok(replacement);assert.equal(f.nativeValue(replacement),'');assert.equal(f.events.focus,1);
- }
+test('an input-event remount receives no second text entry or synthetic change',async()=>{
+ const f=fixture(),original=f.w.document.querySelector('input')!;let replacement:HTMLInputElement|undefined,directChanges=0;
+ original.addEventListener('change',()=>{directChanges++;});
+ original.addEventListener('input',()=>{original.outerHTML=input;replacement=f.w.document.querySelector('input')!;});
+ const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(f.setTargets,[original]);
+ assert.deepEqual(f.dispatches.map(event=>[event.target,event.type,event.connected]),[[original,'input',true]]);
+ assert.equal(directChanges,0);assert.ok(replacement);assert.equal(f.nativeValue(replacement),'');assert.equal(f.events.focus,1);
 });
 
 test('read-only reacquisition can follow repeated delayed remounts and only exports current relationships',async()=>{
  const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
- original.addEventListener('change',()=>{
+ original.addEventListener('input',()=>{
   original.remove();
   for(const [at,id,ready] of [[250,'first',false],[500,'second',false],[750,'third',true]] as const)f.w.setTimeout(()=>{
    f.w.document.querySelector('input')?.remove();
    f.w.document.body.insertAdjacentHTML('afterbegin',input.replace('locations',id)+catalog(ready?option:'',id));
   },at);
  });
- const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(result.evidence?.relationships,[{owner:'input',attribute:'aria-controls',ids:['third']}]);
- assert.deepEqual(f.setTargets,[original]);assert.deepEqual(f.dispatches.map(event=>event.target),[original,original]);assert.equal(f.elapsed(),750);
+ const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(result.evidence?.relationships,[{owner:'input',attribute:'aria-controls',status:'resolved',ids:['third']}]);
+ assert.deepEqual(f.setTargets,[original]);assert.deepEqual(f.dispatches.map(event=>event.target),[original]);assert.equal(f.elapsed(),750);
 });
 
 test('catalog replacement waits for current visibility and enabled state without reading or mutating its value',async()=>{
  for(const state of ['hidden','disabled'] as const){
   const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
-  original.addEventListener('change',()=>{
+  original.addEventListener('input',()=>{
    original.outerHTML=input;const replacement=f.w.document.querySelector('input')!;
    if(state==='hidden')replacement.style.display='none';else replacement.disabled=true;
    Object.defineProperty(replacement,'value',{get(){throw Error('Replacement value must not be read');},set(){throw Error('Replacement value must not be written');}});
@@ -287,7 +285,7 @@ test('catalog replacement waits for current visibility and enabled state without
 test('missing or ineligible replacement reports the current reason at the original catalog deadline',async()=>{
  for(const state of ['absent','hidden','disabled'] as const){
   const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
-  original.addEventListener('change',()=>f.w.setTimeout(()=>{
+  original.addEventListener('input',()=>f.w.setTimeout(()=>{
    original.remove();if(state==='absent')return;
    f.w.document.body.insertAdjacentHTML('afterbegin',input);const replacement=f.w.document.querySelector('input')!;
    if(state==='hidden')replacement.hidden=true;else replacement.disabled=true;
@@ -298,7 +296,7 @@ test('missing or ineligible replacement reports the current reason at the origin
 });
 
 test('ambiguous, private and malformed replacements fail before any new mutation',async()=>{
- for(const remountEvent of ['focus','change'])for(const [replacement,reason] of [
+ for(const remountEvent of ['focus','input'])for(const [replacement,reason] of [
   [input+input,'input-ambiguous'],['<section id="account-panel">'+input+'</section>','context-account'],
   ['<form>'+input+'<input type="password"></form>','context-auth-form'],[input.replace('type="text"','type="email"'),'input-changed'],
  ] as const){
@@ -307,7 +305,7 @@ test('ambiguous, private and malformed replacements fail before any new mutation
   const result=await f.run();assert.deepEqual(result.diagnostic,{stage:remountEvent==='focus'?'pre-fill-reacquisition':'input-reacquisition',reason});
   assert.equal(result.evidence,null);assert.equal(f.elapsed(),0);assert.equal(f.events.focus,1);assert.equal(f.events.set,remountEvent==='focus'?0:1);
  }
- for(const remountEvent of ['focus','change']){
+ for(const remountEvent of ['focus','input']){
   const f=fixture('<section>'+input+'</section>'+catalog()),original=f.w.document.querySelector('input')!,container=original.parentElement!;
   original.addEventListener(remountEvent,()=>{container.setAttribute('id','account-panel');original.outerHTML=input;});
   const result=await f.run();assert.deepEqual(result.diagnostic,{stage:remountEvent==='focus'?'pre-fill-reacquisition':'input-reacquisition',reason:'context-account'});
@@ -316,7 +314,7 @@ test('ambiguous, private and malformed replacements fail before any new mutation
 });
 
 test('refusals and full URL or document changes stop replacement waiting with no replay',async()=>{
- for(const remountEvent of ['focus','change'])for(const mutation of ['refusal','url','document'] as const){
+ for(const remountEvent of ['focus','input'])for(const mutation of ['refusal','url','document'] as const){
   const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
   original.addEventListener(remountEvent,()=>{
    original.remove();f.w.setTimeout(()=>{
@@ -329,4 +327,106 @@ test('refusals and full URL or document changes stop replacement waiting with no
   assert.deepEqual(result.diagnostic,mutation==='refusal'?null:{stage:remountEvent==='focus'?'pre-fill-reacquisition':'input-reacquisition',reason:mutation==='url'?'url-changed':'document-changed'});
   assert.equal(f.elapsed(),500);assert.equal(f.events.set,remountEvent==='focus'?0:1);assert.equal(f.events.focus,1);
  }
+});
+
+test('only a first-focus remount permits one refocus and a second detach prevents all text entry',async()=>{
+ const f=fixture(),original=f.w.document.querySelector('input')!;
+ original.addEventListener('focus',()=>{
+  original.outerHTML=input;const replacement=f.w.document.querySelector('input')!;
+  replacement.addEventListener('focus',()=>{replacement.outerHTML=input;});
+ });
+ const result=await f.run();assert.deepEqual(result.diagnostic,{stage:'refocus',reason:'input-detached'});
+ assert.equal(f.events.focus,2);assert.equal(f.events.set,0);assert.deepEqual(f.dispatches,[]);
+ const normal=fixture();assert.equal((await normal.run()).outcome,'catalog');assert.equal(normal.events.focus,1);
+});
+
+test('each present relationship retains its own finite status without erasing a resolved catalog',async()=>{
+ const html='<div role="combobox" aria-controls="https://invalid.example/"><input name="input-text-Destination" aria-controls="locations" aria-owns="missing" aria-activedescendant="plain" list="protected"></div>'+catalog()+'<div id="plain"></div><section id="account-panel"><datalist id="protected"></datalist></section>';
+ const result=await fixture(html).run();assert.equal(result.outcome,'catalog');assert.equal(result.evidence?.catalogCount,1);
+ assert.deepEqual(result.evidence?.relationships,[
+  {owner:'input',attribute:'aria-controls',status:'resolved',ids:['locations']},
+  {owner:'input',attribute:'aria-owns',status:'unresolved',ids:['missing']},
+  {owner:'input',attribute:'aria-activedescendant',status:'mismatched',ids:['plain']},
+  {owner:'input',attribute:'list',status:'excluded',ids:[]},
+  {owner:'combobox',attribute:'aria-controls',status:'malformed',ids:[]},
+ ]);
+ assert.deepEqual(result.evidence?.options,[{id:'miami',label:'Miami, Florida, USA'}]);
+});
+
+test('all thirty-five declared catalogs are counted exactly while options remain ambiguous',async()=>{
+ const ids=(start:number)=>Array.from({length:8},(_,i)=>`catalog-${start+i}`).join(' ');
+ const html=`<div role="combobox" aria-controls="${ids(18)}" aria-owns="${ids(26)}" aria-activedescendant="active-last"><input name="input-text-Destination" aria-controls="${ids(0)}" aria-owns="${ids(8)}" aria-activedescendant="active-first" list="catalog-17"></div>`+
+  Array.from({length:35},(_,i)=>i===17?'<datalist id="catalog-17"></datalist>':catalog(i===16?'<li role="option" id="active-first">First public place</li>':i===34?'<li role="option" id="active-last">Last public place</li>':'',`catalog-${i}`)).join('');
+ const result=await fixture(html).run();assert.equal(result.outcome,'structure');assert.equal(result.evidence?.catalogCount,35);
+ assert.equal(result.evidence?.relationships.length,7);assert.ok(result.evidence?.relationships.every(row=>row.status==='resolved'));
+ assert.deepEqual(result.evidence?.options,[]);assert.equal(result.evidence?.candidates.length,2);assert.ok(result.evidence?.candidates.every(row=>row.relation==='aria-target'));
+});
+
+test('a bounded Find Hotels ancestor exports actual public controls and idless generic candidates',async()=>{
+ const f=fixture('<section><input name="input-text-Destination" aria-label="Destination" role="textbox"><input aria-label="date-picker" role="textbox" name="input-text-1 night"><button type="button">Find Hotels</button><button id="default-destination-accordion_heading">Accordion</button><a href="/miami">Miami Hotels</a><div role="option">Miami</div></section>');
+ f.w.document.querySelector('input')!.addEventListener('input',()=>f.w.setTimeout(()=>{
+  f.w.document.querySelector('section')!.insertAdjacentHTML('beforeend','<div role="option" id="123456789">Miami, Florida</div>');
+ },500));
+ const result=await f.run();assert.equal(result.outcome,'structure');assert.equal(result.evidence?.scopeStatus,'captured');assert.equal(result.evidence?.catalogCount,0);
+ assert.deepEqual(result.evidence?.formControls,[
+  {kind:'destination',tag:'input',role:'textbox',id:null,label:'Destination'},
+  {kind:'date-opener',tag:'input',role:'textbox',id:null,label:'date-picker'},
+  {kind:'submit',tag:'button',role:null,id:null,label:'Find Hotels'},
+ ]);
+ const candidates=result.evidence!.candidates;assert.equal(candidates.length,4);assert.equal(candidates.some(row=>['Destination','date-picker','Find Hotels'].includes(row.label)),false);
+ assert.deepEqual(candidates.find(row=>row.label==='Miami Hotels'),{tag:'a',role:null,id:null,label:'Miami Hotels',affordance:'link',relation:'scope-descendant',appeared:false});
+ assert.deepEqual(candidates.find(row=>row.label==='Miami, Florida'),{tag:'div',role:'option',id:null,label:'Miami, Florida',affordance:'option',relation:'scope-descendant',appeared:true});
+ assert.equal(candidates.find(row=>row.label==='Accordion')?.affordance,'button');assert.equal(f.elapsed(),10000);assert.equal(f.events.click,0);
+});
+
+test('missing, oversized, private and ambiguous scopes do not discard independent ARIA evidence',async()=>{
+ const cases:[string,string][]=[
+  [input,'unresolved'],
+  ['<section>'+input+'<button>Find Hotels</button>'+'<span></span>'.repeat(398)+'</section>','too-large'],
+  ['<section>'+input+'<button>Find Hotels</button>'+'<button>Other</button>'.repeat(23)+'</section>','too-large'],
+  ['<section>'+input+'<button>Find Hotels</button><form><input type="password"></form></section>','excluded'],
+  ['<section>'+input+'<button>Find Hotels</button><button>Find Hotels</button></section>','ambiguous'],
+  ['<form>'+input+'</form><button>Find Hotels</button>','unresolved'],
+ ];
+ for(const [context,status] of cases){
+  const result=await fixture(context+catalog()).run();assert.equal(result.outcome,'catalog');assert.equal(result.evidence?.scopeStatus,status);
+  assert.equal(result.evidence?.catalogCount,1);assert.equal(result.evidence?.options.length,1);assert.deepEqual(result.evidence?.formControls,[]);
+  assert.ok(result.evidence?.candidates.every(candidate=>candidate.relation==='aria-target'));
+ }
+});
+
+test('scope uses the nearest eligible ancestor, counts element bounds exactly and never chooses among date openers',async()=>{
+ const context='<section><div><input name="input-text-Destination"><button>Find Hotels</button><input aria-label="date-picker"><input aria-label="date-picker"></div><button>Find Hotels</button></section>';
+ const nearest=await fixture(context).run();assert.equal(nearest.evidence?.scopeStatus,'captured');assert.deepEqual(nearest.evidence?.formControls.map(row=>row.kind),['destination','submit']);
+ const exact=await fixture('<section><input name="input-text-Destination"><button>Find Hotels</button>'+'<span></span>'.repeat(397)+'</section>').run();assert.equal(exact.evidence?.scopeStatus,'captured');
+ const tooDeep=await fixture('<section>'+('<div>'.repeat(8))+'<input name="input-text-Destination">'+('</div>'.repeat(8))+'<button>Find Hotels</button></section>').run();assert.equal(tooDeep.evidence?.scopeStatus,'unresolved');
+});
+
+test('candidate export excludes hidden, private, history, unsafe labels and unsupported actual roles',async()=>{
+ const html='<section><input name="input-text-Destination"><button>Find Hotels</button>'+[
+  '<div hidden><button>Hidden destination</button></div>',
+  '<div id="account-panel"><button>Protected destination</button></div>',
+  '<div class="recent-searches"><a href="/place">Past destination</a></div>',
+  '<footer><button>Footer destination</button></footer>',
+  '<button>person@example.com</button>',
+  '<div role="menu">Other destination</div>',
+  '<custom-button role="button">Custom destination</custom-button>',
+  '<button role="tab">Unsupported role</button>',
+  '<div role="button" id="public-action">Public action</div>',
+ ].join('')+'</section>';
+ const result=await fixture(html).run();assert.equal(result.evidence?.scopeStatus,'captured');
+ assert.deepEqual(result.evidence?.candidates.map(row=>row.label),['Public action']);
+ assert.deepEqual(result.evidence?.candidates[0],{tag:'div',role:'button',id:'public-action',label:'Public action',affordance:'button',relation:'scope-descendant',appeared:false});
+});
+
+test('candidate appearance compares bounded descriptors and caps do not turn marketing links into options',async()=>{
+ const links=Array.from({length:20},(_,i)=>`<a href="/place-${i}">Public destination ${i}</a>`).join('');
+ const f=fixture('<section><input name="input-text-Destination"><button>Find Hotels</button>'+links+'</section>');
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  const link=f.w.document.querySelector('a')!;link.outerHTML='<a href="/different">Public destination 0</a>';
+  f.w.document.querySelectorAll('a')[1]!.textContent='New public destination';
+ });
+ const result=await f.run();assert.equal(result.outcome,'structure');assert.deepEqual(result.evidence?.options,[]);assert.equal(result.evidence?.candidates.length,12);
+ assert.equal(result.evidence?.candidates.find(row=>row.label==='Public destination 0')?.appeared,false);
+ assert.equal(result.evidence?.candidates.find(row=>row.label==='New public destination')?.appeared,true);
 });

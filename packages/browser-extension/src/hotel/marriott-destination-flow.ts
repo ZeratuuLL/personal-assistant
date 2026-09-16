@@ -14,7 +14,7 @@ export async function performMarriottDestination(request:MarriottDestinationRequ
    const pin=await tabs.marriottDestinationDocument(id);
    if(!pin){await hotelPause(250,controller.signal);continue;}
    phase='destination';const read=await tabs.observeMarriottDestination(id,pin,request.destination,deadline);
-   const captured={...emptyMarriottDestination(request,read.outcome,read.outcome==='catalog'?'completed':phase,read.diagnostic),evidence:read.evidence};
+   const captured={...emptyMarriottDestination(request,read.outcome,['catalog','structure'].includes(read.outcome)?'completed':phase,read.diagnostic),evidence:read.evidence};
    result=validMarriottDestinationResult(captured)?captured:emptyMarriottDestination(request,'site-changed',phase);
    break;
   }
