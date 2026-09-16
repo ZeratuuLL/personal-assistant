@@ -119,8 +119,8 @@ candidates under the existing caps. Low-priority complete records may be omitted
 to meet the byte limit; absence from these bounded samples does not prove absence
 from the page.
 
-The installed Hotels bundle must support discovery implementation revision 9
-(Hotels 0.1.27); the action and result schema remain v2. Legacy v1 callers keep
+The installed Hotels bundle must support discovery implementation revision 10
+(Hotels 0.1.29); the action and result schema remain v2. Legacy v1 callers keep
 the original homepage entry. See plan revision `3.6-hyatt-entry-parity-r1`. The host checks that support
 before opening a tab and returns an update error for older bundles. The global
 protocol 11 handshake and v1 discovery route remain available for existing callers;
@@ -177,8 +177,8 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-des
 
 Only these five data flags are accepted once each. Destination is a public place
 name up to120 characters; account identifiers, credentials, email addresses,
-tokens and control characters are rejected. Marriott operation version4
-(Hotels0.1.28) is negotiated before any provider tab opens. Global protocol11 and
+tokens and control characters are rejected. Marriott operation version5
+(Hotels0.1.29) is negotiated before any provider tab opens. Global protocol11 and
 the shared native apps are unchanged.
 
 The command holds the selected connection profile lock, requires existing Marriott
@@ -289,3 +289,16 @@ None establishes account readiness, accepted search parameters or hotel prices.
 Make one planned comparison; do not automatically repeat variants or ask for login
 because the form is absent. This temporary flag will be removed or superseded by
 the working native booking flow.
+
+### Marriott readiness failure context
+
+Plan/spec `3.11-marriott-same-document-failure-context-r3` extends the same Marriott destination command in Hotels0.1.29 (operation5). A terminal failure to locate an eligible destination field before any form action now attempts one bounded read of that same document before owned-tab cleanup. It preserves the original error and returns `failureContext` with `captured`, `pin-changed`, `timeout`, `read-failed` or `omitted-size`; unrelated outcomes carry null. There is no extra navigation, login or automatic retry.
+
+A captured context contains the existing sanitized public entry evidence, including bounded leaf text and declared iframe origins when available. Document-title text is labelled as metadata; other captured text is visibly rendered. No values, account data, hidden text, HTML or frame contents are read into the report. Empty captured arrays mean the read succeeded without exportable records, not that the read failed or the site has no booking UI. Frame declarations and page size never classify a challenge. A recognized supplemental refusal is reported separately without replacing the original error.
+
+The passive Marriott entry command shares these additional public fields. Hyatt behavior remains unchanged. These are development diagnostics; even useful failure context does not establish account readiness, query acceptance or hotel prices.
+
+The0.1.29 fresh consumer exercised this capture on the actual failed Marriott
+document:31 elements, no native/exported controls or public text, and one hidden
+frame. It still returned input-readiness/input-missing and no destination choices
+or prices. The hidden frame and small document do not establish a refusal or cause.

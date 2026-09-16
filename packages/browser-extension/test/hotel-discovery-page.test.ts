@@ -4,7 +4,7 @@ import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 import {buildSync} from 'esbuild';
 import {JSDOM} from 'jsdom';
-import {validDiscoveryEvidence} from '../src/hotel/discovery-protocol.js';
+import {validDiscoveryEvidence,validHotelEntryPageResult} from '../src/hotel/discovery-protocol.js';
 import type {HotelEntryPageResult} from '../src/hotel/discovery-page.js';
 
 // Compile first and serialize into an otherwise empty world, as Chrome does.
@@ -60,6 +60,7 @@ class FixtureElement extends FixtureNode {
   return this;
  }
  get firstChild(){return this.children[0]??null;}
+ get firstElementChild(){return this.children.find(node=>node.nodeType===1)??null;}
  get form():FixtureElement|null{
   if(this.associatedForm)return this.associatedForm;
   for(let node=this.parentElement;node;node=node.parentElement)if(node.tagName==='FORM')return node;
@@ -115,7 +116,7 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
 test('compiled function is self-contained and both provider origins produce exact empty evidence',()=>{
  assert.doesNotMatch(source,/__name|module\.exports/);
  for(const provider of ['marriott','hyatt'] as const){
-  assert.deepEqual(invoke([],{provider}),{state:'ready',evidence:{readyState:'complete',controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:3,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0},...(provider==='hyatt'?{diagnostics:{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]}}:{})}});
+  assert.deepEqual(invoke([],{provider}),{state:'ready',evidence:{readyState:'complete',controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:3,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0},diagnostics:{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]},...(provider==='marriott'?{pageText:[]}:{})}});
  }
  assert.equal(invoke([],{origin:'https://account.marriott.com'}).state,'site-changed');
  assert.equal(invoke([],{origin:'https://www.marriott.com.evil.example'}).state,'site-changed');
@@ -154,7 +155,8 @@ test('layout counts private input existence and public structure without inspect
  const result=invoke([search,auth,hidden,invisible,el('footer',{},el('button',{},'Find hotels')),el('button',{},'Preferences'),el('button',{},'Member benefits'),host,frame]);
  assert.equal(result.state,'ready');assert.equal(result.evidence?.controls.length,4);
  assert.deepEqual(result.evidence?.layout,{totalElements:20,nativeControls:12,visibleNativeControls:10,authExcludedControls:3,openShadowHosts:1,frames:1});
- assert.equal(frame.attributeReads.includes('src'),false);
+ assert.equal(frame.attributeReads.includes('src'),true,'Marriott now reads public declared src metadata');
+ assert.deepEqual(result.evidence?.diagnostics?.frames,[{reason:'public',origin:null}]);
 });
 
 test('layout counts continue past the descriptor cap and exclude auth context before label reads',()=>{
@@ -679,8 +681,8 @@ test('public frame cap and complete-record byte eviction preserve primary discov
  for(const frame of bounded.evidence!.publicFrames!)assert.deepEqual(Object.keys(frame).sort(),['id','kind','path','title','visible']);
 });
 
-test('Marriott and legacy discovery do not inspect frame declarations',()=>{
- for(const options of [{},{provider:'hyatt',legacy:true},{provider:'marriott',legacy:true}] as Options[]){
+test('legacy discovery does not inspect frame declarations',()=>{
+ for(const options of [{provider:'hyatt',legacy:true},{provider:'marriott',legacy:true}] as Options[]){
   const frame=el('iframe',{src:'/booking',srcdoc:secret,id:'booking-frame',title:'Book a stay'});
   const result=invoke([frame],options);assert.equal(result.state,'ready');assert.equal(result.evidence?.publicFrames,undefined);
   assert.ok(frame.attributeReads.every(name=>!['src','srcdoc','id','title'].includes(name)));
@@ -749,16 +751,16 @@ test('frame diagnostics neither read hidden/private declarations nor leak malfor
  const capped=invoke(Array.from({length:11},()=>el('iframe',{src:'https://booking.example/public'})),{provider:'hyatt'});
  assert.equal(capped.evidence?.diagnostics?.frames.length,8);assert.equal(capped.evidence?.layout?.frames,11);
 });
-test('supplemental diagnostics evict before primary records and never appear for Marriott or legacy Hyatt',()=>{
+test('supplemental diagnostics evict before primary records and never appear for legacy discovery',()=>{
  const controls=Array.from({length:40},()=>el('input',{type:'search',name:'x'.repeat(128),id:'x'.repeat(128),role:'x'.repeat(128),'data-testid':'x'.repeat(128),'aria-label':'中'.repeat(128)}));
  const result=invoke([...controls,...Array.from({length:32},()=>el('public-widget')),el('iframe')],{provider:'hyatt'});
  assert.equal(result.evidence?.diagnostics,undefined);assert.ok(result.evidence!.controls.length>0);
  assert.ok(new TextEncoder().encode(JSON.stringify(result.evidence)).byteLength<=23*1024);
- for(const options of [{provider:'marriott' as const},{provider:'hyatt' as const,legacy:true}])assert.equal(invoke([el('public-widget'),el('iframe')],options).evidence?.diagnostics,undefined);
+ for(const options of [{provider:'marriott' as const,legacy:true},{provider:'hyatt' as const,legacy:true}])assert.equal(invoke([el('public-widget'),el('iframe')],options).evidence?.diagnostics,undefined);
 });
 
-function realDom(html:string,prepare?:(window:InstanceType<typeof JSDOM>['window'])=>void){
- const dom=new JSDOM(html,{url:'https://www.hyatt.com/',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
+function realDom(html:string,prepare?:(window:InstanceType<typeof JSDOM>['window'])=>void,provider:'marriott'|'hyatt'='hyatt'){
+ const dom=new JSDOM(html,{url:origins[provider]+'/',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  // Supply geometry only. Real DOM, form associations, shadow boundaries and CSS
  // remain intact; the exact production-built function gets no lexical helpers.
  Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});
@@ -766,8 +768,8 @@ function realDom(html:string,prepare?:(window:InstanceType<typeof JSDOM>['window
  Object.defineProperty(w.HTMLInputElement.prototype,'value',{get(){throw Error('No values');}});
  prepare?.(w);
  try{
-  const result=copy(vm.runInContext('('+source+')("hyatt")',dom.getInternalVMContext()) as HotelEntryPageResult);
-  assert.equal(result.state,'ready');assert.ok(validDiscoveryEvidence(result.evidence,'hyatt'));return result;
+  const result=copy(vm.runInContext('('+source+')('+JSON.stringify(provider)+')',dom.getInternalVMContext()) as HotelEntryPageResult);
+  assert.equal(result.state,'ready');assert.ok(validHotelEntryPageResult(result,provider));return result;
  }finally{dom.window.close();}
 }
 test('production-serialized real DOM diagnostics observe CSS and auth exclusion with no component getter',()=>{
@@ -796,4 +798,116 @@ test('production-serialized diagnostics include display:contents hosts only with
  });
  assert.deepEqual(result.evidence?.diagnostics?.customHosts,[{tag:'search-contents',openShadow:false,nativeControls:1,genericControls:0}]);
  assert.deepEqual(result.evidence?.controls.map(control=>control.label),['Destination']);
+});
+
+
+test('Marriott serializes public leaf prose and the document title without broad text or attributes',()=>{
+ const title=el('title',{},'Service temporarily unavailable');title.shown=false;
+ const root=el('html',{},el('head',{},title,el('title',{},'Second unused title')),el('body',{},
+  el('h1',{},'Unable to load this page'),el('p',{},'Please try again later.'),el('div',{role:'status'},'Loading hotel search'),
+  el('section',{role:'alert'},'This service is temporarily unavailable.'),el('span',{},'Reference code: ABC'),
+  el('p',{},'Please try again later.'),el('div',{},'Please try again later.'),
+  el('p',{'aria-label':'Never substitute an attribute'},' '),el('div',{title:'Never read title attributes'}),
+  el('h2',{},'Compound ',el('strong',{},'heading')),el('p',{},'Compound ',el('span',{},'Visible child')),
+  el('div',{},'Container text ',el('b',{},'must not concatenate')),el('title',{},'Body title is not document metadata')));
+ const result=invoke([],{root});
+ assert.deepEqual(result.evidence?.pageText,[
+  {kind:'title',text:'Service temporarily unavailable'},{kind:'heading',text:'Unable to load this page'},
+  {kind:'leaf',text:'Please try again later.'},{kind:'status',text:'Loading hotel search'},
+  {kind:'status',text:'This service is temporarily unavailable.'},{kind:'leaf',text:'Reference code: ABC'},
+  {kind:'leaf',text:'Visible child'},
+ ]);
+ assert.ok(validHotelEntryPageResult(result,'marriott'));assert.equal(result.state,'ready','generic error prose is not an inferred refusal');
+ assert.deepEqual(result.evidence?.diagnostics?.customHosts,[]);
+ assert.equal(invoke([el('p',{},'Public prose')],{provider:'hyatt'}).evidence?.pageText,undefined);
+ for(const state of ['Access Denied','Verify you are a human','Too many requests'])assert.equal(invoke([el('h1',{},state)]).evidence,null,'existing explicit refusal has priority');
+});
+
+test('Marriott prose applies hidden, auth, history, footer and secret guards before text export',()=>{
+ const neverText=()=>{const node=new FixtureNode(3);Object.defineProperty(node,'nodeValue',{get(){throw Error('Excluded text must not be read');}});return node;};
+ const privateRoots=[
+  el('div',{id:'account'},el('p',{},neverText())),el('div',{class:'recent-searches'},el('p',{},neverText())),
+  el('div',{'data-testid':'history'},el('p',{},neverText())),el('saved-trips',{},el('p',{},neverText())),
+  el('footer',{},el('p',{},neverText())),el('form',{},el('p',{},neverText()),el('input',{type:'password'})),
+  el('div',{id:'x'.repeat(513)},el('p',{},neverText())),el('div',{id:'apiKey=private'},el('p',{},neverText())),
+  el('div',{hidden:''},el('p',{},neverText())),el('div',{'aria-hidden':'true'},el('p',{},neverText())),
+  el('button',{'aria-label':'Preferences'},el('span',{},neverText())),
+  ...['','true','plaintext-only','x'.repeat(4096)].map(contenteditable=>el('div',{contenteditable},el('span',{},neverText()))),
+  ...['textbox','searchbox','combobox','listbox','option','spinbutton','slider'].map(role=>el('div',{role},el('span',{},neverText()))),
+  ...['script','style','template','noscript','textarea','iframe'].map(tag=>el(tag,{role:'status'},neverText())),
+ ];
+ const hidden=el('p',{},neverText());hidden.opacity='0';privateRoots.push(hidden);
+ const privateValues=['person@example.com','765432109','eyJabcdefghijklmno0123456789','Bearer private',
+  'token=private','secret: private','API key: private','access token private','apiKey=private','authorization: private','sessionToken private',
+  'My account','Your recent search was Miami','Saved trips','Booking history','Member profile','Payment receipt',
+  '<b>raw markup</b>','See https://example.com/private'];
+ const result=invoke([...privateRoots,...privateValues.map(text=>el('p',{},text)),el('p',{contenteditable:'false'},'Public retry instructions')]);
+ assert.equal(result.state,'ready');assert.deepEqual(result.evidence?.pageText,[{kind:'leaf',text:'Public retry instructions'}]);
+ assert.ok(validHotelEntryPageResult(result,'marriott'));
+});
+
+test('Marriott prose retains complete deduplicated rows within both row and UTF8 byte caps',()=>{
+ const result=invoke([
+  el('p',{},'x'.repeat(161)),el('p',{},' '.repeat(513)),el('p',{},'x'.repeat(512)),el('p',{},'  '),
+  el('p',{},...Array.from({length:97},()=>'')),
+  ...Array.from({length:20},(_,i)=>el('p',{},'Public text '+i)),el('h1',{},'Public text 0'),
+ ]);
+ assert.equal(result.evidence?.pageText?.length,12);
+ assert.deepEqual(result.evidence?.pageText?.map(row=>row.text),Array.from({length:12},(_,i)=>'Public text '+i));
+ const multibyte=invoke([...Array.from({length:10},(_,i)=>el('p',{},'中'.repeat(159)+i)),el('p',{},'Small later row')]);
+ assert.equal(multibyte.evidence?.pageText?.length,4);
+ assert.ok(Buffer.byteLength(JSON.stringify(multibyte.evidence?.pageText))<=2048);
+ assert.ok(Buffer.byteLength(JSON.stringify([...multibyte.evidence!.pageText!,{kind:'leaf',text:'中'.repeat(159)+'4'}]))>2048);
+ assert.ok(multibyte.evidence?.pageText?.every(row=>row.text.length===160),'complete rows are never truncated');
+ const kinds=invoke([el('p',{},'Same text'),el('h1',{},'Same text'),el('p',{role:'status'},'Same text'),el('p',{},'Same text')]);
+ assert.deepEqual(kinds.evidence?.pageText?.map(row=>row.kind),['leaf','heading','status']);
+ assert.ok(validHotelEntryPageResult(multibyte,'marriott'));
+ const crowded=invoke([...Array.from({length:40},(_,i)=>largeControl(i,true)),...Array.from({length:12},(_,i)=>el('p',{},'Public error '+i))]);
+ assert.equal(crowded.evidence?.pageText,undefined);assert.equal(crowded.evidence?.diagnostics,undefined);
+ assert.ok(crowded.evidence!.controls.length>0);assert.ok(Buffer.byteLength(JSON.stringify(crowded.evidence))<=23*1024);
+});
+
+test('Marriott frames expose only capped declared origins after visibility and private context gates',()=>{
+ const hidden=el('iframe',{src:'https://hidden.example/private'});hidden.shown=false;
+ const privateFrame=el('iframe',{src:'https://private.example/private',title:'Never read frame title'});
+ for(const frame of [hidden,privateFrame]){
+  const original=frame.getAttribute.bind(frame);frame.getAttribute=(name:string)=>{assert.ok(!['src','title'].includes(name));return original(name);};
+ }
+ const publicFrame=el('iframe',{src:'/booking?token=PRIVATE_SYNTHETIC_VALUE#PRIVATE_SYNTHETIC_VALUE',title:'Never read frame title'});
+ const original=publicFrame.getAttribute.bind(publicFrame);publicFrame.getAttribute=(name:string)=>{assert.notEqual(name,'title');return original(name);};
+ const capped=invoke([hidden,el('div',{class:'saved-trips'},privateFrame),publicFrame,
+  el('iframe',{src:'https://booking.example/search?private=secret#fragment'}),el('iframe',{src:'/later'}),el('public-widget')]);
+ assert.deepEqual(capped.evidence?.diagnostics?.frames,[{reason:'hidden',origin:null},{reason:'private-context',origin:null},
+  {reason:'public',origin:'https://www.marriott.com'},{reason:'foreign-origin',origin:'https://booking.example'}]);
+ assert.deepEqual(capped.evidence?.diagnostics?.customHosts,[]);assert.equal(capped.evidence?.layout?.frames,5);
+ assert.equal(capped.evidence?.publicFrames,undefined);assert.ok(validHotelEntryPageResult(capped,'marriott'));
+ const blanks=invoke([el('iframe'),el('iframe',{src:''}),el('iframe',{src:'about:blank'}),el('iframe',{srcdoc:secret,src:'https://foreign.example/private'})]);
+ assert.deepEqual(blanks.evidence?.diagnostics?.frames,Array.from({length:4},()=>({reason:'public',origin:null})));
+ for(const src of ['http://www.marriott.com/booking','https://person:secret@www.marriott.com/booking','data:text/html,private','javascript:alert(1)',
+  'https://account.example/booking','https://765432109.example/booking','/account/private','/booking?'+('x'.repeat(2048))]){
+  assert.deepEqual(invoke([el('iframe',{src})]).evidence?.diagnostics?.frames,[{reason:'path-rejected',origin:null}],src);
+ }
+});
+
+test('production-serialized Marriott real DOM reads only public leaves and the actual title element',()=>{
+ const result=realDom('<!doctype html><html><head><title>Service unavailable</title></head><body><h1>Unable to load <strong>search</strong></h1><div>Outer text<p>Try again later.</p></div><p role="status">Loading search</p><div hidden><p>Hidden text</p></div><div class="recent-searches"><span>Miami</span></div><form><p>Private form text</p><input type="password"></form><iframe src="https://booking.example/search?secret=private"></iframe><span>Public support instructions</span></body></html>',w=>{
+  Object.defineProperty(w.document,'title',{get(){throw Error('Read the title element, never document.title');}});
+  Object.defineProperty(w.Element.prototype,'textContent',{get(){throw Error('No subtree text reads');}});
+  Object.defineProperty(w.Element.prototype,'innerHTML',{get(){throw Error('No HTML reads');}});
+  // The fixture-DOM tests trap contentDocument/contentWindow. JSDOM's own
+  // getComputedStyle reads contentDocument while matching :focus, unlike Chrome.
+  for(const frame of w.document.querySelectorAll('iframe'))Object.defineProperty(frame,'srcdoc',{get(){throw Error('No frame contents');}});
+ },'marriott');
+ assert.deepEqual(result.evidence?.pageText,[{kind:'title',text:'Service unavailable'},{kind:'leaf',text:'Try again later.'},
+  {kind:'status',text:'Loading search'},{kind:'leaf',text:'Public support instructions'}]);
+ assert.deepEqual(result.evidence?.diagnostics?.frames,[{reason:'foreign-origin',origin:'https://booking.example'}]);
+ assert.equal(result.evidence?.publicFrames,undefined);
+});
+
+
+test('production-serialized Marriott context keeps public numeric IDs and form URLs while excluding private markers',()=>{
+ const result=realDom('<div id="123456789"><p>Public error paragraph</p><iframe src="/public"></iframe></div><form action="https://www.marriott.com/search/"><p>Search is temporarily unavailable.</p><iframe src="/booking"></iframe></form><form action="https://www.marriott.com/search/?apiKey=private"><p>Secret action text</p><iframe src="/secret"></iframe></form><form action="https://www.marriott.com/login/"><p>Private authentication text</p></form><div id="sessionToken-private"><p>Private token text</p></div><div class="recent-searches"><p>Private history text</p></div><div id="account-details"><p>Private account text</p></div>',undefined,'marriott');
+ assert.deepEqual(result.evidence?.pageText,[{kind:'leaf',text:'Public error paragraph'},{kind:'leaf',text:'Search is temporarily unavailable.'}]);
+ assert.deepEqual(result.evidence?.diagnostics?.frames,[{reason:'public',origin:'https://www.marriott.com'},
+  {reason:'public',origin:'https://www.marriott.com'},{reason:'private-context',origin:null}]);
 });

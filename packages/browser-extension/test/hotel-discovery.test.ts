@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {discoveryAction,discoveryKind,discoveryEntries,discoveryRevision,validDiscoveryEvidence,validDiscoveryRequest,validDiscoveryResult,discoveryMatchesRequest,type HotelDiscoveryRequest} from '../src/hotel/discovery-protocol.js';
+import {discoveryAction,discoveryKind,discoveryEntries,discoveryRevision,validDiscoveryEvidence,validHotelEntryPageResult,validDiscoveryRequest,validDiscoveryResult,discoveryMatchesRequest,type HotelDiscoveryRequest} from '../src/hotel/discovery-protocol.js';
 import {emptyDiscovery,performHotelDiscovery} from '../src/hotel/discovery-flow.js';
 import {hotelEntryDocument,HotelTabs,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
 import {validHotelRequest,hotelFailures} from '../src/hotel/protocol.js';
@@ -172,7 +172,7 @@ test('late refusal overrides unknown control descriptors without retaining evide
 
 
 test('optional publicFrames validates exact Hyatt-only declarations and visible-only metadata',()=>{
- assert.equal(discoveryRevision,9);
+ assert.equal(discoveryRevision,10);
  const frame={kind:'hyatt-src',path:'/booking',id:'booking-frame',title:'Book a stay',visible:true};
  const base={...evidence(),scripts:[]};
  const check=(publicFrames:unknown,source:'marriott'|'hyatt'='hyatt')=>validDiscoveryEvidence({...base,publicFrames},source);
@@ -242,4 +242,58 @@ test('Hyatt diagnostics require exact bounded records and never accept account o
   ...['unknown',undefined,null,1,['public']].map(reason=>({...frame,reason})),
   ...['http://www.hyatt.com','https://booking.example','https://www.hyatt.com/','https://www.hyatt.com/path','https://www.hyatt.com?secret=x','https://www.hyatt.com#fragment','https://person:secret@www.hyatt.com','https://account.example','https://765432109.example','https://person@example.com','https://eyJabcdefghijklmno0123456789.example',1,[],undefined].map(origin=>({...frame,origin})),
  ])assert.equal(check({...diagnostics,frames:[bad]}),false,JSON.stringify(bad));
+});
+
+
+test('Marriott pageText validates exact public rows, deduplication, source scope and both caps',()=>{
+ const row={kind:'leaf',text:'Please try again later.'};
+ const check=(pageText:unknown,source:'marriott'|'hyatt'='marriott')=>validDiscoveryEvidence({...evidence(),scripts:[],pageText},source);
+ assert.ok(check([]));assert.ok(check([row]));assert.equal(check([],'hyatt'),false);assert.equal(check([row],'hyatt'),false);
+ for(const kind of ['title','heading','status','leaf'])assert.ok(check([{...row,kind}]));
+ assert.ok(check([{...row,text:'x'.repeat(160)}]));
+ assert.ok(check(Array.from({length:12},(_,i)=>({...row,text:'Public text '+i}))));
+ for(const bad of [null,undefined,{},'text',[null],Array.from({length:13},(_,i)=>({...row,text:'Public text '+i})),[row,row],
+  [{text:row.text}],[{kind:row.kind}],[{...row,extra:'private'}],[{...row,kind:['leaf']}],[{...row,kind:'body'}],
+  ...['',' ','x'.repeat(161),'person@example.com','765432109','sessionToken=private','eyJabcdefghijklmno0123456789',
+   'token=private','API key: private','access token private','apiKey: private','secret=private','authorization: private','My account','Your recent search was Miami','Saved trips','Payment receipt',
+   '<b>raw markup</b>','See https://example.com/private','line\nline'].map(text=>[{...row,text}]),
+  ...[undefined,null,0,[],{}].map(text=>[{...row,text}]),
+  Array.from({length:5},(_,i)=>({...row,text:'中'.repeat(159)+i})),
+ ])assert.equal(check(bad),false,JSON.stringify(bad));
+ assert.ok(check([{kind:'leaf',text:'Same text'},{kind:'heading',text:'Same text'}]));
+});
+
+test('Marriott diagnostics require empty custom hosts and4 frames with source-aware declared origins',()=>{
+ const diagnostics={omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]};
+ const check=(frames:unknown,extra:object={})=>validDiscoveryEvidence({...evidence(),diagnostics:{...diagnostics,frames,...extra}},'marriott');
+ assert.ok(check([]));
+ for(const reason of ['hidden','private-context','path-rejected','public'])assert.ok(check([{reason,origin:null}]));
+ assert.ok(check([{reason:'public',origin:'https://www.marriott.com'}]));
+ assert.ok(check([{reason:'foreign-origin',origin:'https://www.hyatt.com'}]));
+ assert.ok(check(Array.from({length:4},()=>({reason:'public',origin:'https://www.marriott.com'}))));
+ assert.equal(check(Array.from({length:5},()=>({reason:'public',origin:'https://www.marriott.com'}))),false);
+ assert.equal(check([],{customHosts:[{tag:'public-widget',openShadow:false,nativeControls:0,genericControls:0}]}),false);
+ for(const frame of [{reason:'public',origin:'https://www.hyatt.com'},{reason:'foreign-origin',origin:'https://www.marriott.com'},
+  {reason:'foreign-origin',origin:null},{reason:'hidden',origin:'https://www.marriott.com'},
+  {reason:'public',origin:'https://www.marriott.com/'},{reason:'public',origin:'https://www.marriott.com/path'},
+  {reason:'public',origin:'https://www.marriott.com?secret=private'},{reason:'public',origin:'https://user:secret@www.marriott.com'},
+  {reason:'public',origin:'http://www.marriott.com'},{reason:'public',origin:'https://www.marriott.com',path:'/booking'},
+ ])assert.equal(check([frame]),false,JSON.stringify(frame));
+});
+
+test('shared page result validator requires exact finite state with ready evidence and null failures',()=>{
+ const empty={...evidence(),controls:[],links:[],scripts:[],pageText:[],diagnostics:{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]}};
+ assert.ok(validHotelEntryPageResult({state:'ready',evidence:empty},'marriott'));
+ assert.equal(validHotelEntryPageResult({state:'ready',evidence:empty},'hyatt'),false);
+ for(const state of ['pending','access-denied','challenge','rate-limited','site-changed']){
+  assert.ok(validHotelEntryPageResult({state,evidence:null},'marriott'));assert.ok(validHotelEntryPageResult({state,evidence:null},'hyatt'));
+  assert.equal(validHotelEntryPageResult({state,evidence:evidence()},'marriott'),false);
+ }
+ for(const value of [null,undefined,[],{},'ready',{state:'ready'},{evidence:null},{state:'ready',evidence:null},
+  {state:'ready',evidence:[]},{state:'ready',evidence:{...evidence(),readyState:['complete']}},
+  {state:'ready',evidence:evidence(),extra:'private'},
+  ...['unknown','READY','',null,undefined,1,['ready']].map(state=>({state,evidence:null})),
+ ])assert.equal(validHotelEntryPageResult(value,'marriott'),false,JSON.stringify(value));
+ const crowded={...empty,controls:Array.from({length:40},()=>({...evidence().controls[0]!,type:'x'.repeat(128),name:'x'.repeat(128),id:'x'.repeat(128),role:'x'.repeat(128),testId:'x'.repeat(128),label:'中'.repeat(128)}))};
+ assert.equal(validHotelEntryPageResult({state:'ready',evidence:crowded},'marriott'),false);
 });

@@ -2,14 +2,14 @@ import {hotelStaticCachePage,type HotelStaticCachePageResult} from './static-cac
 import {hotelDiscoveryPage as hotelDiscoveryPageV1,type HotelEntryPageResult as LegacyEntryPageResult} from './discovery-page-v1.js';
 import {hotelDiscoveryPage,type HotelEntryPageResult} from './discovery-page.js';
 import {discoveryEntries as legacyDiscoveryEntries} from './discovery-protocol-v1.js';
-import {discoveryEntries,type HotelDiscoverySource} from './discovery-protocol.js';
+import {discoveryEntries,discoveryBytes,validHotelEntryPageResult,type HotelDiscoverySource} from './discovery-protocol.js';
 import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from './native-account.js';
 import {hiltonObservationPage} from './observation-page.js';
 import type {HiltonObservationPageResult,HiltonObservationStay} from './observation-protocol.js';
 import {hiltonDocument,hiltonPage,type HiltonInspection} from './page.js';
 import type {HotelAccountStage,HotelBrowserFailure} from './protocol.js';
 import {marriottDestinationPage} from './marriott-destination-page.js';
-import {validMarriottDestinationPageResult,type MarriottDestinationPageResult,type MarriottDestinationDiagnostic,type MarriottDestinationDiagnosticReason} from './marriott-destination-protocol.js';
+import {validMarriottDestinationPageResult,type MarriottDestinationPageResult,type MarriottDestinationDiagnostic,type MarriottDestinationDiagnosticReason,type MarriottDestinationFailureContext} from './marriott-destination-protocol.js';
 export const hiltonLoginURL='https://www.hilton.com/en/hilton-honors/login/';
 // Account checks start in the previously observed SDK application.
 export const hiltonHomeURL=hiltonLoginURL;
@@ -266,6 +266,41 @@ export class HotelTabs {
   if(!validMarriottDestinationPageResult(reads[0].result))throw new MarriottDestinationFlowError({stage:'result-validation',reason:'page-result-invalid'});
   if(['site-changed','access-denied','challenge','rate-limited'].includes(reads[0].result.outcome)&&reads[0].result.evidence===null)return reads[0].result;
   await this.marriottDestinationDocument(id,pin,'final-pin');return reads[0].result;
+ }
+ async marriottFailureContext(id:number,pin:{documentId:string;href:string},deadline:number):Promise<MarriottDestinationFailureContext>{
+  const pinChanged={},empty=(status:Exclude<MarriottDestinationFailureContext['status'],'captured'>):MarriottDestinationFailureContext=>({status,page:null});
+  const checkBudget=()=>{if(Date.now()>=deadline)throw new HotelFlowError('timeout');this.check();};
+  const read=async<T>(operation:()=>Promise<T>,limit:number):Promise<T>=>{
+   checkBudget();const result=await hotelBounded(operation(),Math.min(limit,deadline-Date.now()),this.signal);checkBudget();return result;
+  };
+  const guard=async()=>{
+   checkBudget();if(this.entrySource!=='marriott'||!this.owned.has(id))throw new Error('failure-context-unavailable');
+   const before=await read(()=>this.api.tabs.get(id),2000);
+   if(before.pendingUrl||before.url!==pin.href)throw pinChanged;
+   const pins=await read(()=>this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:hotelEntryDocument,args:['marriott']}),2500);
+   const current=pins.length===1?pins[0]:undefined;
+   if(current?.documentId&&current.documentId!==pin.documentId||current?.result==='untrusted')throw pinChanged;
+   if(current?.documentId!==pin.documentId||current.result!=='ready')throw new Error('failure-context-pin-unavailable');
+   const after=await read(()=>this.api.tabs.get(id),2000);
+   if(after.pendingUrl||after.url!==pin.href)throw pinChanged;
+  };
+  try{
+   await guard();
+   // The original document is the sole execution target. No navigation,
+   // re-pinning, or second destination interaction is allowed on this path.
+   const reads=await read(()=>this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:hotelDiscoveryPage,args:['marriott']}),4000);
+   const snapshot=reads.length===1?reads[0]:undefined;
+   if(snapshot?.documentId&&snapshot.documentId!==pin.documentId)throw pinChanged;
+   await guard();
+   if(snapshot?.documentId!==pin.documentId)return empty('read-failed');
+   const context={status:'captured' as const,page:snapshot.result};
+   if(discoveryBytes(context)>23*1024)return empty('omitted-size');
+   if(!validHotelEntryPageResult(snapshot.result,'marriott')||snapshot.result.state==='site-changed')return empty('read-failed');
+   return {status:'captured',page:snapshot.result};
+  }catch(error){
+   if(Date.now()>=deadline||error instanceof HotelFlowError&&error.reason==='timeout')return empty('timeout');
+   return empty(error===pinChanged?'pin-changed':'read-failed');
+  }
  }
  private async hyattActivationDocument(id:number,expected?:HotelActivationPin):Promise<HotelActivationPin|null>{
   this.check();if(this.entrySource!=='hyatt'||!this.owned.has(id))throw new HotelFlowError('site-changed');

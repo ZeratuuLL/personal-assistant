@@ -14,6 +14,9 @@ export interface HotelEntryDiagnostics {
  customHosts:{tag:string;openShadow:boolean;nativeControls:number;genericControls:number}[];
  frames:{reason:'hidden'|'private-context'|'foreign-origin'|'path-rejected'|'public';origin:string|null}[];
 }
+export interface HotelEntryPageText {
+ kind:'title'|'heading'|'status'|'leaf';text:string;
+}
 export interface HotelEntryEvidence {
  readyState:'interactive'|'complete';controls:HotelEntryControl[];
  links:{label:string;path:string}[];scripts:string[];
@@ -21,6 +24,7 @@ export interface HotelEntryEvidence {
  layout?:HotelEntryLayout;
  publicFrames?:HotelEntryPublicFrame[];
  diagnostics?:HotelEntryDiagnostics;
+ pageText?:HotelEntryPageText[];
 }
 export interface HotelEntryPageResult {
  state:'ready'|'pending'|'access-denied'|'challenge'|'rate-limited'|'site-changed';
@@ -34,6 +38,12 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
  const origin=source==='marriott'?'https://www.marriott.com':source==='hyatt'?'https://www.hyatt.com':null;
  const privateText=/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:access|refresh|session)[_-]?token\s*[:=]|eyJ[A-Za-z0-9_-]{16}|\d{7,}/i;
  const accountText=/account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|log[\s_-]?out|sign[\s_-]?out|register|enroll|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt/i;
+ // Prose needs stricter exclusions than existing control labels. These guards
+ // are repeated in the protocol because this function is serialized alone.
+ const privateProse=/(?:api[\s_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[\s_-]?token|recent|history|saved|checkout|[<>]|https?:\/\//i;
+ // Context checks classify private intent; numeric identifiers and public URLs
+ // are not secrets by themselves and need not satisfy output-text redaction.
+ const privateSupplementContext=/[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[\s_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[\s_-]?token|eyJ[A-Za-z0-9_-]{16}|recent|history|saved|checkout/i;
  const searchText=/\b(?:search|find\s+(?:a\s+)?hotels?|destination|location|check\s*(?:in|out)|arrival|departure|dates?|rooms?|guests?|adults?|children|child\s*ages?|nights?|use\s*points)\b/i;
  const searchRelated=(value:string)=>searchText.test(value.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]/g,' '));
  const clean=(raw:unknown,max=128):string|null=>typeof raw==='string'&&raw.length>0&&raw.length<=max&&!privateText.test(raw)?raw:null;
@@ -188,8 +198,9 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   if(refusal)return result(refusal);
   if(!['interactive','complete'].includes(document.readyState))return result('pending');
   const evidence:HotelEntryEvidence={readyState:document.readyState as HotelEntryEvidence['readyState'],controls:[],links:[],scripts:[],config,layout};
-  const diagnostics:HotelEntryDiagnostics|undefined=source==='hyatt'?{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]}:undefined;
-  if(diagnostics)evidence.diagnostics=diagnostics;
+  const diagnostics:HotelEntryDiagnostics={omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]};
+  evidence.diagnostics=diagnostics;
+  if(source==='marriott')evidence.pageText=[];
   const contexts=new Map<Element,{allowed:boolean;search:boolean;auth:boolean}>();
   function context(element:Element):{allowed:boolean;search:boolean;auth:boolean} {
    const cached=contexts.get(element);if(cached)return cached;
@@ -206,6 +217,62 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
     ancestor=composedParent(ancestor);
    }
    return finish({allowed:!auth,search,auth});
+  }
+  // Existing descriptor context deliberately stays unchanged. Supplemental
+  // Marriott prose and frame declarations also exclude history, explicit secret
+  // metadata, sensitive ancestors and oversized classification attributes.
+  const supplementalContexts=new Map<Element,boolean>();
+  function publicSupplement(element:Element):boolean {
+   const cached=supplementalContexts.get(element);if(cached!==undefined)return cached;
+   const finish=(allowed:boolean)=>{supplementalContexts.set(element,allowed);return allowed;};
+   if(!context(element).allowed)return finish(false);
+   let ancestor:Element|null=element,depth=0;
+   while(ancestor){
+    if(++depth>64||privateControls.has(ancestor))return finish(false);
+    // Editable and ARIA value widgets may render field values as ordinary leaf
+    // text. Their descendants are not public prose, even without native inputs.
+    const editable=attribute(ancestor,'contenteditable'),role=attribute(ancestor,'role');
+    if(editable!==null&&(editable.length>5||editable.toLowerCase()!=='false')||['textbox','searchbox','combobox','listbox','option','spinbutton','slider'].includes(role??''))return finish(false);
+    for(const key of ['id','name','role','data-testid','aria-label','autocomplete',...(ancestor.tagName==='FORM'?['action']:[])]){
+     const raw=attribute(ancestor,key);
+     if(raw&&(raw.length>512||accountText.test(raw)||privateSupplementContext.test(raw)))return finish(false);
+    }
+    // Optional class heuristics are bounded; ordinary metadata/auth checks apply
+    // even when a framework produces a longer class list.
+    const classes=attribute(ancestor,'class')??'';
+    if(classes.length<=2048&&/(?:^|[\s_-])(?:account|profile|password|credential|login|signin|member|loyalty|payment|recent|history|saved)(?:$|[\s_-])/i.test(classes))return finish(false);
+    if(ancestor.tagName.includes('-')&&(ancestor.tagName.length>128||privateSupplementContext.test(ancestor.tagName)))return finish(false);
+    // A rendered leaf inside a control is not independent public page prose.
+    if(['INPUT','BUTTON','SELECT','TEXTAREA'].includes(ancestor.tagName))return finish(false);
+    ancestor=composedParent(ancestor);
+   }
+   return finish(true);
+  }
+  const documentTitle=elements.find(element=>element.tagName==='TITLE'&&element.parentElement?.tagName==='HEAD'&&element.parentElement.parentElement===root);
+  let textStopped=false;
+  const textSeen=new Set<string>();
+  function inspectText(element:Element):void {
+   if(textStopped||!evidence.pageText)return;
+   const tag=element.tagName;
+   if(['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','IFRAME','INPUT','BUTTON','SELECT','TEXTAREA'].includes(tag)||tag==='TITLE'&&element!==documentTitle)return;
+   const role=attribute(element,'role');
+   const kind:HotelEntryPageText['kind']|null=element===documentTitle?'title':
+    ['H1','H2','H3'].includes(tag)?'heading':['alert','status'].includes(role??'')?'status':['P','DIV','SPAN'].includes(tag)?'leaf':null;
+   if(!kind||element.firstElementChild||kind!=='title'&&!visible(element)||!publicSupplement(element))return;
+   // Direct text nodes only: no body/container concatenation, HTML or values.
+   // A title is explicitly nonvisible document metadata, never a visible marker.
+   let raw='',nodes=0;
+   for(let node=element.firstChild;node;node=node.nextSibling){
+    if(++nodes>96)return;
+    if(node.nodeType!==3)continue;
+    const text=node.nodeValue??'';if(text.length>512-raw.length)return;raw+=text;
+   }
+   const text=clean(raw.replace(/\s+/g,' ').trim(),160);
+   if(!text||accountText.test(text)||privateProse.test(text))return;
+   const key=kind+'\n'+text;if(textSeen.has(key))return;
+   const row={kind,text};
+   if(evidence.pageText.length>=12||new TextEncoder().encode(JSON.stringify([...evidence.pageText,row])).byteLength>2048){textStopped=true;return;}
+   textSeen.add(key);evidence.pageText.push(row);
   }
   function label(element:Element,generic=false):string|null {
    for(const name of ['aria-label','placeholder','title']){
@@ -224,7 +291,7 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    }
    return null;
   }
-  if(diagnostics){
+  if(source==='hyatt'){
    // Count physical descendants of each walked node once, including ordinary
    // children and open-shadow children. Slots are not expanded and no subtree
    // traversal is introduced. These are structural counts, not public controls.
@@ -267,10 +334,10 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   }
   function inspectFrame(element:Element):void {
    const diagnose=(reason:HotelEntryDiagnostics['frames'][number]['reason'],declaredOrigin:string|null=null)=>{
-    if(diagnostics&&diagnostics.frames.length<8)diagnostics.frames.push({reason,origin:declaredOrigin});
+    if(diagnostics.frames.length<(source==='marriott'?4:8))diagnostics.frames.push({reason,origin:declaredOrigin});
    };
    if(!visible(element)){diagnose('hidden');return;}
-   if(!context(element).allowed){diagnose('private-context');return;}
+   if(!(source==='marriott'?publicSupplement(element):context(element).allowed)){diagnose('private-context');return;}
    // Read declarations only after public/visible gates. Neither the diagnostic
    // nor publicFrames proves a loaded origin or authorizes frame-content access.
    let kind:HotelEntryPublicFrame['kind'],path:string|null=null,declaredOrigin:string|null=null;
@@ -291,7 +358,7 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
     }
    }
    diagnose('public',declaredOrigin);
-   if((evidence.publicFrames?.length??0)>=8)return;
+   if(source!=='hyatt'||(evidence.publicFrames?.length??0)>=8)return;
    const publicLabel=(raw:string|null):string|null=>{const value=clean(raw);return value&&!accountText.test(value)?value:null;};
    (evidence.publicFrames??=[]).push({kind,path,id:publicLabel(attribute(element,'id')),title:publicLabel(attribute(element,'title')),visible:true});
   }
@@ -311,7 +378,8 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
     if(relevance==='search'&&firstUnknown>=0)evidence.controls.splice(firstUnknown,0,control);else evidence.controls.push(control);
     if(evidence.controls.length>40)evidence.controls.pop();
    }
-   if(source==='hyatt'&&tag==='IFRAME'&&((evidence.publicFrames?.length??0)<8||(diagnostics?.frames.length??0)<8))inspectFrame(element);
+   if(tag==='IFRAME'&&(source==='hyatt'?((evidence.publicFrames?.length??0)<8||diagnostics.frames.length<8):diagnostics.frames.length<4))inspectFrame(element);
+   if(source==='marriott')inspectText(element);
    // An accessible anchor can be both a widget descriptor and a public route.
    // Private or excluded control candidates already continued above.
    if(tag==='A'&&visible(element)){
@@ -365,7 +433,8 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   const bytes=()=>new TextEncoder().encode(JSON.stringify(evidence)).byteLength;
   while(bytes()>23*1024){
    // Supplemental diagnostics and frames are evicted before existing evidence.
-   if(evidence.diagnostics)delete evidence.diagnostics;
+   if(evidence.pageText){evidence.pageText.pop();if(!evidence.pageText.length)delete evidence.pageText;}
+   else if(evidence.diagnostics)delete evidence.diagnostics;
    else if(evidence.publicFrames?.length){evidence.publicFrames.pop();if(!evidence.publicFrames.length)delete evidence.publicFrames;}
    else if(links.length&&!links[links.length-1]!.search){links.pop();evidence.links.pop();}
    else if(evidence.scripts.length)evidence.scripts.pop();

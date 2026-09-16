@@ -17,5 +17,17 @@ try{
  console.log(`Marriott destination observation: ${result.outcome} at ${result.phase}.${diagnostic} Unverified browser context; not an account check or price quote.\nSanitized observation: ${file}`);
  if(result.outcome==='permission-required')console.error('Allow www.marriott.com: click the Personal Assistant — Hotels extension icon, then Allow Marriott. Repeat this command after Chrome grants site access.');
  if(result.evidence){const e=result.evidence;console.log(`Public booking structure: scope ${e.scopeStatus}; ${e.formControls.length} form controls; ${e.relationships.length} relationship attributes; ${e.catalogCount} referenced catalogs; ${e.candidates.length} candidate controls; ${e.options.length} catalog options. No query acceptance, selection, calendar, account or prices verified.`);if(!e.options.length)console.log('No exportable catalog options found; candidate controls are not verified destination suggestions.');}
+ if(result.failureContext){
+  const context=result.failureContext;console.log(`Same-page context: ${context.status}. Original failure preserved.`);
+  if(context.status==='captured'&&context.page){
+   console.log(`Public page state: ${context.page.state}.`);
+   const entry=context.page.evidence;
+   if(entry){
+    console.log(`Public controls: ${entry.controls.length}; elements: ${entry.layout?.totalElements??'unavailable'}; frames: ${entry.layout?.frames??'unavailable'}.`);
+    for(const row of entry.pageText??[])console.log(`Public ${row.kind}${row.kind==='title'?' (document metadata)':''}: ${row.text}`);
+    for(const frame of entry.diagnostics?.frames??[])console.log(`Frame declaration: ${frame.reason}; declared origin ${frame.origin??'unavailable'}.`);
+   }
+  }
+ }
  if(result.outcome!=='catalog'&&result.outcome!=='structure')process.exitCode=1;
 }catch(error){console.error(error instanceof HotelError?`${error.code}: ${error.message}`:'MARRIOTT_DESTINATION_FAILED: Check the fixed arguments and private output directory.');process.exitCode=1;}

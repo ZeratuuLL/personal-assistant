@@ -526,7 +526,7 @@ test('Marriott destination developer wrapper validates before I/O and holds the 
  try{await entered;await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'PROFILE_BUSY');}finally{release();}
  const result=await answer;assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','destination','close']);assert.equal(fs.existsSync(f.bindingFile),false);
  for(const stage of ['input-readiness','pre-fill-reacquisition','refocus','input-reacquisition'] as const){
-  events.length=0;host.marriottDestination=async request=>emptyMarriottDestination(request,'site-changed','destination',{stage,reason:'context-account'});
+  events.length=0;host.marriottDestination=async request=>({...emptyMarriottDestination(request,'site-changed','destination',{stage,reason:'context-account'}),failureContext:stage==='input-readiness'?{status:'read-failed',page:null}:null});
   const diagnosed=await observeMarriottDestination('marriott','target','Miami',selection,options);assert.deepEqual(diagnosed.diagnostic,{stage,reason:'context-account'});assert.equal(diagnosed.evidence,null);assert.deepEqual(events,['wait','close']);
  }
  events.length=0;host.marriottDestination=async request=>({...emptyMarriottDestination(request,'permission-required'),profile:'different'});
