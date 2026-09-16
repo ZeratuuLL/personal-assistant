@@ -3,9 +3,10 @@ import {discoveryAction,validDiscoveryRequest,discoveryMatchesRequest,type Hotel
 import {readHotelDevelopmentConnection,hasHotelConnection,hotelBrowserError} from './browser-connection.js';
 import {Sessions,validate} from './session.js';
 import {HotelError} from './errors.js';
-export async function discoverHotelEntry(source:string,profile:string,connectionSelection:{source:string;profile:string},options:{activeTabCheck?:boolean;sessions?:Sessions;signal?:AbortSignal;hostFactory?:typeof createHotelHost}={}):Promise<HotelDiscoveryResult>{
+export async function discoverHotelEntry(source:string,profile:string,connectionSelection:{source:string;profile:string},options:{activeTabCheck?:boolean;existingTabId?:number;sessions?:Sessions;signal?:AbortSignal;hostFactory?:typeof createHotelHost}={}):Promise<HotelDiscoveryResult>{
  if(process.env.HOTEL_DEV_OBSERVATION!=='1')throw new HotelError('INVALID_SEARCH','development-only');
- const request={source,profile,action:discoveryAction,step:options.activeTabCheck===true?'entry-activation-check':'entry'};
+ if(options.activeTabCheck===true&&options.existingTabId!==undefined)throw new HotelError('INVALID_SEARCH','hotel-entry-discovery-input');
+ const request={source,profile,action:discoveryAction,step:options.existingTabId!==undefined?'existing-entry':options.activeTabCheck===true?'entry-activation-check':'entry',...(options.existingTabId!==undefined?{tabId:options.existingTabId}:{})};
  if(!validDiscoveryRequest(request)||connectionSelection.source!=='hilton')throw new HotelError('INVALID_SEARCH','hotel-entry-discovery-input');
  validate(connectionSelection.source,connectionSelection.profile);
  const sessions=options.sessions??new Sessions(),controller=new AbortController(),interrupt=()=>controller.abort();

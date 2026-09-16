@@ -422,7 +422,7 @@ test('provider discovery uses the existing single slot and exact source/result s
  const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});
  const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');
  await rejected(host.run(check,signal()),'busy');
- const next=message(client);send(client,{...probe,version:10});const command=await next;
+ const next=message(client);send(client,{...probe,version:11});const command=await next;
  await rejected(host.run(check,signal()),'busy');await rejected(host.observe(observationRequest,signal()),'busy');
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:emptyDiscovery(request,'permission-required'),cleanupComplete:true});
  const received=await answer;assert.equal(received.outcome,'permission-required');assert.equal(received.context,'unverified-browser');assert.equal(received.evidence,null);
@@ -435,7 +435,7 @@ test('a discovery result cannot accept a bound account proof',testOptions,async 
  const {discoveryAction}=await import('../src/hotel/discovery-protocol.js');
  const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
  const request={source:'marriott' as const,profile:'synthetic',action:discoveryAction,step:'entry'} as const;
- const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const probe=await incoming;const next=message(client);send(client,{...probe,version:10});const command=await next;
+ const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});const probe=await incoming;const next=message(client);send(client,{...probe,version:11});const command=await next;
  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result:{...emptyDiscovery(request,'permission-required'),proof},cleanupComplete:true});
  await rejected(answer,'invalid-response');
 });
@@ -617,7 +617,7 @@ test('old v11 extension fails discovery negotiation before any provider command'
  const account=await command(host,client,check);send(client,result(account.command,checked));assert.deepEqual(await account.answer,checked);
 });
 test('discovery rejects malformed and unsupported negotiation without opening a tab',testOptions,async t=>{
- for(const invalid of [{version:1},{version:2},{version:3},{version:4},{version:5},{version:6},{version:7},{version:8},{version:9},{version:11},{version:10,extra:true},{type:'error',version:10}])await t.test(JSON.stringify(invalid),async child=>{
+ for(const invalid of [{version:1},{version:2},{version:3},{version:4},{version:5},{version:6},{version:7},{version:8},{version:9},{version:10},{version:12},{version:11,extra:true},{type:'error',version:11}])await t.test(JSON.stringify(invalid),async child=>{
   const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.discover(discoveryRequest,signal());void answer.catch(()=>{});
   const probe=await incoming;send(client,{...probe,...invalid});await rejected(answer,'update-required');
   await ping(client);
@@ -640,7 +640,7 @@ test('close cancels a pending discovery probe promptly',testOptions,async t=>{
 const staticRequest={source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v1'} as const;
 async function staticCommand(host:HotelHost,client:WebSocket,abortSignal=signal()){
  const incoming=message(client),answer=host.cacheAssets(staticRequest,abortSignal,4000);void answer.catch(()=>{});
- const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');const next=message(client);send(client,{...probe,version:10});return {command:await next,answer};
+ const probe=await incoming;assert.equal(probe.type,'hotel-discovery-version');const next=message(client);send(client,{...probe,version:11});return {command:await next,answer};
 }
 test('static cache result accepts bounded code larger than the old frame cap only in its own kind',testOptions,async t=>{
  const {staticCacheUrls,emptyStaticCache}=await import('../src/hotel/static-cache-protocol.js');
@@ -690,5 +690,25 @@ test('Hyatt active comparison negotiates support and preserves mode across the a
   if(missing)delete result.comparison;
   send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result,cleanupComplete:true});
   if(missing)await rejected(answer,'invalid-response');else{const received=await answer;assert.equal(received.outcome,'activation-unavailable');assert.equal(received.comparison,null);}
+ });
+});
+
+
+test('existing Marriott entry read preserves explicit target and provenance across authenticated delivery',testOptions,async t=>{
+ const {discoveryAction,discoveryRevision}=await import('../src/hotel/discovery-protocol.js');
+ const {emptyDiscovery}=await import('../src/hotel/discovery-flow.js');
+ for(const scenario of ['valid','missing-marker','wrong-marker','unexpected-marker','cleanup'] as const)await t.test(scenario,async child=>{
+  const {host,connect}=await fixture(child),client=await connect();
+  const request=scenario==='unexpected-marker'?{source:'marriott',profile:'synthetic',action:discoveryAction,step:'entry'} as const:{source:'marriott',profile:'synthetic',action:discoveryAction,step:'existing-entry',tabId:321} as const;
+  const incoming=message(client),answer=host.discover(request,signal(),2000);void answer.catch(()=>{});
+  const probe=await incoming;const next=message(client);send(client,{...probe,version:discoveryRevision});const command=await next;
+  assert.deepEqual(command.request,request);
+  const result:any=emptyDiscovery(request,'permission-required');
+  if(scenario==='missing-marker')delete result.inspection;
+  if(scenario==='wrong-marker')result.inspection=null;
+  if(scenario==='unexpected-marker')result.inspection='existing-tab';
+  send(client,{type:'hotel-result',id:command.id,source:request.source,profile:request.profile,result,cleanupComplete:scenario!=='cleanup'});
+  if(scenario==='valid')assert.equal((await answer).inspection,'existing-tab');
+  else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
  });
 });

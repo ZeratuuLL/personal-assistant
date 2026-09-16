@@ -548,3 +548,21 @@ test('Hyatt activation comparison is explicitly selected and rejects mode-confus
  host.discover=async request=>{const {comparison,...ordinary}=emptyDiscovery(request,'permission-required');return ordinary;};
  await denied(discoverHotelEntry('hyatt','fixture',{source,profile},opts),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
 });
+
+
+test('existing Marriott entry wrapper validates before I/O and rejects provenance confusion without account work',testOptions,async t=>{
+ const {discoverHotelEntry}=await import('../src/hotel-discovery.js');
+ const {emptyDiscovery}=await import('../../browser-extension/src/hotel/discovery-flow.js');
+ const f=await initialized(t),events:string[]=[],previous=process.env.HOTEL_DEV_OBSERVATION;
+ process.env.HOTEL_DEV_OBSERVATION='1';t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ const forbidden=async()=>{throw Error('No account, credential, price or other action');};
+ const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,observe:forbidden,cacheAssets:forbidden,marriottDestination:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},discover:async request=>{assert.equal(request.step,'existing-entry');assert.equal(request.tabId,321);events.push(request.step);return emptyDiscovery(request,'permission-required');}};
+ const opts={sessions:f.sessions,hostFactory:async()=>host,existingTabId:321};
+ const result=await discoverHotelEntry('marriott','fixture',{source,profile},opts);
+ assert.equal(result.inspection,'existing-tab');assert.deepEqual(events,['wait','existing-entry','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ events.length=0;
+ for(const changes of [{existingTabId:0},{existingTabId:1.5},{existingTabId:2147483648},{activeTabCheck:true}])await denied(discoverHotelEntry('marriott','fixture',{source,profile},{...opts,...changes}),'INVALID_SEARCH');
+ await denied(discoverHotelEntry('hyatt','fixture',{source,profile},opts),'INVALID_SEARCH');assert.deepEqual(events,[]);
+ host.discover=async request=>{const {inspection,...ordinary}=emptyDiscovery(request,'permission-required');return ordinary;};
+ await denied(discoverHotelEntry('marriott','fixture',{source,profile},opts),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+});

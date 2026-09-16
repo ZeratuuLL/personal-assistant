@@ -119,8 +119,8 @@ candidates under the existing caps. Low-priority complete records may be omitted
 to meet the byte limit; absence from these bounded samples does not prove absence
 from the page.
 
-The installed Hotels bundle must support discovery implementation revision 10
-(Hotels 0.1.29); the action and result schema remain v2. Legacy v1 callers keep
+The installed Hotels bundle must support discovery implementation revision 11
+(Hotels 0.1.30); the action and result schema remain v2. Legacy v1 callers keep
 the original homepage entry. See plan revision `3.6-hyatt-entry-parity-r1`. The host checks that support
 before opening a tab and returns an update error for older bundles. The global
 protocol 11 handshake and v1 discovery route remain available for existing callers;
@@ -302,3 +302,37 @@ The0.1.29 fresh consumer exercised this capture on the actual failed Marriott
 document:31 elements, no native/exported controls or public text, and one hidden
 frame. It still returned input-readiness/input-missing and no destination choices
 or prices. The hidden frame and small document do not establish a refusal or cause.
+
+
+### Read an existing Marriott tab
+
+For an explicitly requested development investigation, Hotels0.1.30 can inspect
+one already-open Marriott tab using its current numeric browser tab ID. Follow
+plan/spec3.12-marriott-existing-entry-r2. This is separate from creating a search
+tab and does not attach the inspected page to an account profile.
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
+  --source marriott --profile PROFILE \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE \
+  --tab-id TAB_ID
+```
+
+Supply the explicit ID from current browser inventory; there is no personal or
+active-tab default. The option is Marriott-only, cannot be combined with
+`--active-tab-check`, and is rejected before device access when malformed.
+The existing Hotels connection and Marriott site permission are required.
+
+The tool reads the current public evidence once under a stable original document
+and full-URL check, with a15-second overall limit. It does not create, navigate,
+activate, focus, close or claim ownership of the selected tab. It never chooses a
+replacement. Missing/changed/unavailable documents return a finite failure;
+there is no login or automatic retry. Its `inspection: existing-tab` marker shows
+which mode was requested, including on failure. No tab ID or URL is copied into
+the sanitized result. Other user/site activity can still change the page.
+
+Search controls show only that the reader can see a form in that current document;
+they neither identify a new entry URL nor authorize interaction with the user tab.
+No controls remains inconclusive about rendering or provider access. Make one
+planned read, record the result, and use concrete evidence for the next change.
+Ordinary hotel prices still use the normal hotel skill and search command.
