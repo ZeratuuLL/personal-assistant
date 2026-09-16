@@ -1,3 +1,4 @@
+import {marriottNativeSearchVersion,marriottNativeSearchLimit,validMarriottNativeSearchRequest,marriottNativeSearchMatchesRequest,type MarriottNativeSearchRequest,type MarriottNativeSearchResult} from './marriott-native-search-protocol.js';
 import {marriottStaticCacheVersion,staticCacheLimit,validStaticCacheRequest,staticCacheMatchesRequest,type HotelStaticCacheRequest,type HotelStaticCacheResult} from './static-cache-protocol.js';
 import {validHiltonRecoveryRequest,recoveryResultMatchesRequest,clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult,type HiltonRecoveryScope,type HiltonRecoveryProgress} from './recovery-protocol.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,priceResponseLimit,type HiltonPriceRequest,type HiltonPriceResult} from './price-protocol.js';
@@ -19,6 +20,7 @@ export interface HotelHost {
  run(request:HotelAccountRequest,signal:AbortSignal,timeout?:number,onProgress?:(event:HotelProgress)=>void):Promise<HotelAccountResult>;
  observe(request:HiltonObservationRequest,signal:AbortSignal,timeout?:number):Promise<HiltonObservationResult>;
  discover(request:HotelDiscoveryRequest,signal:AbortSignal,timeout?:number):Promise<HotelDiscoveryResult>;
+ marriottNativeSearch(request:MarriottNativeSearchRequest,signal:AbortSignal,timeout?:number):Promise<MarriottNativeSearchResult>;
  marriottDestination(request:MarriottDestinationRequest,signal:AbortSignal,timeout?:number):Promise<MarriottDestinationResult>;
  cacheAssets(request:HotelStaticCacheRequest,signal:AbortSignal,timeout?:number):Promise<HotelStaticCacheResult>;
  search(request:HiltonPriceRequest,signal:AbortSignal,timeout?:number):Promise<HiltonPriceResult>;
@@ -30,18 +32,20 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  if(!Number.isInteger(connection.port)||connection.port<1024||connection.port>65535||
   !/^[a-f0-9]{64}$/.test(connection.token)||!/^[a-p]{32}$/.test(connection.extensionId))throw new HotelHostError('invalid-response');
  let browser:WebSocket|undefined,closed=false,closing:Promise<void>|undefined;
- type BrowserResult=HotelStaticCacheResult|HotelAccountResult|HiltonObservationResult|HotelDiscoveryResult|HiltonPriceResult|HiltonRecoveryResult|MarriottDestinationResult;
+ type BrowserResult=MarriottNativeSearchResult|HotelStaticCacheResult|HotelAccountResult|HiltonObservationResult|HotelDiscoveryResult|HiltonPriceResult|HiltonRecoveryResult|MarriottDestinationResult;
  type PendingBase={id:string;cancelReason?:'cancelled'|'timeout';cancelTimer?:ReturnType<typeof setTimeout>;finish:(error?:HotelHostError,result?:BrowserResult)=>void;done:Promise<void>;renewDeadline:(ms:number)=>void};
- type Pending=PendingBase&({kind:'marriott-destination';request:MarriottDestinationRequest}|{kind:'static-cache';request:HotelStaticCacheRequest}|{kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest}|{kind:'recovery';request:HiltonRecoveryScope;progress?:(event:HiltonRecoveryProgress)=>void;verificationSeen:boolean});
+ type Pending=PendingBase&({kind:'marriott-native-search';request:MarriottNativeSearchRequest}|{kind:'marriott-destination';request:MarriottDestinationRequest}|{kind:'static-cache';request:HotelStaticCacheRequest}|{kind:'account';request:HotelAccountRequest;progress?:(event:HotelProgress)=>void}|{kind:'observation';request:HiltonObservationRequest}|{kind:'discovery';request:HotelDiscoveryRequest}|{kind:'prices';request:HiltonPriceRequest}|{kind:'recovery';request:HiltonRecoveryScope;progress?:(event:HiltonRecoveryProgress)=>void;verificationSeen:boolean});
  let pending:Pending|undefined;
  let discoverySupported=false;
  let discoveryProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
+ let nativeSearchProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
  let marriottProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
  let cacheProbe:{id:string;socket:WebSocket;finish:(reason?:HotelHostError['reason'])=>void}|undefined;
  const waiters=new Set<{resolve:()=>void;reject:(error:HotelHostError)=>void}>();
  const fail=(reason:HotelHostError['reason'])=>{
   const error=new HotelHostError(reason);pending?.finish(error);
   discoveryProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
+  nativeSearchProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
   marriottProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
   cacheProbe?.finish(reason==='cancelled'?'cancelled':'update-required');
   for(const waiter of [...waiters])waiter.reject(error);
@@ -80,12 +84,18 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
     for(const waiter of [...waiters])waiter.resolve();return;
    }
    if(browser!==ws)return;
+   if(pending?.kind==='marriott-native-search'&&frameBytes>marriottNativeSearchLimit){fail('invalid-response');ws.terminate();return;}
    if(pending?.kind==='marriott-destination'&&frameBytes>marriottDestinationLimit){fail('invalid-response');ws.terminate();return;}
    if(exactKeys(value,['type'])&&value.type==='ping'){ws.send(JSON.stringify({type:'pong'}));return;}
    if(discoveryProbe?.socket===ws&&value&&typeof value==='object'&&
       ((value as {id?:unknown}).id===discoveryProbe.id||(value as {type?:unknown}).type==='hotel-discovery-version')){
     const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-discovery-version'&&value.id===discoveryProbe.id&&value.version===discoveryRevision;
     discoveryProbe.finish(valid?undefined:'update-required');return;
+   }
+   if(nativeSearchProbe?.socket===ws&&value&&typeof value==='object'&&
+      ((value as {id?:unknown}).id===nativeSearchProbe.id||(value as {type?:unknown}).type==='hotel-marriott-native-search-version')){
+    const valid=exactKeys(value,['type','id','version'])&&value.type==='hotel-marriott-native-search-version'&&value.id===nativeSearchProbe.id&&value.version===marriottNativeSearchVersion;
+    nativeSearchProbe.finish(valid?undefined:'update-required');return;
    }
    if(marriottProbe?.socket===ws&&value&&typeof value==='object'&&
       ((value as {id?:unknown}).id===marriottProbe.id||(value as {type?:unknown}).type==='hotel-marriott-destination-version')){
@@ -111,7 +121,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    }
    if(!exactKeys(message,['type','id','source','profile','result','cleanupComplete'])||message.type!=='hotel-result'||
      message.source!==current.request.source||message.profile!==current.request.profile||
-     !(current.kind==='marriott-destination'?marriottDestinationMatchesRequest(message.result,current.request):current.kind==='static-cache'?staticCacheMatchesRequest(message.result,current.request):current.kind==='recovery'?recoveryResultMatchesRequest(message.result,current.request):current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):current.kind==='observation'?observationMatchesRequest(message.result,current.request):current.kind==='discovery'?discoveryMatchesRequest(message.result,current.request):priceResultMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
+     !(current.kind==='marriott-native-search'?marriottNativeSearchMatchesRequest(message.result,current.request):current.kind==='marriott-destination'?marriottDestinationMatchesRequest(message.result,current.request):current.kind==='static-cache'?staticCacheMatchesRequest(message.result,current.request):current.kind==='recovery'?recoveryResultMatchesRequest(message.result,current.request):current.kind==='account'?resultMatchesRequest(message.result as HotelAccountResult,current.request):current.kind==='observation'?observationMatchesRequest(message.result,current.request):current.kind==='discovery'?discoveryMatchesRequest(message.result,current.request):priceResultMatchesRequest(message.result,current.request))||typeof message.cleanupComplete!=='boolean'){
     current.finish(new HotelHostError('invalid-response'));ws.terminate();return;
    }
    if(!message.cleanupComplete){current.finish(new HotelHostError('cleanup-failed'));ws.terminate();return;}
@@ -135,16 +145,16 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  })();
  try{await new Promise<void>((resolve,reject)=>{listener.once('error',reject);listener.listen(connection.port,'127.0.0.1',()=>{listener.off('error',reject);resolve();});});}
  catch{await close();throw new HotelHostError('busy');}
- const run=(kind:'marriott-destination'|'static-cache'|'account'|'observation'|'discovery'|'prices'|'recovery',request:MarriottDestinationRequest|HotelStaticCacheRequest|HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
-   if(!(kind==='marriott-destination'?validMarriottDestinationRequest(request):kind==='static-cache'?validStaticCacheRequest(request):kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
+ const run=(kind:'marriott-native-search'|'marriott-destination'|'static-cache'|'account'|'observation'|'discovery'|'prices'|'recovery',request:MarriottNativeSearchRequest|MarriottDestinationRequest|HotelStaticCacheRequest|HotelAccountRequest|HiltonObservationRequest|HotelDiscoveryRequest|HiltonPriceRequest|HiltonRecoveryRequest,signal:AbortSignal,timeout?:number,onProgress?:((event:HotelProgress)=>void)|((event:HiltonRecoveryProgress)=>void))=>new Promise<BrowserResult>((resolve,reject)=>{
+   if(!(kind==='marriott-native-search'?validMarriottNativeSearchRequest(request):kind==='marriott-destination'?validMarriottDestinationRequest(request):kind==='static-cache'?validStaticCacheRequest(request):kind==='recovery'?validHiltonRecoveryRequest(request):kind==='account'?validHotelRequest(request):kind==='observation'?validObservationRequest(request):kind==='discovery'?validDiscoveryRequest(request):validHiltonPriceRequest(request))){reject(new HotelHostError('invalid-response'));return;}
    if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-   if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
+   if(pending||discoveryProbe||marriottProbe||cacheProbe||nativeSearchProbe){reject(new HotelHostError('busy'));return;}
    if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
    const id=randomBytes(16).toString('hex');let finishDone!:()=>void;
    const done=new Promise<void>(r=>{finishDone=r;});
    const abort=()=>cancel('cancelled');
-   let timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='static-cache'?75000:kind==='recovery'?(request as HiltonRecoveryRequest).automaticTimeoutMs:kind==='prices'?255000:kind==='discovery'||kind==='marriott-destination'?60000:kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
-   const current:Pending={id,done,renewDeadline:ms=>{clearTimeout(timer);timer=setTimeout(()=>cancel('timeout'),ms);},...(kind==='marriott-destination'?{kind,request:request as MarriottDestinationRequest}:kind==='static-cache'?{kind,request:request as HotelStaticCacheRequest}:kind==='recovery'?{kind,request:{source:'hilton' as const,profile:request.profile,expected:{...(request as HiltonRecoveryRequest).expected}},progress:onProgress as ((event:HiltonRecoveryProgress)=>void)|undefined,verificationSeen:false}:kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress as ((event:HotelProgress)=>void)|undefined}:kind==='observation'?{kind,request:request as HiltonObservationRequest}:kind==='discovery'?{kind,request:request as HotelDiscoveryRequest}:{kind,request:request as HiltonPriceRequest}),finish:(error,result)=>{
+   let timer=setTimeout(()=>cancel('timeout'),timeout??(kind==='static-cache'?75000:kind==='recovery'?(request as HiltonRecoveryRequest).automaticTimeoutMs:kind==='prices'?255000:kind==='marriott-native-search'?75000:kind==='discovery'||kind==='marriott-destination'?60000:kind==='observation'?135000:request.action==='check'?45000:15*60000+15000));
+   const current:Pending={id,done,renewDeadline:ms=>{clearTimeout(timer);timer=setTimeout(()=>cancel('timeout'),ms);},...(kind==='marriott-native-search'?{kind,request:request as MarriottNativeSearchRequest}:kind==='marriott-destination'?{kind,request:request as MarriottDestinationRequest}:kind==='static-cache'?{kind,request:request as HotelStaticCacheRequest}:kind==='recovery'?{kind,request:{source:'hilton' as const,profile:request.profile,expected:{...(request as HiltonRecoveryRequest).expected}},progress:onProgress as ((event:HiltonRecoveryProgress)=>void)|undefined,verificationSeen:false}:kind==='account'?{kind,request:request as HotelAccountRequest,progress:onProgress as ((event:HotelProgress)=>void)|undefined}:kind==='observation'?{kind,request:request as HiltonObservationRequest}:kind==='discovery'?{kind,request:request as HotelDiscoveryRequest}:{kind,request:request as HiltonPriceRequest}),finish:(error,result)=>{
     if(pending!==current)return;
     pending=undefined;clearTimeout(timer);clearTimeout(current.cancelTimer);signal.removeEventListener('abort',abort);
     finishDone();if(error)reject(error);else resolve(result!);
@@ -157,7 +167,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  // unknown messages, so failure returns an update instruction without a tab.
  const ensureDiscovery=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-  if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe||nativeSearchProbe){reject(new HotelHostError('busy'));return;}
   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
   if(discoverySupported){resolve();return;}
   const socket=browser,id=randomBytes(16).toString('hex');
@@ -176,7 +186,7 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
  // earlier discovery or destination answers cannot authorize this action.
  const ensureMarriottDestination=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-  if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe||nativeSearchProbe){reject(new HotelHostError('busy'));return;}
   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
   const socket=browser,id=randomBytes(16).toString('hex');
   const abort=()=>probe.finish('cancelled'),timer=setTimeout(()=>probe.finish('update-required'),3000);
@@ -189,10 +199,25 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
   try{socket.send(JSON.stringify({type:'hotel-marriott-destination-version',id}),error=>{if(error)probe.finish('update-required');});}
   catch{probe.finish('update-required');}
  });
+ const ensureMarriottNativeSearch=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
+  if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe||nativeSearchProbe){reject(new HotelHostError('busy'));return;}
+  if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
+  const socket=browser,id=randomBytes(16).toString('hex');
+  const abort=()=>probe.finish('cancelled'),timer=setTimeout(()=>probe.finish('update-required'),3000);
+  const probe={id,socket,finish:(reason?:HotelHostError['reason'])=>{
+   if(nativeSearchProbe!==probe)return;
+   nativeSearchProbe=undefined;clearTimeout(timer);signal.removeEventListener('abort',abort);
+   if(reason)reject(new HotelHostError(reason));else resolve();
+  }};
+  nativeSearchProbe=probe;signal.addEventListener('abort',abort,{once:true});
+  try{socket.send(JSON.stringify({type:'hotel-marriott-native-search-version',id}),error=>{if(error)probe.finish('update-required');});}
+  catch{probe.finish('update-required');}
+ });
  // A distinct per-operation probe rejects pre-0.1.31 bundles before tab creation.
  const ensureMarriottStaticCache=(signal:AbortSignal)=>new Promise<void>((resolve,reject)=>{
   if(signal.aborted||closed||closing){reject(new HotelHostError('cancelled'));return;}
-  if(pending||discoveryProbe||marriottProbe||cacheProbe){reject(new HotelHostError('busy'));return;}
+  if(pending||discoveryProbe||marriottProbe||cacheProbe||nativeSearchProbe){reject(new HotelHostError('busy'));return;}
   if(browser?.readyState!==WebSocket.OPEN){reject(new HotelHostError('connection-required'));return;}
   const socket=browser,id=randomBytes(16).toString('hex');
   const abort=()=>probe.finish('cancelled'),timer=setTimeout(()=>probe.finish('update-required'),3000);
@@ -233,6 +258,11 @@ export async function createHotelHost(connection:Pick<Connection,'port'|'token'|
    if(!validDiscoveryRequest(request))throw new HotelHostError('invalid-response');
    await ensureDiscovery(signal);
    return run('discovery',request,signal,timeout) as Promise<HotelDiscoveryResult>;
+  },
+  marriottNativeSearch:async(request,signal,timeout)=>{
+   if(!validMarriottNativeSearchRequest(request))throw new HotelHostError('invalid-response');
+   await ensureMarriottNativeSearch(signal);
+   return run('marriott-native-search',request,signal,timeout) as Promise<MarriottNativeSearchResult>;
   },
   marriottDestination:async(request,signal,timeout)=>{
    if(!validMarriottDestinationRequest(request))throw new HotelHostError('invalid-response');

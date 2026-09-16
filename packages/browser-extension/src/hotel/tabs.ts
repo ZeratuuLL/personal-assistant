@@ -1,3 +1,4 @@
+import {validMarriottNativeSearchPageResult,type MarriottNativeSearchPageResult} from './marriott-native-search-protocol.js';
 import {hotelStaticCachePage,type HotelStaticCachePageResult} from './static-cache-page.js';
 import {staticCacheConfigurations} from './static-cache-protocol.js';
 import {hotelDiscoveryPage as hotelDiscoveryPageV1,type HotelEntryPageResult as LegacyEntryPageResult} from './discovery-page-v1.js';
@@ -260,7 +261,7 @@ export class HotelTabs {
  async observeMarriottDestination(id:number,pin:{documentId:string;href:string},destination:string,deadline:number):Promise<MarriottDestinationPageResult>{
   await this.marriottDestinationDocument(id,pin,'pre-fill-pin');this.check();
   let reads:{result?:MarriottDestinationPageResult;documentId?:string}[];
-  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage,args:[destination,pin.href,deadline]}),Math.min(22000,deadline-Date.now()),this.signal);}
+  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage as (destination:string,href:string,deadline:number)=>Promise<MarriottDestinationPageResult>,args:[destination,pin.href,deadline]}),Math.min(22000,deadline-Date.now()),this.signal);}
   catch(error){if(error instanceof HotelFlowError)throw error;throw new MarriottDestinationFlowError({stage:'page-execution',reason:'script-failed'});}
   this.check();
   if(reads.length!==1||!reads[0]?.documentId)throw new MarriottDestinationFlowError({stage:'page-execution',reason:'document-unavailable'});
@@ -268,6 +269,22 @@ export class HotelTabs {
   if(!validMarriottDestinationPageResult(reads[0].result))throw new MarriottDestinationFlowError({stage:'result-validation',reason:'page-result-invalid'});
   if(['site-changed','access-denied','challenge','rate-limited'].includes(reads[0].result.outcome)&&reads[0].result.evidence===null)return reads[0].result;
   await this.marriottDestinationDocument(id,pin,'final-pin');return reads[0].result;
+ }
+ // Finite modes share the existing serialized privacy kernel. The submit
+ // caller completes its original-document preflight before issuing this method.
+ async marriottNativePage(id:number,pin:{documentId:string;href:string},destination:string,label:string,deadline:number,mode:'select'|'submit'):Promise<MarriottNativeSearchPageResult|null>{
+  this.check();if(this.entrySource!=='marriott'||!this.owned.has(id))throw new HotelFlowError('site-changed');
+  if(mode==='select')await this.marriottDestinationDocument(id,pin,'pre-fill-pin');
+  let reads:{result?:MarriottNativeSearchPageResult;documentId?:string}[];
+  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage,args:[destination,pin.href,deadline,mode,label]}),Math.min(mode==='select'?24000:4000,deadline-Date.now()),this.signal);}
+  catch(error){if(error instanceof HotelFlowError&&error.reason==='cancelled')throw error;if(mode==='submit')return null;throw new MarriottDestinationFlowError({stage:'page-execution',reason:'script-failed'});}
+  this.check();
+  // A missing acknowledgement says zero or one click, never that navigation
+  // happened or that a second click is safe. Malformed replies fail strictly.
+  if(mode==='submit'&&(reads.length===0||reads.length===1&&reads[0]?.result===undefined))return null;
+  if(reads.length!==1||reads[0]?.documentId!==pin.documentId||!validMarriottNativeSearchPageResult(reads[0]?.result,mode))throw new MarriottDestinationFlowError({stage:'result-validation',reason:'page-result-invalid'});
+  if(mode==='select')await this.marriottDestinationDocument(id,pin,'final-pin');
+  return reads[0]!.result!;
  }
  async marriottFailureContext(id:number,pin:{documentId:string;href:string},deadline:number):Promise<MarriottDestinationFailureContext>{
   const pinChanged={},empty=(status:Exclude<MarriottDestinationFailureContext['status'],'captured'>):MarriottDestinationFailureContext=>({status,page:null});

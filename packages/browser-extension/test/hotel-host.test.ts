@@ -754,3 +754,48 @@ test('destination and Marriott cache capability probes reject each other as busy
   abort.abort();await rejected(answer,'cancelled');await ping(client);
  }
 });
+
+const nativeSearchRequest={source:'marriott',profile:'synthetic',action:'dev-marriott-native-search-v1',destination:'Miami',optionLabel:'MiamiFL, USA'} as const;
+test('native Marriott capability is fresh and independent with authenticated scoped result correlation',testOptions,async t=>{
+ const {emptyMarriottNativeSearch}=await import('../src/hotel/marriott-native-search-protocol.js');
+ const {host,connect}=await fixture(t),client=await connect(),ids=new Set<string>();
+ for(let i=0;i<2;i++){
+  const incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,signal());void answer.catch(()=>{});
+  const probe=await incoming;assert.equal(probe.type,'hotel-marriott-native-search-version');assert.equal(ids.has(String(probe.id)),false);ids.add(String(probe.id));
+  const next=message(client);send(client,{...probe,version:1});const sent=await next;assert.equal(sent.type,'hotel-command');assert.deepEqual(sent.request,nativeSearchRequest);
+  const result=emptyMarriottNativeSearch(nativeSearchRequest,'permission-required');send(client,{type:'hotel-result',id:sent.id,source:'marriott',profile:'synthetic',result,cleanupComplete:true});assert.deepEqual(await answer,result);
+ }
+});
+test('native Marriott pending probe blocks every entry and every other pending probe blocks native search',testOptions,async t=>{
+ const {host,connect}=await fixture(t),client=await connect(),abort=new AbortController(),incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,abort.signal);void answer.catch(()=>{});await incoming;
+ const price:import('../src/hotel/price-protocol.js').HiltonPriceRequest={source:'hilton',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami',checkIn:'2027-01-02',checkOut:'2027-01-04',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
+ for(const attempt of [()=>host.run(check,signal()),()=>host.observe(observationRequest,signal()),()=>host.recover(recoveryRequest(),signal()),()=>host.search(price,signal()),()=>host.discover(discoveryRequest,signal()),()=>host.cacheAssets(staticRequest,signal()),()=>host.cacheAssets(marriottCacheRequest,signal()),()=>host.marriottDestination(destinationRequest,signal()),()=>host.marriottNativeSearch(nativeSearchRequest,signal())])await rejected(attempt(),'busy');
+ abort.abort();await rejected(answer,'cancelled');
+ for(const first of ['destination','cache','discovery'] as const){
+  const controller=new AbortController(),next=message(client),pending=first==='destination'?host.marriottDestination(destinationRequest,controller.signal):first==='cache'?host.cacheAssets(marriottCacheRequest,controller.signal):host.discover(discoveryRequest,controller.signal);void pending.catch(()=>{});await next;
+  await rejected(host.marriottNativeSearch(nativeSearchRequest,signal()),'busy');controller.abort();await rejected(pending,'cancelled');await ping(client);
+ }
+});
+test('native capability rejects old, stale, malformed or disconnected replies before commands',async t=>{
+ for(const changes of [{version:0},{version:2},{version:6},{id:'0'.repeat(32),version:1},{version:1,extra:'private'}])await t.test(JSON.stringify(changes),testOptions,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,signal());void answer.catch(()=>{});const probe=await incoming;send(client,{...probe,...changes});await rejected(answer,'update-required');await ping(client);
+ });
+ await t.test('old bundle ignores native capability',testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,signal());void answer.catch(()=>{});await incoming;await rejected(answer,'update-required');await ping(client);});
+ await t.test('socket disconnect invalidates probe',testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,signal());void answer.catch(()=>{});await incoming;client.terminate();await rejected(answer,'update-required');});
+});
+test('native request validation precedes probe and result validation enforces exact context/cleanup',async t=>{
+ const {emptyMarriottNativeSearch}=await import('../src/hotel/marriott-native-search-protocol.js');
+ for(const kind of ['invalid-input','wrong-label','authenticated','extra-controls','cleanup'] as const)await t.test(kind,testOptions,async child=>{
+  const {host,connect}=await fixture(child),client=await connect();
+  if(kind==='invalid-input'){await rejected(host.marriottNativeSearch({...nativeSearchRequest,url:'https://www.marriott.com/search'} as never,signal()),'invalid-response');await ping(client);return;}
+  const incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,signal());void answer.catch(()=>{});const probe=await incoming,next=message(client);send(client,{...probe,version:1});const sent=await next;
+  const result:any=emptyMarriottNativeSearch(nativeSearchRequest,'permission-required');if(kind==='wrong-label')result.optionLabel='Orlando';if(kind==='authenticated')result.context='authenticated';if(kind==='extra-controls')result.controls=[{value:'private'}];
+  send(client,{type:'hotel-result',id:sent.id,source:'marriott',profile:'synthetic',result,cleanupComplete:kind!=='cleanup'});await rejected(answer,kind==='cleanup'?'cleanup-failed':'invalid-response');
+ });
+});
+test('native in-flight cancellation waits for correlated owned cleanup and excludes another command',testOptions,async t=>{
+ const {emptyMarriottNativeSearch}=await import('../src/hotel/marriott-native-search-protocol.js');
+ const {host,connect}=await fixture(t),client=await connect(),abort=new AbortController(),incoming=message(client),answer=host.marriottNativeSearch(nativeSearchRequest,abort.signal);void answer.catch(()=>{});const probe=await incoming,next=message(client);send(client,{...probe,version:1});const sent=await next;
+ await rejected(host.marriottDestination(destinationRequest,signal()),'busy');await rejected(host.marriottNativeSearch(nativeSearchRequest,signal()),'busy');
+ const cancellation=message(client);abort.abort();assert.deepEqual(await cancellation,{type:'hotel-cancel',id:sent.id});send(client,{type:'hotel-result',id:sent.id,source:'marriott',profile:'synthetic',result:emptyMarriottNativeSearch(nativeSearchRequest,'cancelled'),cleanupComplete:true});await rejected(answer,'cancelled');await ping(client);
+});

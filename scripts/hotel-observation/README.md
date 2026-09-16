@@ -383,3 +383,49 @@ cookies, response headers or hotel prices are exported. Read the code as evidenc
 do not execute it. Cached code retrieval does not establish a native search
 contract or dated hotel-price acceptance. Make one planned call; missing code is
 a research gap, not permission to retry the previously refused anonymous fetch.
+
+
+## Marriott public native search
+
+Plan/spec `docs/plans/marriott-native-search.md` revision
+`3.15-marriott-native-search-r3` adds a fixed operation in Hotels0.1.33 with
+independent native-search capability1. For an explicitly requested developer
+investigation, use the existing installed Hotels connection and Marriott site
+permission:
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-native-search.mts \
+  --source marriott --profile PROFILE \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE \
+  --destination Miami --option-label 'MiamiFL, USA'
+```
+
+Supply the exact public option label from a current destination observation.
+Labels are matched exactly within one freshly acquired declared catalog; runtime
+option IDs are never caller inputs. Both source/profile pairs are explicit.
+Unknown or old capabilities return an extension update instruction before tabs.
+
+One owned inactive homepage tab receives a single destination fill and at most
+one exact option click. Only a verified normalized comparison of that own-filled
+public field permits one Find Hotels submission, with fresh privacy, public
+form-action and original-document guards. Selection or submission is never
+retried. Website default dates and occupancy are development evidence; this does
+not apply or verify the user's requested stay. The operation takes at most
+60seconds plus bounded owned-tab cleanup, with up to8seconds for post-submit
+observation.
+
+The private temporary JSON records selection verification, submission
+acknowledgement and observed navigation separately. An unconfirmed submission
+means zero or one click may have occurred. Its subsequent navigation does not
+prove the click caused it. A settled same-origin result exports only a bounded
+public pathname and parameter names/typed safe values. Opaque values and private
+keys are omitted. A URL contract does not prove query acceptance or prices.
+No permitted dates means date values are unavailable in this bounded projection;
+it does not establish that dates are absent from the URL.
+
+An unresolved selection or retained form returns only bounded public control
+descriptors from the existing collector. Result-page text, links, scripts, prices
+and account payloads are discarded. Off-origin/private routes, challenges,
+refusals, changed documents and cleanup failures return finite failures.
+Automatic authentication and calendar/guest manipulation are outside this
+operation. Live acceptance remains separate from local regression fixtures.
