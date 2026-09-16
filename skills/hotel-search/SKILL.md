@@ -263,9 +263,13 @@ booking flow; missing controls alone do not justify another login or password at
 For an explicitly requested developer investigation, use the documented
 [hotel observation tools](../../scripts/hotel-observation/README.md), including the
 Marriott destination command and Hyatt entry reader. These report diagnostic
-evidence, not hotel prices. Their current contract is in
-[the multi-hotel plan](../../docs/plans/multi-hotel-search.md), including revision
-3.11-marriott-same-document-failure-context-r3. Ordinary hotel questions continue
+evidence, not hotel prices. Their current contracts are in
+[the multi-hotel plan](../../docs/plans/multi-hotel-search.md) and
+[Marriott visible choices](../../docs/plans/marriott-visible-choices.md) revision
+3.14-marriott-visible-choices-r2 (Hotels0.1.32, operation6). This adds newly
+eligible public document choices before declared catalog/form candidates, with
+a relation-free pre-fill baseline and deduplication. Empty candidates remain
+inconclusive. Ordinary hotel questions continue
 through `npm run hotel --` and its supported-provider responses.
 
 `PRICING_UNAVAILABLE` means rate retrieval is unfinished in this checkout. Report

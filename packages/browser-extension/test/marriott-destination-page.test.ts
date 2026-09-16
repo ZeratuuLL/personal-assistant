@@ -51,9 +51,9 @@ function fixture(html=input+catalog()){
  const context=dom.getInternalVMContext();
  const fn=vm.runInContext('('+serialized+')',context) as typeof marriottDestinationPage;
  return {w,events,setTargets,dispatches,elapsed:()=>now-1000,nativeValue:(element:Element)=>value.get!.call(element),
-  run:async(destination='Miami')=>{
+  run:async(destination='Miami',operationDeadline=45000)=>{
    try{
-    const result=JSON.parse(JSON.stringify(await fn(destination,w.location.href,45000))) as MarriottDestinationPageResult;
+    const result=JSON.parse(JSON.stringify(await fn(destination,w.location.href,operationDeadline))) as MarriottDestinationPageResult;
     assert.ok(validMarriottDestinationPageResult(result));
     assert.equal(events.click,0);assert.equal(events.submit,0);assert.ok(events.set<=1);assert.ok(events.focus<=2);assert.ok(events.input<=1);assert.equal(events.change,0);
     assert.ok(dispatches.filter(event=>event.type==='input').length<=1);assert.equal(dispatches.filter(event=>event.type==='change').length,0);
@@ -375,7 +375,7 @@ test('a bounded Find Hotels ancestor exports actual public controls and idless g
  ]);
  const candidates=result.evidence!.candidates;assert.equal(candidates.length,4);assert.equal(candidates.some(row=>['Destination','date-picker','Find Hotels'].includes(row.label)),false);
  assert.deepEqual(candidates.find(row=>row.label==='Miami Hotels'),{tag:'a',role:null,id:null,label:'Miami Hotels',affordance:'link',relation:'scope-descendant',appeared:false});
- assert.deepEqual(candidates.find(row=>row.label==='Miami, Florida'),{tag:'div',role:'option',id:null,label:'Miami, Florida',affordance:'option',relation:'scope-descendant',appeared:true});
+ assert.deepEqual(candidates.find(row=>row.label==='Miami, Florida'),{tag:'div',role:'option',id:null,label:'Miami, Florida',affordance:'option',relation:'document-appeared',appeared:true});
  assert.equal(candidates.find(row=>row.label==='Accordion')?.affordance,'button');assert.equal(f.elapsed(),10000);assert.equal(f.events.click,0);
 });
 
@@ -429,4 +429,125 @@ test('candidate appearance compares bounded descriptors and caps do not turn mar
  const result=await f.run();assert.equal(result.outcome,'structure');assert.deepEqual(result.evidence?.options,[]);assert.equal(result.evidence?.candidates.length,12);
  assert.equal(result.evidence?.candidates.find(row=>row.label==='Public destination 0')?.appeared,false);
  assert.equal(result.evidence?.candidates.find(row=>row.label==='New public destination')?.appeared,true);
+});
+
+
+test('document-appeared choices include a late public portal outside both form and mismatched ARIA scope',async()=>{
+ const f=fixture('<section><input name="input-text-Destination" aria-controls="locations"><button>Find Hotels</button></section><div id="locations" role="menu"></div>');
+ f.w.document.querySelector('input')!.addEventListener('input',()=>f.w.setTimeout(()=>{
+  f.w.document.body.insertAdjacentHTML('beforeend','<aside><div role="option">Miami, Florida</div></aside>');
+ },750));
+ const result=await f.run();assert.equal(result.outcome,'structure');assert.equal(result.evidence?.scopeStatus,'captured');
+ assert.deepEqual(result.evidence?.relationships,[{owner:'input',attribute:'aria-controls',status:'mismatched',ids:['locations']}]);
+ assert.deepEqual(result.evidence?.options,[]);
+ assert.deepEqual(result.evidence?.candidates,[{tag:'div',role:'option',id:null,label:'Miami, Florida',affordance:'option',relation:'document-appeared',appeared:true}]);
+ assert.equal(f.elapsed(),10000);assert.deepEqual(f.events,{input:1,change:0,focus:1,set:1,click:0,submit:0});
+});
+
+test('late visibility and eligibility use fresh caches and a document baseline even with unresolved form scope',async()=>{
+ const f=fixture('<input name="input-text-Destination"><aside hidden><div role="option">Miami</div></aside><button disabled>Choose Miami</button>');
+ f.w.document.querySelector('input')!.addEventListener('input',()=>f.w.setTimeout(()=>{
+  f.w.document.querySelector('aside')!.removeAttribute('hidden');f.w.document.querySelector('button')!.removeAttribute('disabled');
+ },1000));
+ const result=await f.run();assert.equal(result.evidence?.scopeStatus,'unresolved');assert.deepEqual(result.evidence?.formControls,[]);
+ assert.deepEqual(result.evidence?.candidates.map(row=>[row.label,row.relation,row.appeared]),[['Miami','document-appeared',true],['Choose Miami','document-appeared',true]]);
+});
+
+test('baseline includes descriptors beyond twelve output rows and outside recognized containers',async()=>{
+ const links=Array.from({length:30},(_,i)=>`<a href="/place">Public place ${i}</a>`).join('');
+ const f=fixture('<input name="input-text-Destination"><aside>'+links+'</aside>');
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  // Only container membership and href change; neither is descriptor identity.
+  const last=f.w.document.querySelectorAll('a')[29]!;
+  last.setAttribute('href','/other');
+  f.w.document.body.insertAdjacentHTML('beforeend','<section><button>Find Hotels</button></section>');
+  const section=f.w.document.querySelector('section')!;section.prepend(f.w.document.querySelector('input')!);section.append(last);
+ });
+ const result=await f.run();assert.equal(result.evidence?.scopeStatus,'captured');
+ assert.deepEqual(result.evidence?.candidates.map(row=>[row.label,row.relation,row.appeared]),[['Find Hotels','document-appeared',true],['Public place 29','scope-descendant',false]]);
+});
+
+test('moving a pre-fill scope descriptor into an ARIA catalog does not manufacture novelty',async()=>{
+ const f=fixture('<section><input name="input-text-Destination"><button>Find Hotels</button><div role="option" id="public-place">Miami</div></section>'+catalog(''));
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  f.w.document.querySelector('ul')!.append(f.w.document.querySelector('[role="option"]')!);
+  f.w.document.querySelector('input')!.setAttribute('aria-controls','locations');
+ });
+ const result=await f.run();assert.equal(result.outcome,'catalog');
+ assert.deepEqual(result.evidence?.options,[{id:'public-place',label:'Miami'}]);
+ assert.deepEqual(result.evidence?.candidates,[{tag:'div',role:'option',id:'public-place',label:'Miami',affordance:'option',relation:'aria-target',appeared:false}]);
+});
+
+test('document choices rank before existing ARIA and scope rows under one cap, preserving independent options',async()=>{
+ const old=Array.from({length:15},(_,i)=>`<li role="option" id="old-${i}">Old public place ${i}</li>`).join('');
+ const f=fixture('<section>'+input+'<button>Find Hotels</button><a href="/place">Scope public place</a></section>'+catalog(old));
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  f.w.document.body.insertAdjacentHTML('beforeend',Array.from({length:13},(_,i)=>`<div role="option">New public place ${i}</div>`).join(''));
+ });
+ const result=await f.run();assert.equal(result.outcome,'catalog');assert.equal(result.evidence?.options.length,12);assert.equal(result.evidence?.formControls.length,2);
+ assert.deepEqual(result.evidence?.candidates.map(row=>row.label),Array.from({length:12},(_,i)=>`New public place ${i}`));
+ assert.ok(result.evidence?.candidates.every(row=>row.relation==='document-appeared'&&row.appeared));
+});
+
+test('new and existing descriptors deduplicate across elements and relations while ARIA precedes scope',async()=>{
+ const f=fixture('<section>'+input+'<button>Find Hotels</button><a href="/place">Scope public place</a><div role="option">Existing Miami</div></section>'+catalog('<div role="option">Existing Miami</div>'));
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  f.w.document.querySelector('ul')!.insertAdjacentHTML('beforeend','<div role="option">New Miami</div>');
+  f.w.document.querySelector('section')!.insertAdjacentHTML('beforeend','<div role="option">New Miami</div>');
+ });
+ const result=await f.run();assert.deepEqual(result.evidence?.options,[]);
+ assert.deepEqual(result.evidence?.candidates.map(row=>[row.label,row.relation,row.appeared]),[['New Miami','document-appeared',true],['Existing Miami','aria-target',false],['Scope public place','scope-descendant',false]]);
+});
+
+test('a 2048-key baseline is complete and overflow fails before focus or fill rather than truncating',async()=>{
+ const links=(count:number)=>Array.from({length:count},(_,i)=>`<a href="/place">Public place ${i}</a>`).join('');
+ const exact=fixture('<input name="input-text-Destination">'+links(2048));
+ // A short operation deadline exercises one complete post-fill snapshot;
+ // the baseline boundary does not need forty repeated equivalent scans.
+ const result=await exact.run('Miami',1001);assert.equal(result.outcome,'structure');assert.deepEqual(result.evidence?.candidates,[]);assert.equal(exact.events.set,1);
+ const overflow=fixture('<input name="input-text-Destination">'+links(2049));
+ const failed=await overflow.run();assert.equal(failed.outcome,'site-changed');assert.equal(failed.evidence,null);assert.deepEqual(failed.diagnostic,{stage:'catalog-read',reason:'baseline-limit'});
+ assert.deepEqual(overflow.events,{input:0,change:0,focus:0,set:0,click:0,submit:0});
+ const duplicates=fixture('<input name="input-text-Destination">'+'<a href="/place">Same public place</a>'.repeat(2049));
+ assert.equal((await duplicates.run('Miami',1001)).outcome,'structure');assert.equal(duplicates.events.set,1);
+});
+
+test('new document descriptors retain private/history/auth/footer exclusions and never export values or hrefs',async()=>{
+ const f=fixture('<input name="input-text-Destination">');
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  f.w.document.body.insertAdjacentHTML('beforeend',[
+   '<section id="account-panel"><button>Protected place</button></section>',
+   '<section class="recent-searches"><div role="option">Past place</div></section>',
+   '<section aria-label="Saved places"><a href="/private">Stored place</a></section>',
+   '<form><input type="password" value="PRIVATE_PASSWORD"><button>Secret place</button></form>',
+   '<footer><button>Footer place</button></footer>',
+   '<button aria-label="person@example.com">Unsafe place</button>',
+   '<button hidden>Hidden place</button>',
+   '<a href="/private-path">Public Miami</a>',
+   '<input type="button" aria-label="Choose Miami" value="PRIVATE_VALUE">',
+  ].join(''));
+ });
+ const result=await f.run();assert.deepEqual(result.evidence?.candidates.map(row=>row.label),['Public Miami','Choose Miami']);
+ assert.ok(result.evidence?.candidates.every(row=>row.relation==='document-appeared'&&row.appeared));
+ assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private-path|person@example|Protected place|Past place|Stored place|Secret place|Footer place|Unsafe place|Hidden place/);
+});
+
+
+test('new document choices preserve containing-catalog privacy without excluding unrelated public choices',async()=>{
+ for(const sensitive of ['<input type="password" value="PRIVATE_VALUE">','<input type="email">','<input autocomplete="cc-number">']){
+  const f=fixture('<main><input name="input-text-Destination"><input type="email"></main>');
+  f.w.document.querySelector('input')!.addEventListener('input',()=>{
+   f.w.document.querySelector('main')!.insertAdjacentHTML('beforeend','<div role="listbox">'+sensitive+'<div role="option">Protected Miami</div></div><div role="option">Public Miami</div>');
+  });
+  const result=await f.run();assert.deepEqual(result.evidence?.candidates.map(row=>row.label),['Public Miami']);
+  assert.equal(result.evidence?.candidates[0]?.relation,'document-appeared');assert.doesNotMatch(JSON.stringify(result),/Protected Miami|PRIVATE_VALUE/);
+ }
+ // Give native datalist descendants rectangles to verify privacy independently
+ // of the normal no-geometry datalist guard used by this fixture.
+ const f=fixture('<input name="input-text-Destination">');
+ Object.defineProperty(f.w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});
+ f.w.document.querySelector('input')!.addEventListener('input',()=>{
+  f.w.document.body.insertAdjacentHTML('beforeend','<datalist><input type="password"><option>Protected Miami</option></datalist><div role="option">Public Miami</div>');
+ });
+ const result=await f.run();assert.deepEqual(result.evidence?.candidates.map(row=>row.label),['Public Miami']);
 });

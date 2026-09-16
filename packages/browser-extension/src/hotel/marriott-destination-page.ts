@@ -141,14 +141,40 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   return {input:undefined,reason:invalid??unavailable,terminal:invalid!==null};
  }
  const enabled=(element:Element)=>!element.matches(':disabled')&&!element.hasAttribute('readonly')&&attr(element,'aria-disabled')!=='true';
- const candidateKey=(candidate:MarriottDestinationEvidence['candidates'][number])=>JSON.stringify({...candidate,appeared:false});
+ type CandidateDescriptor=Omit<MarriottDestinationEvidence['candidates'][number],'relation'|'appeared'>;
+ const candidateKey=(candidate:CandidateDescriptor)=>JSON.stringify([candidate.tag,candidate.role,candidate.id,candidate.label,candidate.affordance]);
+ const idOf=(current:ReturnType<typeof scan>,element:Element)=>{const id=attr(element,'id');return safeId(id)&&current.ids.get(id)?.length===1?id:null;};
+ function labelOf(current:ReturnType<typeof scan>,element:Element){
+  for(const name of ['aria-label','placeholder','title']){const value=attr(element,name);if(value!==null)return safe(value,160)?value:null;}
+  return element.tagName==='INPUT'?null:current.label(element,160);
+ }
+ function descriptor(current:ReturnType<typeof scan>,element:Element):CandidateDescriptor|null {
+  if(skipped.has(element.tagName)||!current.publicContext(element)||!visible(element)||!enabled(element))return null;
+  const tag=element.tagName.toLowerCase(),role=attr(element,'role');
+  if(!['input','button','a','li','div','span','option'].includes(tag)||role!==null&&!['option','button','link','menuitem'].includes(role))return null;
+  const affordance=tag==='option'||role==='option'?'option':tag==='button'||role==='button'||tag==='input'&&['button','submit','reset'].includes((attr(element,'type')??'').toLowerCase())?'button':tag==='a'&&element.hasAttribute('href')||role==='link'?'link':null;
+  if(!affordance)return null;
+  // Keep catalog-wide privacy even when the catalog is not declared by ARIA.
+  // An unrelated sensitive control elsewhere in BODY/MAIN does not exclude it.
+  let ancestor:Element|null=element,depth=0;
+  while(ancestor){
+   if(++depth>64)throw new InspectionFailure('ancestor-limit');
+   if((attr(ancestor,'role')==='listbox'||ancestor.tagName==='DATALIST')&&!current.publicContainer(ancestor))return null;
+   ancestor=ancestor.parentElement;
+  }
+  const label=labelOf(current,element);if(!label)return null;
+  return {tag:tag as CandidateDescriptor['tag'],role:role as CandidateDescriptor['role'],id:idOf(current,element),label,affordance};
+ }
+ function baseline(current:ReturnType<typeof scan>):Set<string> {
+  const keys=new Set<string>();
+  for(const element of current.elements){
+   const row=descriptor(current,element);if(!row)continue;keys.add(candidateKey(row));
+   if(keys.size>2048)throw new InspectionFailure('baseline-limit');
+  }
+  return keys;
+ }
  function inspect(current:ReturnType<typeof scan>,input:HTMLInputElement,before:Set<string>|null):MarriottDestinationEvidence {
   const evidence:MarriottDestinationEvidence={relationships:[],options:[],scopeStatus:'unresolved',catalogCount:0,formControls:[],candidates:[]};
-  const idOf=(element:Element)=>{const id=attr(element,'id');return safeId(id)&&current.ids.get(id)?.length===1?id:null;};
-  const labelOf=(element:Element)=>{
-   for(const name of ['aria-label','placeholder','title']){const value=attr(element,name);if(value!==null)return safe(value,160)?value:null;}
-   return element.tagName==='INPUT'?null:current.label(element,160);
-  };
   const owners:{element:Element;owner:'input'|'combobox'}[]=[{element:input,owner:'input'}];
   let ancestor=input.parentElement,depth=0;
   while(ancestor&&++depth<=8){
@@ -184,16 +210,17 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    if(status==='resolved')for(const target of resolved)catalogs.add(target);
   }
   evidence.catalogCount=catalogs.size;
-  const seenCandidates=new Set<Element>();
-  const candidate=(element:Element,relation:'aria-target'|'scope-descendant')=>{
-   if(seenCandidates.has(element)||evidence.candidates.length>=12||!enabled(element))return;
-   const tag=element.tagName.toLowerCase(),role=attr(element,'role');
-   if(!['input','button','a','li','div','span','option'].includes(tag)||role!==null&&!['option','button','link','menuitem'].includes(role))return;
-   const affordance=tag==='option'||role==='option'?'option':tag==='button'||role==='button'||tag==='input'&&['button','submit','reset'].includes((attr(element,'type')??'').toLowerCase())?'button':tag==='a'&&element.hasAttribute('href')||role==='link'?'link':null;
-   const label=labelOf(element);if(!affordance||!label)return;
-   const row:MarriottDestinationEvidence['candidates'][number]={tag:tag as MarriottDestinationEvidence['candidates'][number]['tag'],role:role as MarriottDestinationEvidence['candidates'][number]['role'],id:idOf(element),label,affordance,relation,appeared:false};
-   row.appeared=before!==null&&!before.has(candidateKey(row));seenCandidates.add(element);evidence.candidates.push(row);
+  const seenCandidates=new Set<string>();
+  const candidate=(element:Element,relation:MarriottDestinationEvidence['candidates'][number]['relation'])=>{
+   if(evidence.candidates.length>=12)return;
+   const row=descriptor(current,element);if(!row)return;
+   const key=candidateKey(row),appeared=before!==null&&!before.has(key);
+   if(seenCandidates.has(key)||relation==='document-appeared'&&!appeared)return;
+   seenCandidates.add(key);evidence.candidates.push({...row,relation,appeared});
   };
+  // New eligible document descriptors get the output allowance first. The
+  // pre-fill baseline is independent of both declared containers and this cap.
+  if(before)for(const element of current.elements)candidate(element,'document-appeared');
   for(const catalog of catalogs){
    if(!walk(catalog,2048,node=>{
     if(node.nodeType!==1)return true;const element=node as Element;
@@ -201,7 +228,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
     if(element!==catalog&&(attr(element,'role')==='listbox'||element.tagName==='DATALIST'))return false;
     candidate(element,'aria-target');
     if(catalog.tagName==='DATALIST'?element.tagName==='OPTION':attr(element,'role')==='option'){
-     const id=idOf(element);
+     const id=idOf(current,element);
      if(catalogs.size===1&&evidence.options.length<12&&id){const label=current.label(element,160);if(label)evidence.options.push({id,label});}
      return false;
     }return true;
@@ -221,15 +248,15 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
     return !tooLarge&&!skipped.has(element.tagName);
    });
    if(!complete||tooLarge){evidence.scopeStatus='too-large';break;}
-   const submits=elements.filter(element=>element.tagName==='BUTTON'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(element)?.replace(/\s+/g,' ').trim()==='Find Hotels');
+   const submits=elements.filter(element=>element.tagName==='BUTTON'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(current,element)?.replace(/\s+/g,' ').trim()==='Find Hotels');
    if(submits.length){
     if(!current.publicContainer(ancestor)){evidence.scopeStatus='excluded';break;}
     if(submits.length!==1||selectInput({...current,elements}).input!==input){evidence.scopeStatus='ambiguous';break;}
     evidence.scopeStatus='captured';
-    const dates=elements.filter(element=>element instanceof HTMLInputElement&&(attr(element,'type')??'text').toLowerCase()==='text'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(element)==='date-picker');
+    const dates=elements.filter(element=>element instanceof HTMLInputElement&&(attr(element,'type')??'text').toLowerCase()==='text'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(current,element)==='date-picker');
     const formControl=(element:Element,kind:MarriottDestinationEvidence['formControls'][number]['kind'])=>{
      const role=attr(element,'role');if(role!==null&&!(kind==='submit'?['button']:['textbox','searchbox','combobox']).includes(role))return;
-     evidence.formControls.push({kind,tag:kind==='submit'?'button':'input',role:role as MarriottDestinationEvidence['formControls'][number]['role'],id:idOf(element),label:labelOf(element)});
+     evidence.formControls.push({kind,tag:kind==='submit'?'button':'input',role:role as MarriottDestinationEvidence['formControls'][number]['role'],id:idOf(current,element),label:labelOf(current,element)});
     };
     formControl(input,'destination');if(dates.length===1)formControl(dates[0]!,'date-opener');formControl(submits[0]!,'submit');
     const knownControls=new Set<Element>([input,...dates,...submits]);
@@ -254,7 +281,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    input=selected.input;
    if(!input){if(Date.now()>=inputDeadline)return changed(selected.reason!);await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));}
   }
-  stage='catalog-read';const baseline=inspect(scan(),input,null),before=new Set(baseline.candidates.map(candidateKey));
+  stage='catalog-read';const initial=scan(),before=baseline(initial);inspect(initial,input,null);
   stage='fill';const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return changed('setter-unavailable');
   stage='focus';HTMLElement.prototype.focus.call(input,{preventScroll:true});guard=pinReason();if(guard)return changed(guard);
   // A first focus remount permits one focus on its replacement before the only

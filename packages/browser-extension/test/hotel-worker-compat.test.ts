@@ -26,7 +26,7 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  receive({type:'ready'});receive({type:'hotel-discovery-version',id:'b'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-discovery-version',id:'b'.repeat(32),version:11});
  receive({type:'hotel-marriott-destination-version',id:'f'.repeat(32)});
- assert.deepEqual(sent.shift(),{type:'hotel-marriott-destination-version',id:'f'.repeat(32),version:5});
+ assert.deepEqual(sent.shift(),{type:'hotel-marriott-destination-version',id:'f'.repeat(32),version:6});
  receive({type:'hotel-marriott-static-cache-version',id:'9'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-marriott-static-cache-version',id:'9'.repeat(32),version:1});
  assert.equal(tabsOpened,0);

@@ -5,7 +5,7 @@ import type {HotelEntryPageResult} from './discovery-page.js';
 
 export const marriottDestinationAction='dev-observe-marriott-destination-v1';
 export const marriottDestinationKind='hotel-marriott-destination-v1';
-export const marriottDestinationVersion=5;
+export const marriottDestinationVersion=6;
 export const marriottDestinationLimit=24*1024;
 export const marriottDestinationPhases=['initialization','entry-navigation','document-pinning','destination','cleanup','completed'] as const;
 export type MarriottDestinationPhase=typeof marriottDestinationPhases[number];
@@ -17,10 +17,10 @@ export interface MarriottDestinationEvidence {
  scopeStatus:'captured'|'unresolved'|'too-large'|'excluded'|'ambiguous';
  catalogCount:number;
  formControls:{kind:'destination'|'date-opener'|'submit';tag:'input'|'button';role:'textbox'|'searchbox'|'combobox'|'button'|null;id:string|null;label:string|null}[];
- candidates:{tag:'input'|'button'|'a'|'li'|'div'|'span'|'option';role:'option'|'button'|'link'|'menuitem'|null;id:string|null;label:string;affordance:'option'|'button'|'link';relation:'aria-target'|'scope-descendant';appeared:boolean}[];
+ candidates:{tag:'input'|'button'|'a'|'li'|'div'|'span'|'option';role:'option'|'button'|'link'|'menuitem'|null;id:string|null;label:string;affordance:'option'|'button'|'link';relation:'document-appeared'|'aria-target'|'scope-descendant';appeared:boolean}[];
 }
 export const marriottDestinationDiagnosticStages=['initial-pin','pre-fill-pin','page-execution','input-readiness','focus','pre-fill-reacquisition','refocus','fill','input-event','input-reacquisition','catalog-read','final-pin','result-validation'] as const;
-export const marriottDestinationDiagnosticReasons=['origin-mismatch','url-changed','document-changed','document-not-ready','document-unavailable','invalid-input','input-missing','input-ambiguous','input-hidden','input-disabled','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized','ancestor-limit','input-detached','input-changed','dom-limit','refusal-marker-limit','catalog-limit','evidence-limit','setter-unavailable','script-failed','page-result-invalid','unexpected-exception'] as const;
+export const marriottDestinationDiagnosticReasons=['origin-mismatch','url-changed','document-changed','document-not-ready','document-unavailable','invalid-input','input-missing','input-ambiguous','input-hidden','input-disabled','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized','ancestor-limit','input-detached','input-changed','dom-limit','refusal-marker-limit','catalog-limit','baseline-limit','evidence-limit','setter-unavailable','script-failed','page-result-invalid','unexpected-exception'] as const;
 export type MarriottDestinationDiagnosticStage=typeof marriottDestinationDiagnosticStages[number];
 export type MarriottDestinationDiagnosticReason=typeof marriottDestinationDiagnosticReasons[number];
 export interface MarriottDestinationDiagnostic {stage:MarriottDestinationDiagnosticStage;reason:MarriottDestinationDiagnosticReason}
@@ -48,6 +48,7 @@ export function validMarriottDestinationRequest(value:unknown):value is Marriott
 }
 export function validMarriottDestinationEvidence(value:unknown):value is MarriottDestinationEvidence {
  if(!exactKeys(value,['relationships','options','scopeStatus','catalogCount','formControls','candidates'])||!Array.isArray(value.relationships)||value.relationships.length>8||!Array.isArray(value.options)||value.options.length>12||!['captured','unresolved','too-large','excluded','ambiguous'].includes(String(value.scopeStatus))||typeof value.scopeStatus!=='string'||!Number.isSafeInteger(value.catalogCount)||Number(value.catalogCount)<0||Number(value.catalogCount)>35||!Array.isArray(value.formControls)||value.formControls.length>3||!Array.isArray(value.candidates)||value.candidates.length>12||bytes(value)>23*1024)return false;
+ const candidateKeys=new Set<string>();
  const keys=new Set<string>(),optionIds=new Set<string>(),kinds=new Set<string>();let resolvedRefs=0;
  for(const relationship of value.relationships){
   if(!exactKeys(relationship,['owner','attribute','status','ids'])||!['input','combobox'].includes(String(relationship.owner))||typeof relationship.owner!=='string'||typeof relationship.attribute!=='string'||!['aria-controls','aria-owns','aria-activedescendant','list'].includes(relationship.attribute)||typeof relationship.status!=='string'||!['malformed','unresolved','excluded','mismatched','resolved'].includes(relationship.status)||!Array.isArray(relationship.ids)||relationship.ids.length>8||!relationship.ids.every(safeId)||new Set(relationship.ids).size!==relationship.ids.length||relationship.owner==='combobox'&&relationship.attribute==='list')return false;
@@ -67,11 +68,13 @@ export function validMarriottDestinationEvidence(value:unknown):value is Marriot
   if(control.role!==null&&typeof control.role!=='string')return false;kinds.add(control.kind);
  }
  for(const candidate of value.candidates){
-  if(!exactKeys(candidate,['tag','role','id','label','affordance','relation','appeared'])||typeof candidate.tag!=='string'||!['input','button','a','li','div','span','option'].includes(candidate.tag)||candidate.role!==null&&(typeof candidate.role!=='string'||!['option','button','link','menuitem'].includes(candidate.role))||!nullableId(candidate.id)||!safeMarriottText(candidate.label,160)||typeof candidate.affordance!=='string'||!['option','button','link'].includes(candidate.affordance)||typeof candidate.relation!=='string'||!['aria-target','scope-descendant'].includes(candidate.relation)||typeof candidate.appeared!=='boolean')return false;
+  if(!exactKeys(candidate,['tag','role','id','label','affordance','relation','appeared'])||typeof candidate.tag!=='string'||!['input','button','a','li','div','span','option'].includes(candidate.tag)||candidate.role!==null&&(typeof candidate.role!=='string'||!['option','button','link','menuitem'].includes(candidate.role))||!nullableId(candidate.id)||!safeMarriottText(candidate.label,160)||typeof candidate.affordance!=='string'||!['option','button','link'].includes(candidate.affordance)||typeof candidate.relation!=='string'||!['document-appeared','aria-target','scope-descendant'].includes(candidate.relation)||typeof candidate.appeared!=='boolean')return false;
   if(candidate.affordance==='option'?candidate.tag!=='option'&&candidate.role!=='option':candidate.affordance==='button'?!['button','input'].includes(candidate.tag)&&candidate.role!=='button':candidate.tag!=='a'&&candidate.role!=='link')return false;
-  if(candidate.relation==='aria-target'&&value.catalogCount===0)return false;
+  if(candidate.relation==='document-appeared'&&!candidate.appeared||candidate.relation==='aria-target'&&value.catalogCount===0)return false;
+  const key=JSON.stringify([candidate.tag,candidate.role,candidate.id,candidate.label,candidate.affordance]);
+  if(candidateKeys.has(key))return false;candidateKeys.add(key);
  }
- return (value.options.length===0||value.catalogCount===1)&&(value.scopeStatus==='captured'||value.formControls.length===0&&value.candidates.every(candidate=>candidate.relation==='aria-target'));
+ return (value.options.length===0||value.catalogCount===1)&&(value.scopeStatus==='captured'||value.formControls.length===0&&value.candidates.every(candidate=>candidate.relation!=='scope-descendant'));
 }
 function validMarriottDestinationResultShape(value:unknown,preCapture:boolean):value is MarriottDestinationResult {
  if(!exactKeys(value,['kind','source','profile','context','observedAt','outcome','phase','evidence','diagnostic','failureContext'])||value.kind!==marriottDestinationKind||value.source!=='marriott'||typeof value.profile!=='string'||!/^[a-z0-9_-]{1,32}$/.test(value.profile)||value.context!=='unverified-browser'||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||typeof value.phase!=='string'||!marriottDestinationPhases.includes(value.phase as MarriottDestinationPhase)||typeof value.outcome!=='string'||![...hotelFailures,'catalog','structure','challenge','rate-limited'].includes(value.outcome)||bytes(value)>marriottDestinationLimit)return false;

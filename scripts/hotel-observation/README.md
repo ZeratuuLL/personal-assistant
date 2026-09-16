@@ -177,8 +177,8 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-des
 
 Only these five data flags are accepted once each. Destination is a public place
 name up to120 characters; account identifiers, credentials, email addresses,
-tokens and control characters are rejected. Marriott operation version5
-(Hotels0.1.29) is negotiated before any provider tab opens. Global protocol11 and
+tokens and control characters are rejected. Marriott operation version6
+(Hotels0.1.32) is negotiated before any provider tab opens. Global protocol11 and
 the shared native apps are unchanged.
 
 The command holds the selected connection profile lock, requires existing Marriott
@@ -200,12 +200,20 @@ the form. Options require exactly one resolved catalog and safe unique IDs.
 The additional form scope is the nearest bounded public ancestor containing the
 Destination input and a visible Find Hotels button. It excludes body/html, broad
 subtrees, private/auth/history/saved/footer contexts, and arbitrarily associated
-forms. It reports safe native form-control descriptors and up to12 candidate controls
-within that scope or an explicitly linked public catalog. Candidates may lack IDs.
+forms. It reports safe native form-control descriptors. Up to12 public candidate
+controls are returned in this order: newly eligible descriptors anywhere in the
+bounded light-DOM scan (`document-appeared`), explicitly linked public catalogs
+(`aria-target`), then the captured form (`scope-descendant`). Candidates may lack IDs.
 Marketing links or an Accordion button are generic controls, not verified destination
 suggestions. No href, whole-container text, hidden content, HTML or application
-payload is returned. The appeared flag compares bounded descriptors before and after
-entry; remounting and lazy content can change it without establishing a Miami match.
+payload is returned. A document-wide pre-fill baseline stores up to2048 unique
+eligible descriptors independently of the output cap; overflow returns finite
+`baseline-limit` before filling. Identity excludes relation and appeared, and
+output is deduplicated by that identity. Moving a descriptor between containers
+does not manufacture novelty. Newly visible or otherwise newly eligible controls
+can appear; `document-appeared` always has appeared:true. Remounting alone with
+the same descriptor does not establish novelty or a Miami match. Empty candidates
+remain inconclusive because of eligibility filters and hydration timing.
 
 `catalog` means public catalog options were captured. `structure` means bounded
 structure and relationship status were captured, possibly with no usable form or
