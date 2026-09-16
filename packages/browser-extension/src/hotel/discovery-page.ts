@@ -6,11 +6,21 @@ export interface HotelEntryLayout {
  totalElements:number;nativeControls:number;visibleNativeControls:number;
  authExcludedControls:number;openShadowHosts:number;frames:number;
 }
+export interface HotelEntryPublicFrame {
+ kind:'hyatt-src'|'srcdoc'|'blank';path:string|null;id:string|null;title:string|null;visible:boolean;
+}
+export interface HotelEntryDiagnostics {
+ omittedControls:{hidden:number;privateType:number;authContext:number;labelExcluded:number};
+ customHosts:{tag:string;openShadow:boolean;nativeControls:number;genericControls:number}[];
+ frames:{reason:'hidden'|'private-context'|'foreign-origin'|'path-rejected'|'public';origin:string|null}[];
+}
 export interface HotelEntryEvidence {
  readyState:'interactive'|'complete';controls:HotelEntryControl[];
  links:{label:string;path:string}[];scripts:string[];
  config:{nextData:boolean;nextRoot:boolean;envKeys:string[]};
  layout?:HotelEntryLayout;
+ publicFrames?:HotelEntryPublicFrame[];
+ diagnostics?:HotelEntryDiagnostics;
 }
 export interface HotelEntryPageResult {
  state:'ready'|'pending'|'access-denied'|'challenge'|'rate-limited'|'site-changed';
@@ -178,19 +188,24 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   if(refusal)return result(refusal);
   if(!['interactive','complete'].includes(document.readyState))return result('pending');
   const evidence:HotelEntryEvidence={readyState:document.readyState as HotelEntryEvidence['readyState'],controls:[],links:[],scripts:[],config,layout};
+  const diagnostics:HotelEntryDiagnostics|undefined=source==='hyatt'?{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]}:undefined;
+  if(diagnostics)evidence.diagnostics=diagnostics;
+  const contexts=new Map<Element,{allowed:boolean;search:boolean;auth:boolean}>();
   function context(element:Element):{allowed:boolean;search:boolean;auth:boolean} {
+   const cached=contexts.get(element);if(cached)return cached;
+   const finish=(value:{allowed:boolean;search:boolean;auth:boolean})=>{contexts.set(element,value);return value;};
    const tag=element.tagName;
    const form=['INPUT','BUTTON','SELECT'].includes(tag)?(element as HTMLInputElement|HTMLButtonElement|HTMLSelectElement).form:null;
    let ancestor:Element|null=element,depth=0,search=false,auth=!!form&&authForms.has(form);
    while(ancestor){
-    if(++depth>64)return {allowed:false,search:false,auth:false};
+    if(++depth>64)return finish({allowed:false,search:false,auth:false});
     if(authForms.has(ancestor))auth=true;
     const description=metadata(ancestor);
     if(accountText.test(description)||ancestor.tagName==='FOOTER')auth=true;
     if(ancestor!==element&&(attribute(ancestor,'role')==='search'||searchRelated(description)))search=true;
     ancestor=composedParent(ancestor);
    }
-   return {allowed:!auth,search,auth};
+   return finish({allowed:!auth,search,auth});
   }
   function label(element:Element,generic=false):string|null {
    for(const name of ['aria-label','placeholder','title']){
@@ -209,22 +224,94 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    }
    return null;
   }
+  if(diagnostics){
+   // Count physical descendants of each walked node once, including ordinary
+   // children and open-shadow children. Slots are not expanded and no subtree
+   // traversal is introduced. These are structural counts, not public controls.
+   const counts=new Map<Element,{nativeControls:number;genericControls:number;publicRendered:boolean}>();
+   for(let index=elements.length-1;index>=0;index--){
+    const element=elements[index]!,own=counts.get(element)??{nativeControls:0,genericControls:0,publicRendered:false};
+    counts.set(element,own);
+    const parent=element.parentElement??(element.parentNode instanceof ShadowRoot?element.parentNode.host:null);
+    if(parent){
+     const aggregate=counts.get(parent)??{nativeControls:0,genericControls:0,publicRendered:false};
+     aggregate.nativeControls+=own.nativeControls+Number(nativeControl(element.tagName));
+     aggregate.genericControls+=own.genericControls+Number(genericControls.has(element));
+     if(!aggregate.publicRendered)aggregate.publicRendered=own.publicRendered||visible(element)&&context(element).allowed;
+     counts.set(parent,aggregate);
+    }
+   }
+   const visibleHost=(element:Element,publicDescendant:boolean):boolean=>{
+    if(visible(element))return true;
+    if(!publicDescendant||getComputedStyle(element).display!=='contents')return false;
+    // display:contents hosts have no box. A walked public rendered descendant
+    // proves rendering, but does not waive any host/composed-ancestor CSS gate.
+    let ancestor:Element|null=element,depth=0;
+    while(ancestor){
+     if(++depth>64||ancestor.hasAttribute('hidden')||attribute(ancestor,'aria-hidden')==='true')return false;
+     const style=getComputedStyle(ancestor);
+     if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse'||style.opacity==='0')return false;
+     ancestor=composedParent(ancestor);
+    }
+    return true;
+   };
+   for(const element of elements){
+    if(diagnostics.customHosts.length>=32)break;
+    const tag=element.tagName.toLowerCase();
+    // Public context does not make an identifier safe to export: redact the
+    // tag independently and never read custom properties or component state.
+    if(!/^[a-z][a-z0-9._-]*-[a-z0-9._-]+$/.test(tag)||!clean(tag)||accountText.test(tag)||!visibleHost(element,counts.get(element)!.publicRendered)||!context(element).allowed)continue;
+    const own=counts.get(element)!;
+    diagnostics.customHosts.push({tag,openShadow:!!element.shadowRoot,nativeControls:own.nativeControls,genericControls:own.genericControls});
+   }
+  }
+  function inspectFrame(element:Element):void {
+   const diagnose=(reason:HotelEntryDiagnostics['frames'][number]['reason'],declaredOrigin:string|null=null)=>{
+    if(diagnostics&&diagnostics.frames.length<8)diagnostics.frames.push({reason,origin:declaredOrigin});
+   };
+   if(!visible(element)){diagnose('hidden');return;}
+   if(!context(element).allowed){diagnose('private-context');return;}
+   // Read declarations only after public/visible gates. Neither the diagnostic
+   // nor publicFrames proves a loaded origin or authorizes frame-content access.
+   let kind:HotelEntryPublicFrame['kind'],path:string|null=null,declaredOrigin:string|null=null;
+   if(element.hasAttribute('srcdoc'))kind='srcdoc';
+   else{
+    const raw=attribute(element,'src');
+    if(raw===null||raw===''||raw==='about:blank')kind='blank';
+    else{
+     if(raw.length>2048){diagnose('path-rejected');return;}
+     try{
+      const url=new URL(raw,document.baseURI);
+      const publicPath=/^\/(?!\/)[A-Za-z0-9/_.~-]*$/.test(url.pathname)&&clean(url.pathname,512)&&!accountText.test(url.pathname)&&!/checkout/i.test(url.pathname);
+      const safeOrigin=url.protocol==='https:'&&!url.username&&!url.password&&clean(url.origin,256)&&!accountText.test(url.origin)?url.origin:null;
+      if(!publicPath||!safeOrigin){diagnose('path-rejected');return;}
+      if(url.origin!==origin){diagnose('foreign-origin',safeOrigin);return;}
+      kind='hyatt-src';path=url.pathname;declaredOrigin=safeOrigin;
+     }catch{diagnose('path-rejected');return;}
+    }
+   }
+   diagnose('public',declaredOrigin);
+   if((evidence.publicFrames?.length??0)>=8)return;
+   const publicLabel=(raw:string|null):string|null=>{const value=clean(raw);return value&&!accountText.test(value)?value:null;};
+   (evidence.publicFrames??=[]).push({kind,path,id:publicLabel(attribute(element,'id')),title:publicLabel(attribute(element,'title')),visible:true});
+  }
   const links:{label:string;path:string;search:boolean}[]=[];
   for(const element of elements){
    const tag=element.tagName,generic=genericControls.has(element),native=nativeControl(tag);
    if(native||generic){
     const type=attribute(element,'type'),privateType=['hidden','password','email'].includes((type??'text').toLowerCase());
-    if(privateControls.has(element)||(tag==='INPUT'||generic)&&privateType)continue;
-    if(!visible(element))continue;
-    const scope=context(element);if(!scope.allowed){if(native&&scope.auth)layout.authExcludedControls++;continue;}
+    if(privateControls.has(element)||(tag==='INPUT'||generic)&&privateType){if(diagnostics)diagnostics.omittedControls.privateType++;continue;}
+    if(!visible(element)){if(diagnostics)diagnostics.omittedControls.hidden++;continue;}
+    const scope=context(element);if(!scope.allowed){if(native&&scope.auth)layout.authExcludedControls++;if(diagnostics)diagnostics.omittedControls.authContext++;continue;}
     const description=metadata(element),displayLabel=label(element,generic);
-    if(accountText.test(description)||displayLabel&&accountText.test(displayLabel))continue;
+    if(accountText.test(description)||displayLabel&&accountText.test(displayLabel)){if(diagnostics)diagnostics.omittedControls.labelExcluded++;continue;}
     const relevance=scope.search||searchRelated(description+' '+(displayLabel??''))||native&&type==='search'?'search':'unknown';
     const control:HotelEntryControl={tag:generic?'element':tag.toLowerCase() as HotelEntryControl['tag'],type:generic?null:clean(type),name:clean(attribute(element,'name')),id:clean(attribute(element,'id')),role:clean(attribute(element,'role')),testId:clean(attribute(element,'data-testid')),label:displayLabel,relevance};
     const firstUnknown=evidence.controls.findIndex(candidate=>candidate.relevance==='unknown');
     if(relevance==='search'&&firstUnknown>=0)evidence.controls.splice(firstUnknown,0,control);else evidence.controls.push(control);
     if(evidence.controls.length>40)evidence.controls.pop();
    }
+   if(source==='hyatt'&&tag==='IFRAME'&&((evidence.publicFrames?.length??0)<8||(diagnostics?.frames.length??0)<8))inspectFrame(element);
    // An accessible anchor can be both a widget descriptor and a public route.
    // Private or excluded control candidates already continued above.
    if(tag==='A'&&visible(element)){
@@ -277,7 +364,10 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   // eviction. Omission never proves a control/link is absent from the page.
   const bytes=()=>new TextEncoder().encode(JSON.stringify(evidence)).byteLength;
   while(bytes()>23*1024){
-   if(links.length&&!links[links.length-1]!.search){links.pop();evidence.links.pop();}
+   // Supplemental diagnostics and frames are evicted before existing evidence.
+   if(evidence.diagnostics)delete evidence.diagnostics;
+   else if(evidence.publicFrames?.length){evidence.publicFrames.pop();if(!evidence.publicFrames.length)delete evidence.publicFrames;}
+   else if(links.length&&!links[links.length-1]!.search){links.pop();evidence.links.pop();}
    else if(evidence.scripts.length)evidence.scripts.pop();
    else if(evidence.controls.length&&evidence.controls[evidence.controls.length-1]!.relevance==='unknown')evidence.controls.pop();
    else if(evidence.links.length){links.pop();evidence.links.pop();}

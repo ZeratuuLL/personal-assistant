@@ -8,6 +8,8 @@ import {hiltonObservationPage} from './observation-page.js';
 import type {HiltonObservationPageResult,HiltonObservationStay} from './observation-protocol.js';
 import {hiltonDocument,hiltonPage,type HiltonInspection} from './page.js';
 import type {HotelAccountStage,HotelBrowserFailure} from './protocol.js';
+import {marriottDestinationPage} from './marriott-destination-page.js';
+import {validMarriottDestinationPageResult,type MarriottDestinationPageResult,type MarriottDestinationDiagnostic,type MarriottDestinationDiagnosticReason} from './marriott-destination-protocol.js';
 export const hiltonLoginURL='https://www.hilton.com/en/hilton-honors/login/';
 // Account checks start in the previously observed SDK application.
 export const hiltonHomeURL=hiltonLoginURL;
@@ -27,6 +29,7 @@ export function hotelEntryDocument(source:HotelDiscoverySource):'ready'|'loading
  return document.readyState==='interactive'||document.readyState==='complete'?'ready':'loading';
 }
 export class HotelFlowError extends Error {constructor(readonly reason:HotelBrowserFailure,readonly stage?:HotelAccountStage){super(reason);}}
+export class MarriottDestinationFlowError extends HotelFlowError {constructor(readonly diagnostic:MarriottDestinationDiagnostic){super('site-changed');}}
 export function hotelPause(ms:number,signal:AbortSignal):Promise<void>{return hotelBounded(new Promise(resolve=>setTimeout(resolve,ms)),ms+1000,signal);}
 export async function hotelBounded<T>(operation:Promise<T>,ms:number,signal?:AbortSignal):Promise<T>{
  let timer:ReturnType<typeof setTimeout>|undefined;let abort=()=>{};
@@ -215,6 +218,44 @@ export class HotelTabs {
   if(final.state==='pending')throw new HotelFlowError('site-changed');
   if(final.state!=='ready')return {state:final.state,files:[]};
   return reads[0].result;
+ }
+ async marriottDestinationDocument(id:number,expected?:{documentId:string;href:string},stage:'initial-pin'|'pre-fill-pin'|'final-pin'='initial-pin'):Promise<{documentId:string;href:string}|null>{
+  const failure=(reason:MarriottDestinationDiagnosticReason)=>new MarriottDestinationFlowError({stage,reason});
+  try{
+  this.check();if(this.entrySource!=='marriott'||!this.owned.has(id))throw failure('document-unavailable');
+  const tab=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(tab.pendingUrl||tab.url==='about:blank'||!tab.url&&tab.status!=='complete'){
+   if(expected)throw failure('document-not-ready');return null;
+  }
+  if(tab.url?.startsWith('chrome-error:'))throw new HotelFlowError('network-error');
+  let url:URL;try{url=new URL(tab.url??'');}catch{throw failure('origin-mismatch');}
+  if(url.origin!=='https://www.marriott.com'||url.username||url.password)throw failure('origin-mismatch');
+  if(expected&&tab.url!==expected.href)throw failure('url-changed');
+  let reads:{result?:string;documentId?:string}[];
+  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,...(expected?{documentIds:[expected.documentId]}:{})},injectImmediately:true,world:'ISOLATED',func:hotelEntryDocument,args:['marriott']}),2500,this.signal);}
+  catch(error){if(error instanceof HotelFlowError)throw error;throw failure('script-failed');}
+  this.check();const read=reads.length===1?reads[0]:undefined;
+  if(!read?.documentId)throw failure('document-unavailable');
+  if(expected&&read.documentId!==expected.documentId)throw failure('document-changed');
+  if(read.result==='untrusted')throw failure('origin-mismatch');
+  if(!['ready','loading'].includes(read.result??''))throw failure('document-unavailable');
+  if(read.result==='loading'){if(expected)throw failure('document-not-ready');return null;}
+  const after=await hotelBounded(this.api.tabs.get(id),2000,this.signal);this.check();
+  if(after.pendingUrl||after.url!==tab.url){if(expected)throw failure(after.pendingUrl?'document-not-ready':'url-changed');return null;}
+  return {documentId:read.documentId,href:tab.url!};
+  }catch(error){if(error instanceof HotelFlowError)throw error;throw failure('document-unavailable');}
+ }
+ async observeMarriottDestination(id:number,pin:{documentId:string;href:string},destination:string,deadline:number):Promise<MarriottDestinationPageResult>{
+  await this.marriottDestinationDocument(id,pin,'pre-fill-pin');this.check();
+  let reads:{result?:MarriottDestinationPageResult;documentId?:string}[];
+  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage,args:[destination,pin.href,deadline]}),Math.min(22000,deadline-Date.now()),this.signal);}
+  catch(error){if(error instanceof HotelFlowError)throw error;throw new MarriottDestinationFlowError({stage:'page-execution',reason:'script-failed'});}
+  this.check();
+  if(reads.length!==1||!reads[0]?.documentId)throw new MarriottDestinationFlowError({stage:'page-execution',reason:'document-unavailable'});
+  if(reads[0].documentId!==pin.documentId)throw new MarriottDestinationFlowError({stage:'page-execution',reason:'document-changed'});
+  if(!validMarriottDestinationPageResult(reads[0].result))throw new MarriottDestinationFlowError({stage:'result-validation',reason:'page-result-invalid'});
+  if(['site-changed','access-denied','challenge','rate-limited'].includes(reads[0].result.outcome)&&reads[0].result.evidence===null)return reads[0].result;
+  await this.marriottDestinationDocument(id,pin,'final-pin');return reads[0].result;
  }
  async discoverEntry(id:number):Promise<HotelEntryPageResult>{return this.readDiscoveryEntry(id,hotelDiscoveryPage);}
  async discoverEntryLegacy(id:number):Promise<LegacyEntryPageResult>{return this.readDiscoveryEntry(id,hotelDiscoveryPageV1);}

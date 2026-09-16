@@ -1,0 +1,62 @@
+import {exactKeys} from '../protocol.js';
+import {hotelFailures,type HotelBrowserFailure} from './protocol.js';
+
+export const marriottDestinationAction='dev-observe-marriott-destination-v1';
+export const marriottDestinationKind='hotel-marriott-destination-v1';
+export const marriottDestinationVersion=2;
+export const marriottDestinationLimit=24*1024;
+export const marriottDestinationPhases=['initialization','entry-navigation','document-pinning','destination','cleanup','completed'] as const;
+export type MarriottDestinationPhase=typeof marriottDestinationPhases[number];
+export type MarriottDestinationOutcome=HotelBrowserFailure|'catalog'|'no-catalog'|'unsupported-relationship'|'challenge'|'rate-limited';
+export interface MarriottDestinationRequest {source:'marriott';profile:string;action:typeof marriottDestinationAction;destination:string}
+export interface MarriottDestinationEvidence {
+ relationships:{owner:'input'|'combobox';attribute:'aria-controls'|'aria-owns'|'aria-activedescendant'|'list';ids:string[]}[];
+ options:{id:string;label:string}[];
+}
+export const marriottDestinationDiagnosticStages=['initial-pin','pre-fill-pin','page-execution','input-readiness','focus','fill','input-event','change-event','catalog-read','final-pin','result-validation'] as const;
+export const marriottDestinationDiagnosticReasons=['origin-mismatch','url-changed','document-changed','document-not-ready','document-unavailable','invalid-input','input-missing','input-ambiguous','input-hidden','input-disabled','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized','ancestor-limit','input-detached','input-changed','dom-limit','refusal-marker-limit','catalog-limit','evidence-limit','setter-unavailable','script-failed','page-result-invalid','unexpected-exception'] as const;
+export type MarriottDestinationDiagnosticStage=typeof marriottDestinationDiagnosticStages[number];
+export type MarriottDestinationDiagnosticReason=typeof marriottDestinationDiagnosticReasons[number];
+export interface MarriottDestinationDiagnostic {stage:MarriottDestinationDiagnosticStage;reason:MarriottDestinationDiagnosticReason}
+export interface MarriottDestinationResult {kind:typeof marriottDestinationKind;source:'marriott';profile:string;context:'unverified-browser';observedAt:number;outcome:MarriottDestinationOutcome;phase:MarriottDestinationPhase;evidence:MarriottDestinationEvidence|null;diagnostic:MarriottDestinationDiagnostic|null}
+export interface MarriottDestinationPageResult {outcome:MarriottDestinationOutcome;evidence:MarriottDestinationEvidence|null;diagnostic:MarriottDestinationDiagnostic|null}
+export function validMarriottDestinationDiagnostic(value:unknown):value is MarriottDestinationDiagnostic {
+ return exactKeys(value,['stage','reason'])&&typeof value.stage==='string'&&marriottDestinationDiagnosticStages.includes(value.stage as MarriottDestinationDiagnosticStage)&&typeof value.reason==='string'&&marriottDestinationDiagnosticReasons.includes(value.reason as MarriottDestinationDiagnosticReason);
+}
+// Output redaction is deliberately stricter than page context classification.
+const privateText=/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|\d{7,}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt|recent|history|saved/i;
+export const safeMarriottText=(value:unknown,max:number):value is string=>typeof value==='string'&&value.trim().length>0&&value.length<=max&&!privateText.test(value)&&!/[<>]|https?:\/\//i.test(value);
+const safeId=(value:unknown):value is string=>safeMarriottText(value,128)&&/^[A-Za-z0-9_:.-]+$/.test(value);
+const bytes=(value:unknown)=>{try{return new TextEncoder().encode(JSON.stringify(value)).byteLength;}catch{return Infinity;}};
+export function validMarriottDestinationRequest(value:unknown):value is MarriottDestinationRequest {
+ return exactKeys(value,['source','profile','action','destination'])&&value.source==='marriott'&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&value.action===marriottDestinationAction&&safeMarriottText(value.destination,120)&&bytes(value)<=marriottDestinationLimit;
+}
+export function validMarriottDestinationEvidence(value:unknown):value is MarriottDestinationEvidence {
+ if(!exactKeys(value,['relationships','options'])||!Array.isArray(value.relationships)||value.relationships.length>8||!Array.isArray(value.options)||value.options.length>12||bytes(value)>marriottDestinationLimit)return false;
+ const keys=new Set<string>(),optionIds=new Set<string>();
+ for(const relationship of value.relationships){
+  if(!exactKeys(relationship,['owner','attribute','ids'])||!['input','combobox'].includes(String(relationship.owner))||typeof relationship.owner!=='string'||typeof relationship.attribute!=='string'||!['aria-controls','aria-owns','aria-activedescendant','list'].includes(relationship.attribute)||!Array.isArray(relationship.ids)||relationship.ids.length<1||relationship.ids.length>8||!relationship.ids.every(safeId)||new Set(relationship.ids).size!==relationship.ids.length||['list','aria-activedescendant'].includes(relationship.attribute)&&relationship.ids.length!==1||relationship.owner==='combobox'&&relationship.attribute==='list')return false;
+  const key=relationship.owner+':'+relationship.attribute;if(keys.has(key))return false;keys.add(key);
+ }
+ for(const option of value.options){if(!exactKeys(option,['id','label'])||!safeId(option.id)||!safeMarriottText(option.label,160)||optionIds.has(option.id))return false;optionIds.add(option.id);}
+ return value.options.length===0||value.relationships.length>0;
+}
+export function validMarriottDestinationResult(value:unknown):value is MarriottDestinationResult {
+ if(!exactKeys(value,['kind','source','profile','context','observedAt','outcome','phase','evidence','diagnostic'])||value.kind!==marriottDestinationKind||value.source!=='marriott'||typeof value.profile!=='string'||!/^[a-z0-9_-]{1,32}$/.test(value.profile)||value.context!=='unverified-browser'||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||typeof value.phase!=='string'||!marriottDestinationPhases.includes(value.phase as MarriottDestinationPhase)||typeof value.outcome!=='string'||![...hotelFailures,'catalog','no-catalog','unsupported-relationship','challenge','rate-limited'].includes(value.outcome)||bytes(value)>marriottDestinationLimit)return false;
+ if(value.outcome==='site-changed'?!validMarriottDestinationDiagnostic(value.diagnostic):value.diagnostic!==null)return false;
+ if(['catalog','no-catalog','unsupported-relationship'].includes(value.outcome)){
+  if(!validMarriottDestinationEvidence(value.evidence))return false;
+  if(value.outcome==='catalog')return value.phase==='completed'&&value.evidence.options.length>0;
+  return value.phase==='destination'&&value.evidence.options.length===0&&(value.outcome!=='no-catalog'||value.evidence.relationships.length>0);
+ }
+ return value.evidence===null&&value.phase!=='completed'&&((value.outcome==='cleanup-failed')===(value.phase==='cleanup'));
+}
+export function marriottDestinationMatchesRequest(value:unknown,request:MarriottDestinationRequest):value is MarriottDestinationResult {
+ return validMarriottDestinationRequest(request)&&validMarriottDestinationResult(value)&&value.profile===request.profile;
+}
+export function validMarriottDestinationPageResult(value:unknown):value is MarriottDestinationPageResult {
+ return exactKeys(value,['outcome','evidence','diagnostic'])&&validMarriottDestinationResult({...value,kind:marriottDestinationKind,source:'marriott',profile:'page',context:'unverified-browser',observedAt:1,phase:value.outcome==='catalog'?'completed':'destination'});
+}
+export function emptyMarriottDestination(request:MarriottDestinationRequest,outcome:MarriottDestinationOutcome,phase:MarriottDestinationPhase='initialization',diagnostic:MarriottDestinationDiagnostic|null=null):MarriottDestinationResult {
+ return {kind:marriottDestinationKind,source:'marriott',profile:request.profile,context:'unverified-browser',observedAt:Date.now(),outcome,phase,evidence:null,diagnostic:outcome==='site-changed'?diagnostic??{stage:'result-validation',reason:'page-result-invalid'}:null};
+}

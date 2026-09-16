@@ -1,4 +1,6 @@
 const explanations = {
+  MARRIOTT_DESTINATION_DEVELOPMENT_ONLY:'This fixed developer observation requires HOTEL_DEV_OBSERVATION=1. It is not a hotel search or price quote.',
+  INVALID_MARRIOTT_DESTINATION_INPUT:'Supply exactly --source marriott, --profile PROFILE, --connection-source hilton, --connection-profile INSTALLED_PROFILE and --destination PLACE. Use a public place name of 1–120 characters, without account data, credentials or control characters.',
   INVALID_OCCUPANCY:'Use 1–9 rooms, 1–8 adults and up to 6 children aged 0–17 per room. --room-adults conflicts with --adults; child-age arrays must match the rooms.',
   OCCUPANCY_UNSUPPORTED:'The selected provider has no verified search contract for this occupancy. No browser search was started. IHG currently supports one room, 1–4 adults and no children.',
   CURRENCY_UNSUPPORTED:'The provider cannot yet select and verify this currency. No browser search was started; the existing IHG path supports USD only.',
@@ -7,6 +9,7 @@ const explanations = {
   INVALID_BUDGET:'Use nonnegative cash bounds in the query currency and integer points bounds with an explicit loyalty program; minimum must not exceed maximum.',
   INVALID_COMPARISON:'Supply up to four distinct sources, with a matching profile for each source or one explicitly supplied profile for all sources.',
 
+  HOTEL_LOCAL_ACCESS_DENIED:'The assistant lacks local permission to access the saved hotel profile or browser connection. Allow this command through your assistant’s normal permission prompt, or run the same command in your local terminal. No provider or Keychain denial is implied.',
   HOTEL_BROWSER_SETUP_REQUIRED:'Run hotel browser setup for this source/profile, install the returned extension folder in the selected ordinary Chrome profile, then run auth attach.',
   HOTEL_BROWSER_BUILD_REQUIRED:'Build the hotel browser extension with npm run build:hotel-browser-extension, then repeat setup.',
   HOTEL_BROWSER_STATE_INVALID:'The selected hotel browser connection or account binding is invalid. Saved browser data was preserved; inspect setup before retrying.',

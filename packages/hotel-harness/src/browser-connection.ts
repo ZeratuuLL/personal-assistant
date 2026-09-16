@@ -27,6 +27,7 @@ function writePrivate(file:string,text:string,once=false):void {
 }
 function mapError(error:unknown):HotelError {
  if(error instanceof HotelError)return error;
+ if(error&&typeof error==='object'&&'code' in error&&['EPERM','EACCES'].includes(String(error.code)))return new HotelError('HOTEL_LOCAL_ACCESS_DENIED');
  if(error instanceof HotelHostError){
   const codes={busy:'PROFILE_BUSY','connection-required':'HOTEL_BROWSER_CONNECTION_REQUIRED','update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','invalid-response':'UNEXPECTED_RESPONSE',cancelled:'LOGIN_CANCELLED',timeout:'LOGIN_TIMEOUT','cleanup-failed':'HOTEL_CLEANUP_FAILED'} as const;
   return new HotelError(codes[error.reason]);

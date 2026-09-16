@@ -54,7 +54,7 @@ function double(options: {
  const requests: HotelAccountRequest[] = [];
  const connections: Pick<Connection, 'port' | 'token' | 'extensionId'>[] = [];
  const events: string[] = [];
- const host: HotelHost = {cacheAssets:async()=>{throw Error("Must not read static cache");},
+ const host: HotelHost = {marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},
   async recover(){throw Error("Fixture must not submit a credential");},
   async search(){throw new Error("Fixture must not request hotel prices");},
   async discover(){throw new Error('Account fixture must not discover entries');},
@@ -487,7 +487,7 @@ test('developer entry discovery uses selected installation without attaching or 
  const f=await initialized(t),events:string[]=[];
  const previous=process.env.HOTEL_DEV_OBSERVATION;process.env.HOTEL_DEV_OBSERVATION='1';t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
  assert.equal(fs.existsSync(f.bindingFile),false);
- const host:HotelHost={cacheAssets:async()=>{throw Error("Must not read static cache");},recover:async()=>{throw Error("Fixture must not submit a credential");},search:async()=>{throw Error("Fixture must not request hotel prices");},wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not check or attach target account');},observe:async()=>{throw Error('Must not perform Hilton search');},discover:async request=>{events.push('discover');return emptyDiscovery(request,'permission-required');},close:async()=>{events.push('close');}};
+ const host:HotelHost={marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},recover:async()=>{throw Error("Fixture must not submit a credential");},search:async()=>{throw Error("Fixture must not request hotel prices");},wait:async()=>{events.push('wait');},run:async()=>{throw Error('Must not check or attach target account');},observe:async()=>{throw Error('Must not perform Hilton search');},discover:async request=>{events.push('discover');return emptyDiscovery(request,'permission-required');},close:async()=>{events.push('close');}};
  const result=await discoverHotelEntry('hyatt','synthetic',{source,profile},{sessions:f.sessions,hostFactory:async()=>host});
  assert.equal(result.source,'hyatt');assert.equal(result.context,'unverified-browser');assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','discover','close']);assert.equal(fs.existsSync(f.bindingFile),false);
  await assert.rejects(connect(f,'check',double()),(error:any)=>error.code==='HOTEL_ACCOUNT_CONNECT_REQUIRED');
@@ -501,9 +501,32 @@ test('fixed cache developer path requires opt-in and never attaches an account o
  delete process.env.HOTEL_DEV_OBSERVATION;await denied(readHyattStaticCache('synthetic',profile,{sessions:f.sessions}),'INVALID_SEARCH');
  process.env.HOTEL_DEV_OBSERVATION='1';
  const forbidden=async()=>{throw Error('Cache development cannot invoke account, recovery, entry or prices');};
- const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},cacheAssets:async request=>{events.push('cache');assert.deepEqual(request,{source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v1'});return emptyStaticCache(request,'permission-required');}};
+ const host:HotelHost={marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},cacheAssets:async request=>{events.push('cache');assert.deepEqual(request,{source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v1'});return emptyStaticCache(request,'permission-required');}};
  const result=await readHyattStaticCache('synthetic',profile,{sessions:f.sessions,hostFactory:async()=>host});
  assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','cache','close']);assert.equal(fs.existsSync(f.bindingFile),false);
  events.length=0;host.cacheAssets=async request=>({...emptyStaticCache(request,'permission-required'),profile:'different'});
  await denied(readHyattStaticCache('synthetic',profile,{sessions:f.sessions,hostFactory:async()=>host}),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
+});
+
+test('Marriott destination developer wrapper validates before I/O and holds the selected connection lock through close',testOptions,async t=>{
+ const {observeMarriottDestination}=await import('../src/marriott-destination.js');
+ const {emptyMarriottDestination}=await import('../../browser-extension/src/hotel/marriott-destination-protocol.js');
+ const f=await initialized(t),events:string[]=[],previous=process.env.HOTEL_DEV_OBSERVATION;
+ t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ const selection={source,profile},forbidden=async()=>{throw Error('Destination cannot invoke account, credentials, catalog or prices');};
+ let enter!:()=>void,release!:()=>void;const entered=new Promise<void>(resolve=>{enter=resolve;}),released=new Promise<void>(resolve=>{release=resolve;});
+ const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,cacheAssets:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');enter();await released;},marriottDestination:async request=>{events.push('destination');assert.deepEqual(request,{source:'marriott',profile:'target',action:'dev-observe-marriott-destination-v1',destination:'Miami'});return emptyMarriottDestination(request,'permission-required');}};
+ const options={sessions:f.sessions,hostFactory:async()=>host};
+ delete process.env.HOTEL_DEV_OBSERVATION;await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'MARRIOTT_DESTINATION_DEVELOPMENT_ONLY');process.env.HOTEL_DEV_OBSERVATION='1';
+ for(const destination of ['person@example.com','password=private','x'.repeat(121)])await denied(observeMarriottDestination('marriott','target',destination,selection,options),'INVALID_MARRIOTT_DESTINATION_INPUT');
+ await denied(observeMarriottDestination('hyatt','target','Miami',selection,options),'INVALID_MARRIOTT_DESTINATION_INPUT');
+ await denied(observeMarriottDestination('marriott','target','Miami',{source:'marriott',profile},options),'INVALID_MARRIOTT_DESTINATION_INPUT');
+ assert.deepEqual(events,[]);
+ const answer=observeMarriottDestination('marriott','target','Miami',selection,options);void answer.catch(()=>{});
+ try{await entered;await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'PROFILE_BUSY');}finally{release();}
+ const result=await answer;assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','destination','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ events.length=0;host.marriottDestination=async request=>emptyMarriottDestination(request,'site-changed','destination',{stage:'input-readiness',reason:'context-account'});
+ const diagnosed=await observeMarriottDestination('marriott','target','Miami',selection,options);assert.deepEqual(diagnosed.diagnostic,{stage:'input-readiness',reason:'context-account'});assert.equal(diagnosed.evidence,null);assert.deepEqual(events,['wait','close']);
+ events.length=0;host.marriottDestination=async request=>({...emptyMarriottDestination(request,'permission-required'),profile:'different'});
+ await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
 });

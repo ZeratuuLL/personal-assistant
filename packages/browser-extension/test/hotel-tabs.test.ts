@@ -234,9 +234,9 @@ test('server refusal remains terminal even when the page navigates during its re
 });
 
 
-test('Hyatt reservations entry changes only current discovery; legacy and other sources preserve their fixed routes',async()=>{
+test('current and legacy discovery use the exact public provider homepages',async()=>{
  for(const [source,legacy,url] of [
-  ['hyatt',false,'https://www.hyatt.com/en-US/home?searchLang=en'],
+  ['hyatt',false,'https://www.hyatt.com/'],
   ['hyatt',true,'https://www.hyatt.com/'],
   ['marriott',false,'https://www.marriott.com/'],
   ['marriott',true,'https://www.marriott.com/'],

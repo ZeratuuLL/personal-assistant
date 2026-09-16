@@ -8,8 +8,8 @@ export const discoveryLimit=24*1024;
 export const discoverySources=['marriott','hyatt'] as const;
 export type HotelDiscoverySource=typeof discoverySources[number];
 // Implementation revision includes the fixed entry, independent of evidence schema v2.
-export const discoveryRevision=5;
-export const discoveryEntries={marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/en-US/home?searchLang=en'} as const;
+export const discoveryRevision=8;
+export const discoveryEntries={marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'} as const;
 export const discoveryPhases=['initialization','entry-navigation','entry-document','inspection','cleanup','completed'] as const;
 export type HotelDiscoveryPhase=typeof discoveryPhases[number];
 export type HotelDiscoveryOutcome=HotelBrowserFailure|'ready'|'entry-unrecognized'|'challenge'|'rate-limited';
@@ -18,6 +18,8 @@ export interface HotelDiscoveryResult {kind:typeof discoveryKind;source:HotelDis
 export const discoveryBytes=(value:unknown):number=>{try{return new TextEncoder().encode(JSON.stringify(value)).byteLength;}catch{return Infinity;}};
 const safeText=(value:unknown,max:number,empty=false):value is string=>typeof value==='string'&&(empty||value.length>0)&&value.length<=max&&!/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:access|refresh|session)[_-]?token\s*[:=]|eyJ[A-Za-z0-9_-]{16}|\d{7,}/i.test(value);
 const optional=(value:unknown)=>value===null||safeText(value,128);
+const frameAccountText=/account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|log[\s_-]?out|sign[\s_-]?out|register|enroll|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt/i;
+const publicFrameLabel=(value:unknown)=>value===null||safeText(value,128)&&!frameAccountText.test(value);
 export function validDiscoveryRequest(value:unknown):value is HotelDiscoveryRequest {
  return exactKeys(value,['source','profile','action','step'])&&discoverySources.includes(value.source as HotelDiscoverySource)&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&value.action===discoveryAction&&value.step==='entry';
 }
@@ -26,8 +28,34 @@ function validDiscoveryLayout(value:unknown):value is HotelEntryLayout {
  return Number(value.visibleNativeControls)<=Number(value.nativeControls)&&Number(value.nativeControls)<=Number(value.totalElements)&&Number(value.authExcludedControls)<=Number(value.visibleNativeControls)&&Number(value.openShadowHosts)<=Number(value.totalElements)&&Number(value.frames)<=Number(value.totalElements);
 }
 export function validDiscoveryEvidence(value:unknown,source:HotelDiscoverySource):value is HotelEntryEvidence {
- if(!(exactKeys(value,['readyState','controls','links','scripts','config'])||exactKeys(value,['readyState','controls','links','scripts','config','layout']))||!['interactive','complete'].includes(String(value.readyState))||!Array.isArray(value.controls)||value.controls.length>40||!Array.isArray(value.links)||value.links.length>15||!Array.isArray(value.scripts)||value.scripts.length>24)return false;
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const optionalKeys=['layout','publicFrames','diagnostics'].filter(key=>Object.hasOwn(value,key));
+ if(!exactKeys(value,['readyState','controls','links','scripts','config',...optionalKeys])||!['interactive','complete'].includes(String(value.readyState))||!Array.isArray(value.controls)||value.controls.length>40||!Array.isArray(value.links)||value.links.length>15||!Array.isArray(value.scripts)||value.scripts.length>24)return false;
  if(Object.hasOwn(value,'layout')&&!validDiscoveryLayout(value.layout))return false;
+ if(Object.hasOwn(value,'diagnostics')){
+  const diagnostics=value.diagnostics,count=(value:unknown)=>Number.isSafeInteger(value)&&Number(value)>=0&&Number(value)<=24000;
+  if(source!=='hyatt'||!exactKeys(diagnostics,['omittedControls','customHosts','frames'])||!exactKeys(diagnostics.omittedControls,['hidden','privateType','authContext','labelExcluded'])||!Object.values(diagnostics.omittedControls).every(count)||!Array.isArray(diagnostics.customHosts)||diagnostics.customHosts.length>32||!Array.isArray(diagnostics.frames)||diagnostics.frames.length>8)return false;
+  if(diagnostics.customHosts.some(host=>!exactKeys(host,['tag','openShadow','nativeControls','genericControls'])||!safeText(host.tag,128)||!/^[a-z][a-z0-9._-]*-[a-z0-9._-]+$/.test(host.tag)||frameAccountText.test(host.tag)||typeof host.openShadow!=='boolean'||!count(host.nativeControls)||!count(host.genericControls)))return false;
+  if(diagnostics.frames.some(frame=>{
+   if(!exactKeys(frame,['reason','origin'])||typeof frame.reason!=='string'||!['hidden','private-context','foreign-origin','path-rejected','public'].includes(frame.reason))return true;
+   if(['hidden','private-context','path-rejected'].includes(frame.reason))return frame.origin!==null;
+   if(frame.origin===null)return frame.reason==='foreign-origin';
+   if(!safeText(frame.origin,256)||frameAccountText.test(frame.origin))return true;
+   try{
+    const url=new URL(frame.origin);
+    return url.protocol!=='https:'||!!url.username||!!url.password||url.origin!==frame.origin||(frame.reason==='public'?url.origin!==new URL(discoveryEntries.hyatt).origin:url.origin===new URL(discoveryEntries.hyatt).origin);
+   }catch{return true;}
+  }))return false;
+ }
+ if(Object.hasOwn(value,'publicFrames')){
+  if(source!=='hyatt'||!Array.isArray(value.publicFrames)||value.publicFrames.length>8||value.publicFrames.some(frame=>{
+   if(!exactKeys(frame,['kind','path','id','title','visible'])||typeof frame.kind!=='string'||!['hyatt-src','srcdoc','blank'].includes(frame.kind)||frame.visible!==true||!publicFrameLabel(frame.id)||!publicFrameLabel(frame.title))return true;
+   if(frame.kind!=='hyatt-src')return frame.path!==null;
+   if(!safeText(frame.path,512)||!/^\/(?!\/)[A-Za-z0-9/_.~-]*$/.test(frame.path)||frameAccountText.test(frame.path)||/checkout/i.test(frame.path))return true;
+   // The collector exports resolved pathnames, never a URL or dot-segment route.
+   return new URL(frame.path,discoveryEntries.hyatt).pathname!==frame.path;
+  }))return false;
+ }
  if(value.controls.some(c=>!exactKeys(c,['tag','type','name','id','role','testId','label','relevance'])||typeof c.tag!=='string'||!['input','button','select','element'].includes(c.tag)||typeof c.relevance!=='string'||!['search','unknown'].includes(c.relevance)||[c.type,c.name,c.id,c.role,c.testId,c.label].some(v=>!optional(v))||['password','hidden','email'].includes(String(c.type).toLowerCase())||c.tag==='element'&&(source!=='hyatt'||c.type!==null||!['button','searchbox','combobox'].includes(String(c.role)))))return false;
  const origin=new URL(discoveryEntries[source]).origin;
  if(value.links.some(link=>!exactKeys(link,['label','path'])||!safeText(link.label,120)||!safeText(link.path,512)||!link.path.startsWith('/')||link.path.startsWith('//')||/[?#]|account|profile|confirmation|payment|checkout|receipt|password|sign.?in|login/i.test(link.path)||!/search|find|hotel|room|rate|destination/i.test(link.path)))return false;

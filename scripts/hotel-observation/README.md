@@ -89,8 +89,8 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
 ```
 
 Use `--source hyatt` for Hyatt. These are the only four data flags. Marriott opens
-its fixed official homepage; Hyatt opens the published reservations entry
-`https://www.hyatt.com/en-US/home?searchLang=en` (ordinary same-origin redirects are allowed). Each request
+its fixed official homepage; Hyatt opens the homepage entry
+`https://www.hyatt.com/` (ordinary same-origin redirects are allowed). Each request
 uses one inactive owned tab and returns only bounded search-control descriptors,
 relevant public links and static script URLs, with no form values or account data.
 It performs no clicks, submissions, password actions or programmatic site requests.
@@ -119,9 +119,9 @@ candidates under the existing caps. Low-priority complete records may be omitted
 to meet the byte limit; absence from these bounded samples does not prove absence
 from the page.
 
-The installed Hotels bundle must support discovery implementation revision 4
-(Hotels 0.1.21); the action and result schema remain v2. Legacy v1 callers keep
-the original homepage entry. See plan revision `3.5-resource-evidence-r3.4`. The host checks that support
+The installed Hotels bundle must support discovery implementation revision 8
+(Hotels 0.1.25); the action and result schema remain v2. Legacy v1 callers keep
+the original homepage entry. See plan revision `3.6-hyatt-entry-parity-r1`. The host checks that support
 before opening a tab and returns an update error for older bundles. The global
 protocol 11 handshake and v1 discovery route remain available for existing callers;
 account and credential recovery do not use the new negotiation. Marriott and Hyatt access is
@@ -152,3 +152,100 @@ read. An unavailable/oversized buffer contributes nothing, preserving DOM
 metadata. This is a bounded, possibly incomplete asset sample; it establishes
 neither a cached file nor a working search. See `3.5-resource-evidence-r3.4` in the
 multi-hotel plan for the single-read stopping rule and remaining acceptance.
+
+
+Plan `3.6-hyatt-frame-evidence-r2` adds optional Hyatt `publicFrames` metadata
+(up to eight entries) to the same developer command. It reports a declared
+Hyatt src pathname, or srcdoc/blank kind with null path, plus safe optional
+id/title and visibility of the iframe element. These declarations do not prove
+the loaded frame's origin, readiness or search contents. Frame bodies, query
+strings, fragments, srcdoc content and other origins are not returned. The
+aggregate `layout.frames` still includes omitted frames. No frame is entered,
+navigated or clicked, and supplemental metadata is not search-readiness proof.
+
+## Fixed Marriott destination interaction
+
+Plan/spec `3.6-marriott-form-r3` in `docs/plans/multi-hotel-search.md` adds a
+destination-only developer operation. Use the already prepared Hotels connection:
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-destination.mts \
+  --source marriott --profile PROFILE \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE \
+  --destination Miami
+```
+
+Only these five explicit data flags are accepted, once each. Destination is a
+nonempty public place name of at most 120 characters. Account identifiers,
+credentials, email addresses, tokens and control characters are rejected.
+The installed Hotels bundle must support Marriott destination operation version 2
+(Hotels 0.1.25). A fresh authenticated operation-specific negotiation rejects
+missing or stale support before any provider tab opens. The global v11 protocol,
+shared native helper and credential worker remain unchanged.
+
+This command holds the selected connection profile's lock, requires existing
+Marriott site permission, and opens one owned inactive page at the fixed Marriott
+homepage. It allows initial same-origin redirects, then pins the settled document
+and URL. Within an eight-second initial readiness allowance it locates exactly
+one visible enabled observed Destination text input, focuses that DOM input once,
+uses its native value setter once, and sends one input/change event pair. No tab
+or OS window is activated. It never reads preexisting input values or private
+application state. The returned evidence does not prove the input value was
+accepted by Marriott's application.
+
+For up to ten seconds after the fill, it checks only explicit input or nearest
+ordinary combobox relationships (`aria-controls`, `aria-owns`,
+`aria-activedescendant`, `list`). Unambiguous public listboxes or datalists can
+establish a relationship; at most twelve visible public option ID/label pairs
+are returned. Browser-drawn native datalist popups are not inspected: their
+non-rendered DOM options yield `no-catalog`. Private/auth/footer/history/recent
+and saved contexts are excluded. No option is selected, date changed or form
+submitted. No account verification, credentials, asset request, additional page,
+fallback navigation or automatic install/launch is attempted.
+
+`catalog` means bounded public suggestions were observed after the single fill
+and owned-tab cleanup succeeded. `no-catalog` means a supported relationship
+yielded no visible safe options within the allowance; `unsupported-relationship`
+means no unambiguous supported relationship resolved. Both close this exact probe
+without guessed URLs or parameters. Refusal, permission, changed document,
+timeout and cancellation remain distinct; a cleanup failure discards evidence.
+The entire browser operation has a 45-second deadline plus bounded owned cleanup.
+
+The result context is always `unverified-browser` and stdout explicitly says this
+is not an account check or price quote. Sanitized diagnostics use the existing
+owner-only OS temporary `hotel-dev-observations` directory and a 24 KiB message
+budget. No full URL, HTML, control value or account state is exported. This
+bootstrap and its DOM regressions do not establish Marriott hotel-price retrieval.
+
+Portable DOM regression tests use jsdom and the actual serialized page function,
+with native input events and asynchronous fixture population. They do not launch
+Chrome or contact Marriott:
+
+```sh
+node --import tsx --test packages/browser-extension/test/marriott-destination*.test.ts
+```
+
+After guarded Hotels-only activation, a fresh consumer must use the documented
+command for Miami. Live acceptance and later selection/calendar/dated-price work
+remain separate from these regressions.
+
+
+Plan/spec `3.7-native-booking-diagnosis-r2` keeps these commands and adds bounded
+failure information. Marriott reports finite diagnostic stages/reasons for input,
+document and parsing failures, with no raw errors, metadata or values. Public
+component IDs and provider branding do not alone make a search field private;
+exported strings still pass independent privacy checks.
+
+Hyatt may include supplemental diagnostics: control omission counts, visible
+public custom-component tag names and descendant control counts, plus reasons
+frame declarations were omitted. A visible public frame can report its declared
+HTTPS origin only; hidden/private frames expose no origin. No frame content is
+read. These samples share the existing evidence size bound and can be omitted to
+preserve primary descriptors. Counts and declarations explain observation limits;
+they do not prove booking readiness, account verification or prices.
+
+Diagnostic interpretation: `authContext` includes conservative context-depth
+rejections; `path-rejected` includes unsafe declaration origins as well as paths.
+A `public` frame with null origin represents a blank/srcdoc declaration and makes
+no claim about its loaded origin. Custom-host counts are structural descendants,
+not a claim that every counted field is public, visible or ready for interaction.

@@ -6,7 +6,7 @@ import {build} from 'esbuild';
 import {hotelProtocolVersion,hotelCapabilities} from '../src/hotel/protocol.js';
 
 // Exercise the actual bundled router without launching Chrome or reading a profile.
-test('new hotel worker preserves v11 recovery and v1 discovery while negotiating discovery implementation revision 5',async()=>{
+test('new hotel worker preserves v11 recovery and v1 discovery while negotiating discovery implementation revision 8',async()=>{
  const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'});
  const sent:any[]=[],sockets:any[]=[],event={addListener(){},removeListener(){}};let tabsOpened=0;
  class Socket {
@@ -24,9 +24,12 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  assert.deepEqual(sent.shift(),{type:'hello',token:'a'.repeat(64),version:11,capabilities:[...hotelCapabilities]});
  const receive=(value:unknown)=>socket.onmessage({data:JSON.stringify(value)});
  receive({type:'ready'});receive({type:'hotel-discovery-version',id:'b'.repeat(32)});
- assert.deepEqual(sent.shift(),{type:'hotel-discovery-version',id:'b'.repeat(32),version:5});
+ assert.deepEqual(sent.shift(),{type:'hotel-discovery-version',id:'b'.repeat(32),version:8});
+ receive({type:'hotel-marriott-destination-version',id:'f'.repeat(32)});
+ assert.deepEqual(sent.shift(),{type:'hotel-marriott-destination-version',id:'f'.repeat(32),version:2});
  const proof={salt:'c'.repeat(64),identityDigest:'d'.repeat(64)};
  const cases=[
+  {source:'marriott',profile:'synthetic',action:'dev-observe-marriott-destination-v1',destination:'Miami'},
   {source:'hilton',profile:'synthetic',action:'check',expected:proof},
   {source:'hilton',profile:'synthetic',action:'recover',expected:proof,credential:{username:'synthetic',password:'synthetic'},automaticTimeoutMs:60000},
   {source:'hyatt',profile:'synthetic',action:'dev-discover-hotel-entry-v1',step:'entry'},
@@ -36,7 +39,7 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  for(const request of cases){
   receive({type:'hotel-command',id:'e'.repeat(32),request});await settle();
   const reply=sent.shift();assert.equal(reply?.type,'hotel-result',request.action);assert.equal(reply.cleanupComplete,true);
-  if(request.action.startsWith('dev-')){assert.equal(reply.result.outcome,'permission-required');assert.equal(reply.result.kind,request.action==='dev-read-hyatt-static-cache-v1'?'hotel-static-cache-v1':request.action.endsWith('v1')?'hotel-entry-evidence-v1':'hotel-entry-evidence-v2');}
+  if(request.action.startsWith('dev-')){assert.equal(reply.result.outcome,'permission-required');assert.equal(reply.result.kind,request.action==='dev-observe-marriott-destination-v1'?'hotel-marriott-destination-v1':request.action==='dev-read-hyatt-static-cache-v1'?'hotel-static-cache-v1':request.action.endsWith('v1')?'hotel-entry-evidence-v1':'hotel-entry-evidence-v2');}
   else assert.equal(reply.result.status,'permission-required');
  }
  assert.equal(tabsOpened,0);assert.equal(sent.length,0);
