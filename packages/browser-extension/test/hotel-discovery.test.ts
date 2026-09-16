@@ -172,7 +172,7 @@ test('late refusal overrides unknown control descriptors without retaining evide
 
 
 test('optional publicFrames validates exact Hyatt-only declarations and visible-only metadata',()=>{
- assert.equal(discoveryRevision,8);
+ assert.equal(discoveryRevision,9);
  const frame={kind:'hyatt-src',path:'/booking',id:'booking-frame',title:'Book a stay',visible:true};
  const base={...evidence(),scripts:[]};
  const check=(publicFrames:unknown,source:'marriott'|'hyatt'='hyatt')=>validDiscoveryEvidence({...base,publicFrames},source);

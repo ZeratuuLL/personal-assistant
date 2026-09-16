@@ -1,11 +1,13 @@
+import {performHyattActivationComparison} from './activation-flow.js';
 import {HotelTabs,HotelFlowError,hotelPause,type HotelBrowserApi} from './tabs.js';
 import {discoveryKind,validDiscoveryRequest,validDiscoveryEvidence,type HotelDiscoveryRequest,type HotelDiscoveryResult,type HotelDiscoveryOutcome,type HotelDiscoveryPhase} from './discovery-protocol.js';
 
 export function emptyDiscovery(request:HotelDiscoveryRequest,outcome:HotelDiscoveryOutcome,phase:HotelDiscoveryPhase='initialization'):HotelDiscoveryResult {
- return {kind:discoveryKind,source:request.source,profile:request.profile,context:'unverified-browser',observedAt:Date.now(),outcome,phase,evidence:null};
+ return {kind:discoveryKind,source:request.source,profile:request.profile,context:'unverified-browser',observedAt:Date.now(),outcome,phase,evidence:null,...(request.step==='entry-activation-check'?{comparison:null}:{})};
 }
 export async function performHotelDiscovery(request:HotelDiscoveryRequest,api:HotelBrowserApi,signal:AbortSignal):Promise<{result:HotelDiscoveryResult;cleanupComplete:boolean}> {
  if(!validDiscoveryRequest(request))throw new HotelFlowError('site-changed');
+ if(request.step==='entry-activation-check')return performHyattActivationComparison(request,api,signal);
  const controller=new AbortController(),abort=()=>controller.abort();let timedOut=false;
  signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
  const deadline=Date.now()+45000,timer=setTimeout(()=>{timedOut=true;controller.abort();},45000);

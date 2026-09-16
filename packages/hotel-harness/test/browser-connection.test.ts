@@ -532,3 +532,19 @@ test('Marriott destination developer wrapper validates before I/O and holds the 
  events.length=0;host.marriottDestination=async request=>({...emptyMarriottDestination(request,'permission-required'),profile:'different'});
  await denied(observeMarriottDestination('marriott','target','Miami',selection,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
 });
+
+
+test('Hyatt activation comparison is explicitly selected and rejects mode-confused results before account work',testOptions,async t=>{
+ const {discoverHotelEntry}=await import('../src/hotel-discovery.js');
+ const {emptyDiscovery}=await import('../../browser-extension/src/hotel/discovery-flow.js');
+ const f=await initialized(t),events:string[]=[],previous=process.env.HOTEL_DEV_OBSERVATION;
+ process.env.HOTEL_DEV_OBSERVATION='1';t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ const forbidden=async()=>{throw Error('No credentials, account actions, prices or other observation');};
+ const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,observe:forbidden,cacheAssets:forbidden,marriottDestination:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},discover:async request=>{events.push(request.step);return emptyDiscovery(request,'permission-required');}};
+ const opts={sessions:f.sessions,hostFactory:async()=>host,activeTabCheck:true};
+ const result=await discoverHotelEntry('hyatt','fixture',{source,profile},opts);
+ assert.equal(result.comparison,null);assert.deepEqual(events,['wait','entry-activation-check','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ events.length=0;await denied(discoverHotelEntry('marriott','fixture',{source,profile},opts),'INVALID_SEARCH');assert.deepEqual(events,[]);
+ host.discover=async request=>{const {comparison,...ordinary}=emptyDiscovery(request,'permission-required');return ordinary;};
+ await denied(discoverHotelEntry('hyatt','fixture',{source,profile},opts),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
+});

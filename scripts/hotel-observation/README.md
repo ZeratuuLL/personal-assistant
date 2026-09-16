@@ -88,7 +88,7 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
   --connection-source hilton --connection-profile INSTALLED_PROFILE
 ```
 
-Use `--source hyatt` for Hyatt. These are the only four data flags. Marriott opens
+Use `--source hyatt` for Hyatt. These are the four required data flags. The temporary Hyatt comparison below adds one optional flag. Marriott opens
 its fixed official homepage; Hyatt opens the homepage entry
 `https://www.hyatt.com/` (ordinary same-origin redirects are allowed). Each request
 uses one inactive owned tab and returns only bounded search-control descriptors,
@@ -119,8 +119,8 @@ candidates under the existing caps. Low-priority complete records may be omitted
 to meet the byte limit; absence from these bounded samples does not prove absence
 from the page.
 
-The installed Hotels bundle must support discovery implementation revision 8
-(Hotels 0.1.25); the action and result schema remain v2. Legacy v1 callers keep
+The installed Hotels bundle must support discovery implementation revision 9
+(Hotels 0.1.27); the action and result schema remain v2. Legacy v1 callers keep
 the original homepage entry. See plan revision `3.6-hyatt-entry-parity-r1`. The host checks that support
 before opening a tab and returns an update error for older bundles. The global
 protocol 11 handshake and v1 discovery route remain available for existing callers;
@@ -258,3 +258,43 @@ deadlines and public-field checks; it does not repeat focus, values or events.
 A catalog obtained this way does not prove query acceptance. A focus-triggered
 listbox may remain closed on an unfocused replacement, so `no-catalog` is also
 inconclusive about the site's capabilities.
+
+
+## Temporary Hyatt active-tab comparison
+
+Plan/spec `3.9-hyatt-active-comparison-r2` provides one development-only comparison
+when the ordinary inactive observation misses a manually usable booking form.
+It requires the existing Hotels connection and Hyatt site permission, as above.
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
+  --source hyatt --profile PROFILE \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE \
+  --active-tab-check
+```
+
+The flag is Hyatt-only. Omit it for the unchanged ordinary inactive observation.
+This mode creates one inactive owned tab, observes it, then briefly selects that
+tab in its existing window. It does not bring the Chrome window forward, launch
+a browser, log in, fill fields or submit a search. It waits up to eight seconds
+in each observation period and preserves the same settled document and full URL
+across the comparison. An unavailable prior active tab returns
+`activation-unavailable` before selecting anything.
+
+The tool restores the prior tab only if its own tab is still active and both tabs
+remain in the original window. A user's intervening tab selection takes precedence.
+It then closes only its owned tabs. The `comparison` field contains before counts
+and layout, before/after document visibility, and the restoration outcome; the
+normal `evidence` is the after sample. `restored` means the restoration update
+fulfilled, not a guarantee that the tab remains active afterward. Interrupted,
+unsettled or failed cleanup discards evidence and reports failure. Chrome's async
+update requests cannot be cancelled, so a hung request can leave a late selection
+effect; this must not be reported as successful restoration.
+
+A hidden after sample is inconclusive about rendering. A visible after sample with
+new controls supports state-dependent availability, but time and hydration also
+changed. Identical samples establish only that this test did not expose the form.
+None establishes account readiness, accepted search parameters or hotel prices.
+Make one planned comparison; do not automatically repeat variants or ask for login
+because the form is absent. This temporary flag will be removed or superseded by
+the working native booking flow.
