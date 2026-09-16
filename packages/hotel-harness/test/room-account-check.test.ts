@@ -10,7 +10,7 @@ import type {HotelResult,RoomOption} from '../src/types.js';
 interface FixtureResult {
  result:HotelResult; blocked?:{code:string;step?:string}; expanded?:HotelResult; projected?:HotelResult; rendered:string; roomCacheFiles:string[];
  cached?:{rooms:RoomOption[];pointsChecked:boolean;coverage:string};
- events:string[]; openBrowsers:number; openPages:number; credentialCalls:number; recoveryCalls:number; browserLaunches:number; accountReads:number; profileEnsures:number; connectionReads:number;
+ events:string[]; openBrowsers:number; openPages:number; credentialCalls:number; recoveryCalls:number; browserLaunches:number; accountReads:number; profileEnsures:number; connectionReads:number; boundConnectionReads:number; hostCalls:number;
 }
 
 async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false,source:'ihg'|'hilton'|'marriott'=extension?'hilton':'ihg',cacheChange=''):Promise<FixtureResult>{
@@ -22,15 +22,22 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
   const outfile=path.join(root,'search-fixture.mjs');
   const fixtures:Record<string,string>={
    'hotel-fixture-state':`
-    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',scan:process.argv[4]==='scan',extension:process.argv[5]==='extension',source:process.argv[6],cacheChange:process.argv[7],events:[],openBrowsers:0,openPages:0,credentialCalls:0,recoveryCalls:0,browserLaunches:0,accountReads:0,profileEnsures:0,connectionReads:0};
+    export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',scan:process.argv[4]==='scan',extension:process.argv[5]==='extension',source:process.argv[6],cacheChange:process.argv[7],events:[],openBrowsers:0,openPages:0,credentialCalls:0,recoveryCalls:0,browserLaunches:0,accountReads:0,profileEnsures:0,connectionReads:0,boundConnectionReads:0,hostCalls:0};
     export const provenance='synthetic-account-provenance';
     export const rooms=[{code:'KING',name:'Synthetic verified King room',description:'Room only',currency:'USD',cashRefundable:{
      currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightlyWithFees:120,averageNightlyWithTaxes:140,stayTotalWithTaxes:280,
      refundable:true,taxesIncluded:'included',feesIncluded:'included',charges:[],feeInformation:[]
     }}];
    `,
-   './browser-connection.js':`import {state} from 'hotel-fixture-state';export function hasHotelConnection(){state.connectionReads++;return state.extension;}`,
-   './recovery.js':`import {state} from 'hotel-fixture-state';import {withHotelRecovery as realRecovery} from ${JSON.stringify(recovery)};export async function withHotelRecovery(...args){state.recoveryCalls++;return realRecovery(...args);}`,
+   './browser-connection.js':`
+    import {state} from 'hotel-fixture-state';import {HotelError} from ${JSON.stringify(errors)};
+    export function hasHotelConnection(){state.connectionReads++;return state.extension;}
+    export function readBoundHotelConnection(){state.boundConnectionReads++;throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');}
+    export function hotelBrowserError(error){return error instanceof HotelError?error:new HotelError('BROWSER_ERROR');}
+    export async function connectHotelBrowser(){throw new Error('Unexpected browser account operation');}
+   `,
+   './recovery.js':`import {state} from 'hotel-fixture-state';import {withHotelRecovery as realRecovery,recoverHotel as realRecover} from ${JSON.stringify(recovery)};export async function withHotelRecovery(...args){state.recoveryCalls++;return realRecovery(...args);}export async function recoverHotel(...args){state.recoveryCalls++;return realRecover(...args);}`,
+   '../../browser-extension/src/hotel/host.js':`import {state} from 'hotel-fixture-state';export async function createHotelHost(){state.hostCalls++;throw new Error('Unexpected ordinary-browser operation');}`,
    './browser.js':`export function resolveBackground(headed=false,background){return background??!headed;}`,
    './session.js':`
     import fs from 'node:fs';import path from 'node:path';
@@ -92,7 +99,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
    const checkIn=new Date(Date.now()+45*86400000).toISOString().slice(0,10);
    const checkOut=new Date(Date.parse(checkIn)+2*86400000).toISOString().slice(0,10);
    const query={source:state.source,profile:'fixture',destination:'Miami, FL, United States',checkIn,checkOut,occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
-   if(state.source!=='ihg'){let blocked;try{await searchHotels(query);}catch(error){blocked={code:error.code,step:error.step};}process.stdout.write(JSON.stringify({blocked,events:state.events,credentialCalls:state.credentialCalls,openBrowsers:state.openBrowsers,recoveryCalls:state.recoveryCalls,browserLaunches:state.browserLaunches,accountReads:state.accountReads,profileEnsures:state.profileEnsures,connectionReads:state.connectionReads}));}
+   if(state.source!=='ihg'){let blocked;try{await searchHotels(query);}catch(error){blocked={code:error.code,step:error.step};}process.stdout.write(JSON.stringify({blocked,events:state.events,credentialCalls:state.credentialCalls,openBrowsers:state.openBrowsers,recoveryCalls:state.recoveryCalls,browserLaunches:state.browserLaunches,accountReads:state.accountReads,profileEnsures:state.profileEnsures,connectionReads:state.connectionReads,boundConnectionReads:state.boundConnectionReads,hostCalls:state.hostCalls}));}
    else {
    const result=await searchHotels(query,{refresh:true,background:true,limit:1,...(state.scan?{scanLimit:2,budgets:{cash:{max:500}}}:{})});
    if(state.cacheChange){
@@ -190,21 +197,21 @@ test('scan prices beyond display limit and reuses complete room captures with br
 });
 
 
-test('configured Hilton ordinary-browser search stops before managed browser or Keychain recovery',async()=>{
+test('configured but unbound Hilton ordinary-browser search requires account attachment before browser or Keychain recovery',async()=>{
  const output=await runSearchFixture(false,false,true);
- assert.deepEqual(output.blocked,{code:'PRICING_UNAVAILABLE',step:'hilton-search-unimplemented'});
+ assert.deepEqual(output.blocked,{code:'HOTEL_ACCOUNT_CONNECT_REQUIRED'});
  assert.deepEqual(output.events,[]);assert.equal(output.openBrowsers,0);assert.equal(output.credentialCalls,0);
- assert.equal(output.recoveryCalls,0);assert.equal(output.browserLaunches,0);assert.equal(output.accountReads,0);assert.equal(output.profileEnsures,0);assert.equal(output.connectionReads,0);
+ assert.equal(output.recoveryCalls,0);assert.equal(output.browserLaunches,0);assert.equal(output.accountReads,0);assert.equal(output.profileEnsures,1);assert.equal(output.connectionReads,1);assert.equal(output.boundConnectionReads,1);assert.equal(output.hostCalls,0);
 });
 
 
-for(const source of ['hilton','marriott'] as const)test(`${source} unfinished search stops before account, cache, browser or credential recovery without an extension`,async()=>{
+for(const source of ['hilton','marriott'] as const)test(`${source} search refusal stops before account, cache, browser or credential recovery without an extension`,async()=>{
  const output=await runSearchFixture(false,false,false,source);
- assert.deepEqual(output.blocked,{code:'PRICING_UNAVAILABLE',step:source+'-search-unimplemented'});
+ assert.deepEqual(output.blocked,source==='hilton'?{code:'HOTEL_BROWSER_SETUP_REQUIRED'}:{code:'PRICING_UNAVAILABLE',step:source+'-search-unimplemented'});
  assert.deepEqual(output.events,[]);
  assert.equal(output.recoveryCalls,0);assert.equal(output.credentialCalls,0);
  assert.equal(output.browserLaunches,0);assert.equal(output.openBrowsers,0);
- assert.equal(output.accountReads,0);assert.equal(output.profileEnsures,0);assert.equal(output.connectionReads,0);
+ assert.equal(output.accountReads,0);assert.equal(output.profileEnsures,0);assert.equal(output.connectionReads,source==='hilton'?1:0);assert.equal(output.boundConnectionReads,0);assert.equal(output.hostCalls,0);
 });
 
 

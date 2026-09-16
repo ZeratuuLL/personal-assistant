@@ -2761,3 +2761,11 @@ Critique resolution: accepted separate structurally read-only flow, value-free p
 The separate existing-tab flow and interface passed251 focused flow/protocol/host/worker/wrapper/CLI tests, with zero failures, skips or cancellations. Typecheck, Hotels-only build and diff checks passed. Claude Code reviewed the actual implementation against r3.12-r2 and found no blockers. Retained limitations: a defensive oversized result is site-changed; individual API timeouts may occur before the full15-second budget; request-mode provenance is enforced at the request/result boundary. This is source and fixture verification, not live price acceptance.
 
 Hotels0.1.30 was installed and activated with protected native-helper/worker and account/connection/configuration hashes unchanged. The owned reload tab self-closed. A fresh consumer followed the skill and documentation for exactly one explicit-tab read. It exited1 with network-error at entry-document, inspection existing-tab and null evidence; no controls or prices were observed. It performed no retries, login, credentials or tab mutation. A subsequent read-only metadata check found that the previously identified user tab was absent; this does not prove exactly when it disappeared or which API failed. No substitute tab was scanned, selected or opened. Live diagnostic acceptance remains unverified for an available working document, and all-four ordinary price acceptance is still incomplete. The user is asked only whether a working page remains open, not to repeat authentication.
+
+The branch was subsequently rebased onto current main while preserving the hotel
+implementation and the newer flight/native credential paths. See
+[hotel main integration revision1](hotel-main-integration.md) for the reviewed
+conflict resolution and passing offline regression evidence. The existing-tab CLI
+now explains a browser read failure and asks only that the same page remain open;
+it does not infer a login failure or open a replacement. The unavailable-tab live
+result and all-four price acceptance remain unchanged.

@@ -25,3 +25,29 @@ the general helper client does not newly bypass a routed-only requirement. No so
 allowlist change is required. Manifest capability metadata is not a recovery receipt.
 The hotel client's lack of a per-call abort signal is pre-existing and stays unchanged.
 Future client consolidation is outside this integration.
+
+The expanded regression run exposed stale hotel fixtures, including old Hilton
+pre-implementation expectations and an unstubbed routed-worker import. Fix those
+test boundaries while retaining account, cleanup, cache and receipt assertions;
+production hotel behavior remains unchanged. The existing-tab CLI also needs an
+actionable read-error hint when its tab is unavailable, without inferring a login
+failure or automatically opening a replacement.
+
+## Verification result
+
+Rebase onto current main completed. The final shared credential/flight recovery,
+hotel harness, host and worker compatibility run passed476 tests with zero failures
+or cancellations;35 opt-in browser fixtures were skipped, not counted as live
+acceptance. The final targeted test/CLI run passed20 with one browser fixture skip.
+Typecheck, Hotels-only build and diff checks passed. No production runtime defect
+was found in the eleven initial failures: the fixtures now match the existing
+interfaces and preserve or strengthen their account/cleanup/cache/receipt checks.
+
+Claude Code reviewed the integration at91f02c8 and the final fixture/CLI delta with
+no blockers, contingent on the completed suite passing; that condition is now met.
+The main flight credential client and native helper source/build script are retained.
+The hotel implementation and general credential client stayed unchanged during the
+rebase. Read-only installed metadata already reports helper/worker protocol2 and
+all six recovery sources, including ordinary Hilton extension recovery; no native
+upgrade or Keychain changes were performed. This verifies source integration only.
+The unavailable Marriott tab and four-provider live-price acceptance remain open.

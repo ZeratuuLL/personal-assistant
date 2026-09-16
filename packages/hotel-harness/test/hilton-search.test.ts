@@ -74,9 +74,9 @@ test('Hilton denied JSON is recognized even with HTTP200; unrelated failures do 
  assert.equal(hiltonErrorDocument('May be available','Miami Hotels'),false);
 });
 
-test('unverified guest and room contracts cannot pretend to be empty successful search',async()=>{
+test('unverified child pricing and legacy room contracts cannot pretend to be empty successful search',async()=>{
  const page={} as any;
- await assert.rejects(searchHiltonPage(page,{...query,occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']}),{code:'OCCUPANCY_UNSUPPORTED',step:'hilton-guest-controls-unverified'});
+ await assert.rejects(searchHiltonPage(page,{...query,occupancy:[{adults:2,childAges:[8]}],currency:'USD',payments:['cash','points']}),{code:'OCCUPANCY_UNSUPPORTED',step:'hilton-child-pricing-unverified'});
  await assert.rejects(loadHiltonRooms(page,query,{} as any,query.destination),{code:'PRICING_UNAVAILABLE',step:'hilton-room-contract-unverified'});
 });
 

@@ -27,6 +27,7 @@ try{
    for(const frame of evidence.diagnostics?.frames??[])console.log(`Frame declaration: ${frame.reason}${frame.origin?'; declared origin: '+frame.origin:''}.`);
   }
   if(result.outcome==='site-changed')console.error('The selected document was unavailable or changed; no replacement was opened.');
+  if(result.outcome==='network-error')console.error('Chrome could not read the selected tab. Check that the same page is still open in the connected Chrome profile; this result does not require another login.');
  }
  if(result.comparison)console.log(`Tab comparison: ${result.comparison.before.visibility} -> ${result.comparison.afterVisibility}; search controls ${result.comparison.before.searchControls} -> ${result.evidence?.controls.filter(control=>control.relevance==='search').length??0}; prior-tab restoration: ${result.comparison.restoration}. Diagnostic only; timing and hydration may affect the result.`);
  if(result.outcome==='activation-unavailable')console.error('No unique prior active tab was available in the same Chrome window; no tab was selected. Keep an ordinary tab open alongside the test connection.');
