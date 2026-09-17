@@ -19,6 +19,7 @@ try{
  if(result.contract){console.log('Observed public path: '+result.contract.pathname);for(const row of result.contract.parameters)console.log(`  ${row.name}: ${row.kind}${row.value!==null?' = '+row.value:''}`);}
  for(const control of result.evidence?.controls??[])console.log('Public control: '+(control.label??control.role??control.name??control.id??'unlabeled'));
  if(result.diagnostic)console.error(`Native stage: ${result.diagnostic.stage}; reason: ${result.diagnostic.reason}; elapsed: ${result.diagnostic.elapsedMs} ms.`);
+ if(result.diagnostic?.settlingState!==null&&result.diagnostic?.settlingState!==undefined)console.error('Last settling observation: '+result.diagnostic.settlingState+'.');
  if(result.outcome==='permission-required')console.error('Hyatt site access is currently absent for this profile. Click Personal Assistant — Hotels, then Allow Hyatt.');
  if(result.outcome!=='native-contract')process.exitCode=1;
 }catch(error){console.error(error instanceof HotelError?`${error.code}: ${error.message}`:'HYATT_NATIVE_FAILED: Check the explicit source, destination, tab ID and private artifact directory.');process.exitCode=1;}

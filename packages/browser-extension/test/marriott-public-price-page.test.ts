@@ -4,13 +4,14 @@ import vm from 'node:vm';
 import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {marriottManagedValues,buildMarriottRequestedUrl,matchesMarriottRequestedUrl,normalizeMarriottPlace,type MarriottPublicQuery} from '../src/hotel/marriott-public-query.js';
+import {buildMarriottDirectResultsUrl,marriottManagedValues,buildMarriottRequestedUrl,matchesMarriottRequestedUrl,normalizeMarriottPlace,type MarriottPublicQuery} from '../src/hotel/marriott-public-query.js';
 import {validMarriottPublicPricePage,validMarriottPublicSelection} from '../src/hotel/marriott-public-price-protocol.js';
 const q:MarriottPublicQuery={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},label='MiamiFL, USA';
 const href=(query=q)=>'https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({...marriottManagedValues(query),'destinationAddress.destination':'Miami, FL, USA'}).toString();
 function serialize(path:string,name:string){const bundle=buildSync({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',globalName:'exports',logLevel:'silent'});const context=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,context);const s=vm.runInContext(`exports.${name}.toString()`,context) as string;assert.doesNotMatch(s,/__name|exports\./);return s;}
 const serialized=serialize('../src/hotel/marriott-public-price-page.ts','marriottPublicPricePage'),selectSerialized=serialize('../src/hotel/marriott-destination-page.ts','marriottDestinationPage');
-const header='<button type="button">CHECK INMon, Nov 23</button><button type="button">CHECK OUTThu, Nov 26</button><button type="button" id="rooms_and_guests_section">1 Room, 2 Guests</button>';
+const destination='<label for="search-destination">Destination</label><input id="search-destination" name="destinationAddress.destination" type="text" value="Miami, FL, USA">';
+const header=destination+'<button type="button">CHECK INMon, Nov 23</button><button type="button">CHECK OUTThu, Nov 26</button><button type="button" id="rooms_and_guests_section">1 Room, 2 Guests</button>';
 const rate=(amount='401USD / Night',suffix='one')=>`<a href="/search/availabilityCalendar.mi?opaque=${suffix}">${amount}</a>`;
 const card=(name='JW Marriott Miami',amount='401USD / Night',extra='')=>`<article><div><button>${name}</button><button>Go To Details opens in New window</button></div><div><div>${rate(amount)}</div></div>${extra}</article>`;
 function fixture(body=card(),head=header,url=href()){
@@ -93,5 +94,31 @@ test('r3 degenerate first-component fallback and native-select keep full fill te
   const field=w.document.querySelector('input')!,value=Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value')!;Object.defineProperty(w.HTMLInputElement.prototype,'value',{...value,set:function(v:string){fills.push(v);value.set!.call(this,v);}});
   w.document.addEventListener('input',()=>events++);w.document.addEventListener('click',()=>clicks++);w.document.querySelector('li')!.addEventListener('click',()=>{value.set!.call(field,label);if(malformed)field.setAttribute('aria-controls','malformed ref?');else w.document.querySelector('ul')!.remove();});
   try{const fn=vm.runInContext('('+selectSerialized+')',dom.getInternalVMContext()),v=JSON.parse(JSON.stringify(await fn(destination,w.location.href,30000,mode,label)));if(mode==='public-select')assert.ok(validMarriottPublicSelection(v));assert.equal(v.outcome,malformed?'selection-unverified':'selection-verified');if(malformed){assert.equal(v.selectionReason,'post-click');assert.equal(v.selectionEvidence.reason,'catalog-invalid');}assert.deepEqual(fills,[destination]);assert.equal(events,1);assert.equal(clicks,1);}finally{w.close();}
+ }
+});
+
+test('direct URL contains only the observed explicit query fields and encodes full public place text',()=>{
+ const url=buildMarriottDirectResultsUrl({...q,destination:'New York, NY, USA'})!,u=new URL(url);
+ assert.equal(u.origin+u.pathname,'https://www.marriott.com/search/findHotels.mi');assert.equal(u.searchParams.get('destinationAddress.destination'),'New York, NY, USA');assert.deepEqual(Object.fromEntries(u.searchParams),{'destinationAddress.destination':'New York, NY, USA',...marriottManagedValues(q)});assert.equal([...u.searchParams].length,13);assert.doesNotMatch(url,/placeId|cluster|opaque|searchType/);
+ for(const query of [{...q,adults:0},{...q,checkOut:q.checkIn},{...q,checkIn:'2026-02-30'}])assert.equal(buildMarriottDirectResultsUrl(query),null);
+});
+test('serialized results destination proof is independent of a correct URL and no value escapes',()=>{
+ const dates=header.slice(destination.length);
+ for(const [field,proof] of [
+  [destination,'verified'],[destination.replace('Miami, FL, USA','Miami FL United States'),'verified'],
+  ['', 'missing'],[destination+destination,'ambiguous'],[destination.replace('<input','<input hidden'),'missing'],
+  ['<section class="account">'+destination+'</section>','missing'],['<form>'+destination+'<input type="password"></form>','missing'],
+  [destination.replace('Miami, FL, USA','Miami Beach, FL, USA'),'mismatch'],[destination.replace('Miami, FL, USA',''),'missing'],
+  [destination.replace('Miami, FL, USA','person@example.com'),'unsafe'],[destination.replace('Destination</label>','Password</label>'),'unsafe'],
+  [destination.replaceAll('search-destination','homepage-field'),'missing']
+ ]){
+  const f=fixture(card(),String(field)+dates);try{const result=f.run();assert.equal(result.destinationProof,proof);assert.equal(result.status,proof==='verified'?'ready':'query-unverified');if(proof!=='verified')assert.deepEqual(result.properties,[]);assert.doesNotMatch(JSON.stringify(result),/Beach|example.com|acceptedDestination|fieldValue/);}finally{f.close();}
+ }
+});
+test('private, hidden, ambiguous and unsafe-label results fields never invoke the native value getter',()=>{
+ for(const field of ['<section class="account">'+destination+'</section>',destination.replace('<input','<input hidden'),destination+destination,destination.replace('Destination</label>','Password</label>')]){
+  const f=fixture(card(),field+header.slice(destination.length));const prototype=f.w.HTMLInputElement.prototype,descriptor=Object.getOwnPropertyDescriptor(prototype,'value')!;let reads=0;
+  Object.defineProperty(prototype,'value',{...descriptor,get(){reads++;return descriptor.get!.call(this);}});
+  try{assert.equal(f.run().status,'query-unverified');assert.equal(reads,0);}finally{f.close();}
  }
 });

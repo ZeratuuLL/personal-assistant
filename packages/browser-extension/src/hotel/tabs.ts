@@ -1,4 +1,4 @@
-import {buildMarriottRequestedUrl,matchesMarriottRequestedUrl,type MarriottPublicQuery} from './marriott-public-query.js';
+import {buildMarriottDirectResultsUrl,buildMarriottRequestedUrl,matchesMarriottRequestedUrl,type MarriottPublicQuery} from './marriott-public-query.js';
 import {marriottPublicPricePage} from './marriott-public-price-page.js';
 import {validMarriottPublicSelection,validMarriottPublicPricePage,type MarriottPublicSelection,type MarriottPublicPricePage} from './marriott-public-price-protocol.js';
 import {validMarriottNativeSearchPageResult,type MarriottNativeSearchPageResult} from './marriott-native-search-protocol.js';
@@ -78,6 +78,12 @@ export class HotelTabs {
  async open(kind:'home'|'confirmation',nonce?:string):Promise<number>{
   this.check();if(this.borrowedMarriottTabId!==undefined)throw new HotelFlowError('site-changed');if(this.windowId===undefined)throw new HotelFlowError('browser-required');
   if(kind==='confirmation'&&(this.entrySource!=='hilton'||!/^[a-f0-9]{64}$/.test(nonce??'')))throw new HotelFlowError('site-changed');
+  const id=await this.openOwnedBlank();
+  if(kind==='home')await this.navigate(id,'home');
+  return id;
+ }
+ private async openOwnedBlank():Promise<number>{
+  this.check();if(this.borrowedMarriottTabId!==undefined||this.windowId===undefined)throw new HotelFlowError('site-changed');
   // Register a blank tab before it can create any opener descendants.
   const opening=this.api.tabs.create({windowId:this.windowId,url:'about:blank',active:false}).then(async tab=>{
    if(!Number.isInteger(tab.id))throw new HotelFlowError('browser-required');
@@ -85,8 +91,13 @@ export class HotelTabs {
   });
   this.pending.add(opening);void opening.finally(()=>this.pending.delete(opening)).catch(()=>{});
   const id=await hotelBounded(opening,5000,this.signal);this.check();
-  if(kind==='home')await this.navigate(id,'home');
   return id;
+ }
+ async openMarriottResults(query:MarriottPublicQuery):Promise<number>{
+  this.check();const href=buildMarriottDirectResultsUrl(query);
+  if(this.entrySource!=='marriott'||this.borrowedMarriottTabId!==undefined||!href)throw new HotelFlowError('site-changed');
+  const id=await this.openOwnedBlank();
+  await hotelBounded(this.api.tabs.update(id,{url:href}),5000,this.signal);this.check();return id;
  }
  async navigate(id:number,kind:'home'|'login'|'search-entry'):Promise<void>{
   this.check();if(!this.owned.has(id))throw new HotelFlowError('site-changed');

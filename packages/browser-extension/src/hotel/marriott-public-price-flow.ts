@@ -1,5 +1,5 @@
 import {HotelTabs,HotelFlowError,hotelPause,type HotelBrowserApi} from './tabs.js';
-import {settleMarriottResult} from './marriott-result-settling.js';
+import {settleMarriottDirectResult,settleMarriottResult} from './marriott-result-settling.js';
 import {matchesMarriottRequestedUrl} from './marriott-public-query.js';
 import {emptyMarriottPublicPrices,validMarriottPublicPriceRequest,marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPriceResult,type MarriottPublicPriceDiagnostic} from './marriott-public-price-protocol.js';
 function publicFailure(status:string):MarriottPublicPriceResult['status'] {
@@ -14,7 +14,14 @@ export async function performMarriottPublicPriceSearch(request:MarriottPublicPri
  const diagnostic=():MarriottPublicPriceDiagnostic=>{const now=Date.now(),elapsedMs=Math.min(120000,Math.max(0,now-started));return {stage,elapsedMs,stageElapsedMs:Math.min(elapsedMs,Math.max(0,now-stageStarted))};};
  const deadline=started+60000,timer=setTimeout(abort,60000),tabs=new HotelTabs(api,controller.signal,'marriott');let result=emptyMarriottPublicPrices(request,'site-changed');
  try{
-  await tabs.initialize();enter('open-home');const id=await tabs.open('home');enter('initial-document');let original:Awaited<ReturnType<HotelTabs['marriottDestinationDocument']>>=null;
+  await tabs.initialize();
+  if(request.action==='search-public-prices-direct-v1'){
+   enter('direct-navigation');const id=await tabs.openMarriottResults(request.query);
+   enter('direct-settle');const queryPin=await settleMarriottDirectResult(tabs,id,request.query,deadline,controller.signal);
+   enter('price-read');const page=await tabs.marriottPublicPrices(id,queryPin,request.query.destination,request.query,request.scanLimit,deadline);
+   result={...emptyMarriottPublicPrices(request,page.status),page};
+  }else{
+  enter('open-home');const id=await tabs.open('home');enter('initial-document');let original:Awaited<ReturnType<HotelTabs['marriottDestinationDocument']>>=null;
   while(!original&&Date.now()<deadline){original=await tabs.marriottDestinationDocument(id);if(!original)await hotelPause(250,controller.signal);}
   if(!original||Date.now()>=deadline)throw new HotelFlowError('timeout');
   enter('select-execution');const selected=await tabs.marriottPublicSelect(id,original,request.query.destination,deadline);
@@ -37,6 +44,7 @@ export async function performMarriottPublicPriceSearch(request:MarriottPublicPri
    }
    enter('price-read');const page=await tabs.marriottPublicPrices(id,queryPin,label,request.query,request.scanLimit,deadline);
    result={...emptyMarriottPublicPrices(request,page.status),resolvedDestination:label,page};
+  }
   }
   if(result.status!=='ready')result.diagnostic=diagnostic();
   if(!marriottPublicPricesMatch(result,request)){enter('result-validation');result={...emptyMarriottPublicPrices(request,'site-changed'),diagnostic:diagnostic()};}

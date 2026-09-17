@@ -1,4 +1,6 @@
 const explanations = {
+  MARRIOTT_DIRECT_RESULTS_DEVELOPMENT_ONLY:'This fixed public-results experiment requires HOTEL_DEV_OBSERVATION=1. Ordinary hotel search retains its native entry route.',
+  INVALID_MARRIOTT_DIRECT_RESULTS_INPUT:'Supply --source marriott, --profile PROFILE, --connection-source hilton, --connection-profile INSTALLED_PROFILE, full public --destination, --check-in YYYY-MM-DD, later --check-out YYYY-MM-DD and --adults 1–4. Optional --scan-limit is 1–40; one room, zero children and cash are fixed. URLs, scripts, selectors and tab IDs are not inputs.',
   HOTEL_SEARCH_TIMEOUT:'The public hotel search timed out. No prices are claimed.',
   HOTEL_SEARCH_CANCELLED:'The public hotel search was cancelled. No prices are claimed.',
   MARRIOTT_PUBLIC_ROUTE_REQUIRED:'Configure the existing Chrome installation once: hotel browser setup --source marriott --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE. Then repeat the ordinary search; no Marriott account attachment is needed.',

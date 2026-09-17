@@ -1,8 +1,9 @@
 import type {MarriottPublicQuery} from './marriott-public-query.js';
-import type {MarriottPublicPricePage,MarriottPublicProperty} from './marriott-public-price-protocol.js';
+import type {MarriottDestinationProof,MarriottPublicPricePage,MarriottPublicProperty} from './marriott-public-price-protocol.js';
 // Serialized alone. No source href, field value or account evidence is exported.
 export function marriottPublicPricePage(href:string,q:MarriottPublicQuery,label:string,limit:number):MarriottPublicPricePage {
- const observedAt=Date.now(),empty=(status:MarriottPublicPricePage['status']):MarriottPublicPricePage=>({status,properties:[],failures:[],candidateCount:0,propertyCount:0,truncated:false,observedAt});
+ let destinationProof:MarriottDestinationProof|null=null;
+ const observedAt=Date.now(),empty=(status:MarriottPublicPricePage['status']):MarriottPublicPricePage=>({status,destinationProof,properties:[],failures:[],candidateCount:0,propertyCount:0,truncated:false,observedAt});
  const privateText=/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|\d{7,}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|member|loyalty|bonvoy|confirmation|payment|receipt|recent|history|saved/i;
  const accountContext=/[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|register|enroll|member|loyalty|confirmation|payment|receipt|checkout/i;
  const safe=(s:string,max:number)=>s.trim().length>0&&s.length<=max&&!privateText.test(s)&&!/[<>]|https?:\/\//i.test(s);
@@ -54,6 +55,21 @@ export function marriottPublicPricePage(href:string,q:MarriottPublicQuery,label:
    if(/^(?:verify (?:that )?you are (?:a )?human|security (?:check|verification)|checking your browser)[.!]?$/i.test(s))return empty('challenge');
    if(/^(?:too many requests|rate limit(?:ed| exceeded)?)[.!]?$/i.test(s))return empty('rate-limited');
   }
+  // Grounded in the actual results-page control, not the homepage autocomplete.
+  const destinations=all.filter(e=>e instanceof HTMLInputElement&&e.id==='search-destination'&&e.getAttribute('name')==='destinationAddress.destination'&&(e.getAttribute('type')??'text').toLowerCase()==='text'&&visible(e)&&publicContext(e));
+  if(destinations.length!==1){destinationProof=destinations.length?'ambiguous':'missing';return empty('query-unverified');}
+  const destination=destinations[0] as HTMLInputElement;
+  const publicLabel=()=>{
+   for(const name of ['aria-label','placeholder','title']){const value=destination.getAttribute(name);if(value!==null&&value.trim()!=='')return safe(value,160)?value.trim():null;}
+   const labels=destination.labels;if(!labels||labels.length<1||labels.length>4)return null;
+   const values=[...labels].map(e=>text(e,160)).filter(s=>s!==null);return values.length===1?values[0]:null;
+  };
+  if(publicLabel()!=='Destination'||sensitive(destination)){destinationProof='unsafe';return empty('query-unverified');}
+  const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;
+  if(!getter){destinationProof='unsafe';return empty('query-unverified');}
+  const value=getter.call(destination) as string;
+  destinationProof=value.trim()===''?'missing':!safe(value,160)?'unsafe':place(value)!==place(q.destination)?'mismatch':'verified';
+  if(destinationProof!=='verified')return empty('query-unverified');
   const buttons=all.filter(e=>e.tagName==='BUTTON'&&visible(e)&&publicContext(e));
   const dateHeader=(kind:string,v:string)=>{
    const month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Number(v.slice(5,7))-1],day=String(Number(v.slice(8,10)));
@@ -93,7 +109,7 @@ export function marriottPublicPricePage(href:string,q:MarriottPublicQuery,label:
    if(!paired)reject(reason);
   }
   function linkReference(value:string):string{const u=new URL(value);return u.origin+u.pathname;}
-  const result:MarriottPublicPricePage={status:properties.length?'ready':'pricing-unavailable',properties,failures:[...failures].map(([reason,count])=>({reason:reason as any,count})),candidateCount:rates.length,propertyCount:seen.size,truncated,observedAt};
+  const result:MarriottPublicPricePage={destinationProof,status:properties.length?'ready':'pricing-unavailable',properties,failures:[...failures].map(([reason,count])=>({reason:reason as any,count})),candidateCount:rates.length,propertyCount:seen.size,truncated,observedAt};
   return new TextEncoder().encode(JSON.stringify(result)).length<=128*1024?result:empty('site-changed');
  }catch{return empty('site-changed');}
 }

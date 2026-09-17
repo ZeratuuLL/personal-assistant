@@ -1,17 +1,18 @@
 import {hotelDiscoveryPage} from './discovery-page.js';
 import {discoveryBytes,validHotelEntryPageResult} from './discovery-protocol.js';
 import {hotelBounded,hotelEntryDocument,hotelPause,HotelFlowError,type HotelBrowserApi} from './tabs.js';
+import {hyattNativeResultDocument} from './hyatt-native-result-document.js';
 import {hyattNativeSearchPage} from './hyatt-native-search-page.js';
 import {publicHyattUrl,publicHyattResultUrl,projectHyattUrl} from './hyatt-native-search-url.js';
-import {emptyHyattNativeSearch,hyattNativeSearchMatches,validHyattNativeSearchRequest,validHyattNativePageResult,type HyattNativeSearchRequest,type HyattNativeSearchResult,type HyattNativeStage,type HyattNativeReason} from './hyatt-native-search-protocol.js';
+import {emptyHyattNativeSearch,hyattNativeSearchMatches,validHyattNativeSearchRequest,validHyattNativePageResult,type HyattNativeSearchRequest,type HyattNativeSearchResult,type HyattNativeStage,type HyattNativeReason,type HyattSettlingState} from './hyatt-native-search-protocol.js';
 // No HotelTabs owner is constructed. Native submit is the only navigation action.
 export async function performHyattNativeSearch(request:HyattNativeSearchRequest,api:HotelBrowserApi,signal:AbortSignal):Promise<{result:HyattNativeSearchResult;cleanupComplete:boolean}> {
  if(!validHyattNativeSearchRequest(request))throw new HotelFlowError('site-changed');
  const started=Date.now(),deadline=started+60000,id=request.tabId;let phase:HyattNativeStage='permission',reason:HyattNativeReason='read-failed';
- let result=emptyHyattNativeSearch(request,'site-changed'),readDeadline=deadline;
+ let result=emptyHyattNativeSearch(request,'site-changed'),readDeadline=deadline,settlingState:HyattSettlingState|null=null;
  const check=()=>{if(Date.now()>=readDeadline)throw new HotelFlowError('timeout');if(signal.aborted)throw new HotelFlowError('cancelled');if(Date.now()>=deadline)throw new HotelFlowError('timeout');};
- const read=async<T>(operation:()=>Promise<T>,ms:number):Promise<T>=>{check();const value=await hotelBounded(operation(),Math.min(ms,readDeadline-Date.now()),signal);check();return value;};
- const fail=(outcome:HyattNativeSearchResult['outcome'],why:HyattNativeReason=reason)=>({...emptyHyattNativeSearch(request,outcome,phase,why,Math.min(60000,Math.max(0,Date.now()-started))),selection:result.selection,submission:result.submission,navigation:result.navigation});
+ const read=async<T>(operation:()=>Promise<T>,ms:number,observeReadTimeout=true):Promise<T>=>{check();let value:T;try{value=await hotelBounded(operation(),Math.min(ms,readDeadline-Date.now()),signal);}catch(error){if(observeReadTimeout&&phase==='settling'&&error instanceof HotelFlowError&&error.reason==='timeout')settlingState='read-timeout';throw error;}check();return value;};
+ const fail=(outcome:HyattNativeSearchResult['outcome'],why:HyattNativeReason=reason)=>({...emptyHyattNativeSearch(request,outcome,phase,why,Math.min(60000,Math.max(0,Date.now()-started)),settlingState),selection:result.selection,submission:result.submission,navigation:result.navigation});
  type Pin={href:string;documentId:string};
  const tab=async(resultDestination?:string)=>{
   const current=await read(()=>api.tabs.get(id),2000);reason='document-changed';
@@ -26,6 +27,22 @@ export async function performHyattNativeSearch(request:HyattNativeSearchRequest,
   if(await tab(resultDestination)!==href)throw new HotelFlowError('site-changed');return {href,documentId:pins[0].documentId};
  };
  const guard=async(original:Pin,resultDestination?:string)=>{if(await tab(resultDestination)!==original.href||!await document(original.href,original,resultDestination))throw new HotelFlowError('site-changed');};
+ const resultTab=async(destination:string)=>{
+  const current=await read(()=>api.tabs.get(id),2000);reason='document-changed';
+  if(!current||current.id!==id||typeof current.url!=='string'){if(phase==='settling')settlingState='tab-unavailable';return null;}
+  if(current.pendingUrl){if(phase==='settling')settlingState='pending-navigation';return null;}
+  reason='public-url';if(!publicHyattResultUrl(current.url,destination))throw new HotelFlowError('site-changed');return current.url;
+ };
+ const resultDocument=async(href:string,destination:string,original?:Pin):Promise<Pin|null>=>{
+  reason='document-changed';
+  const pins=await read(()=>api.scripting.executeScript({target:{tabId:id,...(original?{documentIds:[original.documentId]}:{})},world:'ISOLATED',injectImmediately:true,func:hyattNativeResultDocument,args:[href]}),2500);
+  if(!Array.isArray(pins)||pins.length!==1||typeof pins[0]?.documentId!=='string'||!pins[0].documentId||typeof pins[0].result!=='string'||!['ready','loading','untrusted'].includes(pins[0].result)||original&&pins[0].documentId!==original.documentId)throw new HotelFlowError('site-changed');
+  const after=await resultTab(destination);if(!after){if(original)throw new HotelFlowError('site-changed');return null;}
+  if(after!==href||pins[0].result==='untrusted'){if(original)throw new HotelFlowError('site-changed');if(phase==='settling')settlingState='awaiting-stability';return null;}
+  if(pins[0].result==='loading'){if(phase==='settling')settlingState='document-loading';return null;}
+  return {href,documentId:pins[0].documentId};
+ };
+ const resultGuard=async(original:Pin,destination:string)=>{if(await resultTab(destination)!==original.href||!await resultDocument(original.href,destination,original))throw new HotelFlowError('site-changed');};
  try{
   reason='permission-absent';if(!await read(()=>api.permissions.contains({permissions:['scripting'],origins:['https://www.hyatt.com/*']}),2000))throw new HotelFlowError('permission-required');
   phase='initial-pin';const href=await tab();if(!href)throw new HotelFlowError('site-changed');reason='public-url';if(!['/','/loyalty/en-US'].includes(new URL(href).pathname))throw new HotelFlowError('site-changed');
@@ -52,19 +69,19 @@ export async function performHyattNativeSearch(request:HyattNativeSearchRequest,
    const resultDestination=result.selection!.selectedLabel??request.destination;
    phase='settling';const settleEnd=Math.min(deadline,Date.now()+12000);readDeadline=settleEnd;let previous:Pin|null=null,settled:Pin|null=null;
    while(Date.now()<settleEnd){
-    const currentHref=await tab(resultDestination);const pin=currentHref?await document(currentHref,undefined,resultDestination):null;
+    const currentHref=await resultTab(resultDestination);const pin=currentHref?await resultDocument(currentHref,resultDestination):null;
     if(Date.now()>=settleEnd)break;
     if(pin&&previous&&pin.href===previous.href&&pin.documentId===previous.documentId){settled=pin;break;}
-    previous=pin;await read(()=>hotelPause(Math.min(250,Math.max(1,settleEnd-Date.now())),signal),1000);
+    if(pin)settlingState='awaiting-stability';previous=pin;await read(()=>hotelPause(Math.min(250,Math.max(1,settleEnd-Date.now())),signal),1000,false);
    }
    reason='deadline';if(!settled)throw new HotelFlowError('timeout');readDeadline=deadline;
    result.navigation=settled.href===original.href&&settled.documentId===original.documentId?'retained-form':'observed';
    reason='public-url';const contract=projectHyattUrl(settled.href,resultDestination);if(!contract)throw new HotelFlowError('site-changed');
-   phase='result-evidence';await guard(settled,resultDestination);reason='evidence-invalid';
+   phase='result-evidence';await resultGuard(settled,resultDestination);reason='evidence-invalid';
    const samples=await read(()=>api.scripting.executeScript({target:{tabId:id,documentIds:[settled.documentId]},world:'ISOLATED',injectImmediately:true,func:hotelDiscoveryPage,args:['hyatt']}),4000);
    const sample=Array.isArray(samples)&&samples.length===1?samples[0]:undefined;
    if(sample?.documentId!==settled.documentId||!validHotelEntryPageResult(sample.result,'hyatt')||discoveryBytes(sample.result.evidence)>23*1024)throw new HotelFlowError('site-changed');
-   await guard(settled,resultDestination);
+   await resultGuard(settled,resultDestination);
    if(sample.result.state!=='ready')result=fail(sample.result.state==='pending'?'site-changed':sample.result.state,'refusal');
    else result={...result,outcome:result.navigation==='retained-form'?'retained-form':'native-contract',phase:'completed',diagnostic:null,contract,evidence:sample.result.evidence};
   }

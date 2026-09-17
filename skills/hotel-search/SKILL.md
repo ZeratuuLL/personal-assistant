@@ -341,8 +341,8 @@ revision r1 (Hotels042, discovery12). It reads the selected public document once
 and leaves that tab untouched. A supplied ID does not establish visibility or
 price availability. Follow the observation documentation; do not substitute this
 reader for ordinary search.
-Hotels044 also provides the [Hyatt native public search investigation](../../docs/plans/hyatt-native-search.md)
-revision r2 through the same observation documentation. It requires an explicit
+Hotels045 provides the [Hyatt native public search investigation](../../docs/plans/hyatt-native-search.md)
+revision r3 (independent Hyatt capability2) through the same observation documentation. It requires an explicit
 operator-owned tab and destination, then submits the public form once with
 `offered-option` or `typed-text` provenance. It reports actual navigation and safe
 form evidence using website-default dates; this is not ordinary dated pricing.
@@ -350,6 +350,22 @@ There is no automatic foreground fallback or account/credential action.
 The fresh044 native test selected Miami and acknowledged submission but timed
 out at settling, with no returned contract. A later owner inspection found the
 public results path; that does not establish tool acceptance or its timeout cause.
+Hotels045 checks the committed result document independently of background tab
+loading and reports a finite last settling observation on failure. A fresh045 consumer
+passed the native contract example and returned actual date/room/adult parameters
+plus matching rendered controls; the owner closed its test tab. This does not
+yet prove requested-date prices, currency/unit of map amounts or quiet fresh entry.
+
+The developer-only [Marriott direct-results experiment](../../docs/plans/marriott-direct-results.md)
+revision direct-r1 uses the observed public results endpoint with explicit dates
+and guests. Follow the observation documentation. It requires independent
+rendered destination/date/guest proof before returning nightly amounts; a
+destination mismatch may reflect spelling differences and does not establish
+wrong geocoding. Ordinary Marriott search continues to use its native entry route
+until direct entry is separately accepted and adopted. Its fresh045 direct call
+timed out at direct-settle before returning query proof or prices. A timeout does
+not justify another login or credential attempt.
+
 Ordinary hotel questions continue
 through `npm run hotel --` and its supported-provider responses.
 

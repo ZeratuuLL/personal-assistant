@@ -8,6 +8,10 @@ export function validMarriottPublicQuery(q:MarriottPublicQuery):boolean{return !
 const displayDate=(v:string)=>v.slice(5,7)+'/'+v.slice(8,10)+'/'+v.slice(0,4);
 const incoming=['fromDate','fromDateDefaultFormat','t-start'],outgoing=['toDate','toDateDefaultFormat','fromToDate_submit','t-end'];
 export function marriottManagedValues(q:MarriottPublicQuery):Record<string,string>{return Object.fromEntries([...incoming.map(k=>[k,displayDate(q.checkIn)]),...outgoing.map(k=>[k,displayDate(q.checkOut)]),['lengthOfStay',String((Date.parse(q.checkOut)-Date.parse(q.checkIn))/86400000)],['roomCount','1'],['numAdultsPerRoom',String(q.adults)],['childrenCount','0'],['useRewardsPoints','false']]);}
+export function buildMarriottDirectResultsUrl(q:MarriottPublicQuery):string|null {
+ if(!validMarriottPublicQuery(q))return null;
+ return 'https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({'destinationAddress.destination':q.destination,...marriottManagedValues(q)}).toString();
+}
 function parsed(href:string,label:string):URL|null {
  try{
   if(href.length>16*1024)return null;const u=new URL(href);

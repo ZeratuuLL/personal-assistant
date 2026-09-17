@@ -1,6 +1,6 @@
 # Hyatt native public search investigation
 
-Revision: r2. Status: implemented and actual-source review approved; fresh live native contract acceptance failed at settling timeout.
+Revision: r3. Status: implemented and frozen; actual-source review and live acceptance pending. The preceding r2 fresh live acceptance failed at settling timeout.
 
 ## Objective and evidence
 
@@ -280,3 +280,97 @@ credential cause, and do not treat later navigation as native acceptance.
 Next investigation must distinguish the actual settling conditions before
 claiming a readiness fix. The path correction remains based on the prior direct
 observation; no deadline increase, submit replay or login follows this result.
+
+
+## r3 — committed result document readiness
+
+Root Codex and Claude explicitly align on this revision, including the transient disagreement handling and total observation mapping below. Source changes follow this tracked revision.
+
+044 selected an offered destination and acknowledged submit, but timed out in settling. Later path inspection found the expected results URL. No observation establishes the state during the timeout or its cause; do not exclude SPA/document transitions merely from outer timeout because alternating stable sample candidates and bounded read timeouts can produce timeout too.
+
+Correct a source-grounded contract mismatch: post-submit readiness should use an exact expected-href committed document that is interactive/complete, not require all browser tab loading activity to finish. Add a self-contained read-only result readiness injection taking expected href; verify HTTPS exactorigin and exactfullhref internally and return only ready/loading/untrusted with the normal executeScript document identity. No raw href export. Keep initial entry/pre-submit behavior byte-for-byte strict. The post-submit loop AND both result-evidence guards may allow tabs.status loading but must still reject pending navigation, wrong tab/origin/href/document and private/incorrect destination paths. Never repin a changed result guard. Pending navigation/document-loading reset consecutive samples; two identical ready href/doc samples required within unchanged12s and global60s bounds. Keep one unchangedcollector read, all action counts and no replay.
+
+Retain finite last settling observation from existing reads in required nullable diagnostic.settlingState: pending-navigation, document-loading, awaiting-stability, tab-unavailable, read-timeout. Null if no state observed or diagnosticstage differs fromsettling. This is observation, never asserted cause. Keep diagnostic.reason asdeadline/etc so timeout is not mislabeled; CLI prints the validated optional state explicitly aslast settling observation. Successful/completed diagnostic remainsnull. No new DOM/resource/network reads merely for logging. Read-timeout supersedes a prior observation only if a boundedread actually timedout. Unknown/null never proves a branch byelimination. Closedvalidator/counterlimits unchanged, independentHyattcap1to2 for newrequiredfield, globalhello/nativeMarriott unchanged. Hotels045 coordinated byroot.
+
+Acceptance fixtures: loadingtab+interactiveexactdocument succeeds with2samples/onecollector; pendingURL/documentloading nevercollects; exacthrefmismatchinsideinjection refuses; alternatingsamplescannotsettle; resultguardchangedidentityrejects; initial/pre-submit loadingstillreject; post-settleresultguardsallowloadingwithexactidentity; retainedform andsamebounds unchanged; timeoutstatesvalid/null/wrongphase rejected, staleHyattcap1rejectsbeforepage. Appropriate focusedhost/worker/CLI/regressions, typecheck/build and actualClaude source review, thenfreshsameusernativecommand ononeownedpage. Passingnativecontractstillnotordinarydatedpriceacceptance.
+
+No speculativedeadlineincrease, browserrestart/modechange, credentials/authoperation, URLaliases, pricecollector or ordinarysearchchanges. Fixedscope correction+diagnostic should resolveorlocateexistingwaitfailure inoneintegratedrelease ratherthanseparatediagnostic-onlycycles.
+
+During settling, a disagreement between the injected expected-full-href check and the surrounding tab snapshots resets stability and records `awaiting-stability`; it does not terminate a transient navigation. A changed identity after committing to the settled result is terminal in either evidence guard, and must never be repinned. Wrong origin or private/result-destination path remains terminal.
+
+The last observation mapping is total over existing loop outcomes: pending replacement URL → `pending-navigation`; absent/wrong tab ID or non-string URL → `tab-unavailable`; exact committed document not interactive/complete → `document-loading`; first ready pin, changed consecutive candidate or transient same-origin href/document disagreement → `awaiting-stability`; an actually timed-out bounded read → `read-timeout` (only that event supersedes a previous observation). A successful second identical ready sample exits settling. No observed state is null; outside settling the exported field must be null. There are no additional reads solely to populate diagnostics.
+
+Critique resolution: the 044 outer timeout cannot exclude SPA/document transitions or per-read timeout, so its cause remains unknown. Using committed-document readiness is a source-grounded correction, not a claim of diagnosis. The correction applies consistently to settling and both evidence guards while retaining strict initial/pre-submit behavior. This revision changes only the independent Hyatt developer capability, and does not establish ordinary hotel prices.
+
+
+### r3 implementation and verification
+
+The result-only serialized readiness injection checks exact HTTPS origin and full
+expected href and reads only committed document readiness. Initial and pre-submit
+readiness helpers are unchanged. Settling and both evidence guards use the new
+result check; only the loop resets transient disagreements, while evidence guards
+remain terminal on changed identity. The independent Hyatt capability is2; the
+required nullable closed settling observation is validated across host/worker and
+printed by the developer CLI. No shared source helper, collector, action or bound
+is changed.
+
+Initial focused flow tests passed23/23. The expanded serialized readiness,
+flow/protocol and CLI run passed29/29; filtered host checks passed20 tests. The explicit bundled worker run
+passed2/2. Typecheck found a strict payload string-narrowing error in the Hyatt
+flow; that guard was corrected before freezing production. The frozen readiness
+and r3 flow/protocol confirmation passed10/10. Final typecheck and whitespace
+checks exited zero; all four production hashes match the frozen review snapshot.
+The combined Hotels build is coordinated by root after the independent Marriott
+writer freezes its source. Actual source review and root-owned fresh live
+acceptance remain pending. No further Hyatt source edits or tests are planned
+without a new finding.
+
+
+The root review caught a diagnostic classification edge after Claude approved the
+initial r3 snapshot: the existing bounded loop pause could expire and overwrite a
+real last observation with `read-timeout`. The corrected frozen flow disables
+that classification only for the pause. A deterministic timer/clock regression
+shows pause expiry preserves `pending-navigation`; the companion actual bounded
+API-read timeout still records `read-timeout`. Both passed2/2. The transient
+awaiting-stability assignment also explicitly checks the settling phase.
+The last observation may accompany a later public-path refusal; it remains a
+prior observed condition, never an asserted refusal or timeout cause. No actions,
+reads, retries or timing bounds were added. The corrected final typecheck and whitespace check exited zero; all four final
+production hashes match the supplemental-review snapshot. Supplemental review,
+coordinated Hotels build and fresh live acceptance remain root-owned and pending.
+
+### r3 final actual-source review
+
+Claude approved the frozen four-file implementation, then separately approved the
+final three-line pause-classification and local phase-guard correction. Root
+reviewed both actual diffs and agrees. No blocking findings remain for this
+revision. The final typecheck and whitespace check passed, and all four final
+production hashes matched their reviewed snapshot. The focused readiness/flow/CLI
+suite passed29/29, host checks20/20, worker checks2/2, and corrected deterministic
+API-read versus pause-timeout regressions2/2; these are separate regression runs.
+The combined Hotels045 build and fresh live call remain required. This approval
+does not establish a native navigation contract or ordinary dated prices.
+
+Combined Hotels045 build and installation passed with reviewed production hashes,
+matching installed worker/manifest and unchanged account/connection/shared-runtime
+hashes. Fresh native and subsequent ordinary dated-price acceptance remain pending.
+
+### r3 fresh live acceptance
+
+A fresh subagent used the documented command once against Hyatt045 on one owned
+normal Chrome page, after a pre-provider filesystem permission retry. It returned
+`native-contract` at `completed`, exit0, after selecting the actual offered Miami,
+FL, USA and acknowledging one submit. The tool observed the public results path
+`/search/hotels/en-US/Miami%2C%20FL%2C%20USA` and query values checkinDate2026-09-16,
+checkoutDate2026-09-17, rooms1, adults1. Other keys kids, rate and accessibilityCheck
+were present but their values remain redacted/unverified. Rendered controls
+independently showed the destination, full website-default dates and1Room/1Guest,
+Currency, Points, Filters, map/list controls, hotel amount labels and View Rates
+links. The owner closed only that test tab and restored the prior tab/focus where
+applicable. No credentials, login, browser restart or provider retry was used.
+
+This passes the developer native-contract example. It does not validate requested
+November dates, currency/unit of map amounts, requested-date prices, points, fees,
+account identity, quiet fresh entry or ordinary hotel search. Next work uses the
+observed date/occupancy parameters and rendered controls to implement and test a
+requested-stay public price slice with explicit unknowns.

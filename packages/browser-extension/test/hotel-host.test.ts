@@ -827,10 +827,10 @@ test('r7 host delivers native selection reasons and rejects uncoupled or missing
 
 const publicPriceRequest:MarriottPublicPriceRequest={source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40};
 test('public Marriott price capability is socket-bound, independent of v11/observer6/native5 and required before one finite command',testOptions,async t=>{
- const {host,connect}=await fixture(t),client=await connect();assert.equal(marriottPublicPriceVersion,2);
+ const {host,connect}=await fixture(t),client=await connect();assert.equal(marriottPublicPriceVersion,3);
  for(let i=0;i<2;i++){
   const incoming=message(client),answer=host.marriottPublicPrices(publicPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming;assert.equal(probe.type,'hotel-marriott-public-price-version');
-  const next=message(client);send(client,{...probe,version:2});const command=await next;assert.deepEqual(command.request,publicPriceRequest);
+  const next=message(client);send(client,{...probe,version:3});const command=await next;assert.deepEqual(command.request,publicPriceRequest);
   const outcome=emptyMarriottPublicPrices(publicPriceRequest,'permission-required');send(client,{type:'hotel-result',id:command.id,source:'marriott',profile:'synthetic',result:outcome,cleanupComplete:true});assert.deepEqual(await answer,outcome);
  }
 });
@@ -844,26 +844,34 @@ test('public Marriott price pending probe blocks every entry and other probes bl
  }
 });
 test('public Marriott price old/malformed capability rejects before action, and result provenance/cleanup remain strict',async t=>{
- for(const version of [0,1,5])await t.test('unsupported capability '+version,testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottPublicPrices(publicPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming;send(client,{...probe,version});await rejected(answer,'update-required');await ping(client);});
- for(const kind of ['profile','query','context','diagnostic','missing-diagnostic','cleanup'])await t.test(kind,testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottPublicPrices(publicPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming,next=message(client);send(client,{...probe,version:2});const command=await next;
+ for(const version of [0,1,2,5])await t.test('unsupported capability '+version,testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottPublicPrices(publicPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming;send(client,{...probe,version});await rejected(answer,'update-required');await ping(client);});
+ for(const kind of ['profile','query','context','diagnostic','missing-diagnostic','cleanup'])await t.test(kind,testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.marriottPublicPrices(publicPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming,next=message(client);send(client,{...probe,version:3});const command=await next;
   const result:any=emptyMarriottPublicPrices(publicPriceRequest,'site-changed');if(kind==='profile')result.profile='other';if(kind==='query')result.query={...result.query,adults:1};if(kind==='context')result.accountContext='verified';if(kind==='diagnostic')result.diagnostic={stage:'private',elapsedMs:1,stageElapsedMs:1};if(kind==='missing-diagnostic')delete result.diagnostic;send(client,{type:'hotel-result',id:command.id,source:'marriott',profile:'synthetic',result,cleanupComplete:kind!=='cleanup'});await rejected(answer,kind==='cleanup'?'cleanup-failed':'invalid-response');
+ });
+});
+
+
+test('direct Marriott action shares capability negotiation but rejects a native-kind replay',testOptions,async t=>{
+ for(const stale of [false,true])await t.test(String(stale),testOptions,async child=>{
+  const request:MarriottPublicPriceRequest={...publicPriceRequest,action:'search-public-prices-direct-v1'},f=await fixture(child),client=await f.connect(),incoming=message(client),pending=f.host.marriottPublicPrices(request,signal());void pending.catch(()=>{});const probe=await incoming,next=message(client);send(client,{...probe,version:3});const command=await next;assert.deepEqual(command.request,request);
+  const result=emptyMarriottPublicPrices(stale?publicPriceRequest:request,'query-unverified');send(client,{type:'hotel-result',id:command.id,source:'marriott',profile:'synthetic',result,cleanupComplete:true});if(stale)await rejected(pending,'invalid-response');else assert.deepEqual(await pending,result);
  });
 });
 
 const hyattNativeRequest={source:'hyatt',profile:'synthetic',action:'dev-hyatt-native-search-v1',destination:'Miami, FL, USA',tabId:321} as const;
 test('Hyatt native capability is independently negotiated and preserves supplied-tab scope and finite evidence',testOptions,async t=>{
  const {emptyHyattNativeSearch}=await import('../src/hotel/hyatt-native-search-protocol.js');
- for(const scenario of ['valid','profile','source','destination','marker','private','diagnostic','cleanup'] as const)await t.test(scenario,async child=>{
+ for(const scenario of ['valid','profile','source','destination','marker','private','diagnostic','missing-state','wrong-phase-state','valid-settling','cleanup'] as const)await t.test(scenario,async child=>{
   const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,signal());void answer.catch(()=>{});
-  const probe=await incoming;assert.equal(probe.type,'hotel-hyatt-native-search-version');const next=message(client);send(client,{...probe,version:1});const sent=await next;assert.deepEqual(sent.request,hyattNativeRequest);
+  const probe=await incoming;assert.equal(probe.type,'hotel-hyatt-native-search-version');const next=message(client);send(client,{...probe,version:2});const sent=await next;assert.deepEqual(sent.request,hyattNativeRequest);
   const result:any=emptyHyattNativeSearch(hyattNativeRequest,'permission-required','permission','permission-absent',15);
-  if(scenario==='profile')result.profile='other';if(scenario==='source')result.source='marriott';if(scenario==='destination')result.destination='Orlando';if(scenario==='marker')delete result.inspection;if(scenario==='private')result.rawHref='private';if(scenario==='diagnostic')result.diagnostic.reason='invented';
+  if(scenario==='profile')result.profile='other';if(scenario==='source')result.source='marriott';if(scenario==='destination')result.destination='Orlando';if(scenario==='marker')delete result.inspection;if(scenario==='private')result.rawHref='private';if(scenario==='diagnostic')result.diagnostic.reason='invented';if(scenario==='missing-state')delete result.diagnostic.settlingState;if(scenario==='wrong-phase-state')result.diagnostic.settlingState='document-loading';if(scenario==='valid-settling'){result.outcome='timeout';result.phase='settling';result.diagnostic={stage:'settling',reason:'deadline',elapsedMs:12000,settlingState:'pending-navigation'};}
   send(client,{type:'hotel-result',id:sent.id,source:'hyatt',profile:'synthetic',result,cleanupComplete:scenario!=='cleanup'});
-  if(scenario==='valid'){assert.deepEqual(await answer,result);await ping(client);}else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
+  if(scenario==='valid'||scenario==='valid-settling'){assert.deepEqual(await answer,result);await ping(client);}else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
  });
 });
 test('old/malformed Hyatt capability rejects before native command and shares every provider slot',testOptions,async t=>{
- for(const version of [0,12,5])await t.test('unsupported '+version,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,signal());void answer.catch(()=>{});const probe=await incoming;send(client,{...probe,version});await rejected(answer,'update-required');await ping(client);});
+ for(const version of [0,1,12,5])await t.test('unsupported '+version,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,signal());void answer.catch(()=>{});const probe=await incoming;send(client,{...probe,version});await rejected(answer,'update-required');await ping(client);});
  const {host,connect}=await fixture(t),client=await connect(),controller=new AbortController(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,controller.signal);void answer.catch(()=>{});await incoming;
  for(const attempt of [()=>host.run(check,signal()),()=>host.discover(discoveryRequest,signal()),()=>host.marriottNativeSearch(nativeSearchRequest,signal()),()=>host.marriottPublicPrices(publicPriceRequest,signal()),()=>host.hyattNativeSearch!(hyattNativeRequest,signal())])await rejected(attempt(),'busy');
  controller.abort();await rejected(answer,'cancelled');await ping(client);

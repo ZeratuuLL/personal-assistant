@@ -503,9 +503,9 @@ dated search contract; requested dates, accounts and prices remain unverified.
 
 ## Hyatt native public search investigation
 
-Plan/spec [hyatt-native-search.md r2](../../docs/plans/hyatt-native-search.md) adds
-one developer operation in Hotels0.1.44, negotiated independently as Hyatt-native
-version1. It requires an explicit current tab ID for an operator-owned normal
+Plan/spec [hyatt-native-search.md r3](../../docs/plans/hyatt-native-search.md) adds
+one developer operation in Hotels0.1.45, negotiated independently as Hyatt-native
+version2. It requires an explicit current tab ID for an operator-owned normal
 Hyatt public page at `/` or `/loyalty/en-US`, with existing Hyatt site access.
 There is no active-tab default, new tab, alternate URL or account attachment.
 
@@ -554,3 +554,58 @@ Initial entry and pre-submit checks remain restricted to the original public
 entry document. The043 live call selected an offered place and submitted once,
 but failed the earlier result-path guard; a subsequent reader captured public
 result controls. Neither call establishes native contract or dated-price acceptance.
+
+The r3 post-submit readiness check pins the exact full href and committed document,
+accepting interactive/complete documents while browser tab status is loading.
+Pending navigation still resets stability; two identical ready samples are needed
+within the original bounds. Initial and pre-submit loading checks stay strict.
+Both result-evidence guards require the same committed identity and never repin.
+Failures at settling include a required nullable `diagnostic.settlingState` and
+print a validated non-null value as `Last settling observation`: pending-navigation,
+document-loading, awaiting-stability, tab-unavailable or read-timeout. This is the
+last observed condition, not an asserted timeout cause; null means no observation.
+The independent capability is2; older Hyatt capability1 rejects before page action.
+No timeout extension or submit replay is added. The044 live call timed out after
+one acknowledged submit; it established no native contract or requested-date prices.
+
+## Marriott direct public-results experiment
+
+Plan/spec `docs/plans/marriott-direct-results.md`, revision `direct-r1`, adds a
+developer-only action under independent Marriott public-price capability3.
+Ordinary search retains its native homepage entry. Its shared price reader now
+also requires the visible public results Destination field to match the full
+requested place before any price can pass.
+
+Use the existing installed Hotels connection and Marriott site permission:
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/marriott-direct-results.mts \
+  --source marriott --profile PROFILE \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE \
+  --destination 'Miami, FL, USA' \
+  --check-in 2026-11-23 --check-out 2026-11-26 --adults 2
+```
+
+Inputs are explicit public destination, exact calendar dates,1–4adults and optional
+`--scan-limit 1–40` (default40). One room, zero children and public cash are fixed.
+The command owns one inactive tab, navigates once to the observed fixed public
+results route with only known query fields, and closes only owned tabs. Unknown
+opaque parameters are omitted; whether they are optional remains unverified.
+No URL, selector, script or tab ID is accepted. No login, account recovery,
+homepage fallback or foreground change is attempted.
+
+The saved sanitized observation has kind `marriott-public-prices-direct-v1` and
+echoes the validated request. It cannot claim native destination selection or
+resolution: `resolvedDestination` remains null. A ready observation requires
+exact URL plus rendered destination/date/guest agreement and paired public nightly
+rate anchors. The finite `destinationProof` is verified, missing, ambiguous,
+mismatch or unsafe; null means its check was not reached. No raw field value is
+exported. Mismatch can reflect provider spelling and does not prove geocoding.
+Incomplete rendering or proof failure returns an honest error with no prices,
+without further reads or navigation. Direct stages are `direct-navigation` and
+`direct-settle`; global60s and result-settling8s bounds remain unchanged.
+
+Any displayed amounts are USD per room/night, from; stay total, taxes, fees, room
+types, cancellation, identity and rate audience remain unverified. A developer
+success does not establish ordinary search acceptance. Installation, actual-source
+review and fresh live command acceptance remain pending until recorded in the spec.

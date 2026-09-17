@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performHyattNativeSearch} from '../src/hotel/hyatt-native-search-flow.js';
 import {hyattNativeSearchPage} from '../src/hotel/hyatt-native-search-page.js';
+import {hyattNativeResultDocument} from '../src/hotel/hyatt-native-result-document.js';
 import {hotelDiscoveryPage} from '../src/hotel/discovery-page.js';
 import {hotelEntryDocument,type HotelBrowserApi} from '../src/hotel/tabs.js';
-import {hyattNativeSearchAction,hyattNativeSearchMatches,validHyattNativeSearchRequest,validHyattNativeSearchResult,validHyattNativePageResult,emptyHyattNativeSearch,type HyattNativeSearchRequest} from '../src/hotel/hyatt-native-search-protocol.js';
+import {hyattSettlingStates,hyattNativeSearchVersion,hyattNativeSearchAction,hyattNativeSearchMatches,validHyattNativeSearchRequest,validHyattNativeSearchResult,validHyattNativePageResult,emptyHyattNativeSearch,type HyattNativeSearchRequest} from '../src/hotel/hyatt-native-search-protocol.js';
 import {projectHyattUrl,validHyattUrlProjection,publicHyattPath,publicHyattUrl,publicHyattResultPath,publicHyattResultUrl} from '../src/hotel/hyatt-native-search-url.js';
 const request:HyattNativeSearchRequest={source:'hyatt',profile:'synthetic',action:hyattNativeSearchAction,destination:'Miami, FL, USA',tabId:37};
 const evidence=()=>({readyState:'complete' as const,controls:[{tag:'button' as const,type:null,name:null,id:null,role:null,testId:null,label:'Check-in Date September 16, 2026',relevance:'search' as const}],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]}});
@@ -12,12 +13,13 @@ const selection={provenance:'typed-text' as const,selectedLabel:null};
 function fixture(){
  const calls:string[]=[],targets:unknown[]=[],forbidden:string[]=[];let href='https://www.hyatt.com/loyalty/en-US?unknown=redacted#only',doc='original-doc',gets=0,pins=0;
  const forbid=(name:string)=>()=>{forbidden.push(name);throw Error('forbidden '+name);};
- const hooks={permission:async()=>true,get:async(_count:number)=>({id:37,url:href,status:'complete',pendingUrl:undefined as string|undefined}),pin:async(_count:number)=>[{documentId:doc,result:'ready'}],select:async()=>[{documentId:doc,result:{outcome:'selection-ready',reason:null,selection,choices:[]}}],submit:async()=>{href='https://www.hyatt.com/public-result?destination=Miami%2C+FL%2C+USA&checkinDate=2026-09-16&adults=2&opaque=private#discarded';doc='result-doc';return [{documentId:'original-doc',result:{outcome:'submission-acknowledged',reason:null,selection,choices:[]}}];},collect:async()=>[{documentId:doc,result:{state:'ready',evidence:evidence()}}]};
+ const hooks={permission:async()=>true,get:async(_count:number)=>({id:37,url:href,status:'complete',pendingUrl:undefined as string|undefined}),pin:async(_count:number)=>[{documentId:doc,result:'ready'}],resultPin:async(_href:string,_count:number)=>[{documentId:doc,result:'ready'}],select:async()=>[{documentId:doc,result:{outcome:'selection-ready',reason:null,selection,choices:[]}}],submit:async()=>{href='https://www.hyatt.com/public-result?destination=Miami%2C+FL%2C+USA&checkinDate=2026-09-16&adults=2&opaque=private#discarded';doc='result-doc';return [{documentId:'original-doc',result:{outcome:'submission-acknowledged',reason:null,selection,choices:[]}}];},collect:async()=>[{documentId:doc,result:{state:'ready',evidence:evidence()}}]};
  const api:HotelBrowserApi={permissions:{contains:async opts=>{calls.push('permission');assert.deepEqual(opts,{permissions:['scripting'],origins:['https://www.hyatt.com/*']});return hooks.permission();}},windows:{getAll:forbid('windows.getAll'),update:forbid('windows.update')},
   tabs:{get:async id=>{calls.push('get');assert.equal(id,37);return hooks.get(++gets);},create:forbid('tabs.create'),query:forbid('tabs.query'),update:forbid('tabs.update'),remove:forbid('tabs.remove'),onCreated:{addListener:forbid('listener.add'),removeListener:forbid('listener.remove')}},
   runtime:{id:'synthetic',getURL:forbid('runtime.getURL'),onMessage:{addListener:forbid('message.add'),removeListener:forbid('message.remove')}},
   scripting:{executeScript:async opts=>{assert.equal(opts.world,'ISOLATED');assert.equal(opts.injectImmediately,true);assert.equal(opts.target.tabId,37);targets.push(opts.target);
    if(opts.func===hotelEntryDocument){calls.push('pin');assert.deepEqual(opts.args,['hyatt']);return hooks.pin(++pins) as any;}
+   if(opts.func===hyattNativeResultDocument){calls.push('result-pin');assert.equal(opts.args.length,1);assert.equal(typeof opts.args[0],'string');return hooks.resultPin(opts.args[0],++pins) as any;}
    if(opts.func===hotelDiscoveryPage){calls.push('collector');assert.deepEqual(opts.args,['hyatt']);return hooks.collect() as any;}
    assert.equal(opts.func,hyattNativeSearchPage);assert.equal(opts.args[0],request.destination);assert.equal(opts.args[1],'https://www.hyatt.com/loyalty/en-US?unknown=redacted#only');calls.push(opts.args[3]);return (opts.args[3]==='select'?hooks.select():hooks.submit()) as any;
   }}
@@ -116,4 +118,55 @@ test('r2 entry/pre-submit guards reject result routes; post-submit and collector
  const before=fixture(),select=before.hooks.select;before.hooks.select=async()=>{const selected=await select();before.navigate(href,'original-doc');return selected;};const b=await before.run();assert.equal(b.diagnostic?.stage,'pre-submit-pin');assert.equal(b.submission,'not-attempted');assert.equal(before.calls.includes('submit'),false);
  for(const path of ['/search/hotels/en-US/Other','/search/hotels/fr-FR/MiamiFLUSA']){const after=fixture();after.hooks.submit=async()=>{after.navigate('https://www.hyatt.com'+path,'result-doc');return [{documentId:'original-doc',result:{outcome:'submission-acknowledged',reason:null,selection,choices:[]}}];};const a=await after.run();assert.equal(a.diagnostic?.stage,'settling');assert.equal(a.diagnostic?.reason,'public-url');assert.equal(after.calls.includes('collector'),false);}
  const changed=fixture(),collect=changed.hooks.collect;changed.hooks.submit=async()=>{changed.navigate(href,'result-doc');return [{documentId:'original-doc',result:{outcome:'submission-acknowledged',reason:null,selection,choices:[]}}];};changed.hooks.collect=async()=>{const e=await collect();changed.navigate('https://www.hyatt.com/search/hotels/en-US/Other','result-doc');return e;};const c=await changed.run();assert.equal(c.diagnostic?.stage,'result-evidence');assert.equal(c.evidence,null);assert.equal(c.contract,null);assert.equal(changed.calls.filter(x=>x==='collector').length,1);
+});
+
+test('r3 loading tab with ready committed result passes two samples and both evidence guards',async()=>{
+ const f=fixture(),get=f.hooks.get;f.hooks.get=async n=>({...await get(n),status:f.calls.includes('submit')?'loading':'complete'});
+ const r=await f.run();assert.equal(r.outcome,'native-contract');assert.equal(r.diagnostic,null);assert.equal(f.calls.filter(c=>c==='result-pin').length,4);assert.equal(f.calls.filter(c=>c==='collector').length,1);assert.equal(f.calls.filter(c=>c==='submit').length,1);
+ assert.ok(f.targets.slice(-3).every((target:any)=>target.documentIds?.[0]==='result-doc'));
+});
+test('r3 initial and pre-submit loading remain strict and diagnostics outside settling are null',async()=>{
+ for(const beforeSelection of [true,false]){const f=fixture(),get=f.hooks.get;f.hooks.get=async n=>({...await get(n),status:beforeSelection||f.calls.includes('select')?'loading':'complete'});const r=await f.run();assert.equal(r.outcome,'site-changed');assert.equal(r.diagnostic?.stage,beforeSelection?'initial-pin':'pre-submit-pin');assert.equal(r.diagnostic?.settlingState,null);assert.equal(f.calls.includes('submit'),false);}
+});
+test('r3 transient injected href disagreement resets stability, while committed guard disagreement is terminal',async()=>{
+ const transient=fixture(),pin=transient.hooks.resultPin;let count=0;transient.hooks.resultPin=async(h,n)=>{const r=await pin(h,n);if(++count===2)r[0]!.result='untrusted';return r;};const r=await transient.run();assert.equal(r.outcome,'native-contract');assert.equal(count,6);assert.equal(transient.calls.filter(c=>c==='collector').length,1);
+ for(const when of [3,4]){const terminal=fixture(),ready=terminal.hooks.resultPin;let pins=0;terminal.hooks.resultPin=async(h,n)=>{const r=await ready(h,n);if(++pins===when)r[0]!.result='untrusted';return r;};const failure=await terminal.run();assert.equal(failure.outcome,'site-changed');assert.equal(failure.diagnostic?.stage,'result-evidence');assert.equal(failure.diagnostic?.settlingState,null);assert.equal(failure.evidence,null);assert.equal(terminal.calls.filter(c=>c==='collector').length,when===3?0:1);}
+});
+test('r3 loop tab snapshot disagreement resets, committed changed document never repins',async()=>{
+ const transient=fixture(),get=transient.hooks.get;let switched=false;transient.hooks.resultPin=async(h)=>{if(!switched){switched=true;transient.navigate(h+'?changed=yes','result-doc');}return [{documentId:'result-doc',result:'ready'}];};const r=await transient.run();assert.equal(r.outcome,'native-contract');assert.ok(transient.calls.filter(c=>c==='result-pin').length>=5);
+ for(const guard of [3,4]){const f=fixture(),pin=f.hooks.resultPin;let n=0;f.hooks.resultPin=async(h,count)=>{const r=await pin(h,count);if(++n===guard)r[0]!.documentId='changed-doc';return r;};const failure=await f.run();assert.equal(failure.diagnostic?.stage,'result-evidence');assert.equal(failure.evidence,null);assert.equal(failure.contract,null);assert.equal(f.calls.filter(c=>c==='collector').length,guard===3?0:1);}
+});
+test('r3 bounded settling retains total last observations without collector or action replay',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now);
+ for(const state of ['pending-navigation','tab-unavailable','document-loading','awaiting-stability'] as const){
+  now=1000;const f=fixture(),get=f.hooks.get,pin=f.hooks.resultPin;let results=0;
+  f.hooks.get=async n=>{const r=await get(n);if(f.calls.includes('submit')){if(state==='pending-navigation'||state==='tab-unavailable'){now+=2000;return state==='pending-navigation'?{...r,pendingUrl:'https://www.hyatt.com/public-result'}:undefined as any;}}return r;};
+  f.hooks.resultPin=async(h,n)=>{now+=2000;const r=await pin(h,n);if(state==='document-loading')r[0]!.result='loading';if(state==='awaiting-stability')r[0]!.documentId='candidate-'+(++results%2);return r;};
+  const r=await f.run();assert.equal(r.outcome,'timeout');assert.equal(r.diagnostic?.reason,'deadline');assert.equal(r.diagnostic?.settlingState,state);assert.equal(f.calls.includes('collector'),false);assert.equal(f.calls.filter(c=>c==='submit').length,1);
+ }
+});
+test('r3 only actual bounded read timeout supersedes the prior settling observation',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});const f=fixture();let count=0;f.hooks.resultPin=async()=>++count===1?[{documentId:'result-doc',result:'loading'}]:new Promise(()=>{});
+ const pending=f.run();for(let i=0;i<100;i++)await Promise.resolve();assert.equal(count,1);t.mock.timers.tick(250);for(let i=0;i<100;i++)await Promise.resolve();assert.equal(count,2);t.mock.timers.tick(2500);const r=await pending;assert.equal(r.outcome,'timeout');assert.equal(r.diagnostic?.reason,'deadline');assert.equal(r.diagnostic?.settlingState,'read-timeout');assert.equal(f.calls.includes('collector'),false);
+});
+test('r3 settling diagnostics require nullable closed state and reject wrong phases or stale shapes',()=>{
+ assert.equal(hyattNativeSearchVersion,2);
+ for(const settlingState of [null,...hyattSettlingStates]){const r=emptyHyattNativeSearch(request,'timeout','settling','deadline',12000,settlingState);assert.ok(validHyattNativeSearchResult(r));}
+ const r=emptyHyattNativeSearch(request,'timeout','settling','deadline',12000);
+ for(const state of ['invented','https://www.hyatt.com/private',{},1])assert.equal(validHyattNativeSearchResult({...r,diagnostic:{...r.diagnostic,settlingState:state}}),false);
+ const diagnostic={...r.diagnostic};delete (diagnostic as any).settlingState;assert.equal(validHyattNativeSearchResult({...r,diagnostic}),false);
+ assert.equal(validHyattNativeSearchResult({...r,phase:'selection',diagnostic:{...r.diagnostic,stage:'selection',settlingState:'document-loading'}}),false);
+});
+
+test('r3 unavailable wrong-ID/non-string tabs map to tab-unavailable and unobserved settling stays null',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now);
+ for(const variant of ['id','url']){now=1000;const f=fixture(),get=f.hooks.get;f.hooks.get=async n=>{const r=await get(n);if(f.calls.includes('submit')){now+=2000;return {...r,...(variant==='id'?{id:38}:{url:undefined})} as any;}return r;};const r=await f.run();assert.equal(r.diagnostic?.settlingState,'tab-unavailable');assert.equal(r.outcome,'timeout');assert.equal(f.calls.includes('collector'),false);}
+ now=1000;const f=fixture(),get=f.hooks.get;f.hooks.get=async n=>{if(f.calls.includes('submit'))throw Error('Read failed');return get(n);};const r=await f.run();assert.equal(r.diagnostic?.stage,'settling');assert.equal(r.diagnostic?.settlingState,null);assert.equal(r.diagnostic?.reason,'read-failed');
+});
+
+test('r3 bounded pause expiry preserves the last real settling observation rather than claiming read-timeout',async t=>{
+ let now=1000,inPause=false;t.mock.method(Date,'now',()=>now);t.mock.timers.enable({apis:['setTimeout']});const schedule=setTimeout;
+ t.mock.method(globalThis,'setTimeout',((callback:()=>void,ms:number)=>{const timer=schedule(callback,ms);if(inPause&&ms===250)now=13000;return timer;}) as typeof setTimeout);
+ const f=fixture(),get=f.hooks.get;f.hooks.get=async n=>{const r=await get(n);if(f.calls.includes('submit')){inPause=true;return {...r,pendingUrl:'https://www.hyatt.com/public-result'};}return r;};
+ const pending=f.run();for(let i=0;i<100;i++)await Promise.resolve();assert.equal(now,13000);t.mock.timers.tick(1);const r=await pending;assert.equal(r.outcome,'timeout');assert.equal(r.diagnostic?.reason,'deadline');assert.equal(r.diagnostic?.settlingState,'pending-navigation');assert.equal(f.calls.includes('collector'),false);assert.equal(f.calls.filter(c=>c==='submit').length,1);
 });

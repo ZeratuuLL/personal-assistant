@@ -27,8 +27,8 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  assert.deepEqual(sent.shift(),{type:'hotel-discovery-version',id:'b'.repeat(32),version:12});
  receive({type:'hotel-marriott-destination-version',id:'f'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-marriott-destination-version',id:'f'.repeat(32),version:6});
- receive({type:'hotel-marriott-public-price-version',id:'5'.repeat(32)});assert.deepEqual(sent.shift(),{type:'hotel-marriott-public-price-version',id:'5'.repeat(32),version:2});
- receive({type:'hotel-hyatt-native-search-version',id:'7'.repeat(32)});assert.deepEqual(sent.shift(),{type:'hotel-hyatt-native-search-version',id:'7'.repeat(32),version:1});
+ receive({type:'hotel-marriott-public-price-version',id:'5'.repeat(32)});assert.deepEqual(sent.shift(),{type:'hotel-marriott-public-price-version',id:'5'.repeat(32),version:3});
+ receive({type:'hotel-hyatt-native-search-version',id:'7'.repeat(32)});assert.deepEqual(sent.shift(),{type:'hotel-hyatt-native-search-version',id:'7'.repeat(32),version:2});
  receive({type:'hotel-marriott-native-search-version',id:'6'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-marriott-native-search-version',id:'6'.repeat(32),version:5});
  receive({type:'hotel-marriott-static-cache-version',id:'9'.repeat(32)});
@@ -37,6 +37,7 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  const proof={salt:'c'.repeat(64),identityDigest:'d'.repeat(64)};
  const cases=[
   {source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40},
+  {source:'marriott',profile:'synthetic',action:'search-public-prices-direct-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40},
   {source:'marriott',profile:'synthetic',action:'dev-marriott-native-search-v1',destination:'Miami',optionLabel:'MiamiFL, USA',tabId:321},
   {source:'marriott',profile:'synthetic',action:'dev-marriott-native-search-v1',destination:'Miami',optionLabel:'MiamiFL, USA'},
   {source:'marriott',profile:'synthetic',action:'dev-observe-marriott-destination-v1',destination:'Miami'},
@@ -54,7 +55,8 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
   receive({type:'hotel-command',id:'e'.repeat(32),request});await settle();
   const reply=sent.shift();assert.equal(reply?.type,'hotel-result',request.action);assert.equal(reply.cleanupComplete,true);
   if(request.action.startsWith('dev-')){assert.equal(reply.result.outcome,'permission-required');assert.equal(reply.result.kind,request.action==='dev-hyatt-native-search-v1'?'hotel-hyatt-native-search-v1':request.action==='dev-marriott-native-search-v1'?'hotel-marriott-native-search-v1':request.action==='dev-observe-marriott-destination-v1'?'hotel-marriott-destination-v1':request.action.startsWith('dev-read-')?'hotel-static-cache-v1':request.action.endsWith('v1')?'hotel-entry-evidence-v1':'hotel-entry-evidence-v2');}
-  else{assert.equal(reply.result.status,'permission-required');if(request.action==='search-public-prices-v1'){assert.equal(reply.result.kind,'marriott-public-prices-v1');assert.equal(reply.result.page,null);assert.equal(reply.result.diagnostic.stage,'initialize');}}
+  else{assert.equal(reply.result.status,'permission-required');if(request.action.startsWith('search-public-prices')){assert.equal(reply.result.kind,request.action==='search-public-prices-direct-v1'?'marriott-public-prices-direct-v1':'marriott-public-prices-v1');assert.equal(reply.result.page,null);assert.equal(reply.result.diagnostic.stage,'initialize');}}
+  if(request.action==='dev-hyatt-native-search-v1')assert.equal(reply.result.diagnostic.settlingState,null);
   assert.equal(reply.result.inspection,request.step==='existing-entry'||request.action==='dev-hyatt-native-search-v1'||request.action==='dev-marriott-native-search-v1'&&request.tabId!==undefined?'existing-tab':undefined);
  }
  for(const request of [{source:'hyatt',profile:'synthetic',action:'dev-hyatt-native-search-v1',destination:'Miami, FL, USA',tabId:0},{source:'hyatt',profile:'synthetic',action:'dev-hyatt-native-search-v1',destination:'Miami, FL, USA',tabId:321,url:'https://www.hyatt.com/'},{source:'marriott',profile:'synthetic',action:'dev-marriott-native-search-v1',destination:'Miami',optionLabel:'MiamiFL, USA',selector:'private'},{source:'hyatt',profile:'synthetic',action:'dev-read-marriott-static-cache-v1'},{source:'marriott',profile:'synthetic',action:'dev-read-marriott-static-cache-v1',url:'https://www.marriott.com/other.js'}]){receive({type:'hotel-command',id:'8'.repeat(32),request});await settle();}
