@@ -6,7 +6,7 @@ export async function performMarriottNativeSearch(request:MarriottNativeSearchRe
  if(!validMarriottNativeSearchRequest(request))throw new HotelFlowError('site-changed');
  const controller=new AbortController(),abort=()=>controller.abort();let timedOut=false;
  signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
- const deadline=Date.now()+60000,timer=setTimeout(()=>{timedOut=true;controller.abort();},60000),tabs=new HotelTabs(api,controller.signal,'marriott');
+ const deadline=Date.now()+60000,timer=setTimeout(()=>{timedOut=true;controller.abort();},60000),tabs=new HotelTabs(api,controller.signal,'marriott',false,request.tabId);
  let phase:MarriottNativeSearchPhase='initialization',result=emptyMarriottNativeSearch(request,'site-changed'),preservePrimary=false,contextRead=false;
  const captureContext=(id:number,pin:{documentId:string;href:string})=>{
   if(contextRead)throw new HotelFlowError('site-changed');contextRead=true;
@@ -14,10 +14,11 @@ export async function performMarriottNativeSearch(request:MarriottNativeSearchRe
  };
  const fail=(outcome:MarriottNativeSearchResult['outcome'],diagnostic:MarriottNativeSearchResult['diagnostic']=null)=>({...emptyMarriottNativeSearch(request,outcome,phase,diagnostic),selectionVerified:result.selectionVerified,submission:result.submission,navigation:result.navigation});
  try{
-  await tabs.initialize();phase='entry-navigation';const id=await tabs.open('home');phase='document-pinning';
+  await tabs.initialize();phase='entry-navigation';const id=request.tabId??await tabs.open('home');phase='document-pinning';
   let original:Awaited<ReturnType<HotelTabs['marriottDestinationDocument']>>=null;
   while(!original&&Date.now()<deadline){original=await tabs.marriottDestinationDocument(id);if(!original)await hotelPause(250,controller.signal);}
   if(!original)throw new HotelFlowError('timeout');
+  if(request.tabId!==undefined&&!['/','/default.mi'].includes(new URL(original.href).pathname))throw new MarriottDestinationFlowError({stage:'initial-pin',reason:'url-changed'});
   if(Date.now()>=deadline)throw new HotelFlowError('timeout');
   phase='selection';const selection=await tabs.marriottNativePage(id,original,request.destination,request.optionLabel,deadline,'select');
   if(selection?.outcome!=='selection-verified'){

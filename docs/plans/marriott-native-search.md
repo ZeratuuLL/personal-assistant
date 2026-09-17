@@ -1,6 +1,6 @@
 # Marriott native search contract
 
-Revision: **3.15-marriott-native-search-r4**. Status: jointly aligned, implemented and reviewed; 311 focused checks passed. Fresh live failure-context capture passed, but native search still failed before selection. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
+Revision: **3.15-marriott-native-search-r6**. Status: r5 existing-tab live acceptance failed on the observed homepage redirect. The parent authorized and implemented a narrow exact-path correction. Focused local checks pass; Claude approved the actual narrow r6 production diff after scoped local access, and root reviewed the added regressions. No preimplementation r6 joint alignment is claimed. Fresh live acceptance remains pending. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
 
 ## Objective and actual evidence
 
@@ -286,3 +286,205 @@ later source edit was a TypeScript-only `as unknown` narrowing correction.
 The earlier successful background destination observation and manual populated
 form remain separate evidence; neither proves this failure is authentication,
 visibility, timing or browser-profile related.
+
+## Revision r5 — fixed search on an explicitly selected homepage tab
+
+The user successfully used Marriott's ordinary homepage with and without login.
+Earlier exact-existing-tab reads of a normally opened page found its populated
+booking form. Owned inactive tabs have both produced a valid destination catalog
+and returned minimal documents. These observations do not establish why pages
+differ. Apply the existing fixed search operation to one explicitly selected
+homepage document so a known working entry path can exercise selection/submission.
+A URL contract, retained form or finite failure are all possible; dates, occupancy
+semantics and background results rendering remain unverified.
+
+Add optional explicit `--tab-id` to the same development command/request. Require
+a positive integer1..2147483647, strict CLI decimal syntax, no duplicates/coercions
+or additional capabilities. Omission preserves owned inactive creation. Borrowed
+mode checks scripting/site permission and the explicitly identified HTTPS Marriott
+homepage, with configured homepage pathname, no userinfo, and full href/document
+pinning before actions. It performs no browser tab creation/query/update/removal,
+window operations, activation, navigation, replacement or ownership/listener
+registration. Initial document readiness uses the existing bounded native flow;
+only the configured homepage may be accepted initially. After selection is pinned,
+all original document guards apply, with expected same-tab public navigation only
+after the deliberate submit.
+
+The sole interactions remain the existing one-time destination fill, unique
+exact-option click and verified Find Hotels submission. No additional selectors,
+scripts, arbitrary actions, waits or account/reservation/payment behavior. The
+existing 60-second budget, acknowledgement/navigation distinction, r4 failure
+context and refusal rules remain.
+
+Reuse HotelTabs with a constructor-scoped optional borrowed Marriott target.
+Reject borrowed configuration for other providers. Factor shared permission
+checking from normal-window selection: borrowed initialization performs only the
+former. Guard both onCreated registration and removal; borrowed mode has neither.
+Widen the owned-target predicate in only marriottDestinationDocument,
+marriottNativePage and marriottFailureContext. All Hilton, Hyatt, cache, ordinary
+discovery and other ownership guards remain unchanged. Borrowed mode cannot open
+a tab or add anything to the owned set. Close exits before query/removal and is
+bookkeeping only; tests require an empty owned set and zero close/query calls.
+Unexpected ownership is a finite cleanup failure, never permission to close a
+borrowed tab or its descendants.
+
+Add exact optional result marker `inspection:'existing-tab'`, required iff the
+request supplied tabId and forbidden otherwise by request matching. Preserve it
+through empty/error results, without exporting raw tab IDs. The wrapper and CLI
+retain explicit provider/profile/connection scoping. Native capability3 and
+Hotels0.1.35 reject old bundles before page actions; observer6/globalhello11 stay.
+
+The existing-tab command interacts with the fixed public search form and leaves
+the tab open. A parent launcher may later open a single task-owned page through
+the previously working ordinary native opener, supply its observed ID, and close
+only that parent-owned tab after completion. It must not adopt/close unrelated
+user tabs. Preparing this capability needs no new user approval. Actually showing
+one visible test page requires the user's go-ahead because of their explicit
+quiet-browser preference; there is no automatic foreground fallback.
+
+Focused verification covers forbidden browser/window/listener APIs, unchanged
+owned behavior, empty borrowed ownership, missing/wrong-origin/private/non-homepage
+targets, stale URL/document, pending navigation, cancellation/deadline, same-tab
+result navigation, retained form/readiness capture, exact provenance and old
+capability rejection, strict CLI validation before device access. Run affected
+regressions, typecheck and Hotels build, actual-diff review, then prepare the
+concrete test before requesting visibility permission. A fresh consumer uses the
+documented skill/command with the explicit current tab ID and reports actual
+outcome. Public price retrieval and four-provider comparison remain separate.
+
+Claude and Codex explicitly align on r5 including constructor/listener guards,
+three-method-only target access, borrowed cleanup before queries, tested empty
+ownership, split permission/window initialization and initial homepage validation.
+Claude withdrew the earlier guaranteed URL/date-contract claim and unnecessary
+separate public-interaction permission requirement. User authorization for public
+search comes from the task; visibility remains a real preference constraint.
+
+### r5 local implementation verification
+
+The optional explicit tab path is implemented with constructor-scoped borrowing,
+permission-only initialization, no registration/removal of ownership listeners
+and bookkeeping cleanup before any query/removal. Only the three agreed Marriott
+target guards accept the borrowed ID; the destination observer remains owned-only.
+Initial borrowed pathname must equal the configured homepage. Native capability3/
+Hotels0.1.35 keep observer6/globalhello11 unchanged. Exact request/result matching
+requires existing-tab inspection iff tabId was supplied; results omit raw browser IDs.
+
+328 focused tests passed. These include the existing owned route, borrowed
+forbidden browser/window/listener calls and empty ownership, unexpected ownership
+cleanup refusal, wrong/missing/private/non-homepage targets, original href/document
+races before actions, same-tab results/lost acknowledgement, retained form, r4
+readiness context, cancellation/deadline, capability/provenance transport, wrapper
+delivery and actual bundled CLI strict numeric-ID/provenance behavior.
+`npm run check`, `npm run build:hotel-browser-extension` and `git diff --check`
+passed. One test expectation was corrected for Node's direct rejection of a
+separately supplied negative option value; production parser behavior is unchanged.
+
+Claude reviewed the actual core production diff against r5 with no blockers. Root
+reviewed the current diff without blockers; final wrapper/CLI/manifest/test/document
+confirmation remains with the root. The sole type-only property-cast correction
+replaced a redundant result-interface cast with the already narrowed inspection
+property access; it generates the same runtime behavior. No later runtime source
+change followed. The optional suggestion to repeat a Marriott source guard in the
+owned-only destination observer was left as a suggestion because its immediate
+document guard already requires Marriott, while borrowing is rejected before that
+call. No live/browser/install/credential/native helper or credential-worker build
+or commit was performed. Parent-owned live acceptance remains separate, using
+the session's actual visibility authorization; the quiet preference never creates
+an automatic foreground fallback. Ordinary dated prices remain unfinished.
+
+## Fresh installed acceptance — 0.1.35 existing tab
+
+A fresh consumer used the documented skill and unchanged native-search command
+with an explicit current task-owned Marriott tab. The initial local pre-provider
+permission failure was followed by the same request with normal scoped permission.
+The live request returned exit1, `site-changed` at `document-pinning`, diagnostic
+`initial-pin/url-changed`, with `inspection: existing-tab`. Selection was
+unverified, submission not attempted, navigation not observed, and URL contract,
+controls and failure context were null. No alternate page/action/provider retry
+or borrowed-tab cleanup followed; the task-owned page remains available.
+
+Root subsequently read that page as HTTPS `www.marriott.com` with no userinfo
+and pathname `/default.mi`, an ordinary homepage redirect from `/`. The r5
+borrowed initial-path predicate accepts only the configured `/` pathname, so it
+stops this observed homepage before any selection. This identifies a narrow
+entry-contract mismatch; it does not establish form visibility, query acceptance
+or dated prices. Other current document/page/context/URL guards do not exclude
+`/default.mi` merely by its pathname: they preserve same-origin, full href/document,
+public-path and privacy checks. Any actual document change after pinning must
+still fail under those unchanged guards. Proposed r6 planning remains separate
+from this failed r5 evidence; the subsequent r6 correction is recorded below.
+
+## Revision r6 — observed redirected homepage path
+
+Reason: the fresh r5 borrowed request stopped before actions because the page
+opened from the ordinary `/` homepage had settled at `/default.mi`. Root read
+that exact same task-owned HTTPS Marriott page with no userinfo. Both are public
+homepage entry paths; the initial predicate was narrower than r5's intended
+homepage behavior. Other current guards already permit `/default.mi` by pathname.
+
+Permit exactly `/` and `/default.mi` in the borrowed initial pathname predicate,
+case sensitively, without prefix, suffix, percent-decoding or arbitrary-route
+expansion. Retain same HTTPS origin/no userinfo, original full href/document pin,
+pending/refusal/privacy rules and every fixed public action/one-read/timing/
+acknowledgement/provenance/ownership guard. A later change between these accepted
+paths still fails the original full pin. Owned creation, request/result schema
+and native capability3/observer6/globalhello11 remain unchanged. Hotels becomes
+0.1.36. No new page, selector, action, URL builder or browser route is introduced.
+
+This is an evidenced correction of the existing r5 homepage requirement, not a
+material architectural/new behavior change. Root authorizes the exact correction
+under the existing feature task. Prior Claude r5 core source approval remains
+recorded for its reviewed diff. The attempted r6 Claude planning run returned
+`Not logged in · Please run /login` under restricted local shell access. Root
+checked the same read-only status with normal scoped access and confirmed the
+existing authentication; no authentication was changed. The same exact Claude
+session subsequently reviewed the frozen r6 flow-predicate and manifest diff
+with scoped read-only access and approved it, with no blockers. This is actual
+postimplementation approval of the narrow correction, not preimplementation r6
+joint alignment. The prior r5 approval is unchanged; tests, spec and documentation
+remain root-reviewed scope.
+
+Acceptance and verification: regress both accepted paths and near/wrong/private
+paths; require zero borrowed browser/window/listener mutations and no actions
+on rejected initial paths; preserve failure on post-pin href/document changes.
+Run focused native-flow regressions, typecheck, Hotels-only build and whitespace
+check, with root actual-diff review. Reuse the already opened task-owned page for
+one fresh documented consumer under the existing authorization; do not create or
+replace a tab. URL/default-form evidence still does not establish actual requested
+dates, occupancy, account, prices or the all-four comparison.
+
+### r6 local implementation verification
+
+The borrowed initial predicate now accepts exactly `/` and `/default.mi`; the
+manifest is Hotels0.1.36. Native capability3 and schema are unchanged. Production
+was frozen before Claude reviewed those two changes; no subsequent runtime source
+change followed. Root reviewed both accepted homepaths, near/encoded/private-path
+rejection, and the allowed-path transition race regressions.
+
+31 focused native tests passed, including the three added r6 regressions.
+`npm run check`, `npm run build:hotel-browser-extension` and `git diff --check`
+passed. The rejected targets and post-pin path transition perform no selection,
+submission, collector read or borrowed browser/window/listener mutation. No live
+browser, install, credential operation, native helper/credential-worker build or
+commit was performed by the implementation worker. Fresh parent-owned acceptance
+on the retained task-owned page remains pending; dated pricing remains incomplete.
+
+
+### r6 live result
+
+After the protected Hotels0.1.36 update and scoped extension reload, a fresh
+consumer read the skill and documented interface and made one native-search call
+against the explicitly provided normally opened Marriott homepage. The response
+was `selection-unverified` at `completed`: selection false, submission not
+attempted, navigation not observed, and no URL contract. It exposed nine public
+form controls, including Destination, date-picker, occupancy, Use Points/Awards
+and Find Hotels. This establishes that this page presents the public form; it
+does not identify which selection branch failed or prove a selected destination,
+requested stay, account state or price. The developer command exited0 for this
+observation outcome; the consumer correctly reported native-search acceptance
+failed. The parent closed only its recorded created page after this result.
+
+Remaining work: resolve the native destination-selection failure, then complete
+exact-date/occupancy/payment handling and price retrieval through the ordinary
+tool. Neither the passing local regressions nor this populated-form observation
+complete the hotel-search goal.

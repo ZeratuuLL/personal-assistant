@@ -271,11 +271,16 @@ eligible public document choices before declared catalog/form candidates, with
 a relation-free pre-fill baseline and deduplication. Empty candidates remain
 inconclusive. The native-search investigation follows
 [Marriott native search](../../docs/plans/marriott-native-search.md) revision
-3.15-marriott-native-search-r4 (Hotels0.1.34, independent capability2), using one
+3.15-marriott-native-search-r6 (Hotels0.1.36, independent capability3), using one
 exact public option and website defaults. It separates click acknowledgement
 from observed navigation and does not verify requested dates, accounts or prices.
 A structural readiness failure now preserves the original failure and one bounded
 same-document context capture, including public layout counts without claiming cause.
+Optional `--tab-id` uses only the explicitly selected current Marriott homepage
+for the same fixed public actions and leaves it open, with `inspection: existing-tab`.
+It performs no browser/window/listener mutations or replacement navigation; there
+is no active-tab default or automatic foreground fallback. A visible test page
+requires the user's go-ahead under their quiet-browser preference.
 Ordinary hotel questions continue
 through `npm run hotel --` and its supported-provider responses.
 

@@ -388,8 +388,8 @@ a research gap, not permission to retry the previously refused anonymous fetch.
 ## Marriott public native search
 
 Plan/spec `docs/plans/marriott-native-search.md` revision
-`3.15-marriott-native-search-r4` adds a fixed operation in Hotels0.1.34 with
-independent native-search capability2. For an explicitly requested developer
+`3.15-marriott-native-search-r6` adds a fixed operation in Hotels0.1.36 with
+independent native-search capability3. For an explicitly requested developer
 investigation, use the existing installed Hotels connection and Marriott site
 permission:
 
@@ -438,3 +438,26 @@ page contract, including layout counts; it makes no claim about the failure's
 cause. This readiness context is mutually exclusive with unresolved-form control
 projection and navigated-result evidence. No further destination fill, option
 click or submission follows that failure; cleanup failure keeps precedence.
+
+To apply the same fixed public search to an explicitly selected current homepage
+tab, append `--tab-id TAB_ID` to that command. IDs must use strict positive decimal
+syntax in1–2147483647, without leading zeros, signs, fractional/scientific notation
+or duplicates. Get the ID from current browser inventory; there is no active-tab
+or personal default. The target must be the HTTPS Marriott homepage
+with exact pathname `/` or its observed redirect `/default.mi`, with no userinfo, and must retain its complete href/document pin before
+actions. Missing, wrong-route, pending or changed targets fail finitely; the
+operation never creates or navigates a replacement in this mode.
+
+The existing-tab path checks only scripting/site permission before its bounded
+readiness checks. It does not create, query, update, activate or remove tabs; it
+does not read/change windows or register ownership listeners. Its only interactions
+are the same fixed destination fill, exact public option click and verified Find
+Hotels submission. Native same-tab public navigation may follow submission. It
+returns `inspection: existing-tab` without exporting the browser tab ID and leaves
+the selected tab and its descendants open, including after failures. Omit
+`--tab-id` to preserve the ordinary owned inactive-tab path and its cleanup.
+
+There is no automatic foreground fallback. A separately prepared visible test
+page requires the user's go-ahead under their quiet-browser preference. This
+capability does not establish the cause of earlier minimal documents or a native
+dated search contract; requested dates, accounts and prices remain unverified.

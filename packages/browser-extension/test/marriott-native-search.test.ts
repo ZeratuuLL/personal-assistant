@@ -7,7 +7,7 @@ import {discoveryBytes} from '../src/hotel/discovery-protocol.js';
 import {marriottFailureContextReasons,validMarriottDestinationFailureContext} from '../src/hotel/marriott-destination-protocol.js';
 import {marriottDestinationPage} from '../src/hotel/marriott-destination-page.js';
 import {hotelDiscoveryPage,type HotelEntryPageResult} from '../src/hotel/discovery-page.js';
-import {HotelTabs,hotelEntryDocument,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
+import {HotelTabs,HotelFlowError,hotelEntryDocument,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
 const label='MiamiFL, USA',request:MarriottNativeSearchRequest={source:'marriott',profile:'synthetic',action:marriottNativeSearchAction,destination:'Miami',optionLabel:label};
 const page=():HotelEntryPageResult=>({state:'ready',evidence:{readyState:'complete',controls:[{tag:'input',type:'text',name:null,id:null,role:null,testId:null,label:'date-picker',relevance:'search'}],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},pageText:[{kind:'heading',text:'Public hotel prices'}]}});
 function fixture(){
@@ -23,7 +23,7 @@ function fixture(){
  return {api,hooks,tabs,injections,updates,created,run:(signal=new AbortController().signal)=>performMarriottNativeSearch(request,api,signal),actions:()=>injections.filter(call=>call.func===marriottDestinationPage).map(call=>call.args[3])};
 }
 test('fixed native contract rejects extra capabilities, unsafe input and forged result context',()=>{
- assert.equal(marriottNativeSearchVersion,2);assert.ok(validMarriottNativeSearchRequest(request));
+ assert.equal(marriottNativeSearchVersion,3);assert.ok(validMarriottNativeSearchRequest(request));
  for(const extra of ['url','script','selector','tabId','account','proof','step'])assert.equal(validMarriottNativeSearchRequest({...request,[extra]:'untrusted'}),false);
  for(const optionLabel of ['',null,42,'person@example.com','account Miami','password=private','Bearer private','x'.repeat(161)])assert.equal(validMarriottNativeSearchRequest({...request,optionLabel}),false);
  const result=emptyMarriottNativeSearch(request,'permission-required');assert.ok(marriottNativeSearchMatchesRequest(result,request));
@@ -142,4 +142,73 @@ test('r4 pending context per-read and outer timers preserve the primary and term
   const answer=f.run();for(let i=0;i<40&&!started;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(started,true);t.mock.timers.tick(elapsed);release();
   const outcome=await answer;assert.equal(outcome.result.outcome,'site-changed');assert.deepEqual(outcome.result.diagnostic,readinessDiagnostic);assert.deepEqual(outcome.result.failureContext,{status:'timeout',page:null});assert.equal(outcome.cleanupComplete,true);assert.equal(collectorCalls(f),1);assert.deepEqual(f.actions(),['select']);
  }
+});
+
+function borrowedFixture(){
+ const f=fixture(),borrowed={...request,tabId:2},forbidden:Record<string,number>={},signal=()=>new AbortController().signal;
+ f.tabs.set(2,{id:2,url:'https://www.marriott.com/',active:true,status:'complete'});
+ const deny=(name:string)=>{forbidden[name]=(forbidden[name]??0)+1;throw Error('Borrowed API forbidden: '+name);};
+ for(const name of ['create','update','query','remove'] as const)f.api.tabs[name]=async()=>deny('tabs.'+name);
+ f.api.tabs.onCreated={addListener:()=>deny('listener.add'),removeListener:()=>deny('listener.remove')};
+ f.api.windows={getAll:async()=>deny('windows.getAll'),update:async()=>deny('windows.update')};
+ f.api.permissions.contains=async options=>{assert.deepEqual(options,{permissions:['scripting'],origins:['https://www.marriott.com/*']});return f.hooks.allowed;};
+ return {...f,borrowed,forbidden,run:(inputSignal=signal())=>performMarriottNativeSearch(borrowed,f.api,inputSignal),assertQuiet:()=>assert.deepEqual(forbidden,{})};
+}
+test('r5 strict optional numeric tab ID and exact existing-tab provenance never export browser ID',()=>{
+ for(const tabId of [1,2,2147483647])assert.ok(validMarriottNativeSearchRequest({...request,tabId}));
+ for(const tabId of [undefined,null,0,-1,2147483648,1.1,NaN,Infinity,'2',true,{},[]])assert.equal(validMarriottNativeSearchRequest({...request,tabId}),false);
+ const existing={...request,tabId:2},result=emptyMarriottNativeSearch(existing,'permission-required');assert.equal(result.inspection,'existing-tab');assert.ok(marriottNativeSearchMatchesRequest(result,existing));assert.equal(Object.hasOwn(result,'tabId'),false);
+ assert.equal(marriottNativeSearchMatchesRequest(result,request),false);const {inspection,...missing}=result;assert.equal(marriottNativeSearchMatchesRequest(missing,existing),false);
+ for(const marker of [undefined,null,'owned','existing',[],{}])assert.equal(validMarriottNativeSearchResult({...result,inspection:marker}),false);
+ assert.equal(validMarriottNativeSearchResult({...result,tabId:2}),false);
+});
+test('r5 borrowed homepage uses existing public modes, same-tab results and zero browser/window/listener mutations',async()=>{
+ const f=borrowedFixture(),outcome=await f.run();assert.equal(outcome.result.outcome,'url-contract');assert.equal(outcome.result.inspection,'existing-tab');assert.ok(marriottNativeSearchMatchesRequest(outcome.result,f.borrowed));assert.equal(outcome.result.submission,'acknowledged');assert.equal(outcome.result.navigation,'observed');assert.equal(outcome.cleanupComplete,true);assert.deepEqual(f.actions(),['select','submit']);assert.equal(collectorCalls(f),1);assert.deepEqual([...f.tabs.keys()],[1,2]);assert.equal(f.created.size,0);assert.deepEqual(f.updates,[]);f.assertQuiet();
+});
+test('r5 borrowed missing, wrong-origin, userinfo, private and non-homepage targets fail before page actions',async()=>{
+ for(const route of ['missing','https://foreign.example/','https://user:pass@www.marriott.com/','https://www.marriott.com/account','https://www.marriott.com/search','https://www.marriott.com/%2F']){
+  const f=borrowedFixture();if(route==='missing')f.api.tabs.get=async()=>{throw Error('Target absent');};else f.tabs.get(2)!.url=route;
+  const outcome=await f.run();assert.equal(outcome.result.outcome,'site-changed',route);assert.equal(outcome.result.inspection,'existing-tab');assert.equal(outcome.cleanupComplete,true);assert.deepEqual(f.actions(),[]);assert.equal(collectorCalls(f),0);f.assertQuiet();
+ }
+});
+test('r5 constructor validates borrowed provider/ID before listeners and only permits three Marriott target methods',async()=>{
+ const f=borrowedFixture(),signal=new AbortController().signal;
+ for(const source of ['hilton','hyatt'] as const)assert.throws(()=>new HotelTabs(f.api,signal,source,false,2),HotelFlowError);
+ for(const id of [0,-1,1.1,2147483648])assert.throws(()=>new HotelTabs(f.api,signal,'marriott',false,id),HotelFlowError);
+ const tabs=new HotelTabs(f.api,signal,'marriott',false,2);await tabs.initialize();assert.equal((tabs as any).owned.size,0);const pin={documentId:'original',href:'https://www.marriott.com/'};
+ for(const forbidden of [()=>tabs.open('home'),()=>tabs.navigate(2,'home'),()=>tabs.show(2),()=>tabs.confirmation(2,'a'.repeat(64)),()=>tabs.inspect(2),()=>tabs.searchDocument(2),()=>tabs.recoveryDocument(2),()=>tabs.readStaticCache(2),()=>tabs.discoverEntry(2),()=>tabs.discoverEntryLegacy(2),()=>tabs.observeMarriottDestination(2,pin,'Miami',Date.now()+30000),()=>tabs.marriottDestinationDocument(1),()=>tabs.marriottNativePage(1,pin,'Miami',label,Date.now()+30000,'select')])await assert.rejects(forbidden(),HotelFlowError);
+ assert.deepEqual(await tabs.marriottFailureContext(1,pin,Date.now()+30000),{status:'read-failed',page:null});assert.equal((tabs as any).owned.size,0);assert.equal(await tabs.close(),true);f.assertQuiet();
+ const unexpected=new HotelTabs(f.api,signal,'marriott',false,2);(unexpected as any).owned.add(2);assert.equal(await unexpected.close(),false);assert.equal((unexpected as any).owned.size,1);f.assertQuiet();
+});
+test('r5 borrowed readiness context, refusal and selection-unverified keep exact provenance and leave tab open',async()=>{
+ for(const kind of ['readiness','unverified','refusal'] as const){const f=borrowedFixture();f.hooks.select=async()=>kind==='readiness'?{outcome:'site-changed',diagnostic:readinessDiagnostic}:kind==='unverified'?{outcome:'selection-unverified',diagnostic:null}:{outcome:'access-denied',diagnostic:null};
+  const outcome=await f.run();assert.equal(outcome.result.inspection,'existing-tab');assert.equal(outcome.result.outcome,kind==='readiness'?'site-changed':kind==='unverified'?'selection-unverified':'access-denied');assert.equal(outcome.result.submission,'not-attempted');assert.equal(outcome.cleanupComplete,true);assert.equal(collectorCalls(f),kind==='refusal'?0:1);assert.deepEqual(f.actions(),['select']);assert.equal(f.tabs.has(2),true);if(kind==='readiness')assert.equal(outcome.result.failureContext?.status,'captured');else assert.equal(outcome.result.failureContext,null);f.assertQuiet();}
+});
+test('r5 borrowed original pin races and lost submit acknowledgement never retry or adopt descendants',async()=>{
+ for(const kind of ['url','doc','lost-ack'] as const){const f=borrowedFixture();if(kind==='lost-ack'){const submit=f.hooks.submit;f.hooks.submit=async()=>{await submit();f.tabs.set(3,{id:3,openerTabId:2,url:'https://www.marriott.com/'});throw Error('Lost response');};}else f.hooks.select=async()=>{if(kind==='url')f.tabs.get(2)!.url='https://www.marriott.com/changed';else f.hooks.doc='changed';return {outcome:'selection-verified',diagnostic:null};};
+  const outcome=await f.run();assert.equal(outcome.result.outcome,kind==='lost-ack'?'url-contract':'site-changed');assert.equal(outcome.result.inspection,'existing-tab');assert.equal(outcome.result.submission,kind==='lost-ack'?'unconfirmed':'not-attempted');assert.ok(f.actions().filter(mode=>mode==='submit').length<=1);assert.equal(f.tabs.has(2),true);if(kind==='lost-ack')assert.equal(f.tabs.has(3),true);f.assertQuiet();}
+});
+test('r5 borrowed permission/cancellation/deadline/pending targets remain finite with no substitute or cleanup query',async t=>{
+ const permission=borrowedFixture();permission.hooks.allowed=false;const denied=await permission.run();assert.equal(denied.result.outcome,'permission-required');assert.equal(denied.result.inspection,'existing-tab');assert.deepEqual(permission.actions(),[]);permission.assertQuiet();
+ const stop=new AbortController();stop.abort();const cancelled=borrowedFixture();assert.equal((await cancelled.run(stop.signal)).result.outcome,'cancelled');assert.deepEqual(cancelled.actions(),[]);cancelled.assertQuiet();
+ const during=borrowedFixture(),abort=new AbortController();during.hooks.select=async()=>{abort.abort();return {outcome:'selection-verified',diagnostic:null};};assert.equal((await during.run(abort.signal)).result.outcome,'cancelled');assert.deepEqual(during.actions(),['select']);during.assertQuiet();
+ let now=1000;t.mock.method(Date,'now',()=>now);const pending=borrowedFixture();pending.hooks.pending=true;const get=pending.api.tabs.get;pending.api.tabs.get=async id=>{now+=30000;return get(id);};const waiting=await pending.run();assert.equal(waiting.result.outcome,'timeout');assert.equal(waiting.result.inspection,'existing-tab');assert.deepEqual(pending.actions(),[]);pending.assertQuiet();
+ const late=borrowedFixture();late.hooks.select=async()=>{now+=60000;return {outcome:'selection-verified',diagnostic:null};};assert.equal((await late.run()).result.outcome,'timeout');assert.deepEqual(late.actions(),['select']);late.assertQuiet();
+});
+test('r5 borrowed retained form uses controls projection after unchanged bounded observation',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now);const f=borrowedFixture();let submitted=false;f.hooks.submit=async()=>{submitted=true;return {outcome:'submission-acknowledged',diagnostic:null};};f.hooks.pin=()=>{if(submitted)now+=2500;};const result=(await f.run()).result;assert.equal(result.outcome,'retained-form');assert.equal(result.inspection,'existing-tab');assert.equal(result.controls?.[0]?.label,'date-picker');assert.equal(result.failureContext,null);assert.equal(collectorCalls(f),1);assert.deepEqual(f.actions(),['select','submit']);f.assertQuiet();
+});
+
+test('r5 borrowed full href/document changes before selection preflight permit zero page actions',async()=>{
+ for(const kind of ['href','document'] as const){const f=borrowedFixture();let reads=0;f.hooks.pin=()=>{if(++reads===2){if(kind==='href')f.tabs.get(2)!.url='https://www.marriott.com/?changed=true';else f.hooks.doc='changed';}};const result=(await f.run()).result;assert.equal(result.outcome,'site-changed');assert.equal(result.inspection,'existing-tab');assert.deepEqual(f.actions(),[]);assert.equal(collectorCalls(f),0);f.assertQuiet();}
+});
+
+test('r6 exactly observed homepage paths permit fixed borrowed selection with no browser/window/listener mutations',async()=>{
+ for(const path of ['/','/default.mi']){const f=borrowedFixture();f.tabs.get(2)!.url='https://www.marriott.com'+path;f.hooks.select=async()=>({outcome:'selection-unverified',diagnostic:null});const result=(await f.run()).result;assert.equal(result.outcome,'selection-unverified',path);assert.equal(result.inspection,'existing-tab');assert.deepEqual(f.actions(),['select']);assert.equal(collectorCalls(f),1);assert.equal(result.submission,'not-attempted');assert.equal(f.tabs.has(2),true);f.assertQuiet();}
+});
+test('r6 homepage allowlist rejects near, encoded, extended and unrelated routes before actions without mutation',async()=>{
+ for(const path of ['/default.mi/','/default.missing','/default.mi/account','/DEFAULT.mi','/%64efault.mi','/search','/account']){const f=borrowedFixture();f.tabs.get(2)!.url='https://www.marriott.com'+path;const result=(await f.run()).result;assert.equal(result.outcome,'site-changed',path);assert.equal(result.phase,'document-pinning');assert.deepEqual(result.diagnostic,{stage:'initial-pin',reason:'url-changed'});assert.deepEqual(f.actions(),[]);assert.equal(collectorCalls(f),0);assert.equal(result.submission,'not-attempted');f.assertQuiet();}
+});
+test('r6 transition between allowed homepaths after the original pin still blocks all public actions',async()=>{
+ for(const initial of ['/','/default.mi']){const f=borrowedFixture();f.tabs.get(2)!.url='https://www.marriott.com'+initial;let reads=0;f.hooks.pin=()=>{if(++reads===2)f.tabs.get(2)!.url='https://www.marriott.com'+(initial==='/'?'/default.mi':'/');};const result=(await f.run()).result;assert.equal(result.outcome,'site-changed');assert.deepEqual(f.actions(),[]);assert.equal(collectorCalls(f),0);assert.equal(result.submission,'not-attempted');f.assertQuiet();}
 });

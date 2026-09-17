@@ -1,6 +1,6 @@
 const explanations = {
   MARRIOTT_NATIVE_SEARCH_DEVELOPMENT_ONLY:'This fixed public native-search investigation requires HOTEL_DEV_OBSERVATION=1. It uses website defaults and does not verify a requested stay or quote prices.',
-  INVALID_MARRIOTT_NATIVE_SEARCH_INPUT:'Supply exactly --source marriott, --profile PROFILE, --connection-source hilton, --connection-profile INSTALLED_PROFILE, --destination PLACE and --option-label EXACT_PUBLIC_LABEL. Use public place text without account data, credentials or control characters.',
+  INVALID_MARRIOTT_NATIVE_SEARCH_INPUT:'Supply exactly --source marriott, --profile PROFILE, --connection-source hilton, --connection-profile INSTALLED_PROFILE, --destination PLACE and --option-label EXACT_PUBLIC_LABEL, with optional --tab-id INTEGER in 1–2147483647 for the explicitly selected Marriott homepage. Use public place text without account data, credentials or control characters.',
   MARRIOTT_DESTINATION_DEVELOPMENT_ONLY:'This fixed developer observation requires HOTEL_DEV_OBSERVATION=1. It is not a hotel search or price quote.',
   INVALID_MARRIOTT_DESTINATION_INPUT:'Supply exactly --source marriott, --profile PROFILE, --connection-source hilton, --connection-profile INSTALLED_PROFILE and --destination PLACE. Use a public place name of 1–120 characters, without account data, credentials or control characters.',
   INVALID_OCCUPANCY:'Use 1–9 rooms, 1–8 adults and up to 6 children aged 0–17 per room. --room-adults conflicts with --adults; child-age arrays must match the rooms.',

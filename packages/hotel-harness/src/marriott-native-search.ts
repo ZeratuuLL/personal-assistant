@@ -4,9 +4,9 @@ import {readHotelDevelopmentConnection,hasHotelConnection,hotelBrowserError} fro
 import {Sessions,validate} from './session.js';
 import {HotelError} from './errors.js';
 
-export async function submitMarriottNativeSearch(source:string,profile:string,destination:string,optionLabel:string,connectionSelection:{source:string;profile:string},options:{sessions?:Sessions;signal?:AbortSignal;hostFactory?:typeof createHotelHost}={}):Promise<MarriottNativeSearchResult>{
+export async function submitMarriottNativeSearch(source:string,profile:string,destination:string,optionLabel:string,connectionSelection:{source:string;profile:string},options:{sessions?:Sessions;signal?:AbortSignal;hostFactory?:typeof createHotelHost;existingTabId?:number}={}):Promise<MarriottNativeSearchResult>{
  if(process.env.HOTEL_DEV_OBSERVATION!=='1')throw new HotelError('MARRIOTT_NATIVE_SEARCH_DEVELOPMENT_ONLY');
- const request={source,profile,action:marriottNativeSearchAction,destination,optionLabel};
+ const request={source,profile,action:marriottNativeSearchAction,destination,optionLabel,...(options.existingTabId!==undefined?{tabId:options.existingTabId}:{})};
  if(!validMarriottNativeSearchRequest(request)||connectionSelection.source!=='hilton')throw new HotelError('INVALID_MARRIOTT_NATIVE_SEARCH_INPUT');
  validate(connectionSelection.source,connectionSelection.profile);
  const sessions=options.sessions??new Sessions(),controller=new AbortController(),interrupt=()=>controller.abort();
