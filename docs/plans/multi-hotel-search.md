@@ -2823,3 +2823,10 @@ acceptance did not pass. Because Always Allow was previously selected, another
 authorization loop is not the next action. Marriott038 separately verified city
 selection but still failed before acknowledged search submission; see the native
 search spec r8. The four-provider goal is incomplete.
+
+The corresponding fresh Hilton ordinary one-room/two-adult Miami request for the
+same dates also exited1 with CREDENTIAL_ACCESS_DENIED before returning prices. It
+used one request and no extra authorization/retry. Neither result proves the
+stored password was rejected; macOS denied its read. These failures do not require
+credentials for Marriott or Hyatt public-page investigation and do not establish
+why the existing sessions could not finish the ordinary searches.

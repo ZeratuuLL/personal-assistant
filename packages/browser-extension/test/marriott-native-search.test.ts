@@ -246,3 +246,17 @@ test('r8 page/final selection evidence coupling, exact shape and narrow privacy 
 test('r8 flow carries bounded post-click evidence with provenance and clears it on changed outcomes',async()=>{
  for(const kind of ['preserve','refusal','read-error','cleanup'] as const){const f=fixture(),evidence={reason:'value-mismatch' as const,acceptedDestination:'Miami Area'};f.hooks.select=async()=>({outcome:'selection-unverified',diagnostic:null,selectionReason:'post-click',selectionEvidence:evidence});if(kind==='refusal')f.hooks.read=async()=>({state:'challenge',evidence:null});if(kind==='read-error')f.hooks.read=async()=>{throw Error('read failure');};if(kind==='cleanup')f.hooks.remove=async()=>{throw Error('cleanup failure');};const result=(await f.run()).result;assert.deepEqual(result.selectionEvidence,kind==='preserve'?evidence:null);assert.equal(result.selectionReason,kind==='preserve'?'post-click':null);assert.equal(result.submission,'not-attempted');assert.ok(validMarriottNativeSearchResult(result));}
 });
+
+
+test('r9 submit injection host bound is eight seconds and remains capped by the global deadline without replay',async t=>{
+ t.mock.timers.enable({apis:['setTimeout']});t.mock.method(Date,'now',()=>1000);
+ for(const budget of [30000,3000]){const f=borrowedFixture(),tabs=new HotelTabs(f.api,new AbortController().signal,'marriott',false,2);await tabs.initialize();let calls=0,settled=false;f.api.scripting.executeScript=async options=>{assert.equal(options.func,marriottDestinationPage);assert.equal(options.args[3],'submit');calls++;return new Promise(()=>{});};
+  const answer=tabs.marriottNativePage(2,{documentId:'original',href:'https://www.marriott.com/'},'Miami',label,1000+budget,'submit');void answer.then(()=>{settled=true;});
+  const bound=Math.min(8000,budget);t.mock.timers.tick(Math.min(4000,bound-1));await new Promise(resolve=>setImmediate(resolve));assert.equal(settled,false);t.mock.timers.tick(bound-Math.min(4000,bound-1));assert.equal(await answer,null);assert.equal(calls,1);await tabs.close();f.assertQuiet();
+ }
+});
+
+
+test('r9 a page submit-readiness timeout maps to valid submission timeout without interpreting the unconfirmed marker as a click',async()=>{
+ const f=fixture();f.hooks.submit=async()=>({outcome:'timeout',diagnostic:null,selectionReason:null,selectionEvidence:null});const result=(await f.run()).result;assert.equal(result.outcome,'timeout');assert.equal(result.phase,'submission');assert.equal(result.selectionVerified,true);assert.equal(result.submission,'unconfirmed');assert.equal(result.navigation,'not-observed');assert.equal(result.diagnostic,null);assert.equal(result.selectionReason,null);assert.equal(result.selectionEvidence,null);assert.deepEqual(f.actions(),['select','submit']);assert.equal(collectorCalls(f),0);assert.ok(validMarriottNativeSearchResult(result));
+});

@@ -162,3 +162,35 @@ test('r8 mismatch exports only the bounded safe existing own-filled getter value
   f.w.document.querySelector('li')!.addEventListener('click',()=>f.nativeSet(f.w.document.querySelector('input')!,value));const result=await f.run();assert.equal(result.selectionReason,'post-click');assert.ok(result.selectionEvidence);assert.equal(result.selectionEvidence.reason,'value-mismatch');assert.equal(result.selectionEvidence.acceptedDestination,value==='line\nvalue'?'linevalue':['Miami FL USA Area','x'.repeat(160)].includes(value)?value:null);assert.equal(f.calls.click,1);assert.equal(f.calls.set,1);assert.equal(f.calls.input,1);assert.equal(f.elapsed(),2000);
  }finally{f.close();}}
 });
+
+
+test('r9 benign blank public metadata falls through and whitespace Find Hotels labels normalize for one submit',async()=>{
+ for(const button of ['<button aria-label="" placeholder=" " title="  ">Find Hotels</button>','<button aria-label="   Find    Hotels   ">Other public text</button>','<button aria-label="'+(' '.repeat(128))+'">Find Hotels</button>']){const f=fixture(input+button);try{f.nativeSet(f.w.document.querySelector('input')!,label);assert.equal((await f.run('submit')).outcome,'submission-acknowledged');assert.equal(f.calls.click,1);assert.equal(f.calls.set,0);assert.equal(f.calls.input,0);assert.equal(f.elapsed(),0);}finally{f.close();}}
+});
+test('r9 nonempty unsafe or oversized blank metadata does not fall through to public button text',async()=>{
+ for(const metadata of ['Bonvoy','person@example.com','token=private',' '.repeat(129),' '.repeat(161)]){const f=fixture(input+'<button aria-label="'+metadata+'">Find Hotels</button>');try{f.nativeSet(f.w.document.querySelector('input')!,label);assert.equal((await f.run('submit')).outcome,'site-changed');assert.equal(f.calls.click,0);assert.equal(f.elapsed(),2000);}finally{f.close();}}
+});
+test('r9 transient missing/hidden/disabled/empty input and missing/disabled button become ready within the same two-second budget',async()=>{
+ for(const kind of ['missing-input','hidden-input','disabled-input','empty-input','missing-button','disabled-button'] as const){const f=fixture((kind==='missing-input'?'':input)+(kind==='missing-button'?'':'<button type="button"'+(kind==='disabled-button'?' disabled':'')+'>Find Hotels</button>'));try{
+  const field=f.w.document.querySelector('input');if(field&&kind!=='empty-input')f.nativeSet(field,label);if(kind==='hidden-input')field!.setAttribute('hidden','');if(kind==='disabled-input')field!.setAttribute('disabled','');
+  f.hooks.wait=time=>{if(time<1500)return;if(kind==='missing-input'&&!f.w.document.querySelector('input')){f.w.document.body.insertAdjacentHTML('afterbegin',input);f.nativeSet(f.w.document.querySelector('input')!,label);}if(kind==='hidden-input')field!.removeAttribute('hidden');if(kind==='disabled-input')field!.removeAttribute('disabled');if(kind==='empty-input')f.nativeSet(field!,label);if(kind==='missing-button'&&!f.w.document.querySelector('button'))f.w.document.body.insertAdjacentHTML('beforeend','<button type="button">Find Hotels</button>');if(kind==='disabled-button')f.w.document.querySelector('button')!.removeAttribute('disabled');};
+  assert.equal((await f.run('submit')).outcome,'submission-acknowledged',kind);assert.equal(f.elapsed(),500,kind);assert.equal(f.calls.click,1);assert.equal(f.calls.set,0);assert.equal(f.calls.input,0);
+ }finally{f.close();}}
+});
+test('r9 readiness/operation budget expires without a click, including late callback and synchronous public-label work',async()=>{
+ for(const kind of ['missing','disabled','empty','operation','late','sync'] as const){const f=fixture(input+(kind==='sync'?'<button type="button" aria-label="Find Hotels">Find Hotels</button>':kind==='disabled'?'<button type="button" disabled>Find Hotels</button>':''));try{
+  if(kind!=='empty')f.nativeSet(f.w.document.querySelector('input')!,label);
+  if(kind==='late')f.hooks.wait=()=>{f.elapse(2000);if(!f.w.document.querySelector('button'))f.w.document.body.insertAdjacentHTML('beforeend','<button type="button">Find Hotels</button>');};
+  if(kind==='sync'){const button=f.w.document.querySelector('button')!,get=button.getAttribute.bind(button);button.getAttribute=name=>{if(name==='aria-label')f.elapse(1000);return get(name);};}
+  const result=await f.run('submit','Miami',label,kind==='operation'?1500:45000);assert.equal(result.outcome,['late','sync'].includes(kind)?'timeout':'site-changed',kind);if(['late','sync'].includes(kind))assert.equal(result.diagnostic,null);assert.equal(f.calls.click,0);assert.equal(f.calls.set,0);assert.equal(f.calls.input,0);assert.equal(result.selectionReason,null);assert.equal(result.selectionEvidence,null);assert.equal(f.elapsed(),kind==='operation'?500:kind==='late'?2250:2000,kind);
+ }finally{f.close();}}
+});
+test('r9 terminal nonempty mismatch, visible disabled ambiguity and known form-action/privacy rejection never wait or click',async()=>{
+ for(const kind of ['mismatch','disabled-mismatch','ambiguous-disabled','input-type','private-input','foreign-disabled','foreign-missing-input'] as const){const body=kind==='private-input'?'<div data-testid="account">'+input+'</div><button type="button">Find Hotels</button>':kind==='foreign-missing-input'?'<button type="button" formaction="https://foreign.example/">Find Hotels</button>':(kind==='input-type'?'<input type="number" name="input-text-Destination">':input)+'<button type="button"'+(['disabled-mismatch','foreign-disabled'].includes(kind)?' disabled':'')+(kind==='foreign-disabled'?' formaction="https://foreign.example/"':'')+'>Find Hotels</button>'+(kind==='ambiguous-disabled'?'<button type="button" disabled>Find Hotels</button>':'');const f=fixture(body);try{
+  const field=f.w.document.querySelector('input');if(field)f.nativeSet(field,['mismatch','disabled-mismatch'].includes(kind)?'Orlando':label);const result=await f.run('submit');assert.equal(result.outcome,'site-changed',kind);assert.equal(f.calls.click,0);assert.equal(f.elapsed(),0,kind);if(['private-input','foreign-disabled','foreign-missing-input','ambiguous-disabled','input-type'].includes(kind))assert.equal(f.calls.read,0,kind);
+ }finally{f.close();}}
+});
+test('r9 hidden responsive copy is ignored, while pin/refusal changes during wait stop before any click',async()=>{
+ const ready=fixture(input+'<button type="button">Find Hotels</button><button type="button" hidden>Find Hotels</button>');try{ready.nativeSet(ready.w.document.querySelector('input')!,label);assert.equal((await ready.run('submit')).outcome,'submission-acknowledged');assert.equal(ready.calls.click,1);}finally{ready.close();}
+ for(const kind of ['pin','refusal'] as const){const f=fixture(input);try{f.nativeSet(f.w.document.querySelector('input')!,label);f.hooks.wait=()=>{if(kind==='pin')f.w.history.pushState({},'', '/default.mi');else f.w.document.body.insertAdjacentHTML('afterbegin','<h1>Access denied</h1>');};assert.equal((await f.run('submit')).outcome,kind==='pin'?'site-changed':'access-denied');assert.equal(f.calls.click,0);assert.equal(f.elapsed(),250);}finally{f.close();}}
+});

@@ -150,7 +150,10 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
  const candidateKey=(candidate:CandidateDescriptor)=>JSON.stringify([candidate.tag,candidate.role,candidate.id,candidate.label,candidate.affordance]);
  const idOf=(current:ReturnType<typeof scan>,element:Element)=>{const id=attr(element,'id');return safeId(id)&&current.ids.get(id)?.length===1?id:null;};
  function labelOf(current:ReturnType<typeof scan>,element:Element){
-  for(const name of ['aria-label','placeholder','title']){const value=attr(element,name);if(value!==null)return safe(value,160)?value:null;}
+  for(const name of ['aria-label','placeholder','title']){
+   const value=attr(element,name);
+   if(value!==null){if(value.length<=128&&!privateText.test(value)&&/^\s*$/.test(value))continue;return safe(value,160)?value:null;}
+  }
   return element.tagName==='INPUT'?null:current.label(element,160);
  }
  function descriptor(current:ReturnType<typeof scan>,element:Element):CandidateDescriptor|null {
@@ -277,27 +280,44 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   let guard=pinReason();if(guard)return changed(guard);
   if(!['observe','select','submit'].includes(mode)||!safe(destination,120)||mode!=='observe'&&!safe(optionLabel,160)||!Number.isSafeInteger(operationDeadline)||Date.now()>=operationDeadline)return changed('invalid-input');
   if(mode==='submit'){
-   stage='catalog-read';const current=scan();if(current.refusal)return result(current.refusal);
-   const buttons=current.elements.filter(element=>element instanceof HTMLButtonElement&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(current,element)==='Find Hotels');
-   if(buttons.length!==1)return changed(buttons.length?'input-ambiguous':'input-missing');
-   const button=buttons[0] as HTMLButtonElement;
-   const selected=selectInput(current);if(!selected.input)return changed(selected.reason??'input-missing');
-   const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;if(!getter)return changed('setter-unavailable');
-   const selectedValue=getter.call(selected.input) as string;
+   stage='catalog-read';const readinessDeadline=Math.min(operationDeadline,Date.now()+2000);
    const normalize=(value:string)=>value.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
-   if(selectedValue.length>512||normalize(optionLabel)===''||normalize(selectedValue)!==normalize(optionLabel))return changed('input-changed');
-   if(button.form&&!current.publicContainer(button.form)||!button.parentElement||!current.publicContainer(button.parentElement))return changed('context-auth-form');
-   // Explicit per-button form actions can override an otherwise public form.
-   const action=attr(button,'formaction');
-   for(const raw of [action,button.form?attr(button.form,'action'):null]){
-    if(raw===null||raw==='')continue;
-    if(raw.length>512||accountContext.test(raw)||/reservation/i.test(raw))return changed('context-account');
-    try{const url=new URL(raw,pinnedHref);if(url.origin!=='https://www.marriott.com'||url.username||url.password||accountContext.test(decodeURIComponent(url.pathname))||/reservation/i.test(decodeURIComponent(url.pathname)))return changed('context-account');}catch{return changed('context-account');}
+   while(true){
+    guard=pinReason();if(guard)return changed(guard);
+    const current=scan();if(current.refusal)return result(current.refusal);
+    // Visible disabled copies still make public submission ambiguous. Excluded
+    // context is checked before reading a candidate's public label.
+    const buttons=current.elements.filter(element=>element instanceof HTMLButtonElement&&visible(element)&&current.publicContext(element)&&labelOf(current,element)?.replace(/\s+/g,' ').trim()==='Find Hotels');
+    if(buttons.length>1)return changed('input-ambiguous');
+    const button=buttons[0] as HTMLButtonElement|undefined;
+    if(button){
+     if(button.form&&!current.publicContainer(button.form)||!button.parentElement||!current.publicContainer(button.parentElement))return changed('context-auth-form');
+     // Known action/privacy rejection is terminal even when readiness is missing.
+     const action=attr(button,'formaction');
+     for(const raw of [action,button.form?attr(button.form,'action'):null]){
+      if(raw===null||raw==='')continue;
+      if(raw.length>512||accountContext.test(raw)||/reservation/i.test(raw))return changed('context-account');
+      try{const url=new URL(raw,pinnedHref);if(url.origin!=='https://www.marriott.com'||url.username||url.password||accountContext.test(decodeURIComponent(url.pathname))||/reservation/i.test(decodeURIComponent(url.pathname)))return changed('context-account');}catch{return changed('context-account');}
+     }
+    }
+    const buttonEnabled=button?enabled(button):false;
+    const selected=selectInput(current);if(selected.terminal)return changed(selected.reason??'input-missing');
+    let selectedValue:string|null=null;
+    if(selected.input){
+     const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;if(!getter)return changed('setter-unavailable');
+     selectedValue=getter.call(selected.input) as string;
+     if(selectedValue!==''&&(selectedValue.length>512||normalize(optionLabel)===''||normalize(selectedValue)!==normalize(optionLabel)))return changed('input-changed');
+    }
+    const unreadyReason:MarriottDestinationDiagnosticReason|null=!selected.input?selected.reason??'input-missing':selectedValue===''||!button?'input-missing':!buttonEnabled?'input-disabled':null;
+    guard=pinReason();if(guard)return changed(guard);
+    // A late callback or synchronous inspection cannot spend an expired budget.
+    // There is no await between these last checks and the sole native click.
+    if(Date.now()>=readinessDeadline||Date.now()>=operationDeadline)return unreadyReason?changed(unreadyReason):result('timeout');
+    if(unreadyReason){await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,readinessDeadline-Date.now())));continue;}
+    HTMLElement.prototype.click.call(button);
+    // A click acknowledgement is independent of the following URL/document read.
+    return result('submission-acknowledged');
    }
-   guard=pinReason();if(guard)return changed(guard);
-   HTMLElement.prototype.click.call(button);
-   // A click acknowledgement is independent of the following URL/document read.
-   return result('submission-acknowledged');
   }
   stage='input-readiness';
   let input:HTMLInputElement|undefined;

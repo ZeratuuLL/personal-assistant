@@ -285,7 +285,7 @@ export class HotelTabs {
   this.check();if(this.entrySource!=='marriott'||!this.marriottTarget(id))throw new HotelFlowError('site-changed');
   if(mode==='select')await this.marriottDestinationDocument(id,pin,'pre-fill-pin');
   let reads:{result?:MarriottNativeSearchPageResult;documentId?:string}[];
-  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage,args:[destination,pin.href,deadline,mode,label]}),Math.min(mode==='select'?24000:4000,deadline-Date.now()),this.signal);}
+  try{reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage,args:[destination,pin.href,deadline,mode,label]}),Math.min(mode==='select'?24000:8000,deadline-Date.now()),this.signal);}
   catch(error){if(error instanceof HotelFlowError&&error.reason==='cancelled')throw error;if(mode==='submit')return null;throw new MarriottDestinationFlowError({stage:'page-execution',reason:'script-failed'});}
   this.check();
   // A missing acknowledgement says zero or one click, never that navigation

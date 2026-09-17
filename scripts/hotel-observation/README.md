@@ -388,7 +388,7 @@ a research gap, not permission to retry the previously refused anonymous fetch.
 ## Marriott public native search
 
 Plan/spec `docs/plans/marriott-native-search.md` revision
-`3.15-marriott-native-search-r8` adds a fixed operation in Hotels0.1.38 with
+`3.15-marriott-native-search-r9` adds a fixed operation in Hotels0.1.39 with
 independent native-search capability5.
 
 Select-mode waits for the exact label under the existing ten-second catalog
@@ -403,6 +403,15 @@ a mismatch may expose the bounded safe value from the existing getter on this
 operation's own public destination field; unsafe values are null. Other outcomes/
 reasons have null evidence. The CLI shows validated evidence concisely. These
 fields do not identify the cause of the earlier live selection failure.
+Submit-mode waits at most two seconds at 250ms within the global budget for its
+own accepted destination field and unique visible public Find Hotels button.
+Empty/temporarily absent/hidden/disabled input and missing/disabled button may
+become ready; known private/action rejection, ambiguous visible candidates or
+nonempty destination mismatch stop immediately. No additional fill/option click
+or submit retry occurs. Benign blank label metadata may fall through to public
+text; unsafe or oversized blank attributes reject. This may change observed
+labels while preserving observer6 schema. Native submit injection is bounded
+to eight seconds, capped by the operation deadline.
 
 For an explicitly requested developer investigation, use the existing installed Hotels connection and Marriott site
 permission:

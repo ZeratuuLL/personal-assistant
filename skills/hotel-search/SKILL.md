@@ -253,10 +253,14 @@ consumer retrieved a native Points & Money split for Hampton Miami/Brickell:
 separate cash/points refund rules remain unverified. A partial pricing error is
 a pricing gap, not a reason to sign in again. A two-room cash example also passed with exact adult counts2 and1 and a native
 combined USD1192.66 total. Multiroom reward/mixed and the final four-provider comparison still need live acceptance. After human login, the r6 live retest reused the verified session and again returned the two-room USD1192.66 cash total. Both points and mixed remained unverified because the returned second-room rate could not be reconciled with the selected award. This is a pricing gap; another login is not required by that result. Do not treat fixtures as live success. A weekday arrival-window example verified date filtering and honest exclusion of prices with unknown fees, while a positive hard-budget example remains unverified. No mode switch or repeated
-unconfirmed credential attempt is justified by a pricing error.
+unconfirmed credential attempt is justified by a pricing error. The latest fresh
+IHG and Hilton ordinary searches failed with CREDENTIAL_ACCESS_DENIED before
+returning prices. The user already approved Keychain access; do not repeat
+authorization on that evidence. These current failures do not erase the earlier
+price captures, but current unattended recovery is unresolved.
 
-Marriott and Hyatt: the user verified the manual booking forms work with and
-without login. Ordinary rate retrieval remains unfinished. Current Marriott
+Marriott and Hyatt: the user verified manual page access with and without login.
+That report does not establish dated search or price acceptance. Ordinary rate retrieval remains unfinished. Current Marriott
 destination and Hyatt entry diagnostics have not established a working automated
 booking flow; missing controls alone do not justify another login or password attempt.
 
@@ -271,12 +275,14 @@ eligible public document choices before declared catalog/form candidates, with
 a relation-free pre-fill baseline and deduplication. Empty candidates remain
 inconclusive. The native-search investigation follows
 [Marriott native search](../../docs/plans/marriott-native-search.md) revision
-3.15-marriott-native-search-r8 (Hotels0.1.38, independent capability5), using one
+3.15-marriott-native-search-r9 (Hotels0.1.39, independent capability5), using one
 exact public option and website defaults. Select-mode waits for that exact option
 within its existing catalog deadline; unresolved selection reports a finite
 `selectionReason` (`no-option`, `ambiguous`, `option-unusable` or `post-click`).
 Post-click failure also returns narrow `selectionEvidence`, with a safe bounded
 own-filled field value only for a mismatch; other evidence values are null.
+Submit-mode waits within a fixed two-second readiness budget for the accepted
+public field and unique public button, without another selection or submit retry.
 It separates click acknowledgement
 from observed navigation and does not verify requested dates, accounts or prices.
 A structural readiness failure now preserves the original failure and one bounded

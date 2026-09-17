@@ -1,6 +1,6 @@
 # Marriott native search contract
 
-Revision: **3.15-marriott-native-search-r8**. Status: Codex and Claude explicitly align on the r8 bounded post-click correction and existing-read evidence below before implementation. Local implementation is frozen and Claude approved the actual r8 production diff. Focused regressions, typecheck and Hotels-only build verified; fresh live acceptance pending. The r7 live request failed post-click; its exact cause remains unknown. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
+Revision: **3.15-marriott-native-search-r9**. Status: Codex and Claude explicitly align on the r9 bounded submit readiness and public-label correction below before implementation. Local implementation is frozen and affected regressions/typecheck/Hotels-only build pass after the deadline amendment. Claude reviewed prior production and aligned the exact amendment design; root directly reviews actual amended code. Fresh live acceptance pending. The r8 live request verified selection, then failed submit readiness; its immediate cause remains unknown. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
 
 ## Objective and actual evidence
 
@@ -730,3 +730,164 @@ ten public controls, including Destination, date-picker and Find Hotels; it
 performed no click or navigation. This later read does not establish immediate
 submit readiness or isolate a label/disabled/context/timing cause. Parent closed
 only its recorded test tab afterward. Ordinary dated pricing remains incomplete.
+
+## Revision r9 — bounded submit readiness and benign blank-label fallback
+
+The fresh Hotels0.1.38 request verified the exact destination selection, then
+returned site-changed at submission, catalog-read/input-missing, without an
+acknowledged click, navigation or URL contract. A later ordinary read found
+Destination, date-picker and Find Hotels. That later public form does not establish
+immediate readiness or distinguish missing input/button, label, context or timing.
+Its actual cause is unknown. Root closed its own page; do not reuse the runtime ID.
+
+Use a fixed two-second submit readiness loop at 250ms, capped by the existing
+global operation deadline. Raise only the native submit injection bound from4s
+to8s, still capped by that operation deadline. Do not refill/reselect/click again,
+add a collector/command/stage/enum/schema or change accounts/auth/browser mode.
+Hotels becomes0.1.39; native capability5, observer6/globalhello11 remain unchanged.
+
+Public labelOf metadata handling falls through exactly for benign blank attributes:
+length at most128, not matching existing privateText, and /^\s*$/. A nonempty
+unsafe attribute or oversized whitespace rejects rather than hiding it with
+fallback text. Normalize whitespace in the public Find Hotels submit label to
+match the existing inspect predicate. Exact option matching uses current.label
+unchanged. This shared label correction may change observed public values while
+keeping the legacy observer schema unchanged.
+
+Each submit iteration preserves original full href/document pin and refusal,
+identifies unique visible public Find Hotels candidates independently of enabled
+state, then checks enabled as waitable readiness. Multiple visible public labeled
+candidates, including disabled copies, are immediately terminal; hidden responsive
+copies are ignored. Do not read excluded/private labels to identify a candidate.
+Once a candidate is identified, retain terminal public button/form/parent/action
+checks, including same HTTPS Marriott origin/no userinfo/private paths; check these
+before waiting even if another readiness condition is missing/disabled. Do not
+wait away a known candidate privacy/action rejection.
+
+Input absent/hidden/disabled or exactly empty is waitable unless selectInput marks
+it terminal. Ambiguous/private/changed-type inputs and nonempty normalized-value
+mismatch remain terminal. Read only the freshly accepted known public own-filled
+destination field using the existing getter; no private/preexisting values. Exact
+nonempty normalized equality remains required. When all readiness/public checks
+pass, complete the last full checks and pin, then explicitly check both submit
+readiness and operation deadline immediately before the ONE native click, with
+no await between. A late callback or synchronous scan crossing the deadline must
+not click. Preserve existing missing-acknowledgement zero-or-one-click uncertainty
+and separate navigation observation; no postclick retry.
+
+Codex and Claude explicitly align on this same r9 revision. Root accepts the
+revisions with exact two-second/250ms readiness and eight-second submit host bound.
+Codex agrees with terminal known-rejection ordering, disabled candidate ambiguity,
+strict label fallback, unchanged option matching and explicit final deadline guard.
+No design blocker remains. Alternatives of longer readiness, extra actions,
+private label probing, weakened equality or a new diagnostic schema are excluded.
+
+Sequence: persist this spec; implement the existing finite submit mode and narrow
+labelOf correction plus host bound; freeze production for actual Claude review;
+finish focused tests/docs/checks. Tests cover benign blank vs unsafe/oversized
+metadata, whitespace Find Hotels labels, transient missing/hidden/disabled/empty
+input and missing/disabled button, readiness/global deadline and late callbacks/
+synchronous work, nonempty mismatch/ambiguity/private/refusal/pin changes with
+zero clicks, exactly one ready click, legacy observer values/schema, native
+capability ordering and host injection bound. Run focused page/flow/protocol/
+transport/wrapper/CLI regressions, typecheck, Hotels-only build and diff check.
+Root handles install/fresh documented consumer on a new task-owned page; worker
+performs no browser/device/install/credential/commit or native helper/credential-
+worker build. Fixtures are regressions, not live E2E. Finite failure is recovery;
+no retries or successful dated-search/query/account/price claim follow. Existing
+nonblocking inspect/evidence limits are deferred; ordinary dated pricing and the
+overall comparison remain unfinished.
+
+### r9 local verification
+
+Two focused groups passed independently:103/103 serialized native/legacy page and
+native flow/URL/protocol tests, and237/237 host/worker/wrapper/actual fixed CLI
+delivery tests, both exit0. All new label fallback/readiness/deadline/terminal
+privacy/ambiguity/one-click and host-bound cases passed without fixture failure.
+Legacy observer output keeps its exact old schema and option evidence while
+benign blank public labels may now become visible. Native capability5/observer6/
+globalhello11 ordering remains covered.
+
+`npm run check`, `npm run build:hotel-browser-extension` and `git diff --check`
+passed on the early freeze before the deadline amendment below. These are
+scoped preamendment checks; amended checks are recorded separately. Root owns
+install and fresh documented live acceptance. Worker performed no real browser/
+device/install/credential/commit or native helper/credential-worker build. The
+latest live outcome remains r8 verified selection followed by cause-unknown
+submit readiness failure; default query/dates/accounts/prices and the ordinary
+dated hotel comparison remain unverified/incomplete.
+
+### r9 review amendment — truthful expired-ready outcome
+
+Claude's actual initial review found that a historical input-missing fallback
+would fabricate a missing-input cause when an initially ready scan simply crossed
+its deadline. Root and Codex accept this finding; the same Claude session explicitly
+aligned on the exact correction before amended source. Delete the historical
+readinessReason. Retain the final immediate preclick deadline check: if currently
+unready, return its existing current diagnostic; if currently ready but expired,
+return the existing timeout outcome with null diagnostic, without clicking. No
+new schema, enum, timing/action change or top-only guard is introduced. The outer
+flow retains its existing pre-injection unconfirmed marker while returning valid
+timeout at submission; that marker does not imply an actual click. The late/sync
+ready-expired page regressions and explicit flow timeout mapping verify this.
+
+The earlier103/103 and237/237 checks are preamendment results. Rerun affected
+native page/flow tests, typecheck and Hotels-only build after this tiny production
+amendment; do not repeat unaffected host/delivery/legacy tests. Root directly reviews the actual affected source; no extra Claude turn is required
+under the scoped workflow clarification below.
+
+### r9 review workflow scope
+
+Root directly reviews the actual amended timeout lines and tests. Claude's actual
+review covers the prior frozen production, with the historical-reason finding
+accepted; the same Claude session explicitly agrees with the exact correction
+design. That prior verdict does not blanket-cover later code. An additional
+Claude actual-code turn is not an installation prerequisite for this tiny agreed
+correction. No PR exists, so the exact-head post-PR review rule is not triggered.
+Record root actual amended-code review separately; do not add a new review ceremony
+or claim that design agreement is an actual-code verdict.
+
+### r9 amended verification and final handoff
+
+After the accepted deadline correction,63/63 affected serialized native-page and
+native-flow tests passed, exit0. They verify that ready-but-expired late callbacks/
+synchronous scans return timeout with zero clicks and null diagnostic, while
+currently unready expiry retains its current finite diagnostic. The outer-flow
+page timeout remains a valid submission-phase failure with the existing unconfirmed
+marker, no navigation/collector read and null diagnostic/evidence; that marker
+makes no causal click claim. No fixture failure occurred.
+
+Amended `npm run check`, `npm run build:hotel-browser-extension` and final
+`git diff --check` passed. The prior103/103 and237/237 groups retain their separate
+preamendment scope; unaffected legacy/delivery suites were not repeated. Production
+is frozen at the exact agreed timeout amendment. Claude's clean prior actual
+review and clean exact-amendment design agreement are distinct scopes; root directly
+reviews the actual amended code/tests, as clarified above. No later runtime source
+edit followed. Fresh parent-owned live acceptance remains pending; worker performed
+no real browser/device/install/credential/commit/native helper or worker build.
+Ordinary dated query/account/prices and the overall comparison remain incomplete.
+
+### r9 live evidence
+
+Root reviewed the actual amended source/tests and approved them. Hotels0.1.39
+was installed with protected device/native/account/connection hashes unchanged.
+A fresh consumer made one documented native-search call on the authorized existing
+homepage. Destination selection was verified and submission acknowledged. The
+call then returned site-changed at result-observation with final-pin/document-changed,
+no contract and no price claim. No submit replay occurred.
+
+A separate parent read of that same owned tab subsequently found the public
+/search/findHotels.mi result page. Its visible controls displayed the website's
+default September16–17 dates and one room/one guest; hotel name buttons and public
+USD/night links were present. A read-only projection of that tab's URL exposed
+fromDate/toDate, corresponding date aliases, lengthOfStay, roomCount,
+numAdultsPerRoom, childrenCount, useRewardsPoints and the submitted destination.
+This later evidence proves a useful public result path exists; it does not turn
+the failed normal call into a pass or verify requested November dates, a named
+quote, taxes/fees, account state or ordinary hotel pricing. The parent closed only
+its owned result tab.
+
+The next correction concerns bounded post-submission document settling; strict
+pre-submission identity checks remain appropriate. Date and occupancy parameters
+are now observed, so subsequent dated-price work can be based on the site's own
+URL rather than guessed API endpoints. Joint design for that work is pending.

@@ -551,3 +551,8 @@ test('new document choices preserve containing-catalog privacy without excluding
  });
  const result=await f.run();assert.deepEqual(result.evidence?.candidates.map(row=>row.label),['Public Miami']);
 });
+
+
+test('r9 blank public metadata updates observed labels without changing legacy schema or exact option evidence',async()=>{
+ for(const attribute of ['', ' '.repeat(128), 'Bonvoy', ' '.repeat(129)]){const f=fixture('<section>'+input+catalog()+'<input placeholder="date-picker"><button aria-label="'+attribute+'">Find Hotels</button></section>');const result=await f.run();assert.equal(result.outcome,'catalog');assert.deepEqual(result.evidence!.options,[{id:'miami',label:'Miami, Florida, USA'}]);assert.equal(result.evidence!.formControls.some(row=>row.kind==='submit'&&row.label==='Find Hotels'),attribute===''||attribute.length===128);assert.deepEqual(Object.keys(result).sort(),['diagnostic','evidence','outcome']);}
+});
