@@ -50,12 +50,13 @@ test('r5 strict decimal optional tab ID rejects coercions and duplicates before 
 test('r7 actual fixed CLI displays and saves each finite native selection reason without raw state',async()=>{
  for(const reason of ['no-option','ambiguous','option-unusable','post-click'] as const){
   const request={source:'marriott' as const,profile:'synthetic',action:marriottNativeSearchAction,destination:'Miami',optionLabel:'MiamiFL, USA',tabId:321} as const;
-  const result={...emptyMarriottNativeSearch(request,'selection-unverified','completed'),selectionReason:reason,controls:[]};assert.ok(validMarriottNativeSearchResult(result));
+  const result={...emptyMarriottNativeSearch(request,'selection-unverified','completed'),selectionReason:reason,selectionEvidence:reason==='post-click'?{reason:'value-mismatch' as const,acceptedDestination:'Miami Area'}:null,controls:[]};assert.ok(validMarriottNativeSearchResult(result));
   const directory=fs.mkdtempSync(path.join(os.tmpdir(),'marriott-selection-cli-'));let observation:string|undefined;
   try{
    const bundle=await build({entryPoints:['scripts/hotel-observation/marriott-native-search.mts'],bundle:true,write:false,format:'esm',platform:'node',target:'node22',logLevel:'silent',plugins:[{name:'native-reason-response',setup(builder){builder.onResolve({filter:/\/marriott-native-search\.js$/},()=>({path:'native-wrapper',namespace:'synthetic'}));builder.onLoad({filter:/.*/,namespace:'synthetic'},()=>({contents:'export async function submitMarriottNativeSearch(...args){if(args[5]?.existingTabId!==321)throw Error("Wrong ID forwarding");return '+JSON.stringify(result)+'}',loader:'js'}));}}]});
    const file=path.join(directory,'cli.mjs');fs.writeFileSync(file,bundle.outputFiles[0]!.text,{mode:0o600});const answer=spawnSync(process.execPath,[file,...flags,'--tab-id','321'],{env:{...process.env,HOTEL_DEV_OBSERVATION:'1'},encoding:'utf8'});
-   assert.equal(answer.status,0);assert.equal(answer.stderr,'');assert.ok(answer.stdout.includes('Selection reason: '+reason+'.'));assert.match(answer.stdout,/selection-unverified at completed/);assert.match(answer.stdout,/submission not-attempted; navigation not-observed/);assert.doesNotMatch(answer.stdout,/fresh-choice|field value|321/);
+   observation=answer.stdout.match(/Sanitized observation: ([^\n]+)/)?.[1];
+   assert.equal(answer.status,0);assert.equal(answer.stderr,'');assert.ok(answer.stdout.includes('Selection reason: '+reason+'.'));if(reason==='post-click')assert.match(answer.stdout,/Post-click evidence: value-mismatch; accepted destination: Miami Area/);else assert.doesNotMatch(answer.stdout,/Post-click evidence/);assert.match(answer.stdout,/selection-unverified at completed/);assert.match(answer.stdout,/submission not-attempted; navigation not-observed/);assert.doesNotMatch(answer.stdout.replace(/^Sanitized observation:.*$/m,''),/fresh-choice|field value|321/);
    observation=answer.stdout.match(/Sanitized observation: ([^\n]+)/)?.[1];assert.ok(observation);assert.deepEqual(JSON.parse(fs.readFileSync(observation,'utf8')),result);
   }finally{if(observation)fs.unlinkSync(observation);fs.rmSync(directory,{recursive:true,force:true});}
  }

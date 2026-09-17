@@ -1,4 +1,4 @@
-import type {MarriottNativeSearchPageResult,MarriottNativeSelectionReason} from './marriott-native-search-protocol.js';
+import type {MarriottNativeSearchPageResult,MarriottNativeSelectionReason,MarriottNativeSelectionEvidence} from './marriott-native-search-protocol.js';
 import type {MarriottDestinationEvidence,MarriottDestinationPageResult,MarriottDestinationDiagnostic,MarriottDestinationDiagnosticStage,MarriottDestinationDiagnosticReason} from './marriott-destination-protocol.js';
 
 // Serialized alone into the isolated world. Only ordinary DOM APIs are used;
@@ -7,8 +7,9 @@ export function marriottDestinationPage(destination:string,pinnedHref:string,ope
 export function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'select'|'submit',optionLabel:string):Promise<MarriottNativeSearchPageResult>;
 export async function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'observe'|'select'|'submit'='observe',optionLabel=''):Promise<any> {
  let stage:MarriottDestinationDiagnosticStage='pre-fill-pin';
- const result=(outcome:MarriottDestinationPageResult['outcome']|'selection-verified'|'selection-unverified'|'submission-acknowledged',evidence:MarriottDestinationEvidence|null=null,diagnostic:MarriottDestinationDiagnostic|null=null,selectionReason:MarriottNativeSelectionReason|null=null):any=>mode==='observe'?{outcome,evidence,diagnostic}:{outcome,diagnostic,selectionReason};
- const unverified=(reason:MarriottNativeSelectionReason)=>result('selection-unverified',null,null,reason);
+ const result=(outcome:MarriottDestinationPageResult['outcome']|'selection-verified'|'selection-unverified'|'submission-acknowledged',evidence:MarriottDestinationEvidence|null=null,diagnostic:MarriottDestinationDiagnostic|null=null,selectionReason:MarriottNativeSelectionReason|null=null,selectionEvidence:MarriottNativeSelectionEvidence|null=null):any=>mode==='observe'?{outcome,evidence,diagnostic}:{outcome,diagnostic,selectionReason,selectionEvidence};
+ const unverified=(reason:MarriottNativeSelectionReason,evidence:MarriottNativeSelectionEvidence|null=null)=>result('selection-unverified',null,null,reason,evidence);
+ const postClick=(reason:MarriottNativeSelectionEvidence['reason'],acceptedDestination:string|null=null)=>unverified('post-click',{reason,acceptedDestination});
  const changed=(reason:MarriottDestinationDiagnosticReason)=>result('site-changed',null,{stage,reason});
  class InspectionFailure extends Error {constructor(readonly reason:MarriottDestinationDiagnosticReason){super('inspection-failed');}}
  // Export redaction intentionally remains stricter than internal context tests.
@@ -378,13 +379,20 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
     while(true){
      guard=pinReason();if(guard)return changed(guard);
      const after=scan();if(after.refusal)return result(after.refusal);
-     const accepted=selectInput(after);if(!accepted.input)return unverified('post-click');
-     // Read only the known field filled by this operation, and export no value.
+     const accepted=selectInput(after);
+     if(!accepted.input){
+      if(accepted.terminal||Date.now()>=verificationDeadline)return postClick('input-unavailable');
+      await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,verificationDeadline-Date.now())));continue;
+     }
+     // Read only the known public field filled by this operation. Its existing
+     // selection/context check permits a bounded safe mismatch value, never a
+     // preexisting field or an additional getter read.
      const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;
      if(!getter)return changed('setter-unavailable');
      const value=getter.call(accepted.input) as string;
      const afterEvidence=inspect(after,accepted.input,null);
-     if(afterEvidence.catalogCount>1||afterEvidence.relationships.some(row=>['excluded','malformed','mismatched'].includes(row.status)))return unverified('post-click');
+     const dismissalRequired=normalize(destination)===normalizedLabel;
+     if(dismissalRequired&&(afterEvidence.catalogCount>1||afterEvidence.relationships.some(row=>['excluded','malformed','mismatched'].includes(row.status))))return postClick('catalog-invalid');
      // A detached old catalog is not dismissal if the current declared catalog
      // was remounted and remains visible. Reacquire it through fresh relations.
      const currentCatalogs=new Set<Element>();
@@ -394,8 +402,9 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
       if(target&&(attr(target,'role')==='listbox'||target.tagName==='DATALIST'))currentCatalogs.add(target);
      }
      const dismissed=[...currentCatalogs].every(currentCatalog=>!visible(currentCatalog));
-     if(value.length<=512&&normalizedLabel!==''&&normalize(value)===normalizedLabel&&(dismissed||normalize(destination)!==normalizedLabel))return result('selection-verified');
-     if(Date.now()>=verificationDeadline)return unverified('post-click');
+     const valueMatches=value.length<=512&&normalizedLabel!==''&&normalize(value)===normalizedLabel;
+     if(valueMatches&&(!dismissalRequired||dismissed))return result('selection-verified');
+     if(Date.now()>=verificationDeadline)return valueMatches?postClick('catalog-not-dismissed'):postClick('value-mismatch',safe(value,160)&&!accountContext.test(value)&&!historyContext.test(value)?value:null);
      await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,verificationDeadline-Date.now())));
     }
    }

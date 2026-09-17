@@ -22,7 +22,7 @@ export async function performMarriottNativeSearch(request:MarriottNativeSearchRe
   if(Date.now()>=deadline)throw new HotelFlowError('timeout');
   phase='selection';const selection=await tabs.marriottNativePage(id,original,request.destination,request.optionLabel,deadline,'select');
   if(selection?.outcome!=='selection-verified'){
-   result=selection?.outcome==='selection-unverified'?{...emptyMarriottNativeSearch(request,'selection-unverified','completed'),selectionReason:selection.selectionReason}:fail(selection?.outcome==='submission-acknowledged'?'site-changed':selection?.outcome??'site-changed',selection?.diagnostic);
+   result=selection?.outcome==='selection-unverified'?{...emptyMarriottNativeSearch(request,'selection-unverified','completed'),selectionReason:selection.selectionReason,selectionEvidence:selection.selectionEvidence}:fail(selection?.outcome==='submission-acknowledged'?'site-changed':selection?.outcome??'site-changed',selection?.diagnostic);
    if(marriottNativeFailureContextEligible(result)){
     preservePrimary=true;
     const context=await captureContext(id,original);

@@ -33,7 +33,7 @@ test('serialized exact fresh choice is clicked once and own-filled field compari
   const field=f.w.document.querySelector('input')!;Object.defineProperty(field,'value',{get(){throw Error('Never read custom/preexisting value');}});
   field.addEventListener('input',()=>{assert.equal(f.calls.read,0);});
   f.w.document.querySelector('li')!.addEventListener('click',()=>{f.nativeSet(field,'Miami FL USA');});
-  const result=await f.run();assert.deepEqual(result,{outcome:'selection-verified',diagnostic:null,selectionReason:null});assert.deepEqual(f.calls,{click:1,input:1,set:1,read:1});assert.doesNotMatch(JSON.stringify(result),/fresh-choice|Miami/);
+  const result=await f.run();assert.deepEqual(result,{outcome:'selection-verified',diagnostic:null,selectionReason:null,selectionEvidence:null});assert.deepEqual(f.calls,{click:1,input:1,set:1,read:1});assert.doesNotMatch(JSON.stringify(result),/fresh-choice|Miami/);
  }finally{f.close();}
 });
 test('ambiguous labels, unknown exact label, stale duplicate ID and disabled option do not click',async()=>{
@@ -55,7 +55,7 @@ test('public form rerender reacquires the field for verification without a secon
  const f=fixture();try{f.w.document.querySelector('li')!.addEventListener('click',()=>{f.w.document.body.innerHTML=input;f.nativeSet(f.w.document.querySelector('input')!,label);});assert.equal((await f.run()).outcome,'selection-verified');assert.equal(f.calls.set,1);assert.equal(f.calls.click,1);}finally{f.close();}
 });
 test('submit rechecks selected field, uses one native click, and does not fill or export values',async()=>{
- const f=fixture();try{f.nativeSet(f.w.document.querySelector('input')!,label);assert.deepEqual(await f.run('submit'),{outcome:'submission-acknowledged',diagnostic:null,selectionReason:null});assert.equal(f.calls.click,1);assert.equal(f.calls.set,0);assert.equal(f.calls.input,0);}finally{f.close();}
+ const f=fixture();try{f.nativeSet(f.w.document.querySelector('input')!,label);assert.deepEqual(await f.run('submit'),{outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null});assert.equal(f.calls.click,1);assert.equal(f.calls.set,0);assert.equal(f.calls.input,0);}finally{f.close();}
  const changed=fixture();try{changed.nativeSet(changed.w.document.querySelector('input')!,'Orlando');assert.equal((await changed.run('submit')).outcome,'site-changed');assert.equal(changed.calls.click,0);}finally{changed.close();}
 });
 test('submit rejects private, ambiguous, disabled and foreign/native form actions without clicking',async()=>{
@@ -80,13 +80,13 @@ test('r7 default entries wait under the existing catalog deadline until the exac
  const f=fixture(input+catalog(option('default','Miami BeachFL, USA')));try{
   f.hooks.wait=time=>{if(time>=2000)f.w.document.querySelector('ul')!.innerHTML=option();};
   f.w.document.addEventListener('click',event=>{if((event.target as Element).id==='fresh-choice')f.nativeSet(f.w.document.querySelector('input')!,label);});
-  assert.deepEqual(await f.run(),{outcome:'selection-verified',diagnostic:null,selectionReason:null});
+  assert.deepEqual(await f.run(),{outcome:'selection-verified',diagnostic:null,selectionReason:null,selectionEvidence:null});
   assert.equal(f.elapsed(),1000);assert.deepEqual(f.calls,{click:1,input:1,set:1,read:1});
  }finally{f.close();}
 });
 test('r7 no exact target waits only the original ten-second or operation deadline, without clicking or reading field values',async()=>{
  for(const deadline of [45000,1500]){const f=fixture(input+catalog(option('default','Miami BeachFL, USA')));try{
-  assert.deepEqual(await f.run('select','Miami',label,deadline),{outcome:'selection-unverified',diagnostic:null,selectionReason:'no-option'});assert.equal(f.elapsed(),deadline===1500?500:10000);assert.deepEqual(f.calls,{click:0,input:1,set:1,read:0});
+  assert.deepEqual(await f.run('select','Miami',label,deadline),{outcome:'selection-unverified',diagnostic:null,selectionReason:'no-option',selectionEvidence:null});assert.equal(f.elapsed(),deadline===1500?500:10000);assert.deepEqual(f.calls,{click:0,input:1,set:1,read:0});
  }finally{f.close();}}
 });
 test('r7 persistent catalogs and duplicate exact matches are ambiguous; exact disabled option is unusable',async()=>{
@@ -129,5 +129,36 @@ test('r7 transient initial multi-catalog readiness can resolve to one and select
   if(transient)f.hooks.wait=()=>{f.w.document.querySelector('input')!.setAttribute('aria-controls','places');f.w.document.querySelector('#second')?.remove();};
   f.w.document.querySelector('#fresh-choice')!.addEventListener('click',()=>f.nativeSet(f.w.document.querySelector('input')!,label));
   const result=await f.run();assert.equal(result.outcome,transient?'selection-verified':'selection-unverified');assert.equal(result.selectionReason,transient?null:'ambiguous');assert.equal(f.elapsed(),transient?250:10000);assert.equal(f.calls.click,transient?1:0);assert.equal(f.calls.read,transient?1:0);assert.equal(f.calls.set,1);assert.equal(f.calls.input,1);
+ }finally{f.close();}}
+});
+
+
+test('r8 a temporarily missing accepted input recovers within the original two-second post-click budget without refilling',async()=>{
+ const f=fixture();try{
+  f.w.document.querySelector('li')!.addEventListener('click',()=>f.w.document.querySelector('input')!.remove());
+  f.hooks.wait=time=>{if(time>=1500&&!f.w.document.querySelector('input')){f.w.document.body.insertAdjacentHTML('afterbegin',input);f.nativeSet(f.w.document.querySelector('input')!,label);}};
+  assert.deepEqual(await f.run(),{outcome:'selection-verified',diagnostic:null,selectionReason:null,selectionEvidence:null});assert.equal(f.elapsed(),500);assert.deepEqual(f.calls,{click:1,input:1,set:1,read:1});
+ }finally{f.close();}
+});
+test('r8 accepted input absence expires at the same budget; terminal private input stops without a value read',async()=>{
+ for(const terminal of [false,true]){const f=fixture();try{
+  f.w.document.querySelector('li')!.addEventListener('click',()=>{f.w.document.querySelector('input')!.remove();if(terminal)f.w.document.body.insertAdjacentHTML('afterbegin','<form><input type="password">'+input+'</form>');});
+  const result=await f.run();assert.equal(result.selectionReason,'post-click');assert.deepEqual(result.selectionEvidence,{reason:'input-unavailable',acceptedDestination:null});assert.equal(f.elapsed(),terminal?0:2000);assert.deepEqual(f.calls,{click:1,input:1,set:1,read:0});
+ }finally{f.close();}}
+});
+test('r8 malformed catalog is irrelevant for a changed matching value, but fails when required dismissal is invalid',async()=>{
+ for(const requiresDismissal of [false,true]){const f=fixture();try{
+  f.w.document.querySelector('li')!.addEventListener('click',()=>{f.nativeSet(f.w.document.querySelector('input')!,label);f.w.document.querySelector('input')!.setAttribute('aria-controls','bad ref ?');});
+  const result=await f.run('select',requiresDismissal?label:'Miami');assert.equal(result.outcome,requiresDismissal?'selection-unverified':'selection-verified');assert.deepEqual(result.selectionEvidence,requiresDismissal?{reason:'catalog-invalid',acceptedDestination:null}:null);assert.equal(f.calls.click,1);assert.equal(f.calls.set,1);assert.equal(f.calls.input,1);assert.equal(f.calls.read,1);
+ }finally{f.close();}}
+});
+test('r8 a matched own-filled value with an unchanged visible catalog reports catalog-not-dismissed',async()=>{
+ const f=fixture();try{const result=await f.run('select',label);assert.deepEqual(result.selectionEvidence,{reason:'catalog-not-dismissed',acceptedDestination:null});assert.equal(f.calls.click,1);assert.equal(f.elapsed(),2000);}finally{f.close();}
+});
+// Native text inputs strip newlines before the getter; preserved control chars
+// must still be redacted. These tests inspect only the already-read value.
+test('r8 mismatch exports only the bounded safe existing own-filled getter value and redacts privacy/history/oversize text',async()=>{
+ for(const value of ['Miami FL USA Area','x'.repeat(160),'person@example.com','Register here','Enroll now','Sign out','Log out','Checkout now','Recent places','Saved place','token=private','https://example.com/','line\nvalue','line\tvalue','x'.repeat(161),'']){const f=fixture();try{
+  f.w.document.querySelector('li')!.addEventListener('click',()=>f.nativeSet(f.w.document.querySelector('input')!,value));const result=await f.run();assert.equal(result.selectionReason,'post-click');assert.ok(result.selectionEvidence);assert.equal(result.selectionEvidence.reason,'value-mismatch');assert.equal(result.selectionEvidence.acceptedDestination,value==='line\nvalue'?'linevalue':['Miami FL USA Area','x'.repeat(160)].includes(value)?value:null);assert.equal(f.calls.click,1);assert.equal(f.calls.set,1);assert.equal(f.calls.input,1);assert.equal(f.elapsed(),2000);
  }finally{f.close();}}
 });

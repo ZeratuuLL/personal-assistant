@@ -2809,3 +2809,17 @@ checks and Claude review. The installed fresh consumer retrieved zero of22 code
 files; all were rejected by undifferentiated response checks. No usable-code or
 price acceptance resulted. Continue from the actual readable native booking
 form and this explicitly failed cache outcome, without guessing login failure.
+
+
+### Current IHG regression check after Marriott038
+
+A fresh skill-only consumer requested one Holiday Inn in Miami, November23–26,2026,
+one room/two adults, cash and points, with a forced live ordinary search. After
+normal scoped execution permissions, the command exited1 after about25seconds:
+CREDENTIAL_ACCESS_DENIED at the installed macOS helper. No prices or fees were
+established. The consumer stopped without another auth command. Prior successful
+IHG quote examples remain historical evidence; current saved-session/recovery
+acceptance did not pass. Because Always Allow was previously selected, another
+authorization loop is not the next action. Marriott038 separately verified city
+selection but still failed before acknowledged search submission; see the native
+search spec r8. The four-provider goal is incomplete.

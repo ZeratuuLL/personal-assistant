@@ -1,6 +1,6 @@
 # Marriott native search contract
 
-Revision: **3.15-marriott-native-search-r7**. Status: Codex and Claude explicitly align on the selection-wait correction below before implementation; local implementation and focused checks pass. Claude approved amended production; fresh r7 live acceptance failed after the exact destination option click, with selectionReason post-click and no submission/navigation. The specific post-click verification failure is not yet established. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
+Revision: **3.15-marriott-native-search-r8**. Status: Codex and Claude explicitly align on the r8 bounded post-click correction and existing-read evidence below before implementation. Local implementation is frozen and Claude approved the actual r8 production diff. Focused regressions, typecheck and Hotels-only build verified; fresh live acceptance pending. The r7 live request failed post-click; its exact cause remains unknown. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
 
 ## Objective and actual evidence
 
@@ -606,5 +606,127 @@ condition, prove successful destination acceptance, or establish any dated price
 The parent closed only that recorded test tab; there was no retry or login request.
 The installed shared helper, credential worker and private state hashes were
 unchanged. Live native search acceptance failed; the hotel-search goal remains
-incomplete. The user's successful manual signed-in and signed-out searches support
+incomplete. The user's successful manual signed-in and signed-out page access supports
 investigating native public search without requiring another login.
+
+## Revision r8 — bounded post-click readiness and narrow evidence
+
+The fresh Hotels0.1.37 native request returned post-click selection-unverified
+with ten bounded controls, without submission or navigation. Root closed its own
+page afterward; do not reuse that runtime ID. The actual live cause is unknown.
+Source review identifies two bounded verification corrections; neither establishes
+the cause of that live result.
+
+After the one exact option click, a temporarily unavailable accepted input must
+keep polling at the existing 250ms interval within the SAME two-second verification
+deadline, unless selectInput marks the condition terminal or the budget expires.
+Do not add/reset a timer, click/refill/refocus again or change any action budget.
+Accepted-input privacy, refusal, original full URL/document pin, exact nonempty
+normalized value equality and all existing inspection bounds remain required.
+Apply the existing catalog-invalid gate only when the filled destination normalizes
+to the option label and dismissal is therefore actually required. If the newly
+accepted value equals the different normalized label, an irrelevant malformed
+relationship must not reject that already verified value. Keep the existing inspect
+and field getter; no new DOM reads or weaker comparison are introduced.
+
+Native page/final results require nullable `selectionEvidence`, nonnull iff outcome
+is selection-unverified and selectionReason is post-click. Its exact shape is
+`{reason, acceptedDestination}`. Reason is input-unavailable, catalog-invalid,
+value-mismatch or catalog-not-dismissed. acceptedDestination is null except that
+value-mismatch MAY include a string from the EXISTING native getter on the exact
+public field filled by this operation after its click. That string must be at most
+160 characters and pass the existing safe text guard plus account/history context
+regexes, with the accepted field's existing contextReason check null. Unsafe, empty
+or oversized values export null. Do not read preexisting values or add a field read.
+Validators strictly duplicate the narrower export predicates as needed. No raw
+logging; only this validated bounded value is eligible for concise CLI evidence.
+
+Terminal/unavailable input reports input-unavailable. The relevant catalog gate
+reports catalog-invalid. At the unchanged deadline, failed exact comparison reports
+value-mismatch; otherwise missing required dismissal reports catalog-not-dismissed.
+Other outcomes/reasons require null evidence. Pin/refusal/native failures keep their
+existing outcome/diagnostic and null reason/evidence. Outer flow propagates evidence
+only while final outcome remains selection-unverified/post-click, clearing it on
+context/cleanup failure. Legacy observe schema/behavior stays unchanged. Native
+capability5/Hotels0.1.38 replace capability4/037; observer6/globalhello11 remain.
+No new action, URL, browser mode, account/auth behavior or dated-price claim.
+
+Codex and Claude explicitly align on this same r8 revision, including all three
+corrections and strict evidence provenance/privacy/coupling. Root accepted them;
+Codex agrees with the bounded readiness wait and dismissal-gate distinction. No
+design blocker remains. Alternatives of another click/fill, longer timers, broader
+raw page evidence, relaxed equality or guessed routes are excluded.
+
+Sequence: persist this spec before source; implement finite post-click wait/gate/
+evidence validators and propagation; bump native version/manifest and CLI; freeze
+production for Claude actual-diff review while focused tests/docs finish. Tests
+cover transient missing input recovery within the same budget, terminal private
+input and expiry, irrelevant malformed catalog with changed matching value,
+required invalid-catalog failure, mismatch safe value export/privacy redaction,
+strict page/final evidence coupling/clearing, wrapper/CLI delivery and old-capability
+rejection. Run focused serialized page/flow/protocol/transport/wrapper/CLI suites,
+typecheck, Hotels-only build and diff check. Root performs install/fresh documented
+live acceptance on a newly task-owned page; worker performs no browser/device/
+install/credential/commit or native helper/credential-worker build. Fixtures are
+regressions, not live E2E. Recovery remains finite sanitized failure without retry;
+ordinary dated prices and the overall comparison remain incomplete.
+
+### r8 production review and limits
+
+Claude approved the actual frozen page/protocol/flow/capability/manifest/CLI
+production diff without blocking findings. The review process exited0, reported
+no provider error and no permission denials; the reviewer ran no tests. Production
+remains unchanged after that freeze. Final regressions and root review of tests/
+spec/docs remain separate from the scoped production verdict.
+
+Nonblocking limits are retained rather than expanding this correction. The
+existing unconditional inspect may still fail its bounds even if a changed
+matching value would be sufficient; changing that inspection is deferred. Mismatch
+evidence is only the bounded own-filled public destination field after this click.
+A safe city string may be a site-provided saved place; lexical privacy checks and
+public field provenance provide no general classification or query-acceptance
+proof. No account/price inference follows from that value or manual page access.
+
+### r8 final local verification
+
+The focused run contained332 tests:331 passed and one CLI test failed because
+its generated random artifact filename happened to contain the fixture tab ID.
+This was an assertion false positive, not ID disclosure. The test now removes
+only the observation filepath before checking semantic output and still compares
+the saved JSON to the exact validated response; it captures the artifact path
+before assertions for cleanup. The corrected CLI-only suite passed5/5, exit0.
+These are separate runs, not a claim of one332/332 result. All other focused
+serialized/native/legacy/flow/URL/protocol/host/concurrency/worker/wrapper tests
+passed in the full run. Actual bundled CLI coverage verifies both post-click
+evidence reason and bounded safe accepted destination in printed/saved output.
+
+Earlier native getter fixture expectations were corrected because text inputs
+strip newline characters before the native getter; preserved control characters
+still redact. Protocol tests independently reject unsafe newline evidence. Two
+nullable test accesses were narrowed with assertions. No production runtime edit
+followed the reviewed freeze. `npm run check`, Hotels-only
+`npm run build:hotel-browser-extension` and final `git diff --check` passed.
+
+The implementation worker performed no real browser/device/install/credential/
+commit actions or native helper/credential-worker build. Root owns installation
+and fresh documented live acceptance on a new task-owned page. Latest live r7
+selection failure remains cause-unknown; no submission/navigation was observed.
+Ordinary dated search/pricing and the overall comparison remain incomplete.
+
+
+### r8 installed fresh live result
+
+Hotels0.1.38 installed and reloaded successfully; protected helper, credential
+worker and private state hashes were unchanged. A fresh consumer used the skill
+and fixed native-search command on a newly task-owned homepage. The exact Miami
+city selection verified. The call then returned site-changed at submission with
+catalog-read/input-missing, submission unconfirmed, navigation not-observed and
+null contract. The flow marks submission unconfirmed before the submit injection;
+this particular source diagnostic is returned before its click. No successful
+search submission, requested stay, account or price was established.
+
+One subsequent documented read-only inspection of the same owned page returned
+ten public controls, including Destination, date-picker and Find Hotels; it
+performed no click or navigation. This later read does not establish immediate
+submit readiness or isolate a label/disabled/context/timing cause. Parent closed
+only its recorded test tab afterward. Ordinary dated pricing remains incomplete.

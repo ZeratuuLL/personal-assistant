@@ -28,7 +28,7 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  receive({type:'hotel-marriott-destination-version',id:'f'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-marriott-destination-version',id:'f'.repeat(32),version:6});
  receive({type:'hotel-marriott-native-search-version',id:'6'.repeat(32)});
- assert.deepEqual(sent.shift(),{type:'hotel-marriott-native-search-version',id:'6'.repeat(32),version:4});
+ assert.deepEqual(sent.shift(),{type:'hotel-marriott-native-search-version',id:'6'.repeat(32),version:5});
  receive({type:'hotel-marriott-static-cache-version',id:'9'.repeat(32)});
  assert.deepEqual(sent.shift(),{type:'hotel-marriott-static-cache-version',id:'9'.repeat(32),version:1});
  assert.equal(tabsOpened,0);
@@ -65,7 +65,7 @@ test('new hotel worker preserves v11 recovery and v1 discovery while negotiating
  receive({type:'hotel-command',id:'1'.repeat(32),request:native});await settle();
  receive({type:'hotel-command',id:'2'.repeat(32),request:native});await settle();
  const busy=sent.shift();assert.equal(busy.id,'2'.repeat(32));assert.equal(busy.result.kind,'hotel-marriott-native-search-v1');assert.equal(busy.result.outcome,'browser-required');assert.equal(busy.cleanupComplete,false);
- receive({type:'hotel-marriott-native-search-version',id:'3'.repeat(32)});assert.deepEqual(sent.shift(),{type:'hotel-marriott-native-search-version',id:'3'.repeat(32),version:4});
+ receive({type:'hotel-marriott-native-search-version',id:'3'.repeat(32)});assert.deepEqual(sent.shift(),{type:'hotel-marriott-native-search-version',id:'3'.repeat(32),version:5});
  receive({type:'hotel-cancel',id:'1'.repeat(32)});await settle();
  const stopped=sent.shift();assert.equal(stopped.id,'1'.repeat(32));assert.equal(stopped.result.outcome,'cancelled');assert.equal(stopped.cleanupComplete,true);release(false);await settle();
  assert.equal(tabsOpened,0);assert.equal(sent.length,0);
