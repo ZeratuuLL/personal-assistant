@@ -622,3 +622,15 @@ test('r5 wrapper explicitly forwards current tab ID and rejects owned/borrowed p
  events.length=0;host.marriottNativeSearch=async request=>{const {inspection,...missing}=emptyMarriottNativeSearch(request,'permission-required');return missing;};await denied(submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
  events.length=0;host.marriottNativeSearch=async request=>({...emptyMarriottNativeSearch(request,'permission-required'),inspection:'existing-tab'});await denied(submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,{sessions:f.sessions,hostFactory:async()=>host}),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
 });
+
+
+test('r7 native wrapper delivers every selection reason and rejects missing/null/uncoupled reason fields',testOptions,async t=>{
+ const {submitMarriottNativeSearch}=await import('../src/marriott-native-search.js');const {emptyMarriottNativeSearch}=await import('../../browser-extension/src/hotel/marriott-native-search-protocol.js');
+ const f=await initialized(t),previous=process.env.HOTEL_DEV_OBSERVATION;process.env.HOTEL_DEV_OBSERVATION='1';t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ const forbidden=async()=>{throw Error('Only fixed native operation allowed');};let reason:any='no-option';
+ const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,cacheAssets:forbidden,marriottDestination:forbidden,wait:async()=>{},close:async()=>{},marriottNativeSearch:async request=>({...emptyMarriottNativeSearch(request,'selection-unverified','completed'),selectionReason:reason})};
+ const selection={source,profile},options={sessions:f.sessions,hostFactory:async()=>host,existingTabId:321};
+ for(reason of ['no-option','ambiguous','option-unusable','post-click']){const result=await submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,options);assert.equal(result.selectionReason,reason);assert.equal(result.inspection,'existing-tab');assert.equal(Object.hasOwn(result,'tabId'),false);}
+ for(reason of [undefined,null,['no-option'],'unknown'])await denied(submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,options),'UNEXPECTED_RESPONSE');
+ host.marriottNativeSearch=async request=>({...emptyMarriottNativeSearch(request,'permission-required'),selectionReason:'no-option'});await denied(submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,options),'UNEXPECTED_RESPONSE');assert.equal(fs.existsSync(f.bindingFile),false);
+});

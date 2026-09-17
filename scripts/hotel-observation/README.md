@@ -388,9 +388,16 @@ a research gap, not permission to retry the previously refused anonymous fetch.
 ## Marriott public native search
 
 Plan/spec `docs/plans/marriott-native-search.md` revision
-`3.15-marriott-native-search-r6` adds a fixed operation in Hotels0.1.36 with
-independent native-search capability3. For an explicitly requested developer
-investigation, use the existing installed Hotels connection and Marriott site
+`3.15-marriott-native-search-r7` adds a fixed operation in Hotels0.1.37 with
+independent native-search capability4.
+
+Select-mode waits for the exact label under the existing ten-second catalog
+deadline at 250ms, with one fill/event and at most one option click. An unresolved
+selection reports `selectionReason`: `no-option`, `ambiguous`, `option-unusable`
+or `post-click`; every other outcome has null. The concise CLI shows this reason.
+It does not identify the cause of the earlier live selection failure.
+
+For an explicitly requested developer investigation, use the existing installed Hotels connection and Marriott site
 permission:
 
 ```sh

@@ -15,6 +15,7 @@ try{
  fs.writeFileSync(file,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
  console.log(`Marriott public native search: ${result.outcome} at ${result.phase}. Destination selection ${result.selectionVerified?'verified':'unverified'}; submission ${result.submission}; navigation ${result.navigation}.\nWebsite defaults only; requested stay, account and prices remain unverified.\nSanitized observation: ${file}`);
  if(result.inspection==='existing-tab')console.log('Explicit existing-tab search; the tool leaves that tab open.');
+ if(result.selectionReason)console.log(`Selection reason: ${result.selectionReason}.`);
  if(result.diagnostic)console.log(`Diagnostic: ${result.diagnostic.stage}/${result.diagnostic.reason}.`);
  if(result.contract){console.log(`Observed public pathname: ${result.contract.pathname}; ${result.contract.parameters.length} parameter names. Date values ${result.contract.dateValues}. This URL structure does not prove query acceptance.`);if(result.contract.dateValues==='unavailable')console.log('No permitted date value was observed in the bounded contract; dates may be encoded elsewhere.');}
  if(result.controls)console.log(`Unresolved public form: ${result.controls.length} bounded controls.`);

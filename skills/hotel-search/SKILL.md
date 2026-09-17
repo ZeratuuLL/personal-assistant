@@ -271,8 +271,11 @@ eligible public document choices before declared catalog/form candidates, with
 a relation-free pre-fill baseline and deduplication. Empty candidates remain
 inconclusive. The native-search investigation follows
 [Marriott native search](../../docs/plans/marriott-native-search.md) revision
-3.15-marriott-native-search-r6 (Hotels0.1.36, independent capability3), using one
-exact public option and website defaults. It separates click acknowledgement
+3.15-marriott-native-search-r7 (Hotels0.1.37, independent capability4), using one
+exact public option and website defaults. Select-mode waits for that exact option
+within its existing catalog deadline; unresolved selection reports a finite
+`selectionReason` (`no-option`, `ambiguous`, `option-unusable` or `post-click`).
+It separates click acknowledgement
 from observed navigation and does not verify requested dates, accounts or prices.
 A structural readiness failure now preserves the original failure and one bounded
 same-document context capture, including public layout counts without claiming cause.

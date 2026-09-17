@@ -1,4 +1,4 @@
-import type {MarriottNativeSearchPageResult} from './marriott-native-search-protocol.js';
+import type {MarriottNativeSearchPageResult,MarriottNativeSelectionReason} from './marriott-native-search-protocol.js';
 import type {MarriottDestinationEvidence,MarriottDestinationPageResult,MarriottDestinationDiagnostic,MarriottDestinationDiagnosticStage,MarriottDestinationDiagnosticReason} from './marriott-destination-protocol.js';
 
 // Serialized alone into the isolated world. Only ordinary DOM APIs are used;
@@ -7,7 +7,8 @@ export function marriottDestinationPage(destination:string,pinnedHref:string,ope
 export function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'select'|'submit',optionLabel:string):Promise<MarriottNativeSearchPageResult>;
 export async function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'observe'|'select'|'submit'='observe',optionLabel=''):Promise<any> {
  let stage:MarriottDestinationDiagnosticStage='pre-fill-pin';
- const result=(outcome:MarriottDestinationPageResult['outcome']|'selection-verified'|'selection-unverified'|'submission-acknowledged',evidence:MarriottDestinationEvidence|null=null,diagnostic:MarriottDestinationDiagnostic|null=null):any=>mode==='observe'?{outcome,evidence,diagnostic}:{outcome,diagnostic};
+ const result=(outcome:MarriottDestinationPageResult['outcome']|'selection-verified'|'selection-unverified'|'submission-acknowledged',evidence:MarriottDestinationEvidence|null=null,diagnostic:MarriottDestinationDiagnostic|null=null,selectionReason:MarriottNativeSelectionReason|null=null):any=>mode==='observe'?{outcome,evidence,diagnostic}:{outcome,diagnostic,selectionReason};
+ const unverified=(reason:MarriottNativeSelectionReason)=>result('selection-unverified',null,null,reason);
  const changed=(reason:MarriottDestinationDiagnosticReason)=>result('site-changed',null,{stage,reason});
  class InspectionFailure extends Error {constructor(readonly reason:MarriottDestinationDiagnosticReason){super('inspection-failed');}}
  // Export redaction intentionally remains stricter than internal context tests.
@@ -351,6 +352,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    if(input.matches(':disabled')||input.hasAttribute('readonly')||attr(input,'aria-disabled')==='true')return changed('input-disabled');
    const evidence=inspect(current,input,before);
    guard=pinReason();if(guard)return changed(guard);
+   if(mode==='select'&&Date.now()>=deadline)return unverified(evidence.catalogCount>1?'ambiguous':'no-option');
    if(evidence.options.length){
     if(mode==='observe')return result('catalog',evidence);
     // Freshly reacquire the declared catalog and option from this very document.
@@ -358,26 +360,31 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
     const selectedInput=selectInput(fresh);if(selectedInput.input!==input)return changed(selectedInput.reason??'input-changed');
     const freshEvidence=inspect(fresh,input,before);
     const options=freshEvidence.options.filter(row=>row.label===optionLabel);
-    if(freshEvidence.catalogCount!==1||options.length!==1)return result('selection-unverified');
+    if(freshEvidence.catalogCount>1||options.length>1)return unverified('ambiguous');
+    if(options.length===0){
+     if(Date.now()>=deadline)return unverified('no-option');
+     await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,deadline-Date.now())));continue;
+    }
     const option=fresh.ids.get(options[0]!.id)?.[0];
-    if(!(option instanceof HTMLElement)||!enabled(option)||!visible(option)||!fresh.publicContext(option)||fresh.label(option,160)!==optionLabel)return result('selection-unverified');
+    if(!(option instanceof HTMLElement)||!enabled(option)||!visible(option)||!fresh.publicContext(option)||fresh.label(option,160)!==optionLabel)return unverified('option-unusable');
     let catalog:Element|null=option.parentElement,depth=0;
     while(catalog&&++depth<=8&&attr(catalog,'role')!=='listbox'&&catalog.tagName!=='DATALIST')catalog=catalog.parentElement;
-    if(!catalog||depth>8||!fresh.publicContainer(catalog))return result('selection-unverified');
+    if(!catalog||depth>8||!fresh.publicContainer(catalog))return unverified('option-unusable');
     guard=pinReason();if(guard)return changed(guard);
+    if(Date.now()>=deadline)return unverified('no-option');
     HTMLElement.prototype.click.call(option);
     const normalize=(value:string)=>value.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
     const normalizedLabel=normalize(optionLabel),verificationDeadline=Math.min(operationDeadline,Date.now()+2000);
     while(true){
      guard=pinReason();if(guard)return changed(guard);
      const after=scan();if(after.refusal)return result(after.refusal);
-     const accepted=selectInput(after);if(!accepted.input)return result('selection-unverified');
+     const accepted=selectInput(after);if(!accepted.input)return unverified('post-click');
      // Read only the known field filled by this operation, and export no value.
      const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;
      if(!getter)return changed('setter-unavailable');
      const value=getter.call(accepted.input) as string;
      const afterEvidence=inspect(after,accepted.input,null);
-     if(afterEvidence.catalogCount>1||afterEvidence.relationships.some(row=>['excluded','malformed','mismatched'].includes(row.status)))return result('selection-unverified');
+     if(afterEvidence.catalogCount>1||afterEvidence.relationships.some(row=>['excluded','malformed','mismatched'].includes(row.status)))return unverified('post-click');
      // A detached old catalog is not dismissal if the current declared catalog
      // was remounted and remains visible. Reacquire it through fresh relations.
      const currentCatalogs=new Set<Element>();
@@ -388,11 +395,11 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
      }
      const dismissed=[...currentCatalogs].every(currentCatalog=>!visible(currentCatalog));
      if(value.length<=512&&normalizedLabel!==''&&normalize(value)===normalizedLabel&&(dismissed||normalize(destination)!==normalizedLabel))return result('selection-verified');
-     if(Date.now()>=verificationDeadline)return result('selection-unverified');
+     if(Date.now()>=verificationDeadline)return unverified('post-click');
      await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,verificationDeadline-Date.now())));
     }
    }
-   if(Date.now()>=deadline)return mode==='observe'?result('structure',evidence):result('selection-unverified');
+   if(Date.now()>=deadline)return mode==='observe'?result('structure',evidence):unverified(evidence.catalogCount>1?'ambiguous':'no-option');
    await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,deadline-Date.now())));
   }
  }catch(error){return changed(error instanceof InspectionFailure?error.reason:'unexpected-exception');}

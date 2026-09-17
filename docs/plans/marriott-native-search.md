@@ -1,6 +1,6 @@
 # Marriott native search contract
 
-Revision: **3.15-marriott-native-search-r6**. Status: r5 existing-tab live acceptance failed on the observed homepage redirect. The parent authorized and implemented a narrow exact-path correction. Focused local checks pass; Claude approved the actual narrow r6 production diff after scoped local access, and root reviewed the added regressions. No preimplementation r6 joint alignment is claimed. Fresh live acceptance remains pending. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
+Revision: **3.15-marriott-native-search-r7**. Status: Codex and Claude explicitly align on the selection-wait correction below before implementation; local implementation and focused checks pass. Claude approved amended production; fresh r7 live acceptance failed after the exact destination option click, with selectionReason post-click and no submission/navigation. The specific post-click verification failure is not yet established. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
 
 ## Objective and actual evidence
 
@@ -482,9 +482,129 @@ and Find Hotels. This establishes that this page presents the public form; it
 does not identify which selection branch failed or prove a selected destination,
 requested stay, account state or price. The developer command exited0 for this
 observation outcome; the consumer correctly reported native-search acceptance
-failed. The parent closed only its recorded created page after this result.
+failed. The parent closed only its recorded created page after this result; its runtime
+tab ID must not be reused.
 
 Remaining work: resolve the native destination-selection failure, then complete
 exact-date/occupancy/payment handling and price retrieval through the ordinary
 tool. Neither the passing local regressions nor this populated-form observation
 complete the hotel-search goal.
+
+## Revision r7 — bounded wait for the exact selection option
+
+Objective: fix the select-mode premature terminal zero-match behavior found in
+source review. A catalog can show defaults before the requested exact option.
+This source defect does not establish the cause of the actual r6 live outcome.
+Observe mode still returns its first catalog and remains schema/behavior compatible;
+it does not wait for the requested label.
+
+When select-mode sees zero exact matches, keep polling under the SAME existing
+10-second catalog deadline at 250ms, capped by the operation deadline. Do not
+refill, refocus, dispatch another event, click a default, or extend either timer.
+A late callback or fresh usability work crossing this same catalog deadline must
+stop before candidate processing/click; current-evidence expiry reports ambiguous
+for still-multiple initial catalogs, otherwise no-option, subject to earlier
+pin/refusal/inspection failures. Final preclick expiry reports no-option.
+No deadline extension or observe-mode behavior change is permitted.
+An initial multi-catalog state retains the existing bounded readiness wait and
+reports ambiguous if still present at the same catalog deadline. Once an initial
+scan has selectable options, fresh-scan multiple catalogs or more than one exact
+match remain immediately terminal ambiguous.
+A reacquired exact option that is unusable remains terminal, without clicking.
+Preserve existing finite bounded public inspection, fresh IDs, pin/refusal/input/
+privacy guards and one-click action budget; no new raw field values or reads.
+
+Native page and final results require nullable `selectionReason`, exactly one of
+`no-option`, `ambiguous`, `option-unusable`, `post-click` iff the outcome is
+`selection-unverified`, and null for every other outcome. No target at the existing
+deadline reports no-option. Persistent initial multiple catalogs or fresh multiple catalogs/matches report ambiguous;
+failed exact-option usability reports option-unusable. Every unverified selection
+after the single click reports post-click, including later catalog ambiguity.
+Pin/refusal/native failures preserve their current outcomes/diagnostics with null
+reason. The outer flow propagates the reason only while its final outcome remains
+unverified; context/cleanup failures clear it. Legacy observe results are unchanged.
+Native capability becomes4 and Hotels0.1.37; observer6/globalhello11 stay unchanged.
+The fixed CLI shows this concise finite reason. No browser/ownership/date/URL/
+account/price/action-policy change is introduced.
+
+Codex and Claude explicitly align on this same r7 correction before source edits.
+Claude's observer-mode aside was clarified: observe currently returns its first
+catalog rather than waiting for an exact label; the select-mode defect and bounded
+correction remain agreed. Root accepted that clarification and the post-click
+reason precedence, null coupling and context-failure clearing. There are no design
+blockers. Alternatives of additional actions, longer waiting, guessing IDs or
+selecting default entries are excluded by the retained action/deadline contract.
+
+Implementation sequence: persist this spec; change select waiting and native
+reason validators/propagation; bump only native capability/Hotels manifest; add
+CLI/docs; freeze production for Claude actual-diff review while regressions run.
+Tests cover delayed defaults replaced by target (one fill/event/click), no target
+(deadline, no click), ambiguous/unusable (no click), post-click failure (one click),
+pin/refusal during wait (no click), strict reason coupling/provenance, wrapper/CLI
+delivery and old-capability rejection. Run focused serialized page/flow/protocol/
+transport/wrapper/CLI suites, typecheck, Hotels-only build and diff check. Parent
+performs fresh documented live acceptance on a newly task-owned page under existing
+authorization; worker performs no browser/install/device/credential/commit actions.
+Risks/recovery: bounded waiting may still end without an option; return the finite
+reason and existing sanitized controls rather than retrying. Local fixtures are
+regressions, not live acceptance. Ordinary dated pricing remains unfinished.
+
+### r7 review amendment — preserve initial catalog readiness waiting
+
+Claude's actual initial production review identified that the new early
+multi-catalog terminal would shorten pre-r7 readiness waiting: inspect exports
+zero options for an initial multi-catalog state, so the original loop waits. Root
+accepted this evidence and Codex agrees. Preserve that initial bounded wait; if
+it resolves to one catalog, select the exact fresh option once. If multiple
+catalogs remain at the existing deadline, report ambiguous without clicking.
+Fresh-scan ambiguity after an initial selectable catalog and duplicate exact
+matches remain immediate terminal failures. No deadline reset, new read/action,
+observe change or ambiguous click is permitted. The earlier r7 statement of all
+preclick multiple catalogs being immediate is superseded by this agreed distinction.
+The late-callback/fresh-work guard stays: at the current-evidence deadline report
+ambiguous for multiple catalogs, otherwise no-option; immediately before click
+return no-option if its existing catalog budget expired. Add transient two-to-one
+and persistent-two deadline regressions and re-review these amended lines plus
+the late-deadline checks against the same r7 spec before installation.
+
+### r7 local implementation verification
+
+323 focused tests passed across serialized native/legacy destination pages,
+native flow/URL/protocol, host concurrency/correlation/capability, bundled worker,
+wrapper and actual bundled fixed CLI. Regressions cover delayed defaults-to-target
+(one fill/event/click), no target at ten-second/operation budget (no click/value
+read), duplicate exact matches/unusable options (no click), post-click ambiguity/
+unchanged field (one click), pin/input/refusal changes during wait, transient
+initial two-to-one catalogs and persistent deadline ambiguity, and strict mandatory
+string/null reasons with exact existing-tab provenance through delivery layers.
+The pre-r7 native capability3 is rejected before commands; legacy observer6 and
+globalhello11 remain unchanged. Late timer/fresh-work expiry was reproduced before
+two select-only guards were applied, then passed with zero clicks; observe is
+unchanged. One new CLI test request needed an `as const` type correction only.
+
+`npm run check`, `npm run build:hotel-browser-extension` and `git diff --check`
+passed. Production is frozen after the accepted initial-readiness amendment and
+two select-only late-budget guards. Claude approved the actual amended page
+lines, including initial catalog readiness and late-budget checks, with no
+blocking finding; the prior protocol/flow/capability review stands. The review
+completed without reported provider error or permission denials. This approval
+covers production; tests/spec/docs are root-reviewed scope. Parent owns review/install/fresh documented live acceptance. Worker
+performed no live browser/device/install/credential/commit actions or native helper/
+credential-worker build. Fresh r7 live acceptance is recorded below; ordinary dated prices and the overall hotel comparison remain incomplete.
+
+
+### r7 fresh live acceptance
+
+After installing Hotels0.1.37 and reloading only the Hotels extension, a fresh
+consumer read the documented skill and called the native-search developer tool
+once for Miami with the exact public city label, on a newly task-owned Marriott
+homepage. The call returned selection-unverified at completed, reason post-click,
+selectionVerified false, submission not-attempted, navigation not-observed, null
+contract and ten bounded public controls. This establishes execution reached the
+option-click branch but does not identify the failing post-click verification
+condition, prove successful destination acceptance, or establish any dated price.
+The parent closed only that recorded test tab; there was no retry or login request.
+The installed shared helper, credential worker and private state hashes were
+unchanged. Live native search acceptance failed; the hotel-search goal remains
+incomplete. The user's successful manual signed-in and signed-out searches support
+investigating native public search without requiring another login.
