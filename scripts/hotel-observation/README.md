@@ -388,8 +388,8 @@ a research gap, not permission to retry the previously refused anonymous fetch.
 ## Marriott public native search
 
 Plan/spec `docs/plans/marriott-native-search.md` revision
-`3.15-marriott-native-search-r3` adds a fixed operation in Hotels0.1.33 with
-independent native-search capability1. For an explicitly requested developer
+`3.15-marriott-native-search-r4` adds a fixed operation in Hotels0.1.34 with
+independent native-search capability2. For an explicitly requested developer
 investigation, use the existing installed Hotels connection and Marriott site
 permission:
 
@@ -429,3 +429,12 @@ and account payloads are discarded. Off-origin/private routes, challenges,
 refusals, changed documents and cleanup failures return finite failures.
 Automatic authentication and calendar/guest manipulation are outside this
 operation. Live acceptance remains separate from local regression fixtures.
+
+A structural input-readiness failure preserves its original `site-changed`
+selection outcome and diagnostic, with exactly one same-document context capture
+from the original pin. `failureContext` reports captured, pin-changed, timeout,
+read-failed or omitted-size. Captured context uses the existing sanitized public
+page contract, including layout counts; it makes no claim about the failure's
+cause. This readiness context is mutually exclusive with unresolved-form control
+projection and navigated-result evidence. No further destination fill, option
+click or submission follows that failure; cleanup failure keeps precedence.

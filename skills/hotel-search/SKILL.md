@@ -271,9 +271,11 @@ eligible public document choices before declared catalog/form candidates, with
 a relation-free pre-fill baseline and deduplication. Empty candidates remain
 inconclusive. The native-search investigation follows
 [Marriott native search](../../docs/plans/marriott-native-search.md) revision
-3.15-marriott-native-search-r3 (Hotels0.1.33, independent capability1), using one
+3.15-marriott-native-search-r4 (Hotels0.1.34, independent capability2), using one
 exact public option and website defaults. It separates click acknowledgement
 from observed navigation and does not verify requested dates, accounts or prices.
+A structural readiness failure now preserves the original failure and one bounded
+same-document context capture, including public layout counts without claiming cause.
 Ordinary hotel questions continue
 through `npm run hotel --` and its supported-provider responses.
 

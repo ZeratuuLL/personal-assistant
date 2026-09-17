@@ -1,7 +1,6 @@
 # Marriott native search contract
 
-Revision: **3.15-marriott-native-search-r3**. Status: Codex and Claude explicitly aligned on r3 before implementation; local implementation verified, Claude production review found no blockers, final review and live acceptance pending. Supplements `docs/plans/multi-hotel-search.md` and the live destination
-acceptance in `docs/plans/marriott-visible-choices.md` revision3.14-r2.
+Revision: **3.15-marriott-native-search-r4**. Status: jointly aligned, implemented and reviewed; 311 focused checks passed. Fresh live failure-context capture passed, but native search still failed before selection. Ordinary dated prices remain incomplete. Supplements `docs/plans/multi-hotel-search.md` and `docs/plans/marriott-visible-choices.md` revision3.14-r2.
 
 ## Objective and actual evidence
 
@@ -189,3 +188,101 @@ between runs; cause is not established. The new native flow omitted the existing
 observer's same-document readiness-failure context, leaving no public form evidence
 in this result. Correct that diagnostic parity before another live run. Requested
 dated prices and the four-provider comparison remain incomplete.
+
+## Revision r4 — preserve existing readiness failure evidence
+
+Reason for change: the fresh r3 run failed at input readiness and discarded the
+same-document context that the existing destination observer already captures.
+This corrects that omission; it does not redefine a failed search as success.
+
+Add `failureContext: MarriottDestinationFailureContext|null` to the native result.
+Reuse the existing context type/validator and finite structural reason set without
+changing the collector. Use a separate native eligibility predicate: only
+`site-changed`, phase `selection`, diagnostic stage `input-readiness` with an
+existing eligible structural reason, unverified selection, submission
+`not-attempted`, navigation `not-observed`. The destination observer's different
+phase/evidence vocabulary must not leak into this predicate.
+
+Eligible terminal results require a non-null valid failure context and null
+`controls`. All other results require null failure context; non-null controls
+still occur only on the existing selection-unverified/retained-form branches.
+Capture exactly once from the original pinned document, preserving the primary
+outcome/diagnostic if the supplemental read fails, times out or sees a changed pin.
+Use existing captured/pin-changed/timeout/read-failed/omitted-size statuses. The
+complete result remains at most24KiB and existing context at most23KiB; on combined
+overflow return omitted-size with no partial context. Cleanup failure retains
+precedence. No further fill, selection or submission follows readiness failure.
+
+There is at most one context collector call in the entire operation: the new
+readiness failure branch, existing selection-unverified branch, and verified
+selection/result-observation branch are mutually exclusive. Navigated-result
+evidence remains discarded, and retained forms keep their controls-only projection.
+Full existing sanitized context on readiness failure includes layout counts needed
+to describe the actual observed document; counts alone do not establish cause.
+No new fields, raw values, arbitrary URLs or diagnostic framework are introduced
+inside the shared context.
+
+Native capability becomes2 and Hotels0.1.34; old observer6/globalhello11 remain.
+CLI describes the context status and existing public evidence concisely. The
+request, single-action limits and readiness timings are unchanged.
+
+Verification: exact trigger/provenance and controls exclusion, one supplemental
+read, refusal/pin/deadline/cancellation/size/cleanup behavior, forged-context
+rejection on other phases and states, old-capability rejection before tabs,
+wrapper/CLI delivery. Run affected regressions, typecheck and Hotels build,
+actual-diff review, protected install and one fresh documented consumer. That
+live run may proceed normally if the field is available; otherwise it must retain
+the original failure plus bounded current context. Neither diagnostics nor URL
+structure complete ordinary dated-price acceptance.
+
+Claude explicitly aligned on r4 with the separate predicate, mutual-exclusion and
+per-run one-read refinements; Codex accepts all three. The existing sanitized
+context contract remains unchanged. No timing/focus/session/login cause has been
+established, and no credential retry is justified by the missing input.
+
+### r4 local implementation verification
+
+Native failure-context eligibility, mandatory context/controls exclusion, preserved
+primary metadata and a per-operation one-read guard now reuse the existing
+destination context contract. Native capability2 and Hotels0.1.34 keep old
+observer6/globalhello11 unchanged. Collector, page actions, request and readiness
+timings are unchanged.
+
+311 focused tests passed, covering the existing Marriott observer, native
+serialized page/flow/URL/schema, readiness provenance/read-count/refusal/pin/size/
+cleanup, real pending per-read/outer timers, capability2/old-capability transport,
+wrapper delivery and actual bundled CLI context summaries with failed-search
+exit status. `npm run check`, `npm run build:hotel-browser-extension` and
+`git diff --check` passed. The test-only CLI request literal was made const
+after that runtime run; it changes no generated behavior.
+
+Claude actual-production-diff review against r4 found no blockers on the
+uncommitted worktree based on `49c379e`; root's source review also found none.
+The sole post-review production edit was a compile-only `result as unknown`
+validator argument, following the existing destination flow pattern. Root
+verified that it has no runtime change. No further production edits followed.
+Local fixtures and CLI delivery do not establish live provider acceptance; the
+0.1.33 failure above remains the latest live evidence until a fresh 0.1.34
+consumer runs. Dated pricing and the all-four comparison remain unfinished.
+
+## Fresh installed acceptance — 0.1.34
+
+A new consumer repeated the documented native-search request through the skill.
+It returned exit1, the same `site-changed` / `selection` /
+`input-readiness/input-missing` failure, with no verified selection, submission
+or observed navigation. This time the original-document readiness context was
+captured: document complete, 31 elements, zero native controls, zero open shadow
+hosts, one hidden frame, and no exported controls, links, scripts or text.
+Control omission counters were all zero. This establishes the diagnostic
+correction, not a successful search or a cause for the minimal document.
+There was no cleanup-failed response; no independent browser inventory claim.
+
+The same exact request first encountered a local pre-provider permission failure
+and then ran once with normal scoped permission. No provider retry followed.
+Hotels-only installation preserved protected account, connection and native
+utility state. Claude's actual r4 production review found no blockers; the only
+later source edit was a TypeScript-only `as unknown` narrowing correction.
+311 focused tests, final typecheck, Hotels build and whitespace checks passed.
+The earlier successful background destination observation and manual populated
+form remain separate evidence; neither proves this failure is authentication,
+visibility, timing or browser-profile related.

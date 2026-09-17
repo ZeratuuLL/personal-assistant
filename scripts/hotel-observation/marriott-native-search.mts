@@ -17,6 +17,17 @@ try{
  if(result.diagnostic)console.log(`Diagnostic: ${result.diagnostic.stage}/${result.diagnostic.reason}.`);
  if(result.contract){console.log(`Observed public pathname: ${result.contract.pathname}; ${result.contract.parameters.length} parameter names. Date values ${result.contract.dateValues}. This URL structure does not prove query acceptance.`);if(result.contract.dateValues==='unavailable')console.log('No permitted date value was observed in the bounded contract; dates may be encoded elsewhere.');}
  if(result.controls)console.log(`Unresolved public form: ${result.controls.length} bounded controls.`);
+ if(result.failureContext){
+  const context=result.failureContext;console.log(`Same-page readiness context: ${context.status}. Original failure preserved.`);
+  if(context.status==='captured'&&context.page){
+   console.log(`Public page state: ${context.page.state}.`);
+   const entry=context.page.evidence;
+   if(entry){
+    console.log(`Public controls: ${entry.controls.length}; elements: ${entry.layout?.totalElements??'unavailable'}; frames: ${entry.layout?.frames??'unavailable'}. Counts do not establish the readiness failure's cause.`);
+    for(const row of entry.pageText??[])console.log(`Public ${row.kind}${row.kind==='title'?' (document metadata)':''}: ${row.text}`);
+   }
+  }
+ }
  if(result.submission==='unconfirmed')console.log('Submission acknowledgement unavailable: zero or one click may have occurred. It was not retried; navigation is observed separately.');
  if(result.outcome==='permission-required')console.error('Allow www.marriott.com: click the Personal Assistant — Hotels extension icon, then Allow Marriott. Repeat this command after Chrome grants site access.');
  if(!['url-contract','contract-unavailable','retained-form','selection-unverified'].includes(result.outcome))process.exitCode=1;

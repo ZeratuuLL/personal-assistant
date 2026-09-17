@@ -597,3 +597,16 @@ test('Marriott native-search wrapper validates before I/O and holds explicit ins
  assert.equal((await answer).outcome,'permission-required');assert.deepEqual(events,['wait','native','close']);assert.equal(fs.existsSync(f.bindingFile),false);
  events.length=0;host.marriottNativeSearch=async request=>({...emptyMarriottNativeSearch(request,'permission-required'),optionLabel:'Orlando'});await denied(submitMarriottNativeSearch('marriott','target','Miami',label,selection,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
 });
+
+test('r4 native wrapper delivers mandatory readiness context and rejects it on unrelated failures',testOptions,async t=>{
+ const {submitMarriottNativeSearch}=await import('../src/marriott-native-search.js');
+ const {emptyMarriottNativeSearch}=await import('../../browser-extension/src/hotel/marriott-native-search-protocol.js');
+ const f=await initialized(t),events:string[]=[],previous=process.env.HOTEL_DEV_OBSERVATION;process.env.HOTEL_DEV_OBSERVATION='1';
+ t.after(()=>{if(previous===undefined)delete process.env.HOTEL_DEV_OBSERVATION;else process.env.HOTEL_DEV_OBSERVATION=previous;});
+ const context={status:'captured' as const,page:{state:'ready' as const,evidence:{readyState:'complete' as const,controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:48,nativeControls:3,visibleNativeControls:2,authExcludedControls:1,openShadowHosts:0,frames:0}}}};
+ const forbidden=async()=>{throw Error('Only native operation authorized in wrapper fixture');};
+ const host:HotelHost={run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,cacheAssets:forbidden,marriottDestination:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},marriottNativeSearch:async request=>{events.push('native');return {...emptyMarriottNativeSearch(request,'site-changed','selection',{stage:'input-readiness',reason:'input-missing'}),failureContext:context};}};
+ const selection={source,profile},options={sessions:f.sessions,hostFactory:async()=>host};
+ const result=await submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,options);assert.deepEqual(result.failureContext,context);assert.equal(result.controls,null);assert.equal(result.outcome,'site-changed');assert.equal(result.submission,'not-attempted');assert.deepEqual(events,['wait','native','close']);assert.equal(fs.existsSync(f.bindingFile),false);
+ events.length=0;host.marriottNativeSearch=async request=>({...emptyMarriottNativeSearch(request,'timeout','selection'),failureContext:context});await denied(submitMarriottNativeSearch('marriott','target','Miami','MiamiFL, USA',selection,options),'UNEXPECTED_RESPONSE');assert.deepEqual(events,['wait','close']);
+});
