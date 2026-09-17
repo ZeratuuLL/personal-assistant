@@ -341,6 +341,15 @@ revision r1 (Hotels042, discovery12). It reads the selected public document once
 and leaves that tab untouched. A supplied ID does not establish visibility or
 price availability. Follow the observation documentation; do not substitute this
 reader for ordinary search.
+Hotels044 also provides the [Hyatt native public search investigation](../../docs/plans/hyatt-native-search.md)
+revision r2 through the same observation documentation. It requires an explicit
+operator-owned tab and destination, then submits the public form once with
+`offered-option` or `typed-text` provenance. It reports actual navigation and safe
+form evidence using website-default dates; this is not ordinary dated pricing.
+There is no automatic foreground fallback or account/credential action.
+The fresh044 native test selected Miami and acknowledged submission but timed
+out at settling, with no returned contract. A later owner inspection found the
+public results path; that does not establish tool acceptance or its timeout cause.
 Ordinary hotel questions continue
 through `npm run hotel --` and its supported-provider responses.
 

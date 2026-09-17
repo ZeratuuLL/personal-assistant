@@ -500,3 +500,57 @@ There is no automatic foreground fallback. A separately prepared visible test
 page requires the user's go-ahead under their quiet-browser preference. This
 capability does not establish the cause of earlier minimal documents or a native
 dated search contract; requested dates, accounts and prices remain unverified.
+
+## Hyatt native public search investigation
+
+Plan/spec [hyatt-native-search.md r2](../../docs/plans/hyatt-native-search.md) adds
+one developer operation in Hotels0.1.44, negotiated independently as Hyatt-native
+version1. It requires an explicit current tab ID for an operator-owned normal
+Hyatt public page at `/` or `/loyalty/en-US`, with existing Hyatt site access.
+There is no active-tab default, new tab, alternate URL or account attachment.
+
+```sh
+HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/hyatt-native-search.mts \
+  --source hyatt --profile PROFILE --destination 'Miami, FL, USA' \
+  --connection-source hilton --connection-profile INSTALLED_PROFILE \
+  --tab-id TAB_ID
+```
+
+This public-form engineering command fills the observed `search-term` input once.
+A coherent offered catalog with exactly one normalized full-place match permits
+one selection; unmatched choices return safe labels without submission. If the
+bounded option-readiness period ends with no offered, pending or malformed
+catalog, the tool may submit its own unchanged typed text. The resulting
+provenance is `offered-option` or `typed-text`; the typed branch claims no resolved
+destination. One associated `Find Hotels` click may navigate that supplied tab.
+The tool does not create, query, activate, update, close or own tabs/windows.
+The operator closes only its test tab and restores prior focus where appropriate.
+
+The flow has60seconds overall, selection18seconds (input2/options10/accepted
+value2), submit8seconds acknowledgement with2seconds internal readiness, and
+post-submit settling12seconds; each bound is capped by remaining time. A lost
+acknowledgement remains unconfirmed and is observed without replay. Two unchanged
+original-document samples return `retained-form` (exit1), not a navigation success.
+After a settled public result, the unchanged Hyatt reader runs once with original
+result-document checks. Safe URL projection exports the actual public path,
+bounded parameter names and classified date/count/submitted-destination values;
+other values are redacted, fragments omitted and unsafe/sensitive parameter rows
+omitted with a bounded count; those names and values are never exported.
+
+The owner-only sanitized artifact and stdout retain stage/reason/elapsed failure
+evidence, selection provenance and public form labels. `native-contract` exits0;
+all finite failures, unmatched choices and retained forms exit1. This is native
+contract exploration using website-default dates. It supplies no price quotes,
+verified account identity, accepted requested dates or occupancy. Do not repeat
+an unconfirmed submit or infer a dated result from URL values alone; rendered
+proof remains required before designing ordinary requested-date pricing.
+
+The r2 result guard accepts the observed `/search/hotels/en-US/<destination>`
+route only after native submission. Its single segment must decode exactly once
+and fully match this operation's supplied or selected destination; malformed
+escapes, encoded separators, controls, residual percent and other locales fail.
+The projection preserves the actual encoded pathname, including literal commas.
+Initial entry and pre-submit checks remain restricted to the original public
+entry document. The043 live call selected an offered place and submitted once,
+but failed the earlier result-path guard; a subsequent reader captured public
+result controls. Neither call establishes native contract or dated-price acceptance.

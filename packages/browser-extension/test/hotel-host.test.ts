@@ -849,3 +849,25 @@ test('public Marriott price old/malformed capability rejects before action, and 
   const result:any=emptyMarriottPublicPrices(publicPriceRequest,'site-changed');if(kind==='profile')result.profile='other';if(kind==='query')result.query={...result.query,adults:1};if(kind==='context')result.accountContext='verified';if(kind==='diagnostic')result.diagnostic={stage:'private',elapsedMs:1,stageElapsedMs:1};if(kind==='missing-diagnostic')delete result.diagnostic;send(client,{type:'hotel-result',id:command.id,source:'marriott',profile:'synthetic',result,cleanupComplete:kind!=='cleanup'});await rejected(answer,kind==='cleanup'?'cleanup-failed':'invalid-response');
  });
 });
+
+const hyattNativeRequest={source:'hyatt',profile:'synthetic',action:'dev-hyatt-native-search-v1',destination:'Miami, FL, USA',tabId:321} as const;
+test('Hyatt native capability is independently negotiated and preserves supplied-tab scope and finite evidence',testOptions,async t=>{
+ const {emptyHyattNativeSearch}=await import('../src/hotel/hyatt-native-search-protocol.js');
+ for(const scenario of ['valid','profile','source','destination','marker','private','diagnostic','cleanup'] as const)await t.test(scenario,async child=>{
+  const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,signal());void answer.catch(()=>{});
+  const probe=await incoming;assert.equal(probe.type,'hotel-hyatt-native-search-version');const next=message(client);send(client,{...probe,version:1});const sent=await next;assert.deepEqual(sent.request,hyattNativeRequest);
+  const result:any=emptyHyattNativeSearch(hyattNativeRequest,'permission-required','permission','permission-absent',15);
+  if(scenario==='profile')result.profile='other';if(scenario==='source')result.source='marriott';if(scenario==='destination')result.destination='Orlando';if(scenario==='marker')delete result.inspection;if(scenario==='private')result.rawHref='private';if(scenario==='diagnostic')result.diagnostic.reason='invented';
+  send(client,{type:'hotel-result',id:sent.id,source:'hyatt',profile:'synthetic',result,cleanupComplete:scenario!=='cleanup'});
+  if(scenario==='valid'){assert.deepEqual(await answer,result);await ping(client);}else await rejected(answer,scenario==='cleanup'?'cleanup-failed':'invalid-response');
+ });
+});
+test('old/malformed Hyatt capability rejects before native command and shares every provider slot',testOptions,async t=>{
+ for(const version of [0,12,5])await t.test('unsupported '+version,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,signal());void answer.catch(()=>{});const probe=await incoming;send(client,{...probe,version});await rejected(answer,'update-required');await ping(client);});
+ const {host,connect}=await fixture(t),client=await connect(),controller=new AbortController(),incoming=message(client),answer=host.hyattNativeSearch!(hyattNativeRequest,controller.signal);void answer.catch(()=>{});await incoming;
+ for(const attempt of [()=>host.run(check,signal()),()=>host.discover(discoveryRequest,signal()),()=>host.marriottNativeSearch(nativeSearchRequest,signal()),()=>host.marriottPublicPrices(publicPriceRequest,signal()),()=>host.hyattNativeSearch!(hyattNativeRequest,signal())])await rejected(attempt(),'busy');
+ controller.abort();await rejected(answer,'cancelled');await ping(client);
+ const next=message(client),legacy=host.marriottNativeSearch(nativeSearchRequest,signal());void legacy.catch(()=>{});
+ // The legacy pending probe also blocks Hyatt; close cancels both transport waits.
+ await next;await rejected(host.hyattNativeSearch!(hyattNativeRequest,signal()),'busy');await host.close();await rejected(legacy,'cancelled');
+});
