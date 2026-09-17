@@ -20,7 +20,10 @@ metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
 entries. The official Google libraries keep access tokens in memory. Earlier
 gws files remain untouched and require explicit reauthorization before the new
-tools can use that profile; see [Google profiles](google-workspace.md). No
+tools can use that profile; see [Google profiles](google-workspace.md). Notion uses a
+`notion/` device directory for salted account/workspace bindings and saved workspace
+names/UUIDs, with separate OS secure-store generations for each connection. See
+[Notion setup](notion.md); no app-global MCP connection is registered. No
 credentials need to be copied into a new worktree. Linux/Windows Slack storage
 uses XDG/LocalAppData.
 Device stores beneath the user's home are allowed when home itself manages

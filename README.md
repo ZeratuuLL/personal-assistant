@@ -141,6 +141,13 @@ proposal drafts. Native Google time proposals require the Calendar UI; the API
 tool returns an explicitly unsent draft and event link.
 [Invitation behavior and acceptance](docs/plans/google-calendar-invitations.md).
 
+Notion uses a lazily loaded skill and `./bin/notion --help`, with explicit
+`--source notion --profile NAME`. Its hosted MCP connects only for a request;
+no global MCP registration or always-loaded tool catalog is added. It supports
+profile-bound reads, page/database edits, and comments through current tool schemas.
+[Notion setup and commands](docs/notion.md) ·
+[Specification and acceptance evidence](docs/plans/notion-support.md).
+
 ## What we tried and learned
 
 - **Checkout-local profiles** caused repeated setup across worktrees. Device-local

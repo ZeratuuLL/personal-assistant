@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if ! command -v uv >/dev/null 2>&1; then
+  echo 'Notion setup needs uv. Install uv, then resume the task.' >&2
+  exit 1
+fi
+export PYTHONPATH="$repo_dir${PYTHONPATH:+:$PYTHONPATH}"
+exec uv run --frozen --project "$repo_dir" python -m packages.notion.cli "$@"
