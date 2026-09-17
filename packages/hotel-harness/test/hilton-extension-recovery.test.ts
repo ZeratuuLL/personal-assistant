@@ -31,7 +31,7 @@ function fixture(t:TestContext){
 }
 function double(options:{wait?:(signal:AbortSignal,timeout:number)=>Promise<void>|void;recover?:(request:HiltonRecoveryRequest,signal:AbortSignal,progress:()=>void)=>Promise<HiltonRecoveryResult>|HiltonRecoveryResult;close?:()=>void|Promise<void>}={}){
  const calls:string[]=[],requests:HiltonRecoveryRequest[]=[],connections:unknown[]=[],hostOptions:unknown[]=[];
- const host:HotelHost={marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},
+ const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},
   async wait(signal,timeout){calls.push('wait');await options.wait?.(signal,timeout!);},
   async recover(request,signal,progress){
    calls.push('recover');requests.push(structuredClone(request));

@@ -96,3 +96,12 @@ Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
 
 Implementation and acceptance contract: [D3 plan/spec](plans/device-local-state.md).
+
+Marriott public-price aliases keep an owner-only `.marriott-public-route.json` under
+`browser-profiles/marriott/PROFILE`. Normal `hotel browser setup --source marriott
+--profile PROFILE --transport-source hilton --transport-profile INSTALLED_PROFILE`
+selects an existing installation. The version1 route contains only validated
+source/profile aliases, not credentials or an account binding. Searches validate
+transport settings/connection directly and hold the transport profile lock, so
+multiple aliases serialize. Public Marriott searches read no Hilton account binding,
+copy no account data, perform no credential recovery and create no price cache.

@@ -51,7 +51,7 @@ export interface HotelOption {
   priceBasis: 'unverified'; rooms?: RoomOption[]; roomsCapturedAt?: string; roomsCached?: boolean; roomsError?: string; roomsCoverage?: string; roomLink?: string; pointsChecked?:boolean; pointsError?:string;
 }
 export interface HotelResult {
-  version: 5; query: HotelQuery; resolvedDestination?: string; capturedAt: string; hotels: HotelOption[];
+  version: 5|6; accountContext?:'identity-unverified'; rateAudience?:'unverified'; query: HotelQuery; resolvedDestination?: string; capturedAt: string; hotels: HotelOption[];
   coverage: string; cached: boolean; scan?: ScanCoverage; paymentCoverage?: PaymentCoverage;
 }
 export type SessionState = 'authenticated' | 'signed-out' | 'unknown';

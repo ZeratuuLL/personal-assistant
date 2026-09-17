@@ -312,11 +312,11 @@ frame. It still returned input-readiness/input-missing and no destination choice
 or prices. The hidden frame and small document do not establish a refusal or cause.
 
 
-### Read an existing Marriott tab
+### Read an existing Marriott or Hyatt tab
 
-For an explicitly requested development investigation, Hotels0.1.30 can inspect
-one already-open Marriott tab using its current numeric browser tab ID. Follow
-plan/spec3.12-marriott-existing-entry-r2. This is separate from creating a search
+For an explicitly requested development investigation, Hotels0.1.42 can inspect
+one already-open Marriott or Hyatt tab using its current numeric browser tab ID. Follow
+[plan/spec r1](../../docs/plans/hyatt-existing-entry.md). This is separate from creating a search
 tab and does not attach the inspected page to an account profile.
 
 ```sh
@@ -327,11 +327,16 @@ HOTEL_DEV_OBSERVATION=1 node --import tsx scripts/hotel-observation/entry.mts \
 ```
 
 Supply the explicit ID from current browser inventory; there is no personal or
-active-tab default. The option is Marriott-only, cannot be combined with
+active-tab default. Use `--source hyatt` for Hyatt. The option cannot be combined with
 `--active-tab-check`, and is rejected before device access when malformed.
-The existing Hotels connection and Marriott site permission are required.
+The existing Hotels connection and selected source site permission
+(`https://www.marriott.com/*` or `https://www.hyatt.com/*`) are required. A
+permission-required result means access is currently absent for this profile,
+regardless of its history.
 
-The tool reads the current public evidence once under a stable original document
+Discovery revision12 rejects older bundles before execution; global hello11 and
+native capabilities remain unchanged by this reader. The tool reads current public
+evidence once under a stable original document
 and full-URL check, with a15-second overall limit. It does not create, navigate,
 activate, focus, close or claim ownership of the selected tab. It never chooses a
 replacement. Missing/changed/unavailable documents return a finite failure;
@@ -341,9 +346,20 @@ the sanitized result. Other user/site activity can still change the page.
 
 Search controls show only that the reader can see a form in that current document;
 they neither identify a new entry URL nor authorize interaction with the user tab.
-No controls remains inconclusive about rendering or provider access. Make one
-planned read, record the result, and use concrete evidence for the next change.
+No controls remains inconclusive about rendering or provider access. Aggregate
+counts do not establish or exclude hydration. A newly opened reproduction has its
+own document identity and cannot prove what the earlier manually usable page
+exposed. Usable controls provide a contract for a native dated search; unchanged
+limited evidence calls for targeted public booking-opener semantics from the normal
+visible page before a correction. Make one planned read, record the result, and use concrete evidence for the next change.
 Ordinary hotel prices still use the normal hotel skill and search command.
+
+A fresh Hotels0.1.42 consumer passed this reader milestone through the documented
+command: one actual live Hyatt read returned `ready/completed` with a
+`search-term` text combobox, public check-in/checkout date buttons and `Find Hotels`
+(ten descriptors, four search-related). The observed date labels were website
+defaults; no submitted requested dates, account identity or prices were verified.
+See the r1 plan's live acceptance record. Native dated pricing remains pending.
 
 
 ## Public static cache evidence

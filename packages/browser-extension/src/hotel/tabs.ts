@@ -1,3 +1,6 @@
+import {buildMarriottRequestedUrl,matchesMarriottRequestedUrl,type MarriottPublicQuery} from './marriott-public-query.js';
+import {marriottPublicPricePage} from './marriott-public-price-page.js';
+import {validMarriottPublicSelection,validMarriottPublicPricePage,type MarriottPublicSelection,type MarriottPublicPricePage} from './marriott-public-price-protocol.js';
 import {validMarriottNativeSearchPageResult,type MarriottNativeSearchPageResult} from './marriott-native-search-protocol.js';
 import {hotelStaticCachePage,type HotelStaticCachePageResult} from './static-cache-page.js';
 import {staticCacheConfigurations} from './static-cache-protocol.js';
@@ -294,6 +297,28 @@ export class HotelTabs {
   if(reads.length!==1||reads[0]?.documentId!==pin.documentId||!validMarriottNativeSearchPageResult(reads[0]?.result,mode))throw new MarriottDestinationFlowError({stage:'result-validation',reason:'page-result-invalid'});
   if(mode==='select')await this.marriottDestinationDocument(id,pin,'final-pin');
   return reads[0]!.result!;
+ }
+ async marriottPublicSelect(id:number,pin:HotelActivationPin,destination:string,deadline:number):Promise<MarriottPublicSelection>{
+  this.check();if(this.entrySource!=='marriott'||!this.owned.has(id))throw new HotelFlowError('site-changed');
+  await this.marriottDestinationDocument(id,pin,'pre-fill-pin');
+  const reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottDestinationPage,args:[destination,pin.href,deadline,'public-select']}),Math.min(24000,deadline-Date.now()),this.signal);
+  this.check();if(reads.length!==1||reads[0]?.documentId!==pin.documentId||!validMarriottPublicSelection(reads[0].result))throw new HotelFlowError('site-changed');
+  await this.marriottDestinationDocument(id,pin,'final-pin');return reads[0].result;
+ }
+ async marriottRequestedNavigation(id:number,pin:HotelActivationPin,label:string,q:MarriottPublicQuery,deadline:number):Promise<string>{
+  this.check();if(this.entrySource!=='marriott'||!this.owned.has(id))throw new HotelFlowError('site-changed');
+  const href=buildMarriottRequestedUrl(pin.href,label,q);if(!href)throw new HotelFlowError('site-changed');
+  await this.marriottDestinationDocument(id,pin,'final-pin');
+  if(Date.now()>=deadline)throw new HotelFlowError('timeout');
+  await hotelBounded(this.api.tabs.update(id,{url:href}),Math.min(5000,deadline-Date.now()),this.signal);this.check();return href;
+ }
+ async marriottPublicPrices(id:number,pin:HotelActivationPin,label:string,q:MarriottPublicQuery,limit:number,deadline:number):Promise<MarriottPublicPricePage>{
+  this.check();if(this.entrySource!=='marriott'||!this.owned.has(id)||!matchesMarriottRequestedUrl(pin.href,label,q))throw new HotelFlowError('site-changed');
+  await this.marriottDestinationDocument(id,pin,'final-pin');if(Date.now()>=deadline)throw new HotelFlowError('timeout');
+  const reads=await hotelBounded(this.api.scripting.executeScript({target:{tabId:id,documentIds:[pin.documentId]},injectImmediately:true,world:'ISOLATED',func:marriottPublicPricePage,args:[pin.href,q,label,limit]}),Math.min(6000,deadline-Date.now()),this.signal);
+  this.check();if(Date.now()>=deadline)throw new HotelFlowError('timeout');
+  if(reads.length!==1||reads[0]?.documentId!==pin.documentId||!validMarriottPublicPricePage(reads[0].result))throw new HotelFlowError('site-changed');
+  await this.marriottDestinationDocument(id,pin,'final-pin');return reads[0].result;
  }
  async marriottFailureContext(id:number,pin:{documentId:string;href:string},deadline:number):Promise<MarriottDestinationFailureContext>{
   const pinChanged={},empty=(status:Exclude<MarriottDestinationFailureContext['status'],'captured'>):MarriottDestinationFailureContext=>({status,page:null});

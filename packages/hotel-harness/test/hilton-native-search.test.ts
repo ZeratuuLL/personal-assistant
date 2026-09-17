@@ -62,7 +62,7 @@ function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):
 }
 function hostDouble(behavior:{search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
  const events:string[]=[],requests:HiltonPriceRequest[]=[],connections:Pick<Connection,'port'|'token'|'extensionId'>[]=[],signals:AbortSignal[]=[];
- const host:HotelHost={marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},recover:async()=>{throw Error("Fixture must not submit a credential");},
+ const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},recover:async()=>{throw Error("Fixture must not submit a credential");},
   async run(){assert.fail('The price service must not issue a separate account action through the injected host');},
   async observe(){assert.fail('The native service must not return to the form observer');},
   async discover(){assert.fail('The price service uses the fixed search request');},

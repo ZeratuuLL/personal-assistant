@@ -54,9 +54,9 @@ test('same-document SPA navigation and missing/lost submit acknowledgement are o
 test('unverified selection projects only current collector control descriptors and forbids submission',async()=>{
  const f=fixture();f.hooks.select=async()=>({outcome:'selection-unverified',diagnostic:null,selectionReason:'no-option',selectionEvidence:null});const result=(await f.run()).result;assert.equal(result.outcome,'selection-unverified');assert.equal(result.selectionVerified,false);assert.equal(result.submission,'not-attempted');assert.equal(result.controls?.[0]?.label,'date-picker');assert.deepEqual(f.actions(),['select']);assert.doesNotMatch(JSON.stringify(result),/Public hotel prices|pageText|scripts|links/);assert.ok(validMarriottNativeSearchResult(result));
 });
-test('retained original form waits its bounded observation window then projects controls; acknowledgement loss never causes a retry',async t=>{
+test('r10 asynchronous original-form reads crossing deadline are timeout; acknowledgement loss never causes a retry',async t=>{
  let now=1000;t.mock.method(Date,'now',()=>now);
- for(const loss of [false,true]){const f=fixture();let submitted=false;f.hooks.submit=async()=>{submitted=true;return loss?undefined:{outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};f.hooks.pin=()=>{if(submitted)now+=2500;};const result=(await f.run()).result;assert.equal(result.outcome,'retained-form');assert.equal(result.navigation,'retained-form');assert.equal(result.submission,loss?'unconfirmed':'acknowledged');assert.equal(result.controls?.[0]?.label,'date-picker');assert.deepEqual(f.actions(),['select','submit']);}
+ for(const loss of [false,true]){const f=fixture();let submitted=false;f.hooks.submit=async()=>{submitted=true;return loss?undefined:{outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};f.hooks.pin=()=>{if(submitted)now+=2500;};const result=(await f.run()).result;assert.equal(result.outcome,'timeout');assert.equal(result.navigation,'not-observed');assert.equal(result.submission,loss?'unconfirmed':'acknowledged');assert.equal(result.controls,null);assert.equal(collectorCalls(f),0);assert.deepEqual(f.actions(),['select','submit']);}
 });
 test('privacy/refusal and off-origin/private outcomes fail finitely after one attempted submission',async()=>{
  for(const kind of ['off-origin','private','challenge','rate-limited','access-denied']){
@@ -73,7 +73,7 @@ test('original URL/document races, malformed replies and expired total budget ne
   if(kind==='changed-again'){let pins=0;f.hooks.submit=async()=>{await original();f.hooks.pin=()=>{if(++pins>=2)f.tabs.get(2)!.url='https://www.marriott.com/changed-again';};return {outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};}
   if(kind==='collector-malformed')f.hooks.read=async()=>({...page(),value:'private'});
   if(kind==='collector-race')f.hooks.read=async()=>{f.hooks.doc='raced';return page();};
-  const result=(await f.run()).result;assert.equal(result.outcome,'site-changed',kind);assert.equal(result.contract,null);assert.ok(f.actions().filter(mode=>mode==='submit').length<=1);
+  const result=(await f.run()).result;assert.equal(result.outcome,kind==='changed-again'?'url-contract':'site-changed',kind);if(kind!=='changed-again')assert.equal(result.contract,null);assert.ok(f.actions().filter(mode=>mode==='submit').length<=1);
  }
  let now=1000;t.mock.method(Date,'now',()=>now);const f=fixture();f.hooks.select=async()=>{now+=60000;return {outcome:'selection-verified',diagnostic:null,selectionReason:null,selectionEvidence:null};};assert.equal((await f.run()).result.outcome,'timeout');assert.deepEqual(f.actions(),['select']);
 });
@@ -82,14 +82,14 @@ test('permission, cancellation, pending navigation and owned cleanup preserve fi
  const abort=new AbortController();abort.abort();const cancelled=fixture();assert.equal((await cancelled.run(abort.signal)).result.outcome,'cancelled');assert.deepEqual(cancelled.updates,[]);
  const during=fixture(),stop=new AbortController();during.hooks.select=async()=>{stop.abort();return {outcome:'selection-verified',diagnostic:null,selectionReason:null,selectionEvidence:null};};assert.equal((await during.run(stop.signal)).result.outcome,'cancelled');assert.deepEqual(during.actions(),['select']);assert.deepEqual([...during.tabs.keys()],[1]);
  const cleanup=fixture();cleanup.hooks.select=async()=>({outcome:'selection-unverified',diagnostic:null,selectionReason:'no-option',selectionEvidence:null});cleanup.hooks.remove=async()=>{throw Error('remove failed');};assert.equal((await cleanup.run()).result.outcome,'cleanup-failed');
- let now=1000;t.mock.method(Date,'now',()=>now);const pending=fixture();pending.hooks.submit=async()=>{pending.hooks.pending=true;return {outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};const get=pending.api.tabs.get;pending.api.tabs.get=async id=>{now+=2500;return get(id);};assert.equal((await pending.run()).result.outcome,'site-changed');assert.deepEqual(pending.actions(),['select','submit']);
+ let now=1000;t.mock.method(Date,'now',()=>now);const pending=fixture();pending.hooks.submit=async()=>{pending.hooks.pending=true;return {outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};const get=pending.api.tabs.get;pending.api.tabs.get=async id=>{now+=2500;return get(id);};assert.equal((await pending.run()).result.outcome,'timeout');assert.deepEqual(pending.actions(),['select','submit']);
 });
 
 test('navigation arriving only at the observation boundary fails finitely with no result read or repeat',async t=>{
  let now=1000;t.mock.method(Date,'now',()=>now);const f=fixture();let submitted=false,reads=0;
  f.hooks.submit=async()=>{submitted=true;return {outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};
  f.hooks.pin=()=>{if(submitted){now+=2500;if(++reads===4)f.tabs.get(2)!.url='https://www.marriott.com/late-search?stay=2027-01-02';}};
- const result=(await f.run()).result;assert.equal(result.outcome,'site-changed');assert.equal(result.submission,'acknowledged');assert.equal(result.navigation,'not-observed');assert.equal(result.contract,null);assert.deepEqual(f.actions(),['select','submit']);assert.equal(f.injections.filter(call=>call.func===hotelDiscoveryPage).length,0);
+ const result=(await f.run()).result;assert.equal(result.outcome,'timeout');assert.equal(result.submission,'acknowledged');assert.equal(result.navigation,'not-observed');assert.equal(result.contract,null);assert.deepEqual(f.actions(),['select','submit']);assert.equal(f.injections.filter(call=>call.func===hotelDiscoveryPage).length,0);
 });
 
 const readinessDiagnostic={stage:'input-readiness',reason:'input-missing'} as const;
@@ -195,8 +195,8 @@ test('r5 borrowed permission/cancellation/deadline/pending targets remain finite
  let now=1000;t.mock.method(Date,'now',()=>now);const pending=borrowedFixture();pending.hooks.pending=true;const get=pending.api.tabs.get;pending.api.tabs.get=async id=>{now+=30000;return get(id);};const waiting=await pending.run();assert.equal(waiting.result.outcome,'timeout');assert.equal(waiting.result.inspection,'existing-tab');assert.deepEqual(pending.actions(),[]);pending.assertQuiet();
  const late=borrowedFixture();late.hooks.select=async()=>{now+=60000;return {outcome:'selection-verified',diagnostic:null,selectionReason:null,selectionEvidence:null};};assert.equal((await late.run()).result.outcome,'timeout');assert.deepEqual(late.actions(),['select']);late.assertQuiet();
 });
-test('r5 borrowed retained form uses controls projection after unchanged bounded observation',async t=>{
- let now=1000;t.mock.method(Date,'now',()=>now);const f=borrowedFixture();let submitted=false;f.hooks.submit=async()=>{submitted=true;return {outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};f.hooks.pin=()=>{if(submitted)now+=2500;};const result=(await f.run()).result;assert.equal(result.outcome,'retained-form');assert.equal(result.inspection,'existing-tab');assert.equal(result.controls?.[0]?.label,'date-picker');assert.equal(result.failureContext,null);assert.equal(collectorCalls(f),1);assert.deepEqual(f.actions(),['select','submit']);f.assertQuiet();
+test('r10 borrowed unchanged reads crossing the observation deadline time out without controls',async t=>{
+ let now=1000;t.mock.method(Date,'now',()=>now);const f=borrowedFixture();let submitted=false;f.hooks.submit=async()=>{submitted=true;return {outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null};};f.hooks.pin=()=>{if(submitted)now+=2500;};const result=(await f.run()).result;assert.equal(result.outcome,'timeout');assert.equal(result.inspection,'existing-tab');assert.equal(result.controls,null);assert.equal(result.failureContext,null);assert.equal(collectorCalls(f),0);assert.deepEqual(f.actions(),['select','submit']);f.assertQuiet();
 });
 
 test('r5 borrowed full href/document changes before selection preflight permit zero page actions',async()=>{
@@ -259,4 +259,9 @@ test('r9 submit injection host bound is eight seconds and remains capped by the 
 
 test('r9 a page submit-readiness timeout maps to valid submission timeout without interpreting the unconfirmed marker as a click',async()=>{
  const f=fixture();f.hooks.submit=async()=>({outcome:'timeout',diagnostic:null,selectionReason:null,selectionEvidence:null});const result=(await f.run()).result;assert.equal(result.outcome,'timeout');assert.equal(result.phase,'submission');assert.equal(result.selectionVerified,true);assert.equal(result.submission,'unconfirmed');assert.equal(result.navigation,'not-observed');assert.equal(result.diagnostic,null);assert.equal(result.selectionReason,null);assert.equal(result.selectionEvidence,null);assert.deepEqual(f.actions(),['select','submit']);assert.equal(collectorCalls(f),0);assert.ok(validMarriottNativeSearchResult(result));
+});
+
+test('r10 stable original samples preserve owned/borrowed retained-form compatibility with one strict collector',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+ for(const borrowed of [false,true]){const f=borrowed?borrowedFixture():fixture();f.hooks.submit=async()=>({outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null});let done=false;const p=f.run();void p.then(()=>{done=true;});for(let i=0;i<80&&!done;i++){await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(250);}const out=await p;assert.equal(out.result.outcome,'retained-form');assert.equal(out.result.navigation,'retained-form');assert.equal(out.result.controls?.[0]?.label,'date-picker');assert.equal(collectorCalls(f),1);assert.deepEqual(f.actions(),['select','submit']);if(borrowed)(f as ReturnType<typeof borrowedFixture>).assertQuiet();}
 });

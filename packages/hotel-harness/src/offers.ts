@@ -30,7 +30,8 @@ export function offerEligibility(offer:HotelOffer,criteria:SearchCriteria):Hotel
 }
 export function validateOffer(offer:HotelOffer,query:HotelQuery):void {
  const changed=()=>{throw new HotelError('SITE_CHANGED','normalized-offer');};
- if(!offer||!['cash','points','cash_points'].includes(offer.payment)||!offer.id||!offer.rateCode||!offer.rateName||!offer.productLabel||!Number.isFinite(Date.parse(offer.capturedAt))||!Array.isArray(offer.rooms)||!offer.rooms.length||offer.rooms.some(room=>!room.code||!room.name||!Number.isSafeInteger(room.quantity)||room.quantity<1))changed();
+ const publicNightly=query.source==='marriott'&&offer?.payment==='cash'&&offer.scope?.unit==='per_room_night'&&offer.productLabel==='Public nightly-from cash'&&offer.cash?.amount!==undefined&&offer.cash.total===undefined&&offer.cash.taxesIncluded==='unverified'&&offer.cash.feesIncluded==='unverified'&&offer.cash.mandatoryCharges==='unverified'&&offer.cash.charges.length===0&&offer.cash.feeInformation.length===0&&Object.keys(offer.cancellation??{}).length===0;
+ if(!offer||!['cash','points','cash_points'].includes(offer.payment)||!offer.id||!offer.rateCode||!offer.rateName||!offer.productLabel||!Number.isFinite(Date.parse(offer.capturedAt))||!Array.isArray(offer.rooms)||!offer.rooms.length&&!publicNightly||offer.rooms.some(room=>!room.code||!room.name||!Number.isSafeInteger(room.quantity)||room.quantity<1))changed();
  validateOccupancy(offer.scope?.occupancy);
  if(offer.scope.checkIn!==query.checkIn||offer.scope.checkOut!==query.checkOut||JSON.stringify(offer.scope.occupancy)!==JSON.stringify(query.occupancy)||!['all_rooms_stay','per_room_night','unverified'].includes(offer.scope.unit))changed();
  if(offer.scope.unit==='all_rooms_stay'&&offer.rooms.reduce((sum,room)=>sum+room.quantity,0)!==query.occupancy.length)changed();
@@ -156,12 +157,12 @@ function renderOfferFees(offer:HotelOffer):string[]{
 export function renderOffer(offer:HotelOffer,indent='',includeMixedRules=true):string {
  const cashPurchase=offer.payment==='cash_points'&&offer.mixed?.cashPurchaseRefundable===false;
  const cashComponent=offer.payment==='points'||offer.payment==='cash_points';
- const cash=cashPurchase&&offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} cash purchase; additional reward-stay cash fees unverified`:offer.cash?.total!==undefined?`${renderMoney(offer.cash.total,offer.cash.currency)} ${cashComponent?'cash component':'total'} with taxes/fees`:offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} ${cashComponent?'cash component ':''}as quoted; final total unverified`:offer.cash?'additional cash charges unverified':'';
+ const cash=cashPurchase&&offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} cash purchase; additional reward-stay cash fees unverified`:offer.cash?.total!==undefined?`${renderMoney(offer.cash.total,offer.cash.currency)} ${cashComponent?'cash component':'total'} with taxes/fees`:offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} ${offer.scope.unit==='per_room_night'?'per room/night, from; final stay total unverified':(cashComponent?'cash component ':'')+'as quoted; final total unverified'}`:offer.cash?'additional cash charges unverified':'';
  const points=offer.points?`${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points`:'';
  const cancellation=offer.payment==='cash_points'?`reservation cancellation: ${offer.mixed?.reservationRefundable===true?'refundable subject to terms':offer.mixed?.reservationRefundable===false?'non-refundable':'see provider terms'}${cashPurchase?'; cash purchase non-refundable':offer.cancellation.description?'; '+offer.cancellation.description:''}`:
   offer.cancellation.refundable===true?'refundable':offer.cancellation.refundable===false?'non-refundable':'cancellation unverified';
  const mixed=offer.mixed?' | '+offer.productLabel+'; '+offer.mixed.mechanism+'; '+offer.mixed.splitCoverage+(includeMixedRules?'; cash: '+offer.mixed.cashRefundRules+'; points: '+offer.mixed.pointsRefundRules:'; refund terms as above for this room/rate'):'';
- const summary=`${offer.rooms.map(room=>room.quantity>1?`${room.quantity} × ${room.name}`:room.name).join(' + ')} | ${offer.payment} | ${[points,cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline?' | cancel by '+offer.cancellation.deadline:''}${mixed}`;
+ const summary=`${offer.rooms.length?offer.rooms.map(room=>room.quantity>1?`${room.quantity} × ${room.name}`:room.name).join(' + '):offer.productLabel} | ${offer.payment} | ${[points,cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline?' | cancel by '+offer.cancellation.deadline:''}${mixed}`;
  return [indent+summary,...renderOfferFees(offer).map(line=>indent+'  '+line)].join('\n');
 }
 

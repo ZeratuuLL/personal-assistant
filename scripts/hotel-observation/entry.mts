@@ -8,7 +8,7 @@ import {HotelError} from '../../packages/hotel-harness/src/errors.js';
 try{
  const {values,tokens}=parseArgs({tokens:true,strict:true,allowPositionals:false,options:{source:{type:'string'},profile:{type:'string'},'connection-source':{type:'string'},'connection-profile':{type:'string'},'active-tab-check':{type:'boolean'},'tab-id':{type:'string'}}});
  const names=tokens.filter(token=>token.kind==='option').map(token=>token.name);
- if(new Set(names).size!==names.length||['source','profile','connection-source','connection-profile'].some(name=>!values[name as keyof typeof values])||values['active-tab-check']&&values.source!=='hyatt'||values['tab-id']!==undefined&&(values.source!=='marriott'||values['active-tab-check']||!/^[1-9][0-9]{0,9}$/.test(values['tab-id'])||Number(values['tab-id'])>2147483647))throw new HotelError('INVALID_SEARCH','hotel-entry-discovery-input');
+ if(new Set(names).size!==names.length||['source','profile','connection-source','connection-profile'].some(name=>!values[name as keyof typeof values])||values['active-tab-check']&&values.source!=='hyatt'||values['tab-id']!==undefined&&(!['marriott','hyatt'].includes(values.source!)||values['active-tab-check']||!/^[1-9][0-9]{0,9}$/.test(values['tab-id'])||Number(values['tab-id'])>2147483647))throw new HotelError('INVALID_SEARCH','hotel-entry-discovery-input');
  const result=await discoverHotelEntry(values.source!,values.profile!,{source:values['connection-source']!,profile:values['connection-profile']!},{activeTabCheck:values['active-tab-check'],...(values['tab-id']!==undefined?{existingTabId:Number(values['tab-id'])}:{})});
  const directory=path.join(os.tmpdir(),'hotel-dev-observations');fs.mkdirSync(directory,{recursive:true,mode:0o700});
  const stat=fs.lstatSync(directory);if(!stat.isDirectory()||stat.isSymbolicLink()||(process.getuid&&stat.uid!==process.getuid())||(stat.mode&0o077)!==0)throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
@@ -16,7 +16,7 @@ try{
  fs.writeFileSync(file,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});
  console.log(`Hotel entry discovery: ${result.source} ${result.outcome} at ${result.phase}. Unverified browser context; not an account check or price quote.\nSanitized observation: ${file}`);
  if(result.inspection==='existing-tab'){
-  console.log('Read-only inspection of the selected existing Marriott document. The tool did not navigate, activate or close the selected tab.');
+  console.log(`Read-only inspection of the selected existing ${result.source==='marriott'?'Marriott':'Hyatt'} document. The tool did not navigate, activate or close the selected tab.`);
   const evidence=result.evidence;
   if(evidence){
    console.log(`Public controls: ${evidence.controls.length} (${evidence.controls.filter(control=>control.relevance==='search').length} search-related).`);

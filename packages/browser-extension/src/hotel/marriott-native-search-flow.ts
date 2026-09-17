@@ -1,7 +1,8 @@
+import {settleMarriottResult} from './marriott-result-settling.js';
 import {discoveryBytes} from './discovery-protocol.js';
 import {HotelTabs,HotelFlowError,MarriottDestinationFlowError,hotelPause,type HotelBrowserApi} from './tabs.js';
 import {emptyMarriottNativeSearch,marriottNativeFailureContextEligible,marriottNativeSearchLimit,validMarriottNativeSearchRequest,validMarriottNativeSearchResult,type MarriottNativeSearchRequest,type MarriottNativeSearchResult,type MarriottNativeSearchPhase} from './marriott-native-search-protocol.js';
-import {projectMarriottUrl,publicMarriottPath} from './marriott-native-search-url.js';
+import {projectMarriottUrl} from './marriott-native-search-url.js';
 export async function performMarriottNativeSearch(request:MarriottNativeSearchRequest,api:HotelBrowserApi,signal:AbortSignal):Promise<{result:MarriottNativeSearchResult;cleanupComplete:boolean}> {
  if(!validMarriottNativeSearchRequest(request))throw new HotelFlowError('site-changed');
  const controller=new AbortController(),abort=()=>controller.abort();let timedOut=false;
@@ -46,29 +47,8 @@ export async function performMarriottNativeSearch(request:MarriottNativeSearchRe
    if(acknowledgement&&acknowledgement.outcome!=='submission-acknowledged'){
     result=fail(acknowledgement.outcome==='selection-unverified'||acknowledgement.outcome==='selection-verified'?'site-changed':acknowledgement.outcome,acknowledgement.diagnostic);
    }else{
-    phase='result-observation';const observeUntil=Math.min(deadline,Date.now()+8000);
-    let settled:NonNullable<typeof original>|null=null,previous:NonNullable<typeof original>|null=null;
-    while(Date.now()<observeUntil){
-     const current=await tabs.marriottDestinationDocument(id);
-     if(current){
-      if(!publicMarriottPath(new URL(current.href).pathname))throw new MarriottDestinationFlowError({stage:'final-pin',reason:'context-account'});
-      const changed=current.href!==original.href||current.documentId!==original.documentId;
-      if(changed&&previous){
-       if(previous.href!==current.href||previous.documentId!==current.documentId)throw new MarriottDestinationFlowError({stage:'final-pin',reason:'document-changed'});
-       settled=current;break;
-      }
-      if(changed)previous=current;
-      else if(previous)throw new MarriottDestinationFlowError({stage:'final-pin',reason:'document-changed'});
-     }
-     await hotelPause(Math.min(250,Math.max(1,observeUntil-Date.now())),controller.signal);
-    }
-    if(!settled){
-     // Recheck at the boundary. Pending, late or changed-again documents are
-     // finite failure rather than a second route or a retained-form claim.
-     const current=await tabs.marriottDestinationDocument(id);
-     if(!current||current.href!==original.href||current.documentId!==original.documentId)throw new HotelFlowError('site-changed');
-     settled=current;result.navigation='retained-form';
-    }else result.navigation='observed';
+    phase='result-observation';const observation=await settleMarriottResult(tabs,id,original,deadline,controller.signal);
+    const settled=observation.pin;result.navigation=observation.navigation;
     const context=await captureContext(id,settled);tabs.check();
     if(context.status!=='captured'||!context.page)result=fail(context.status==='timeout'?'timeout':'site-changed');
     else if(context.page.state!=='ready')result=fail(context.page.state==='pending'?'site-changed':context.page.state);

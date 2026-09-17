@@ -39,6 +39,7 @@ export function renderComparison(result:HotelComparisonResult):string {
   if(outcome.status==='error'){lines.push(`${outcome.error.code}: ${outcome.error.message}`);continue;}
   const found=outcome.result,scan=found.scan;
   lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt}${scan?` | ${scan.candidateHotels} candidates / ${scan.scannedHotels} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`:''}`);
+  if(found.query.source==='marriott')lines.push(found.coverage);
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
   if(found.paymentCoverage)lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
   const projected=hotelJSON(found,result.request.criteria);
@@ -46,7 +47,8 @@ export function renderComparison(result:HotelComparisonResult):string {
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
    lines.push(...renderOffers(hotel.offers??[],'    '));
-   if(hotel.roomLink)lines.push('    '+hotel.roomLink);
+   if(found.query.source==='marriott'&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
+   if(hotel.roomLink)lines.push('    '+(found.query.source==='marriott'?'Reference: ':'')+hotel.roomLink);
   }
   if(!hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
   if(scan?.budgetUnverifiedOffers)lines.push(`${scan.budgetUnverifiedOffers} offer(s) excluded because the budget could not be verified.`);

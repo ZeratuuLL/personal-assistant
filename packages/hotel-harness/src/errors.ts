@@ -1,4 +1,8 @@
 const explanations = {
+  HOTEL_SEARCH_TIMEOUT:'The public hotel search timed out. No prices are claimed.',
+  HOTEL_SEARCH_CANCELLED:'The public hotel search was cancelled. No prices are claimed.',
+  MARRIOTT_PUBLIC_ROUTE_REQUIRED:'Configure the existing Chrome installation once: hotel browser setup --source marriott --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE. Then repeat the ordinary search; no Marriott account attachment is needed.',
+  MARRIOTT_PUBLIC_PERMISSION_REQUIRED:'Allow the Hotels extension access to www.marriott.com in the selected ordinary Chrome profile, then repeat the search. No account recovery was attempted.',
   MARRIOTT_NATIVE_SEARCH_DEVELOPMENT_ONLY:'This fixed public native-search investigation requires HOTEL_DEV_OBSERVATION=1. It uses website defaults and does not verify a requested stay or quote prices.',
   INVALID_MARRIOTT_NATIVE_SEARCH_INPUT:'Supply exactly --source marriott, --profile PROFILE, --connection-source hilton, --connection-profile INSTALLED_PROFILE, --destination PLACE and --option-label EXACT_PUBLIC_LABEL, with optional --tab-id INTEGER in 1–2147483647 for the explicitly selected Marriott homepage. Use public place text without account data, credentials or control characters.',
   MARRIOTT_DESTINATION_DEVELOPMENT_ONLY:'This fixed developer observation requires HOTEL_DEV_OBSERVATION=1. It is not a hotel search or price quote.',
@@ -24,7 +28,7 @@ const explanations = {
   HOTEL_ACCOUNT_CONNECT_REQUIRED:'Connect the saved account once with hotel auth attach for this source/profile. Confirm its masked identity in the browser.',
   HOTEL_CLEANUP_FAILED:'The hotel browser did not confirm closure of all tabs owned by this operation. No successful connection was saved; unrelated tabs and browser login data were preserved.',
 
-  PRICING_UNAVAILABLE:'Hotel rate retrieval is unfinished for this provider in this checkout. Account setup is supported, but room prices, cancellation terms, points and fees cannot yet be returned. No results are claimed.',
+  PRICING_UNAVAILABLE:'The provider returned no verified public prices for this request. The parser or supported price contract may be incomplete; this is not proof of no hotel availability. No results are claimed.',
   PROVIDER_UNAVAILABLE:'This hotel provider is declared but its search and login adapter is not installed in this checkout.',
   LOGIN_UNCONFIRMED:'The hotel provider login could not be completed automatically. Run hotel auth login for this source/profile, then repeat the request. The saved password was not retried.',
   LOGIN_FORM_UNRECOGNIZED:'The hotel provider login controls were not recognized, so no password was submitted. Run hotel auth login for this source/profile, then repeat the request.',

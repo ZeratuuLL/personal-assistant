@@ -8,7 +8,7 @@ description: Search supported hotel rates and fees, compare requested stays, and
 Use `npm run hotel --` from this skill's repository root. Require explicit source
 `ihg`, `hilton`, or `marriott` and profile; ask if unspecified. Never infer a personal default. Use the
 user's dates and destination. Use the default plain-text response for ordinary questions. Add `--json`
-only when the user requests structured data or a program consumes the result. The tool owns account checks and bounded recovery;
+only when the user requests structured data or a program consumes the result. The tool owns source-appropriate checks and bounded recovery; Marriott public cash uses no account or credential recovery.
 do not perform a separate authentication check before every search.
 
 ```bash
@@ -22,8 +22,7 @@ Run `npm run hotel -- sources` to check the capabilities installed in this check
 IHG has live-verified rate retrieval. Hilton has live-verified cash, reward and native
 Points & Money prices for a one-room Miami example through the same command;
 a two-room cash example also passed, while multiroom reward/mixed acceptance
-remains pending. Marriott rate
-retrieval and Hyatt normal routing remain unfinished. See validation status below. Hotel reads use
+remains pending. Marriott ordinary public nightly-from cash is implemented, with live requested-price acceptance pending; Hyatt normal routing remains unfinished. See validation status below. Hotel reads use
 background Chrome by default on macOS on the managed IHG route. A configured Hilton connection uses already-running ordinary Chrome. Manual login is visible. Do not retry access
 denial by switching modes.
 
@@ -69,6 +68,53 @@ refusal. A validated missing Hilton session now triggers one saved-Keychain atte
 search is implemented, but account verification alone does not establish live
 price retrieval.
 
+## Marriott public nightly cash
+
+Use the ordinary search and compare commands. This cash slice supports one room,
+one to four adults, no children and USD. Use a full public destination such as
+`Miami, FL, USA`; US/USA/United States are equivalent only as the trailing country.
+A bare city without an exact match returns actual offered suggestions, requiring an
+explicit choice; the tool never picks an arbitrary prefix match.
+
+For `MARRIOTT_PUBLIC_ROUTE_REQUIRED`, explicitly select an already installed
+ordinary Chrome transport once:
+
+```bash
+npm run hotel -- browser setup --source marriott --profile NAME \
+  --transport-source hilton --transport-profile INSTALLED_PROFILE
+npm run hotel -- search --source marriott --profile NAME \
+  --destination 'Miami, FL, USA' --check-in 2026-11-23 --check-out 2026-11-26 \
+  --adults 2 --payments cash,points
+```
+
+The route reuses that Chrome installation and saved browser session. It does not
+read its Hilton account binding or assert a Marriott identity. No Hilton or Marriott
+account attachment, Keychain access or price cache is required. Chrome must be
+running with Hotels0.1.42 enabled and Marriott site access allowed. A missing site
+permission returns `MARRIOTT_PUBLIC_PERMISSION_REQUIRED`. Initial installation for
+a fresh device remains a separate setup generalization; this route selects an
+existing installation and does not create a dummy account.
+
+Results verify requested dates and occupancy in both the public URL and rendered
+header. They report named per-room/night **from** amounts, never full-stay totals.
+Tax/fee inclusion, room type and cancellation remain unknown; account identity and
+rate audience are unverified. Default cash plus points returns cash with explicit
+points-not-attempted coverage. Points-only and mixed requests are unsupported.
+Unknown brands cannot satisfy brand filters, and nightly prices with unknown final
+totals cannot pass hard stay budgets. Reference links are not booking links or
+reproducible quote guarantees. The bounded scan defaults to forty captured paired
+properties; partial rejected cards remain visible in coverage. There is no
+foreground fallback or automatic sign-in on a parser/access failure.
+
+The reference contract is
+[Marriott ordinary public prices](../../docs/plans/marriott-public-prices.md),
+revision3.16-marriott-public-price-r4. Hotels040 failed destination selection;
+Hotels041 timed out and returned no prices. Public selection fills the city phrase
+and verifies the full offered destination. Hotels042 adds the failed search step
+and elapsed time to errors and distinguishes public search timeouts/cancellation
+from login failures. It adds no browser action or retry. The fresh042 ordinary run returned `SITE_CHANGED` at `select-execution` and no
+prices; live price acceptance remains pending.
+
 ## Managed session and Keychain setup
 
 Browser profiles, account bindings, extension state and search caches use
@@ -79,7 +125,7 @@ operations never use it as their active store. Credentials use the existing nati
 macOS Keychain helper, isolated by source/profile. Neither the assistant nor this
 checkout receives passwords. Never request credentials in chat or shell arguments.
 
-Normal search tries its verified saved account, then at most one credential
+Managed IHG and account-bound Hilton search try their verified saved account, then at most one credential
 recovery and one resumed search. Cached results require the same account binding;
 new live work verifies the actual account again. An implicit remembered account or
 a stored cookie is not proof of full sign-in. Keychain enrollment is separate from
@@ -149,8 +195,7 @@ USD, including native Points & Cash splits when returned. Hilton native pricing 
 returns an all-room total only when its native response confirms every selected
 room. One-room USD cash, reward and mixed retrieval is live-verified. A fresh two-room
 USD cash example matched unequal adult counts; multiroom reward/mixed and other
-currencies remain unverified. Children are unsupported. Marriott pricing
-remains unfinished. Certificates are deferred. Do not multiply a one-room quote.
+currencies remain unverified. Children are unsupported. Marriott returns public nightly-from cash for supported one-room USD requests; its requested-price live acceptance is pending, and account identity, audience, totals, points, fees and cancellation remain unverified. Certificates are deferred. Do not multiply a one-room quote.
 
 - `--rooms 2 --adults 2` means **two adults per room**. For unequal rooms use
   `--room-adults 2,1`; `--child-ages '[[7],[]]'` supplies ages per room.
@@ -260,9 +305,7 @@ authorization on that evidence. These current failures do not erase the earlier
 price captures, but current unattended recovery is unresolved.
 
 Marriott and Hyatt: the user verified manual page access with and without login.
-That report does not establish dated search or price acceptance. Ordinary rate retrieval remains unfinished. Current Marriott
-destination and Hyatt entry diagnostics have not established a working automated
-booking flow; missing controls alone do not justify another login or password attempt.
+That report does not establish dated search or price acceptance. Marriott039 later acknowledged a native submit; its developer result observation rejected a changing document, while a later same-tab read found named nightly rates for website-default dates. Hotels040 implements the ordinary requested-date public cash slice above, but its fresh ordinary consumer failed destination selection and returned no prices. Hotels041 applied the bounded public autocomplete correction but its ordinary search timed out with no prices. Hotels042 adds truthful public-search errors and finite failure-stage evidence under revision3.16-marriott-public-price-r4; the fresh042 ordinary run returned `SITE_CHANGED` at `select-execution` with no prices. Hyatt ordinary rate retrieval remains unfinished; a fresh042 reader did capture the destination, check-in, checkout and Find Hotels controls from a normally opened page. That is public form evidence, not dated pricing. Diagnostic reads do not establish a booking flow; missing controls alone do not justify another login or password attempt.
 
 For an explicitly requested developer investigation, use the documented
 [hotel observation tools](../../scripts/hotel-observation/README.md), including the
@@ -275,7 +318,7 @@ eligible public document choices before declared catalog/form candidates, with
 a relation-free pre-fill baseline and deduplication. Empty candidates remain
 inconclusive. The native-search investigation follows
 [Marriott native search](../../docs/plans/marriott-native-search.md) revision
-3.15-marriott-native-search-r9 (Hotels0.1.39, independent capability5), using one
+3.15-marriott-native-search-r9 (independent capability5; shared Hotels0.1.40 settling correction in the public-price spec), using one
 exact public option and website defaults. Select-mode waits for that exact option
 within its existing catalog deadline; unresolved selection reports a finite
 `selectionReason` (`no-option`, `ambiguous`, `option-unusable` or `post-click`).
@@ -292,10 +335,16 @@ for the same fixed public actions and leaves it open, with `inspection: existing
 It performs no browser/window/listener mutations or replacement navigation; there
 is no active-tab default or automatic foreground fallback. A visible test page
 requires the user's go-ahead under their quiet-browser preference.
+For Hyatt developer investigation, the entry reader also accepts an explicit
+`--tab-id` under [Hyatt existing entry](../../docs/plans/hyatt-existing-entry.md)
+revision r1 (Hotels042, discovery12). It reads the selected public document once
+and leaves that tab untouched. A supplied ID does not establish visibility or
+price availability. Follow the observation documentation; do not substitute this
+reader for ordinary search.
 Ordinary hotel questions continue
 through `npm run hotel --` and its supported-provider responses.
 
-`PRICING_UNAVAILABLE` means rate retrieval is unfinished in this checkout. Report
+`PRICING_UNAVAILABLE` means the supported parser returned no verified prices, including when all semantic cards are rejected. It is not proof of no hotel availability. Report
 that limitation; do not retry authentication or invent rates. `ACCESS_DENIED` is
 a real provider access refusal, and `SITE_CHANGED` indicates an unexpected contract.
 

@@ -1,3 +1,5 @@
+import {validMarriottPublicPriceDiagnostic} from '../../browser-extension/src/hotel/marriott-public-price-protocol.js';
+import {setupMarriottPublicRoute} from './marriott-public-route.js';
 import {parseOccupancy,parsePayments,boundedInteger,expandStays,comparisonTargets,validateCriteria} from './request.js';
 import {compareHotels,comparisonJSON,renderComparison} from './comparison.js';
 import type {SearchCriteria} from './types.js';
@@ -23,7 +25,7 @@ async function main(): Promise<void> {
   const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: {
     rooms:{type:'string'},'room-adults':{type:'string'},'child-ages':{type:'string'},currency:{type:'string'},payments:{type:'string'},'scan-limit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
-    'browser-directory':{type:'string'}, from:{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'},
+    'transport-source':{type:'string'},'transport-profile':{type:'string'},'browser-directory':{type:'string'}, from:{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'},
   }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
@@ -35,16 +37,18 @@ async function main(): Promise<void> {
     console.log('Dates: exact check-in/out OR --arrival-from YYYY-MM-DD --arrival-through YYYY-MM-DD --nights 2 (inclusive, at most 31 stays). --weekdays-only excludes Friday/Saturday nights.');
     console.log('JSON: exact-date search returns one hotel result; flexible-date search and compare return per-provider/per-stay outcomes.');
     console.log('Prices: --currency USD --payments cash,points,cash_points --cash-min AMOUNT --cash-max AMOUNT --points-program "IHG One Rewards" --points-max POINTS. Cash budgets cover all rooms and nights; unknown mandatory fees cannot pass a hard budget. IHG supports native Points & Cash with separate refund rules; additional reward-stay fees remain unverified. Certificates are deferred.');
-    console.log('Coverage: --scan-limit defaults to IHG10/max30, Hilton3/max10 (further bounded by request budget) prices candidates before --limit 3 (max 10) displays eligible hotels; --room-limit 3 bounds displayed room types. Cheapest ranking covers only the priced set. Hilton has live one-room cash/points/Points & Money and one two-room cash example; multiroom rewards and complete fees remain unverified. Marriott pricing remains unfinished.');
+    console.log('Coverage: --scan-limit defaults to IHG10/max30, Hilton3/max10 (further bounded by request budget) prices candidates before --limit 3 (max 10) displays eligible hotels; --room-limit 3 bounds displayed room types. Cheapest ranking covers only the priced set. Hilton has live one-room cash/points/Points & Money and one two-room cash example; multiroom rewards and complete fees remain unverified. Marriott supports requested one-room USD public nightly-from cash; stay totals, identity, audience, points, fees and cancellation remain unverified.');
     console.log('Ordinary Chrome (Hilton): hotel browser setup --source hilton --profile NAME [--browser-directory ABSOLUTE_SAVED_DIRECTORY], then browser open and auth attach. Subsequent auth check/login reuse this configured connection and detect completion automatically.');
+    console.log('Marriott public route: hotel browser setup --source marriott --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE. Reuses an existing installation; no Marriott account attachment or Keychain access.');
     console.log('Migration: hotel profile migrate --source SOURCE --profile NAME [--from ABSOLUTE_LEGACY_ROOT]. Offline saved-tab cleanup: hotel auth prepare --source SOURCE --profile NAME --clear-saved-tabs.');
     console.log('Visible setup: hotel auth login --source SOURCE --profile NAME [--clear-saved-tabs]. Use a retained interactive terminal (TTY); after completing website sign-in, send Enter to that same process for one verification. No authentication polling runs while you type. Clearing saved tabs is explicit and preserves browser login data.');
     return;
   }
+  if((values['transport-source']!==undefined||values['transport-profile']!==undefined)&&positionals.join(' ')!=='browser setup')throw new HotelError('INVALID_INPUT');
   if ([values.headed,values.headless,values.background].filter(Boolean).length>1) throw new HotelError('INVALID_INPUT');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points, native Points & Cash and fee details':id==='hilton'?'ordinary-Chrome one-room cash/points/Points & Money and one two-room cash example verified live; complete fees and multiroom rewards unverified; children unsupported':'authentication adapter installed; rate retrieval unfinished'):'adapter unavailable; credential enrollment supported'}.`); return;
+    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${hotelProviderAvailable(id as HotelSource)?(id==='ihg'?'saved sessions, room-only cash rates, points, native Points & Cash and fee details':id==='hilton'?'ordinary-Chrome one-room cash/points/Points & Money and one two-room cash example verified live; complete fees and multiroom rewards unverified; children unsupported':'ordinary-Chrome one-room USD public nightly-from cash; identity, fees, cancellation and points unverified'):'adapter unavailable; credential enrollment supported'}.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
@@ -83,6 +87,8 @@ async function main(): Promise<void> {
   const command = positionals.join(' ');
   if(values['browser-directory'] && command!=='browser setup')throw new HotelError('INVALID_INPUT');
   if(command==='browser setup'){
+    if(source==='marriott'){if(values['browser-directory'])throw new HotelError('INVALID_INPUT');console.log(await setupMarriottPublicRoute(values.profile,values['transport-source'],values['transport-profile'],sessions));return;}
+    if(values['transport-source']!==undefined||values['transport-profile']!==undefined)throw new HotelError('INVALID_INPUT');
     const result=await setupHotelBrowser(source,values.profile,{browserDirectory:values['browser-directory'],sessions});
     console.log(result.instructionsText+(result.changed?'Extension files are ready; load them or Reload an existing installation.':'Extension files are unchanged.'));return;
   }
@@ -130,6 +136,11 @@ main().catch(error => {
     log = path.join(directory, 'diagnostic.json');
     fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:safe.step, explanation: safe.message, capturedAt: new Date().toISOString()}), {mode: 0o600});
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
-  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
+  let publicSuffix='';
+  if(selectedSource==='marriott'&&safe.step){
+    const tokens=safe.step.match(/(?:^| \| )marriott-public-[a-z-]+:stage=([a-z-]+):elapsedMs=(\d{1,6}):stageElapsedMs=(\d{1,6})$/);
+    if(tokens){const d={stage:tokens[1],elapsedMs:Number(tokens[2]),stageElapsedMs:Number(tokens[3])};if(validMarriottPublicPriceDiagnostic(d))publicSuffix=` Stage: ${d.stage}; elapsed ${(d.elapsedMs/1000).toFixed(1)}s (stage ${(d.stageElapsedMs/1000).toFixed(1)}s).`;}
+  }
+  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });

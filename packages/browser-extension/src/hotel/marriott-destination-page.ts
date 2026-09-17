@@ -1,3 +1,4 @@
+import type {MarriottPublicSelection} from './marriott-public-price-protocol.js';
 import type {MarriottNativeSearchPageResult,MarriottNativeSelectionReason,MarriottNativeSelectionEvidence} from './marriott-native-search-protocol.js';
 import type {MarriottDestinationEvidence,MarriottDestinationPageResult,MarriottDestinationDiagnostic,MarriottDestinationDiagnosticStage,MarriottDestinationDiagnosticReason} from './marriott-destination-protocol.js';
 
@@ -5,9 +6,11 @@ import type {MarriottDestinationEvidence,MarriottDestinationPageResult,MarriottD
 // these local guards intentionally do not depend on module scope.
 export function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number):Promise<MarriottDestinationPageResult>;
 export function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'select'|'submit',optionLabel:string):Promise<MarriottNativeSearchPageResult>;
-export async function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'observe'|'select'|'submit'='observe',optionLabel=''):Promise<any> {
+export function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'public-select'):Promise<MarriottPublicSelection>;
+export async function marriottDestinationPage(destination:string,pinnedHref:string,operationDeadline:number,mode:'observe'|'select'|'submit'|'public-select'='observe',optionLabel=''):Promise<any> {
+ let choices:string[]=[],resolvedLabel:string|null=null,searchText=destination;
  let stage:MarriottDestinationDiagnosticStage='pre-fill-pin';
- const result=(outcome:MarriottDestinationPageResult['outcome']|'selection-verified'|'selection-unverified'|'submission-acknowledged',evidence:MarriottDestinationEvidence|null=null,diagnostic:MarriottDestinationDiagnostic|null=null,selectionReason:MarriottNativeSelectionReason|null=null,selectionEvidence:MarriottNativeSelectionEvidence|null=null):any=>mode==='observe'?{outcome,evidence,diagnostic}:{outcome,diagnostic,selectionReason,selectionEvidence};
+ const result=(outcome:MarriottDestinationPageResult['outcome']|'selection-verified'|'selection-unverified'|'submission-acknowledged',evidence:MarriottDestinationEvidence|null=null,diagnostic:MarriottDestinationDiagnostic|null=null,selectionReason:MarriottNativeSelectionReason|null=null,selectionEvidence:MarriottNativeSelectionEvidence|null=null):any=>mode==='observe'?{outcome,evidence,diagnostic}:mode==='public-select'?{outcome,diagnostic,selectionReason,selectionEvidence,optionLabel:resolvedLabel,choices:outcome==='selection-unverified'||outcome==='selection-verified'?choices:[]}:{outcome,diagnostic,selectionReason,selectionEvidence};
  const unverified=(reason:MarriottNativeSelectionReason,evidence:MarriottNativeSelectionEvidence|null=null)=>result('selection-unverified',null,null,reason,evidence);
  const postClick=(reason:MarriottNativeSelectionEvidence['reason'],acceptedDestination:string|null=null)=>unverified('post-click',{reason,acceptedDestination});
  const changed=(reason:MarriottDestinationDiagnosticReason)=>result('site-changed',null,{stage,reason});
@@ -278,7 +281,8 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
  }
  try{
   let guard=pinReason();if(guard)return changed(guard);
-  if(!['observe','select','submit'].includes(mode)||!safe(destination,120)||mode!=='observe'&&!safe(optionLabel,160)||!Number.isSafeInteger(operationDeadline)||Date.now()>=operationDeadline)return changed('invalid-input');
+  if(!['observe','select','submit','public-select'].includes(mode)||!safe(destination,120)||['select','submit'].includes(mode)&&!safe(optionLabel,160)||!Number.isSafeInteger(operationDeadline)||Date.now()>=operationDeadline)return changed('invalid-input');
+  if(mode==='public-select'){const first=destination.split(',')[0]!.trim();if(safe(first,120))searchText=first;}
   if(mode==='submit'){
    stage='catalog-read';const readinessDeadline=Math.min(operationDeadline,Date.now()+2000);
    const normalize=(value:string)=>value.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
@@ -350,7 +354,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    const current=scan();if(current.refusal)return result(current.refusal);
    const selected=selectInput(current);if(selected.input!==input)return changed(selected.reason??'input-changed');
   }
-  stage='fill';setter.call(input,destination);
+  stage='fill';setter.call(input,searchText);
   stage='input-event';input.dispatchEvent(new Event('input',{bubbles:true}));guard=pinReason();if(guard)return changed(guard);
   const deadline=Math.min(operationDeadline,Date.now()+10000);
   stage='catalog-read';
@@ -372,15 +376,20 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    if((attr(input,'type')??'text').toLowerCase()!=='text'||attr(input,'name')!=='input-text-Destination')return changed('input-changed');
    if(input.matches(':disabled')||input.hasAttribute('readonly')||attr(input,'aria-disabled')==='true')return changed('input-disabled');
    const evidence=inspect(current,input,before);
+   if(mode==='public-select'){if(evidence.catalogCount>1){choices=[];resolvedLabel=null;}else if(evidence.catalogCount===1&&evidence.options.length)choices=[...new Set(evidence.options.map(row=>row.label))];}
    guard=pinReason();if(guard)return changed(guard);
-   if(mode==='select'&&Date.now()>=deadline)return unverified(evidence.catalogCount>1?'ambiguous':'no-option');
+   if(mode!=='observe'&&Date.now()>=deadline)return unverified(evidence.catalogCount>1?'ambiguous':'no-option');
    if(evidence.options.length){
     if(mode==='observe')return result('catalog',evidence);
     // Freshly reacquire the declared catalog and option from this very document.
     const fresh=scan();if(fresh.refusal)return result(fresh.refusal);
     const selectedInput=selectInput(fresh);if(selectedInput.input!==input)return changed(selectedInput.reason??'input-changed');
     const freshEvidence=inspect(fresh,input,before);
-    const options=freshEvidence.options.filter(row=>row.label===optionLabel);
+    const place=(value:string)=>value.normalize('NFKC').replace(/(?:,|\s)\s*(?:United States|USA|US)\s*$/i,', USA').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
+    const options=freshEvidence.options.filter(row=>mode==='public-select'?place(row.label)===place(destination):row.label===optionLabel);
+    if(mode==='public-select'){if(freshEvidence.catalogCount>1){choices=[];resolvedLabel=null;}else if(options.length)choices=[...new Set(options.map(row=>row.label))];else if(freshEvidence.catalogCount===1&&freshEvidence.options.length)choices=[...new Set(freshEvidence.options.map(row=>row.label))];}
+    if(mode==='public-select'&&options.length>1&&choices.length===1){choices=[];resolvedLabel=null;}
+    if(mode==='public-select'&&options.length===1){optionLabel=options[0]!.label;resolvedLabel=optionLabel;}
     if(freshEvidence.catalogCount>1||options.length>1)return unverified('ambiguous');
     if(options.length===0){
      if(Date.now()>=deadline)return unverified('no-option');
@@ -411,7 +420,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
      if(!getter)return changed('setter-unavailable');
      const value=getter.call(accepted.input) as string;
      const afterEvidence=inspect(after,accepted.input,null);
-     const dismissalRequired=normalize(destination)===normalizedLabel;
+     const dismissalRequired=normalize(searchText)===normalizedLabel;
      if(dismissalRequired&&(afterEvidence.catalogCount>1||afterEvidence.relationships.some(row=>['excluded','malformed','mismatched'].includes(row.status))))return postClick('catalog-invalid');
      // A detached old catalog is not dismissal if the current declared catalog
      // was remounted and remains visible. Reacquire it through fresh relations.

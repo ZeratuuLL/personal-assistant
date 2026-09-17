@@ -8,7 +8,7 @@ export const discoveryLimit=24*1024;
 export const discoverySources=['marriott','hyatt'] as const;
 export type HotelDiscoverySource=typeof discoverySources[number];
 // Implementation revision includes the fixed entry, independent of evidence schema v2.
-export const discoveryRevision=11;
+export const discoveryRevision=12;
 export const discoveryEntries={marriott:'https://www.marriott.com/',hyatt:'https://www.hyatt.com/'} as const;
 export const discoveryPhases=['initialization','entry-navigation','entry-document','inspection','activation','cleanup','completed'] as const;
 export type HotelDiscoveryPhase=typeof discoveryPhases[number];
@@ -27,7 +27,7 @@ const privateProse=/(?:api[\s_-]?key|token|secret|authorization)\s*[:=]|(?:acces
 const publicFrameLabel=(value:unknown)=>value===null||safeText(value,128)&&!frameAccountText.test(value);
 export function validDiscoveryRequest(value:unknown):value is HotelDiscoveryRequest {
  const existing=!!value&&typeof value==='object'&&'step' in value&&value.step==='existing-entry';
- return exactKeys(value,['source','profile','action','step',...(existing?['tabId']:[])])&&discoverySources.includes(value.source as HotelDiscoverySource)&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&value.action===discoveryAction&&(value.step==='entry'||value.source==='hyatt'&&value.step==='entry-activation-check'||existing&&value.source==='marriott'&&Number.isSafeInteger(value.tabId)&&Number(value.tabId)>0&&Number(value.tabId)<=2147483647);
+ return exactKeys(value,['source','profile','action','step',...(existing?['tabId']:[])])&&discoverySources.includes(value.source as HotelDiscoverySource)&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&value.action===discoveryAction&&(value.step==='entry'||value.source==='hyatt'&&value.step==='entry-activation-check'||existing&&Number.isSafeInteger(value.tabId)&&Number(value.tabId)>0&&Number(value.tabId)<=2147483647);
 }
 function validDiscoveryLayout(value:unknown):value is HotelEntryLayout {
  if(!exactKeys(value,['totalElements','nativeControls','visibleNativeControls','authExcludedControls','openShadowHosts','frames'])||Object.values(value).some(count=>!Number.isSafeInteger(count)||Number(count)<0||Number(count)>24000))return false;
@@ -94,7 +94,7 @@ export function validDiscoveryResult(value:unknown):value is HotelDiscoveryResul
  const compared=!!value&&typeof value==='object'&&Object.hasOwn(value,'comparison');
  const inspected=!!value&&typeof value==='object'&&Object.hasOwn(value,'inspection');
  if(!exactKeys(value,['kind','source','profile','context','observedAt','outcome','phase','evidence',...(compared?['comparison']:[]),...(inspected?['inspection']:[])])||value.kind!==discoveryKind||!discoverySources.includes(value.source as HotelDiscoverySource)||typeof value.profile!=='string'||!/^[a-z0-9_-]{1,32}$/.test(value.profile)||value.context!=='unverified-browser'||!Number.isSafeInteger(value.observedAt)||Number(value.observedAt)<=0||!discoveryPhases.includes(value.phase as HotelDiscoveryPhase)||![...hotelFailures,'ready','entry-unrecognized','challenge','rate-limited','activation-unavailable'].includes(value.outcome as HotelDiscoveryOutcome)||discoveryBytes(value)>discoveryLimit)return false;
- if(inspected&&(compared||value.inspection!=='existing-tab'||value.source!=='marriott'||!['initialization','entry-document','inspection','completed'].includes(String(value.phase))||value.outcome==='cleanup-failed'||value.outcome==='activation-unavailable'||value.evidence!==null&&discoveryBytes(value.evidence)>23*1024))return false;
+ if(inspected&&(compared||value.inspection!=='existing-tab'||!['initialization','entry-document','inspection','completed'].includes(String(value.phase))||value.outcome==='cleanup-failed'||value.outcome==='activation-unavailable'||value.evidence!==null&&discoveryBytes(value.evidence)>23*1024))return false;
  if(compared){
   if(value.source!=='hyatt')return false;
   if(value.evidence!==null){if(!['ready','entry-unrecognized'].includes(String(value.outcome))||!validActivationComparison(value.comparison)||!validDiscoveryEvidence(value.evidence,'hyatt')||value.evidence.layout===undefined||discoveryBytes(value.evidence)>23*1024)return false;}
