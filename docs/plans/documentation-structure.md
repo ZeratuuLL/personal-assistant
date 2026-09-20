@@ -40,8 +40,8 @@ Check the deletion inventory against remaining operational references, verify al
 remaining tracked Markdown links/anchors and references to deleted paths, confirm
 the four principles, three README links, and identical assistant entry files.
 Check whitespace and confirm no executable behavior changes. Obtain the other
-provider's review against D7 before submission. No PR is being filed; runtime
-tests and new provider acceptance are outside this documentation-only change.
+provider's review of the actual PR before final submission. Runtime tests and new
+provider acceptance are outside this documentation-only change.
 
 ## Live CLI verification
 

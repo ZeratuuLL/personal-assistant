@@ -149,8 +149,9 @@ The local host is shared with the frozen United selected-tab compatibility wrapp
 The two modes retain distinct identities and result contracts.
 
 Run `npm run check`, `npm run build`, and `npm test`. Package tests also run with
-`node --import tsx --test packages/browser-extension/test/*.test.ts`. Opt-in
-headless Chrome fixtures use `FLIGHT_BROWSER_TEST=1` with matching Playwright
+`node --import tsx --test packages/browser-extension/test/*.test.ts`. Source browser
+regressions run with `npm run test:united-search` and `npm run test:delta-search`.
+Other opt-in headless Chrome fixtures use `FLIGHT_BROWSER_TEST=1` with matching Playwright
 Chromium installed, or `FLIGHT_TEST_CHROME` pointing to Chrome for Testing; the
 fixture never uses a real profile. Live ordinary Chrome
 acceptance additionally needs the user's installation and a fresh consumer agent.

@@ -26,7 +26,8 @@ Copyable commands: [development CLI reference](development-cli.md).
    realistic user task description: no steps, implementation context, or hints
    about tools or skills. It must discover and complete the task independently
    against real behavior. Record the result, fix failures, and retest before
-   filing a PR. Mocked or blocked tasks do not count as passing E2E.
+   filing a PR. A clear login-required response validates fallback; after human
+   login, repeat the same task. Mocked, blocked, or unfinished tasks do not pass.
 
 ## Writing
 
