@@ -1,14 +1,17 @@
 # Documentation structure
 
-Revision: D7. Status: PR filed and post-PR review passed.
+Revision: D8. Status: authentication guidance implemented and jointly aligned;
+submission pending.
 
 ## Objective and scope
 
 Keep the repository documentation small and useful. README links to capabilities,
 development practices, and reusable lessons; assistant entry files stay brief.
-The user now requests deletion of documents devoted to how individual abilities
-were implemented. Earlier revisions retained those histories; D7 removes them.
-This changes documentation, not assistant behavior, credentials, or test programs.
+The user requested deletion of documents devoted to how individual abilities
+were implemented. Earlier revisions retained those histories; D7 removed them.
+D8 documents how Codex should distinguish context-dependent Claude authentication
+from an expired login or a usage limit. This changes documentation, not assistant
+behavior, credentials, or test programs.
 
 ## Intended result
 
@@ -62,6 +65,14 @@ Astra/medium; Claude confirmed Fable 5.1 and permission modes but did not expose
 applied effort. Raw evidence and session IDs remain outside Git. These are CLI
 smoke tests, not acceptance of assistant capabilities or permission-boundary tests.
 
+On 2026-09-20, the same Claude Code 2.1.270 installation reported no usable login
+and failed a one-turn request inside the restricted Codex subprocess, then reported
+the existing `claude.ai` login and completed the identical request with approved
+host execution. No login occurred between attempts. The guide now requires a
+same-context authentication preflight, preserves session identity for failed
+resumes, separates login, expiry, and rate-limit recovery, and forbids credential
+copying, authentication substitution, and sandbox bypass as automatic workarounds.
+
 ## Review record
 
 D6 credential clarification and the D5 CLI guide/evidence passed Claude Code Fable
@@ -80,3 +91,12 @@ head: a stale pre-PR sentence, two undocumented browser regression commands, and
 the missing login-required E2E nuance. All were fixed in `c15f607`; the same
 reviewer verified the delta and returned PASS with no new findings. No blockers
 remain. This metadata-only record follows the reviewed head.
+
+For D8, Codex reproduced both `claude auth status` and a real `claude -p` request
+in restricted and approved host contexts. Claude Code Fable/xhigh first returned
+NOT ALIGNED because the draft omitted expiry/rate-limit distinctions and several
+unsafe workarounds. Codex revised the actual diff; the same Claude session then
+returned ALIGN, confirmed the shell preflight and session-continuity behavior,
+and found no blockers. Its two final clarity suggestions were applied: make every
+prohibited workaround unambiguously negated and keep the mode-change verification
+paragraph adjacent to its table.
