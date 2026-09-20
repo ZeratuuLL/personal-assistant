@@ -3,8 +3,7 @@
 `bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
 from a departure, or recommend a checked driving departure for an arrival deadline.
 It reports actual route distance and approximate straight-line distance separately.
-No browser is needed for routing. The reference contract is
-[plan/spec D2](plans/route-planning.md); live acceptance status is recorded there.
+No browser is needed for routing.
 
 ## Setup
 
@@ -166,5 +165,4 @@ bin/route-plan --help
 
 Automated provider fixtures test failure and timing semantics; they are not live
 provider acceptance. A fresh agent must use this documented interface with a real
-key and a realistic trip before retrieval is declared complete. See the reference
-spec for the current live-acceptance record.
+key and a realistic trip before retrieval is declared complete.

@@ -112,9 +112,8 @@ repeated commands need no Reload. The packaged local update page supports remote
 maintenance activation; this was verified live for 0.5.0 → 0.6.0 without a desktop
 click or new permissions. It is not an automatic step in setup. Maintenance must
 claim the existing connection port, use the fixed own-extension reload page with
-the packaged version, and verify the current capability handshake; see D5-R2 in
-[the authentication spec](../../docs/authentication-design.md). Do not delete connection state to repair an
-error or create a different profile silently.
+the packaged version, and verify the current capability handshake. Do not delete
+connection state to repair an error or create a different profile silently.
 
 ## Another device and private storage
 
@@ -150,15 +149,15 @@ The local host is shared with the frozen United selected-tab compatibility wrapp
 The two modes retain distinct identities and result contracts.
 
 Run `npm run check`, `npm run build`, and `npm test`. Package tests also run with
-`node --import tsx --test packages/browser-extension/test/*.test.ts`. Opt-in
-headless Chrome fixtures use `FLIGHT_BROWSER_TEST=1` with matching Playwright
+`node --import tsx --test packages/browser-extension/test/*.test.ts`. Source browser
+regressions run with `npm run test:united-search` and `npm run test:delta-search`.
+Other opt-in headless Chrome fixtures use `FLIGHT_BROWSER_TEST=1` with matching Playwright
 Chromium installed, or `FLIGHT_TEST_CHROME` pointing to Chrome for Testing; the
 fixture never uses a real profile. Live ordinary Chrome
 acceptance additionally needs the user's installation and a fresh consumer agent.
 Fixture success is never a substitute for live account/search acceptance.
 
-Specification: [G2-B](../../docs/plans/browser-extension-package.md).
-Authorization probe: [G3-A0-r1](../../docs/plans/browser-extension-session.md).
+The revision labels below identify historical implementation changes.
 
 D4-R1 account operations are packaged in extension version 0.6.0. They use usable
 committed documents rather than waiting for every page resource, and pin each
@@ -267,7 +266,7 @@ United search (D15-R1a, extension 0.6.10) uses the same account connection and
 background owned tab. It supports one-adult cash round trips, precise native fare
 products, named-outbound returns, local filters and account-bound cache reuse. See
 [the flight skill](../../skills/flight-search/SKILL.md) for the ordinary interface and
-[the repository README](../../README.md) for the documented synthetic consumer task.
+[development practices](../../docs/development.md#principles) for E2E acceptance requirements.
 Packaged tests and anonymous DOM contracts passed; live authenticated acceptance
 is pending. No new login or extension installation is required per account alias.
 
@@ -276,6 +275,7 @@ recovery and cache. It supports one-adult cash round trips, nine exact Main/Comf
 First experience products and named-outbound returns. Initial prices are starting
 round-trip USD totals per person; return prices are full trip totals. Delta's
 trip-wide experience warning is mandatory. Public scope rejects unsupported queries
-before authentication. See the flight skill for inputs and the repository README
-for the synthetic consumer task. Packaged tests, anonymous DOM reads and fresh
+before authentication. See the flight skill for inputs and
+[development practices](../../docs/development.md#principles)
+for E2E acceptance requirements. Packaged tests, anonymous DOM reads and fresh
 consumer acceptance passed; live bound-account acceptance is still pending.

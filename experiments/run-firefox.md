@@ -32,7 +32,7 @@ launcher. A nonzero exit indicates an incomplete experiment or failed isolation;
 a recorded public HTTP response does not imply successful search or login.
 
 Public probes use truthful Firefox identity, read-only page access, and a
-45-second limit per source. Do not repeatedly retry a challenge. The initial and
-final observations and their limitations are in [RESULTS-firefox.md](RESULTS-firefox.md).
+45-second limit per source. Do not repeatedly retry a challenge. Historical
+observations remain in Git; assess each run from its own results.
 Real credential/session state, runtime downloads, generated configuration, and
 local process/session records must never be committed with this experiment.

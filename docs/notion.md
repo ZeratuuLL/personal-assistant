@@ -135,5 +135,3 @@ this limit is a post-parse limit, not a streaming memory guarantee. Requests hav
 a 420-second overall deadline (120 seconds with `--no-login`), a five-minute consent
 window, and bounded discovery/arguments. Provider async work may continue
 after the command ends; consult its returned task ID/status without resubmitting.
-
-[N4 reference specification and acceptance evidence](plans/notion-support.md).
