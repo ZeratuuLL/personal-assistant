@@ -1,8 +1,10 @@
 # Development CLI reference
 
 Commands for the four [development principles](development.md#principles).
-Run from the intended checkout. Live-tested on 2026-09-19 with Codex 0.153.4 and Claude Code 2.1.270;
-recheck `codex exec --help`, `codex exec resume --help`, and `claude --help` after upgrades.
+Run from the intended checkout. Start and resume were live-tested on 2026-09-19,
+and context-dependent Claude authentication on 2026-09-20, with Codex 0.153.4
+and Claude Code 2.1.270. Recheck `codex exec --help`, `codex exec resume --help`,
+and `claude --help` after upgrades.
 
 ## Branch or worktree
 
@@ -99,6 +101,53 @@ retaining its conversation. Keep repository implementation in the main session.
 All ten live turns passed; see the [verification record](plans/documentation-structure.md#live-cli-verification).
 Codex reported Astra/medium; Claude reported Fable 5.1, but did not expose applied
 effort separately from the requested `xhigh`.
+
+### Claude authentication from Codex
+
+Claude's saved `claude.ai` login can be readable on the host but not inside a
+restricted Codex subprocess. The same `claude auth status` returned
+`loggedIn: false` in the sandbox and `loggedIn: true` with host access, with no
+login between. Claude documents Keychain as its macOS credential store, but this
+test did not establish which resource was inaccessible. Do not claim a more
+specific root cause without separate evidence.
+
+Before each Claude start or resume from Codex, run the check with the same outer
+execution access intended for the Claude command:
+
+```bash
+claude auth status > "$dev_run_dir/claude-auth.json"
+auth_exit=$?
+jq '{loggedIn, authMethod, configDirectory}' "$dev_run_dir/claude-auth.json"
+printf 'exit=%s\n' "$auth_exit"
+```
+
+Keep that raw file private and outside Git: successful output can include account
+and organization metadata. If a restricted check exits 1 with `loggedIn: false`,
+request the same read-only check through Codex's approval flow for host execution.
+If it then reports the expected login and the same `configDirectory`, run the
+intended Claude command through the same approval flow. A different
+`configDirectory` indicates a separate environment/configuration issue.
+
+Judge a run by its exit code and final `is_error`, `terminal_reason`, and `result`.
+`subtype: "success"` only means a structured result was emitted, and
+`apiKeySource: "none"` is normal for subscription authentication.
+
+- `Not logged in · Please run /login`: the process could not use the saved login.
+  Retry a failed resume with the exact session ID and prompt through approved host
+  execution. After a failed start, start again with host access and save the new ID.
+- `Login expired · Please run /login`, or a host-access status that is also logged
+  out: the human logs in interactively on the host. `/login` is unavailable under
+  `claude -p`.
+- Usage-limit or rate-limit messages, including `Request rejected (429)`: wait for
+  the stated reset or retry period. Do not escalate access or re-authenticate.
+
+Claude's `--permission-mode` governs Claude's own tools; it cannot lift the outer
+Codex sandbox. Do not work around this boundary by introducing
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or `CLAUDE_CODE_OAUTH_TOKEN`; running
+`claude setup-token`, login, or logout from the subprocess; copying credentials or
+configuration; using `--bare`, which skips the saved subscription login; or using
+`--dangerously-bypass-approvals-and-sandbox`. Any authentication-method change is
+a user decision, not an automatic recovery step.
 
 ## Fresh E2E task
 
