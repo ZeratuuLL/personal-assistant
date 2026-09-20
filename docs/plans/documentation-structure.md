@@ -1,6 +1,6 @@
 # Documentation structure
 
-Revision: D7. Status: cleanup verified and reviewed; staged for submission.
+Revision: D7. Status: PR filed; post-PR review pending.
 
 ## Objective and scope
 
@@ -71,4 +71,7 @@ remain, and whitespace checks pass. Only one source comment changed; executable
 content is unchanged. Claude Code Fable reviewed D7 against base `7923bad`: PASS,
 no blockers. Its two suggestions were applied: identify historical extension
 revision labels and preserve the instruction against copying authenticated browser
-profiles between devices. No PR has been filed.
+profiles between devices.
+
+PR: [#11 — Restructure repository documentation](https://github.com/ZeratuuLL/personal-assistant/pull/11).
+Post-PR review of the pushed commit is pending.
