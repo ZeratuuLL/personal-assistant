@@ -1,7 +1,6 @@
 # Documentation structure
 
-Revision: D8. Status: authentication guidance implemented and jointly aligned;
-submission pending.
+Revision: D8. Status: PR filed and post-PR review passed.
 
 ## Objective and scope
 
@@ -100,3 +99,10 @@ returned ALIGN, confirmed the shell preflight and session-continuity behavior,
 and found no blockers. Its two final clarity suggestions were applied: make every
 prohibited workaround unambiguously negated and keep the mode-change verification
 paragraph adjacent to its table.
+
+PR: [#13 — Document Claude authentication from Codex](https://github.com/ZeratuuLL/personal-assistant/pull/13).
+Claude Code Fable/xhigh reviewed head `ec38fa3` against `main` at `5d8fd15` and
+D8: APPROVE, no blocking findings. It verified the preflight, message-to-action
+mapping, session continuity, safety boundary, links, placement, and reproduction
+record, and confirmed that GitHub reports the PR mergeable. This metadata-only
+record follows the reviewed head.
