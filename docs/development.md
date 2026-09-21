@@ -10,7 +10,8 @@ Copyable commands: [development CLI reference](development-cli.md).
 1. Locate the repository root and read its `AGENTS.md` or `CLAUDE.md` entry file.
 2. Read this document and [lessons learned](lessons-learned.md).
 3. Read the authoritative documents for the files being changed, including any
-   applicable local instructions and active plan.
+   applicable local instructions and, when present, the temporary plan in `.dev/`
+   or the active pull request.
 4. Surface contradictions instead of resolving them according to whichever file
    was read last. Repository guidance cannot override higher-priority instructions.
 
@@ -99,9 +100,8 @@ changes update an existing owner and do not create a plan for ceremony.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and private storage
-outside Git. Identify exact plan text during discussion by a blob or commit hash,
-or by a private content digest before it is committed; never add revision ledgers
-or debate chronology to the plan.
+outside Git. Identify exact plan text during discussion by a private content digest;
+never add revision ledgers or debate chronology to the plan.
 
 Before work completes or is abandoned, merge enduring requirements and rationale
 into their owners, generalize reusable lessons, and delete the temporary plan.
