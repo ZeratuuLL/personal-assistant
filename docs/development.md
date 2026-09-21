@@ -77,7 +77,7 @@ history.
 | Detailed setup, storage, recovery, and public utility contracts | One designated integration or storage guide |
 | Component architecture, interfaces, maintenance invariants, build, and verification | Component README; implementation-local rationale beside code |
 | Executable expectations and curated regression input | Tests and fixtures beside their consumers |
-| Current complex-work requirements and plan | One active `docs/plans/<topic>.md` on the work branch |
+| Temporary plans, handoffs, and work inventories | Ignored `.dev/` or private storage outside the checkout |
 | Generalized historical learning | `docs/lessons-learned.md` only |
 | Exploration, cross-agent discussion, session metadata, and raw review evidence | Provider sessions and private storage outside Git |
 | Review findings, disposition, reviewed commit, and final verdict | Pull request |
@@ -92,11 +92,10 @@ observation.
 
 ## Active work and evidence
 
-Complex work uses one branch-tracked `docs/plans/<topic>.md` as both plan and spec
-once a design is ready for implementation. It contains only the current objective,
-scope and non-goals, chosen design and rationale, acceptance criteria,
-verification, and unresolved decisions. Small changes update an existing owner and
-do not create a plan for ceremony.
+Complex work may use one ignored `.dev/<topic>.md` as both plan and temporary spec.
+It contains only the current objective, scope and non-goals, chosen design and
+rationale, acceptance criteria, verification, and unresolved decisions. Small
+changes update an existing owner and do not create a plan for ceremony.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and private storage
@@ -105,17 +104,19 @@ or by a private content digest before it is committed; never add revision ledger
 or debate chronology to the plan.
 
 Before work completes or is abandoned, merge enduring requirements and rationale
-into their owners, generalize reusable lessons, and delete the plan. A plan may
-remain on `main` only for explicitly justified active multi-PR work. Review
-findings and verdicts live in the pull request and identify the reviewed commit.
+into their owners, generalize reusable lessons, and delete the temporary plan.
+Active coordination that must survive another checkout or device belongs in the
+pull request or another task-tracking system, not in a tracked development file.
+Review findings and verdicts live in the pull request and identify the reviewed
+commit.
 
 ## Writing and retained artifacts
 
-Tracked documents describe current behavior, current requirements, active work,
-and the rationale needed to maintain them. Git and pull requests retain change and
-review chronology. Do not append revision histories, comparison logs, completed
-review blocks, PR chronology, benchmark anecdotes, or changelogs. Remove completed
-plans and implementation narratives once their durable content is incorporated.
+Tracked documents describe current behavior, current requirements, and the
+rationale needed to maintain them. Git and pull requests retain change and review
+chronology. Do not append revision histories, comparison logs, completed review
+blocks, PR chronology, benchmark anecdotes, changelogs, or temporary development
+plans. Remove implementation narratives once their durable content is incorporated.
 `lessons-learned.md` is the only historical learning document, and it expresses
 reusable guidance rather than task logs.
 

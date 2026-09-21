@@ -32,9 +32,9 @@ Write `brief.md` in that directory before running a session:
 
 - **Complex planning/investigation:** state the objective, constraints, and
   relevant code; request planning only, with no implementation. The main session
-  keeps one current plan under `docs/plans/` and passes its exact text, identified
-  by a blob or commit hash or by a private content digest before commit, with the
-  other agent's critique in `feedback.md`. Repeat the discussion until both align.
+  keeps one current plan under ignored `.dev/` and passes its exact text, identified
+  by a private content digest, with the other agent's critique in `feedback.md`.
+  Repeat the discussion until both align.
 - **Review before submission:** identify the actual diff, base/head, reference
   spec or plan when applicable, and verification results. Request findings and
   an explicit verdict, without implementation. Use the other provider in a
