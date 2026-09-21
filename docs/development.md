@@ -57,7 +57,9 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    hints. It must discover the applicable instructions and complete the task
    against real behavior. For documentation architecture, the task must discover
    the correct reading path and make and verify a bounded edit. Mocked, blocked,
-   skipped, or unfinished work does not pass.
+   skipped, or unfinished work does not pass. A clear login-required result
+   validates the fallback boundary but is not task completion; after human login,
+   repeat the same fresh task.
 
 ## Information ownership
 
@@ -94,9 +96,10 @@ observation.
 ## Active work and evidence
 
 Complex work may use one ignored `.dev/<topic>.md` as both plan and temporary spec.
-It contains only the current objective, scope and non-goals, chosen design and
-rationale, acceptance criteria, verification, and unresolved decisions. Small
-changes update an existing owner and do not create a plan for ceremony.
+It captures the current objective, scope and non-goals, chosen design and
+rationale, acceptance criteria, verification, unresolved decisions, and other
+coordination required by the applicable collaboration policy. Small changes update
+an existing owner and do not create a plan for ceremony.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and private storage
