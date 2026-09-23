@@ -10,7 +10,7 @@ Copyable commands: [development CLI reference](development-cli.md).
 1. Locate the repository root and read its `AGENTS.md` or `CLAUDE.md` entry file.
 2. Read this document and [lessons learned](lessons-learned.md).
 3. Read the authoritative documents for the files being changed, including any
-   applicable local instructions and, when present, the temporary plan in `.dev/`
+   applicable local instructions and, when present, temporary plans in `.dev/`
    or the active pull request.
 4. Surface contradictions instead of resolving them according to whichever file
    was read last. Repository guidance cannot override higher-priority instructions.
@@ -57,9 +57,10 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    hints. It must discover the applicable instructions and complete the task
    against real behavior. For documentation architecture, the task must discover
    the correct reading path and make and verify a bounded edit. Mocked, blocked,
-   skipped, or unfinished work does not pass. A clear login-required result
-   validates the fallback boundary but is not task completion; after human login,
-   repeat the same fresh task.
+   skipped, or unfinished work does not pass. Fix failures and repeat the task with
+   another fresh agent before filing the PR. A clear login-required result validates
+   the fallback boundary but is not task completion; after human login, repeat the
+   same fresh task.
 
 ## Information ownership
 
@@ -76,7 +77,7 @@ history.
 | Copyable development commands | `docs/development-cli.md` |
 | Cross-integration design principles | `docs/skill-design.md` |
 | Task execution, authorization, preferences, and task-time limits | `skills/<capability>/SKILL.md` and its references |
-| Concise capability and provider overview | `docs/capabilities.md`, linking to canonical skills |
+| Concise capability and provider overview | `docs/capabilities.md` |
 | Detailed setup, storage, recovery, and public utility contracts | One designated integration or storage guide |
 | Component architecture, interfaces, maintenance invariants, build, and verification | Component README; implementation-local rationale beside code |
 | Executable expectations and curated regression input | Tests and fixtures beside their consumers |
@@ -95,16 +96,16 @@ observation.
 
 ## Active work and evidence
 
-Complex work may use one ignored `.dev/<topic>.md` as both plan and temporary spec.
-It captures the current objective, scope and non-goals, chosen design and
-rationale, acceptance criteria, verification, unresolved decisions, and other
-coordination required by the applicable collaboration policy. Small changes update
-an existing owner and do not create a plan for ceremony.
+Complex work may use an ignored `.dev/` document as both plan and temporary spec.
+It captures the current objective, scope and non-goals, chosen design and rationale,
+acceptance criteria, verification, unresolved decisions, and other coordination
+required by the applicable collaboration policy. Small changes update an existing
+owner and do not create a plan for ceremony.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and private storage
-outside Git. Identify exact plan text during discussion by a private content digest;
-never add revision ledgers or debate chronology to the plan.
+outside Git. Identify exact plan text during discussion by a digest of the private
+plan; never add revision ledgers or debate chronology to the plan.
 
 Before work completes or is abandoned, merge enduring requirements and rationale
 into their owners, generalize reusable lessons, and delete the temporary plan.
