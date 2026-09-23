@@ -18,6 +18,13 @@ and plan departures around your schedule and preferences.
 
 - Google Maps
 
+## Place information
+
+Retrieve opening hours, aggregate ratings, attributed reviews, and website links
+for precisely identified places without scraping or persistent caching.
+
+- Google Maps
+
 ## Email
 
 Search, read, and summarize email conversations, find messages by date or sender,
