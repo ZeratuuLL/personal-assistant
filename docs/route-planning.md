@@ -21,6 +21,9 @@ A [Maps Demo Key](https://developers.google.com/maps/demo-key) can be useful for
 prototyping without billing, but its API/feature limits must be checked separately;
 do not assume it supports Places queries or all traffic/transit features.
 
+The same enrolled key is also used by [`bin/place-info`](place-info.md), which
+requires Places API (New) and retrieves higher-tier fields only when requested.
+
 Enroll the key locally on macOS:
 
 ```bash
