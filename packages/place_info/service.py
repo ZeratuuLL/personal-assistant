@@ -69,5 +69,7 @@ def get_place(request, client):
                 "ordering": "Google relevance; at most five reviews; not a complete archive."}
     except RouteError as error:
         result.update(error.as_dict())
+        for group in request.include:
+            result["groups"][group] = {"status": "error", "reason": error.code}
     result["request_accounting"] = client.budget.summary()
     return result

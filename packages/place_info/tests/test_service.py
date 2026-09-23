@@ -83,7 +83,19 @@ class ServiceTests(unittest.TestCase):
         client = self.client(lambda _: httpx.Response(404, json={}))
         result = get_place(parse_request(place_id="missing", include=["hours"], json_output=True), client)
         self.assertEqual("not_found", result["status"])
+        self.assertEqual({"status": "error", "reason": "not_found"}, result["groups"]["hours"])
+        self.assertEqual("not_requested", result["groups"]["rating"]["status"])
         self.assertEqual(1, len(self.requests))
+
+    def test_provider_failure_marks_only_requested_groups_as_error(self):
+        client = self.client(lambda _: httpx.Response(429, json={}))
+        request = parse_request(place_id="place1", include=["hours", "rating"], json_output=True)
+        result = get_place(request, client)
+        self.assertEqual("quota_exceeded", result["status"])
+        self.assertEqual({"status": "error", "reason": "quota_exceeded"}, result["groups"]["hours"])
+        self.assertEqual({"status": "error", "reason": "quota_exceeded"}, result["groups"]["rating"])
+        self.assertEqual("not_requested", result["groups"]["reviews"]["status"])
+        self.assertEqual("not_requested", result["groups"]["website"]["status"])
 
     def test_details_400_preserves_known_invalid_key_reason(self):
         payload = {"error": {"details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}

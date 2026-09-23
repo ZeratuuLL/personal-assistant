@@ -21,7 +21,13 @@ def render(result):
         lines.append(clean(result["message"]))
     for row in result.get("candidates", []):
         lines.append(f'Candidate: {clean(row.get("label", ""))} | place_id: {clean(row.get("place_id", ""))}')
-    groups = result.get("groups", {})
+        for attribution in row.get("attributions", []):
+            lines.append("  Additional attribution: " + clean(attribution.get("provider", "")) +
+                         (" " + clean(attribution["uri"], 4096) if attribution.get("uri") else ""))
+    groups = result.get("groups")
+    if not isinstance(groups, dict):
+        lines.append("Source: Google Maps — https://maps.google.com/")
+        return "\n".join(lines)
     hours = groups.get("hours", {})
     if hours.get("status") != "not_requested":
         lines.append("Hours: " + hours.get("status", "unknown"))
