@@ -46,11 +46,13 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 4. **Plan, execute, and review according to risk.** Complex features,
    architectural changes, migrations, and substantial debugging require Codex
    Astra/medium and Claude Code Fable/xhigh to align on one current plan before
-   implementation. Implementation stays in the main working session. Material
-   design changes reopen the affected agreement. Before submission, a reviewer
-   session from the other provider inspects the actual diff and returns an
-   explicit verdict. Automated review supplements rather than silently replacing
-   this requirement.
+   implementation. Alignment requires explicit agreement on the identified plan;
+   an unavailable provider or a discussion round limit does not count as agreement.
+   Implementation stays in the main working session. Material design changes reopen
+   the affected agreement. Before submission, a reviewer session from the other
+   provider inspects the actual diff and returns an explicit verdict. The verdict
+   covers only the recorded head; re-review affected fixes and later changes.
+   Automated review supplements rather than silently replacing this requirement.
 
 5. **Use a fresh end-to-end task before a PR.** Give a fresh agent with no inherited
    conversation only a realistic user task: no implementation context or tool
