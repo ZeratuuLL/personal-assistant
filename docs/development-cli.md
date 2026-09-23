@@ -1,10 +1,8 @@
 # Development CLI reference
 
-Commands for the four [development principles](development.md#principles).
-Run from the intended checkout. Start and resume were live-tested on 2026-09-19,
-and context-dependent Claude authentication on 2026-09-20, with Codex 0.153.4
-and Claude Code 2.1.270. Recheck `codex exec --help`, `codex exec resume --help`,
-and `claude --help` after upgrades.
+Commands for the [development principles](development.md#principles).
+Run from the intended checkout. Recheck `codex exec --help`,
+`codex exec resume --help`, and `claude --help` after upgrades.
 
 ## Branch or worktree
 
@@ -34,8 +32,9 @@ Write `brief.md` in that directory before running a session:
 
 - **Complex planning/investigation:** state the objective, constraints, and
   relevant code; request planning only, with no implementation. The main session
-  saves the plan under `docs/plans/` and passes its revision and the other agent's
-  critique in `feedback.md`. Repeat the discussion until both align.
+  keeps current working documents under ignored `.dev/` and passes the relevant
+  text, identified by its content digest, with the other agent's critique in
+  `feedback.md`. Repeat the discussion until both align.
 - **Review before submission:** identify the actual diff, base/head, reference
   spec or plan when applicable, and verification results. Request findings and
   an explicit verdict, without implementation. Use the other provider in a
@@ -95,21 +94,13 @@ The same start/resume syntax supports these mode flags:
 Claude `acceptEdits` permits file edits; shell commands for tests or builds may
 also need narrowly scoped `--allowedTools` permissions.
 
-Disposable tests also verified switching an existing session to Codex
-`--sandbox workspace-write` or Claude `--permission-mode acceptEdits` while
-retaining its conversation. Keep repository implementation in the main session.
-All ten live turns passed; see the [verification record](plans/documentation-structure.md#live-cli-verification).
-Codex reported Astra/medium; Claude reported Fable 5.1, but did not expose applied
-effort separately from the requested `xhigh`.
-
 ### Claude authentication from Codex
 
-Claude's saved `claude.ai` login can be readable on the host but not inside a
-restricted Codex subprocess. The same `claude auth status` returned
-`loggedIn: false` in the sandbox and `loggedIn: true` with host access, with no
-login between. Claude documents Keychain as its macOS credential store, but this
-test did not establish which resource was inaccessible. Do not claim a more
-specific root cause without separate evidence.
+Claude's saved `claude.ai` login may be readable on the host but unavailable to a
+restricted Codex subprocess. A sandbox result of `loggedIn: false` describes that
+process's access; it does not prove that the host login or a saved session is
+invalid. Claude documents Keychain as its macOS credential store, but do not claim
+which resource is inaccessible without separate evidence.
 
 Before each Claude start or resume from Codex, run the check with the same outer
 execution access intended for the Claude command:
