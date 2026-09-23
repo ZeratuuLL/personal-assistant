@@ -81,6 +81,28 @@ claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl"
 ```
 
+Inspect Claude's startup and response models in its saved stream:
+
+```bash
+jq -c 'if .type == "system" and .subtype == "init" then
+  {startup_model: .model, session_id}
+elif .type == "assistant" then {response_model: .message.model}
+elif .type == "result" then {is_error, modelUsage, permission_denials}
+else empty end' "$dev_run_dir/claude-1.jsonl"
+```
+
+Codex's response stream may omit model metadata. Locate the saved transcript for
+the exact session ID under the configured Codex home, then inspect its turn context:
+
+```bash
+codex_session_id=$(cat "$dev_run_dir/codex.id")
+codex_transcript=$(find "${CODEX_HOME:-$HOME/.codex}/sessions" -type f \
+  -name "*-${codex_session_id}.jsonl" -print -quit)
+test -n "$codex_transcript" || { echo "Codex transcript not found" >&2; exit 1; }
+jq -c 'select(.type == "turn_context") | .payload | {model, effort}' \
+  "$codex_transcript"
+```
+
 Number subsequent prompts and outputs separately. Keep session persistence on;
 do not use `--last`, `--continue`, or fork a discussion to exchange feedback.
 
@@ -164,11 +186,38 @@ jq -r 'select(.type == "thread.started") | .thread_id' \
   "$dev_run_dir/e2e-1.jsonl" > "$dev_run_dir/e2e.id"
 ```
 
+Run the equivalent independent Claude task, adding only the narrowly scoped
+`--allowedTools` required by that realistic task. When launching below the
+repository root, add the root explicitly so Claude can complete repository-wide
+edits. Also add the existing private run directory so prompts, reviewer packets,
+session notes, and raw outputs stay outside the checkout. If the task must invoke a
+reviewer, allow the commands needed to create a restricted subdirectory there and
+start that reviewer; do not fall back to ignored `.dev/` for private session data.
+
+```bash
+repo_root=$(git rev-parse --show-toplevel)
+claude -p --model fable --effort xhigh --permission-mode acceptEdits \
+  --add-dir "$repo_root" --add-dir "$dev_run_dir" \
+  --output-format stream-json --verbose \
+  < "$dev_run_dir/task.md" > "$dev_run_dir/claude-e2e-1.jsonl"
+
+jq -r 'select(.type == "system" and .subtype == "init") | .session_id' \
+  "$dev_run_dir/claude-e2e-1.jsonl" > "$dev_run_dir/claude-e2e.id"
+```
+
 `--approve-for-me` retains automatic approval review with a workspace-write sandbox.
 Arrange required account access and execution permissions; never bypass approvals
 to obtain a passing test. Resolve sandbox or network restrictions before judging
 the feature. Record the observed result; a blocked task is not a pass. After fixes,
 repeat with another fresh session.
+
+After the non-interactive process finishes, a human can continue either saved
+conversation from its recorded workspace:
+
+```bash
+codex resume "$(cat "$dev_run_dir/e2e.id")"
+claude --resume "$(cat "$dev_run_dir/claude-e2e.id")"
+```
 
 ## Credentials
 
