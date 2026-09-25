@@ -48,7 +48,15 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    Astra/medium and Claude Code Fable/xhigh to align on one current plan before
    implementation. Alignment requires explicit agreement on the identified plan;
    an unavailable provider or a discussion round limit does not count as agreement.
-   Implementation stays in the main working session. Material design changes reopen
+   When Claude Code is the main working session, run Opus/medium as the coordinator
+   with background tasks disabled and delegate the Claude work required here and
+   in principle 5 to the tracked Fable/xhigh task handler. Enter Plan mode before
+   delegating planning or review. Accept the result only when the saved subagent
+   transcript shows that Fable performed the delegated work; otherwise ask the
+   supervising Codex process or human to repeat it with the standalone Fable
+   command. Implementation stays in the main working session: one task handler may
+   edit the shared checkout while its Opus parent coordinates and reviews the diff,
+   but parallel editing handlers are not allowed. Material design changes reopen
    the affected agreement. Before submission, a reviewer session from the other
    provider inspects the actual diff and returns an explicit verdict. The verdict
    covers only the recorded head; re-review affected fixes and later changes.

@@ -17,6 +17,46 @@ git worktree add -b topic-name ../assistant-topic
 cd ../assistant-topic
 ```
 
+## Claude Code main working session
+
+Start a Claude Code session that coordinates this repository on Opus/medium:
+
+```bash
+CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
+  claude --model opus --effort medium
+```
+
+Use the rolling `opus` alias rather than pinning a release such as
+`claude-opus-5-5`; likewise, the task commands below use the rolling `fable`
+alias. Normal alias resolution to its current model is expected, not an unexpected
+model substitution. Follow the [development policy](development.md#principles) by
+delegating substantive Claude work to the `fable-task-handler` agent in the
+foreground and accepting it only after its saved transcript is checked. Disabling
+background tasks also disables background shell commands for this session, keeping
+one writer at a time on the shared checkout. Enter Plan mode before delegating a
+planning or review round. Do not launch a nested `claude` process from this session.
+
+Record the main session ID from `/status`, then locate only that session's handler
+transcript and inspect its response model:
+
+```bash
+claude_session_id=replace-with-recorded-session-id
+claude_session_dir=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" \
+  -type d -path "*/$claude_session_id" -print -quit)
+test -n "$claude_session_dir" || { echo "Claude session not found" >&2; exit 1; }
+for meta in "$claude_session_dir"/subagents/*.meta.json; do
+  jq -e '.agentType == "fable-task-handler"' "$meta" >/dev/null || continue
+  transcript=${meta%.meta.json}.jsonl
+  jq -c 'select(.type == "assistant") | {model: .message.model}' "$transcript"
+done
+```
+
+The transcript reports the model, while the validated agent definition supplies
+the requested `xhigh` effort; do not claim the effort was observed at runtime. If
+the main session completes the substantive work itself or no handler transcript
+shows Fable, ask the supervising Codex process or human to repeat the run with a
+standalone command below.
+
 ## Planning and review sessions
 
 Create a private run directory. Keep its path, session IDs, workspace, role,
@@ -41,7 +81,10 @@ Write `brief.md` in that directory before running a session:
   session that did not implement the changes; resolve findings in the main session.
 
 Start both for complex planning, or just the other provider for review. Give each
-new review its own run directory; reuse that review's session for follow-ups.
+new review its own run directory; reuse that review's session for follow-ups. The
+standalone Claude commands in this section are for Codex or a human shell. From a
+Claude Code main working session, enter Plan mode and delegate its side of the
+discussion to the `fable-task-handler` instead of starting a nested Claude process.
 
 ```bash
 codex exec --sandbox read-only --model gpt-6-astra \
@@ -193,6 +236,10 @@ edits. Also add the existing private run directory so prompts, reviewer packets,
 session notes, and raw outputs stay outside the checkout. If the task must invoke a
 reviewer, allow the commands needed to create a restricted subdirectory there and
 start that reviewer; do not fall back to ignored `.dev/` for private session data.
+The standalone command is preferred. From an Opus main working session, pass the
+unchanged realistic request to a fresh, non-fork, foreground `fable-task-handler`
+and apply the same acceptance checks; do not add implementation hints to make it
+delegate successfully.
 
 ```bash
 repo_root=$(git rev-parse --show-toplevel)
