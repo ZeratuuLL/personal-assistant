@@ -30,18 +30,9 @@ export function parseRecoveryRoute(source: string, args: readonly string[]): Rec
   return route;
 }
 
-// Hyatt's only mode argument is the explicit first-login bootstrap selected by
-// the harness after a positively signed-out unbound preflight. No mode is bound.
-export type HyattAccountMode = 'bootstrap';
-export const hyattBootstrapArguments = ['--hyatt-account', 'bootstrap'] as const;
-export function parseWorkerArguments(source: string, args: readonly string[]): {route?: RecoveryRoute; hyattAccount?: HyattAccountMode} {
-  if (source === 'hyatt') {
-    if (!args.length) return {};
-    if (args.length === 2 && args[0] === hyattBootstrapArguments[0] && args[1] === hyattBootstrapArguments[1]) return {hyattAccount: 'bootstrap'};
-    throw new Error('invalid-recovery-route');
-  }
-  const route = parseRecoveryRoute(source, args);
-  return route ? {route} : {};
+export function parseWorkerArguments(source:string,args:readonly string[]):{route?:RecoveryRoute}{
+ if(source==='hyatt')throw new Error('unsupported-source');
+ const route=parseRecoveryRoute(source,args);return route?{route}:{};
 }
 
 export function recoveryRouteArguments(source: string, route?: RecoveryRoute): string[] {
@@ -53,3 +44,7 @@ export function recoveryRouteArguments(source: string, route?: RecoveryRoute): s
 export function validPasswordSubmission(value: unknown): value is PasswordSubmission {
   return value === false || value === true || value === 'unknown';
 }
+
+// Retained for credential-client compatibility; parseWorkerArguments rejects Hyatt.
+export type HyattAccountMode='bootstrap';
+export const hyattBootstrapArguments=['--hyatt-account','bootstrap'] as const;

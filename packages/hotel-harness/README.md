@@ -1,0 +1,96 @@
+# Hotel search
+
+Audience: developers maintaining the hotel CLI and its ordinary-Chrome integration.
+Task agents follow the [hotel skill](../../skills/hotel-search/SKILL.md).
+
+## Scope
+
+IHG, Hilton and Marriott; one room and one to three adults. Search by destination
+and dates, compare supported cash and points offers, and report available fee and
+cancellation evidence. Provider support for mixed payment is explicit. There is
+no booking operation. Hyatt, children and multiroom searches are outside scope.
+
+## Execution
+
+The CLI validates the request and selected profile, then calls a provider-specific
+ordinary-Chrome search. Account verification surrounds retrieval. A signed-out
+account may recover through the shared credential accessor; the search resumes
+only after matching-account verification. Missing credentials may require human
+sign-in. A disconnected browser, access denial or changed page is not proof that
+a password is needed.
+
+The Hotels extension runs in the user's existing Chrome profile. It creates and
+cleans up only tabs owned by the current operation. It does not launch a dedicated
+browser profile or silently fall back to public prices. Account identity, login
+completion and successful price retrieval are separate claims.
+
+The [shared accessor](../credential-accessor/README.md) owns Keychain access and
+passes credentials to the worker over a private pipe. Keep its signed identity
+stable across normal worker updates. Never print credentials, cookies, raw account
+identifiers or page captures in ordinary results.
+
+## Marriott provider boundary
+
+The harness's `src/providers/marriott/search.ts` coordinates authenticated work
+and translates failures; `normalize.ts` and `room-offers.ts` convert verified
+provider evidence into hotel offers. Account binding and recovery remain in the
+shared account layer.
+
+The extension's `src/hotel/providers/marriott/` owns query and protocol validation,
+destination interaction, results and room parsing, and bounded search flow. Its tab
+adapter uses the shared owner to create, pin and close only operation-owned tabs.
+Cash results precede optional room-points enrichment. The direct-results path can
+fall back to the home form only for the recognized static-shell condition.
+
+Ordinary searches return compact failures and verified price evidence. They do
+not collect exploratory DOM snapshots or write rate-page captures. Wire-version
+negotiation rejects an outdated extension before the incompatible operation runs.
+
+## Device state and setup
+
+Saved state belongs in protected device storage; see
+[device-local state](../../docs/device-local-state.md). A profile is an explicit
+alias for an account. Account bindings and transport installation bindings are
+checked independently. Preserve both lock scopes during credential recovery.
+
+The current browser connection is configured through a Hilton transport profile;
+IHG and Marriott store explicit routes to that installation. This is a storage
+compatibility constraint, not an instruction to use the Hilton account at other
+providers. Moving the connection to a provider-neutral location requires a tested
+migration; never silently rewrite or choose between conflicting bindings.
+
+Use the documented `hotel browser setup`, `auth attach`, `auth check`, and
+credential enrollment commands in the skill. Each provider owns its login entry
+and identity checks. Saved sessions are tried first, credentials second, and
+human interaction last. Only explicit reauthorization may clear a suppressed
+uncertain credential attempt.
+
+## Maintained boundaries
+
+- Reject unsupported source, occupancy, currency and payment requests before
+  opening tabs or reading credentials.
+- Match account proofs and installation identity at every trust boundary; a
+  page displaying an account-like label is not sufficient.
+- Never retry a password submission whose effect is unknown. Preserve the
+  suppression marker until a verified resolution or explicit reauthorization.
+- Respect cancellation and deadlines, including cleanup. A lost browser connection
+  does not prove an owned tab closed.
+- Never navigate or close unrelated tabs, including stale IDs from an old browser
+  session. Visible interaction belongs to required human sign-in or consent.
+- Preserve source price units and fee inclusion. Unknown mandatory fees cannot
+  satisfy a hard final-total budget. List/nightly amounts are not stay totals.
+- Preserve actual cancellation text/deadlines; rate names do not establish
+  refundability. Ranking covers the scanned and priced set, not the entire market.
+
+## Validation
+
+Run `npm run check`, `npm run build:hotel-browser-extension`, and
+`npm run build:credential-worker`. Run the retained hotel, browser-extension,
+credential-worker and shared flight regression suites. The unchanged native
+accessor has its own component test script. Fixtures must not depend on a previously
+built local extension or access real saved credentials.
+
+Real acceptance requires a fresh task agent to obtain authenticated offers through
+the ordinary interface for all supported providers. Separately verify saved-session
+reuse and the credential recovery boundary. A disconnected extension, skipped live
+test or successful anonymous price read is not authenticated acceptance.

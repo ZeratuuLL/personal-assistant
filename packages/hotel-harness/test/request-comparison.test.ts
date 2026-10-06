@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOccupancy,parsePayments,expandStays,validateQuery,validateCriteria,assertProviderQuerySupported,comparisonTargets} from '../src/request.js';
-import {cacheKey,searchHotels,validateHotelResult} from '../src/search.js';
+import {searchHotels,validateHotelResult} from '../src/search.js';
 import {compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest} from '../src/comparison.js';
 import {HotelError} from '../src/errors.js';
 import {validateIhgOrdinarySearch} from '../src/ihg-ordinary-search.js';
@@ -10,8 +10,8 @@ const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',che
 
 test('canonical occupancy has one array truth and explicit per-room legacy translation',()=>{
  assert.deepEqual(parseOccupancy({}),[{adults:1,childAges:[]}]);
- assert.deepEqual(parseOccupancy({rooms:'2',adults:'2'}),[{adults:2,childAges:[]},{adults:2,childAges:[]}]);
- assert.deepEqual(parseOccupancy({roomAdults:'2,1',childAges:'[[7],[]]'}),[{adults:2,childAges:[7]},{adults:1,childAges:[]}]);
+ assert.throws(()=>parseOccupancy({rooms:'2',adults:'2'}),{code:'INVALID_OCCUPANCY'});
+ assert.throws(()=>parseOccupancy({roomAdults:'2,1',childAges:'[[7],[]]'}),{code:'INVALID_OCCUPANCY'});
  for(const input of [{rooms:'10'},{adults:'9'},{adults:'0'},{adults:'2',roomAdults:'2,1'},{rooms:'1',roomAdults:'2,1'},{roomAdults:'2,1',childAges:'[[7]]'},{childAges:'[[18]]'},{childAges:'[[-1]]'},{childAges:'[[1,2,3,4,5,6,7]]'},{childAges:'[["7"]]'},{roomAdults:'2, 1'}])assert.throws(()=>parseOccupancy(input),{code:'INVALID_OCCUPANCY'});
  assert.throws(()=>validateQuery({...query,adults:1} as HotelQuery),{code:'INVALID_SEARCH'});
 });
@@ -20,7 +20,7 @@ test('old IHG single-room path rejects multi-room and children before all browse
   assert.throws(()=>assertProviderQuerySupported({...query,occupancy}),{code:'OCCUPANCY_UNSUPPORTED'});
   // This nonexistent synthetic profile cannot reach Keychain or browser work: the
   // occupancy guard must reject earlier than account initialization or binding.
-  await assert.rejects(searchHotels({...query,occupancy}),{code:'OCCUPANCY_UNSUPPORTED'});
+  await assert.rejects(searchHotels({...query,occupancy}),{code:'INVALID_OCCUPANCY'});
  }
  await assert.rejects(searchHotels({...query,currency:'EUR'}),{code:'CURRENCY_UNSUPPORTED'});
 });
@@ -44,14 +44,13 @@ test('payment, budget and source/profile validation is explicit',()=>{
 });
 test('comparison projects payment capabilities and reports skipped products',async()=>{
  assert.deepEqual(comparisonPaymentPlan('hilton',['cash','points','cash_points']),{requested:['cash','points','cash_points'],attempted:['cash','points','cash_points'],unsupported:[]});
- assert.deepEqual(comparisonPaymentPlan('hyatt',['cash','points','cash_points']),{requested:['cash','points','cash_points'],attempted:['cash','points'],unsupported:['cash_points']});
  assert.deepEqual(comparisonPaymentPlan('marriott',['points']),{requested:['points'],attempted:['points'],unsupported:[]});
  assert.deepEqual(comparisonPaymentPlan('ihg',['points']),{requested:['points'],attempted:['points'],unsupported:[]});
  const calls:HotelQuery[]=[];
- const request:HotelComparisonRequest={targets:[{source:'hilton',profile:'one'},{source:'marriott',profile:'two'},{source:'hyatt',profile:'three'}],destination:'Miami',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points'],stays:{checkIn:'2099-11-23',checkOut:'2099-11-25'}};
+ const request:HotelComparisonRequest={targets:[{source:'hilton',profile:'one'},{source:'marriott',profile:'two'}],destination:'Miami',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points'],stays:{checkIn:'2099-11-23',checkOut:'2099-11-25'}};
  const result=await compareHotels(request,{},async q=>{calls.push(q);return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};});
- assert.deepEqual(calls.map(call=>[call.source,call.payments]),[['hilton',['cash','points','cash_points']],['marriott',['cash','points']],['hyatt',['cash','points']]]);
- assert.match(result.coverage,/marriott attempted cash, points; unsupported cash_points/);assert.match(result.coverage,/hyatt attempted cash, points; unsupported cash_points/);
+ assert.deepEqual(calls.map(call=>[call.source,call.payments]),[['hilton',['cash','points','cash_points']],['marriott',['cash','points']]]);
+ assert.match(result.coverage,/marriott attempted cash, points; unsupported cash_points/);
  assert.match(renderComparison(result),/Payments requested: cash, points, cash_points; attempted: cash, points; unsupported: cash_points/);
  // Reward-only IHG comparisons dispatch the requested modes without adding cash.
  for(const payments of [['points'],['cash_points'],['points','cash_points']] as HotelQuery['payments'][]){
@@ -65,14 +64,7 @@ test('comparison projects payment capabilities and reports skipped products',asy
  const unsupported=await compareHotels({...request,targets:[{source:'marriott',profile:'two'}],payments:['cash_points']},{},async()=>{throw Error('must not run');});
  assert.equal(unsupported.outcomes[0]?.status,'unsupported');assert.equal(unsupported.attemptedStays.length,0);assert.match(renderComparison(unsupported),/PAYMENT_UNSUPPORTED/);
 });
-test('result/cache revisions isolate account, occupancy, currency, payments and native parser coverage',()=>{
- for(const change of [{currency:'EUR'},{occupancy:[{adults:2,childAges:[]}]},{occupancy:[{adults:1,childAges:[7]}]},{payments:['cash'] as HotelQuery['payments']}])assert.notEqual(cacheKey(query,'account-a'),cacheKey({...query,...change},'account-a'));
- assert.notEqual(cacheKey(query,'account-a'),cacheKey(query,'account-b'));
- assert.equal(cacheKey(query,'account-a'),cacheKey({...query,payments:['points','cash']},'account-a'));
- const result:HotelResult={version:5,query,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'Full native listing.'};
- assert.throws(()=>validateHotelResult({...result,version:4} as unknown as HotelResult,query),{code:'SITE_CHANGED'});
- assert.throws(()=>validateHotelResult(result,{...query,payments:['cash','points','cash_points']}),{code:'SITE_CHANGED'});
-});
+
 test('comparison preserves sequential per-stay failures and exact attempted dates without sampling',async()=>{
  const request:HotelComparisonRequest={targets:[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'},{source:'marriott',profile:'third'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:query.payments,stays:{arrivalFrom:'2099-11-23',arrivalThrough:'2099-11-25',nights:2}};
  const events:string[]=[];let active=0;
@@ -125,10 +117,10 @@ test('comparison renders only a closed Hilton failure phase',async()=>{
  assert.doesNotMatch(renderComparison(arbitrary),/Stage:|private provider detail/);
 });
 
-test('Hilton native boundary accepts adult-room and mixed requests but rejects children before host work',async()=>{
- const hilton:HotelQuery={...query,source:'hilton',occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash_points'],currency:'EUR'};
+test('Hilton accepts one-room mixed requests and rejects children before host work',async()=>{
+ const hilton:HotelQuery={...query,source:'hilton',occupancy:[{adults:2,childAges:[]}],payments:['cash_points'],currency:'EUR'};
  assert.doesNotThrow(()=>assertProviderQuerySupported(hilton));
- await assert.rejects(searchHotels({...hilton,occupancy:[{adults:1,childAges:[7]}]}),{code:'OCCUPANCY_UNSUPPORTED',step:'hilton-child-pricing-unverified'});
+ await assert.rejects(searchHotels({...hilton,occupancy:[{adults:1,childAges:[7]}]}),{code:'INVALID_OCCUPANCY'});
 });
 
 test('comparison scan maximum respects IHG one-property coverage without narrowing other providers',async()=>{

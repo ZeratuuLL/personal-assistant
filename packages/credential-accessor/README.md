@@ -10,8 +10,8 @@ service: personal-assistant.credential
 account: SOURCE/PROFILE
 ```
 
-For example, Hilton profile `lifeng_wei` uses account
-`hilton/lifeng_wei`, while Alaska uses `alaska/lifeng_wei`. One accessor app can
+For example, Hilton profile `travel` uses account
+`hilton/travel`, while Alaska uses `alaska/travel`. One accessor app can
 therefore read both records without combining their secrets or letting one
 provider implicitly use another provider's credential.
 
@@ -27,16 +27,12 @@ PersonalAssistantKeychainAccessor enroll SOURCE PROFILE
 PersonalAssistantKeychainAccessor status SOURCE PROFILE [--verify-access]
 PersonalAssistantKeychainAccessor migrate SOURCE PROFILE
 PersonalAssistantKeychainAccessor recover SOURCE PROFILE
-PersonalAssistantKeychainAccessor recover hyatt PROFILE [--hyatt-account bootstrap]
 ```
 
-`--hyatt-account bootstrap` is internal and selected only by the Hyatt connector
-for a first-time, positively signed-out profile. Without it Hyatt recovery is
-bound and refuses a missing binding. The capability is declared by
-`PAHyattBootstrapRecoveryVersion` and requires a worker manifest with
-`hotelHyattRecovery: ordinary-extension-v3`; see `docs/authentication-design.md`.
-The worker manifest's separate `hotelHyattExtension` marker is enforced only by
-the credential client and harness; the accessor neither reads nor needs it.
+The native credential schema retains compatibility with existing saved records.
+Supported hotel execution is limited to IHG, Hilton and Marriott; see the
+[hotel component guide](../hotel-harness/README.md). A retained credential record
+does not enable an unsupported provider.
 
 Each command prints one allowlisted final status. `recover` may first print the
 constant progress token `verification-ready`. Exit code 0 is reserved for
@@ -129,6 +125,3 @@ plus unique disposable records shaped like the legacy and shared namespaces. It
 removes those exact records with their creator builds. It never reads or changes
 configured provider credentials. Ordinary repository tests do not access the
 real Keychain.
-
-See [`docs/plans/keychain-accessor.md`](../../docs/plans/keychain-accessor.md)
-for the migration invariants, acceptance criteria, and joint design record.

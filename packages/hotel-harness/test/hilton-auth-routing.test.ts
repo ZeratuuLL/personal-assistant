@@ -72,7 +72,7 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
    assert.equal(child.status,1);assert.match(child.stderr,/HOTEL_BROWSER_SETUP_REQUIRED/);assert.doesNotMatch(child.stderr,/BROWSER_ERROR|LOGIN_INPUT_UNAVAILABLE/);
    const diagnostic=child.stderr.match(/Diagnostic: (.+)/)?.[1];assert.ok(diagnostic);assert.equal(JSON.parse(fs.readFileSync(diagnostic,'utf8')).step,'ordinary-marriott-'+step);fs.rmSync(path.dirname(diagnostic),{recursive:true,force:true});
   }
-  const prepare=spawnSync(process.execPath,[outfile,'auth','prepare','--source','marriott','--profile','synthetic'],{encoding:'utf8',timeout:10000});assert.equal(prepare.status,1);assert.match(prepare.stderr,/HOTEL_ORDINARY_BROWSER_REQUIRED/);assert.doesNotMatch(prepare.stderr,/BROWSER_ERROR|LOGIN_INPUT_UNAVAILABLE/);const prepareDiagnostic=prepare.stderr.match(/Diagnostic: (.+)/)?.[1];if(prepareDiagnostic)fs.rmSync(path.dirname(prepareDiagnostic),{recursive:true,force:true});
+  const prepare=spawnSync(process.execPath,[outfile,'auth','prepare','--source','marriott','--profile','synthetic'],{encoding:'utf8',timeout:10000});assert.equal(prepare.status,1);assert.match(prepare.stderr,/INVALID_INPUT/);assert.doesNotMatch(prepare.stderr,/BROWSER_ERROR|LOGIN_INPUT_UNAVAILABLE/);const prepareDiagnostic=prepare.stderr.match(/Diagnostic: (.+)/)?.[1];if(prepareDiagnostic)fs.rmSync(path.dirname(prepareDiagnostic),{recursive:true,force:true});
   for(const command of ['setup','check','login','attach']){
    const child=spawnSync(process.execPath,[outfile,'auth',command,'--source','ihg','--profile','synthetic'],{encoding:'utf8',timeout:10000});
    assert.equal(child.status,1);assert.match(child.stderr,/HOTEL_BROWSER_SETUP_REQUIRED/);assert.doesNotMatch(child.stderr,/BROWSER_ERROR|LOGIN_INPUT_UNAVAILABLE/);
@@ -88,9 +88,9 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
    const child=spawnSync(process.execPath,[outfile,'auth',command,'--source','hilton','--profile','synthetic'],{encoding:'utf8',timeout:10000});
    assert.equal(child.error,undefined);assert.equal(child.status,0);assert.equal(child.stdout,'synthetic-'+command+'\n');assert.equal(child.stderr,'');
   }
-  const verified=spawnSync(process.execPath,[outfile,'auth','status','--source','hyatt','--profile','synthetic','--verify-access'],{encoding:'utf8',timeout:10000});
+  const verified=spawnSync(process.execPath,[outfile,'auth','status','--source','hilton','--profile','synthetic','--verify-access'],{encoding:'utf8',timeout:10000});
   assert.equal(verified.error,undefined);assert.equal(verified.status,0);assert.equal(verified.stdout,'synthetic-verified\n');assert.equal(verified.stderr,'');
-  const invalid=spawnSync(process.execPath,[outfile,'auth','enroll','--source','hyatt','--profile','synthetic','--verify-access'],{encoding:'utf8',timeout:10000});
+  const invalid=spawnSync(process.execPath,[outfile,'auth','enroll','--source','hilton','--profile','synthetic','--verify-access'],{encoding:'utf8',timeout:10000});
   assert.equal(invalid.status,1);assert.match(invalid.stderr,/INVALID_INPUT/);assert.doesNotMatch(invalid.stderr,/BROWSER_ERROR/);
   const invalidDiagnostic=invalid.stderr.match(/Diagnostic: (.+)/)?.[1];if(invalidDiagnostic)fs.rmSync(path.dirname(invalidDiagnostic),{recursive:true,force:true});
  }finally{fs.rmSync(root,{recursive:true,force:true});}

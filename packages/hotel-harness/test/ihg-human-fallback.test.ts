@@ -52,7 +52,7 @@ async function fixture(entry:string,scenario:string,reason:string){
  const unavailable=async()=>{assert.fail('Unexpected operation');};
  const hostFactory:typeof createHotelHost=async received=>{
   assert.deepEqual(received,connection);calls.push('host');let manual=false;
-  const host:HotelHost={observe:unavailable,discover:unavailable,marriottPublicPrices:unavailable,marriottNativeSearch:unavailable,marriottDestination:unavailable,cacheAssets:unavailable,recover:unavailable,search:unavailable,
+  const host:HotelHost={marriottPublicPrices:unavailable,recover:unavailable,search:unavailable,
    async wait(){calls.push('wait');},async installation(){return manual&&scenario==='installation'? 'e'.repeat(64):installation;},
    async run(request,_signal,_timeout,onProgress){
     calls.push(request.action);assert.notEqual(request.action,'attach');if(request.action==='attach')throw Error('unexpected');assert.deepEqual(request.expected,expected);

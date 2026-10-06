@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Personal Assistant \u2014 Hotels",
-  "version": "0.1.206",
+  "version": "0.2.0",
   "minimum_chrome_version": "120",
   "description": "Read supported hotel prices and verify selected accounts through fixed website operations.",
   "permissions": [
@@ -26,7 +26,6 @@
   },
   "optional_host_permissions": [
     "https://www.ihg.com/*",
-    "https://www.marriott.com/*",
-    "https://www.hyatt.com/*"
+    "https://www.marriott.com/*"
   ]
 }

@@ -26,7 +26,7 @@ export function hiltonPriceURLMatches(actual:string|undefined,expected:string):b
 export async function performHiltonPriceSearch(req:HiltonPriceRequest,api:HotelBrowserApi,signal:AbortSignal):Promise<{result:HiltonPriceResult;cleanupComplete:boolean}>{
  if(!validHiltonPriceRequest(req))throw new HotelFlowError('site-changed');
  const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
- const deadline=Date.now()+240000,timer=setTimeout(abort,240000),tabs=new HotelTabs(api,controller.signal,'hilton',false,undefined,'existing');
+ const deadline=Date.now()+240000,timer=setTimeout(abort,240000),tabs=new HotelTabs(api,controller.signal,'hilton','existing');
  let phase:HiltonPriceResult['phase']='initialization',result=emptyPriceResult(req,'site-changed'),catalogProgress:HiltonCatalogProgress|null=null,catalogFailure:HiltonCatalogFailureReason|null=null,catalogLanding=null as HiltonCatalogLanding|null;
  const within=()=>Math.max(1,deadline-Date.now());
  async function identity(id:number){

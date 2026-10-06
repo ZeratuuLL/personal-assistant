@@ -17,7 +17,7 @@ function profile(value:unknown):value is string{return typeof value==='string'&&
 // contract. Callers still validate the complete result before returning prices.
 export function validHotelAccountAttestation(result:unknown,query:HotelQuery):boolean {
  if(!record(result)||Object.keys(result).some(key=>!resultKeys.has(key))||result.version!==7||result.accountContext!=='identity-verified'||result.rateAudience!=='unverified'||result.cached!==false)return false;
- if(!query||!['hyatt','marriott'].includes(query.source)||!profile(query.profile)||!record(result.query)||result.query.source!==query.source||result.query.profile!==query.profile)return false;
+ if(!query||!['marriott'].includes(query.source)||!profile(query.profile)||!record(result.query)||result.query.source!==query.source||result.query.profile!==query.profile)return false;
  const provenance=result.accountProvenance;
  if(!exact(provenance,['method','source','profile','transport','bindingEstablishedAt','provedBefore','provedAfter'])||provenance.method!=='same-source-identity-proof'||provenance.source!==query.source||provenance.profile!==query.profile||!exact(provenance.transport,['source','profile'])||provenance.transport.source!=='hilton'||!profile(provenance.transport.profile))return false;
  const before=isoTime(provenance.provedBefore),after=isoTime(provenance.provedAfter),established=provenance.bindingEstablishedAt;

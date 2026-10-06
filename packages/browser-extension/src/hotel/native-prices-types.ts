@@ -59,7 +59,7 @@ const amount=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v
 const text=(v:unknown,max:number):v is string=>typeof v==='string'&&v.length>0&&v.length<=max&&!/[\u0000-\u001f\u007f]/.test(v);
 const code=(v:unknown):v is string=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(v)&&!/[0-9]{8,}/.test(v);
 const date=(v:unknown):v is string=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
-const occupancy=(v:unknown):v is HiltonNativePriceInput['occupancy']=>Array.isArray(v)&&v.length>=1&&v.length<=9&&v.every(r=>object(r)&&exact(r,['adults','childAges'])&&integer(r.adults,1,8)&&Array.isArray(r.childAges)&&r.childAges.length<=6&&r.childAges.every(a=>integer(a,0,17)));
+const occupancy=(v:unknown):v is HiltonNativePriceInput['occupancy']=>Array.isArray(v)&&v.length===1&&v.every(r=>object(r)&&exact(r,['adults','childAges'])&&integer(r.adults,1,3)&&Array.isArray(r.childAges)&&r.childAges.length===0&&r.childAges.every(a=>integer(a,0,17)));
 const strategies=['cash-refundable','cash-nonrefundable','points','cash_points'];
 const payments=['cash','points','cash_points'];
 

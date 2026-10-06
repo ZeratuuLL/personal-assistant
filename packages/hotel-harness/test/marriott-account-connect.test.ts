@@ -14,7 +14,7 @@ import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-st
 const digest='c'.repeat(64),denied=(value:Promise<unknown>,code:HotelError['code'])=>assert.rejects(value,error=>error instanceof HotelError&&error.code===code);
 function double(options:{result?:(request:MarriottAccountProofRequest,index:number)=>MarriottAccountProofResult;close?:()=>void}={}){
  const requests:MarriottAccountProofRequest[]=[],events:string[]=[];const unavailable=async()=>{assert.fail('Marriott binding must not use unrelated hotel operations');};
- const host:HotelHost={marriottPublicPrices:unavailable,marriottNativeSearch:unavailable,marriottDestination:unavailable,cacheAssets:unavailable,run:unavailable,observe:unavailable,discover:unavailable,search:unavailable,recover:unavailable,
+ const host:HotelHost={marriottPublicPrices:unavailable,run:unavailable,search:unavailable,recover:unavailable,
   wait:async()=>{events.push('wait');},marriottAccountProof:async request=>{events.push('proof');requests.push(structuredClone(request));return options.result?.(request,requests.length)??{kind:'marriott-account-proof-v1',source:'marriott',profile:request.profile,outcome:'authenticated',stage:'complete',elapsedMs:1,settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:digest},cleanupComplete:true,branch:null,unavailable:null};},
   close:async()=>{events.push('close');options.close?.();}};
  return {host,hostFactory:async()=>host,requests,events};

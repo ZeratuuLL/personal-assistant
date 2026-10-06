@@ -35,10 +35,7 @@ test('ordinary hotel adapters dispatch through the shared worker and record secr
   // Hyatt dispatch follows only the explicit mode argument, never binding presence.
   const cases:{source:string;profile:string;args?:string[];binding?:boolean;expected:string}[]=[];
   for(const source of ['ihg','hilton','marriott'])for(const profile of ['accepted','unconfirmed'])cases.push({source,profile,expected:{ihg:'recoverIhgExtensionAccount',hilton:'recoverHiltonExtensionAccount',marriott:'recoverMarriottExtensionAccount'}[source]!});
-  cases.push({source:'hyatt',profile:'accepted',binding:true,expected:'recoverHyattExtensionAccount'});
-  cases.push({source:'hyatt',profile:'unconfirmed',args:['--hyatt-account','bootstrap'],expected:'bootstrapHyattExtensionAccount'});
   // No mode with a missing binding stays bound; the bound adapter refuses it.
-  cases.push({source:'hyatt',profile:'missing',expected:'recoverHyattExtensionAccount'});
   for(const {source,profile,args=[],binding,expected} of cases){
    const directory=path.join(root,'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
    fs.mkdirSync(directory,{recursive:true,mode:0o700});fs.writeFileSync(path.join(directory,'.harness-profile.json'),JSON.stringify({source,profile,version:1}));

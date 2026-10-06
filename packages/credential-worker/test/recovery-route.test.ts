@@ -33,9 +33,9 @@ test('partial, repeated, malformed and wrong-source flags cannot select a route'
   assert.equal(validRecoveryRoute('delta', {browser: 'firefox', humanPolicy: 'allow', extra: true}), false);
 });
 
-test('worker arguments select Hyatt bootstrap only explicitly and keep other routes unchanged', () => {
-  assert.deepEqual(parseWorkerArguments('hyatt', []), {});
-  assert.deepEqual(parseWorkerArguments('hyatt', [...hyattBootstrapArguments]), {hyattAccount: 'bootstrap'});
+test('worker arguments reject excluded Hyatt and keep supported routes unchanged', () => {
+  assert.throws(() => parseWorkerArguments('hyatt', []),/unsupported-source/);
+  assert.throws(() => parseWorkerArguments('hyatt', [...hyattBootstrapArguments]),/unsupported-source/);
   for (const args of [
     ['--hyatt-account'], ['--hyatt-account', 'bound'], ['--hyatt-account', 'Bootstrap'], ['bootstrap', '--hyatt-account'],
     ['--hyatt-account', 'bootstrap', '--hyatt-account', 'bootstrap'], ['--hyatt-account', 'bootstrap', 'extra'],

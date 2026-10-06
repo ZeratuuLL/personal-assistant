@@ -9,7 +9,7 @@ export {assertProviderQuerySupported} from './provider-query.js';
 export const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
 export function parseOccupancy(input:{rooms?:string;adults?:string;roomAdults?:string;childAges?:string}):Occupancy {
  if(input.adults!==undefined&&input.roomAdults!==undefined)throw new HotelError('INVALID_OCCUPANCY');
- const adults=input.roomAdults===undefined?Array.from({length:boundedInteger(input.rooms??'1',1,9,'INVALID_OCCUPANCY')},()=>boundedInteger(input.adults??'1',1,8,'INVALID_OCCUPANCY')):input.roomAdults.split(',').map(value=>boundedInteger(value,1,8,'INVALID_OCCUPANCY'));
+ const adults=input.roomAdults===undefined?Array.from({length:boundedInteger(input.rooms??'1',1,1,'INVALID_OCCUPANCY')},()=>boundedInteger(input.adults??'1',1,3,'INVALID_OCCUPANCY')):input.roomAdults.split(',').map(value=>boundedInteger(value,1,3,'INVALID_OCCUPANCY'));
  if(input.rooms!==undefined&&Number(input.rooms)!==adults.length)throw new HotelError('INVALID_OCCUPANCY');
  let ages:unknown=adults.map(()=>[]);
  if(input.childAges!==undefined){try{ages=JSON.parse(input.childAges);}catch{throw new HotelError('INVALID_OCCUPANCY');}}
@@ -18,7 +18,7 @@ export function parseOccupancy(input:{rooms?:string;adults?:string;roomAdults?:s
  validateOccupancy(result);return result;
 }
 export function validateOccupancy(value:unknown):asserts value is Occupancy {
- if(!Array.isArray(value)||value.length<1||value.length>9||value.some(room=>!room||typeof room!=='object'||Object.keys(room).some(key=>!['adults','childAges'].includes(key))||!Number.isInteger(room.adults)||room.adults<1||room.adults>8||!Array.isArray(room.childAges)||room.childAges.length>6||room.childAges.some((age:unknown)=>!Number.isInteger(age)||Number(age)<0||Number(age)>17)))throw new HotelError('INVALID_OCCUPANCY');
+ if(!Array.isArray(value)||value.length!==1||value.some(room=>!room||typeof room!=='object'||Object.keys(room).some(key=>!['adults','childAges'].includes(key))||!Number.isInteger(room.adults)||room.adults<1||room.adults>3||!Array.isArray(room.childAges)||room.childAges.length!==0||room.childAges.some((age:unknown)=>!Number.isInteger(age)||Number(age)<0||Number(age)>17)))throw new HotelError('INVALID_OCCUPANCY');
 }
 export function boundedInteger(value:string,min:number,max:number,code:'INVALID_OCCUPANCY'|'INVALID_SEARCH'='INVALID_SEARCH'):number {
  if(!/^\d+$/.test(value)||!Number.isSafeInteger(Number(value))||Number(value)<min||Number(value)>max)throw new HotelError(code);return Number(value);
@@ -58,7 +58,7 @@ export function expandStays(selection:StaySelection):{checkIn:string;checkOut:st
  return stays;
 }
 export function comparisonTargets(sources:string[],profiles:string[]):{source:HotelSource;profile:string}[]{
- if(!sources.length||sources.length>4||(profiles.length!==1&&profiles.length!==sources.length)||new Set(sources).size!==sources.length)throw new HotelError('INVALID_COMPARISON');
+ if(!sources.length||sources.length>3||(profiles.length!==1&&profiles.length!==sources.length)||new Set(sources).size!==sources.length)throw new HotelError('INVALID_COMPARISON');
  return sources.map((source,i)=>{const profile=profiles.length===1?profiles[0]!:profiles[i]!;validate(source,profile);return {source:source as HotelSource,profile};});
 }
 export function occupancyLabel(occupancy:Occupancy):string {return `${occupancy.length} room(s); ${occupancy.map((room,i)=>`room ${i+1}: ${room.adults} adult(s), ${room.childAges.length} child(ren)${room.childAges.length?' ages '+room.childAges.join(','):''}`).join('; ')}`;}

@@ -73,7 +73,7 @@ test('native migration reports incomplete fresh-process authorization without re
  assert.equal(new Set(fake.calls().map(call=>call.pid)).size,1);
 });
 
-for(const source of ['hilton','ihg','marriott','hyatt'])test(`${source} migration waits for the accessor to finish its internal verification`,async t=>{
+for(const source of ['hilton','ihg','marriott'])test(`${source} migration waits for the accessor to finish its internal verification`,async t=>{
  const fake=fixture(t,[{...enrolled,delayCloseMs:150}]);
  const result=await fake.run(migrate(source));
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'enrolled\n');
@@ -130,22 +130,6 @@ console.log(JSON.stringify(results));
 `));
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');
  assert.deepEqual(JSON.parse(result.stdout),Array(11).fill('INVALID_INPUT'));assert.deepEqual(fake.calls(),[]);
-});
-
-test('plain hotel status remains an existence check, including missing Hyatt credentials',async t=>{
- for(const source of ['hilton','hyatt'])for(const reply of [enrolled,{output:'not-enrolled\n',exit:1}]){
-  const fake=fixture(t,[reply]);
-  const result=await fake.run([cli,'auth','status','--source',source,'--profile',profile]);
-  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,reply.output);
-  assert.deepEqual(fake.calls().map(call=>call.argv),[['status',source,profile]]);
- }
-});
-
-test('Hyatt enrollment reaches the shared accessor with the target-owned profile',async t=>{
- const fake=fixture(t,[enrolled]);
- const result=await fake.run([cli,'auth','enroll','--source','hyatt','--profile',profile]);
- assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'enrolled\n');
- assert.deepEqual(fake.calls().map(call=>call.argv),[['enroll','hyatt',profile]]);
 });
 
 test('legacy IHG migration overload delegates fresh-process verification to the accessor',async t=>{

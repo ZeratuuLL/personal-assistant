@@ -6,7 +6,7 @@ import {parseRooms} from '../src/rooms.js';
 import {validateRooms} from '../src/quotes.js';
 import {assertProviderQuerySupported,parsePayments} from '../src/request.js';
 import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,renderOffers} from '../src/offers.js';
-import {cacheKey,roomCacheVersion,hotelJSON,renderHotels} from '../src/search.js';
+import {hotelJSON,renderHotels} from '../src/search.js';
 import {renderComparison,type HotelComparisonResult} from '../src/comparison.js';
 import type {HotelQuery,HotelOption,HotelResult} from '../src/types.js';
 
@@ -129,25 +129,7 @@ test('mixed coverage retains partial room failures at hotel and aggregate levels
  const hotel=property(value);assert.equal(hotel.paymentCoverage?.cash_points.status,'available');assert.equal(hotel.paymentCoverage?.cash_points.failureCount,1);
  const coverage=aggregatePaymentCoverage(query,[hotel]);assert.equal(coverage.cash_points.status,'available');assert.equal(coverage.cash_points.failureCount,1);assert.match(coverage.cash_points.detail??'',/Partial failure/);
 });
-test('mixed cache validation rejects dates, nested fee data, identities and inconsistent shared evidence',()=>{
- const room=property().rooms![0]!;
- for(const edit of [
-  (copy:any)=>{copy.cashPoints[0].daily[0].stayDate='2026-11-24';},
-  (copy:any)=>{copy.cashPoints[0].redemption.daily[0].stayDate='2026-11-24';},
-  (copy:any)=>{copy.cashPoints[0].currency='EUR';},
-  (copy:any)=>{copy.cashPoints[0].feeInformation[0].values=null;},
-  (copy:any)=>{copy.cashPoints[0].feeInformation[0]=null;},
-  (copy:any)=>{copy.cashPoints[0].feeInformation[0].description={};},
-  (copy:any)=>{copy.cashPoints[0].cashRefundRules='';},
-  (copy:any)=>{copy.cashPoints[1].cashRefundRules='Different shared conditions';},
-  (copy:any)=>{copy.cashPoints[1].depositId=copy.cashPoints[0].depositId;},
-  (copy:any)=>{copy.cashPointsCoverage.status='unverified';},
- ]){const copy=structuredClone(room);edit(copy);assert.throws(()=>validateRooms([copy],'USD',query),{code:'SITE_CHANGED'});}
- assert.notEqual(roomCacheVersion,6);
- const oldIdentity=JSON.stringify([query.source,query.profile,query.destination,query.checkIn,query.checkOut,query.occupancy,query.currency,[...query.payments].sort()]);
- const oldKey=createHash('sha256').update(JSON.stringify([7,'account',oldIdentity])).digest('hex');
- assert.notEqual(cacheKey(query,'account'),oldKey);
-});
+
 test('single and comparison output preserve all selected splits and separate cancellation from nonrefundable cash purchase',()=>{
  const hotel=property(),q={...query,payments:['cash_points'] as HotelQuery['payments']};hotel.offers=normalizeHotelOffers(q,hotel);hotel.paymentCoverage=paymentCoverage(q,hotel);
  const result:HotelResult={version:5,query:q,hotels:[hotel],capturedAt:hotel.roomsCapturedAt!,cached:false,coverage:'Synthetic mixed regression.',paymentCoverage:aggregatePaymentCoverage(q,[hotel]),scan:{candidateHotels:1,scannedHotels:1,pricedHotels:1,eligibleHotels:1,scanLimit:10,truncated:false,ranking:'native payment alternatives; no price ranking',budgetUnverifiedOffers:0}};

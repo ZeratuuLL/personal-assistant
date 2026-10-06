@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validHiltonRecoveryRequest,validMarriottRecoveryRequest,validMarriottRecoveryOperation,validMarriottFormProbeRequest,validMarriottFormShape,marriottFormStages,validHiltonRecoveryResult,recoveryResultMatchesRequest,clearRecoveryCredential} from '../src/hotel/recovery-protocol.js';
+import {validHiltonRecoveryRequest,validMarriottRecoveryRequest,validMarriottRecoveryOperation,validMarriottFormShape,marriottFormStages,validHiltonRecoveryResult,recoveryResultMatchesRequest,clearRecoveryCredential} from '../src/hotel/recovery-protocol.js';
 const proof={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request=()=>({source:'hilton',profile:'synthetic',action:'recover',expected:{...proof},credential:{username:'example',password:'example'},automaticTimeoutMs:60000} as const);
 test('fixed recovery requires an existing proof, bounded credential and automatic deadline',()=>{
@@ -17,25 +17,13 @@ test('Marriott bootstrap recovery carries only a fresh salt and accepts a creden
  assert.equal(validMarriottRecoveryOperation(manual),true);assert.equal(validMarriottRecoveryRequest(manual),false);
  for(const value of [{...automatic,expected:proof},{...automatic,salt:'bad'},{...automatic,credential:{username:'',password:'x'}},{...manual,credential:{username:'x',password:'x'}}])assert.equal(validMarriottRecoveryOperation(value),false);
 });
-// The probe type carries no credential, its results are bound to a probe scope,
-// and fixed form stages are allowed only on the form phase.
-test('Marriott form probe is credential-free, scope-bound and its stages are fixed',()=>{
- const probe={source:'marriott',profile:'personal',action:'probe-form',salt:'c'.repeat(64),automaticTimeoutMs:60000} as const;
- assert.equal(validMarriottFormProbeRequest(probe),true);assert.equal(validMarriottRecoveryOperation(probe),true);assert.equal(validMarriottRecoveryRequest(probe),false);
- for(const value of [{...probe,credential:{username:'x',password:'x'}},{...probe,password:'x'},{...probe,salt:'bad'},{...probe,automaticTimeoutMs:80001},{...probe,url:'https://example.test'}])assert.equal(validMarriottRecoveryOperation(value),false,JSON.stringify(value));
+test('Marriott rejects removed probe operations and retains fixed form diagnostics',()=>{
+ const probe={source:'marriott',profile:'personal',action:'probe-form',salt:'c'.repeat(64),automaticTimeoutMs:60000};
+ assert.equal(validMarriottRecoveryOperation(probe),false);
  const shape={reason:'submit-disabled',forms:'one',usernameText:'one',usernameEmail:'none',usernameOther:'none',passwords:'one',submits:'one',signInSubmits:'one',usernameDisabled:false,passwordDisabled:false,submitDisabled:true,actionSameOrigin:true,targetOwn:true};
- const scope={source:'marriott' as const,profile:'personal',salt:probe.salt},probeScope={...scope,probe:true as const};
- assert.equal(recoveryResultMatchesRequest({status:'form-shape',shape},probeScope),true);
- assert.equal(recoveryResultMatchesRequest({status:'unknown-page',phase:'login-document'},probeScope),true);
- assert.equal(recoveryResultMatchesRequest({status:'form-shape',shape},scope),false,'never for a credential operation');
- for(const value of [{status:'authenticated',proof:{salt:probe.salt,identityDigest:'d'.repeat(64)}},{status:'form-shape',shape:{...shape,value:'PRIVATE'}},{status:'form-shape',shape:{...shape,reason:'guess'}},{status:'form-shape',shape:{...shape,forms:'two'}},{status:'unknown-page',phase:'form',stage:'marriott-form-submit-disabled'}])
-  assert.equal(recoveryResultMatchesRequest(value,probeScope),false,JSON.stringify(value));
  assert.equal(validMarriottFormShape(shape),true);
- // Attempt-time results: a fixed form stage only on the form phase.
  assert.equal(validHiltonRecoveryResult({status:'unknown-page',phase:'form',stage:'marriott-form-submit-disabled'}),true);
- for(const value of [{status:'unknown-page',phase:'form',stage:'marriott-form-ready'},{status:'unknown-page',phase:'form',stage:'marriott-form-PRIVATE'},{status:'unknown-page',phase:'submission',stage:'marriott-form-submit-disabled'},{status:'unknown-page',stage:'marriott-form-submit-disabled'},{status:'unknown-page',phase:'form',stage:'sdk-pending'}])
-  assert.equal(validHiltonRecoveryResult(value),false,JSON.stringify(value));
- assert.ok(marriottFormStages.every(stage=>/^marriott-form-[a-z-]+$/.test(stage))&&!marriottFormStages.includes('marriott-form-ready' as never));
+ for(const value of [{status:'unknown-page',phase:'form',stage:'marriott-form-ready'},{status:'unknown-page',phase:'form',stage:'marriott-form-PRIVATE'},{status:'unknown-page',phase:'submission',stage:'marriott-form-submit-disabled'}])assert.equal(validHiltonRecoveryResult(value),false);
 });
 
 test('credential-free scoped result matching rejects unknown or private response data',()=>{

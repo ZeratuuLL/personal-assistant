@@ -28,7 +28,7 @@ async function fixture(bound:boolean,scenario:string,reason:string,action:'check
  try{
  const profile='personal',proof={salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},controller=new AbortController();if(bound)establishMarriottAccountBinding(profile,proof,f.sessions);
  let manual=false,proofs=0,recoveries=0,manuals=0,messages=0,closes=0;const forbidden=async()=>{assert.fail('Unrelated operation');};
- const host:HotelHost={marriottPublicPrices:forbidden,marriottNativeSearch:forbidden,marriottDestination:forbidden,cacheAssets:forbidden,run:forbidden,observe:forbidden,discover:forbidden,search:forbidden,recover:forbidden,wait:async()=>{},close:async()=>{closes++;},
+ const host:HotelHost={marriottPublicPrices:forbidden,run:forbidden,search:forbidden,recover:forbidden,wait:async()=>{},close:async()=>{closes++;},
  marriottAccountProof:async request=>{proofs++;if(!manual||scenario==='still-signed-out')return emptyMarriottAccountProof(request,'signed-out');return {...emptyMarriottAccountProof(request,'signed-out'),outcome:'authenticated',stage:'complete',settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:scenario==='mismatch'?'e'.repeat(64):proof.identityDigest}};},
  recoverMarriott:async(request,_signal,progress)=>{manuals++;manual=true;assert.equal(request.action,'manual');assert.equal(Object.hasOwn(request,'credential'),false);if(bound)assert.equal(request.salt,proof.salt);
  await assert.rejects(f.sessions.locked('marriott',profile,async()=>{}),{code:'PROFILE_BUSY'});await assert.rejects(f.sessions.locked('hilton','transport',async()=>{}),{code:'PROFILE_BUSY'});

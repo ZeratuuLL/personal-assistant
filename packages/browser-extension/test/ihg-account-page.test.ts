@@ -1,4 +1,4 @@
-import {ihgActivationHeader} from '../src/hotel/ihg-activation-page.js';
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
@@ -149,10 +149,6 @@ test('login opens the rendered fallback anchor once (strict first) and keeps eve
   await fixture(html,async window=>{window.document.addEventListener('click',()=>assert.fail('Unsafe or unrelated fallback must not be activated'));assert.deepEqual(await ihgAccountPage(ihgHomeURL,'login'),{state:'site-changed',stage:'ihg-login-control-unavailable'},html);});
  await fixture(header(fallbackIn+nativeOut),async window=>{window.document.addEventListener('click',()=>assert.fail('A visible sign-out is an existing session'));assert.deepEqual(await ihgAccountPage(ihgHomeURL,'login'),{state:'login-ready'});});
 });
-test('the activation header recognizes the same rendered fallback and nothing broader',async()=>{
- for(const [html,signIn] of [[fallbackOut,true],[signedOut,true],[header('<a class="login-signin" aria-label="Account Home"><span>Sign in</span><span>PRIVATE Jane</span></a>'),false],[header('<a class="login-signin" aria-label="Account">Sign in</a>'),false],[`<main>${fallbackIn}</main>`,false]] as const)
-  await fixture(html,async()=>{const read=ihgActivationHeader(ihgHomeURL);assert.equal(read.state,'read');if(read.state==='read')assert.equal(read.signIn,signIn,html);assert.doesNotMatch(JSON.stringify(read),/PRIVATE|Jane/);});
-});
 test('the SDK-only identity is valid only on its own signed-out stage and only for inspect',()=>{
  const inactive={state:'signed-out',stage:'ihg-sdk-site-inactive',identity:'synthetic-opaque-uid'};
  assert.equal(validIhgAccountPageResult(inactive,'inspect'),true);assert.equal(ihgSiteInactiveIdentity(inactive),'synthetic-opaque-uid');
@@ -279,32 +275,5 @@ test('document guards and exact result validation cannot admit untrusted extra f
   for(const stage of ['ihg-password-visible','ihg-sdk-unregistered','ihg-sdk-unauthorized'])assert.equal(validIhgAccountPageResult({state:'signed-out',stage},'inspect'),true);
   for(const value of [{state:'signed-out'},{state:'signed-out',stage:'PRIVATE'},{state:'signed-out',stage:'ihg-signed-out-unconfirmed'},{state:'pending',stage:'ihg-password-visible'}])assert.equal(validIhgAccountPageResult(value,'inspect'),false,JSON.stringify(value));
   assert.equal(validIhgAccountPageResult({state:'signed-out',stage:'ihg-password-visible'},'login'),false);
- });
-});
-
-test('activation header evidence agrees with the native login behavior across visible and hidden controls',async()=>{
- const cases=[
-  {html:header('<a class="login-signin"> Sign \n In </a>'),field:'signIn',state:'login-opened',clicks:1},
-  {html:header(`<nav hidden>${nativeOut}</nav>`+nativeIn)+'<main><a>Sign Out</a></main>',field:'signIn',state:'login-opened',clicks:1},
-  {html:header('<a class="login-signout" aria-label="Log out">Account</a>'),field:'signOut',state:'login-ready',clicks:0},
-  {html:'<input type="password" value="PRIVATE">',field:'password',state:'login-ready',clicks:0},
-  {html:'<h2>Verify your identity</h2>'+signedOut,field:'challenge',state:'access-denied',clicks:0},
-  {html:'<h1>Access Denied</h1>'+signedOut,field:'refusal',state:'access-denied',clicks:0},
- ] as const;
- for(const item of cases)await fixture(item.html,async window=>{
-  let clicks=0;window.document.addEventListener('click',()=>clicks++);
-  const read=ihgActivationHeader(ihgHomeURL);
-  assert.equal(read.state,'read');if(read.state!=='read')assert.fail('Missing header evidence');
-  assert.equal(read[item.field],true);
-  if(item.html.includes('hidden'))assert.equal(read.signOut,false,'hidden or page-wide sign-out is not header evidence');
-  assert.doesNotMatch(JSON.stringify(read),/PRIVATE/);
-  assert.equal((await ihgAccountPage(ihgHomeURL,'login')).state,item.state);
-  assert.equal(clicks,item.clicks);
- });
- // Neither reader counts an empty aria-label, a page-wide Sign In or an unhooked header link.
- for(const html of [header('<a class="login-signin" aria-label="">Sign in</a>'),'<a>Sign In</a>',header('<a>Sign In</a>')])await fixture(html,async()=>{
-  const read=ihgActivationHeader(ihgHomeURL);assert.equal(read.state,'read');
-  if(read.state==='read')assert.equal(read.signIn,false,html);
-  assert.deepEqual(await ihgAccountPage(ihgHomeURL,'login'),{state:'site-changed',stage:'ihg-login-control-unavailable'},html);
  });
 });

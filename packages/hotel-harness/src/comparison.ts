@@ -1,6 +1,5 @@
 import {HotelError} from './errors.js';
 import {ihgErrorDisplay} from './ihg-error-display.js';
-import {validateHyattPublicCriteria} from './hyatt-public-search.js';
 import {searchHotels,hotelJSON,filterHotels} from './search.js';
 import {comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery} from './request.js';
 import {renderOffers,budgetUnverifiedLine} from './offers.js';
@@ -15,12 +14,12 @@ type Planned={query:HotelQuery;paymentPlan?:ComparisonPaymentPlan};
 export type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
 export interface HotelComparisonResult {version:1;capturedAt:string;request:HotelComparisonRequest;plannedStays:{checkIn:string;checkOut:string}[];attemptedStays:{checkIn:string;checkOut:string}[];outcomes:HotelComparisonOutcome[];coverage:string}
 export function comparisonPaymentPlan(source:HotelQuery['source'],requested:PaymentKind[]):ComparisonPaymentPlan{
- const attempted=source==='hilton'?[...requested]:source==='hyatt'?requested.filter(payment=>payment!=='cash_points'):source==='marriott'?requested.filter(payment=>payment!=='cash_points'):[...requested];
+ const attempted=source==='hilton'?[...requested]:source==='marriott'?requested.filter(payment=>payment!=='cash_points'):[...requested];
  return {requested:[...requested],attempted,unsupported:requested.filter(payment=>!attempted.includes(payment))};
 }
 export async function compareHotels(request:HotelComparisonRequest,options:{headed?:boolean;background?:boolean;refresh?:boolean}={},search:typeof searchHotels=searchHotels):Promise<HotelComparisonResult>{
  comparisonTargets(request.targets.map(target=>target.source),request.targets.map(target=>target.profile));
- (request.targets.every(target=>target.source==='hyatt')?validateHyattPublicCriteria:validateCriteria)(request.criteria??{});
+ validateCriteria(request.criteria??{});
  const plannedStays=expandStays(request.stays);
  const queries=plannedStays.flatMap(stay=>request.targets.map(target=>{const paymentPlan=comparisonPaymentPlan(target.source,request.payments);return {query:{...target,...stay,destination:request.destination,occupancy:structuredClone(request.occupancy),currency:request.currency,payments:paymentPlan.attempted.length?[...paymentPlan.attempted]:[...paymentPlan.requested]} as HotelQuery,paymentPlan};}));
  queries.forEach(entry=>validateQuery(entry.query));
@@ -76,7 +75,7 @@ export function renderComparison(result:HotelComparisonResult):string {
   }
   const found=outcome.result,scan=found.scan;
   lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt}${scan?` | ${scan.candidateHotels??'unknown'} candidates / ${scan.scannedHotels??'unknown'} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`:''}`);
-  if(['marriott','hyatt'].includes(found.query.source))lines.push(found.coverage);
+  if(['marriott'].includes(found.query.source))lines.push(found.coverage);
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
   if(found.paymentCoverage)lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
   const projected=hotelJSON(found,result.request.criteria);
@@ -84,8 +83,8 @@ export function renderComparison(result:HotelComparisonResult):string {
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
    lines.push(...renderOffers(hotel.offers??[],'    '));
-   if(['marriott','hyatt'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
-   if(hotel.roomLink)lines.push('    '+(['marriott','hyatt'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
+   if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
+   if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
   if(!hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
   if(scan?.budgetUnverifiedOffers)lines.push(budgetUnverifiedLine(scan.budgetUnverifiedOffers));

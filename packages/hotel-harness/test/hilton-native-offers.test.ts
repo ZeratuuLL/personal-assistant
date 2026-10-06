@@ -109,17 +109,9 @@ test('query identity, dates, ordered room occupancy and currency must match the 
  assert.throws(()=>normalize(quote(),{},{...query,source:'ihg'}),{code:'SITE_CHANGED'});
 });
 
-test('native all-room selections retain differing room/rate tuples and never multiply total or points',()=>{
- const occupancy=[{adults:2,childAges:[6]},{adults:1,childAges:[]},{adults:2,childAges:[8,10]}];
- const q={...query,occupancy},native=quote('points');native.occupancy=structuredClone(occupancy);
- native.rooms=occupancy.map((room,i)=>({...room,roomTypeCode:i===1?'TWIN':'KING',roomTypeName:i===1?'Twin room':'King room',ratePlanCode:i===1?'REWARD2':'REWARD',ratePlanName:i===1?'Alternate room reward':'Standard room reward'}));
- const offer=normalize(native,{},q);
- assert.deepEqual(offer.rooms,[{code:'KING',name:'King room',quantity:2},{code:'TWIN',name:'Twin room',quantity:1}]);
- assert.match(renderOffer(offer),/2 × King room \+ Twin room/);
- assert.equal(offer.rateCode,'REWARD + REWARD2');assert.equal(offer.cash?.total,12);assert.equal(offer.points?.amount,90000);assert.deepEqual(offer.scope.occupancy,occupancy);validateOffer(offer,q);
- const reordered=structuredClone(native);[reordered.rooms[0],reordered.rooms[1]]=[reordered.rooms[1]!,reordered.rooms[0]!];assert.throws(()=>normalize(reordered,{},q),{code:'SITE_CHANGED'});
- const inconsistent=structuredClone(native);inconsistent.rooms[2]!.roomTypeName='Different room';assert.throws(()=>normalize(inconsistent,{},q),{code:'SITE_CHANGED'});
- const oneRoom=structuredClone(native);oneRoom.rooms=[oneRoom.rooms[0]!];assert.throws(()=>normalize(oneRoom,{},q),{code:'SITE_CHANGED'});
+test('multiroom points selections are refused by the supported query boundary',()=>{
+ const native=quote('points');native.occupancy.push({adults:1,childAges:[]});
+ assert.throws(()=>normalize(native,{}, {...query,occupancy:structuredClone(native.occupancy)}),{code:'SITE_CHANGED'});
 });
 
 test('pure points retain actual native cash liability and apply only explicit Hilton Honors points budgets',()=>{
@@ -148,16 +140,9 @@ test('Hilton Points & Money preserves both amounts and selected cancellation wit
  native.cash.mandatoryFees='unverified';const unknown=normalize(native,{budgets:{cash:{max:1000}}});assert.equal(unknown.eligibility,'budget-unverified');assert.match(renderOffer(unknown),/cash component as quoted; final total unverified/);
 });
 
-test('mixed room allocation is explicit in normal offer and payment-coverage prose',()=>{
- const native=quote('cash_points');native.occupancy.push({adults:1,childAges:[]});native.rooms.push({...structuredClone(native.rooms[0]!),ratePlanCode:'RETAIL',ratePlanName:'Retail room rate',adults:1});native.mixed!.roomAllocations.push('cash');
- const q={...query,occupancy:structuredClone(native.occupancy)},offer=normalize(native,{},q),output=renderOffer(offer),coverage=hiltonNativePaymentCoverage(q,result([native],q));
- assert.match(output,/1 room Points & Money plus 1 room cash; one allocation checked, others untested/);
- assert.match(coverage.cash_points.detail!,/1 room Points & Money plus 1 room cash/);assert.match(coverage.cash_points.detail!,/other allocations and splits were not checked/);
- assert.equal(offer.points?.amount,60000);assert.equal(offer.cash?.amount,87.5);assert.doesNotMatch(output,/per.room points|30,000/);
- native.mixed!.roomAllocations=['points-and-money','points-and-money'];assert.match(renderOffer(normalize(native,{},q)),/2 rooms Points & Money; one allocation checked, others untested/);
- for(const edit of [(m:any)=>delete m.roomAllocations,(m:any)=>m.roomAllocations=['points-and-money'],(m:any)=>m.roomAllocations=['cash','cash'],(m:any)=>m.roomAllocations=['points-and-money','invalid']]){
-  const bad=structuredClone(native);edit(bad.mixed);assert.throws(()=>normalize(bad,{},q),{code:'SITE_CHANGED'});
- }
+test('multiroom mixed selections are refused by the supported query boundary',()=>{
+ const native=quote('cash_points');native.occupancy.push({adults:1,childAges:[]});
+ assert.throws(()=>normalize(native,{}, {...query,occupancy:structuredClone(native.occupancy)}),{code:'SITE_CHANGED'});
 });
 
 test('refundable and nonrefundable strategies retain final cancellation or unknown independently',()=>{

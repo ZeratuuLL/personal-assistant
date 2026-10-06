@@ -6,23 +6,23 @@ import {HotelError} from '../src/errors.js';
 import type {HotelAccountProvenance,HotelResult} from '../src/types.js';
 
 const before='2026-10-02T18:00:00.000Z',capturedAt='2026-10-02T18:00:15.000Z',after='2026-10-02T18:01:00.000Z';
-function fixture(source:'hyatt'|'marriott'='hyatt'):{raw:HotelResult;provenance:HotelAccountProvenance}{
+function fixture(source:'marriott'='marriott'):{raw:HotelResult;provenance:HotelAccountProvenance}{
  const query={source,profile:'personal',destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash' as const]};
  return {provenance:{method:'same-source-identity-proof',source,profile:'personal',transport:{source:'hilton',profile:'transport'},bindingEstablishedAt:Date.parse(before)-1000,provedBefore:before,provedAfter:after},raw:{
   version:6,accountContext:'identity-unverified',rateAudience:'unverified',query,capturedAt,cached:false,
-  coverage:source==='hyatt'?'Destination, dates and occupancy verified. Identity and rate audience unverified. Stay totals and cancellation unverified.':'Public nightly-from cash only; identity and rate audience unverified. Taxes and fees unverified.',
+  coverage:source==='marriott'?'Destination, dates and occupancy verified. Identity and rate audience unverified. Stay totals and cancellation unverified.':'Public nightly-from cash only; identity and rate audience unverified. Taxes and fees unverified.',
   hotels:[{code:source+'-miami',name:'Example Miami Hotel',brand:'',address:'',currency:'USD',availability:'nightly rate displayed',priceBasis:'unverified',rooms:[],roomsCapturedAt:capturedAt,roomsCached:false,offers:[{
    id:'miami:cash',payment:'cash',rateCode:'nightly-from',rateName:'Displayed nightly-from',productLabel:'Displayed nightly cash',rooms:[],scope:{unit:'per_room_night',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,cash:{currency:'USD',amount:179,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]},eligibility:'eligible',
   }]}],scan:{candidateHotels:1,scannedHotels:1,pricedHotels:1,eligibleHotels:1,scanLimit:10,truncated:false,ranking:'native payment alternatives; no price ranking',budgetUnverifiedOffers:0},
  }};
 }
-for(const source of ['hyatt','marriott'] as const)test(`${source} account attestation preserves quote limits and copies raw observations`,()=>{
+for(const source of ['marriott'] as const)test(`${source} account attestation preserves quote limits and copies raw observations`,()=>{
  const {raw,provenance}=fixture(source),original=structuredClone(raw),result=attestHotelResult(raw,provenance);
  assert.equal(result.version,7);assert.equal(result.accountContext,'identity-verified');assert.equal(result.rateAudience,'unverified');assert.equal(validHotelAccountAttestation(result,raw.query),true);
  assert.deepEqual(raw,original);assert.deepEqual(result.hotels,raw.hotels);assert.notEqual(result.hotels,raw.hotels);assert.notEqual(result.accountProvenance,provenance);
  assert.match(result.coverage,/Account identity verified for personal before and after retrieval; member\/public rate audience unverified\./);
  assert.doesNotMatch(result.coverage,/[Ii]dentity and rate audience unverified/);assert.match(result.coverage,/[Rr]ate audience unverified/);
- assert.match(result.coverage,source==='hyatt'?/Stay totals and cancellation unverified/:/Taxes and fees unverified/);
+ assert.match(result.coverage,source==='marriott'?/Stay totals and cancellation unverified/:/Taxes and fees unverified/);
  assert.doesNotMatch(JSON.stringify(result),/identityDigest|salt/);
  provenance.transport.profile='changed';raw.hotels[0]!.offers![0]!.cash!.amount=1;
  assert.equal(result.accountProvenance!.transport.profile,'transport');assert.equal(result.hotels[0]!.offers![0]!.cash!.amount,179);
@@ -39,8 +39,8 @@ test('attestation rejects unattested, cross-account, overclaimed and secret-bear
  const {raw,provenance}=fixture(),good=attestHotelResult(raw,provenance);
  const mutations:Array<[string,(result:any)=>void]>=[
   ['old version',r=>r.version=6],['unverified identity',r=>r.accountContext='identity-unverified'],['member audience',r=>r.rateAudience='member'],['cached prices',r=>r.cached=true],
-  ['missing provenance',r=>delete r.accountProvenance],['wrong method',r=>r.accountProvenance.method='browser-signed-in'],['wrong source',r=>r.accountProvenance.source='marriott'],['wrong profile',r=>r.accountProvenance.profile='work'],
-  ['wrong query profile',r=>r.query.profile='work'],['wrong query source',r=>r.query.source='marriott'],['transport source',r=>r.accountProvenance.transport.source='hyatt'],['invalid transport profile',r=>r.accountProvenance.transport.profile='../other'],
+  ['missing provenance',r=>delete r.accountProvenance],['wrong method',r=>r.accountProvenance.method='browser-signed-in'],['wrong source',r=>r.accountProvenance.source='ihg'],['wrong profile',r=>r.accountProvenance.profile='work'],
+  ['wrong query profile',r=>r.query.profile='work'],['wrong query source',r=>r.query.source='ihg'],['transport source',r=>r.accountProvenance.transport.source='marriott'],['invalid transport profile',r=>r.accountProvenance.transport.profile='../other'],
   ['provenance digest',r=>r.accountProvenance.identityDigest='a'.repeat(64)],['provenance salt',r=>r.accountProvenance.salt='b'.repeat(64)],['connection token',r=>r.accountProvenance.transport.token='secret'],['top level account',r=>r.account={identityDigest:'secret'}],
   ['missing before proof',r=>delete r.accountProvenance.provedBefore],['native member audience',r=>r.hotels[0].offers[0].nativePrice={rateAudience:'member'}],['missing offers',r=>delete r.hotels[0].offers],['malformed offer',r=>r.hotels[0].offers=[null]],
  ];

@@ -38,7 +38,7 @@ test('Hilton can use an owned minimized unfocused window whose active tab is rem
  const f=fixture();let options:unknown,removed=0;
  f.api.windows.create=async value=>{options=value;const tab={id:2,windowId:2,url:'about:blank',active:true};f.tabs.set(2,tab);return {id:2,type:'normal',focused:false,state:'minimized',tabs:[tab]};};
  f.api.windows.remove=async id=>{assert.equal(id,2);removed++;for(const [tabId,tab] of f.tabs)if(tab.windowId===id)f.tabs.delete(tabId);};
- const owned=new HotelTabs(f.api,new AbortController().signal,'hilton',false,undefined,'minimized');await owned.initialize();const root=await owned.open('home');assert.equal(root,2);
+ const owned=new HotelTabs(f.api,new AbortController().signal,'hilton','minimized');await owned.initialize();const root=await owned.open('home');assert.equal(root,2);
  assert.deepEqual(options,{url:'about:blank',focused:false,state:'minimized',type:'normal'});assert.equal(f.tabs.get(1)?.url,'https://unrelated.example/');
  assert.equal(await owned.close(),true);assert.equal(removed,1);assert.deepEqual([...f.tabs.keys()],[1]);
 });
@@ -54,12 +54,12 @@ test('Hilton search can use one owned normal unfocused window and closes the who
  const f=fixture();let options:unknown,removed=0;
  f.api.windows.create=async value=>{options=value;const tab={id:2,windowId:2,url:'about:blank',active:true};f.tabs.set(2,tab);return {id:2,type:'normal',focused:false,state:'normal',tabs:[tab]};};
  f.api.windows.remove=async id=>{assert.equal(id,2);removed++;for(const [tabId,tab] of f.tabs)if(tab.windowId===id)f.tabs.delete(tabId);};
- const owned=new HotelTabs(f.api,new AbortController().signal,'hilton',false,undefined,'normal');await owned.initialize();assert.equal(await owned.open('home'),2);
+ const owned=new HotelTabs(f.api,new AbortController().signal,'hilton','normal');await owned.initialize();assert.equal(await owned.open('home'),2);
  assert.deepEqual(options,{url:'about:blank',focused:false,state:'normal',type:'normal'});assert.equal(f.tabs.get(1)?.url,'https://unrelated.example/');
  assert.equal(await owned.close(),true);assert.equal(removed,1);assert.deepEqual([...f.tabs.keys()],[1]);
 });
 test('Hilton cancellation waits for an in-flight minimized window and removes it exactly once',async()=>{
- const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal,'hilton',false,undefined,'minimized');
+ const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal,'hilton','minimized');
  let finish:(window:{id:number;type:'normal';focused:false;state:'minimized';tabs:HotelTab[]})=>void=()=>{},removed=0;
  f.api.windows.create=()=>new Promise(resolve=>{finish=resolve;});
  f.api.windows.remove=async id=>{assert.equal(id,2);removed++;for(const [tabId,tab] of f.tabs)if(tab.windowId===id)f.tabs.delete(tabId);};
@@ -194,7 +194,6 @@ test('loading and replaced documents remain retryable and scripting exceptions c
   assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
  }
 });
-
 
 test('showing login preserves its forward destination but cannot skip a different origin or pending navigation',async()=>{
  for(const scenario of ['current','other-origin','pending'] as const){
@@ -511,16 +510,13 @@ test('server refusal remains terminal even when the page navigates during its re
  }
 });
 
-
 test('current and legacy discovery use the exact public provider entry pages',async()=>{
  for(const [source,legacy,url] of [
-  ['hyatt',false,'https://www.hyatt.com/'],
-  ['hyatt',true,'https://www.hyatt.com/'],
   ['marriott',false,'https://www.marriott.com/'],
   ['marriott',true,'https://www.marriott.com/'],
   ['hilton',false,'https://www.hilton.com/en/hilton-honors/guest/my-account/'],
  ] as const){
-  const f=fixture(),owned=new HotelTabs(f.api,new AbortController().signal,source,legacy);
+  const f=fixture(),owned=new HotelTabs(f.api,new AbortController().signal,source);
   f.api.permissions.contains=async options=>{assert.deepEqual(options.origins,[new URL(url).origin+'/*']);return true;};
   f.api.windows.update=async()=>{throw Error('Must not focus');};
   await owned.initialize();const id=await owned.open('home');
@@ -528,7 +524,6 @@ test('current and legacy discovery use the exact public provider entry pages',as
   assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
  }
 });
-
 
 test('Hilton SDK-false stabilization preserves terminal provider outcomes after continuity checks',async t=>{
  t.mock.timers.enable({apis:['setTimeout']});

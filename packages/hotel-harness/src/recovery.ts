@@ -1,13 +1,11 @@
 import {HotelError} from './errors.js';
 import {hotelCredentials,credentialStoreUnavailable} from './credentials.js';
-import {Sessions,connect,validate} from './session.js';
+import {Sessions,validate} from './session.js';
 import {isHotelSource,hotelSourceCatalog,type HotelSource} from './sources.js';
-import {hotelProvider} from './providers/registry.js';
 import {connectHotelBrowser} from './browser-connection.js';
 import {readBoundHotelConnection,hiltonRecoverySuppressed,hasHiltonRecoverySuppression} from './hotel-browser-state.js';
 import {connectIhgOrdinaryBrowser,assertIhgOrdinaryContext,type IhgOrdinaryContext,readBoundIhgOrdinaryConnection,ihgRecoverySuppressed,hasIhgRecoverySuppression,retainIhgRecoverySuppression} from './ihg-browser-account.js';
-import {readHyattAccountBinding,readHyattRecoveryIdentity,hyattRecoverySuppressed,hasHyattRecoverySuppression} from './hyatt-account-state.js';
-import {connectHyattAccount,retainHyattRecoverySuppression} from './hyatt-account-connect.js';
+
 import {connectMarriottAccount,retainMarriottRecoverySuppression} from './marriott-account-connect.js';
 import {hasMarriottRecoverySuppression,marriottRecoverySuppressed} from './marriott-account-state.js';
 import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-state.js';
@@ -18,8 +16,8 @@ const hiltonSuppressionEvents=new Set<RecoveryEvent>(['password-effect-unknown',
 const recoveryStepPrefixes:Record<HotelSource,readonly string[]>={
  hilton:['hilton-recovery-','hilton-account-','hilton-submit-'],
  ihg:['ihg-recovery-','ihg-account-','ihg-proof-'],
- hyatt:['hyatt-recovery-','hyatt-account-','hyatt-bootstrap-','marriott-recovery-','marriott-proof-','marriott-response-'],
- marriott:['hyatt-recovery-','hyatt-account-','hyatt-bootstrap-','marriott-recovery-','marriott-proof-','marriott-response-'],
+
+ marriott:['marriott-recovery-','marriott-proof-','marriott-response-'],
 };
 export function hotelRecoveryStep(source:HotelSource,events:readonly RecoveryEvent[]):string|undefined{
  const prefixes=recoveryStepPrefixes[source];return events.filter(event=>prefixes.some(prefix=>event.startsWith(prefix))).join(':')||undefined;
@@ -69,17 +67,14 @@ export function marriottRecoverySuccessMessage(events:readonly RecoveryEvent[]):
  return 'Marriott account access restored; the login method was not verified.';
 }
 
-// hyattAccount:'bootstrap' is chosen only by the Hyatt connector after a
-// positively signed-out unbound preflight. Every other caller recovers bound.
-export interface HotelRecoveryOptions {hyattAccount?:'bootstrap'}
+export interface HotelRecoveryOptions {}
 export async function recoverHotel(source:HotelSource,profile:string,options?:HotelRecoveryOptions):Promise<void>;
 export async function recoverHotel(profile:string):Promise<void>;
 export async function recoverHotel(sourceOrProfile:string,selectedProfile?:string,options:HotelRecoveryOptions={}):Promise<void>{
  const source=selectedProfile===undefined?'ihg':sourceOrProfile,profile=selectedProfile??sourceOrProfile;
  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
  validate(source,profile);
- if(options.hyattAccount!==undefined&&(source!=='hyatt'||options.hyattAccount!=='bootstrap'))throw new HotelError('INVALID_INPUT');
- const bootstrap=options.hyattAccount==='bootstrap';
+
  if(source==='hilton'&&hasHiltonRecoverySuppression(new Sessions().ensure(source,profile))){
   const directory=new Sessions().ensure(source,profile),{binding}=readBoundHotelConnection(directory,source,profile);
   if(hiltonRecoverySuppressed(directory,binding))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
@@ -88,11 +83,7 @@ export async function recoverHotel(sourceOrProfile:string,selectedProfile?:strin
   const directory=new Sessions().ensure(source,profile),{binding}=readBoundIhgOrdinaryConnection(profile);
   if(ihgRecoverySuppressed(directory,binding))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
  }
- if(source==='hyatt'&&hasHyattRecoverySuppression(profile)){
-  // Bootstrap has no binding yet; its suppression scope is the unbound transport.
-  const identity=bootstrap?readHyattRecoveryIdentity(profile):readHyattAccountBinding(profile).binding;
-  if(hyattRecoverySuppressed(profile,identity))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
- }
+
  if(source==='marriott'){
   const directory=new Sessions().ensure(source,profile);let state;
   try{state=marriottWorkerStateAccess.read(directory,profile);}catch{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
@@ -122,7 +113,7 @@ export async function recoverHotel(sourceOrProfile:string,selectedProfile?:strin
    else if(events.includes('extension-busy'))extensionFailure='PROFILE_BUSY';
    else if(events.includes('extension-cancelled'))extensionFailure='LOGIN_CANCELLED';
    else if(events.includes('password-effect-unknown'))extensionFailure='CREDENTIAL_RECOVERY_SUPPRESSED';
-  }else if(source==='hyatt'||source==='marriott'){
+  }else if(source==='marriott'){
    if(source==='marriott')receipt=events;
    recoveryStep=hotelRecoveryStep(source,events);
    if(events.includes('hotel-cleanup-failed'))extensionFailure='HOTEL_CLEANUP_FAILED';
@@ -134,7 +125,7 @@ export async function recoverHotel(sourceOrProfile:string,selectedProfile?:strin
    else if(events.includes('extension-cancelled'))extensionFailure='LOGIN_CANCELLED';
    else if(events.includes('password-effect-unknown'))extensionFailure='CREDENTIAL_RECOVERY_SUPPRESSED';
   }
- },bootstrap?{hyattAccount:'bootstrap'}:undefined);
+ },undefined);
   if(source==='ihg'){const message=ihgRecoverySuccessMessage(receipt);if(message)console.error(message);}
   if(source==='hilton'){const message=hiltonRecoverySuccessMessage(receipt);if(message)console.error(message);}
   if(source==='marriott')console.error(marriottRecoverySuccessMessage(receipt));
@@ -210,9 +201,9 @@ export async function withHotelRecovery<T>(sourceOrProfile:string,profileOrWork:
   try{return await work();}catch(next){
    if(next instanceof HotelError&&['SIGNED_OUT','IDENTITY_UNVERIFIED','IDENTITY_MISMATCH'].includes(next.code)){
     if(source==='ihg')await retainIhgRecoverySuppression(profile);
-    if(source==='hyatt')await retainHyattRecoverySuppression(profile);
+
     if(source==='marriott')await retainMarriottRecoverySuppression(profile);
-    throw new HotelError(source==='ihg'||source==='hyatt'||source==='marriott'?'CREDENTIAL_RECOVERY_SUPPRESSED':'RECOVERY_FAILED');
+    throw new HotelError(source==='ihg'||source==='marriott'?'CREDENTIAL_RECOVERY_SUPPRESSED':'RECOVERY_FAILED');
    }
    throw next;
   }
@@ -225,16 +216,9 @@ export async function setupHotel(sourceOrProfile:string,selectedProfile?:string)
  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
  validate(source,profile);
  if(source==='hilton')return connectHotelBrowser(source,profile,'setup');
- if(source==='hyatt')return connectHyattAccount(profile,'setup');
+
  if(source==='marriott'){
   return connectMarriottAccount(profile,'setup');
  }
- hotelProvider(source);
- new Sessions().ensure(source,profile);
- const status=await hotelCredentials('status',source,profile);
- if(status==='not-enrolled'){
-  console.error(`Enter your ${hotelSourceCatalog[source].label} sign-in in the native Keychain dialog. Credentials stay on this device.`);
-  await hotelCredentials('enroll',source,profile);
- }
- await withHotelRecovery(source,profile,()=>connect(source,profile,false,new Sessions(),false,true));
+ await withIhgRecovery(profile,(expectedContext,signal)=>connectIhgOrdinaryBrowser(profile,'setup',{expectedContext,signal}),{completeAfterManual:true});
 }

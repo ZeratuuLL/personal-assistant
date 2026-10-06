@@ -63,17 +63,6 @@ test('Marriott account proof negotiation owns the shared pending slot',async t=>
 
 // The credential-free form probe shares the Marriott capability gate (v3) and the
 // recovery transport; it carries no credential and never uses recoverMarriott.
-test('Marriott form probe negotiates the shared version, sends one credential-free command and binds its result',async t=>{
- const probeRequest={source:'marriott' as const,profile:'synthetic',salt:'c'.repeat(64),action:'probe-form' as const,automaticTimeoutMs:60000};
- const shape={reason:'ready',forms:'one',usernameText:'one',usernameEmail:'none',usernameOther:'none',passwords:'one',submits:'one',signInSubmits:'one',usernameDisabled:false,passwordDisabled:false,submitDisabled:false,actionSameOrigin:true,targetOwn:true};
- const {host,client}=await fixture(t),incoming=message(client),answer=host.probeMarriottForm!(probeRequest,signal());void answer.catch(()=>{});
- const probe=await incoming;assert.equal(probe.type,'hotel-marriott-account-proof-version');
- const next=message(client);send(client,{...probe,version:marriottAccountProofVersion});const command=await next;
- assert.equal(command.type,'hotel-command');assert.deepEqual(command.request,probeRequest);assert.equal(Object.hasOwn(command.request as object,'credential'),false);
- send(client,{type:'hotel-result',id:command.id,source:'marriott',profile:'synthetic',result:{status:'form-shape',shape},cleanupComplete:true});
- assert.deepEqual(await answer,{status:'form-shape',shape});
- await assert.rejects(host.recoverMarriott!(probeRequest as never,signal()),error=>error instanceof HotelHostError&&error.reason==='invalid-response');
-});
 
 test('bundled worker negotiates and dispatches Marriott account proof without changing hello',async()=>{
  const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',plugins:[{name:'marriott-account-fixture',setup(builder){builder.onLoad({filter:/marriott-account-flow\.ts$/},()=>({loader:'ts',contents:`export async function performMarriottAccountProof(r){return {kind:'marriott-account-proof-v1',source:'marriott',profile:r.profile,outcome:'authenticated',stage:'complete',elapsedMs:1,settleObservation:'exact-ready',proof:{salt:r.salt,identityDigest:'${'c'.repeat(64)}'},cleanupComplete:true,branch:null,unavailable:null}}`}));}}]});

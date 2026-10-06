@@ -80,7 +80,7 @@ const nullableText=(value:unknown,max:number)=>value===null||text(value,max,true
 const nullableFinite=(value:unknown,max:number)=>value===null||finite(value,max);
 
 export function validIhgPriceQuery(value:unknown):value is IhgPriceQuery {
- if(!object(value)||!exact(value,['destination','checkIn','checkOut','adults','currency','payments'])||!text(value.destination,160)||!date(value.checkIn)||!date(value.checkOut)||value.checkOut<=value.checkIn||!Number.isInteger(value.adults)||value.adults<1||value.adults>4||value.currency!=='USD'||!Array.isArray(value.payments)||value.payments.length<1||value.payments.length>3)return false;
+ if(!object(value)||!exact(value,['destination','checkIn','checkOut','adults','currency','payments'])||!text(value.destination,160)||!date(value.checkIn)||!date(value.checkOut)||value.checkOut<=value.checkIn||!Number.isInteger(value.adults)||value.adults<1||value.adults>3||value.currency!=='USD'||!Array.isArray(value.payments)||value.payments.length<1||value.payments.length>3)return false;
  return value.payments.every(payment=>['cash','points','cash_points'].includes(payment))&&new Set(value.payments).size===value.payments.length;
 }
 export const ihgRewardsRequested=(query:IhgPriceQuery)=>query.payments.includes('points')||query.payments.includes('cash_points');

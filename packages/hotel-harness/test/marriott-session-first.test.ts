@@ -15,7 +15,7 @@ function ready(request:MarriottAccountProofRequest):MarriottAccountProofResult{r
 async function configured(t:TestContext,bound:boolean){
  const f=marriottFixture(t);await f.route();if(bound)establishMarriottAccountBinding(profile,proof,f.sessions);
  const events:string[]=[],requests:MarriottAccountProofRequest[]=[];const forbidden=async()=>{assert.fail('Unrelated operation');};
- const host:HotelHost={marriottPublicPrices:forbidden,marriottNativeSearch:forbidden,marriottDestination:forbidden,cacheAssets:forbidden,run:forbidden,observe:forbidden,discover:forbidden,search:forbidden,recover:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},marriottAccountProof:async request=>{events.push('proof');requests.push(request);return ready(request);}};
+ const host:HotelHost={marriottPublicPrices:forbidden,run:forbidden,search:forbidden,recover:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},marriottAccountProof:async request=>{events.push('proof');requests.push(request);return ready(request);}};
  return {...f,events,requests,host,hostFactory:async()=>host};
 }
 for(const action of ['setup','check'] as const)for(const bound of [false,true])test(`Marriott ${action} reuses ${bound?'bound':'unbound'} session before credentials`,async t=>{

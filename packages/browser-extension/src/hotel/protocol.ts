@@ -28,7 +28,7 @@ export {hotelProtocolVersion};
 // signed-out (`ihg-sdk-site-inactive`), like a strict Sign In; never authenticated.
 export const ihgAccountVersion=15;
 // Keep the wire-compatible pricing handshake stable for installed credential workers.
-export const hotelCapabilities=['hotel-account-v9','hotel-hilton-search-observation-v5','hotel-entry-discovery-v1','hotel-prices-v3','hotel-hilton-recovery-v11'] as const;
+export const hotelCapabilities=['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11'] as const;
 export type HotelBrowserSource='hilton'|'ihg';
 export type HotelAccountRequest={source:HotelBrowserSource;profile:string}&(
  {action:'attach';salt:string;nonce:string}|{action:'check'|'manual';expected:AccountProof});

@@ -53,17 +53,6 @@ function fixture(config:{inspect?:string;shape?:unknown;fill?:string;after?:Afte
  } as unknown as HotelBrowserApi;
  return {api,calls,times};
 }
-const probe:MarriottRecoveryOperation={source:'marriott',profile:'synthetic',salt,action:'probe-form',automaticTimeoutMs:60000};
-
-test('Marriott form probe pins the owned login document, reads only the shape and closes',async()=>{
- const f=fixture(),answer=await performMarriottRecovery(probe,f.api,new AbortController().signal);
- assert.deepEqual(answer,{result:{status:'form-shape',shape:shape('submit-disabled')},cleanupComplete:true});
- assert.equal(f.calls.includes('inspect'),false);assert.equal(f.calls.filter(call=>call==='shape').length,1);assert.ok(f.calls.includes('remove'));
- // A malformed shape is never echoed.
- const bad=fixture({shape:{...shape('ready'),value:'PRIVATE'}}),value=await performMarriottRecovery(probe,bad.api,new AbortController().signal);
- assert.deepEqual(value,{result:{status:'unknown-page',phase:'form'},cleanupComplete:true});
-});
-
 test('a credential attempt refused before fill carries the fixed first-failing form stage',async()=>{
  const credential={username:'member',password:'SYNTHETIC_SECRET'};
  const request:MarriottRecoveryOperation={source:'marriott',profile:'synthetic',salt,action:'recover',credential,automaticTimeoutMs:60000};

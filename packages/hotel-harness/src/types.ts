@@ -51,7 +51,7 @@ export interface HotelOption {
   priceBasis: 'unverified'; rooms?: RoomOption[]; roomsCapturedAt?: string; roomsCached?: boolean; roomsError?: string; roomsCoverage?: string; roomLink?: string; pointsChecked?:boolean; pointsError?:string;
 }
 export interface HotelAccountProvenance {
-  method:'same-source-identity-proof';source:'hyatt'|'marriott';profile:string;
+  method:'same-source-identity-proof';source:'marriott';profile:string;
   transport:{source:'hilton';profile:string};bindingEstablishedAt:number;
   provedBefore:string;provedAfter:string;
 }
@@ -72,20 +72,13 @@ export interface SearchCriteria {
  budgets?:{cash?:{min?:number;max?:number};points?:{program:string;min?:number;max?:number}};
 }
 export interface OfferScope {unit:'all_rooms_stay'|'per_room_night'|'unverified';occupancy:Occupancy;checkIn:string;checkOut:string}
-export interface HyattNativePriceProvenance {
- source:'hyatt';surface:'room-list'|'room-summary';propertyCode:string;
- providerAmountBasis:'per_room_night'|'per_room_stay'|'unverified';
- amountBasis:'provider-per-room'|'unverified'|'derived-per-room-times-quantity';
- providerPerRoomCash?:number;providerPerRoomTaxTotal?:number;providerPerRoomTaxes?:{name:string;amount:number}[];
- requestProvenance:'owned-request-matched-seed';
- responseQueryEcho:'unverified';rateAudience:'unverified';rateChanged:boolean|null;
-}
 export interface HotelOffer {
  id:string;payment:PaymentKind;rateCode:string;rateName:string;productLabel:string;
  rooms:{code:string;name:string;quantity:number}[];scope:OfferScope;
  cancellation:{refundable?:boolean;description?:string;deadline?:string};
  sourceLink?:string;capturedAt:string;
- nativePrice?:HyattNativePriceProvenance;
+ // Removed provider payloads are explicitly rejected at the result boundary.
+ nativePrice?:never;nativeTerms?:never;publicPrice?:never;
  // Marriott room-rate list only: the displayed "Total Per Room" for one room, under the
  // provider's own "Taxes and all fees included" line and audience label as displayed.
  marriottRoomPrice?:{source:'marriott';surface:'room-rate-list';totalLabel:'Total Per Room';feeStatement:'Taxes and all fees included';audienceLabel:'Member Rate'|'Non-Member Rate'};
@@ -93,8 +86,6 @@ export interface HotelOffer {
  // stay of one room ("Points / Stay"), as one reward room; no cash part is known.
  // `roomMatch` says whether that room is the cash room offers' room or another one.
  marriottRoomPoints?:{source:'marriott';surface:'room-rate-list';unitLabel:'Points / Stay';audienceLabel:'Member Rate';roomMatch:'cash-room'|'other-room'};
- nativeTerms?:{mealPlan:string|null;paymentDescription:string|null;ratePlanDescription:string|null};
- publicPrice?:{source:'hyatt';payment:'cash';currencyProof:'verified';unitSource:'card'|'list-legend'|'initial-props';modifier:'none'|'from'|'average'|'from-average';nightlyIncludingFeesBeforeTaxes?:number;nightlyAfterTax?:number}|{source:'hyatt';payment:'points';paymentModeProof:'verified';unitSource:'initial-props';modifier:'from';currencyProof?:never;nightlyIncludingFeesBeforeTaxes?:never;nightlyAfterTax?:never};
  cash?:{currency:string;amount?:number;total?:number;taxesIncluded:QuoteInclusion;feesIncluded:QuoteInclusion;mandatoryCharges:'verified'|'unverified';charges:Charge[];feeInformation:FeeInformation[]};
  points?:{program:string;amount:number};
  mixed?:{mechanism:string;cashRefundRules:string;pointsRefundRules:string;splitCoverage:'one-of-multiple'|'complete';depositId?:string;purchaseConsent?:string;pointsPurchased?:number;pointsRedeemed?:number;reservationRefundable?:boolean;cashPurchaseRefundable?:false};

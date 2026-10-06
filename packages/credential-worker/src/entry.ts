@@ -1,7 +1,6 @@
 import {recoverHiltonExtensionAccount} from './hilton-extension-recovery.js';
 import {recoverIhgExtensionAccount} from './ihg-extension-recovery.js';
-import {recoverHyattExtensionAccount} from './hyatt-extension-recovery.js';
-import {bootstrapHyattExtensionAccount} from './hyatt-extension-bootstrap.js';
+
 import {recoverMarriottExtensionAccount} from './marriott-extension-recovery.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
@@ -13,15 +12,15 @@ import os from 'node:os';
 import path from 'node:path';
 import {recoverySources, validCredential, type Credential} from './recovery.js';
 import {writeRecoveryOutcome, type RecoveryEvent, type RecoveryResult,type RoutedRecoveryEvidence} from './outcome.js';
-import {parseWorkerArguments,type HyattAccountMode,type RecoveryRoute} from './recovery-route.js';
+import {parseWorkerArguments,type RecoveryRoute} from './recovery-route.js';
 
 // Credentials arrive only from the installed native helper's private pipe.
 // stdout contains exactly one allowlisted result; exceptions never leave here.
 async function run(): Promise<RecoveryResult> {
   const [source, profile, ...extra] = process.argv.slice(2);
-  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton' && source!=='marriott' && source!=='hyatt') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
-  let route:RecoveryRoute|undefined,hyattAccount:HyattAccountMode|undefined;
-  try{({route,hyattAccount}=parseWorkerArguments(source,extra));}catch{return 'failed';}
+  if ((source!=='alaska' && source!=='delta' && source!=='united' && source!=='ihg' && source!=='hilton' && source!=='marriott') || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) return 'failed';
+  let route:RecoveryRoute|undefined;
+  try{({route}=parseWorkerArguments(source,extra));}catch{return 'failed';}
   const config=recoverySources.alaska;
   const directory=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   const startedAt=Date.now();
@@ -38,7 +37,7 @@ async function run(): Promise<RecoveryResult> {
   const close=()=>{cancelled=true;controller.abort();process.stdin.destroy();void context?.close().catch(()=>{});};
   // Hotel recovery's overall bound starts before reading the private credential pipe.
   // Its adapter cancels earlier to leave owned-tab cleanup time within this cap.
-  const hiltonDeadline=source==='hilton'||source==='ihg'||source==='hyatt'||source==='marriott'?setTimeout(close,88000):undefined;
+  const hiltonDeadline=source==='hilton'||source==='ihg'||source==='marriott'?setTimeout(close,88000):undefined;
   process.once('SIGTERM',close);process.once('SIGINT',close);
   try {
     for await(const part of process.stdin) {
@@ -64,13 +63,6 @@ async function run(): Promise<RecoveryResult> {
 
     } else if(source==='ihg') {
       result=await recoverIhgExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
-    } else if(source==='hyatt') {
-      // Dispatch only on the explicit mode. Bound recovery refuses a missing
-      // binding; bootstrap refuses any existing binding entry.
-      result=hyattAccount==='bootstrap'
-        ?await bootstrapHyattExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit})
-        :await recoverHyattExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
 
     } else if(source==='marriott') {
       result=await recoverMarriottExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});

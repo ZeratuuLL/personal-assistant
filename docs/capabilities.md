@@ -20,8 +20,8 @@ reusing saved accounts and reporting available fees and cancellation terms.
 - Hilton
 - Marriott
 
-Current scope: one room, up to three adults. Hyatt is experimental and has not
-passed authenticated acceptance. See the [hotel skill](../skills/hotel-search/SKILL.md).
+Current scope: one room, up to three adults. See the
+[hotel skill](../skills/hotel-search/SKILL.md).
 
 ## Route planning
 

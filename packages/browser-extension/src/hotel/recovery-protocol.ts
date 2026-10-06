@@ -3,8 +3,7 @@ import {validProof,type AccountProof} from '../account-protocol.js';
 import {hotelFailures,hotelAccountStages,type HotelAccountStage} from './protocol.js';
 
 export type HotelRecoverySource='hilton'|'ihg'|'marriott';
-// `probe` marks a credential-free Marriott form probe; its result is the form shape.
-export type HotelRecoveryScope={source:'hilton'|'ihg';profile:string;expected:AccountProof}|{source:'marriott';profile:string;salt:string;probe?:true};
+export type HotelRecoveryScope={source:'hilton'|'ihg';profile:string;expected:AccountProof}|{source:'marriott';profile:string;salt:string};
 export type HotelRecoveryRequest=HotelRecoveryScope&{
  action:'recover';credential:{username:string;password:string};automaticTimeoutMs:number;
 };
@@ -17,8 +16,8 @@ export type MarriottRecoveryRequest=HotelRecoveryRequest&{source:'marriott'};
 export interface MarriottManualRecoveryRequest extends MarriottRecoveryScope {action:'manual';automaticTimeoutMs:number}
 // Credential-free form investigation: the type has no credential field and its
 // validator refuses one, so this operation can never fill or submit.
-export interface MarriottFormProbeRequest {source:'marriott';profile:string;salt:string;action:'probe-form';automaticTimeoutMs:number}
-export type MarriottRecoveryOperation=MarriottRecoveryRequest|MarriottManualRecoveryRequest|MarriottFormProbeRequest;
+
+export type MarriottRecoveryOperation=MarriottRecoveryRequest|MarriottManualRecoveryRequest;
 // Finite, value-free reasons for the sign-in form, in the same order as the
 // page's own `inspect` checks: the first failing check, or `ready`.
 export const marriottFormReasons=['untrusted','notice','forms-none','forms-many','username-count','password-count','submit-count','detached','field-disabled','submit-disabled','action-foreign','target-foreign','read-failed','ready'] as const;
@@ -42,16 +41,14 @@ export interface MarriottFormShape {
  passwords:MarriottFormCount;submits:MarriottFormCount;signInSubmits:MarriottFormCount;
  usernameDisabled:boolean;passwordDisabled:boolean;submitDisabled:boolean;actionSameOrigin:boolean;targetOwn:boolean;
 }
-export type MarriottFormProbeResult={status:'form-shape';shape:MarriottFormShape}|{status:typeof recoveryFailures[number];phase?:HiltonRecoveryPhase};
+
 const formCounts=['none','one','many'];
 export function validMarriottFormShape(value:unknown):value is MarriottFormShape {
  return exactKeys(value,['reason','forms','usernameText','usernameEmail','usernameOther','passwords','submits','signInSubmits','usernameDisabled','passwordDisabled','submitDisabled','actionSameOrigin','targetOwn'])&&
   marriottFormReasons.includes(value.reason as MarriottFormReason)&&[value.forms,value.usernameText,value.usernameEmail,value.usernameOther,value.passwords,value.submits,value.signInSubmits].every(count=>formCounts.includes(count as string))&&
   [value.usernameDisabled,value.passwordDisabled,value.submitDisabled,value.actionSameOrigin,value.targetOwn].every(flag=>typeof flag==='boolean');
 }
-export function validMarriottFormProbeRequest(value:unknown):value is MarriottFormProbeRequest {
- return exactKeys(value,['action','source','profile','salt','automaticTimeoutMs'])&&value.action==='probe-form'&&value.source==='marriott'&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&typeof value.salt==='string'&&/^[a-f0-9]{64}$/.test(value.salt)&&Number.isInteger(value.automaticTimeoutMs)&&Number(value.automaticTimeoutMs)>=1000&&Number(value.automaticTimeoutMs)<=80000;
-}
+
 // Per-operation Hilton recovery negotiation (credential-free probe). v12 adds
 // readiness, a scoped native-submit guard and handler-error evidence.
 // v13: the post-guest login-state read is pending (not signed out) for a missing
@@ -104,7 +101,7 @@ export function validMarriottRecoveryRequest(value:unknown):value is MarriottRec
  return validHotelRecoveryRequest(value)&&value.source==='marriott';
 }
 export function validMarriottRecoveryOperation(value:unknown):value is MarriottRecoveryOperation {
- if(validMarriottRecoveryRequest(value)||validMarriottFormProbeRequest(value))return true;
+ if(validMarriottRecoveryRequest(value))return true;
  return exactKeys(value,['action','source','profile','salt','automaticTimeoutMs'])&&value.action==='manual'&&value.source==='marriott'&&typeof value.profile==='string'&&/^[a-z0-9_-]{1,32}$/.test(value.profile)&&typeof value.salt==='string'&&/^[a-f0-9]{64}$/.test(value.salt)&&Number.isInteger(value.automaticTimeoutMs)&&Number(value.automaticTimeoutMs)>=1000&&Number(value.automaticTimeoutMs)<=80000;
 }
 export function validHotelRecoveryRequest(value:unknown):value is HotelRecoveryRequest {
@@ -132,18 +129,11 @@ export function validHiltonRecoveryResult(value:unknown,source?:HotelRecoverySou
  return exactKeys(v,['status',...(hasPhase?['phase']:[]),...(hasStage?['stage']:[]),...(hasReadiness?['readiness']:[])])&&recoveryFailures.includes(v.status as typeof recoveryFailures[number])&&
   (!hasPhase||recoveryPhases.includes(v.phase as HiltonRecoveryPhase))&&(!hasStage||hasPhase&&(['initial-account','final-account','verification'].includes(String(v.phase))&&hotelAccountStages.includes(v.stage as HotelAccountStage)||v.phase==='form'&&marriottFormStages.includes(v.stage as MarriottFormStage)||v.phase==='response'&&v.status==='password-effect-unknown'&&(marriottResponseStages as readonly string[]).includes(String(v.stage))));
 }
-export function validMarriottFormProbeResult(value:unknown):value is MarriottFormProbeResult {
- if(!value||typeof value!=='object'||Array.isArray(value))return false;
- const v=value as Record<string,unknown>;
- if(v.status==='form-shape')return exactKeys(v,['status','shape'])&&validMarriottFormShape(v.shape);
- const hasPhase=Object.hasOwn(v,'phase');
- return exactKeys(v,['status',...(hasPhase?['phase']:[])])&&recoveryFailures.includes(v.status as typeof recoveryFailures[number])&&(!hasPhase||recoveryPhases.includes(v.phase as HiltonRecoveryPhase));
-}
-// This matcher deliberately needs no credential or serialized request. A probe
-// scope accepts only probe results; every other scope refuses them.
+
+// This matcher needs no credential or serialized request.
 export function recoveryResultMatchesRequest(value:unknown,scope:HotelRecoveryScope):value is HiltonRecoveryResult {
  const validScope=/^[a-z0-9_-]{1,32}$/.test(scope.profile)&&(scope.source==='marriott'?/^[a-f0-9]{64}$/.test(scope.salt):validProof(scope.expected));
- if(validScope&&scope.source==='marriott'&&scope.probe)return validMarriottFormProbeResult(value);
+
  // Marriott response stages are valid only for a Marriott scope.
  return validScope&&validHiltonRecoveryResult(value,scope.source)&&(scope.source==='marriott'||value.status==='authenticated'||!(marriottResponseStages as readonly string[]).includes(String(value.stage)))&&(value.status!=='authenticated'||(scope.source==='marriott'?value.proof.salt===scope.salt:value.proof.salt===scope.expected.salt&&value.proof.identityDigest===scope.expected.identityDigest));
 }

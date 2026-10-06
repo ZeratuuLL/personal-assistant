@@ -64,10 +64,9 @@ function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):
 }
 function hostDouble(behavior:{check?:(request:HotelAccountRequest,signal:AbortSignal)=>Promise<HotelAccountResult>|HotelAccountResult;search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
  const events:string[]=[],requests:HiltonPriceRequest[]=[],checks:HotelAccountRequest[]=[],connections:Pick<Connection,'port'|'token'|'extensionId'>[]=[],signals:AbortSignal[]=[];
- const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},recover:async()=>{throw Error("Fixture must not submit a credential");},
+ const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},recover:async()=>{throw Error("Fixture must not submit a credential");},
   async run(request,signal){events.push('check');checks.push(structuredClone(request));signals.push(signal);assert.equal(request.action,'check');const result=await (behavior.check?behavior.check(request,signal):{status:'signed-out'} as HotelAccountResult);return result.loginObservation?result:{...result,loginObservation:{version:1,rows:[],truncated:false}};},
-  async observe(){assert.fail('The native service must not return to the form observer');},
-  async discover(){assert.fail('The price service uses the fixed search request');},
+
   async wait(signal){events.push('wait');signals.push(signal);await behavior.wait?.();},
   async search(request,signal){events.push('search');requests.push(structuredClone(request));signals.push(signal);return behavior.search?behavior.search(request,signal):successful(request);},
   async close(){events.push('close');await behavior.close?.();},
@@ -109,8 +108,8 @@ test('changed binding and changed native request each invalidate cache rather th
  const f=fixture(t),host=hostDouble();await search(f,host);const initial=f.cacheFiles()[0]!;
  const rebound={...f.binding,salt:'d'.repeat(64),identityDigest:'e'.repeat(64),establishedAt:2};writeJSON(f.bindingFile,rebound);
  const afterBinding=await search(f,host);assert.equal(afterBinding.cached,false);assert.deepEqual(host.requests[1]?.expected,{salt:rebound.salt,identityDigest:rebound.identityDigest});assert.equal(f.cacheFiles().length,2);assert.ok(fs.existsSync(initial));
- const multiroom={...query,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}]};const changed=await search(f,host,{},multiroom);
- assert.equal(changed.cached,false);assert.equal(host.requests[2]?.query.occupancy.length,2);assert.equal(changed.hotels[0]?.offers?.[0]?.rooms[0]?.quantity,2);assert.equal(f.cacheFiles().length,3);
+ const multiroom={...query,occupancy:[{adults:3,childAges:[]}]};const changed=await search(f,host,{},multiroom);
+ assert.equal(changed.cached,false);assert.equal(host.requests[2]?.query.occupancy[0]?.adults,3);assert.equal(changed.hotels[0]?.offers?.[0]?.rooms[0]?.quantity,1);assert.equal(f.cacheFiles().length,3);
  const narrowed=await search(f,host,{name:'Synthetic',scanLimit:1});assert.equal(narrowed.cached,false);assert.equal(host.requests[3]?.name,'Synthetic');assert.equal(host.requests[3]?.scanLimit,1);assert.equal(f.cacheFiles().length,4);
  const cached=await search(f,host,{name:'Synthetic',scanLimit:1});assert.equal(cached.cached,true);assert.equal(host.requests.length,4);
 });
@@ -128,7 +127,7 @@ test('expired, future-dated, malformed and mismatched cache records cause a fres
 test('missing setup, missing binding and unsupported children are rejected before host creation',options,async t=>{
  const missing=fixture(t,false),host=hostDouble();await denied(search(missing,host),'HOTEL_BROWSER_SETUP_REQUIRED');assert.deepEqual(host.events,[]);assert.deepEqual(missing.cacheFiles(),[]);
  const unbound=fixture(t,true,false),unboundHost=hostDouble();await denied(search(unbound,unboundHost),'HOTEL_ACCOUNT_CONNECT_REQUIRED');assert.deepEqual(unboundHost.events,[]);assert.deepEqual(unbound.cacheFiles(),[]);
- const children={...query,occupancy:[{adults:2,childAges:[7]}]};await denied(search(missing,host,{},children),'OCCUPANCY_UNSUPPORTED');assert.deepEqual(host.events,[]);assert.equal(fs.existsSync(path.join(missing.sessions.root,'.locks')),false,'children and missing setup fail before taking a profile lock');
+ const children={...query,occupancy:[{adults:2,childAges:[7]}]};await denied(search(missing,host,{},children),'INVALID_OCCUPANCY');assert.deepEqual(host.events,[]);assert.equal(fs.existsSync(path.join(missing.sessions.root,'.locks')),false,'children and missing setup fail before taking a profile lock');
 });
 
 test('cached prices cannot bypass a removed binding',options,async t=>{
@@ -413,7 +412,7 @@ test('mixed-only contract failure keeps its finite reason in the normal actionab
 
 test('validated normalization diagnostics survive partial caching with and without completed quotes',options,async t=>{
  for(const keepCash of [true,false]){
-  const f=fixture(t),q:HotelQuery={...query,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash','points','cash_points']};
+  const f=fixture(t),q:HotelQuery={...query,occupancy:[{adults:3,childAges:[]}],payments:['cash','points','cash_points']};
   const host=hostDouble({search(request){
    const raw=successful({...request,query:{...request.query,payments:['cash']}}),prices=raw.hotels[0]!.prices;
    raw.query=structuredClone(request.query);raw.status='partial';prices.status='partial';prices.requestCount=15;raw.requestCount=15;
@@ -427,9 +426,9 @@ test('validated normalization diagnostics survive partial caching with and witho
 });
 
 test('bounded selection and cancellation evidence persists only in the normal validated private raw cache',options,async t=>{
- const f=fixture(t),q:HotelQuery={...query,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash','points','cash_points']};
- const cancellation={kind:'cancellation' as const,desiredRefundable:true,aggregateRefundable:false,selectedRefundable:[true,true],nonRefundable:true,isAfterCxlDeadline:false};
- const selection={kind:'room-selection' as const,failingIndex:1,selected:[{roomTypeCode:'KING',ratePlanCode:'AWARD'},{roomTypeCode:'KING',ratePlanCode:'AWARD'}],returned:[{roomTypeCode:'KING',ratePlanCode:'AWARD',nestedRoomTypeCode:'KING',nestedRatePlanCode:'AWARD'},{roomTypeCode:'KING',ratePlanCode:'CHANGED',nestedRoomTypeCode:'KING',nestedRatePlanCode:'CHANGED'}]};
+ const f=fixture(t),q:HotelQuery={...query,occupancy:[{adults:3,childAges:[]}],payments:['cash','points','cash_points']};
+ const cancellation={kind:'cancellation' as const,desiredRefundable:true,aggregateRefundable:false,selectedRefundable:[true],nonRefundable:true,isAfterCxlDeadline:false};
+ const selection={kind:'room-selection' as const,failingIndex:0,selected:[{roomTypeCode:'KING',ratePlanCode:'AWARD'}],returned:[{roomTypeCode:'KING',ratePlanCode:'CHANGED',nestedRoomTypeCode:'KING',nestedRatePlanCode:'CHANGED'}]};
  const host=hostDouble({search(request){
   const raw=successful({...request,query:{...request.query,payments:['cash']}}),prices=raw.hotels[0]!.prices;raw.query=structuredClone(request.query);raw.status='partial';prices.status='partial';prices.quotes=[prices.quotes[1]!];
   prices.coverage=[{strategy:'cash-refundable',status:'unverified',validationReason:'cancellation',validationEvidence:cancellation},{strategy:'cash-nonrefundable',status:'quoted'},{strategy:'points',status:'unverified',validationReason:'room-selection',validationEvidence:selection},{strategy:'cash_points',status:'unverified',validationReason:'base-award-unverified'}];

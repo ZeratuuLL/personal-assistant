@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../../browser-extension/src/hotel/marriott-public-price-protocol.js';
-import {parseMarriottRoomOffers,parseMarriottRoomPoints,marriottPoints,marriottCancellationText,marriottRoomCode,marriottUsdCents} from '../src/marriott-room-offers.js';
+import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {parseMarriottRoomOffers,parseMarriottRoomPoints,marriottPoints,marriottCancellationText,marriottRoomCode,marriottUsdCents} from '../src/providers/marriott/room-offers.js';
 import {validateOffer,renderOffer,offerEligibility} from '../src/offers.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelOffer,HotelQuery} from '../src/types.js';
@@ -120,8 +120,8 @@ test('Marriott room offers pass only the exact Marriott room-total contract',()=
   roomOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 24, 2026',deadline:'2026-11-24'}}),roomOffer({cancellation:{refundable:true,description:base.cancellation.description}}),
   roomOffer({rooms:[{code:'room-000000000000',name:observedRoomName,quantity:1}]}),roomOffer({rooms:[{...base.rooms[0]!,quantity:2}]}),roomOffer({productLabel:'Room rate (Non-Member Rate)'}),
   roomOffer({marriottRoomPrice:{...base.marriottRoomPrice!,audienceLabel:'Package Rate' as never}}),roomOffer({marriottRoomPrice:{...base.marriottRoomPrice!,feeStatement:'Taxes included' as never}}),
-  roomOffer({points:{program:'Marriott Bonvoy',amount:1}}),roomOffer({nativeTerms:{mealPlan:null,paymentDescription:null,ratePlanDescription:null}})])rejected(bad);
- for(const query of [{...q,source:'hyatt' as const},{...q,occupancy:[{adults:4,childAges:[]}]},{...q,occupancy:[{adults:2,childAges:[5]}]},{...q,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]}])rejected(roomOffer({},query),query);
+  roomOffer({points:{program:'Marriott Bonvoy',amount:1}}),roomOffer({nativeTerms:{mealPlan:null,paymentDescription:null,ratePlanDescription:null} as never})])rejected(bad);
+ for(const query of [{...q,source:'ihg' as const},{...q,occupancy:[{adults:4,childAges:[]}]},{...q,occupancy:[{adults:2,childAges:[5]}]},{...q,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]}])rejected(roomOffer({},query),query);
 });
 test('a hotel-local cutoff passes the closed contract only when description and deadline agree, and renders as hotel local time',()=>{
  const timed=(cancellation:HotelOffer['cancellation'],over:Partial<HotelOffer>={})=>roomOffer({rateName:'Stay 3 and Save',cancellation,...over});
@@ -208,7 +208,7 @@ test('reward room offers pass only the exact reward contract: stay points, no ca
   rewardOffer({marriottRoomPoints:{...proof,unitLabel:'Points / Night' as never}}),rewardOffer({marriottRoomPoints:{...proof,audienceLabel:'Non-Member Rate' as never}}),rewardOffer({marriottRoomPoints:{...proof,roomMatch:'any' as never}}),rewardOffer({marriottRoomPoints:{...proof,extra:1} as never}),
   rewardOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 20, 2026',deadline:'2026-11-21'}}),rewardOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 24, 2026',deadline:'2026-11-24'}}),rewardOffer({cancellation:{}}),
   rewardOffer({rooms:[{code:'room-000000000000',name:observedRewardRoomName,quantity:1}]}),rewardOffer({rooms:[{...base.rooms[0]!,quantity:2}]}),rewardOffer({rateName:'Prepay Non-Refundable Points'})])rejected(bad,pq);
- for(const query of [{...pq,source:'hyatt' as const},{...pq,occupancy:[{adults:4,childAges:[]}]},{...pq,occupancy:[{adults:2,childAges:[5]}]}])rejected(rewardOffer({},query),query);
+ for(const query of [{...pq,source:'ihg' as const},{...pq,occupancy:[{adults:4,childAges:[]}]},{...pq,occupancy:[{adults:2,childAges:[5]}]}])rejected(rewardOffer({},query),query);
 });
 test('reward room offers render stay points, unverified additional cash, the room match and the actual cancellation',()=>{
  const text=renderOffer(rewardOffer());

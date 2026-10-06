@@ -4,13 +4,13 @@ import vm from 'node:vm';
 import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {buildMarriottDirectResultsUrl,marriottManagedValues,buildMarriottRequestedUrl,matchesMarriottRequestedUrl,normalizeMarriottPlace,type MarriottPublicQuery} from '../src/hotel/marriott-public-query.js';
-import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/marriott-price-url-change.js';
-import {validMarriottPublicPricePage,validMarriottPublicSelection,validMarriottPriceHints} from '../src/hotel/marriott-public-price-protocol.js';
+import {buildMarriottDirectResultsUrl,marriottManagedValues,buildMarriottRequestedUrl,matchesMarriottRequestedUrl,normalizeMarriottPlace,type MarriottPublicQuery} from '../src/hotel/providers/marriott/query.js';
+import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/url-validation.js';
+import {validMarriottPublicPricePage,validMarriottPublicSelection,validMarriottPriceHints} from '../src/hotel/providers/marriott/protocol.js';
 const q:MarriottPublicQuery={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},label='MiamiFL, USA';
 const href=(query=q)=>'https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({...marriottManagedValues(query),'destinationAddress.destination':'Miami, FL, USA'}).toString();
 function serialize(path:string,name:string){const bundle=buildSync({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',globalName:'exports',logLevel:'silent'});const context=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,context);const s=vm.runInContext(`exports.${name}.toString()`,context) as string;assert.doesNotMatch(s,/__name|exports\./);return s;}
-const serialized=serialize('../src/hotel/marriott-public-price-page.ts','marriottPublicPricePage'),selectSerialized=serialize('../src/hotel/marriott-destination-page.ts','marriottDestinationPage');
+const serialized=serialize('../src/hotel/providers/marriott/results-page.ts','marriottPublicPricePage'),selectSerialized=serialize('../src/hotel/providers/marriott/destination-page.ts','marriottDestinationPage');
 const destination='<label for="search-destination">Destination</label><input id="search-destination" name="destinationAddress.destination" type="text" value="Miami, FL, USA">';
 const header=destination+'<button type="button">CHECK INMon, Nov 23</button><button type="button">CHECK OUTThu, Nov 26</button><button type="button" id="rooms_and_guests_section">1 Room, 2 Guests</button>';
 const rate=(amount='401USD / Night',suffix='one')=>`<a href="/search/availabilityCalendar.mi?opaque=${suffix}">${amount}</a>`;
@@ -102,8 +102,8 @@ test('r3 first-component autocomplete cannot select a Miami Beach prefix or acce
   try{const fn=vm.runInContext('('+selectSerialized+')',dom.getInternalVMContext()),v=JSON.parse(JSON.stringify(await fn('Miami, FL, USA',w.location.href,30000,'public-select')));assert.ok(validMarriottPublicSelection(v));assert.equal(v.outcome,'selection-unverified');assert.equal(v.selectionReason,kind==='beach-only'?'no-option':'post-click');assert.deepEqual(fills,['Miami']);assert.equal(events,1);assert.equal(clicks,kind==='beach-only'?0:1);if(kind==='beach-only'){assert.deepEqual(v.choices,['Miami BeachFL, USA']);assert.equal(now,11000);}else{assert.ok(v.selectionEvidence);assert.equal(v.selectionEvidence.reason,'value-mismatch');assert.equal(v.selectionEvidence.acceptedDestination,'Miami BeachFL, USA');}}finally{w.close();}
  }
 });
-test('r3 degenerate first-component fallback and native-select keep full fill text and strict same-value catalog dismissal',async()=>{
- for(const [mode,destination,malformed] of [['public-select',', Miami, FL, USA',true],['public-select',', Miami, FL, USA',false],['select','Miami, FL, USA',true],['select','Miami, FL, USA',false]] as const){
+test('r3 degenerate first-component fallback keeps full fill text and strict same-value catalog dismissal',async()=>{
+ for(const [mode,destination,malformed] of [['public-select',', Miami, FL, USA',true],['public-select',', Miami, FL, USA',false]] as const){
   const dom=new JSDOM('<input name="input-text-Destination" aria-controls="places"><ul id="places" role="listbox"><li role="option" id="choice">'+label+'</li></ul>',{url:'https://www.marriott.com/',runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;let now=1000,events=0,clicks=0;const fills:string[]=[];
   Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});Object.defineProperty(w.Date,'now',{value:()=>now});Object.defineProperty(w,'setTimeout',{value:(fn:()=>void,ms:number)=>{now+=ms;setImmediate(fn);return 0;}});
   const field=w.document.querySelector('input')!,value=Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype,'value')!;Object.defineProperty(w.HTMLInputElement.prototype,'value',{...value,set:function(v:string){fills.push(v);value.set!.call(this,v);}});

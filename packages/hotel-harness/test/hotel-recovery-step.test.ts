@@ -8,7 +8,6 @@ import {recoveryPhases} from '../../browser-extension/src/hotel/recovery-protoco
 test('IHG and Marriott proof stages reach the private diagnostic step; other events do not',()=>{
  assert.equal(hotelRecoveryStep('ihg',['worker-started','ihg-proof-recovered','ihg-proof-settle-retry','ihg-proof-same-host-signed-out','password-effect-unknown']),'ihg-proof-recovered:ihg-proof-settle-retry:ihg-proof-same-host-signed-out');
  assert.equal(hotelRecoveryStep('marriott',['worker-started','marriott-recovery-armed','marriott-recovery-response','marriott-proof-fresh-signed-out','password-effect-unknown']),'marriott-recovery-armed:marriott-recovery-response:marriott-proof-fresh-signed-out');
- assert.equal(hotelRecoveryStep('hyatt',['worker-started','hyatt-bootstrap-armed','password-effect-unknown']),'hyatt-bootstrap-armed');
  // Hilton keeps its existing prefixes only.
  assert.equal(hotelRecoveryStep('hilton',['worker-started','password-submit-unhandled','hilton-recovery-final-account','ihg-proof-recovered','unknown-page']),'hilton-recovery-final-account');
  assert.equal(hotelRecoveryStep('ihg',['worker-started','password-effect-unknown']),undefined);

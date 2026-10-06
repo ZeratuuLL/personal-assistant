@@ -1,6 +1,6 @@
 import {HotelTabs,HotelFlowError,hotelBounded,hotelPause,type HotelBrowserApi,type HotelTab} from './tabs.js';
 import {marriottRecoveryPage,marriottRecoveryShape,type MarriottRecoveryPageState} from './marriott-recovery-page.js';
-import {clearRecoveryCredential,recoveryHumanTimeoutMs,validMarriottRecoveryOperation,validMarriottFormShape,type MarriottResponseReason,type MarriottRecoveryOperation,type HiltonRecoveryResult,type HiltonRecoveryProgress,type MarriottFormProbeResult,type MarriottFormShape,type MarriottFormStage} from './recovery-protocol.js';
+import {clearRecoveryCredential,recoveryHumanTimeoutMs,validMarriottRecoveryOperation,validMarriottFormShape,type MarriottResponseReason,type MarriottRecoveryOperation,type HiltonRecoveryResult,type HiltonRecoveryProgress,type MarriottFormShape,type MarriottFormStage} from './recovery-protocol.js';
 
 const loginUrl='https://www.marriott.com/sign-in.mi',cleanupMs=8000;
 // v7: the post-click window in which the pinned login document may read unknown.
@@ -15,14 +15,11 @@ const marriottOrigin='https://www.marriott.com';
 // A password click never proves authentication. This operation reports only
 // known terminal form states or an unknown effect; the native worker performs
 // a separate account-proof operation before it may establish a binding.
-// `probe-form` is the credential-free variant: it opens and pins the same owned
-// login document, reads only the finite form shape, and closes. It has no
-// credential and never reaches inspect, fill or submit.
-export async function performMarriottRecovery(request:MarriottRecoveryOperation,api:HotelBrowserApi,signal:AbortSignal,notify:(event:HiltonRecoveryProgress)=>void=()=>{}):Promise<{result:HiltonRecoveryResult|MarriottFormProbeResult;cleanupComplete:boolean}> {
+export async function performMarriottRecovery(request:MarriottRecoveryOperation,api:HotelBrowserApi,signal:AbortSignal,notify:(event:HiltonRecoveryProgress)=>void=()=>{}):Promise<{result:HiltonRecoveryResult;cleanupComplete:boolean}> {
  if(!validMarriottRecoveryOperation(request)){clearRecoveryCredential(request);return {result:{status:'site-changed'},cleanupComplete:true};}
  const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
  let workEnd=Date.now()+request.automaticTimeoutMs-cleanupMs,timer:ReturnType<typeof setTimeout>|undefined,owner:HotelTabs|undefined,id:number|undefined,documentId:string|undefined,submitted=false;
- let result:HiltonRecoveryResult|MarriottFormProbeResult={status:'unknown-page'};
+ let result:HiltonRecoveryResult={status:'unknown-page'};
  const arm=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(),Math.max(1,workEnd-Date.now()));};arm();
  const check=()=>{if(signal.aborted||controller.signal.aborted)throw new HotelFlowError(signal.aborted?'cancelled':'timeout');if(Date.now()>=workEnd)throw new HotelFlowError('timeout');};
  const bounded=<T>(promise:Promise<T>,ms:number)=>{check();return hotelBounded(promise,Math.min(ms,Math.max(1,workEnd-Date.now())),controller.signal);};
@@ -135,7 +132,6 @@ export async function performMarriottRecovery(request:MarriottRecoveryOperation,
    const settleEnd=Math.min(workEnd,Date.now()+12000);let previous:string|undefined,pinned:{href:string;documentId:string}|null=null;
    while(Date.now()<settleEnd){const current=await pin();if(current&&previous===current.documentId){pinned=current;break;}previous=current?.documentId;await hotelPause(250,controller.signal);}
    if(!pinned)result={status:'unknown-page',phase:'login-document'};
-   else if(request.action==='probe-form'){const value=await shape(pinned);result=value?{status:'form-shape',shape:value}:{status:'unknown-page',phase:'form'};}
    else{
     const initial=await page('inspect',pinned);
     if(initial==='challenge')result=await observe(pinned,true);

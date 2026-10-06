@@ -1,7 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseRooms} from '../src/rooms.js';
-import {resolveDestination,roomURL} from '../src/ihg-native-data.js';
 import type {HotelQuery} from '../src/types.js';
 const query:HotelQuery={source:'ihg',profile:'example',destination:'Seattle',checkIn:'2026-10-15',checkOut:'2026-10-17',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 function offer(code:string,plan:string,price:number){return {ratePlanCode:plan,availableStatus:'AVAILABLE',productUses:[{inventoryTypeCode:code,isMainProduct:true,quantity:1,period:{start:query.checkIn,end:query.checkOut},guestCounts:[{guestType:'ADULT',count:2}],rates:{pricingFrequency:'PER_NIGHT',pricingMethod:'PER_PRODUCT'}}],totalRate:{average:{baseAmount:String(price),basePlusExcludedFeesAmount:String(price+20),amountAfterTax:String(price+40)},amountAfterTax:String((price+40)*2)},policies:{isRefundable:false}};}
@@ -26,20 +25,10 @@ test('rejects a different hotel, dates, occupancy, or inconsistent price period'
 });
 test('reward and confidential amounts cannot masquerade as cash room prices',()=>{
  const value=fixture();
- 
+
  Object.assign(value.hotels[0]!.ratePlanDefinitions[0]!,{areAmountsConfidential:true});
  assert.deepEqual(parseRooms(value,'TEST1',query),[]);
 });
-test('city resolution is explicit and room links preserve hotel and zero-based calendar month',()=>{
- assert.equal(resolveDestination('Seattle',['Seattle, Washington, United States','Seattle/Tacoma Airport']),'Seattle, Washington, United States');
- assert.throws(()=>resolveDestination('Portland',['Portland, Maine, United States','Portland, Oregon, United States']));
- const link=new URL(roomURL(query,'TEST1'));
- assert.equal(link.searchParams.get('qSlH'),'TEST1');
- assert.equal(link.searchParams.get('qCiMy'),'092026');
- assert.equal(link.searchParams.get('qAdlt'),'2');
- assert.equal(link.searchParams.get('qChld'),'0');
-});
-
 
 test('absent fee-derived field is supported when tax/fee subtotals establish the fee amount',()=>{
  const value=fixture();
@@ -52,7 +41,6 @@ test('absent fee-derived field is supported when tax/fee subtotals establish the
  delete (value.hotels[0]!.rateDetails.offers[0]!.totalRate as any).feeTaxSubTotals;
  assert.throws(()=>parseRooms(value,'TEST1',query));
 });
-
 
 test('keeps refundable, non-refundable and points alternatives without breakfast packages',()=>{
  const value:any=fixture(), hotel=value.hotels[0];
@@ -69,7 +57,6 @@ test('keeps refundable, non-refundable and points alternatives without breakfast
  reward.rewardNights.pointsOnly.daily[0].points=1;
  assert.throws(()=>parseRooms(value,'TEST1',query));
 });
-
 
 test('fee breakdown is already in the stay total and preserves calculation rules',()=>{
  const value:any=fixture(), hotel=value.hotels[0];

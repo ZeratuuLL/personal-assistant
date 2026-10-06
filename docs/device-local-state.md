@@ -99,11 +99,9 @@ Use updated code after promotion. Old code will no longer find its checkout-loca
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
 
-Marriott public-price aliases keep an owner-only `.marriott-public-route.json` under
-`browser-profiles/marriott/PROFILE`. Normal `hotel browser setup --source marriott
---profile PROFILE --transport-source hilton --transport-profile INSTALLED_PROFILE`
-selects an existing installation. The version1 route contains only validated
-source/profile aliases, not credentials or an account binding. Searches validate
-transport settings/connection directly and hold the transport profile lock, so
-multiple aliases serialize. Public Marriott searches read no Hilton account binding,
-copy no account data, perform no credential recovery and create no price cache.
+IHG and Marriott account aliases keep an explicit device-local route to the
+selected Hotels extension installation. The connection currently lives under a
+Hilton transport profile; routing reuses that installation, not its account.
+Searches hold the transport lock and independently verify the selected provider's
+account before and after retrieval. Do not copy browser or account data between
+profiles. See the [hotel guide](../packages/hotel-harness/README.md).

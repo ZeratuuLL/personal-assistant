@@ -5,22 +5,8 @@ import {validRecoveryRoute,validPasswordSubmission,type RecoveryRoute,type Passw
 import {recoveryPhases,marriottFormStages,marriottResponseStages,hiltonSubmitReadinessReasons,hiltonSubmitCheckBuckets} from '../../browser-extension/src/hotel/recovery-protocol.js';
 import {marriottAccountProofOutcomes,marriottAccountProofStages,marriottAccountProofReads} from '../../browser-extension/src/hotel/marriott-account-protocol.js';
 import {hotelAccountStages} from '../../browser-extension/src/hotel/protocol.js';
-import {hyattRecoveryFailures,hyattRecoveryPhases} from '../../browser-extension/src/hotel/hyatt-recovery-protocol.js';
-import {hyattAccountInspectionStages,hyattAccountProfileStages,hyattLoginPinStages} from '../../browser-extension/src/hotel/hyatt-bootstrap-protocol.js';
 import {marriottSignedOutReasons,marriottUnavailableReads,marriottUnavailableFailures,marriottConsumerClasses,marriottMemStateClasses,marriottIdentityStatusClasses} from '../../browser-extension/src/hotel/marriott-account-page.js';
 
-export const hyattBootstrapStages=['attach-signed-out','armed','dispatch-failed','result-invalid','continuity-changed','fresh-attach-failed','establish-failed','answer-submitted','answer-session-present'] as const;
-// Finite outcome of the independent fresh attach after a bootstrap answer.
-export const hyattBootstrapFreshStatuses=['signed-out','identity-mismatch','challenge','access-denied','site-changed','browser-required','permission-required','cancelled','timeout','network-error','cleanup-failed'] as const;
-// Fixed account-flow stages that may be recorded for that fresh attach; any
-// other stage string is recorded as `other`, never verbatim.
-export const hyattBootstrapFreshStages=['identity-unconfirmed','account-labels-missing','account-document-unrecognized','identity-ambiguous','identity-unstable','identity-invalid','document-changed','document-unavailable','route-changed','tab-changed','invalid-request',
- 'account-pin-invalid','account-traversal-limit','account-controls-missing','account-identity-label-ambiguous','account-identity-value-invalid','account-identity-read-failed',
- 'account-signin-unanchored','account-state-conflict','account-banner-signin-ambiguous','account-banner-signin-disabled','account-menu-collapsed','account-menu-expanded','account-menu-ambiguous','account-menu-disabled','account-menu-open-ineffective','account-menu-unsafe-control','account-menu-absent','account-menu-pin-invalid','account-menu-traversal-limit','account-menu-read-failed','account-menu-invalid',...hyattAccountProfileStages,'other'] as const;
-// Fixed Hyatt bootstrap stages that may be recorded; anything else is `other`.
-// The extension's free-form stage string itself is never recorded.
-// v6 adds the account inspection's fixed reason stages (shared with the probe).
-export const hyattBootstrapRecordedStages=['document-changing','route-changed','login-form-unavailable','account-navigation','identity-invalid','identity-ambiguous','identity-unavailable','login-form-unpinned','login-form-unrecognized','submit-still-disabled',...hyattAccountInspectionStages,...hyattLoginPinStages,'other'] as const;
 // Value-free IHG post-recovery proof branches; each is emitted at most once.
 export const ihgProofStages=['recovered','same-host-signed-out','same-host-failed','settle-retry','independent-signed-out','independent-failed','independent-error','suppressed-before-dispatch'] as const;
 // Exactly one per fully proven IHG recovery (after both proofs, closures, state
@@ -43,13 +29,6 @@ export const recoveryEvents = [...recoveryPhases.map(phase=>`hilton-recovery-${p
   'password-form-action','extension-network-error','extension-ready-timeout','extension-flow-timeout','extension-injection-failed','extension-permission-required',
   'extension-page-login-entry','extension-page-unobserved','extension-page-signed-in','extension-page-identifier','extension-page-password','extension-page-credentials','extension-page-credential-field-unusable','extension-credential-field-unusable','extension-page-submitted','extension-page-verification-required','extension-page-credential-rejected','extension-page-site-error','extension-page-unknown',
   'identifier-submitted','password-submitted','manual-login-completed','verification-ready','site-error','credential-rejected','unknown-page','session-authenticated',
-  // Value-free Hyatt first-login stages; each is emitted at most once per run.
-  ...hyattBootstrapStages.map(stage=>`hyatt-bootstrap-${stage}` as const),
-  ...hyattRecoveryFailures.map(status=>`hyatt-bootstrap-result-${status}` as const),
-  ...hyattRecoveryPhases.map(phase=>`hyatt-bootstrap-phase-${phase}` as const),
-  ...hyattBootstrapRecordedStages.map(stage=>`hyatt-bootstrap-stage-${stage}` as const),
-  ...hyattBootstrapFreshStatuses.map(status=>`hyatt-bootstrap-fresh-${status}` as const),
-  ...hyattBootstrapFreshStages.map(stage=>`hyatt-bootstrap-fresh-stage-${stage}` as const),
   ...ihgProofStages.map(stage=>`ihg-proof-${stage}` as const),
   ...ihgSuccessCategories.map(category=>`ihg-success-${category}` as const),
   ...hiltonSuccessCategories.map(category=>`hilton-success-${category}` as const),

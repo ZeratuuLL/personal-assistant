@@ -22,7 +22,7 @@ async function fixture(t:TestContext){
 function double(options:{run?:(request:HotelAccountRequest)=>HotelAccountResult|Promise<HotelAccountResult>;close?:()=>void;installation?:string;afterRun?:()=>void}={}){
  const requests:HotelAccountRequest[]=[],events:string[]=[],pins:(string|undefined)[]=[];
  const unavailable=async()=>{assert.fail('Account test must not request another provider, prices or credentials');};
- const host:HotelHost={marriottPublicPrices:unavailable,observe:unavailable,discover:unavailable,marriottNativeSearch:unavailable,marriottDestination:unavailable,cacheAssets:unavailable,search:unavailable,recover:unavailable,wait:async()=>{events.push('wait');},installation:async(_signal:AbortSignal,expected?:string)=>{events.push('installation');pins.push(expected);return options.installation??installation;},run:async(request:HotelAccountRequest)=>{
+ const host:HotelHost={marriottPublicPrices:unavailable,search:unavailable,recover:unavailable,wait:async()=>{events.push('wait');},installation:async(_signal:AbortSignal,expected?:string)=>{events.push('installation');pins.push(expected);return options.installation??installation;},run:async(request:HotelAccountRequest)=>{
   events.push('run');requests.push(structuredClone(request));const result=options.run?await options.run(request):{status:'authenticated' as const,proof:request.action==='attach'?{salt:request.salt,identityDigest:digest}:request.expected,confirmation:request.action==='attach'?request.nonce:null};options.afterRun?.();return result;
  },close:async()=>{events.push('close');options.close?.();}};
  const hostFactory:typeof createHotelHost=async(_connection,config)=>{pins.push(config?.expectedInstallationId);return host;};

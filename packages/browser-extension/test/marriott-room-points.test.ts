@@ -4,10 +4,10 @@ import vm from 'node:vm';
 import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {marriottRoomPointsPage,validMarriottRoomPointsPageResult,type MarriottRoomPointsMode} from '../src/hotel/marriott-room-points-page.js';
-import {performMarriottRoomPoints} from '../src/hotel/marriott-room-points.js';
+import {marriottRoomPointsPage,validMarriottRoomPointsPageResult,type MarriottRoomPointsMode} from '../src/hotel/providers/marriott/room-points-page.js';
+import {performMarriottRoomPoints} from '../src/hotel/providers/marriott/room-points.js';
 import {HotelFlowError,MarriottDestinationFlowError,type HotelActivationPin} from '../src/hotel/tabs.js';
-import {validMarriottRoomPointsPart} from '../src/hotel/marriott-public-price-protocol.js';
+import {validMarriottRoomPointsPart} from '../src/hotel/providers/marriott/protocol.js';
 
 // Synthetic regression fixtures shaped like the observed public room page controls; the
 // reward rows here are invented test text, not Marriott labels.
@@ -17,7 +17,7 @@ function serialize(path:string,name:string){
  const bundle=buildSync({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'kernel',logLevel:'silent'}),outer=vm.createContext({});
  vm.runInContext(bundle.outputFiles[0]!.text,outer);const source=vm.runInContext(`kernel.${name}.toString()`,outer) as string;assert.doesNotMatch(source,/__name|kernel\./);return source;
 }
-const source=serialize('../src/hotel/marriott-room-points-page.ts','marriottRoomPointsPage');
+const source=serialize('../src/hotel/providers/marriott/room-points-page.ts','marriottRoomPointsPage');
 const card=(room:string|null,label='View Rates',extra='')=>`<li><div class="room-card">${room?`<h3>${room}</h3>`:''}<div class="actions"><button type="button" data-testid="rate-button">${label}</button></div><p>${room??'Unnamed'} text</p>${extra}</div></li>`;
 const update='<button type="button" data-testid="shop-FindBtn">Update Search</button>';
 // The observed collapsed header (Stay Dates, guests, points box, Edit); `form` adds the

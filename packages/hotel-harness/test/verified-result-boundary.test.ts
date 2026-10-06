@@ -4,21 +4,20 @@ import {attestHotelResult,validHotelAccountAttestation} from '../src/account-att
 import {validateHotelResult,validateUnattestedHotelResult} from '../src/search.js';
 import type {HotelAccountProvenance,HotelResult} from '../src/types.js';
 
-function fixture(source:'hyatt'|'marriott'){
+function fixture(source:'marriott'){
  const capturedAt='2026-10-02T18:00:15.000Z';
  const query={source,profile:'personal',destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash' as const]};
  const provenance:HotelAccountProvenance={method:'same-source-identity-proof',source,profile:query.profile,transport:{source:'hilton',profile:'transport'},bindingEstablishedAt:Date.parse('2026-10-02T17:00:00.000Z'),provedBefore:'2026-10-02T18:00:00.000Z',provedAfter:'2026-10-02T18:01:00.000Z'};
  const raw:HotelResult={version:6,accountContext:'identity-unverified',rateAudience:'unverified',query,capturedAt,cached:false,coverage:'Identity and rate audience unverified. Taxes and fees unverified.',hotels:[{
   code:source+'-example',name:'Example Hotel',brand:'',address:'',currency:'USD',availability:'nightly rate displayed',priceBasis:'unverified',rooms:[],roomsCapturedAt:capturedAt,roomsCached:false,offers:[{
-   id:'example:cash',payment:'cash',rateCode:'nightly',rateName:'Displayed nightly cash',productLabel:source==='hyatt'?'Public nightly cash':'Public nightly-from cash',rooms:[],scope:{unit:'per_room_night',occupancy:structuredClone(query.occupancy),checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,
-   ...(source==='hyatt'?{publicPrice:{source:'hyatt' as const,payment:'cash' as const,currencyProof:'verified' as const,unitSource:'card' as const,modifier:'none' as const}}:{}),
+   id:'example:cash',payment:'cash',rateCode:'nightly',rateName:'Displayed nightly cash',productLabel:'Public nightly-from cash',rooms:[],scope:{unit:'per_room_night',occupancy:structuredClone(query.occupancy),checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,
    cash:{currency:'USD',amount:179,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]},eligibility:'eligible',
   }],
  }]};
  return {raw,provenance};
 }
 
-for(const source of ['hyatt','marriott'] as const){
+for(const source of ['marriott'] as const){
  test(`${source} ordinary validation accepts valid attested quotes and refuses their valid anonymous originals`,()=>{
   const {raw,provenance}=fixture(source);
   // This must be valid price evidence: rejection cannot be explained by a bad fixture.

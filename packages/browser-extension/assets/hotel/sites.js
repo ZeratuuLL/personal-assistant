@@ -1,5 +1,5 @@
 'use strict';
-const sites={ihg:'https://www.ihg.com/*',marriott:'https://www.marriott.com/*',hyatt:'https://www.hyatt.com/*'};
+const sites={ihg:'https://www.ihg.com/*',marriott:'https://www.marriott.com/*'};
 const status=document.getElementById('status');
 const requested=new URLSearchParams(location.search).get('source');
 if(requested&&Object.hasOwn(sites,requested))for(const source of Object.keys(sites))if(source!==requested)document.getElementById(source).hidden=true;

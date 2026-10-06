@@ -62,7 +62,7 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
   assert.deepEqual(received,connection);const number=++created;calls.push('host');
   if(number===2){assert.equal(fs.existsSync(exited),true,'helper must exit before manual host');assert.equal(calls.filter(v=>v==='close').length,1);}
   const unexpected=async()=>{throw Error('Unexpected provider operation');};
-  const host:HotelHost={observe:unexpected,discover:unexpected,marriottPublicPrices:unexpected,marriottNativeSearch:unexpected,marriottDestination:unexpected,cacheAssets:unexpected,recover:unexpected,
+  const host:HotelHost={marriottPublicPrices:unexpected,recover:unexpected,
    async wait(signal){assert.equal(signal,controller.signal);calls.push('wait');},
    async search(request,signal){assert.equal(signal,controller.signal);calls.push('search');requests.push(structuredClone(request));return price(request,humanDone&&scenario!=='missing-again');},
   async run(request,signal,_timeout,onProgress){

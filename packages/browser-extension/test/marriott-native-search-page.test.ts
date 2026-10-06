@@ -4,12 +4,12 @@ import vm from 'node:vm';
 import {fileURLToPath} from 'node:url';
 import {buildSync} from 'esbuild';
 import {JSDOM} from 'jsdom';
-import {validMarriottNativeSearchPageResult} from '../src/hotel/marriott-native-search-protocol.js';
-const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/marriott-destination-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'pageExports',logLevel:'silent'});
+import {validMarriottNativeSearchPageResult} from '../src/hotel/providers/marriott/destination-contract.js';
+const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/providers/marriott/destination-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'pageExports',logLevel:'silent'});
 const compiled=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,compiled);
 const serialized=vm.runInContext('pageExports.marriottDestinationPage.toString()',compiled) as string;
 assert.doesNotMatch(serialized,/__name|module\.exports|pageExports/);
-const label='MiamiFL, USA';
+const label='MiamiFL USA';
 const input='<input name="input-text-Destination" aria-controls="places">';
 const option=(id='fresh-choice',text=label)=>`<li role="option" id="${id}">${text}</li>`;
 const catalog=(body=option())=>`<ul id="places" role="listbox">${body}</ul>`;
@@ -24,8 +24,8 @@ function fixture(body=input+catalog()+'<button type="button">Find Hotels</button
  Object.defineProperty(w.HTMLInputElement.prototype,'value',{...value,get:function(){calls.read++;return value.get!.call(this);},set:function(v:string){calls.set++;value.set!.call(this,v);}});
  w.document.addEventListener('click',()=>calls.click++);w.document.addEventListener('input',()=>calls.input++);
  const fn=vm.runInContext('('+serialized+')',dom.getInternalVMContext());
- return {w,calls,hooks,elapsed:()=>now-1000,elapse:(ms:number)=>{now+=ms;},nativeSet:(field:Element,text:string)=>value.set!.call(field,text),run:async(mode:'select'|'submit'='select',destination='Miami',selected=label,deadline=45000)=>{
-  const result=JSON.parse(JSON.stringify(await fn(destination,w.location.href,deadline,mode,selected)));assert.ok(validMarriottNativeSearchPageResult(result,mode));return result;
+ return {w,calls,hooks,elapsed:()=>now-1000,elapse:(ms:number)=>{now+=ms;},nativeSet:(field:Element,text:string)=>value.set!.call(field,text),run:async(mode:'select'|'submit'='select',destination='MiamiFL, USA',selected=label,deadline=45000)=>{
+  const raw=JSON.parse(JSON.stringify(await fn(destination,w.location.href,deadline,mode==='select'?'public-select':'submit',selected)));const {optionLabel,choices,...result}=raw;assert.ok(validMarriottNativeSearchPageResult(result,mode));return result;
  },close:()=>dom.window.close()};
 }
 test('serialized exact fresh choice is clicked once and own-filled field comparison exports no value or IDs',async()=>{
@@ -157,7 +157,7 @@ test('r8 accepted input absence expires at the same budget; terminal private inp
 test('r8 malformed catalog is irrelevant for a changed matching value, but fails when required dismissal is invalid',async()=>{
  for(const requiresDismissal of [false,true]){const f=fixture();try{
   f.w.document.querySelector('li')!.addEventListener('click',()=>{f.nativeSet(f.w.document.querySelector('input')!,label);f.w.document.querySelector('input')!.setAttribute('aria-controls','bad ref ?');});
-  const result=await f.run('select',requiresDismissal?label:'Miami');assert.equal(result.outcome,requiresDismissal?'selection-unverified':'selection-verified');assert.deepEqual(result.selectionEvidence,requiresDismissal?{reason:'catalog-invalid',acceptedDestination:null}:null);assert.equal(f.calls.click,1);assert.equal(f.calls.set,1);assert.equal(f.calls.input,1);assert.equal(f.calls.read,1);
+  const result=await f.run('select',requiresDismissal?label:'MiamiFL, USA');assert.equal(result.outcome,requiresDismissal?'selection-unverified':'selection-verified');assert.deepEqual(result.selectionEvidence,requiresDismissal?{reason:'catalog-invalid',acceptedDestination:null}:null);assert.equal(f.calls.click,1);assert.equal(f.calls.set,1);assert.equal(f.calls.input,1);assert.equal(f.calls.read,1);
  }finally{f.close();}}
 });
 test('r8 a matched own-filled value with an unchanged visible catalog reports catalog-not-dismissed',async()=>{
