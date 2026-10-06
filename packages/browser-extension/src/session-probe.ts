@@ -1,7 +1,7 @@
 import {BodyLimit, readBounded} from './operations.js';
 import {knownState, sessionProbe, stateOutcomes, type SessionProbe, type ProbeOutcome} from './protocol.js';
 
-// Public application constants, traced in docs/plans/browser-extension-session.md.
+// Public application constants for the fixed authorization probe.
 export const commonConfigUrl = 'https://www.delta.com/content/dam/delta-applications/login/auth-config.json';
 export const flightConfigUrl = 'https://www.delta.com/content/www/en_US/config/sfaf-config-v4.commonconfig.json';
 export const authorizationUrl = 'https://signin.delta.com/as/authorization.oauth2';

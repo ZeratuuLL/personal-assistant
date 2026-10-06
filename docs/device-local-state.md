@@ -20,8 +20,12 @@ metadata and private Desktop client configuration use `google-workspace/`;
 Google refresh credentials use the OS Keychain under separate profile/generation
 entries. The official Google libraries keep access tokens in memory. Earlier
 gws files remain untouched and require explicit reauthorization before the new
-tools can use that profile; see [Google profiles](google-workspace.md). No
-credentials need to be copied into a new worktree. Linux/Windows Slack storage
+tools can use that profile; see [Google profiles](google-workspace.md). Notion uses a
+`notion/` device directory for salted account/workspace bindings and saved workspace
+names/UUIDs, with separate OS secure-store generations for each connection. See
+[Notion setup](notion.md); no app-global MCP connection is registered. No
+credentials need to be copied into a new worktree. Set up each device separately;
+do not copy authenticated browser profiles between devices. Linux/Windows Slack storage
 uses XDG/LocalAppData.
 Device stores beneath the user's home are allowed when home itself manages
 dotfiles with Git; storage inside a nested project checkout is still rejected,
@@ -94,8 +98,6 @@ rebuildable checkout-local files.
 Use updated code after promotion. Old code will no longer find its checkout-local
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
-
-Implementation and acceptance contract: [D3 plan/spec](plans/device-local-state.md).
 
 Marriott public-price aliases keep an owner-only `.marriott-public-route.json` under
 `browser-profiles/marriott/PROFILE`. Normal `hotel browser setup --source marriott

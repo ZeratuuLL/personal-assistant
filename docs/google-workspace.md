@@ -221,11 +221,9 @@ have distinct recovery instructions. Follow the emitted instruction. Sandbox,
 uv-cache, secure-store or network restrictions require the relevant permissions
 or repair; they do not justify changing accounts or deleting credentials.
 
-Implementation spec and current evidence:
-[Google Workspace profile plan, GWP-5.1](plans/google-workspace-profiles.md).
 Regressions use the real SDK with injected transports; they are separate from live
 acceptance. Mocked responses and dry-runs do not prove authenticated retrieval or
-live Calendar editing/creation. The spec records remaining live verification.
+live Calendar editing/creation.
 
 ## Invitation management
 
@@ -266,5 +264,4 @@ lists leave eligibility unknown. Check attendee availability separately with
 `calendar freebusy`; unavailable calendars mean unknown availability.
 
 [Event/response API](https://developers.google.com/workspace/calendar/api/v3/reference/events)
-· [Native time proposal and reply-note help](https://support.google.com/calendar/answer/37135?hl=en)
-· [GCI-1 reference spec and verification](plans/google-calendar-invitations.md).
+· [Native time proposal and reply-note help](https://support.google.com/calendar/answer/37135?hl=en).

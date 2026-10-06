@@ -196,4 +196,4 @@ retrieval. Marriott has passed a live search in which the saved-credential
 submission was acknowledged, the selected account was verified before and after
 retrieval and prices were returned; the acknowledgement and post-check do not by
 themselves prove direct server-side password acceptance. Hyatt authenticated search is
-pending (see above). The four-provider goal is not complete.
+experimental and outside the accepted IHG, Hilton and Marriott scope (see above).

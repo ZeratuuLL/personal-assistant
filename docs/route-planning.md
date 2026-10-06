@@ -3,8 +3,7 @@
 `bin/route-plan` uses Google APIs to compare driving and transit, estimate arrival
 from a departure, or recommend a checked driving departure for an arrival deadline.
 It reports actual route distance and approximate straight-line distance separately.
-No browser is needed for routing. The reference contract is
-[plan/spec D2](plans/route-planning.md); live acceptance status is recorded there.
+No browser is needed for routing.
 
 ## Setup
 
@@ -21,6 +20,9 @@ This tool does not create projects, accept terms, enable billing or change quota
 A [Maps Demo Key](https://developers.google.com/maps/demo-key) can be useful for
 prototyping without billing, but its API/feature limits must be checked separately;
 do not assume it supports Places queries or all traffic/transit features.
+
+The same enrolled key is also used by [`bin/place-info`](place-info.md), which
+requires Places API (New) and retrieves higher-tier fields only when requested.
 
 Enroll the key locally on macOS:
 
@@ -166,5 +168,4 @@ bin/route-plan --help
 
 Automated provider fixtures test failure and timing semantics; they are not live
 provider acceptance. A fresh agent must use this documented interface with a real
-key and a realistic trip before retrieval is declared complete. See the reference
-spec for the current live-acceptance record.
+key and a realistic trip before retrieval is declared complete.

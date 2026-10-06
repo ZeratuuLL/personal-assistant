@@ -1,0 +1,137 @@
+# Notion
+
+Notion is a skill plus an on-demand command, not a persistent MCP registration.
+Only the skill's name/description participates in normal skill discovery. Its CLI
+connects to Notion's official hosted MCP for the current request and closes after
+it finishes. `tools` gives a compact list; `tools --tool NAME` gives just one
+schema. Nothing changes global Codex/Claude MCP settings or the existing app plugin.
+
+## Connect an account and its workspaces
+
+The repository dependencies include the locked Python MCP SDK and secure-store
+support. Run the normal repository setup if dependencies are missing. From the
+repository root:
+
+```bash
+./bin/notion profile list --source notion
+./bin/notion profile status --source notion --profile lifeng_wei
+./bin/notion auth login --source notion --profile lifeng_wei \
+  --workspace personal --email YOUR_NOTION_EMAIL --workspace-id YOUR_WORKSPACE_UUID
+./bin/notion workspace list --source notion --profile lifeng_wei
+./bin/notion auth check --source notion --profile lifeng_wei --workspace personal
+```
+
+Login opens an official Notion consent page. Choose the expected account and
+workspace and authorize Personal Assistant Notion. The email and workspace ID
+must match the provider's verified self response. A workspace ID is the workspace's
+UUID, **not a page ID**; an existing trusted Notion connection's self response can
+provide it. Ask for the missing identity if it isn't established; don't guess.
+Consent links expire after five minutes. If opening a browser fails, open the
+printed sign-in link while the command is running. Never paste tokens into chat.
+
+The profile identifies an account. To add another workspace for the same account:
+
+```bash
+./bin/notion auth login --source notion --profile lifeng_wei \
+  --workspace work --email YOUR_NOTION_EMAIL --workspace-id OTHER_WORKSPACE_UUID
+./bin/notion tools --source notion --profile lifeng_wei --workspace work
+```
+
+Each workspace alias binds to one workspace UUID and its verified human identity;
+re-login must match. Account email must match across the profile's connections.
+Use another profile for another account. Workspace aliases use 1–32 lowercase
+letters, digits, underscores or hyphens. Duplicate UUID aliases are rejected.
+
+`workspace list` shows **saved connections**, not every workspace membership.
+Notion's documented MCP tools expose the connected workspace through `fetch self`;
+they do not provide account-wide workspace discovery. Each additional workspace
+needs separate initial consent. Teamspaces returned by `get-teams` are subdivisions
+within a workspace, not additional workspaces.
+
+Network commands accept `--workspace ALIAS`. Omission selects the sole saved
+connection; multiple connections return `WORKSPACE_REQUIRED` with aliases before
+reading credentials or connecting. An unknown alias returns `WORKSPACE_NOT_FOUND`;
+it cannot silently choose another workspace. There is no global active workspace.
+New-profile login without an alias creates `default`; old single-workspace profiles
+also appear as `default`. Existing commands that omit the selector still work while
+there is only one connection. Saved names are labels; identity is checked live.
+
+Ordinary operations reuse saved
+credentials and refresh silently when possible. If an established profile's
+credentials are missing, rejected or expired and refresh cannot renew them, the
+same tool call opens browser consent once. After you authorize the same account
+and workspace, it verifies identity and continues the requested operation.
+
+A first-ever unbound profile still needs the initial setup above so the tool knows
+which identity to verify. `--no-login` on `tools`, `call` or `auth check` disables
+interactive recovery when running unattended; it returns `LOGIN_REQUIRED` instead.
+Local profile list/status and workspace list never open a browser, contact Notion or read Keychain,
+and does not prove live access. Ordinary permission/network/rate-limit failures do
+not trigger a fresh login. If consent times out, repeat the same command when ready.
+
+## Use the tools
+
+```bash
+./bin/notion tools --source notion --profile lifeng_wei --workspace default
+./bin/notion tools --source notion --profile lifeng_wei --workspace default --tool notion-search
+./bin/notion call --source notion --profile lifeng_wei notion-search \
+  --workspace default --intent read --arguments-file - <<'JSON'
+{"query":"project notes"}
+JSON
+```
+
+Inspect the current schema before constructing arguments; names and supported
+fields come from Notion. Replace `default` with an alias returned by workspace list.
+`--intent` must match the tool's discovered classification.
+Use `--intent write` for an authorized edit/create/comment. Stdin avoids private
+temporary files; `--arguments-file PATH` also accepts an owned regular file with
+0600 permissions. `--json` is available on every leaf command. Provider errors
+exit nonzero and retain their returned content; failures are not empty results.
+
+Available scope: search/fetch pages and databases/data sources, create/update pages,
+comments and replies, database/data-source creation/update/query, views, user/team
+reads. No uploads, admin/sharing operations, deletion, move/duplicate, custom agents,
+or Notion Skill execution. Workspace plans and permissions can further restrict
+tools. The [skill](../skills/notion/SKILL.md) covers editing and comment workflows.
+
+## Storage and recovery
+
+Nonsecret binding metadata lives in the device Personal Assistant `notion/`
+directory, independent of checkouts; on macOS that is under
+`~/Library/Application Support/Personal Assistant/`. OAuth credentials use native
+secure OS storage with per-profile generations and no plaintext fallback. The
+profile stores salted account-email and per-workspace identity digests, workspace
+UUIDs/names and separate selected/pending credential references. No app-global
+OAuth store is imported.
+
+Legacy single-workspace metadata upgrades atomically after a successful identity
+check, preserving credentials and any refreshed token. Local listing alone does
+not perform migration and reports its name/UUID as unknown until verified. Adding
+a workspace to legacy metadata internally verifies/upgrades the existing connection
+first. An expired legacy connection may need its own consent before the new workspace
+consent, both under the same overall deadline. If enrollment then fails, the valid
+upgrade and existing connection remain. If that deadline expires during the second
+consent, repeat the same login command; the completed upgrade is reused.
+Older v1-only clients reject upgraded state;
+do not manually downgrade or delete it.
+
+Concurrent calls for the same profile return `BUSY`; different profiles can run
+independently. Unlock the OS credential store if access is denied or times out.
+Pending refreshed credentials are retained across a later identity-read failure
+and must be reverified before any content operation. Unselected generations are
+retained for recovery; this version does not provide destructive credential cleanup.
+
+`ACCOUNT_MISMATCH` means reauthorize the correct account/workspace, not reset the
+binding. `IDENTITY_UNAVAILABLE` means the provider did not supply the required human
+identity contract. Neither permits bot fallback or content access. `RATE_LIMITED`
+means wait; `ACCESS_DENIED` can mean workspace/admin restrictions, not expired login.
+`WRITE_OUTCOME_UNKNOWN` means inspect the destination before retrying: a timeout
+may happen after a write succeeded. Automatic login happens only during preflight,
+before requested content dispatch. No automatic content-tool retries are made, even
+if authentication fails during that operation or cleanup.
+
+The SDK may buffer a response before the client checks its 8 MiB result limit;
+this limit is a post-parse limit, not a streaming memory guarantee. Requests have
+a 420-second overall deadline (120 seconds with `--no-login`), a five-minute consent
+window, and bounded discovery/arguments. Provider async work may continue
+after the command ends; consult its returned task ID/status without resubmitting.

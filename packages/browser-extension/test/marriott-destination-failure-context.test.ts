@@ -34,8 +34,8 @@ function unchanged(result:MarriottDestinationResult,expected:MarriottDestination
 }
 
 test('every eligible pre-focus failure reads once in its original document before owned cleanup',async()=>{
- for(const reason of marriottFailureContextReasons){
-  const f=fixture(),details={stage:'input-readiness' as const,reason};f.hooks.primary=async()=>primary(details);
+ for(const stage of ['input-readiness','opener-click'] as const)for(const reason of marriottFailureContextReasons){
+  const f=fixture(),details={stage,reason};f.hooks.primary=async()=>primary(details);
   const {result,cleanupComplete}=await f.run();unchanged(result,details);assert.deepEqual(result.failureContext,{status:'captured',page:page()});assert.equal(cleanupComplete,true);
   assert.deepEqual(f.events,['create','destination','snapshot','cleanup']);assert.equal(f.calls.filter(call=>call.func===marriottDestinationPage).length,1);assert.equal(f.calls.filter(call=>call.func===hotelDiscoveryPage).length,1);
   assert.deepEqual(f.updates,[{url:'https://www.marriott.com/'}]);assert.deepEqual([...f.tabs.keys()],[1]);
@@ -47,7 +47,7 @@ test('other reasons, later stages, recognized refusals and invalid page results 
  const triggers=new Set<string>(marriottFailureContextReasons);
  const reads:MarriottDestinationPageResult[]=[
   ...marriottDestinationDiagnosticReasons.filter(reason=>!triggers.has(reason)).map(reason=>primary({stage:'input-readiness',reason})),
-  ...marriottDestinationDiagnosticStages.filter(stage=>stage!=='input-readiness').map(stage=>primary({stage,reason:'input-missing'})),
+  ...marriottDestinationDiagnosticStages.filter(stage=>!['input-readiness','opener-click'].includes(stage)).map(stage=>primary({stage,reason:'input-missing'})),
   ...(['access-denied','challenge','rate-limited','timeout','cancelled'] as const).map(outcome=>({outcome,evidence:null,diagnostic:null})),
   {outcome:'site-changed',evidence:null,diagnostic:{stage:'input-readiness',reason:'PRIVATE'} as unknown as MarriottDestinationDiagnostic},
  ];

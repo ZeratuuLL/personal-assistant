@@ -393,7 +393,8 @@ class GoogleClient:
                 return None
         return max(0, delay) if math.isfinite(delay) and delay <= 2 else None
 
-    def _request(self, method, url, category, fields, *, body=None, attempt_limit=None, before_dispatch=None):
+    def _request(self, method, url, category, fields, *, body=None, attempt_limit=None, before_dispatch=None,
+                 status_errors=None, reject_duplicate_keys=False):
         attempts = 0
         for retry in (False, True):
             self.budget.check()
@@ -421,7 +422,15 @@ class GoogleClient:
                         chunks.append(chunk)
                     self.budget.check()
                     try:
-                        data = json.loads(b"".join(chunks), parse_constant=_reject_constant, parse_float=_finite_float)
+                        def unique(pairs):
+                            value = {}
+                            for key, item in pairs:
+                                if key in value:
+                                    raise ValueError("Duplicate provider field")
+                                value[key] = item
+                            return value
+                        data = json.loads(b"".join(chunks), parse_constant=_reject_constant, parse_float=_finite_float,
+                                          object_pairs_hook=unique if reject_duplicate_keys else None)
                     except (ValueError, UnicodeError, RecursionError):
                         if response.is_success:
                             raise _invalid() from None
@@ -433,6 +442,9 @@ class GoogleClient:
                     if response.is_redirect:
                         raise RouteError("provider_error", "Google returned an unexpected redirect; no redirect was followed.")
                     failure, permanent = _http_error(response.status_code, data)
+                    if status_errors and response.status_code in status_errors and failure.code == "provider_error":
+                        failure = RouteError(*status_errors[response.status_code])
+                        permanent = True
                     retryable = (response.status_code in (408, 429) or 500 <= response.status_code <= 599) and not permanent
                     delay = self._retry_delay(response.headers.get("retry-after"))
             except httpx.DecodingError:
@@ -484,6 +496,22 @@ class GoogleClient:
         result = candidates[0]
         result.pop("_precise")
         return result
+
+    def search_places(self, fields: tuple[str, ...], body: dict) -> dict:
+        """Run a fixed-host Places text search for a caller-owned parser."""
+        return self._request("POST", PLACES_URL, "places_search", fields, body=body, reject_duplicate_keys=True)
+
+    def place_details(self, place_id: str, fields: tuple[str, ...], *, language_code: str | None = None) -> dict:
+        """Fetch one Places resource; callers own field selection and parsing."""
+        url = "https://places.googleapis.com/v1/places/" + quote(place_id, safe="")
+        if language_code:
+            url += "?languageCode=" + quote(language_code, safe="")
+        if len(url) > 4096:
+            raise RouteError("invalid_input", "The encoded place ID is too long.")
+        return self._request("GET", url, "place_details", fields, reject_duplicate_keys=True, status_errors={
+            400: ("provider_request_rejected", "Google rejected this place-details request; check the place ID and options."),
+            404: ("not_found", "Google did not return a place for this place ID."),
+        })
 
     def compute(self, origin: dict, destination: dict, mode: str, *, departure: datetime | None = None,
                 arrival: datetime | None = None, prefer_rail: bool = False, attempt_limit: int | None = None) -> dict:
