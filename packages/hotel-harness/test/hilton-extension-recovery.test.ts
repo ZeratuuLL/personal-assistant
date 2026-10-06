@@ -1,39 +1,26 @@
+import {hotelConnectionFixture,hotelHost,writePrivateJSON} from './fixtures/host.js';
 import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import {generateKeyPairSync} from 'node:crypto';
 import {recoverHiltonExtensionAccount} from '../../credential-worker/src/hilton-extension-recovery.js';
 import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-extension/src/hotel/host.js';
 import {clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {extensionId,type Connection} from '../../browser-extension/src/install.js';
-import {hotelConnectionRoot} from '../src/browser-connection.js';
 import {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery} from '../src/browser-connection.js';
-import {Sessions} from '../src/session.js';
 import {validOutcome,type RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import {hotelRecoveryStep} from '../src/recovery.js';
 
 // Real private connection readers, injected transport, synthetic accounts only.
 // No listener, browser, provider, native helper or device credential is used.
-const keys=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}});
-const publicKey=keys.publicKey.toString('base64');keys.privateKey.fill(0);
 const proof={salt:'b'.repeat(64),identityDigest:'c'.repeat(64)};
 function fixture(t:TestContext){
- const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hilton-extension-worker-')));
- t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- const directory=new Sessions(root).ensure('hilton','synthetic'),bridge=hotelConnectionRoot(directory);
- const connection:Connection={version:2,token:'a'.repeat(64),port:32125,publicKey,extensionId:extensionId(publicKey),extensionDirectory:'extension'};
- for(const dir of [bridge,path.join(bridge,'extension'),path.join(directory,'.hotel-browser-chrome')])fs.mkdirSync(dir,{mode:0o700});
- const write=(name:string,value:unknown)=>fs.writeFileSync(path.join(bridge,name),JSON.stringify(value),{mode:0o600});
- write('hotel.json',{version:1,source:'hilton',profile:'synthetic',browserSubdir:'.hotel-browser-chrome'});
- write('account.json',{version:1,source:'hilton',profile:'synthetic',extensionId:connection.extensionId,establishedAt:1,...proof});
- write('connection.json',connection);
- return {directory,bridge,connection};
+ const fixture=hotelConnectionFixture(t,{profile:'synthetic',port:32125,legacySettings:true});
+ writePrivateJSON(path.join(fixture.bridge,'account.json'),{version:1,source:'hilton',profile:'synthetic',extensionId:fixture.connection.extensionId,establishedAt:1,...proof});
+ return fixture;
 }
 function double(options:{wait?:(signal:AbortSignal,timeout:number)=>Promise<void>|void;recover?:(request:HiltonRecoveryRequest,signal:AbortSignal,progress:()=>void)=>Promise<HiltonRecoveryResult>|HiltonRecoveryResult;close?:()=>void|Promise<void>;prepare?:()=>void|Promise<void>;withoutPrepare?:boolean}={}){
  const calls:string[]=[],requests:HiltonRecoveryRequest[]=[],connections:unknown[]=[],hostOptions:unknown[]=[];
- const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},
+ const host=hotelHost({
   async wait(signal,timeout){calls.push('wait');await options.wait?.(signal,timeout!);},
   async recover(request,signal,progress){
    calls.push('recover');requests.push(structuredClone(request));
@@ -42,9 +29,7 @@ function double(options:{wait?:(signal:AbortSignal,timeout:number)=>Promise<void
   },
   async close(){calls.push('close');await options.close?.();},
   async prepareHiltonRecovery(){calls.push('prepare');await options.prepare?.();},
-  async run(){assert.fail('Worker must use fixed recovery only');},async search(){assert.fail('Worker must not price');},
-
- };
+ });
  if(options.withoutPrepare)delete host.prepareHiltonRecovery;
  const hostFactory:typeof createHotelHost=async(connection,settings)=>{connections.push(connection);hostOptions.push(settings);calls.push('host');return host;};
  return {hostFactory,calls,requests,connections,hostOptions};

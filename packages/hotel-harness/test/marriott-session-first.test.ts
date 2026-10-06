@@ -1,3 +1,4 @@
+import {hotelHost} from './fixtures/host.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,8 +15,8 @@ const denied=(promise:Promise<unknown>,code:HotelError['code'])=>assert.rejects(
 function ready(request:MarriottAccountProofRequest):MarriottAccountProofResult{return {...emptyMarriottAccountProof(request,'signed-out'),outcome:'authenticated',stage:'complete',settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:proof.identityDigest}};}
 async function configured(t:TestContext,bound:boolean){
  const f=marriottFixture(t);await f.route();if(bound)establishMarriottAccountBinding(profile,proof,f.sessions);
- const events:string[]=[],requests:MarriottAccountProofRequest[]=[];const forbidden=async()=>{assert.fail('Unrelated operation');};
- const host:HotelHost={marriottPublicPrices:forbidden,run:forbidden,search:forbidden,recover:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},marriottAccountProof:async request=>{events.push('proof');requests.push(request);return ready(request);}};
+ const events:string[]=[],requests:MarriottAccountProofRequest[]=[];
+ const host=hotelHost({wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},marriottAccountProof:async request=>{events.push('proof');requests.push(request);return ready(request);}});
  return {...f,events,requests,host,hostFactory:async()=>host};
 }
 for(const action of ['setup','check'] as const)for(const bound of [false,true])test(`Marriott ${action} reuses ${bound?'bound':'unbound'} session before credentials`,async t=>{

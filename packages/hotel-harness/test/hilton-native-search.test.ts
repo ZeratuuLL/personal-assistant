@@ -1,20 +1,19 @@
+import {hotelConnectionFixture,hotelHost,writePrivateJSON} from './fixtures/host.js';
 import assert from 'node:assert/strict';
-import { createHash,generateKeyPairSync } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import test,{ type TestContext } from 'node:test';
 import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
 import type { HiltonNativePriceQuote } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
-import { extensionId,type Connection } from '../../browser-extension/src/install.js';
-import { hotelConnectionRoot,type HotelBrowserBinding } from '../src/browser-connection.js';
+import { type Connection } from '../../browser-extension/src/install.js';
+import { type HotelBrowserBinding } from '../src/browser-connection.js';
 import { HotelError } from '../src/errors.js';
 import { hiltonPriceFailureStep,searchHiltonOrdinary } from '../src/providers/hilton/search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
 import { renderHotels } from '../src/search.js';
-import { Sessions } from '../src/session.js';
 import type { HotelQuery,SearchCriteria } from '../src/types.js';
 import { authenticatedFixture } from './fixtures/result.js';
 
@@ -23,22 +22,11 @@ import { authenticatedFixture } from './fixtures/result.js';
 // Sessions retains its normal profile lock implementation against temporary data.
 const query:HotelQuery={source:'hilton',profile:'synthetic',destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash']};
 const options={timeout:20000};
-const keys=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}});
-const publicKey=keys.publicKey.toString('base64');keys.privateKey.fill(0);
-const writeJSON=(file:string,value:unknown)=>fs.writeFileSync(file,JSON.stringify(value)+'\n',{mode:0o600});
 function fixture(t:TestContext,configured=true,bound=true){
- const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'hilton-native-service-')));
- t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- const sessions=new Sessions(path.join(root,'sessions')),directory=sessions.ensure(query.source,query.profile),bridge=hotelConnectionRoot(directory);
- const connection:Connection={version:2,token:'a'.repeat(64),port:32123,publicKey,extensionId:extensionId(publicKey),extensionDirectory:'extension'};
+ const {root,sessions,directory,bridge,connection}=hotelConnectionFixture(t,{profile:query.profile,port:32123,configured,legacySettings:true});
  const binding:HotelBrowserBinding={version:1,source:'hilton',profile:query.profile,extensionId:connection.extensionId,establishedAt:1,salt:'b'.repeat(64),identityDigest:'c'.repeat(64)};
  const bindingFile=path.join(bridge,'account.json'),cacheDirectory=path.join(directory,'.hotel-cache','hilton-native');
- if(configured){
-  for(const dir of [bridge,path.join(bridge,'extension'),path.join(directory,'.hotel-browser-chrome')])fs.mkdirSync(dir,{mode:0o700});
-  writeJSON(path.join(bridge,'connection.json'),connection);
-  writeJSON(path.join(bridge,'hotel.json'),{version:1,source:'hilton',profile:query.profile,browserSubdir:'.hotel-browser-chrome'});
-  if(bound)writeJSON(bindingFile,binding);
- }
+ if(configured&&bound)writePrivateJSON(bindingFile,binding);
  const cacheFiles=()=>fs.existsSync(cacheDirectory)?fs.readdirSync(cacheDirectory).map(name=>path.join(cacheDirectory,name)):[];
  return {root,sessions,directory,bridge,connection,binding,bindingFile,cacheDirectory,cacheFiles};
 }
@@ -66,13 +54,13 @@ function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):
 }
 function hostDouble(behavior:{check?:(request:HotelAccountRequest,signal:AbortSignal)=>Promise<HotelAccountResult>|HotelAccountResult;search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
  const events:string[]=[],requests:HiltonPriceRequest[]=[],checks:HotelAccountRequest[]=[],connections:Pick<Connection,'port'|'token'|'extensionId'>[]=[],signals:AbortSignal[]=[];
- const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},recover:async()=>{throw Error("Fixture must not submit a credential");},
+ const host=hotelHost({
   async run(request,signal){events.push('check');checks.push(structuredClone(request));signals.push(signal);assert.equal(request.action,'check');const result=await (behavior.check?behavior.check(request,signal):{status:'signed-out'} as HotelAccountResult);return result.loginObservation?result:{...result,loginObservation:{version:1,rows:[],truncated:false}};},
 
   async wait(signal){events.push('wait');signals.push(signal);await behavior.wait?.();},
   async search(request,signal){events.push('search');requests.push(structuredClone(request));signals.push(signal);return behavior.search?behavior.search(request,signal):successful(request);},
   async close(){events.push('close');await behavior.close?.();},
- };
+ });
  const hostFactory:typeof createHotelHost=async connection=>{events.push('host');connections.push(structuredClone(connection));return host;};
  return {hostFactory,events,requests,checks,connections,signals};
 }
@@ -108,7 +96,7 @@ test('a valid cache avoids host creation while reevaluating current budgets and 
 
 test('changed binding and changed native request each invalidate cache rather than reusing another context',options,async t=>{
  const f=fixture(t),host=hostDouble();await search(f,host);const initial=f.cacheFiles()[0]!;
- const rebound={...f.binding,salt:'d'.repeat(64),identityDigest:'e'.repeat(64),establishedAt:2};writeJSON(f.bindingFile,rebound);
+ const rebound={...f.binding,salt:'d'.repeat(64),identityDigest:'e'.repeat(64),establishedAt:2};writePrivateJSON(f.bindingFile,rebound);
  const afterBinding=await search(f,host);assert.equal(afterBinding.cached,false);assert.deepEqual(host.requests[1]?.expected,{salt:rebound.salt,identityDigest:rebound.identityDigest});assert.equal(f.cacheFiles().length,2);assert.ok(fs.existsSync(initial));
  const multiroom={...query,occupancy:[{adults:3,childAges:[]}]};const changed=await search(f,host,{},multiroom);
  assert.equal(changed.cached,false);assert.equal(host.requests[2]?.query.occupancy[0]?.adults,3);assert.equal(changed.hotels[0]?.offers?.[0]?.rooms[0]?.quantity,1);assert.equal(f.cacheFiles().length,3);
@@ -119,7 +107,7 @@ test('changed binding and changed native request each invalidate cache rather th
 test('expired, future-dated, malformed and mismatched cache records cause a fresh host read',options,async t=>{
  const f=fixture(t),host=hostDouble();await search(f,host);const file=f.cacheFiles()[0]!;
  for(const corrupt of [(raw:HiltonPriceResult)=>{raw.observedAt=Date.now()-900001;},(raw:HiltonPriceResult)=>{raw.observedAt=Date.now()+60000;},(raw:HiltonPriceResult)=>{raw.proof.identityDigest='f'.repeat(64);},(raw:HiltonPriceResult)=>{raw.query.destination='Other Synthetic City';}]){
-  const raw=JSON.parse(fs.readFileSync(file,'utf8')) as HiltonPriceResult;corrupt(raw);writeJSON(file,raw);
+  const raw=JSON.parse(fs.readFileSync(file,'utf8')) as HiltonPriceResult;corrupt(raw);writePrivateJSON(file,raw);
   const before=host.requests.length;assert.equal((await search(f,host)).cached,false);assert.equal(host.requests.length,before+1);assert.equal(f.cacheFiles().length,1);
  }
  fs.writeFileSync(file,'{ invalid synthetic cache');assert.equal((await search(f,host)).cached,false);
@@ -139,7 +127,7 @@ test('cached prices cannot bypass a removed binding',options,async t=>{
 
 test('a binding changed while the host closes discards otherwise valid prices before cache publication',options,async t=>{
  const f=fixture(t),changed={...f.binding,identityDigest:'f'.repeat(64)};
- const host=hostDouble({close(){writeJSON(f.bindingFile,changed);}});await denied(search(f,host),'PROFILE_MISMATCH');
+ const host=hostDouble({close(){writePrivateJSON(f.bindingFile,changed);}});await denied(search(f,host),'PROFILE_MISMATCH');
  assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);assert.deepEqual(JSON.parse(fs.readFileSync(f.bindingFile,'utf8')),changed);
 });
 
@@ -230,10 +218,10 @@ test('changed connection or binding after recovery is PROFILE_MISMATCH before an
   await denied(search(f,host,{},query,async()=>{
    calls++;
    if(field==='removed-binding')fs.rmSync(f.bindingFile);
-   else if(field==='identityDigest')writeJSON(f.bindingFile,{...f.binding,identityDigest:'f'.repeat(64)});
+   else if(field==='identityDigest')writePrivateJSON(f.bindingFile,{...f.binding,identityDigest:'f'.repeat(64)});
    else {const next={...f.connection,[field]:field==='token'?'f'.repeat(64):field==='port'?32124:'other-extension'};
     if(field==='extensionDirectory')fs.mkdirSync(path.join(f.bridge,next.extensionDirectory),{mode:0o700});
-    writeJSON(path.join(f.bridge,'connection.json'),next);}
+    writePrivateJSON(path.join(f.bridge,'connection.json'),next);}
   }),'PROFILE_MISMATCH');
   assert.equal(calls,1);assert.equal(host.requests.length,1);assert.deepEqual(f.cacheFiles(),[]);
  });
@@ -311,7 +299,7 @@ test('session preflight reuses the held host and lock, skips credentials, and re
     assert.deepEqual(f.cacheFiles(),[]);
     // Simulate a concurrent valid cache publication after the initial failure.
     const request=host.requests[0]!,key=createHash('sha256').update(JSON.stringify([5,JSON.stringify(f.binding),request])).digest('hex');
-    fs.mkdirSync(f.cacheDirectory,{recursive:true,mode:0o700});writeJSON(path.join(f.cacheDirectory,key+'.json'),successful(request));
+    fs.mkdirSync(f.cacheDirectory,{recursive:true,mode:0o700});writePrivateJSON(path.join(f.cacheDirectory,key+'.json'),successful(request));
    }
   },
  });
@@ -361,8 +349,8 @@ test('preflight continuity and cancellation are enforced on both sides of the he
  for(const phase of ['before','after'] as const)for(const change of ['binding','connection','removed','cancel'] as const)await t.test(phase+' '+change,async child=>{
   const f=fixture(child),controller=new AbortController();let recoveries=0;
   const mutate=()=>{
-   if(change==='binding')writeJSON(f.bindingFile,{...f.binding,establishedAt:2});
-   else if(change==='connection')writeJSON(path.join(f.bridge,'connection.json'),{...f.connection,port:32124});
+   if(change==='binding')writePrivateJSON(f.bindingFile,{...f.binding,establishedAt:2});
+   else if(change==='connection')writePrivateJSON(path.join(f.bridge,'connection.json'),{...f.connection,port:32124});
    else if(change==='removed')fs.rmSync(f.bindingFile);
    else controller.abort();
   };
@@ -384,7 +372,7 @@ test('preflight throws and close failures are terminal on both reused and still-
 test('context changes and cancellation during close prevent reused continuation and missing-session credential handoff',options,async t=>{
  for(const reused of [true,false])for(const cancel of [true,false])await t.test((reused?'reused':'missing')+(cancel?' cancelled':' context changed'),async child=>{
   const f=fixture(child),controller=new AbortController();let recoveries=0;
-  const host=hostDouble({search:request=>refusal(request,'signed-out'),check:request=>reused?authenticatedCheck(request):{status:'signed-out'},async close(){await Promise.resolve();if(cancel)controller.abort();else writeJSON(f.bindingFile,{...f.binding,establishedAt:2});}});
+  const host=hostDouble({search:request=>refusal(request,'signed-out'),check:request=>reused?authenticatedCheck(request):{status:'signed-out'},async close(){await Promise.resolve();if(cancel)controller.abort();else writePrivateJSON(f.bindingFile,{...f.binding,establishedAt:2});}});
   await denied(search(f,host,{signal:controller.signal},query,async()=>{recoveries++;}),cancel?'LOGIN_CANCELLED':'PROFILE_MISMATCH');
   assert.equal(recoveries,0);assert.deepEqual(host.events,['host','wait','search','check','close']);assert.deepEqual(f.cacheFiles(),[]);
  });

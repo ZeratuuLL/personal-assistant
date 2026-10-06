@@ -41,8 +41,10 @@ atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapter
 and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
-payment coverage, and scan coverage. IHG rooms and quote arithmetic are private
-intermediates under `providers/ihg/`. Public results have one version-7 harness
+payment coverage, and scan coverage. IHG projects native prices directly into
+canonical offers; one room-selection accumulator preserves rate preferences and
+mixed-payment failures, while native reward arithmetic is checked before publication.
+Public results have one version-7 harness
 shape, mandatory verified account context and required provenance. There is no
 room-result renderer or anonymous-to-public version conversion. The extension wire
 versions are negotiated separately from persisted cache/state schemas.
@@ -139,7 +141,8 @@ built local extension or access real saved credentials.
 Tests follow request/comparison, common offers/results, provider account/state,
 retrieval/normalization, injected pages, owned tabs, host/protocol and packaging
 boundaries. `test/fixtures/result.ts` supplies common result evidence and
-`test/fixtures/marriott-public.ts` supplies an isolated synthetic installation.
+`test/fixtures/host.ts` supplies private temporary connections and deny-by-default
+hosts; `test/fixtures/marriott-public.ts` adds the Marriott route.
 Extension page serialization lives in `../browser-extension/test/fixtures/hotel-page.ts`;
 page tests remain separate from Node account/state tests. Preserve named auth,
 uncertainty, cleanup, fee and price-arithmetic assertions when consolidating tests.

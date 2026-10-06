@@ -58,24 +58,28 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
     const pointsCoverage: PaymentCoverage['points'] = !wantsPoints ? { status: 'not-requested' } : rewardDetail ? { status: 'available', detail: rewardDetail } : reward && reward.status !== 'parsed' ? { status: 'unverified', detail: `Room points for ${first}: the site's points mode was on and a reward room was read, but its reward rates were not normalized (${rewardParseDetail[reward.reason]})` } : roomPoints ? { status: 'unverified', detail: roomPoints.room ? `Room points for ${first}: the site's points mode was on and ${roomPoints.room.match === 'cash-room' ? 'the same room' : 'another room (' + roomPoints.room.name + ')'} was read, but reward rates are not parsed yet` + (roomPoints.reason === 'points-unparsed' ? '' : ' and the card text did not settle into new text') : 'Room points not read: ' + roomPointsReasonDetail[roomPoints.reason] } : { status: 'unverified', detail: 'Reward room points were not requested from the room page' };
     const payments: PaymentCoverage = { cash: wantsCash ? { status: 'available', detail: roomOffers ? `Room stay totals with taxes and all fees included as displayed for one room type at ${first}; public nightly-from cash for other hotels` : 'Public nightly-from cash; final stay total unverified' } : { status: 'not-requested' }, points: pointsCoverage, cash_points: { status: 'not-requested' } };
     const scope = (unit: HotelOffer['scope']['unit']) => ({ unit, occupancy: structuredClone(query.occupancy), checkIn: query.checkIn, checkOut: query.checkOut });
+    const roomEnvelope = (room: { roomCode: string; room: string }, rate: { title: string; cancellation: string; deadline: string }, sourceLink: string, at: string) => ({
+        rateName: rate.title, rooms: [{ code: room.roomCode, name: room.room, quantity: 1 }], scope: scope('all_rooms_stay'),
+        cancellation: { refundable: true, description: rate.cancellation, deadline: rate.deadline }, sourceLink, capturedAt: at, eligibility: 'eligible' as const,
+    });
     const hotels = response.page!.properties.flatMap((property, index) => {
         const code = 'marriott-' + createHash('sha256').update(property.name).digest('hex').slice(0, 16), offers: HotelOffer[] = [];
         // Actual room stay totals come first, ahead of the hotel's nightly-from headline card.
         const roomRead = index === 0 && parsed?.status === 'parsed' ? parsed : null, roomAt = roomRead ? new Date(rates!.room!.observedAt).toISOString() : capturedAt;
         if (roomRead)
-            roomRead.rates.forEach((rate, i) => offers.push({ id: `${code}:room:${roomRead.roomCode}:${i}`, payment: 'cash', rateCode: `marriott-room-${i}-${rate.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`, rateName: rate.title, productLabel: `Room rate (${rate.audience})`,
-                rooms: [{ code: roomRead.roomCode, name: roomRead.room, quantity: 1 }], scope: scope('all_rooms_stay'), cancellation: { refundable: true, description: rate.cancellation, deadline: rate.deadline }, sourceLink: property.reference, capturedAt: roomAt,
+            roomRead.rates.forEach((rate, i) => offers.push({ id: `${code}:room:${roomRead.roomCode}:${i}`, payment: 'cash', rateCode: `marriott-room-${i}-${rate.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`, productLabel: `Room rate (${rate.audience})`,
+                ...roomEnvelope(roomRead, rate, property.reference, roomAt),
                 cash: { currency: 'USD', amount: rate.total, total: rate.total, taxesIncluded: 'included', feesIncluded: 'included', mandatoryCharges: 'verified', charges: [], feeInformation: [] },
-                marriottRoomPrice: { source: 'marriott', surface: 'room-rate-list', totalLabel: 'Total Per Room', feeStatement: 'Taxes and all fees included', audienceLabel: rate.audience }, eligibility: 'eligible' }));
+                marriottRoomPrice: { source: 'marriott', surface: 'room-rate-list', totalLabel: 'Total Per Room', feeStatement: 'Taxes and all fees included', audienceLabel: rate.audience } }));
         if (wantsCash)
             offers.push({ id: code + ':nightly-from', payment: 'cash', rateCode: 'public-nightly-from', rateName: 'Displayed nightly-from', productLabel: 'Public nightly-from cash', rooms: [], scope: scope('per_room_night'), cancellation: {}, sourceLink: property.reference, capturedAt, cash: { currency: 'USD', amount: property.amount, taxesIncluded: 'unverified', feesIncluded: 'unverified', mandatoryCharges: 'unverified', charges: [], feeInformation: [] }, eligibility: 'eligible' });
         // Reward room points follow the unchanged cash offers: the displayed stay points only.
         const rewardRoom = index === 0 ? rewardRead : null;
         if (rewardRoom)
-            rewardRoom.rates.forEach((rate, i) => offers.push({ id: `${code}:room-points:${rewardRoom.roomCode}:${i}`, payment: 'points', rateCode: `marriott-room-points-${i}-${rate.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`, rateName: rate.title, productLabel: 'Reward room rate (Member Rate)',
-                rooms: [{ code: rewardRoom.roomCode, name: rewardRoom.room, quantity: 1 }], scope: scope('all_rooms_stay'), cancellation: { refundable: true, description: rate.cancellation, deadline: rate.deadline }, sourceLink: property.reference, capturedAt: new Date(roomPoints!.room!.observedAt).toISOString(),
+            rewardRoom.rates.forEach((rate, i) => offers.push({ id: `${code}:room-points:${rewardRoom.roomCode}:${i}`, payment: 'points', rateCode: `marriott-room-points-${i}-${rate.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`, productLabel: 'Reward room rate (Member Rate)',
+                ...roomEnvelope(rewardRoom, rate, property.reference, new Date(roomPoints!.room!.observedAt).toISOString()),
                 points: { program: loyaltyPrograms.marriott, amount: rate.points },
-                marriottRoomPoints: { source: 'marriott', surface: 'room-rate-list', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: rewardRoom.match }, eligibility: 'eligible' }));
+                marriottRoomPoints: { source: 'marriott', surface: 'room-rate-list', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: rewardRoom.match } }));
         if (!offers.length)
             return [];
         for (const offer of offers) {

@@ -71,6 +71,28 @@ function cancellationDeadline(text: string): string | null {
     // weekday, zero padding and 12-hour clock are all checked by the round trip.
     return deadline !== null && marriottCancellationText(deadline) === text ? deadline : null;
 }
+// Both card formats use the same complete segment boundary. Their name/mode
+// gates and price tails remain separate below.
+function roomSegments(rows: string[], name: string, query: Pick<HotelQuery, 'checkIn' | 'checkOut'>): { segments: string[][]; nights: number } | 'preface-mismatch' | 'segment-shape' {
+    const hide = rows.flatMap((row, index) => row === 'Hide Rates' ? [index] : []);
+    if (rows[0] !== name || hide.length !== 1) return 'preface-mismatch';
+    const nights = Math.round((Date.parse(query.checkOut + 'T00:00:00Z') - Date.parse(query.checkIn + 'T00:00:00Z')) / 86400000);
+    if (!Number.isSafeInteger(nights) || nights < 1 || nights > 30) return 'segment-shape';
+    const segments: string[][] = [];
+    let current: string[] = [];
+    for (const row of rows.slice(hide[0]! + 1)) {
+        current.push(row);
+        if (row === 'Select') { segments.push(current); current = []; }
+    }
+    return !segments.length || current.length || segments.length > marriottRoomRateLimit ? 'segment-shape' : { segments, nights };
+}
+function flexibleHead(head: string[], checkIn: string): { title: string; cancellation: string; deadline: string } | null {
+    const title = head[0]!, rest = head.slice(1);
+    if (rest[0] === 'Most Popular') rest.shift();
+    const deadline = rest.length === 1 ? cancellationDeadline(rest[0]!) : null;
+    return !title || title.length > 160 || marriottRestrictedRateTitle(title) || deadline === null || deadline.slice(0, 10) > checkIn
+        ? null : { title, cancellation: rest[0]!, deadline };
+}
 export function parseMarriottRoomOffers(room: MarriottRoomEvidence, query: Pick<HotelQuery, 'checkIn' | 'checkOut'>): MarriottRoomParse {
     let skipped = 0;
     const fail = (reason: MarriottRoomParseFailure): MarriottRoomParse => ({ status: 'unparsed', reason, skipped });
@@ -79,24 +101,9 @@ export function parseMarriottRoomOffers(room: MarriottRoomEvidence, query: Pick<
     // Only the selected card's changed, complete text: nothing omitted, last plan closed.
     if (room.change !== 'changed' || room.omitted !== 0 || room.rows.at(-1) !== 'Select')
         return fail('rows-incomplete');
-    const hide = room.rows.flatMap((row, index) => row === 'Hide Rates' ? [index] : []);
-    // The headline "Rates from" preface before "Hide Rates" is never priced.
-    if (room.rows[0] !== room.name || hide.length !== 1)
-        return fail('preface-mismatch');
-    const nights = Math.round((Date.parse(query.checkOut + 'T00:00:00Z') - Date.parse(query.checkIn + 'T00:00:00Z')) / 86400000);
-    if (!Number.isSafeInteger(nights) || nights < 1 || nights > 30)
-        return fail('segment-shape');
-    const segments: string[][] = [];
-    let current: string[] = [];
-    for (const row of room.rows.slice(hide[0]! + 1)) {
-        current.push(row);
-        if (row === 'Select') {
-            segments.push(current);
-            current = [];
-        }
-    }
-    if (!segments.length || current.length || segments.length > marriottRoomRateLimit)
-        return fail('segment-shape');
+    const parts = roomSegments(room.rows, room.name, query);
+    if (typeof parts === 'string') return fail(parts);
+    const { segments, nights } = parts;
     const rates: MarriottRoomRate[] = [];
     for (const segment of segments) {
         if (segment.length < 7)
@@ -110,16 +117,9 @@ export function parseMarriottRoomOffers(room: MarriottRoomEvidence, query: Pick<
         // truncated: 854 → 284 for 3 nights), so it may differ by under a dollar per night.
         if (Math.abs(perNight * nights - total) >= 100 * nights)
             return fail('segment-shape');
-        const head = segment.slice(0, -6), title = head[0]!, rest = head.slice(1);
-        if (rest[0] === 'Most Popular')
-            rest.shift();
-        const deadline = rest.length === 1 ? cancellationDeadline(rest[0]!) : null;
-        // The cutoff's calendar date may be the check-in day itself but never after it.
-        if (audience === 'Package Rate' || !title || title.length > 160 || marriottRestrictedRateTitle(title) || deadline === null || deadline.slice(0, 10) > query.checkIn) {
-            skipped++;
-            continue;
-        }
-        rates.push({ title, audience: audience as MarriottRoomAudience, total: total / 100, cancellation: rest[0]!, deadline });
+        const head = flexibleHead(segment.slice(0, -6), query.checkIn);
+        if (audience === 'Package Rate' || !head) { skipped++; continue; }
+        rates.push({ ...head, audience: audience as MarriottRoomAudience, total: total / 100 });
     }
     return rates.length ? { status: 'parsed', room: room.name, roomCode: marriottRoomCode(room.name), rates, skipped } : fail('no-flexible-rate');
 }
@@ -165,24 +165,9 @@ export function parseMarriottRoomPoints(room: MarriottRoomPointsEvidence, query:
         return fail('room-unnamed');
     if (room.mode !== 'points-checked' || room.change !== 'changed' || room.omitted !== 0 || room.rows.at(-1) !== 'Select')
         return fail('rows-incomplete');
-    const hide = room.rows.flatMap((row, index) => row === 'Hide Rates' ? [index] : []);
-    // The headline "Rates from … Points / Stay" preface before "Hide Rates" is never priced.
-    if (room.rows[0] !== room.name || hide.length !== 1)
-        return fail('preface-mismatch');
-    const nights = Math.round((Date.parse(query.checkOut + 'T00:00:00Z') - Date.parse(query.checkIn + 'T00:00:00Z')) / 86400000);
-    if (!Number.isSafeInteger(nights) || nights < 1 || nights > 30)
-        return fail('segment-shape');
-    const segments: string[][] = [];
-    let current: string[] = [];
-    for (const row of room.rows.slice(hide[0]! + 1)) {
-        current.push(row);
-        if (row === 'Select') {
-            segments.push(current);
-            current = [];
-        }
-    }
-    if (!segments.length || current.length || segments.length > marriottRoomRateLimit)
-        return fail('segment-shape');
+    const parts = roomSegments(room.rows, room.name, query);
+    if (typeof parts === 'string') return fail(parts);
+    const { segments, nights } = parts;
     const rates: MarriottRoomPointsRate[] = [];
     for (const segment of segments) {
         if (segment.at(-2) === marriottRoomPointsUnit) {
@@ -192,15 +177,9 @@ export function parseMarriottRoomPoints(room: MarriottRoomPointsEvidence, query:
             // A points tail must be exactly the observed one; cash wording inside it is never a reward rate.
             if (audience !== marriottRoomPointsAudience || points === null || head.some(row => row === marriottRoomFeeStatement || row === marriottRoomUnit || /Total Per Room$/.test(row)))
                 return fail('segment-shape');
-            const title = head[0]!, rest = head.slice(1);
-            if (rest[0] === 'Most Popular')
-                rest.shift();
-            const deadline = rest.length === 1 ? cancellationDeadline(rest[0]!) : null;
-            if (!title || title.length > 160 || marriottRestrictedRateTitle(title) || deadline === null || deadline.slice(0, 10) > query.checkIn) {
-                skipped++;
-                continue;
-            }
-            rates.push({ title, points, cancellation: rest[0]!, deadline });
+            const flexible = flexibleHead(head, query.checkIn);
+            if (!flexible) { skipped++; continue; }
+            rates.push({ ...flexible, points });
             continue;
         }
         // A cash segment: only its exact tail shape is checked, so the boundaries are proven.

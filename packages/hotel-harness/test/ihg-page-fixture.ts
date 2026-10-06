@@ -10,7 +10,7 @@ const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../../browser-extens
 const context=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,context);
 const source=vm.runInContext('exports.ihgOffersPage.toString()',context);
 // Exercise the deployed, standalone page function before the harness projection.
-export async function projectNativeRooms(payload:unknown,code:string,query:HotelQuery){
+export async function projectNativeOffers(payload:unknown,code:string,query:HotelQuery){
  const q={destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,adults:query.occupancy[0]!.adults,currency:query.currency,payments:query.payments};
  const url=new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
  const month=(iso:string)=>String(Number(iso.slice(5,7))-1).padStart(2,'0')+iso.slice(0,4);
@@ -22,6 +22,6 @@ export async function projectNativeRooms(payload:unknown,code:string,query:Hotel
   const property={code,name:'Example Hotel',address:'Test address',brand:'Holiday Inn',availability:'AVAILABLE',distanceKm:null,rating:null,roomLink:room.href};
   const result=JSON.parse(JSON.stringify(await vm.runInContext('('+source+')',dom.getInternalVMContext())(url.href,url.href,q,q.destination,property)));
   if(result.status!=='ready')throw new Error(result.status+':'+result.phase);
-  return normalizeIhgHotel(query,{hotels:[result.hotel],resolvedDestination:q.destination,observedAt:Date.now(),candidateHotels:1,scannedHotels:1,rewardSummary:result.rewardSummary} as IhgPriceResult).rooms;
+  return normalizeIhgHotel(query,{hotels:[result.hotel],resolvedDestination:q.destination,observedAt:Date.now(),candidateHotels:1,scannedHotels:1,rewardSummary:result.rewardSummary} as IhgPriceResult).offers;
  }finally{w.close();}
 }
