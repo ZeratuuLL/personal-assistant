@@ -5,7 +5,7 @@ import { hasIhgRecoverySuppression,ihgRecoverySuppressed,readBoundIhgOrdinaryCon
 import { Sessions,validate } from './session.js';
 import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
 
-import { marriottState } from './providers/marriott/state.js';
+import { marriottState } from '../../hotel-state/src/marriott.js';
 import type { RecoveryEvent } from '../../credential-worker/src/outcome.js';
 import { hasMarriottRecoverySuppression,marriottRecoverySuppressed } from './providers/marriott/state.js';
 

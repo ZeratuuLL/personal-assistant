@@ -89,7 +89,7 @@ export function createIhgState(error: StateErrorFactory = stateError) {
                 invalid();
             return true;
         }
-        catch (error) {
+        catch {
             return invalid();
         }
     }

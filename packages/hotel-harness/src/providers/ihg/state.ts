@@ -3,8 +3,9 @@ import { readHotelConnection } from '../../browser-connection.js';
 import { HotelError } from '../../errors.js';
 import { Sessions, validate } from '../../session.js';
 export { ihgOrdinaryRouteName, ihgOrdinaryAccountName, ihgRecoverySuppressionName, type IhgBinding as Binding, type IhgRoute as Route } from '../../../../hotel-state/src/ihg.js';
-export const { readIhgBinding: readBinding, hasIhgRecoverySuppression, ihgRecoverySuppressed, suppressIhgRecovery, clearIhgRecoverySuppression, writeIhgBinding, writeIhgRoute, fingerprint } = createIhgState(code => new HotelError(code));
-const { readIhgOrdinaryRoute: readRoute } = createIhgState(code => new HotelError(code));
+const ihgState = createIhgState(code => new HotelError(code));
+export const { readIhgBinding: readBinding, hasIhgRecoverySuppression, ihgRecoverySuppressed, suppressIhgRecovery, clearIhgRecoverySuppression, writeIhgBinding, writeIhgRoute, fingerprint } = ihgState;
+const { readIhgOrdinaryRoute: readRoute } = ihgState;
 export function readIhgOrdinaryRoute(profile: string, sessions = new Sessions()) {
     validate('ihg', profile);
     return readRoute(sessions.directory('ihg', profile), profile);
