@@ -71,8 +71,8 @@ The extension's `src/hotel/providers/marriott/` owns query and protocol validati
 destination interaction, results and room parsing, and bounded search flow. Its tab
 adapter uses the shared owner to create, pin and close only operation-owned tabs.
 The shared `src/hotel/owned-tabs.ts` owns tab descendants, navigation revisions,
-waiters, pin mechanics and bounded cleanup; provider adapters retain their own
-session policies. Marriott room cash/points flows share exact document injection
+waiters, confirmation tabs, document observations and bounded cleanup; provider
+adapters retain their own loading, replacement and session policies. Marriott room cash/points flows share exact document injection
 checks and consecutive read-only inspection mechanics in `room-search.ts`; action
 ordering, readiness deadlines and replacement policies stay with each caller.
 `src/hotel/operations.ts` owns the pure request/result contracts,

@@ -1,4 +1,5 @@
 import { HotelFlowError, hotelBounded, type HotelBrowserApi, type HotelTab, type HotelScript } from './runtime.js';
+export type HotelDocumentObservation = { state: 'changed' } | { state: 'invalid' } | { state: 'ready' | 'loading'; documentId: string };
 /** Request-scoped ownership and waits. Provider policy authorizes retained tab adoption. */
 export class OwnedHotelTabs {
     private readonly owned = new Set<number>();
@@ -150,6 +151,38 @@ export class OwnedHotelTabs {
         const id = await hotelBounded(opening, 5000, this.signal);
         this.check();
         return id;
+    }
+    // Account entry always registers the blank tab before provider navigation.
+    async openAccount(kind: 'home' | 'confirmation', nonce?: string): Promise<number> {
+        this.check();
+        if (this.windowId === undefined) throw new HotelFlowError('browser-required');
+        if (kind === 'confirmation' && !/^[a-f0-9]{64}$/.test(nonce ?? '')) throw new HotelFlowError('site-changed');
+        return this.openBlank();
+    }
+    async confirmation(id: number, nonce: string): Promise<void> {
+        this.requireOwned(id);
+        if (!/^[a-f0-9]{64}$/.test(nonce)) throw new HotelFlowError('site-changed');
+        await hotelBounded(this.api.tabs.update(id, { url: this.api.runtime.getURL('connect.html') + '?nonce=' + nonce }), 5000, this.signal);
+        await this.show(id);
+    }
+    // The initial owned-tab read has the same missing-tab error mapping for
+    // account inspection and recovery. Callers retain their post-read checks.
+    async readOwned(id: number): Promise<HotelTab> {
+        this.requireOwned(id);
+        try { return await hotelBounded(this.api.tabs.get(id), 2000, this.signal); }
+        catch (error) {
+            if (error instanceof HotelFlowError) throw error;
+            throw new HotelFlowError('cancelled');
+        }
+    }
+    // Observation only: callers decide whether loading/replacement is pending
+    // or an error, and recheck the URL before accepting their provider evidence.
+    async documentObservation(id: number, expected: string | undefined, script: Pick<HotelScript<string>, 'func' | 'args'>): Promise<HotelDocumentObservation> {
+        const rows = await this.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected] } : {}) }, injectImmediately: true, world: 'ISOLATED', ...script }, 2500);
+        const row = rows.length === 1 ? rows[0] : undefined;
+        if (expected && row?.documentId !== expected) return { state: 'changed' };
+        if (!row?.documentId || row.result !== 'ready' && row.result !== 'loading') return { state: 'invalid' };
+        return { state: row.result, documentId: row.documentId };
     }
     // Provider code supplies the fixed standalone function and document target.
     // URL/readiness and result classification remain provider-specific.

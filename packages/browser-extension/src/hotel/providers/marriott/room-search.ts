@@ -156,6 +156,7 @@ export async function performMarriottRoomPoints(tabs: MarriottTabAdapter, api: H
         const terminal = (value: MarriottRoomPointsPageResult) => value.outcome !== 'ready' || !points && value.points;
         const { last, stable } = await stableRoomRead(Math.min(end, Date.now() + 4000), signal,
             () => run(landing, 'inspect', budget()),
+            // Form mode also requires the search form's single submit control.
             value => value.outcome === 'ready' && value.points === points && (!form || value.form) ? JSON.stringify(value) : null,
             terminal);
         return stable || last && terminal(last) ? last : null;

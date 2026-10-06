@@ -8,7 +8,6 @@ export class IhgTabAdapter {
     readonly entrySource = 'ihg' as const;
     private readonly lifecycle: OwnedHotelTabs;
     private get owned(): ReadonlySet<number> { return this.lifecycle.ownedIds; }
-    private get windowId() { return this.lifecycle.windowId; }
     check(): void { this.lifecycle.check(); }
     initialize() { return this.lifecycle.initialize(); }
     show(id: number) { return this.lifecycle.show(id); }
@@ -42,23 +41,11 @@ export class IhgTabAdapter {
     } = {}) { return this.inspectIhg(id); }
     close(timeoutMs = 10000) { return this.closeIhg(timeoutMs); }
     async open(kind: 'home' | 'confirmation', nonce?: string): Promise<number> {
-        this.check();
-        if (this.windowId === undefined)
-            throw new HotelFlowError('browser-required');
-        if (kind === 'confirmation' && (!/^[a-f0-9]{64}$/.test(nonce ?? '')))
-            throw new HotelFlowError('site-changed');
-        const id = await this.openOwnedBlank();
-        if (kind === 'home')
-            await this.navigate(id, 'home');
+        const id = await this.lifecycle.openAccount(kind, nonce);
+        if (kind === 'home') await this.navigate(id, 'home');
         return id;
     }
-    async confirmation(id: number, nonce: string): Promise<void> {
-        this.check();
-        if (!this.lifecycle.owns(id) || !/^[a-f0-9]{64}$/.test(nonce))
-            throw new HotelFlowError('site-changed');
-        await hotelBounded(this.api.tabs.update(id, { url: this.api.runtime.getURL('connect.html') + '?nonce=' + nonce }), 5000, this.signal);
-        await this.show(id);
-    }
+    confirmation(id: number, nonce: string): Promise<void> { return this.lifecycle.confirmation(id, nonce); }
     async navigate(id: number, kind: 'home' | 'login' | 'search-entry'): Promise<void> {
         this.lifecycle.requireOwned(id);
         if (kind === 'login') {
@@ -393,18 +380,7 @@ export class IhgTabAdapter {
         }
     }
     private async ihgAccountPin(id: number, expected?: HotelActivationPin): Promise<HotelActivationPin | null> {
-        this.check();
-        if (!this.lifecycle.owns(id))
-            throw new HotelFlowError('site-changed');
-        let tab: HotelTab;
-        try {
-            tab = await hotelBounded(this.api.tabs.get(id), 2000, this.signal);
-        }
-        catch (error) {
-            if (error instanceof HotelFlowError)
-                throw error;
-            throw new HotelFlowError('cancelled');
-        }
+        const tab = await this.lifecycle.readOwned(id);
         this.check();
         this.ihgPinStage = 'document-changing';
         if (tab.pendingUrl) {
@@ -426,15 +402,12 @@ export class IhgTabAdapter {
         }
         if (url.origin !== 'https://www.ihg.com' || url.username || url.password)
             throw new HotelFlowError('site-changed', 'origin-mismatch');
-        const reads = await this.lifecycle.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected.documentId] } : {}) }, injectImmediately: true, world: 'ISOLATED', func: ihgAccountDocument, args: [tab.url] }, 2500);
-        this.check();
-        const row = reads.length === 1 ? reads[0] : undefined;
-        if (expected && row?.documentId !== expected.documentId) {
+        const document = await this.lifecycle.documentObservation(id, expected?.documentId, { func: ihgAccountDocument, args: [tab.url] });
+        if (document.state === 'changed') {
             this.ihgPinStage = 'ihg-document-replacement-repeated';
             return null;
         }
-        if (!row?.documentId || !['ready', 'loading'].includes(row.result ?? ''))
-            throw new HotelFlowError('site-changed', 'document-discovery');
+        if (document.state === 'invalid') throw new HotelFlowError('site-changed', 'document-discovery');
         // A committed IHG document can remain in readyState=loading while optional
         // resources stream. The pinned account readers already classify incomplete
         // controls/SDK state as pending and the document/URL continuity checks below
@@ -449,7 +422,7 @@ export class IhgTabAdapter {
             this.ihgPinStage = 'ihg-same-document-href-churn';
             return null;
         }
-        return { documentId: row.documentId, href: tab.url! };
+        return { documentId: document.documentId, href: tab.url! };
     }
     async ihgRecoveryPin(id: number, expected?: HotelActivationPin): Promise<HotelActivationPin | null> {
         return this.ihgAccountPin(id, expected);

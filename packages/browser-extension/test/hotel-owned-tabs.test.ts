@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { HotelScript } from '../src/hotel/runtime.js';
 import { OwnedHotelTabs } from '../src/hotel/owned-tabs.js';
-import { hotelTabFixture } from './fixtures/hotel-tabs.js';
+import { createHotelTabs, hotelTabFixture } from './fixtures/hotel-tabs.js';
 
 function owner() {
     const f = hotelTabFixture();
@@ -52,4 +53,50 @@ test('common injection refuses unowned targets and discards a cancelled late res
     await assert.rejects(f.tabs.inject(options(id), 1000), {reason: 'cancelled'});
     assert.equal(await f.tabs.close(), true);
     assert.deepEqual([...f.browserTabs.keys()], [1]);
+});
+
+function providerOwner(source: 'hilton' | 'ihg') {
+ const f=hotelTabFixture(),signal=new AbortController().signal,get=f.api.tabs.get;
+ f.api.tabs.get=async id=>{if(!f.tabs.has(id))throw Error(`No tab with id: ${id}.`);return get(id);};
+ const tabs=source==='hilton'?createHotelTabs(f.api,signal,'hilton'):createHotelTabs(f.api,signal,'ihg');
+ return {...f, browserTabs:f.tabs, tabs};
+}
+
+test('provider confirmation creates only owned blanks, validates before navigation and focuses the same tab', async () => {
+ for(const source of ['hilton','ihg'] as const){
+  const f=providerOwner(source),tabs=f.tabs,nonce='a'.repeat(64);
+  await assert.rejects(tabs.open('confirmation',nonce),{reason:'browser-required'});
+  await tabs.initialize();
+  await assert.rejects(tabs.open('confirmation','bad'),{reason:'site-changed'});
+  assert.deepEqual([...f.browserTabs.keys()],[1]);
+  const id=await tabs.open('confirmation',nonce);
+  assert.equal(f.browserTabs.get(id)?.url,'about:blank');assert.equal(f.browserTabs.get(id)?.active,false);
+  await assert.rejects(tabs.confirmation(1,nonce),{reason:'site-changed'});
+  await assert.rejects(tabs.confirmation(id,'bad'),{reason:'site-changed'});
+  assert.equal(f.browserTabs.get(id)?.url,'about:blank');
+  await tabs.confirmation(id,nonce);
+  assert.equal(f.browserTabs.get(id)?.url,'chrome-extension://extension/connect.html?nonce='+nonce);
+  assert.equal(f.browserTabs.get(id)?.active,true);
+  assert.equal(await tabs.close(),true);assert.deepEqual([...f.browserTabs.keys()],[1]);
+ }
+});
+
+test('shared document observations retain Hilton and IHG loading, replacement and post-read policies', async () => {
+ for(const source of ['hilton','ihg'] as const)for(const scenario of ['loading','replacement','navigation','error'] as const){
+  const f=providerOwner(source),tabs=f.tabs;
+  await tabs.initialize();const id=await tabs.open('home');
+  const href=source==='hilton'?'https://www.hilton.com/en/hilton-honors/login/':'https://www.ihg.com/hotels/us/en/myaccount';
+  f.browserTabs.get(id)!.url=href;
+  f.api.scripting.executeScript=async<T>(options:HotelScript<T>)=>{
+   assert.deepEqual(options.target,{tabId:id,documentIds:['document-a']});
+   if(scenario==='error')throw Error('synthetic document replacement');
+   if(scenario==='navigation')f.browserTabs.get(id)!.pendingUrl=href;
+   return [{documentId:scenario==='replacement'?'document-b':'document-a',result:(scenario==='loading'?'loading':'ready') as T}];
+  };
+  const pin=tabs.entrySource==='hilton'?tabs.recoveryDocument(id,'document-a'):tabs.ihgRecoveryPin(id,{documentId:'document-a',href});
+  if(scenario==='error')await assert.rejects(pin,source==='hilton'?{reason:'site-changed',stage:'document-discovery'}:{message:'synthetic document replacement'});
+  else if(scenario==='replacement'&&source==='hilton')await assert.rejects(pin,{reason:'site-changed',stage:'document-discovery'});
+  else assert.deepEqual(await pin,scenario==='loading'&&source==='ihg'?{documentId:'document-a',href}:null);
+  assert.equal(await tabs.close(),true);assert.deepEqual([...f.browserTabs.keys()],[1]);
+ }
 });

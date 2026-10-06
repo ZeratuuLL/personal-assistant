@@ -1,4 +1,4 @@
-import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type HotelTab } from '../../runtime.js';
+import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi } from '../../runtime.js';
 import { OwnedHotelTabs } from '../../owned-tabs.js';
 import { hiltonNativeAccount, hiltonNativeConfig, type HiltonNativeResult } from './account-page.js';
 import { hiltonDocument, hiltonDocumentComplete, hiltonPage, hiltonLoginShape, type HiltonInspection, type HiltonLoginShapeEvidence } from './account-page.js';
@@ -39,11 +39,9 @@ export async function hiltonStabilityPause(api: HotelBrowserApi, ms: number, sig
 export class HiltonTabAdapter {
     readonly entrySource = 'hilton' as const;
     private readonly lifecycle: OwnedHotelTabs;
-    private get windowId() { return this.lifecycle.windowId; }
     check(): void { this.lifecycle.check(); }
     initialize() { return this.lifecycle.initialize(); }
     show(id: number) { return this.lifecycle.show(id); }
-    private openOwnedBlank() { return this.lifecycle.openBlank(); }
     private closeOwned(id: number) { return this.lifecycle.closeOwned(id); }
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
@@ -58,23 +56,11 @@ export class HiltonTabAdapter {
     close(timeoutMs = 10000) { return this.lifecycle.close(timeoutMs); }
     private waitForHiltonUpdate(id: number, after: number, ms: number) { return this.lifecycle.waitForUpdate(id, after, ms); }
     async open(kind: 'home' | 'confirmation', nonce?: string): Promise<number> {
-        this.check();
-        if (this.windowId === undefined)
-            throw new HotelFlowError('browser-required');
-        if (kind === 'confirmation' && (!/^[a-f0-9]{64}$/.test(nonce ?? '')))
-            throw new HotelFlowError('site-changed');
-        const id = await this.openOwnedBlank();
-        if (kind === 'home')
-            await this.navigate(id, 'home');
+        const id = await this.lifecycle.openAccount(kind, nonce);
+        if (kind === 'home') await this.navigate(id, 'home');
         return id;
     }
-    async confirmation(id: number, nonce: string): Promise<void> {
-        this.check();
-        if (!this.lifecycle.owns(id) || !/^[a-f0-9]{64}$/.test(nonce))
-            throw new HotelFlowError('site-changed');
-        await hotelBounded(this.api.tabs.update(id, { url: this.api.runtime.getURL('connect.html') + '?nonce=' + nonce }), 5000, this.signal);
-        await this.show(id);
-    }
+    confirmation(id: number, nonce: string): Promise<void> { return this.lifecycle.confirmation(id, nonce); }
     async navigate(id: number, kind: 'home' | 'login' | 'search-entry'): Promise<void> {
         this.check();
         if (!this.lifecycle.owns(id))
@@ -119,18 +105,7 @@ export class HiltonTabAdapter {
     async inspect(id: number, options: {
         human?: boolean;
     } = {}): Promise<HiltonInspection> {
-        this.check();
-        if (!this.lifecycle.owns(id))
-            throw new HotelFlowError('site-changed');
-        let tab: HotelTab;
-        try {
-            tab = await hotelBounded(this.api.tabs.get(id), 2000, this.signal);
-        }
-        catch (error) {
-            if (error instanceof HotelFlowError)
-                throw error;
-            throw new HotelFlowError('cancelled');
-        }
+        const tab = await this.lifecycle.readOwned(id);
         if (tab.pendingUrl || tab.url === 'about:blank' || (!tab.url && tab.status !== 'complete'))
             return { state: 'pending', stage: 'document-changing' };
         if (tab.url?.startsWith('chrome-error:'))
@@ -364,18 +339,7 @@ export class HiltonTabAdapter {
     // Fixed recovery pin: only owned top-level Hilton documents, with a stricter
     // login-path requirement whenever credentials or the login observer are used.
     async recoveryDocument(id: number, expected?: string, login = true): Promise<string | null> {
-        this.check();
-        if (!this.lifecycle.owns(id))
-            throw new HotelFlowError('site-changed');
-        let tab: HotelTab;
-        try {
-            tab = await hotelBounded(this.api.tabs.get(id), 2000, this.signal);
-        }
-        catch (error) {
-            if (error instanceof HotelFlowError)
-                throw error;
-            throw new HotelFlowError('cancelled');
-        }
+        const tab = await this.lifecycle.readOwned(id);
         if (tab.pendingUrl || tab.url === 'about:blank' || !tab.url && tab.status !== 'complete')
             return null;
         if (tab.url?.startsWith('chrome-error:'))
@@ -391,29 +355,19 @@ export class HiltonTabAdapter {
             throw new HotelFlowError('site-changed', 'origin-mismatch');
         if (login && url.pathname !== '/en/hilton-honors/login/')
             throw new HotelFlowError('site-changed');
-        let found: {
-            documentId?: string;
-            result?: ReturnType<typeof hiltonDocument>;
-        }[];
+        let document: Awaited<ReturnType<OwnedHotelTabs['documentObservation']>>;
         try {
-            found = await this.lifecycle.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected] } : {}) }, injectImmediately: true, world: 'ISOLATED', func: hiltonDocument, args: [] }, 2500);
+            document = await this.lifecycle.documentObservation(id, expected, { func: hiltonDocument, args: [] });
         }
         catch (error) {
-            if (error instanceof HotelFlowError)
-                throw error;
-            // Chrome rejects a documentIds injection when that exact committed document
-            // has just been replaced. Normalize only a pinned read so callers can
-            // rediscover the owned tab without treating the native error as success.
-            if (expected)
-                throw new HotelFlowError('site-changed', 'document-discovery');
+            if (error instanceof HotelFlowError) throw error;
+            // A rejected exact-document injection permits rediscovery, never success.
+            if (expected) throw new HotelFlowError('site-changed', 'document-discovery');
             throw error;
         }
-        this.check();
-        const document = found.length === 1 ? found[0] : undefined;
-        if (!document?.documentId || expected && expected !== document.documentId || !['ready', 'loading'].includes(document.result ?? ''))
+        if (document.state === 'changed' || document.state === 'invalid')
             throw new HotelFlowError('site-changed', 'document-discovery');
-        if (document.result === 'loading')
-            return null;
+        if (document.state === 'loading') return null;
         const after = await hotelBounded(this.api.tabs.get(id), 2000, this.signal);
         this.check();
         return !after.pendingUrl && after.url === tab.url ? document.documentId : null;

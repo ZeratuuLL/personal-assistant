@@ -1,3 +1,4 @@
+import { loyaltyPrograms } from '../../sources.js';
 import type { IhgPriceCashQuote, IhgPriceResult, IhgPriceRule, IhgRewardOffer } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, offerEligibility, validateOffer } from '../../offers.js';
@@ -80,7 +81,7 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
                 continue;
             }
             const offer: HotelOffer = { ...common(room, reward), id: `${native.code}:${room.code}:points:${reward.rateCode}`, payment: 'points', productLabel: reward.rateName,
-                points: { program: 'IHG One Rewards', amount: points.totalPoints }, cash: rewardCash() };
+                points: { program: loyaltyPrograms.ihg, amount: points.totalPoints }, cash: rewardCash() };
             if (preferPoints(offer, room.points)) room.points = offer;
         }
         if (!points && !mixedRequested) continue;
@@ -97,7 +98,7 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
                 validateMixedOption(option, reward, query, feeInformation);
                 const offer: HotelOffer = { ...common(room, reward), id: JSON.stringify([native.code, room.code, 'cash_points', reward.rateCode, option.depositId]), payment: 'cash_points', productLabel: 'Points + Cash',
                     cancellation: { description: reward.cancellation!, deadline: reward.cancellationDeadline ?? undefined },
-                    points: { program: 'IHG One Rewards', amount: option.totalPoints }, cash: { ...rewardCash(), amount: option.totalCash },
+                    points: { program: loyaltyPrograms.ihg, amount: option.totalPoints }, cash: { ...rewardCash(), amount: option.totalCash },
                     mixed: { mechanism: 'Purchase IHG One Rewards points for a Reward Night', cashRefundRules: block.nonRefundable!, pointsRefundRules: reward.cancellation!, splitCoverage: 'one-of-multiple',
                         depositId: option.depositId, purchaseConsent: option.consent, pointsPurchased: option.totalPointsPurchased, pointsRedeemed: option.totalPointsRedeemed,
                         reservationRefundable: reward.refundable ?? undefined, cashPurchaseRefundable: false } };
