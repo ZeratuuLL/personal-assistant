@@ -213,16 +213,12 @@ test('corrective points contract failure stops all later properties and requires
   if(status==='partial'){assert.equal(result.hotels.length,1);assert.equal(result.hotels[0]!.prices.coverage[2]!.reason,'graphql-errors');assert.equal(priceResultMatchesRequest(result,req),true);}else assert.equal(result.hotels.length,0);
  }
 });
-test('the shared corrective request bound reduces six-room points-only scans before opening property pages',async()=>{
- const req:HiltonPriceRequest={...request,scanLimit:30,query:{...request.query,payments:['points'],occupancy:Array.from({length:6},()=>({adults:2,childAges:[]}))}};
- assert.equal(nativeRequestBound(req.query),14);assert.equal(validHiltonPriceRequest(req),true);
- assert.equal(nativeRequestBound({...req.query,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]})),payments:['cash','points','cash_points']}),59);
- assert.equal(nativeRequestBound({...req.query,payments:['cash_points']}),14,'mixed-only uses baseline plus mixed, not a points correction');
- const one=[{adults:2,childAges:[]}];
- assert.equal(nativeRequestBound({...req.query,occupancy:one,payments:['cash','points','cash_points']}),21,'one-room strategies reserve two further room-type reads and cash two further payment reads');
- assert.equal(nativeRequestBound({...req.query,occupancy:one,payments:['cash']}),14);assert.equal(nativeRequestBound({...req.query,occupancy:one,payments:['points']}),6,'points gain no payment fallback');
- assert.equal(Math.floor(120/nativeRequestBound({...req.query,occupancy:one,payments:['cash','points']})),6,'default three-hotel scan still fits');
- const f=fixture({catalogCount:12,nativeMutate(r){r.quotes=[];r.coverage=[{strategy:'points',status:'unverified'}];r.requestCount=14;}}),{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
- assert.equal(result.plannedHotels,8);assert.equal(result.hotels.length,8);assert.equal(result.requestCount,112);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,8);assert.equal(priceResultMatchesRequest(result,req),true);assert.equal(cleanupComplete,true);
- assert.equal(priceResultMatchesRequest({...result,plannedHotels:9},req),false);
+test('unsupported multiroom scans are rejected before opening property pages',async()=>{
+ const req:HiltonPriceRequest={...request,query:{...request.query,occupancy:Array.from({length:6},()=>({adults:2,childAges:[]}))}};
+ assert.equal(validHiltonPriceRequest(req),false);
+ const f=fixture();await assert.rejects(performHiltonPriceSearch(req,f.api,new AbortController().signal));
+ const one={...request.query,occupancy:[{adults:2,childAges:[]}]};
+ assert.equal(nativeRequestBound({...one,payments:['cash','points','cash_points']}),21);
+ assert.equal(nativeRequestBound({...one,payments:['cash']}),14);
+ assert.equal(nativeRequestBound({...one,payments:['points']}),6);
 });

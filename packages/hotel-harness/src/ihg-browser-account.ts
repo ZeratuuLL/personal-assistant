@@ -8,7 +8,7 @@ import {validProof,type AccountProof} from '../../browser-extension/src/account-
 import {createHotelHost,type HotelHost} from '../../browser-extension/src/hotel/host.js';
 import {resultMatchesRequest,type HotelAccountRequest,type HotelProgress} from '../../browser-extension/src/hotel/protocol.js';
 import {validAccountBinding} from '../../flight-harness/src/account-binding.js';
-import {readHotelDevelopmentConnection,hotelBrowserError} from './browser-connection.js';
+import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
 import {Sessions,validate} from './session.js';
 import {HotelError} from './errors.js';
 
@@ -78,7 +78,7 @@ function readLegacyExpectation(directory:string,profile:string):AccountProof|und
 export function readBoundIhgOrdinaryConnection(profile:string,sessions=new Sessions()) {
  const route=readIhgOrdinaryRoute(profile,sessions),binding=readBinding(sessions.directory('ihg',profile),profile);
  if(!binding)throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
- const connection=readHotelDevelopmentConnection(sessions.directory('hilton',route.transport.profile),'hilton',route.transport.profile);
+ const connection=readHotelConnection(sessions.directory('hilton',route.transport.profile),'hilton',route.transport.profile);
  if(fingerprint(connection)!==route.connectionDigest||binding.connectionDigest!==route.connectionDigest)throw new HotelError('PROFILE_MISMATCH');
  return {route,connection,binding};
 }
@@ -86,7 +86,7 @@ export async function setupIhgOrdinaryRoute(profile:string,transportSource:strin
  validate('ihg',profile);validate(transportSource,transportProfile);
  if(transportSource!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');
  try{return await sessions.locked('hilton',transportProfile,async transportDirectory=>{
-  const connection=readHotelDevelopmentConnection(transportDirectory,'hilton',transportProfile);
+  const connection=readHotelConnection(transportDirectory,'hilton',transportProfile);
   return sessions.locked('ihg',profile,async directory=>{
    const connectionDigest=fingerprint(connection),binding=readBinding(directory,profile);
    if(binding&&binding.connectionDigest!==connectionDigest)throw new HotelError('PROFILE_MISMATCH');
@@ -124,7 +124,7 @@ export async function connectIhgOrdinaryBrowser(profile:string,action:'attach'|'
   if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');
   if(options.expectedContext)assertIhgOrdinaryContext(profile,options.expectedContext,sessions);
   if(JSON.stringify(readIhgOrdinaryRoute(profile,sessions))!==JSON.stringify(route))throw new HotelError('PROFILE_MISMATCH');
-  const connection=readHotelDevelopmentConnection(transportDirectory,'hilton',route.transport.profile),binding=readBinding(directory,profile),legacy=readLegacyExpectation(directory,profile);
+  const connection=readHotelConnection(transportDirectory,'hilton',route.transport.profile),binding=readBinding(directory,profile),legacy=readLegacyExpectation(directory,profile);
   if(fingerprint(connection)!==route.connectionDigest||(binding&&binding.connectionDigest!==route.connectionDigest))throw new HotelError('PROFILE_MISMATCH');
   if(action==='check'&&!binding)throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
   const expected:AccountProof|undefined=binding??legacy;
@@ -149,7 +149,7 @@ export async function connectIhgOrdinaryBrowser(profile:string,action:'attach'|'
    next={version:1,source:'ihg',profile,connectionDigest:route.connectionDigest,installationId,establishedAt:Date.now(),...result.proof};
   }finally{await host?.close();}
   if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');
-  if(fingerprint(readHotelDevelopmentConnection(transportDirectory,'hilton',route.transport.profile))!==route.connectionDigest||JSON.stringify(readBinding(directory,profile))!==JSON.stringify(binding)||JSON.stringify(readLegacyExpectation(directory,profile))!==JSON.stringify(legacy)||JSON.stringify(readIhgOrdinaryRoute(profile,sessions))!==JSON.stringify(route))throw new HotelError('PROFILE_MISMATCH');
+  if(fingerprint(readHotelConnection(transportDirectory,'hilton',route.transport.profile))!==route.connectionDigest||JSON.stringify(readBinding(directory,profile))!==JSON.stringify(binding)||JSON.stringify(readLegacyExpectation(directory,profile))!==JSON.stringify(legacy)||JSON.stringify(readIhgOrdinaryRoute(profile,sessions))!==JSON.stringify(route))throw new HotelError('PROFILE_MISMATCH');
   // A fresh authenticated proof for the exact bound account and installation
   // makes an older unknown-password-effect marker stale. Clear it only after
   // browser cleanup and every connection/binding continuity check succeeds.

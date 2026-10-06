@@ -1,4 +1,6 @@
-import test from 'node:test';
+import nativeTest, {type TestContext} from 'node:test';
+const test=(name:string,fn:(t:TestContext)=>void|Promise<void>)=>nativeTest(name,{timeout:10000},fn);
+const abortedResponse=(signal:AbortSignal)=>new Promise<Response>((_,reject)=>{const abort=()=>reject(Error('synthetic-abort'));signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();});
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -40,7 +42,7 @@ async function invoke(options:Options={}){
  fetch:async(url:string,init:RequestInit)=>{
   const body=JSON.parse(String(init.body)),request={url:new URL(url),init,...body} as Request;requests.push(request);
   options.after?.(state,requests.length);
-  if(options.timeout&&requests.length===4)return await new Promise<Response>((_,reject)=>init.signal!.addEventListener('abort',()=>reject(Error(privateValue)),{once:true}));
+  if(options.timeout&&requests.length===4)return await abortedResponse(init.signal!);
   const response=options.response?.(request,requests.length);if(response)return await response;
   const result=copy(payload(request,requested.currency));options.mutate?.(result,request,requests.length);
   return new Response(JSON.stringify(result),{status:200,headers:{'content-type':'application/json'}});
@@ -75,11 +77,6 @@ test('native transport retains exact metadata and query variables without privat
   if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){assert.equal(r.variables.isAddOnsQtySelectorEnabled,false);assert.equal(r.variables.displayInCurrencyCode,'USD');assert.ok(!Object.hasOwn(r.variables,'numChildren'));}
  }
  const mixed=requests.at(-1)!;assert.equal(mixed.variables.selectedRoomRateCodes[0].pamIncrementIndex,1);assert.equal(mixed.variables.selectedRoomRateCodes[0].ratePlanCode,'AWARD');
-});
-test('each room is independently read but indistinguishable duplicate awards with unequal occupancy stay unverified',async()=>{
- const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:2,childAges:[]}],payments:['points']}});
- assert.equal(result.status,'partial');assert.equal(requests.length,5);assert.equal(requests[0]!.variables.numAdults,1);assert.equal(requests[2]!.variables.numAdults,2);assert.equal(requests[2]!.variables.numRooms,2);assert.deepEqual(requests[2]!.variables.selectedRoomRateCodes,[{numAdults:1,numChildren:0,ratePlanCode:'AWARD',roomTypeCode:'K1',adjoiningRoom:false,addOns:null}]);
- assert.deepEqual(requests[4]!.variables.selectedRoomRateCodes.map((r:any)=>r.numAdults),[1,2]);assert.equal(result.quotes.length,0);assert.equal(result.coverage[0]!.validationReason,'room-selection');
 });
 test('mixed-only and cash-plus-mixed keep the internal pure award quote private',async()=>{
  for(const payments of [['cash_points'],['cash','cash_points']] as HiltonNativePriceInput['payments'][]){const {result}=await invoke({input:{...input,payments}});assert.ok(result.quotes.every(q=>payments.includes(q.payment)));assert.ok(!result.coverage.some(c=>c.strategy==='points'));assert.equal(result.quotes.at(-1)!.mixed!.splitCoverage,'one-of-multiple');}
@@ -122,7 +119,7 @@ test('visible refusal, configuration failures and unsupported children do no req
  for(const [heading,status] of [['Access Denied','access-denied'],['Too Many Requests','rate-limited'],['Verify you are human','challenge']]){const {result,requests}=await invoke({heading});assert.equal(result.status,status);assert.equal(requests.length,0);}
  const hidden=await invoke({heading:'Access Denied',hidden:true,input:{...input,payments:['points']}});assert.equal(hidden.result.status,'complete');
  for(const setup of ["__ENV.DX_GRAPHQL_CLIENT_URI='https://evil.example/graphql/customer'","Object.defineProperty(__ENV,'DX_GRAPHQL_CLIENT_URI',{get(){throw Error('MUST NOT RUN')}})","__ENV.APP_VER='bad version'"]){const {result,requests}=await invoke({setup});assert.equal(result.status,'config-unsupported');assert.equal(requests.length,0);}
- const children=await invoke({input:{...input,occupancy:[{adults:2,childAges:[4]}]}});assert.equal(children.result.status,'unsupported');assert.equal(children.requests.length,0);
+ const children=await invoke({input:{...input,occupancy:[{adults:2,childAges:[4]}]}});assert.equal(children.result.status,'invalid-input');assert.equal(children.requests.length,0);
 });
 test('memory-only cache fallback and four-digit currency exponent follow native construction',async()=>{
  const {result,requests}=await invoke({cache:null,setup:"__ENV.APP_VER='dx-res-ui:2.5.7'",input:{...input,currency:'CLF',payments:['cash']}});assert.equal(result.cacheOrigin,'ephemeral');assert.equal(result.quotes[0]!.cash.currencyExponent,4);assert.equal(requests[0]!.url.searchParams.get('appVersion'),'dx-res-ui:2.5.7');assert.equal(requests[0]!.variables.cacheId,'00000000-0000-4000-8000-000000000000');
@@ -136,10 +133,9 @@ test('positive result boundary rejects private extras, wrong occupancy and contr
  for(const mutate of [(r:any)=>r.raw=privateValue,(r:any)=>r.quotes[0].raw=privateValue,(r:any)=>r.quotes[0].cash.totalMinor++,(r:any)=>r.quotes[0].rooms[0].adults=7,(r:any)=>r.quotes[0].cancellation.refundable=false,(r:any)=>r.quotes[0].cash.currencyExponent=0,(r:any)=>r.quotes[0].cash.serviceChargeDetails=[{description:'Fee',amount:1,private:member}],(r:any)=>r.status='access-denied']){const bad=copy(result);mutate(bad);if((bad as any).quotes?.[0]?.cash?.totalMinor===66001){(bad as any).quotes[0].cash.totalMinor+=1;}assert.equal(validHiltonNativePriceResult(bad,input),false);}
 });
 
-test('bounds reject invalid caller data before I/O and never truncate nine-room selections',async()=>{
+test('bounds reject invalid caller data and unsupported occupancy before I/O',async()=>{
  for(const bad of [{...input,extra:privateValue},{...input,occupancy:[]},{...input,timeoutMs:0},{...input,payments:['cash','cash']},{...input,checkOut:'2026-11-22'}]){const {result,requests}=await invoke({input:bad as HiltonNativePriceInput});assert.equal(result.status,'invalid-input');assert.equal(result.phase,'validation');assert.equal(requests.length,0);}
- const {result,requests}=await invoke({input:{...input,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]}))}});
- assert.equal(requests.length,58);assert.equal(result.quotes.length,4);assert.ok(result.quotes.every(q=>q.rooms.length===9));assert.equal(result.quotes.find(q=>q.payment==='points')!.points,270000);
+ for(const occupancy of [[{adults:4,childAges:[]}],Array.from({length:9},()=>({adults:1,childAges:[]}))]){const {result,requests}=await invoke({input:{...input,occupancy}});assert.equal(result.status,'invalid-input');assert.equal(requests.length,0);}
 });
 test('allowlisted codes and public text cannot expose long numeric identities',async()=>{
  const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0].redemptionRoomRates[0].ratePlanCode=guest;}});assert.equal(result.quotes.length,0);
@@ -163,10 +159,6 @@ test('cash and native mixed prices retain their final confidential-rate guard',a
 test('unknown final cancellation remains unverified coverage, not unavailable inventory',async()=>{
  const {result}=await invoke({input:{...input,payments:['cash']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee={cxlPolicyDesc:'The rate has a cancellation policy.'};}});
  assert.equal(result.quotes.length,0);assert.equal(result.status,'partial');assert.ok(result.coverage.every(c=>c.status==='unverified'));
-});
-test('a child in any requested room is unsupported before all provider I/O',async()=>{
- const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:2,childAges:[7,11]}]}});
- assert.equal(result.status,'unsupported');assert.equal(requests.length,0);assert.equal(result.requestCount,0);assert.ok(result.coverage.every(c=>c.status==='unsupported'));
 });
 
 // The native payment mapper forwards the selected award code and separately
@@ -264,16 +256,8 @@ test('normalization reports the first rejected guard without changing malformed-
   assert.equal(result.status,'partial',reason);assert.equal(result.quotes.length,0,reason);assert.ok(result.coverage.every(c=>c.status==='unverified'&&c.validationReason===reason),reason);assert.equal(requests.length,payments.includes('cash')?6:['policy-text','fee-details','room-name'].includes(reason)?4:3,reason);
  }
 });
-test('unequal-room invalid base award reports its guard and skips mixed without publishing the supporting award',async()=>{
- for(const payments of [['cash','points','cash_points'],['cash_points']] as HiltonNativePriceInput['payments'][]){
-  const {result,requests}=await invoke({input:{...input,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.specialRates.hhonors)body.data.hotel.shopPaymentOptions.totals.roomRates[1].ratePlan=null;}});
-  assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(requests.length,payments.includes('cash')?15:5);assert.ok(!requests.some(isMixed));assert.ok(result.quotes.every(q=>q.payment==='cash'));
-  assert.deepEqual(result.coverage.find(c=>c.strategy==='cash_points'),{strategy:'cash_points',status:'unverified',validationReason:'room-metadata'});
-  if(payments.includes('points'))assert.equal(result.coverage.find(c=>c.strategy==='points')!.validationReason,'room-metadata');else assert.equal(result.coverage.length,1);
- }
-});
 test('earlier normalization reasons and completed quotes survive an ordinary later timeout',async()=>{
- const {result,requests}=await invoke({input:{...input,timeoutMs:1000},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.selectedRoomRateCodes[0].ratePlanCode==='ADV')body.data.hotel.shopPaymentOptions.totals.roomRates=[];},response(r,i){if(i===7)return new Promise<Response>((_resolve,reject)=>r.init.signal!.addEventListener('abort',()=>reject(Error(privateValue)),{once:true}));}});
+ const {result,requests}=await invoke({input:{...input,timeoutMs:1000},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.selectedRoomRateCodes[0].ratePlanCode==='ADV')body.data.hotel.shopPaymentOptions.totals.roomRates=[];},response(r,i){if(i===7)return abortedResponse(r.init.signal!);}});
  assert.equal(result.status,'timeout');assert.equal(result.phase,'shop-availability');assert.equal(requests.length,7);assert.equal(result.quotes.length,1);assert.equal(result.coverage.find(c=>c.strategy==='cash-nonrefundable')!.validationReason,'room-count');
  const empty=await invoke({timeout:true,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates=[];}});
  assert.equal(empty.result.status,'timeout');assert.equal(empty.result.quotes.length,0);assert.equal(empty.result.coverage[0]!.validationReason,'room-count');
@@ -283,8 +267,7 @@ test('terminal and oversized results strip earlier normalization reasons along w
   const {result}=await invoke({mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates=[];},response(_r,i){if(i===4)return response();}});
   assert.ok(['access-denied','oversized'].includes(result.status));assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>c.reason===undefined&&c.validationReason===undefined));
  }
- const {result}=await invoke({input:{...input,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]}))},mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const p=body.data.hotel.shopPaymentOptions;if(r.variables.selectedRoomRateCodes[0].ratePlanCode==='FLEX'){p.totals.currencyCode='EUR';return;}p.totals.roomRates.forEach((row:any,i:number)=>{row.guarantee.cxlPolicyDesc='Public cancellation '.repeat(20)+i;row.guarantee.guarPolicyDesc='Public guarantee '.repeat(25)+i;row.ratePlan.serviceChargePeriods=[{charges:Array.from({length:4},()=>({description:'Public fee '.repeat(45),amount:1}))}];});}});
- assert.equal(result.status,'oversized');assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>c.reason===undefined&&c.validationReason===undefined));
+
 });
 test('validation reasons allow zero-quote partial and timeout but reject unknown or misplaced fields',async()=>{
  const {result}=await invoke({input:{...input,payments:['points','cash_points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates=[];}});
@@ -303,291 +286,13 @@ test('mutually exclusive rejection stages and a validated base award cannot cont
  const validMixedRejection=copy(result);delete validMixedRejection.coverage.at(-1)!.reason;validMixedRejection.coverage.at(-1)!.validationReason='room-count';assert.equal(validHiltonNativePriceResult(validMixedRejection,input),true,'mixed response normalization can fail after a valid base award');
 });
 
-const twoRoomInput:HiltonNativePriceInput={...input,occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['points']};
-test('selection evidence preserves complete ordered code arrays and the first failing duplicate index',async()=>{
- const {result,requests}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.ratePlanCode='CHANGED';row.roomType.roomTypeCode='NESTEDROOM';row.ratePlan.ratePlanCode='NESTEDRATE';}}});
- assert.equal(requests.length,5);assert.equal(result.quotes.length,0);assert.equal(result.coverage[0]!.validationReason,'room-selection');
- assert.deepEqual(result.coverage[0]!.validationEvidence,{kind:'room-selection',failingIndex:1,selected:[{roomTypeCode:'K1',ratePlanCode:'AWARD'},{roomTypeCode:'K1',ratePlanCode:'AWARD'}],returned:[{roomTypeCode:'K1',ratePlanCode:'AWARD',nestedRoomTypeCode:'K1',nestedRatePlanCode:'AWARD',nativeLinkage:{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'PAM',counterpartRedemptionKind:'missing'}},{roomTypeCode:'K1',ratePlanCode:'CHANGED',nestedRoomTypeCode:'NESTEDROOM',nestedRatePlanCode:'NESTEDRATE',nativeLinkage:{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'PAM',counterpartRedemptionKind:'missing'}}]});
- assert.equal(validHiltonNativePriceResult(result,twoRoomInput),true);assert.equal(validHiltonNativePriceResult({...result,status:'timeout',phase:'payment-totals'},twoRoomInput),true);
- for(const r of requests)assert.doesNotMatch(JSON.stringify(r.variables),/candidateRefundable|validationEvidence/);
-});
-test('selection evidence converts malformed and private-looking codes to null without exporting other values',async()=>{
- for(const malformed of [guest,member,'person@example.test','bad\ncode','X'.repeat(33),123,{token:privateValue},null]){
-  const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.roomTypeCode=malformed;row.ratePlanCode=malformed;row.roomType.roomTypeCode=malformed;row.ratePlan.ratePlanCode=malformed;row.raw=privateValue;}}});
-  const e=result.coverage[0]!.validationEvidence;assert.equal(e?.kind,'room-selection');if(e?.kind!=='room-selection')assert.fail();assert.equal(e.failingIndex,1);assert.deepEqual(e.returned[1],{roomTypeCode:null,ratePlanCode:null,nestedRoomTypeCode:null,nestedRatePlanCode:null,nativeLinkage:{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'PAM',counterpartRedemptionKind:'missing'}});
- }
-});
-test('cancellation evidence retains selected and final tri-states without inferring missing flags',async()=>{
- for(const [nonRefundable,isAfterCxlDeadline,aggregate] of [[true,false,false],[false,true,false],[false,false,true],[undefined,false,null],[privateValue,{},null]] as const){
-  const {result,requests}=await invoke({input:{...twoRoomInput,payments:['cash']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates'&&r.variables.numAdults===1)body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates[0].guarantee={cxlPolicyCode:'PUBLIC'};if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee={nonRefundable,isAfterCxlDeadline,private:privateValue};}});
-  assert.equal(requests.length,10);
-  for(const row of result.coverage){const desired=row.strategy==='cash-refundable';if(aggregate===desired){assert.equal(row.validationEvidence,undefined);continue;}
-   assert.equal(row.validationReason,'cancellation');assert.deepEqual(row.validationEvidence,{kind:'cancellation',desiredRefundable:desired,aggregateRefundable:aggregate,selectedRefundable:desired?[true,null]:[false,false],nonRefundable:typeof nonRefundable==='boolean'?nonRefundable:null,isAfterCxlDeadline:typeof isAfterCxlDeadline==='boolean'?isAfterCxlDeadline:null});
-  }
-  for(const r of requests)assert.doesNotMatch(JSON.stringify(r.variables),/candidateRefundable|validationEvidence/);
- }
-});
-test('selection evidence rejects malformed shape, unsafe codes, wrong lengths/index and unrelated reasons',async()=>{
- const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates[1].ratePlanCode='CHANGED';}});
- const mutations=[(e:any)=>e.failingIndex=-1,(e:any)=>e.failingIndex=2,(e:any)=>e.failingIndex=0.5,(e:any)=>e.selected=[],(e:any)=>e.returned.pop(),(e:any)=>e.selected=Array(10).fill(e.selected[0]),(e:any)=>e.selected[0].ratePlanCode=member,(e:any)=>e.returned[0].nestedRatePlanCode=privateValue.repeat(3),(e:any)=>delete e.returned[0].nestedRoomTypeCode,(e:any)=>e.selected[0].amount=1,(e:any)=>e.raw=privateValue];
- for(const mutate of mutations){const bad=copy(result);mutate(bad.coverage[0]!.validationEvidence);assert.equal(validHiltonNativePriceResult(bad,twoRoomInput),false);}
- for(const value of [null,undefined,{},'room-selection']){const bad=copy(result);(bad.coverage[0] as any).validationEvidence=value;assert.equal(validHiltonNativePriceResult(bad,twoRoomInput),false);}
- for(const mutate of [(r:any)=>delete r.coverage[0].validationReason,(r:any)=>r.coverage[0].validationReason='currency',(r:any)=>r.coverage[0].status='unavailable',(r:any)=>r.status='site-changed']){const bad=copy(result);mutate(bad);assert.equal(validHiltonNativePriceResult(bad,twoRoomInput),false);}
- assert.equal(validHiltonNativePriceResult(result,{...twoRoomInput,occupancy:[{adults:2,childAges:[]}]}),false);
- const legacy=copy(result);delete legacy.coverage[0]!.validationEvidence;assert.equal(validHiltonNativePriceResult(legacy,twoRoomInput),true);
-});
-test('cancellation evidence binds strategy, native flag derivation, disagreement and selected-room count',async()=>{
- const {result}=await invoke({input:{...twoRoomInput,payments:['cash']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee={};}});
- const mutations=[(e:any)=>e.desiredRefundable=false,(e:any)=>e.aggregateRefundable=true,(e:any)=>e.nonRefundable='false',(e:any)=>e.isAfterCxlDeadline=0,(e:any)=>e.selectedRefundable=[],(e:any)=>e.selectedRefundable=[true],(e:any)=>e.selectedRefundable[0]='true',(e:any)=>e.selectedRefundable=Array(10).fill(true),(e:any)=>{e.nonRefundable=false;e.isAfterCxlDeadline=false;e.aggregateRefundable=true;},(e:any)=>e.extra=privateValue];
- for(const mutate of mutations){const bad=copy(result);mutate(bad.coverage[0]!.validationEvidence);assert.equal(validHiltonNativePriceResult(bad,{...twoRoomInput,payments:['cash']}),false);}
- const wrongStrategy=copy(result);wrongStrategy.coverage[0]!.strategy='points';assert.equal(validHiltonNativePriceResult(wrongStrategy),false);
-});
 test('earlier evidence survives a later timeout and is stripped on fatal and response-size failures',async()=>{
  const mutate=(body:any,r:Request)=>{if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee={};};
  const timed=await invoke({timeout:true,mutate});assert.equal(timed.result.status,'timeout');assert.equal(timed.result.coverage[0]!.validationEvidence?.kind,'cancellation');
  for(const response of [()=>new Response('',{status:403}),()=>new Response('x'.repeat(2097153),{headers:{'content-type':'application/json'}})]){const {result}=await invoke({mutate,response(_r,i){if(i===4)return response();}});assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>c.validationEvidence===undefined));}
- const {result}=await invoke({input:{...input,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]}))},mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const p=body.data.hotel.shopPaymentOptions;if(r.variables.selectedRoomRateCodes[0].ratePlanCode==='FLEX'){p.bookGuarantee={};return;}p.totals.roomRates.forEach((row:any,i:number)=>{row.guarantee.cxlPolicyDesc='Public cancellation '.repeat(20)+i;row.guarantee.guarPolicyDesc='Public guarantee '.repeat(25)+i;row.ratePlan.serviceChargePeriods=[{charges:Array.from({length:4},()=>({description:'Public fee '.repeat(45),amount:1}))}];});}});
- assert.equal(result.status,'oversized');assert.ok(result.coverage.every(c=>c.validationEvidence===undefined));
+
 });
 
-// Explicit synthetic native counterparts; no balances or live rate values.
-const selectionInput:HiltonNativePriceInput={...twoRoomInput,payments:['cash','points','cash_points']};
-const selections=(code:string)=>code==='K2'?{award:'AWARD2',cash:'CASH2',points:40000,increments:[{amountBeforeTax:0,totalCostPoints:40000},{amountBeforeTax:140,totalCostPoints:24000},{amountBeforeTax:400,totalCostPoints:0}]}:{award:'AWARD1',cash:'CASH1',points:30000,increments:[{amountBeforeTax:100,totalCostPoints:15000},{amountBeforeTax:0,totalCostPoints:30000},{amountBeforeTax:300,totalCostPoints:0}]};
-function selectionFixture({same=false,swap=false,initial=(_p:any)=>{},final=(_p:any,_r:Request)=>{},rate=(_r:any)=>{}}={}):NonNullable<Options['mutate']>{return(body,r)=>{
- if(!r.variables.specialRates.hhonors)return;
- const op=r.url.searchParams.get('originalOpName'),code=same||r.variables.numAdults===2?'K1':'K2';
- if(op==='getShopAvail'){body.data.hotel.shopAvail.roomTypes[0]={...room,roomTypeCode:code};return;}
- if(op==='getRoomRates'){const k=selections(code),row=body.data.hotel.shopAvail.roomTypes[0];row.roomTypeCode=code;row.redemptionRoomRates=[{roomTypeCode:code,ratePlanCode:k.award,totalCostPoints:k.points,ratePlan:{ratePlanName:'Standard Room Reward',redemptionType:'standard'},guarantee:policy(),sufficientPoints:true,pamEligibleRoomRate:{roomTypeCode:code,ratePlan:{ratePlanCode:k.cash}}}];rate(row.redemptionRoomRates[0]);return;}
- if(op!=='getShopPaymentOptions')return;
- const p=body.data.hotel.shopPaymentOptions,explicit=r.variables.selectedRoomRateCodes.some((s:any)=>s.pamIncrementIndex!==null);
- const rows=r.variables.selectedRoomRateCodes.map((s:any,i:number)=>{
-  const k=selections(s.roomTypeCode),cash=!explicit&&i===1,points=explicit?k.increments[s.pamIncrementIndex]?.totalCostPoints??0:cash?0:k.points;
-  const counterpart={ratePlanCode:cash?k.award:k.cash,ratePlan:{ratePlanName:cash?'Standard Room Reward':'Cash counterpart',redemptionType:cash?'standard':null},cashRatePlan:!cash,pamIncrements:copy(k.increments)};
-  return {roomTypeCode:s.roomTypeCode,ratePlanCode:cash?k.cash:k.award,roomType:{...room,roomTypeCode:s.roomTypeCode},ratePlan:{...plan(cash?k.cash:k.award),redemptionType:cash?null:'standard'},cashRatePlan:cash,totalCostPoints:points,totalServiceCharges:0,guarantee:policy(),pamEligibleRoomRate:counterpart};
- });
- const cash=r.variables.selectedRoomRateCodes.reduce((sum:number,s:any,i:number)=>sum+(explicit?(selections(s.roomTypeCode).increments[s.pamIncrementIndex]?.amountBeforeTax??0):i===1?400:0),0);
- p.totals={...p.totals,roomRates:rows,totalCostPoints:rows.reduce((sum:number,row:any)=>sum+row.totalCostPoints,0),totalAmountAfterTax:cash,totalAmountAfterTaxInMinorUnits:cash*100,totalTaxes:0};
- if(explicit)final(p,r);else initial(p);
- if(swap)p.totals.roomRates.reverse();
-};}
-const explicitPayment=(r:Request)=>r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.selectedRoomRateCodes.some((s:any)=>s.pamIncrementIndex!==null);
-const fullCorrection=(r:Request)=>explicitPayment(r)&&r.variables.selectedRoomRateCodes.every((s:any)=>selections(s.roomTypeCode).increments[s.pamIncrementIndex]?.amountBeforeTax===0);
-
-test('linked cash substitution supports one explicit full-points correction and independent native mixed tuples',async()=>{
- const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture({swap:true})});
- assert.equal(requests.length,17);assert.equal(result.quotes.length,4);
- assert.deepEqual(result.quotes.filter(q=>q.payment!=='cash').map(q=>[q.payment,q.points,q.cash.totalMinor,q.rooms.map(r=>r.ratePlanCode)]),[['points',70000,0,['AWARD1','AWARD2']],['cash_points',39000,24000,['AWARD1','AWARD2']]]);
- const corrected=requests.filter(explicitPayment);assert.equal(corrected.length,2);assert.deepEqual(corrected.map(r=>r.variables.selectedRoomRateCodes.map((s:any)=>[s.roomTypeCode,s.ratePlanCode,s.pamIncrementIndex])),[[['K1','AWARD1',1],['K2','AWARD2',0]],[['K1','AWARD1',0],['K2','AWARD2',1]]]);
- assert.ok(result.coverage.every(c=>c.validationReason===undefined&&c.validationEvidence===undefined));assert.doesNotMatch(JSON.stringify(result),/expectedPoints|awardPoints|redemptionType|pamIncrementIndex/);
-});
-test('native direct award repricing is accepted only with a positive redemption amount in every room and reconciled sum',async()=>{
- const {result,requests}=await invoke({input:{...twoRoomInput,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}],payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const p=body.data.hotel.shopPaymentOptions;p.totals.roomRates[0].totalCostPoints=31000;p.totals.roomRates[1].totalCostPoints=32000;p.totals.totalCostPoints=63000;}}});
- assert.equal(requests.length,5);assert.equal(result.quotes[0]?.points,63000);
- for(const edit of [(p:any)=>{p.totals.roomRates[1].totalCostPoints=0;p.totals.totalCostPoints=30000;},(p:any)=>{p.totals.roomRates[1].ratePlan.redemptionType=null;},(p:any)=>{p.totals.totalCostPoints++;},(p:any)=>{p.totals.roomRates.forEach((r:any)=>r.totalCostPoints=Number.MAX_SAFE_INTEGER);p.totals.totalCostPoints=Number.MAX_SAFE_INTEGER;}]){
-  const {result}=await invoke({input:{...twoRoomInput,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')edit(body.data.hotel.shopPaymentOptions);}});assert.equal(result.quotes.length,0);assert.equal(result.coverage[0]!.validationReason,'points-total');
- }
-});
-test('mixed-only prepares directly from linked intermediate rows and never requests a full-points correction',async()=>{
- for(const payments of [['cash_points'],['cash','cash_points']] as HiltonNativePriceInput['payments'][]){const {result,requests}=await invoke({input:{...selectionInput,payments},mutate:selectionFixture()});assert.equal(requests.length,payments.includes('cash')?16:6);assert.ok(!requests.some(fullCorrection));assert.ok(!result.quotes.some(q=>q.payment==='points'));assert.equal(result.quotes.at(-1)?.payment,'cash_points');assert.ok(!result.coverage.some(c=>c.validationReason==='base-award-unverified'));}
-});
-test('missing or inconsistent explicit counterpart links never permit arbitrary rate-code adoption',async()=>{
- for(const edit of [(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate=null,(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate.ratePlanCode='OTHER',(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate.ratePlan.redemptionType=null,(p:any)=>p.totals.roomRates[1].ratePlan.ratePlanCode='OTHER',(p:any)=>p.totals.roomRates[1].roomType.roomTypeCode='OTHER',(p:any)=>p.totals.roomRates[1].roomType.roomOccupancy=0,(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate.ratePlanCode=member]){
-  const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture({initial:edit})});assert.equal(requests.length,15);assert.ok(result.quotes.every(q=>q.payment==='cash'));assert.equal(result.coverage.find(c=>c.strategy==='points')!.validationEvidence?.kind,'room-selection');assert.equal(result.coverage.at(-1)!.status,'unverified');
- }
-});
-test('full-points requires the zero-cash maximum of the entire valid native array while mixed remains independent',async()=>{
- for(const edit of [(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate.pamIncrements[0].amountBeforeTax=1,(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate.pamIncrements.push({amountBeforeTax:0,totalCostPoints:41000}),(p:any)=>p.totals.roomRates[1].pamEligibleRoomRate.pamIncrements[0].totalCostPoints=39000]){
-  const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture({initial:edit})});assert.equal(requests.length,16);assert.ok(!requests.some(fullCorrection));assert.ok(!result.quotes.some(q=>q.payment==='points'));assert.equal(result.quotes.at(-1)?.payment,'cash_points');
- }
- for(const malformed of [{amountBeforeTax:-1,totalCostPoints:1},{amountBeforeTax:0,totalCostPoints:-1},{amountBeforeTax:null,totalCostPoints:1},{amountBeforeTax:0,totalCostPoints:1.5},{amountBeforeTax:0,totalCostPoints:Number.MAX_SAFE_INTEGER+1},null]){
-  const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture({initial(p){p.totals.roomRates[1].pamEligibleRoomRate.pamIncrements.push(malformed);}})});assert.equal(requests.length,15);assert.ok(result.quotes.every(q=>q.payment==='cash'));assert.equal(result.coverage.at(-1)!.status,'unverified');
- }
-});
-test('a final corrective failure never adopts replacement codes or mismatched chosen per-room points',async()=>{
- for(const edit of [(p:any)=>{p.totals.roomRates[0].ratePlanCode='OTHER';p.totals.roomRates[0].ratePlan.ratePlanCode='OTHER';},(p:any)=>{p.totals.roomRates[0].totalCostPoints--;p.totals.totalCostPoints--;},(p:any)=>{p.totals.roomRates[0].ratePlan.redemptionType=null;},(p:any)=>{p.totals.roomRates[0].totalCostPoints--;p.totals.roomRates[1].totalCostPoints++;}]){
-  const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture({final:edit})});assert.equal(requests.length,17);assert.ok(result.quotes.every(q=>q.payment==='cash'));assert.ok(result.coverage.filter(c=>!c.strategy.startsWith('cash-')).every(c=>c.status==='unverified'));assert.ok(!result.coverage.some(c=>c.validationReason==='base-award-unverified'));
- }
- const {result}=await invoke({input:selectionInput,mutate:selectionFixture({final(p,r){if(fullCorrection(r))p.totals.roomRates[0].pamEligibleRoomRate=null;}})});assert.equal(result.quotes.at(-1)?.payment,'cash_points','mixed uses original intermediates, never the corrective response');
-});
-test('equivalent duplicate selections remain valid, while differing occupancy or chosen points fail ambiguous preparation',async()=>{
- const equivalent={...selectionInput,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]};
- const good=await invoke({input:equivalent,mutate:selectionFixture({same:true,swap:true})});assert.equal(good.result.quotes.length,4);assert.equal(good.requests.length,17);
- const different=await invoke({input:selectionInput,mutate:selectionFixture({same:true,swap:true})});assert.equal(different.requests.length,15);assert.ok(different.result.quotes.every(q=>q.payment==='cash'));
- const split=await invoke({input:equivalent,mutate:selectionFixture({same:true,initial(p){p.totals.roomRates[1].pamEligibleRoomRate.pamIncrements[0].totalCostPoints=14000;}})});assert.equal(split.requests.length,16);assert.ok(split.result.quotes.some(q=>q.payment==='points'));assert.ok(!split.result.quotes.some(q=>q.payment==='cash_points'));
-});
-test('corrective cash components retain confidentiality guards including explicit guest cash on full awards',async()=>{
- for(const cash of [0,10]){
-  const {result}=await invoke({input:selectionInput,mutate:selectionFixture({final(p,r){p.totals.roomRates[0].ratePlan.confidentialRates=true;if(fullCorrection(r)){p.totals.totalAmountAfterTax=cash;p.totals.totalAmountAfterTaxInMinorUnits=cash*100;}}})});
-  assert.equal(result.quotes.some(q=>q.payment==='points'),cash===0);assert.ok(!result.quotes.some(q=>q.payment==='cash_points'));
- }
-});
-test('only corrective points contract errors demote with earlier requested quotes, clear stale evidence and stop remaining strategies',async()=>{
- for(const failure of contractFailures){const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture(),response(r){if(fullCorrection(r))return failure.response();}});assert.equal(requests.length,16);assert.ok(result.quotes.length===2&&result.quotes.every(q=>q.payment==='cash'));assert.deepEqual(result.coverage.find(c=>c.strategy==='points'),{strategy:'points',status:'unverified',reason:failure.reason});assert.deepEqual(result.coverage.at(-1),{strategy:'cash_points',status:'unverified'});assert.equal(result.status,'partial');}
- for(const payments of [['points'],['points','cash_points']] as HiltonNativePriceInput['payments'][]){const {result,requests}=await invoke({input:{...selectionInput,payments},mutate:selectionFixture(),response(r){if(fullCorrection(r))return contractFailures[6].response();}});assert.equal(requests.length,6);assert.equal(result.status,'query-unverified');assert.equal(result.phase,'payment-totals');assert.equal(result.reason,'graphql-errors');assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>!c.reason&&!c.validationEvidence));}
- const initial=await invoke({input:selectionInput,mutate:selectionFixture(),response(r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'&&r.variables.specialRates.hhonors)return contractFailures[6].response();}});assert.equal(initial.requests.length,15);assert.equal(initial.result.status,'query-unverified');assert.equal(initial.result.quotes.length,0);
-});
-test('corrective denial, oversized, continuity and timeout preserve their existing terminal boundaries',async()=>{
- for(const [response,status] of [[()=>new Response('',{status:403}),'access-denied'],[()=>new Response('x'.repeat(2097153),{headers:{'content-type':'application/json'}}),'oversized']] as const){const {result,requests}=await invoke({input:selectionInput,mutate:selectionFixture(),response(r){if(fullCorrection(r))return response();}});assert.equal(requests.length,16);assert.equal(result.status,status);assert.equal(result.quotes.length,0);assert.ok(result.coverage.every(c=>!c.reason&&!c.validationReason&&!c.validationEvidence));}
- const changed=await invoke({input:selectionInput,mutate:selectionFixture(),after(s,i){if(i===16)s.cookie=cookie('222222222222');}});assert.equal(changed.result.status,'account-changed');assert.equal(changed.result.quotes.length,0);
- const timed=await invoke({input:{...selectionInput,timeoutMs:1000},mutate:selectionFixture(),response(r){if(fullCorrection(r))return new Promise<Response>((_,reject)=>r.init.signal!.addEventListener('abort',()=>reject(Error(privateValue)),{once:true}));}});assert.equal(timed.result.status,'timeout');assert.equal(timed.requests.length,16);assert.equal(timed.result.quotes.length,2);assert.equal(timed.result.coverage.find(c=>c.strategy==='points')!.validationEvidence?.kind,'room-selection');
-});
-test('nine-room all-payment correction stays inside 59 requests with complete-room quotes',async()=>{
- const {result,requests}=await invoke({input:{...selectionInput,occupancy:Array.from({length:9},()=>({adults:2,childAges:[]}))},mutate:selectionFixture({same:true})});
- assert.equal(requests.length,59);assert.equal(result.requestCount,59);assert.equal(result.quotes.length,4);assert.ok(result.quotes.every(q=>q.rooms.length===9));assert.equal(result.quotes.find(q=>q.payment==='points')?.points,270000);
-});
-test('corrective points reason remains strict nonempty partial metadata and cannot coexist with normalization evidence',async()=>{
- const {result}=await invoke({input:selectionInput,mutate:selectionFixture(),response(r){if(fullCorrection(r))return contractFailures[6].response();}});
- assert.equal(validHiltonNativePriceResult({...result,status:'timeout',phase:'payment-totals'},selectionInput),true);
- for(const mutate of [(r:any)=>r.quotes=[],(r:any)=>r.status='complete',(r:any)=>r.coverage[2].status='unavailable',(r:any)=>r.coverage[2].reason=privateValue,(r:any)=>r.coverage[2].validationReason='room-selection',(r:any)=>r.coverage[2].validationEvidence={kind:'room-selection',failingIndex:0,selected:[],returned:[]},(r:any)=>{delete r.coverage[2].reason;r.coverage[0].reason='graphql-errors';}]){const bad=copy(result);mutate(bad);assert.equal(validHiltonNativePriceResult(bad,selectionInput),false);}
-});
-
-
-test('native linkage exports only structural kinds and safe counterpart codes',async()=>{
- const kinds:[unknown,string][]=[[undefined,'missing'],[null,'null'],['','empty'],[privateValue,'string'],[false,'other'],[0,'other'],[{},'other']];
- for(const [value,kind] of kinds){
-  const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.ratePlanCode='CHANGED';row.ratePlan.redemptionType=value;row.pamEligibleRoomRate={ratePlanCode:'AWARD',ratePlan:{redemptionType:value},amount:privateValue,balance:member};}});
-  const e=result.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();
-  assert.deepEqual(e.returned[1]!.nativeLinkage,{currentRedemptionKind:kind,counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:kind});
- }
- for(const counterpart of [undefined,null,[],false,member,{}, {ratePlanCode:member},{ratePlanCode:'person@example.test'}]){
-  const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions')return;const row=body.data.hotel.shopPaymentOptions.totals.roomRates[1];row.ratePlanCode='CHANGED';row.pamEligibleRoomRate=counterpart;}});
-  const e=result.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();
-  assert.deepEqual(e.returned[1]!.nativeLinkage,{currentRedemptionKind:'string',counterpartPresent:!!counterpart&&typeof counterpart==='object'&&!Array.isArray(counterpart),counterpartRatePlanCode:null,counterpartRedemptionKind:'missing'});
- }
-});
-test('native linkage validation is exact and accepts legacy evidence without the block',async()=>{
- const {result}=await invoke({input:twoRoomInput,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates[1].ratePlanCode='CHANGED';}});
- for(const value of [null,undefined,{},[],{currentRedemptionKind:['string'],counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing'},{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:null},{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing',amount:42},{currentRedemptionKind:'secret',counterpartPresent:true,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing'},{currentRedemptionKind:'string',counterpartPresent:1,counterpartRatePlanCode:'AWARD',counterpartRedemptionKind:'missing'},{currentRedemptionKind:'string',counterpartPresent:true,counterpartRatePlanCode:member,counterpartRedemptionKind:'missing'}]){
-  const bad=copy(result),e=bad.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();(e.returned[1] as any).nativeLinkage=value;assert.equal(validHiltonNativePriceResult(bad,twoRoomInput),false);
- }
- const legacy=copy(result),e=legacy.coverage[0]!.validationEvidence;if(e?.kind!=='room-selection')assert.fail();for(const row of e.returned)delete row.nativeLinkage;assert.equal(validHiltonNativePriceResult(legacy,twoRoomInput),true);
-});
-
-// Synthetic native allocation with one award/PAM row and one independently
-// listed retail row. These fixtures establish guards, not live availability.
-function allocationFixture({same=false,swap=false,listed=true,roomRates=(_row:any,_r:Request)=>{},initial=(_p:any)=>{},final=(_p:any,_r:Request)=>{}}={}):NonNullable<Options['mutate']>{
- const base=selectionFixture({same});
- return(body,r,i)=>{
-  base(body,r,i);if(!r.variables.specialRates.hhonors)return;
-  const op=r.url.searchParams.get('originalOpName');
-  if(op==='getRoomRates'){
-   const row=body.data.hotel.shopAvail.roomTypes[0],k=selections(row.roomTypeCode);
-   row.roomOnlyRates=listed?[{roomTypeCode:row.roomTypeCode,ratePlanCode:k.cash,rateAmount:400,ratePlan:plan(k.cash)}]:[];
-   roomRates(row,r);return;
-  }
-  if(op!=='getShopPaymentOptions')return;
-  const p=body.data.hotel.shopPaymentOptions,explicit=explicitPayment(r);
-  for(let j=0;j<p.totals.roomRates.length;j++){
-   const row=p.totals.roomRates[j],s=r.variables.selectedRoomRateCodes[j],k=selections(s.roomTypeCode);
-   if(explicit?s.ratePlanCode===k.cash:j===1){row.ratePlanCode=k.cash;row.ratePlan=plan(k.cash);row.totalCostPoints=0;row.amountBeforeTax=400;row.pamEligibleRoomRate=null;}
-  }
-  if(explicit){
-   p.totals.totalCostPoints=p.totals.roomRates.reduce((sum:number,row:any)=>sum+row.totalCostPoints,0);
-   p.totals.totalAmountAfterTax=r.variables.selectedRoomRateCodes.reduce((sum:number,s:any)=>sum+(s.ratePlanCode===selections(s.roomTypeCode).cash?400:selections(s.roomTypeCode).increments[s.pamIncrementIndex]!.amountBeforeTax),0);
-   p.totals.totalAmountAfterTaxInMinorUnits=p.totals.totalAmountAfterTax*100;
-   final(p,r);
-  }else initial(p);
-  if(swap)p.totals.roomRates.reverse();
- };
-}
-test('mixed quotes independently select a same-award-query cash room without a PAM counterpart',async()=>{
- for(const payments of [['cash_points'],['points','cash_points'],['cash','points','cash_points']] as HiltonNativePriceInput['payments'][]){
-  const {result,requests}=await invoke({input:{...selectionInput,payments},mutate:allocationFixture({swap:true})});
-  const mixed=result.quotes.find(q=>q.payment==='cash_points')!;
-  assert.ok(mixed);assert.deepEqual(mixed.mixed?.roomAllocations,['points-and-money','cash']);assert.deepEqual(mixed.rooms.map(r=>[r.roomTypeCode,r.ratePlanCode,r.adults]),[['K1','AWARD1',2],['K2','CASH2',1]]);
-  assert.equal(mixed.points,15000);assert.equal(mixed.cash.totalMinor,50000);assert.ok(!result.quotes.some(q=>q.payment==='points'));
-  const explicit=requests.filter(explicitPayment);assert.equal(explicit.length,1);assert.equal(requests.length,payments.includes('cash')?16:6);
-  assert.deepEqual(explicit[0]!.variables.selectedRoomRateCodes.map((r:any)=>[r.ratePlanCode,r.pamIncrementIndex]),[['AWARD1',0],['CASH2',null]]);
-  assert.ok(!requests.some(fullCorrection));assert.doesNotMatch(JSON.stringify(result),/retailCodes|retailOverflow|awardPoints|expectedPoints|amountBeforeTax|pamIncrementIndex/);
- }
-});
-test('cash provenance never comes from another room or the separate non-award run',async()=>{
- for(const mutate of [allocationFixture({listed:false}),allocationFixture({listed:false,roomRates(row){if(row.roomTypeCode==='K1')row.roomOnlyRates=[{roomTypeCode:'K1',ratePlanCode:'CASH2',ratePlan:plan('CASH2')}];}}),allocationFixture({listed:false,roomRates(row,r){if(r.variables.numAdults===1)row.roomOnlyRates=[{roomTypeCode:'K2',ratePlanCode:'OTHER',ratePlan:plan('OTHER')}];}})]){
-  const {result,requests}=await invoke({input:selectionInput,mutate(body,r,i){mutate(body,r,i);if(r.url.searchParams.get('originalOpName')==='getRoomRates'&&!r.variables.specialRates.hhonors)body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates.push({roomTypeCode:'K1',ratePlanCode:'CASH2',ratePlan:plan('CASH2')});}});
-  assert.ok(!result.quotes.some(q=>q.payment==='cash_points'));assert.equal(requests.filter(explicitPayment).length,0);
- }
- const good=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({roomRates(row,r){assert.equal(r.variables.specialRates.hhonors,true);assert.equal(r.variables.arrivalDate,input.checkIn);assert.equal(r.variables.departureDate,input.checkOut);if(row.roomTypeCode==='K2')assert.deepEqual(r.variables.selectedRoomRateCodes.map((s:any)=>s.ratePlanCode),['AWARD1']);}})});
- assert.equal(good.result.quotes.length,1);
-});
-test('retail provenance validates public codes, names, exact nested metadata and nonconfidential retail flags',async()=>{
- const invalid=[(r:any)=>r.ratePlanCode='OTHER',(r:any)=>r.ratePlan.ratePlanCode='OTHER',(r:any)=>r.roomTypeCode='OTHER',(r:any)=>r.ratePlanCode=member,(r:any)=>r.ratePlan.ratePlanName=member,(r:any)=>r.ratePlan.ratePlanName='',(r:any)=>r.ratePlan.confidentialRates=true,(r:any)=>delete r.ratePlan.confidentialRates,(r:any)=>r.ratePlan.specialRateType='corporate'];
- for(const edit of invalid){const {result,requests}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({roomRates(row){if(row.roomTypeCode==='K2')edit(row.roomOnlyRates[0]);}})});assert.equal(result.quotes.length,0);assert.equal(requests.length,5);}
- for(const parentValid of [true,false]){
-  const {result}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({roomRates(row){const cash=row.roomOnlyRates[0];row.roomOnlyRates=[{ratePlan:parentValid?plan('PARENT'):null,hhonorsDiscountRate:cash}];}})});
-  assert.equal(result.quotes.length,1,'discount child has its own complete provenance');
- }
-});
-test('cash legs require numeric zero points, absent redemption and positive numeric cash both before and after selection',async()=>{
- const edits=[(r:any)=>delete r.totalCostPoints,(r:any)=>r.totalCostPoints=null,(r:any)=>r.totalCostPoints='0',(r:any)=>r.totalCostPoints=1,(r:any)=>r.totalCostPoints=-1,(r:any)=>r.ratePlan.redemptionType='standard',(r:any)=>r.ratePlan.redemptionType=0,(r:any)=>r.ratePlan.redemptionType=false,(r:any)=>r.ratePlan.redemptionType={},(r:any)=>delete r.amountBeforeTax,(r:any)=>r.amountBeforeTax=null,(r:any)=>r.amountBeforeTax='400',(r:any)=>r.amountBeforeTax=0,(r:any)=>r.amountBeforeTax=-1,(r:any)=>r.ratePlan.confidentialRates=true,(r:any)=>delete r.ratePlan.confidentialRates,(r:any)=>r.ratePlan.specialRateType='corporate',(r:any)=>r.ratePlan.ratePlanCode='OTHER',(r:any)=>r.roomType.roomTypeCode='OTHER',(r:any)=>r.roomType.roomOccupancy=0];
- for(const stage of ['initial','final'] as const)for(const edit of edits){
-  const {result,requests}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({[stage](p:any){edit(p.totals.roomRates[1]);}})});
-  assert.equal(result.quotes.length,0,stage+' '+edit.toString());assert.equal(requests.length,stage==='initial'?5:6);
- }
- for(const redemptionType of [null,undefined,'']){
-  const {result}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({initial(p){p.totals.roomRates[1].ratePlan.redemptionType=redemptionType;},final(p){p.totals.roomRates[1].ratePlan.redemptionType=redemptionType;}})});
-  assert.equal(result.quotes.length,1);
- }
-});
-test('mixed final tuples, selected PAM points and aggregate amounts retain exact guards',async()=>{
- const edits=[(p:any)=>{p.totals.roomRates[1].ratePlanCode='OTHER';p.totals.roomRates[1].ratePlan.ratePlanCode='OTHER';},(p:any)=>p.totals.totalCostPoints++,(p:any)=>{p.totals.roomRates[0].totalCostPoints++;p.totals.totalCostPoints++;},(p:any)=>p.totals.roomRates[0].ratePlan.redemptionType='other',(p:any)=>p.totals.currencyCode='EUR',(p:any)=>p.totals.totalAddOnsAmount=1,(p:any)=>p.totals.totalAmountAfterTaxInMinorUnits++,(p:any)=>{p.totals.totalAmountAfterTaxInMinorUnits=0;p.totals.totalAmountAfterTax=0;}];
- for(const edit of edits){const {result,requests}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({final(p){edit(p);if(p.totals.totalAmountAfterTaxInMinorUnits===50001)p.totals.totalAmountAfterTaxInMinorUnits++;}})});assert.equal(result.quotes.length,0);assert.equal(requests.length,6);}
- const noInferredCash=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({final(p){p.totals.roomRates[0].amountBeforeTax=9999;}})});assert.equal(noInferredCash.result.quotes.length,1,'PAM cash basis is not compared with an unproven increment basis');
-});
-test('all-cash responses and linked PAM rooms without valid positive native increments cannot downgrade',async()=>{
- const allCash=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({initial(p){const row=p.totals.roomRates[0];row.ratePlanCode='CASH1';row.ratePlan=plan('CASH1');row.pamEligibleRoomRate=null;row.totalCostPoints=0;row.amountBeforeTax=400;p.totals.totalCostPoints=0;}})});
- assert.equal(allCash.result.quotes.length,0);assert.equal(allCash.requests.length,5);
- for(const increments of [undefined,null,[],[{amountBeforeTax:0,totalCostPoints:30000}],[{amountBeforeTax:100,totalCostPoints:0}],[{amountBeforeTax:'100',totalCostPoints:15000}],[{amountBeforeTax:100,totalCostPoints:null}]]){
-  const {result,requests}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({initial(p){p.totals.roomRates[0].pamEligibleRoomRate.pamIncrements=increments;}})});
-  assert.equal(result.quotes.length,0);assert.equal(requests.length,5);
- }
- for(const increments of [undefined,null,[],[{amountBeforeTax:0,totalCostPoints:40000}],[{amountBeforeTax:'140',totalCostPoints:24000}]]){
-  const linked=selectionFixture({initial(p){p.totals.roomRates[1].amountBeforeTax=400;p.totals.roomRates[1].pamEligibleRoomRate.pamIncrements=increments;}});
-  const {result,requests}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate(body,r,i){linked(body,r,i);if(r.url.searchParams.get('originalOpName')==='getRoomRates'){const row=body.data.hotel.shopAvail.roomTypes[0],cash=selections(row.roomTypeCode).cash;row.roomOnlyRates=[{roomTypeCode:row.roomTypeCode,ratePlanCode:cash,ratePlan:plan(cash)}];}}});
-  assert.equal(result.quotes.length,0);assert.equal(requests.length,5,'a retail-listed linked cash row still requires its PAM increment');
- }
-});
-test('only fully interchangeable original selections can share mixed candidate rows',async()=>{
- const sameInput={...selectionInput,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}],payments:['cash_points'] as const};
- for(const swap of [false,true]){
-  const {result,requests}=await invoke({input:{...sameInput,payments:['cash_points']},mutate:allocationFixture({same:true,swap})});
-  assert.equal(result.quotes.length,1);assert.equal(requests.length,6);assert.deepEqual(result.quotes[0]!.mixed?.roomAllocations,swap?['cash','points-and-money']:['points-and-money','cash']);
- }
- const differing=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({same:true})});assert.equal(differing.result.quotes.length,0);assert.equal(differing.requests.length,5);
- for(const change of [(row:any)=>row.roomOnlyRates.push({roomTypeCode:'K1',ratePlanCode:'OTHER',ratePlan:plan('OTHER')}),(row:any)=>row.redemptionRoomRates[0].totalCostPoints++,(row:any)=>row.redemptionRoomRates[0].ratePlan.ratePlanName='Another award assertion',(row:any)=>row.redemptionRoomRates[0].guarantee=policy(true)]){
-  const {result,requests}=await invoke({input:{...sameInput,payments:['cash_points']},mutate:allocationFixture({same:true,roomRates(row,r){if(r.variables.selectedRoomRateCodes.length)change(row);}})});
-  assert.equal(result.quotes.length,0);assert.equal(requests.length,5,'local ambiguity is rejected even if another row could globally resolve it');
- }
- const locallyAmbiguous=await invoke({input:{...sameInput,payments:['cash_points']},mutate:allocationFixture({same:true,roomRates(row,r){if(!r.variables.selectedRoomRateCodes.length)row.roomOnlyRates=[];}})});
- assert.equal(locallyAmbiguous.result.quotes.length,0);assert.equal(locallyAmbiguous.requests.length,5,'one row matching both originals is rejected even when the cash row uniquely matches the second');
- const reordered=await invoke({input:{...sameInput,payments:['cash_points']},mutate:allocationFixture({same:true,roomRates(row,r){row.roomOnlyRates.push({roomTypeCode:'K1',ratePlanCode:'OTHER',ratePlan:plan('OTHER')});if(r.variables.selectedRoomRateCodes.length)row.roomOnlyRates.reverse();}})});
- assert.equal(reordered.result.quotes.length,1,'retail code order does not distinguish otherwise interchangeable selections');
- const count=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({initial(p){p.totals.roomRates[1]=copy(p.totals.roomRates[0]);p.totals.totalCostPoints=60000;}})});assert.equal(count.result.quotes.length,0);assert.equal(count.requests.length,5);
-});
-test('provenance bounds unique safe codes at 128, ignores malformed evidence for PAM-only, and does not affect pure points',async()=>{
- for(const count of [128,129]){
-  const {result,requests}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture({roomRates(row){const cash=row.roomOnlyRates[0];row.roomOnlyRates=[cash,...Array.from({length:count-1},(_,i)=>({roomTypeCode:row.roomTypeCode,ratePlanCode:'RETAIL'+i,ratePlan:plan('RETAIL'+i)})),copy(cash)];}})});
-  assert.equal(result.quotes.length,count===128?1:0);assert.equal(requests.length,count===128?6:5);
- }
- for(const evidence of [null,{},[],[null,{ratePlanCode:member,ratePlan:plan(member)}]]){
-  const {result}=await invoke({input,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates'&&r.variables.specialRates.hhonors)body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates=evidence;}});
-  assert.equal(result.quotes.filter(q=>q.payment!=='cash').length,2,'missing retail evidence does not break existing one-room PAM route');
- }
- const overflow=await invoke({input,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getRoomRates'&&r.variables.specialRates.hhonors)body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates=Array.from({length:129},(_,i)=>({roomTypeCode:'K1',ratePlanCode:'R'+i,ratePlan:plan('R'+i)}));}});
- assert.ok(overflow.result.quotes.some(q=>q.payment==='points'));assert.ok(!overflow.result.quotes.some(q=>q.payment==='cash_points'));assert.equal(overflow.result.coverage.at(-1)!.status,'unverified');
-});
-test('mixed schema requires exactly one ordered allocation per room with at least one PAM leg',async()=>{
- const {result}=await invoke({input:{...selectionInput,payments:['cash_points']},mutate:allocationFixture()});
- for(const edit of [(m:any)=>delete m.roomAllocations,(m:any)=>m.roomAllocations=[],(m:any)=>m.roomAllocations=['points-and-money'],(m:any)=>m.roomAllocations=['cash','cash'],(m:any)=>m.roomAllocations=['points-and-money','unknown'],(m:any)=>m.roomAllocations=['points-and-money',null],(m:any)=>m.roomAllocations={0:'points-and-money',1:'cash'},(m:any)=>m.perRoomPoints=[15000,0]]){
-  const bad=copy(result);edit(bad.quotes[0]!.mixed);assert.equal(validHiltonNativePriceResult(bad),false);
- }
- const sparse=copy(result);sparse.quotes[0]!.mixed!.roomAllocations=new Array(2);sparse.quotes[0]!.mixed!.roomAllocations[0]='points-and-money';assert.equal(validHiltonNativePriceResult(sparse),false);
- for(const occupancy of [[{adults:1,childAges:[]}],Array.from({length:3},()=>({adults:1,childAges:[]}))]){
-  const {result}=await invoke({input:{...input,occupancy,payments:['cash_points']}});assert.deepEqual(result.quotes[0]!.mixed?.roomAllocations,occupancy.map(()=>'points-and-money'));
- }
-});
-
-// Room types beyond the default K1. `offered` maps each type to the rates its
-// getRoomRates response returns; shopAvail lists them in the given order.
 function roomTypes(offered:Record<string,{cash?:string[];award?:boolean}>){
  const typeOf=(code:string)=>({roomTypeCode:code,roomTypeName:code==='K1'?room.roomTypeName:'Synthetic room '+code,roomOccupancy:4});
  const rate=(code:string,plan_:string)=>({roomTypeCode:code,ratePlanCode:plan_,rateAmount:plan_==='FLEX'?200:180,guarantee:policy(plan_==='ADV'),ratePlan:plan(plan_)});
@@ -620,10 +325,6 @@ test('one-room points fall back to a later fit room type with an award',async()=
  const {result,requests}=await invoke({input:{...input,payments:['points']},mutate:roomTypes({K1:{cash:['FLEX']},Q2:{award:true}})});
  assert.deepEqual(roomRateReads(requests),['K1','Q2']);assert.equal(requests.length,4);
  assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.rooms[0]!.roomTypeCode,'Q2');assert.equal(result.quotes[0]!.points,30000);
-});
-test('multi-room searches keep the first fit room type and report the gap as unverified',async()=>{
- const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:1,childAges:[]}],payments:['cash']},mutate:roomTypes({K1:{cash:['ADV']},Q2:{cash:['FLEX']}})});
- assert.ok(!roomRateReads(requests).includes('Q2'));assert.equal(result.coverage[0]!.status,'unverified');
 });
 
 // Cancellation fallback fixtures. Each listed rate has a room-rate refundability
@@ -677,7 +378,44 @@ test('a hard failure on a fallback payment read stays terminal and discards pric
  const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:[{code:'U1',amount:160,listed:null,final:false},{code:'U2',amount:170,listed:null,final:true}]}),response(_r,i){if(i===4)return new Response('',{status:403});}});
  assert.equal(requests.length,4);assert.equal(result.status,'access-denied');assert.equal(result.quotes.length,0);
 });
-test('multi-room cash keeps its single payment attempt',async()=>{
- const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:1,childAges:[]}],payments:['cash']},mutate:cancellationRates({K1:[{code:'U1',amount:160,listed:null,final:false},{code:'U2',amount:170,listed:null,final:true}]})});
- assert.deepEqual(paymentPlans(requests),['U1+U1','U1+U1']);assert.equal(result.coverage[0]!.validationReason,'cancellation');assert.equal(result.coverage[0]!.status,'unverified');
+
+test('single-room selection evidence rejects mismatched tuples and redacts malformed codes',async()=>{
+ const requested={...input,payments:['points'] as HiltonNativePriceInput['payments']};
+ for(const code of ['CHANGED',member,'person@example.test',null]){
+  const {result}=await invoke({input:requested,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.roomRates[0].ratePlanCode=code;}});
+  const evidence=result.coverage[0]!.validationEvidence;
+  assert.equal(result.quotes.length,0);assert.equal(evidence?.kind,'room-selection');if(evidence?.kind!=='room-selection')assert.fail();
+  assert.equal(evidence.failingIndex,0);assert.equal(evidence.selected.length,1);assert.equal(evidence.returned.length,1);assert.equal(evidence.returned[0]!.ratePlanCode,code==='CHANGED'?'CHANGED':null);
+  for(const mutate of [(e:any)=>e.failingIndex=1,(e:any)=>e.selected=[],(e:any)=>e.returned.push(e.returned[0]),(e:any)=>e.selected[0].ratePlanCode=member,(e:any)=>e.private=privateValue]){
+   const bad=copy(result);mutate(bad.coverage[0]!.validationEvidence);assert.equal(validHiltonNativePriceResult(bad,requested),false);
+  }
+ }
+});
+test('single-room cancellation evidence preserves unknown flags and rejects contradictory scope',async()=>{
+ const requested={...input,payments:['cash'] as HiltonNativePriceInput['payments']};
+ for(const [nonRefundable,isAfterCxlDeadline,aggregate] of [[true,false,false],[false,true,false],[false,false,true],[undefined,false,null],[privateValue,{},null]] as const){
+  const {result}=await invoke({input:requested,mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.bookGuarantee={nonRefundable,isAfterCxlDeadline};}});
+  for(const row of result.coverage){const desired=row.strategy==='cash-refundable';if(aggregate===desired){assert.equal(row.status,'quoted');continue;}
+   assert.equal(row.validationReason,'cancellation');assert.deepEqual(row.validationEvidence,{kind:'cancellation',desiredRefundable:desired,aggregateRefundable:aggregate,selectedRefundable:[desired],nonRefundable:typeof nonRefundable==='boolean'?nonRefundable:null,isAfterCxlDeadline:typeof isAfterCxlDeadline==='boolean'?isAfterCxlDeadline:null});
+   for(const mutate of [(e:any)=>e.selectedRefundable=[],(e:any)=>e.selectedRefundable=[true,true],(e:any)=>e.aggregateRefundable=desired,(e:any)=>e.nonRefundable='false',(e:any)=>e.extra=privateValue]){const bad=copy(result);mutate(bad.coverage.find(c=>c.strategy===row.strategy)!.validationEvidence);assert.equal(validHiltonNativePriceResult(bad,requested),false);}
+  }
+ }
+});
+// A valid same-room native counterpart can require one full-points correction.
+function singleRoomCounterpart(edit?:(p:any,corrective:boolean)=>void):NonNullable<Options['mutate']>{return(body,r)=>{
+ if(r.url.searchParams.get('originalOpName')!=='getShopPaymentOptions'||!r.variables.specialRates.hhonors)return;
+ const p=body.data.hotel.shopPaymentOptions,selected=r.variables.selectedRoomRateCodes[0],corrective=selected.pamIncrementIndex!==null,row=p.totals.roomRates[0];
+ if(!corrective){row.ratePlanCode='PAM';row.ratePlan={...plan('PAM'),redemptionType:null};row.cashRatePlan=true;row.totalCostPoints=0;row.pamEligibleRoomRate={ratePlanCode:'AWARD',ratePlan:{redemptionType:'standard'},cashRatePlan:false,pamIncrements:[{amountBeforeTax:0,totalCostPoints:30000},{amountBeforeTax:100,totalCostPoints:15000}]};p.totals.totalCostPoints=0;p.totals.totalAmountAfterTax=300;p.totals.totalAmountAfterTaxInMinorUnits=30000;p.totals.totalTaxes=0;}
+ edit?.(p,corrective);
+};}
+test('one-room linked cash substitution permits one explicit full-points correction',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['points']},mutate:singleRoomCounterpart()});
+ assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.points,30000);assert.equal(result.quotes[0]!.cash.totalMinor,0);
+ const payments=requests.filter(r=>r.url.searchParams.get('originalOpName')==='getShopPaymentOptions');assert.equal(payments.length,2);assert.equal(payments[1]!.variables.selectedRoomRateCodes[0].pamIncrementIndex,0);
+});
+test('one-room correction refuses unlinked codes, nonzero confidential-award cash and changed selected points',async()=>{
+ for(const edit of [(p:any,c:boolean)=>{if(!c)p.totals.roomRates[0].pamEligibleRoomRate.ratePlanCode='OTHER';},(p:any,c:boolean)=>{if(c){p.totals.roomRates[0].ratePlan.confidentialRates=true;p.totals.totalAmountAfterTax=1;p.totals.totalAmountAfterTaxInMinorUnits=100;}},(p:any,c:boolean)=>{if(c){p.totals.totalCostPoints=29000;p.totals.roomRates[0].totalCostPoints=29000;}}]){
+  const {result,requests}=await invoke({input:{...input,payments:['points']},mutate:singleRoomCounterpart(edit)});
+  assert.equal(result.quotes.length,0,edit.toString());assert.ok(requests.filter(r=>r.url.searchParams.get('originalOpName')==='getShopPaymentOptions').length<=2);
+ }
 });

@@ -8,8 +8,8 @@ const emptyObservation={version:1 as const,rows:[],truncated:false};
 const authenticated={status:'authenticated',proof,confirmation:null,loginObservation:emptyObservation};
 
 test('hotel protocol declares the current account, observer and entry capabilities',()=>{
- assert.equal(hotelProtocolVersion,16);
- assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-hilton-search-observation-v5','hotel-entry-discovery-v1','hotel-prices-v3','hotel-hilton-recovery-v11']);
+ assert.equal(hotelProtocolVersion,17);
+ assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
 });
 
 test('Hilton login observations are closed, bounded and required for check and manual Hilton results',()=>{

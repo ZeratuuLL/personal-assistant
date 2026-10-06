@@ -21,7 +21,7 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
    b.onLoad({filter:/.*/,namespace:'fixture'},args=>{
     const errorImport=`import {HotelError} from ${JSON.stringify(path.resolve('packages/hotel-harness/src/errors.ts'))};`;
     if(args.path==='browser-connection.js')return {contents:errorImport+`
-     export function readHotelDevelopmentConnection(){throw Error('Unexpected connection read');}
+     export function readHotelConnection(){throw Error('Unexpected connection read');}
      export function hasHotelConnection(){return false;}
      export function connectHotelBrowser(source,profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-'+action);}
      export function setupHotelBrowser(){throw Error('Unexpected browser setup');}

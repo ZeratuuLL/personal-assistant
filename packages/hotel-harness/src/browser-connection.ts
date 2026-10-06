@@ -176,6 +176,6 @@ export async function reauthorizeHotelRecovery(source:HotelSource,profile:string
 export {mapError as hotelBrowserError};
 
 // Developer discovery selects an existing installation without asserting a target account.
-export function readHotelDevelopmentConnection(directory:string,source:HotelSource,profile:string){
+export function readHotelConnection(directory:string,source:HotelSource,profile:string){
  readSettings(directory,source,profile);return readDeviceConnection(hotelConnectionRoot(directory));
 }

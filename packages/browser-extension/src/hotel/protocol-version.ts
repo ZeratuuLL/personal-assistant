@@ -1,1 +1,1 @@
-export const hotelProtocolVersion=16;
+export const hotelProtocolVersion=17;

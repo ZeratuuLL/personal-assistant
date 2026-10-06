@@ -52,9 +52,9 @@ async function fixture(){
  return {api,local,session,check,expected,identity,tabs,created,messages,updates,injections,progress,controller,hooks,counts:()=>({reads,loginClicks}),run:(request:HotelAccountRequest=check,signal=controller.signal)=>performHotelAccount(request,api,signal,event=>{progress.push(event);hooks.notify(event);})};
 }
 
-test('IHG account support is additive and exact alongside global v16 Hilton capabilities',()=>{
- assert.equal(ihgAccountVersion,15);assert.equal(hotelProtocolVersion,16);
- assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-hilton-search-observation-v5','hotel-entry-discovery-v1','hotel-prices-v3','hotel-hilton-recovery-v11']);
+test('IHG account support is additive and exact alongside global v17 hotel capabilities',()=>{
+ assert.equal(ihgAccountVersion,15);assert.equal(hotelProtocolVersion,17);
+ assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
  const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
  for(const source of ['ihg','hilton'])assert.equal(validHotelRequest({source,profile:'synthetic',action:'check',expected}),true);
  for(const source of [['ihg'],'IHG','marriott',null])assert.equal(validHotelRequest({source,profile:'synthetic',action:'check',expected}),false);

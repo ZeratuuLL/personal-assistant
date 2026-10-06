@@ -1,7 +1,5 @@
 import {MarriottTabAdapter} from './providers/marriott/tab-adapter.js';
 
-import {ihgDirectResultsUrl} from './ihg-direct-results-query.js';
-import type {IhgSearchFormQuery} from './ihg-search-page.js';
 import {findIhgHumanOwnership,saveIhgHumanOwnership,saveIhgSessionAnchor,pruneIhgSessionAnchor,currentIhgHumanOwnership,includeIhgOwnedTab,clearIhgHumanOwnership,trackIhgHumanTabCreated,isIhgStaleAnchor,ihgStaleAnchorUnchanged,IhgOwnershipError,type IhgHumanOwnership,type IhgStaleAnchor} from './ihg-human-ownership.js';
 import {ihgHomeURL,ihgAccountDocument,ihgAccountPage,validIhgAccountPageResult,ihgSiteInactiveIdentity,type IhgAccountInspection,type IhgAccountPageResult} from './ihg-account-page.js';
 
@@ -345,13 +343,6 @@ export class HotelTabs {
    if(!(error instanceof Error&&error.message===`No tab with id: ${id}.`))return 'failed';
    this.owned.delete(id);return 'removed';
   }
- }
- // Developer diagnostic caller only; no ordinary capability dispatches here.
- async openIhgDirectResults(query:IhgSearchFormQuery):Promise<number>{
-  this.check();const href=ihgDirectResultsUrl(query);
-  if(this.entrySource!=='ihg'||!href)throw new HotelFlowError('site-changed');
-  const id=await this.openOwnedBlank();
-  await hotelBounded(this.api.tabs.update(id,{url:href}),5000,this.signal);this.check();return id;
  }
 
  async openMarriottResults(query:MarriottPublicQuery):Promise<number>{

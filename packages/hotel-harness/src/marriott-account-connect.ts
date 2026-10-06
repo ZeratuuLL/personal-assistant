@@ -6,7 +6,7 @@ import {createHotelHost,type HotelHost} from '../../browser-extension/src/hotel/
 import {validMarriottAccountProofResult,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../../browser-extension/src/hotel/marriott-account-protocol.js';
 import type {MarriottReadShape} from '../../browser-extension/src/hotel/marriott-account-page.js';
 import {recoveryResultMatchesRequest,type MarriottManualRecoveryRequest} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {readHotelDevelopmentConnection,hotelBrowserError} from './browser-connection.js';
+import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
 import {readMarriottPublicRoute} from './marriott-public-route.js';
 import {readMarriottAccountBinding,establishMarriottAccountBinding,hasMarriottRecoverySuppression,marriottRecoverySuppressed,suppressMarriottRecovery,clearMarriottRecoverySuppression,type MarriottAccountBinding} from './marriott-account-state.js';
 import {withMarriottAccountLocks,type MarriottAccountLockContext} from './marriott-account-locks.js';
@@ -42,7 +42,7 @@ function authenticated(result:MarriottAccountProofResult,request:MarriottAccount
  throw new HotelError(codes[result.outcome],`marriott-account-${detail}`);
 }
 function currentConnection(context:MarriottAccountLockContext){
- return readHotelDevelopmentConnection(context.transportDirectory,context.route.transport.source,context.route.transport.profile);
+ return readHotelConnection(context.transportDirectory,context.route.transport.source,context.route.transport.profile);
 }
 function assertContinuity(profile:string,context:MarriottAccountLockContext,binding:MarriottAccountBinding|undefined,sessions:Sessions,signal:AbortSignal):void {
  if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');

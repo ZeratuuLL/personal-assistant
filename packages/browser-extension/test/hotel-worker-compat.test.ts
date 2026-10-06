@@ -37,3 +37,8 @@ test('startup connects despite offscreen failure and serializes overlapping crea
   assert.equal(sockets,1);
  }
 });
+
+test('released hotel handshake exposes exactly the supported account and price capabilities',()=>{
+ assert.equal(hotelProtocolVersion,17);
+ assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
+});

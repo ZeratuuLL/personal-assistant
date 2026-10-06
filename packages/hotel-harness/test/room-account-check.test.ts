@@ -31,7 +31,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
    `,
    './browser-connection.js':`
     import {state} from 'hotel-fixture-state';import {HotelError} from ${JSON.stringify(errors)};
-    export function readHotelDevelopmentConnection(){throw new Error('Unexpected public connection');}
+    export function readHotelConnection(){throw new Error('Unexpected public connection');}
     export function hasHotelConnection(){state.connectionReads++;return state.extension;}
     export function readBoundHotelConnection(){state.boundConnectionReads++;throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');}
     export function hotelBrowserError(error){return error instanceof HotelError?error:new HotelError('BROWSER_ERROR');}
@@ -118,7 +118,8 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
     b.onResolve({filter:/.*/},args=>{
      if(args.path===errors)return {path:errors,namespace:'file'};
      if(args.path===recovery)return {path:recovery,namespace:'file'};
-     if(Object.hasOwn(fixtures,args.path))return {path:args.path,namespace:'fixture'};
+     const canonical=args.path.endsWith('/browser-extension/src/hotel/host.js')?'../../browser-extension/src/hotel/host.js':args.path;
+     if(Object.hasOwn(fixtures,canonical))return {path:canonical,namespace:'fixture'};
      if(args.path==='playwright-core')return {path:args.path,namespace:'fixture'};
     });
     b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path==='playwright-core'?

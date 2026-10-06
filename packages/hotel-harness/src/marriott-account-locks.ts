@@ -1,4 +1,4 @@
-import {readHotelDevelopmentConnection,hotelBrowserError} from './browser-connection.js';
+import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
 import {readMarriottPublicRoute,type MarriottPublicRoute} from './marriott-public-route.js';
 import {Sessions,validate} from './session.js';
 import {HotelError} from './errors.js';
@@ -22,7 +22,7 @@ export async function withMarriottAccountLocks<T>(profile:string,work:(context:M
    const current=readMarriottPublicRoute(profile,sessions);
    if(JSON.stringify(current)!==JSON.stringify(route))throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
    let connection:Connection;
-   try{connection=readHotelDevelopmentConnection(transportDirectory,route.transport.source,route.transport.profile);}
+   try{connection=readHotelConnection(transportDirectory,route.transport.source,route.transport.profile);}
    catch(error){throw hotelBrowserError(error);}
    return work({targetDirectory,transportDirectory,route,connection});
   });

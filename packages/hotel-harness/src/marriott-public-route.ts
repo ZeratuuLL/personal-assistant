@@ -3,7 +3,7 @@ import path from 'node:path';
 import {randomBytes} from 'node:crypto';
 import {privateRead} from '../../browser-extension/src/install.js';
 import {exactKeys} from '../../browser-extension/src/protocol.js';
-import {readHotelDevelopmentConnection,hotelBrowserError} from './browser-connection.js';
+import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
 import {Sessions,validate} from './session.js';
 import {HotelError} from './errors.js';
 export const marriottPublicRouteName='.marriott-public-route.json';
@@ -22,8 +22,8 @@ export async function setupMarriottPublicRoute(profile:string,transportSource:st
  if(transportSource!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');
  try{
   // Validate the already-installed transport directly, never its account binding.
-  readHotelDevelopmentConnection(sessions.directory('hilton',transportProfile),'hilton',transportProfile);
-  await sessions.locked('hilton',transportProfile,async directory=>{readHotelDevelopmentConnection(directory,'hilton',transportProfile);});
+  readHotelConnection(sessions.directory('hilton',transportProfile),'hilton',transportProfile);
+  await sessions.locked('hilton',transportProfile,async directory=>{readHotelConnection(directory,'hilton',transportProfile);});
   await sessions.locked('marriott',profile,async directory=>{
    const file=path.join(directory,marriottPublicRouteName);if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
    const route:MarriottPublicRoute={version:1,source:'marriott',profile,transport:{source:'hilton',profile:transportProfile}},temp=file+'.'+randomBytes(12).toString('hex');

@@ -4,7 +4,7 @@ import {createHash,randomBytes} from 'node:crypto';
 import {privateRead,type Connection} from '../../browser-extension/src/install.js';
 import {exactKeys} from '../../browser-extension/src/protocol.js';
 import {validProof,type AccountProof} from '../../browser-extension/src/account-protocol.js';
-import {readHotelDevelopmentConnection,hotelBrowserError} from './browser-connection.js';
+import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
 import {readMarriottPublicRoute,type MarriottPublicRoute} from './marriott-public-route.js';
 import {Sessions,validate} from './session.js';
 import {HotelError} from './errors.js';
@@ -21,7 +21,7 @@ function suppressionFile(profile:string,sessions:Sessions):string {return path.j
 // The current connection is derived only from the caller-selected route's
 // transport profile, never from a value carried inside the saved binding.
 function currentTransportConnection(route:MarriottPublicRoute,sessions:Sessions):Connection {
- try{return readHotelDevelopmentConnection(sessions.directory('hilton',route.transport.profile),'hilton',route.transport.profile);}
+ try{return readHotelConnection(sessions.directory('hilton',route.transport.profile),'hilton',route.transport.profile);}
  catch(error){throw hotelBrowserError(error);}
 }
 function validTransportShape(value:unknown):value is MarriottAccountTransport {
