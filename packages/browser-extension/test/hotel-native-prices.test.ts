@@ -96,6 +96,14 @@ test('unknown fee-period scope stays unverified while numeric native totals surv
  const {result}=await invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const p=body.data.hotel.shopPaymentOptions;p.totals.totalServiceCharges=30;p.totals.roomRates[0].ratePlan.serviceChargePeriods=[{charges:[{description:'Resort service charge',amount:10}]}];p.bookGuarantee.taxDisclaimers=[{text:'Additional charges may apply.'}];}}});
  assert.equal(result.quotes[0]!.cash.serviceCharges,30);assert.deepEqual(result.quotes[0]!.cash.serviceChargeDetails,[{description:'Resort service charge',amount:10}]);assert.equal(result.quotes[0]!.cash.mandatoryFees,'unverified');
 });
+
+test('service-charge inclusion is exported only from an explicit true rate-plan flag',async()=>{
+ const run=(flag:unknown)=>invoke({input:{...input,payments:['points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){const p=body.data.hotel.shopPaymentOptions;p.totals.totalServiceCharges=117;if(flag!==undefined)p.totals.roomRates[0].ratePlan.serviceChargesAndTaxesIncluded=flag;}}});
+ for(const flag of [undefined,null,false,'true',1]){const {result}=await run(flag);assert.equal(result.quotes[0]!.cash.serviceCharges,117);assert.equal(Object.hasOwn(result.quotes[0]!.cash,'serviceChargesIncluded'),false,`flag ${String(flag)} proves neither inclusion nor exclusion`);}
+ const {result}=await run(true);assert.equal(result.quotes[0]!.cash.serviceChargesIncluded,'included');assert.equal(result.quotes[0]!.cash.mandatoryFees,'unverified');
+ assert.equal(validHiltonNativePriceResult(result,{...input,payments:['points']}),true);
+ const bad=copy(result) as any;bad.quotes[0].cash.serviceChargesIncluded='excluded';assert.equal(validHiltonNativePriceResult(bad,{...input,payments:['points']}),false);
+});
 test('missing PAM increments remain separate from a valid pure award',async()=>{
  const {result,requests}=await invoke({input:{...input,payments:['points','cash_points']},mutate(body,r){if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions')delete body.data.hotel.shopPaymentOptions.totals.roomRates[0].pamEligibleRoomRate;}});
  assert.equal(requests.length,3);assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.payment,'points');assert.equal(result.coverage[1]!.status,'unverified');
@@ -576,4 +584,100 @@ test('mixed schema requires exactly one ordered allocation per room with at leas
  for(const occupancy of [[{adults:1,childAges:[]}],Array.from({length:3},()=>({adults:1,childAges:[]}))]){
   const {result}=await invoke({input:{...input,occupancy,payments:['cash_points']}});assert.deepEqual(result.quotes[0]!.mixed?.roomAllocations,occupancy.map(()=>'points-and-money'));
  }
+});
+
+// Room types beyond the default K1. `offered` maps each type to the rates its
+// getRoomRates response returns; shopAvail lists them in the given order.
+function roomTypes(offered:Record<string,{cash?:string[];award?:boolean}>){
+ const typeOf=(code:string)=>({roomTypeCode:code,roomTypeName:code==='K1'?room.roomTypeName:'Synthetic room '+code,roomOccupancy:4});
+ const rate=(code:string,plan_:string)=>({roomTypeCode:code,ratePlanCode:plan_,rateAmount:plan_==='FLEX'?200:180,guarantee:policy(plan_==='ADV'),ratePlan:plan(plan_)});
+ return (body:any,r:Request)=>{
+  const original=r.url.searchParams.get('originalOpName'),shop=body.data.hotel.shopAvail;
+  if(original==='getShopAvail')shop.roomTypes=Object.keys(offered).map(typeOf);
+  if(original==='getRoomRates'){const code=r.variables.selectedRoomTypeCode,o=offered[code]!;
+   shop.roomTypes=[{...typeOf(code),roomOnlyRates:(o.cash??[]).map(p=>rate(code,p)),redemptionRoomRates:o.award?[{...rates().redemptionRoomRates[0],roomTypeCode:code,pamEligibleRoomRate:{roomTypeCode:code,ratePlan:{ratePlanCode:'PAM'}}}]:[]}];}
+  if(original==='getShopPaymentOptions')for(const row of body.data.hotel.shopPaymentOptions.totals.roomRates)row.roomType=typeOf(row.roomTypeCode);
+ };
+}
+const roomRateReads=(requests:Request[])=>requests.filter(r=>r.url.searchParams.get('originalOpName')==='getRoomRates').map(r=>r.variables.selectedRoomTypeCode);
+
+test('one-room refundable cash falls back to a later fit room type when the first has none',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:roomTypes({K1:{cash:['ADV']},Q2:{cash:['FLEX']}})});
+ assert.deepEqual(roomRateReads(requests),['K1','Q2','K1']);assert.equal(requests.length,7);
+ assert.deepEqual(result.quotes.map(q=>[q.strategy,q.rooms[0]!.roomTypeCode,q.rooms[0]!.ratePlanCode,q.cancellation.refundable]),[['cash-refundable','Q2','FLEX',true],['cash-nonrefundable','K1','ADV',false]]);
+ assert.equal(result.status,'complete');assert.deepEqual(result.coverage.map(c=>c.status),['quoted','quoted']);
+});
+test('a strategy is unavailable only after every fit room type was examined',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:roomTypes({K1:{cash:['ADV']},Q2:{cash:['ADV']}})});
+ assert.deepEqual(roomRateReads(requests),['K1','Q2','K1']);assert.equal(result.coverage[0]!.status,'unavailable');assert.equal(result.coverage[1]!.status,'quoted');assert.equal(result.quotes.length,1);
+});
+test('at most three fit room types are tried; remaining types leave the strategy unverified',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:roomTypes({K1:{cash:['ADV']},Q2:{cash:['ADV']},Q3:{cash:['ADV']},Q4:{cash:['FLEX']}})});
+ assert.deepEqual(roomRateReads(requests),['K1','Q2','Q3','K1']);assert.equal(result.coverage[0]!.status,'unverified');assert.equal(result.status,'partial');
+ assert.deepEqual(result.quotes.map(q=>q.strategy),['cash-nonrefundable']);
+});
+test('one-room points fall back to a later fit room type with an award',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['points']},mutate:roomTypes({K1:{cash:['FLEX']},Q2:{award:true}})});
+ assert.deepEqual(roomRateReads(requests),['K1','Q2']);assert.equal(requests.length,4);
+ assert.equal(result.quotes.length,1);assert.equal(result.quotes[0]!.rooms[0]!.roomTypeCode,'Q2');assert.equal(result.quotes[0]!.points,30000);
+});
+test('multi-room searches keep the first fit room type and report the gap as unverified',async()=>{
+ const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:1,childAges:[]}],payments:['cash']},mutate:roomTypes({K1:{cash:['ADV']},Q2:{cash:['FLEX']}})});
+ assert.ok(!roomRateReads(requests).includes('Q2'));assert.equal(result.coverage[0]!.status,'unverified');
+});
+
+// Cancellation fallback fixtures. Each listed rate has a room-rate refundability
+// (true/false known, null unknown) and the refundability its final payment
+// guarantee reports. A final non-refundable guarantee is past its deadline.
+type Offered={code:string;amount:number;listed:boolean|null;final:boolean};
+function cancellationRates(offered:Record<string,Offered[]>,edit?:(totals:any,codes:string[])=>void){
+ const typeOf=(code:string)=>({roomTypeCode:code,roomTypeName:code==='K1'?room.roomTypeName:'Synthetic room '+code,roomOccupancy:4});
+ const find=(code:string)=>Object.values(offered).flat().find(rate=>rate.code===code)!;
+ return (body:any,r:Request)=>{
+  const original=r.url.searchParams.get('originalOpName'),shop=body.data.hotel.shopAvail;
+  if(original==='getShopAvail')shop.roomTypes=Object.keys(offered).map(typeOf);
+  if(original==='getRoomRates'){const type=r.variables.selectedRoomTypeCode;
+   shop.roomTypes=[{...typeOf(type),roomOnlyRates:offered[type]!.map(rate=>({roomTypeCode:type,ratePlanCode:rate.code,rateAmount:rate.amount,guarantee:rate.listed===null?{cxlPolicyCode:'SYNTHETIC'}:policy(!rate.listed),ratePlan:plan(rate.code)})),redemptionRoomRates:[]}];}
+  if(original==='getShopPaymentOptions'){
+   const options=body.data.hotel.shopPaymentOptions,totals=options.totals,codes=r.variables.selectedRoomRateCodes.map((s:any)=>s.ratePlanCode);
+   for(const row of totals.roomRates)row.roomType=typeOf(row.roomTypeCode);
+   const total=codes.length*300;Object.assign(totals,{totalAmountAfterTax:total,totalAmountAfterTaxInMinorUnits:total*100,totalTaxes:30,totalCostPoints:0});
+   options.bookGuarantee=find(codes[0]!).final?policy(false):{...policy(true),isAfterCxlDeadline:true};
+   edit?.(totals,codes);
+  }
+ };
+}
+const paymentPlans=(requests:Request[])=>requests.filter(r=>r.url.searchParams.get('originalOpName')==='getShopPaymentOptions').map(r=>r.variables.selectedRoomRateCodes.map((s:any)=>s.ratePlanCode).join('+'));
+
+test('an unknown candidate contradicted by its final guarantee is replaced by the next candidate in the same room',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:[{code:'ADV',amount:150,listed:false,final:false},{code:'U1',amount:160,listed:null,final:false},{code:'U2',amount:170,listed:null,final:true}]})});
+ assert.deepEqual(roomRateReads(requests),['K1','K1'],'cached room rates are not read again');assert.deepEqual(paymentPlans(requests),['U1','U2','ADV']);assert.equal(requests.length,7);
+ assert.deepEqual(result.quotes.map(q=>[q.strategy,q.rooms[0]!.ratePlanCode,q.cancellation.refundable]),[['cash-refundable','U2',true],['cash-nonrefundable','ADV',false]]);
+ assert.equal(result.coverage[0]!.status,'quoted');assert.equal(result.coverage[0]!.validationReason,undefined);
+});
+test('after the same room has no untried candidate the next fit room type is read',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:[{code:'U1',amount:160,listed:null,final:false}],Q2:[{code:'FLEX',amount:200,listed:true,final:true}]})});
+ assert.deepEqual(roomRateReads(requests),['K1','Q2','K1']);assert.deepEqual(paymentPlans(requests),['U1','FLEX','U1']);
+ assert.deepEqual(result.quotes.map(q=>[q.strategy,q.rooms[0]!.roomTypeCode,q.rooms[0]!.ratePlanCode]),[['cash-refundable','Q2','FLEX'],['cash-nonrefundable','K1','U1']]);
+});
+test('at most three payment attempts per cash strategy; a still-contradicted strategy stays unverified',async()=>{
+ const rates=['U1','U2','U3','U4'].map((code,i)=>({code,amount:160+i,listed:null,final:false}));
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:rates})});
+ assert.deepEqual(paymentPlans(requests),['U1','U2','U3','U1']);
+ assert.equal(result.coverage[0]!.status,'unverified');assert.equal(result.coverage[0]!.validationReason,'cancellation');assert.deepEqual(result.quotes.map(q=>q.strategy),['cash-nonrefundable']);
+});
+test('a known candidate or a non-cancellation rejection is never retried',async()=>{
+ const known=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:[{code:'FLEX',amount:150,listed:true,final:false},{code:'U1',amount:160,listed:null,final:true}]})});
+ // FLEX is the refundable attempt; the single U1 read belongs to the nonrefundable strategy.
+ assert.deepEqual(paymentPlans(known.requests),['FLEX','U1']);assert.equal(known.result.coverage[0]!.validationReason,'cancellation');assert.equal(known.result.coverage[0]!.status,'unverified');
+ const other=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:[{code:'U1',amount:150,listed:null,final:true},{code:'U2',amount:160,listed:null,final:true}]},(totals,codes)=>{if(codes[0]==='U1')totals.currencyCode='EUR';})});
+ assert.deepEqual(paymentPlans(other.requests),['U1','U1']);assert.equal(other.result.coverage[0]!.validationReason,'currency');assert.equal(other.result.coverage[0]!.status,'unverified');
+});
+test('a hard failure on a fallback payment read stays terminal and discards prices',async()=>{
+ const {result,requests}=await invoke({input:{...input,payments:['cash']},mutate:cancellationRates({K1:[{code:'U1',amount:160,listed:null,final:false},{code:'U2',amount:170,listed:null,final:true}]}),response(_r,i){if(i===4)return new Response('',{status:403});}});
+ assert.equal(requests.length,4);assert.equal(result.status,'access-denied');assert.equal(result.quotes.length,0);
+});
+test('multi-room cash keeps its single payment attempt',async()=>{
+ const {result,requests}=await invoke({input:{...input,occupancy:[{adults:1,childAges:[]},{adults:1,childAges:[]}],payments:['cash']},mutate:cancellationRates({K1:[{code:'U1',amount:160,listed:null,final:false},{code:'U2',amount:170,listed:null,final:true}]})});
+ assert.deepEqual(paymentPlans(requests),['U1+U1','U1+U1']);assert.equal(result.coverage[0]!.validationReason,'cancellation');assert.equal(result.coverage[0]!.status,'unverified');
 });

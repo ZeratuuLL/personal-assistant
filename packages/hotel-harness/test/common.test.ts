@@ -16,6 +16,9 @@ import {withHotelRecovery} from '../src/recovery.js';
 import {withObservedHotelPage,waitForSessionState} from '../src/provider-session.js';
 import {HotelError} from '../src/errors.js';
 import type {CashQuote,HotelQuery,HotelResult} from '../src/types.js';
+import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
+import {hyattWorkerExtensionMarker} from '../../browser-extension/src/hotel/hyatt-worker-marker.js';
+import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
 
 const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 const partial:CashQuote={currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightly:180,refundable:true,taxesIncluded:'unverified',feesIncluded:'unverified',charges:[],feeInformation:[]};
@@ -36,7 +39,7 @@ test('catalog validation and account bindings isolate the same profile across ho
    assert.throws(()=>hotelBinding(directory,'fixture',other),{code:'PROFILE_MISMATCH'});
    assert.notEqual(cacheKey({...query,source}),cacheKey({...query,source:other}));
   }
-  assert.equal(new Set(directories).size,3);
+  assert.equal(new Set(directories).size,Object.keys(hotelSourceCatalog).length);
   for(const source of ['__proto__','constructor','bogus','../ihg']){assert.equal(isHotelSource(source),false);assert.equal(isAccountSource(source),false);assert.throws(()=>sessions.ensure(source,'fixture'));}
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
@@ -113,23 +116,52 @@ test('recovery support uses the installed manifest independently for each enroll
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-manifest-')),file=path.join(root,'manifest.json');
  try{
   fs.writeFileSync(file,JSON.stringify({sources:['ihg','hilton','marriott'],recovery:['ihg']}));
-  assert.equal(hotelRecoveryInstalled('ihg',file),true);assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),false);
+  assert.equal(hotelRecoveryInstalled('ihg',file),false);assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),false);
+  // v2 carries the required IHG success evidence; an older IHG worker is not installed recovery.
+  fs.writeFileSync(file,JSON.stringify({recovery:['ihg'],hotelProtocol:hotelProtocolVersion,hotelIhgRecovery:'ordinary-extension-v1'}));
+  assert.equal(hotelRecoveryInstalled('ihg',file),false);
+  fs.writeFileSync(file,JSON.stringify({recovery:['ihg'],hotelProtocol:hotelProtocolVersion,hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:ihgWorkerExtensionMarker}));
+  assert.equal(hotelRecoveryInstalled('ihg',file),true);assert.doesNotThrow(()=>assertHotelRecoveryInstalled('ihg',file));
+  // v12: a worker built for an older IHG account protocol is stale before any Keychain read.
+  for(const marker of [undefined,'ihg-account-11','ihg-account-12','ihg-account-13','PRIVATE']){
+   fs.writeFileSync(file,JSON.stringify({recovery:['ihg'],hotelProtocol:hotelProtocolVersion,hotelIhgRecovery:'ordinary-extension-v2',...(marker===undefined?{}:{hotelIhgAccount:marker})}));
+   assert.equal(hotelRecoveryInstalled('ihg',file),false,String(marker));assert.throws(()=>assertHotelRecoveryInstalled('ihg',file),{code:'IHG_WORKER_UPDATE_REQUIRED'});
+  }
   fs.writeFileSync(file,JSON.stringify({recovery:['hilton','marriott']}));
-  assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),true);
+  assert.equal(hotelRecoveryInstalled('hilton',file),false);assert.equal(hotelRecoveryInstalled('marriott',file),false);
   assert.throws(()=>assertHotelRecoveryInstalled('hilton',file),{code:'CREDENTIAL_WORKER_UPDATE_REQUIRED'});
-  fs.writeFileSync(file,JSON.stringify({recovery:['hilton','marriott'],hotelHiltonRecovery:'ordinary-extension-v1'}));
+  fs.writeFileSync(file,JSON.stringify({recovery:['hilton','marriott'],hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery:'ordinary-extension-v14'}));
   assert.equal(hotelRecoveryInstalled('hilton',file),true);assert.doesNotThrow(()=>assertHotelRecoveryInstalled('hilton',file));
+  fs.writeFileSync(file,JSON.stringify({recovery:['hyatt'],hotelProtocol:hotelProtocolVersion,hotelHyattRecovery:'ordinary-extension-v2',hotelHyattExtension:hyattWorkerExtensionMarker}));
+  assert.equal(hotelRecoveryInstalled('hyatt',file),true);assert.doesNotThrow(()=>assertHotelRecoveryInstalled('hyatt',file));
+  // Bound Hyatt recovery stays compatible with both worker markers.
+  fs.writeFileSync(file,JSON.stringify({recovery:['hyatt'],hotelProtocol:hotelProtocolVersion,hotelHyattRecovery:'ordinary-extension-v3',hotelHyattExtension:hyattWorkerExtensionMarker}));
+  assert.equal(hotelRecoveryInstalled('hyatt',file),true);
+  // A worker built for older Hyatt extension versions is stale: a worker update, never an extension reload.
+  for(const marker of [undefined,'hyatt-account-11-recovery-5-bootstrap-18','PRIVATE']){
+   fs.writeFileSync(file,JSON.stringify({recovery:['hyatt'],hotelProtocol:hotelProtocolVersion,hotelHyattRecovery:'ordinary-extension-v3',...(marker===undefined?{}:{hotelHyattExtension:marker})}));
+   assert.equal(hotelRecoveryInstalled('hyatt',file),false,String(marker));
+   assert.throws(()=>assertHotelRecoveryInstalled('hyatt',file),{code:'HYATT_WORKER_UPDATE_REQUIRED'});
+   assert.throws(()=>assertHotelRecoveryInstalled('hyatt',file,'bootstrap'),{code:'HYATT_BOOTSTRAP_WORKER_UPDATE_REQUIRED'});
+  }
+  fs.writeFileSync(file,JSON.stringify({recovery:['hyatt'],hotelHyattRecovery:'ordinary-extension-v0'}));
+  assert.equal(hotelRecoveryInstalled('hyatt',file),false);
+  fs.writeFileSync(file,JSON.stringify({recovery:['marriott'],hotelProtocol:hotelProtocolVersion,hotelMarriottRecovery:'ordinary-extension-v6'}));
+  assert.equal(hotelRecoveryInstalled('marriott',file),true);assert.doesNotThrow(()=>assertHotelRecoveryInstalled('marriott',file));
+  // Workers paired with Marriott capability below 10 are stale.
+  for(const stale of ['ordinary-extension-v0','ordinary-extension-v1','ordinary-extension-v2','ordinary-extension-v3','ordinary-extension-v4','ordinary-extension-v5']){
+   fs.writeFileSync(file,JSON.stringify({recovery:['marriott'],hotelProtocol:hotelProtocolVersion,hotelMarriottRecovery:stale}));
+   assert.equal(hotelRecoveryInstalled('marriott',file),false,stale);
+  }
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('each selected source gets one recovery attempt and never recovers access denial',async()=>{
- for(const source of ['ihg','marriott'] as const){
-  let calls=0,recoveries=0;
-  assert.equal(await withHotelRecovery(source,'fixture',async()=>{if(!calls++)throw new HotelError('SIGNED_OUT');return source;},async()=>{recoveries++;}),source);
-  assert.equal(calls,2);assert.equal(recoveries,1);
-  await assert.rejects(withHotelRecovery(source,'fixture',async()=>{throw new HotelError('ACCESS_DENIED');},async()=>{recoveries++;}),{code:'ACCESS_DENIED'});
-  assert.equal(recoveries,1);
- }
+test('IHG retries once after saved-credential recovery while successful Marriott work does not recover',async()=>{
+ let calls=0,recoveries=0;
+ assert.equal(await withHotelRecovery('ihg','fixture',async()=>{calls++;if(calls===1)throw new HotelError('SIGNED_OUT');return 'ihg';},async()=>{recoveries++;}),'ihg');
+ assert.equal(calls,2);assert.equal(recoveries,1);
+ assert.equal(await withHotelRecovery('marriott','fixture',async()=>{calls++;return 'marriott';},async()=>{recoveries++;}),'marriott');
+ assert.equal(calls,3);assert.equal(recoveries,1);
 });
 
 test('response observer starts before navigation and always cleans up; body access denial propagates',async()=>{

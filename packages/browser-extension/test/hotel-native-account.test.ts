@@ -19,6 +19,7 @@ const accountSource=vm.runInContext('module.exports.hiltonNativeAccount.toString
 
 const origin='https://www.hilton.com';
 const endpoint=origin+'/graphql/customer?appName=dx_auth2_app&operationName=guest';
+const guestsEndpoint=origin+'/graphql/customer?appName=dx_guests_app&operationName=guest';
 const searchEndpoint=origin+'/graphql/customer?appName=dx_shop_search_app&operationName=guest';
 const searchConfig="__ENV={APP_NAME:'dx_shop_search_app',DX_AUTH_API_CUSTOMER_APP_ID:'PUBLIC_SYNTHETIC_APP_ID',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer',BROWSER_DX_GQL_URI:'https://www.hilton.com/graphql/customer'};";
 const guestId='123456789';
@@ -130,6 +131,10 @@ test('config accepts only the observed same-origin customer endpoint and support
   assert.equal(config(`__ENV.DX_GRAPHQL_CLIENT_URI=${JSON.stringify(uri)};`),'unsupported',String(uri));
  }
  for(const app of ['dx_other_app','DX_AUTH2_APP',null,1,{}])assert.equal(config(`__ENV.APP_NAME=${JSON.stringify(app)};`),'unsupported');
+ assert.equal(config("__ENV.APP_NAME='dx_guests_app';"),'guests');
+ assert.equal(config("__ENV.APP_NAME='dx_guests_app';delete __ENV.DX_AUTH_APP_ID_OHW;__ENV.DX_AUTH_API_CUSTOMER_APP_ID='PUBLIC_GUESTS_APP_ID';"),'guests');
+ for(const setup of ["delete __ENV.DX_AUTH_APP_ID_OHW;","__ENV.DX_AUTH_APP_ID_OHW='';","__ENV.DX_GRAPHQL_CLIENT_URI='https://other.example/graphql/customer';"])
+  assert.equal(config("__ENV.APP_NAME='dx_guests_app';delete __ENV.DX_AUTH_API_CUSTOMER_APP_ID;"+setup),'unsupported');
  for(const appId of [undefined,null,'',0,false])assert.equal(config(`__ENV.DX_AUTH_APP_ID_OHW=${JSON.stringify(appId)};`),'unsupported');
  assert.equal(config('', 'https://unrelated.example'),'unsupported');
 });
@@ -260,15 +265,19 @@ test('hidden successful account read has one exact native request and exports on
 
 test('search selects its exact compiled URL and sends the byte-identical observed auth guest body',async()=>{
  const auth=await inspect({application:'auth'},{state:'authenticated',identity:memberId});
+ const guests=await inspect({application:'guests',pathname:'/en/hilton-honors/guest/my-account/'},{state:'authenticated',identity:memberId});
  const search=await inspect({application:'search',pathname:'/en/locations/usa/florida/miami/'},{state:'authenticated',identity:memberId});
- const authRequest=auth.requests[0]!,searchRequest=search.requests[0]!;
- assert.equal(authRequest.url,endpoint);assert.equal(searchRequest.url,searchEndpoint);
+ const authRequest=auth.requests[0]!,guestsRequest=guests.requests[0]!,searchRequest=search.requests[0]!;
+ assert.equal(authRequest.url,endpoint);assert.equal(guestsRequest.url,guestsEndpoint);assert.equal(searchRequest.url,searchEndpoint);
+ assert.deepEqual(copy({...guestsRequest.options,signal:undefined}),copy({...authRequest.options,signal:undefined}));
  assert.deepEqual(copy({...searchRequest.options,signal:undefined}),copy({...authRequest.options,signal:undefined}));
+ assert.equal(guestsRequest.options.body,authRequest.options.body);
  assert.equal(searchRequest.options.body,authRequest.options.body);
  const body=JSON.parse(searchRequest.options.body as string);
  assert.equal(Buffer.byteLength(body.query),1141);
  assert.equal(createHash('sha256').update(body.query).digest('hex'),'7af7ee96d8e08daefbd6e4d2e55c83074bb50ebd428b599ceaf1a3134704e288');
  assert.equal(search.counts().cookieReads,2);assert.equal(search.counts().readerOpens,1);
+ assert.equal(guests.counts().cookieReads,2);assert.equal(guests.counts().readerOpens,1);
 });
 
 test('search preserves missing-session, identity, account-change and refusal boundaries',async()=>{

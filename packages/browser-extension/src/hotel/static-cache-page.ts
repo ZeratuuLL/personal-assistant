@@ -5,9 +5,9 @@ export interface HotelStaticCachePageResult {state:'ready'|'site-changed'|'timeo
 // replace native fetch or run it in MAIN: isolated Fetch skips service workers.
 // The cache policy prevents a cache miss from falling back to the network.
 // Arguments come only from source-owned constants in HotelTabs, never a request.
-export async function hotelStaticCachePage(urls:readonly string[],origin:string,pageTimeoutMs:number|null):Promise<HotelStaticCachePageResult> {
- const fileLimit=1024*1024,totalLimit=4*fileLimit;
- const scriptMimes=['application/javascript','text/javascript','application/ecmascript','text/ecmascript'];
+export async function hotelStaticCachePage(urls:readonly string[],origin:string,pageTimeoutMs:number|null,limits?:{fileLimit:number;totalLimit:number;fileTimeoutMs:number}):Promise<HotelStaticCachePageResult> {
+ const fileLimit=limits===undefined?1024*1024:8*1024*1024,totalLimit=limits===undefined?4*fileLimit:fileLimit,fileTimeoutMs=limits===undefined?8000:20000;
+ const scriptMimes=['application/javascript','text/javascript','application/ecmascript','text/ecmascript','application/x-javascript'];
  // Navigation still starts at the fixed entry. Pin the settled same-origin
  // document locally; a legitimate initial redirect is not a changed document.
  const initialDocument=document,initialURL=location.href;
@@ -19,12 +19,14 @@ export async function hotelStaticCachePage(urls:readonly string[],origin:string,
  const deadline=pageTimeoutMs===null?Infinity:Date.now()+pageTimeoutMs;
  let total=0;
  try{
+  if(limits!==undefined&&(!limits||typeof limits!=='object'||Array.isArray(limits)||Reflect.ownKeys(limits).length!==3||!['fileLimit','totalLimit','fileTimeoutMs'].every(key=>Object.hasOwn(limits,key))||!Number.isSafeInteger(limits.fileLimit)||limits.fileLimit!==8*1024*1024||!Number.isSafeInteger(limits.totalLimit)||limits.totalLimit!==8*1024*1024||!Number.isSafeInteger(limits.fileTimeoutMs)||limits.fileTimeoutMs!==20000||urls.length!==1))return empty('site-changed');
   if(!correctDocument())return empty('site-changed');
   for(const url of urls){
    if(!correctDocument())return empty('site-changed');
    const remaining=deadline-Date.now();
    if(remaining<=0)return empty('timeout');
    if(total===totalLimit){files.push(failed(url,'too-large'));continue;}
+   const fileDeadline=Math.min(deadline,Date.now()+fileTimeoutMs);
    const controller=new AbortController();
    let reader:ReadableStreamDefaultReader<Uint8Array>|undefined;
    let timer:ReturnType<typeof setTimeout>|undefined;
@@ -35,7 +37,7 @@ export async function hotelStaticCachePage(urls:readonly string[],origin:string,
     // Do not extend the deadline by waiting for a cancellation promise.
     if(reader){try{void reader.cancel().catch(()=>{});}catch{}}
    };
-   const guard=()=>{if(timedOut||Date.now()>=deadline)throw expired;if(!correctDocument())throw changed;};
+   const guard=()=>{if(timedOut||Date.now()>=fileDeadline)throw expired;if(!correctDocument())throw changed;};
    const read=async():Promise<HotelStaticCacheFile>=>{
     let response:Response;
     try{if(new URL(url).origin!==location.origin)throw changed;response=await fetch(url,{cache:'only-if-cached',mode:'same-origin',credentials:'omit',redirect:'error',signal:controller.signal});}
@@ -67,11 +69,11 @@ export async function hotelStaticCachePage(urls:readonly string[],origin:string,
     try{new TextDecoder('utf-8',{fatal:true}).decode(data);}catch{return failed(url,'rejected');}
     const segments:string[]=[];
     for(let start=0;start<data.length;start+=8192)segments.push(String.fromCharCode(...data.subarray(start,start+8192)));
-    guard();total+=bytes;
-    return {url,status:'cached',mime,bytes,body:btoa(segments.join(''))};
+    guard();const body=btoa(segments.join(''));guard();total+=bytes;
+    return {url,status:'cached',mime,bytes,body};
    };
    try{
-    const timeout=new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>{timedOut=true;cancel();reject(expired);},Math.min(8000,remaining));});
+    const timeout=new Promise<never>((_resolve,reject)=>{timer=setTimeout(()=>{timedOut=true;cancel();reject(expired);},Math.max(1,fileDeadline-Date.now()));});
     files.push(await Promise.race([read(),timeout]));
    }catch(error){
     return empty(error===expired?'timeout':'site-changed');

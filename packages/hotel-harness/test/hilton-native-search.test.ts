@@ -4,12 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash,generateKeyPairSync} from 'node:crypto';
-import {searchHiltonOrdinary} from '../src/hilton-native-search.js';
+import {hiltonPriceFailureStep,hiltonResult,searchHiltonOrdinary} from '../src/hilton-native-search.js';
+import {renderHotels} from '../src/search.js';
 import {Sessions} from '../src/session.js';
 import {HotelError} from '../src/errors.js';
 import {hotelConnectionRoot,type HotelBrowserBinding} from '../src/browser-connection.js';
 import {extensionId,type Connection} from '../../browser-extension/src/install.js';
 import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-extension/src/hotel/host.js';
+import type {HotelAccountRequest,HotelAccountResult} from '../../browser-extension/src/hotel/protocol.js';
 import {priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult} from '../../browser-extension/src/hotel/price-protocol.js';
 import type {HiltonNativePriceQuote} from '../../browser-extension/src/hotel/native-prices-types.js';
 import type {HotelQuery,SearchCriteria} from '../src/types.js';
@@ -60,10 +62,10 @@ function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):
   hotels:[],catalogCount:0,plannedHotels:0,requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
  assert.equal(priceResultMatchesRequest(result,request),true,'the refusal fixture must reach the service status mapping');return result;
 }
-function hostDouble(behavior:{search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
- const events:string[]=[],requests:HiltonPriceRequest[]=[],connections:Pick<Connection,'port'|'token'|'extensionId'>[]=[],signals:AbortSignal[]=[];
+function hostDouble(behavior:{check?:(request:HotelAccountRequest,signal:AbortSignal)=>Promise<HotelAccountResult>|HotelAccountResult;search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
+ const events:string[]=[],requests:HiltonPriceRequest[]=[],checks:HotelAccountRequest[]=[],connections:Pick<Connection,'port'|'token'|'extensionId'>[]=[],signals:AbortSignal[]=[];
  const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},cacheAssets:async()=>{throw Error("Must not read static cache");},recover:async()=>{throw Error("Fixture must not submit a credential");},
-  async run(){assert.fail('The price service must not issue a separate account action through the injected host');},
+  async run(request,signal){events.push('check');checks.push(structuredClone(request));signals.push(signal);assert.equal(request.action,'check');const result=await (behavior.check?behavior.check(request,signal):{status:'signed-out'} as HotelAccountResult);return result.loginObservation?result:{...result,loginObservation:{version:1,rows:[],truncated:false}};},
   async observe(){assert.fail('The native service must not return to the form observer');},
   async discover(){assert.fail('The price service uses the fixed search request');},
   async wait(signal){events.push('wait');signals.push(signal);await behavior.wait?.();},
@@ -71,7 +73,7 @@ function hostDouble(behavior:{search?:(request:HiltonPriceRequest,signal:AbortSi
   async close(){events.push('close');await behavior.close?.();},
  };
  const hostFactory:typeof createHotelHost=async connection=>{events.push('host');connections.push(structuredClone(connection));return host;};
- return {hostFactory,events,requests,connections,signals};
+ return {hostFactory,events,requests,checks,connections,signals};
 }
 const search=(f:Fixture,host:ReturnType<typeof hostDouble>,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal}={},q=query,recover:()=>Promise<void>=async()=>{assert.fail('Unexpected credential recovery');})=>searchHiltonOrdinary(q,criteria,{sessions:f.sessions,hostFactory:host.hostFactory,recover});
 const denied=(promise:Promise<unknown>,code:HotelError['code'])=>assert.rejects(promise,error=>error instanceof HotelError&&error.code===code);
@@ -147,6 +149,21 @@ test('provider refusals close the host and retain their distinct errors without 
  }
 });
 
+test('catalog network progress survives only as a closed diagnostic step',()=>{
+ for(const catalogProgress of ['fetch-sent','response-received'] as const){
+  const raw={...refusal({source:'hilton',profile:'fixture',action:'search-prices-v1',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null},'network-error'),phase:'catalog' as const,catalogProgress};
+  assert.equal(hiltonPriceFailureStep(raw),`hilton-catalog-${catalogProgress}`);
+ }
+});
+
+test('catalog failures survive only as a closed diagnostic step',()=>{
+ const req:HiltonPriceRequest={source:'hilton',profile:'fixture',action:'search-prices-v1',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
+ const raw={...refusal(req,'site-changed'),phase:'catalog' as const,catalogFailure:'environment-contract' as const};
+ assert.equal(hiltonPriceFailureStep(raw),'hilton-catalog-environment-contract');
+ const continuity={...raw,catalogProgress:'fetch-sent' as const,catalogFailure:'continuity-late-pending' as const,catalogLanding:'same-route-new-document' as const};
+ assert.equal(hiltonPriceFailureStep(continuity),'hilton-catalog-fetch-sent-continuity-late-pending-landing-same-route-new-document');
+});
+
 test('malformed host results fail after close with no cache or binding mutation',options,async t=>{
  const f=fixture(t),before=fs.readFileSync(f.bindingFile,'utf8');
  const edits:((raw:any)=>void)[]=[raw=>{raw.proof.identityDigest='f'.repeat(64);},raw=>{raw.query.checkOut='2099-11-27';},raw=>{raw.hotels[0].prices.quotes[0].cash.currency='EUR';},raw=>{raw.requestCount++;},raw=>{raw.privatePayload='PRIVATE_SYNTHETIC_RESPONSE';},raw=>{delete raw.accountStage;}];
@@ -177,29 +194,33 @@ test('uncertain mandatory fees stay budget-unverified on fresh and cached servic
  const second=await search(f,host,{budgets:{cash:{min:1000}}});assert.equal(second.cached,true);assert.equal(host.requests.length,1);assert.equal(second.scan?.budgetUnverifiedOffers,2);assert.ok(second.hotels[0]!.offers!.every(offer=>offer.eligibility==='budget-unverified'));
 });
 
-test('validated missing session releases host and profile lock, recovers once and repeats the full request fresh',options,async t=>{
+test('positive signed-out session releases host and profile lock, recovers once and repeats the full request fresh',options,async t=>{
  const f=fixture(t);let recovered=0;
- const host=hostDouble({search:request=>recovered?successful(request):({...refusal(request,'timeout'),phase:'initial-account',accountStage:'native-session-missing'})});
+ const host=hostDouble({search:request=>recovered?successful(request):({...refusal(request,'signed-out'),phase:'initial-account'})});
  const criteria={name:'Synthetic',brand:'Hampton',scanLimit:2,limit:1,budgets:{cash:{max:400}}};
  const output=await search(f,host,criteria,query,async()=>{
-  assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);
+  assert.deepEqual(host.events,['host','wait','search','check','close']);assert.deepEqual(f.cacheFiles(),[]);
   await f.sessions.locked('hilton',query.profile,async()=>{recovered++;});
   // A newly written valid cache cannot replace the required fresh original call.
   const cached=hostDouble();await search(f,cached,criteria);
  });
  assert.equal(recovered,1);assert.equal(output.cached,false);assert.equal(host.requests.length,2);
- assert.deepEqual(host.requests[1],host.requests[0]);assert.deepEqual(host.events,['host','wait','search','close','host','wait','search','close']);
+ assert.deepEqual(host.requests[1],host.requests[0]);assert.equal(host.checks.length,1);assert.deepEqual(host.events,['host','wait','search','check','close','host','wait','search','close']);
  for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(output).includes(secret),false);
 });
 
-test('a second signed-out or missing result fails after one recovery and no further attempt',options,async t=>{
+test('a second signed-out result fails after one recovery and no further attempt',options,async t=>{
  const f=fixture(t);
- for(const status of ['signed-out','timeout'] as const){
-  let recoveries=0;
-  const host=hostDouble({search:request=>status==='signed-out'?refusal(request,status):({...refusal(request,status),phase:'final-account',accountStage:'native-session-missing'})});
-  await denied(search(f,host,{},query,async()=>{recoveries++;}),'RECOVERY_FAILED');
-  assert.equal(recoveries,1);assert.equal(host.requests.length,2);assert.deepEqual(f.cacheFiles(),[]);
- }
+ let recoveries=0;
+ const host=hostDouble({search:request=>refusal(request,'signed-out')});
+ await denied(search(f,host,{},query,async()=>{recoveries++;}),'RECOVERY_FAILED');
+ assert.equal(recoveries,1);assert.equal(host.requests.length,2);assert.equal(host.checks.length,1);assert.deepEqual(f.cacheFiles(),[]);
+});
+
+test('unobservable native metadata never authorizes preflight, credentials or human fallback',options,async t=>{
+ const f=fixture(t),host=hostDouble({search:request=>({...refusal(request,'timeout'),phase:'initial-account',accountStage:'native-session-missing'})});let recoveries=0;
+ await denied(search(f,host,{},query,async()=>{recoveries++;}),'NETWORK_ERROR');
+ assert.equal(recoveries,0);assert.equal(host.checks.length,0);assert.equal(host.requests.length,1);assert.deepEqual(f.cacheFiles(),[]);
 });
 
 test('changed connection or binding after recovery is PROFILE_MISMATCH before any resumed host',options,async t=>{
@@ -230,6 +251,14 @@ test('general error codes and contradictory failures never create recovery conte
  assert.equal(recoveries,0);
 });
 
+test('staged identifier and password pages stop before preflight or credential recovery',options,async t=>{
+ for(const accountStage of ['sdk-missing-stable-identifier-form','sdk-missing-stable-password-form'] as const)await t.test(accountStage,async child=>{
+  const f=fixture(child),host=hostDouble({search:request=>({...refusal(request,'signed-out'),phase:'initial-account',accountStage})});let recoveries=0;
+  await denied(search(f,host,{},query,async()=>{recoveries++;}),'CREDENTIAL_RECOVERY_UNAVAILABLE');
+  assert.equal(recoveries,0);assert.equal(host.checks.length,0);assert.deepEqual(host.events,['host','wait','search','close']);
+ });
+});
+
 test('helper failure and cancellation do not resume search, and context stays out of errors',options,async t=>{
  const f=fixture(t),host=hostDouble({search:request=>refusal(request,'signed-out')});
  await denied(search(f,host,{},query,async()=>{throw new HotelError('CREDENTIAL_REJECTED');}),'CREDENTIAL_REJECTED');assert.equal(host.requests.length,1);
@@ -241,14 +270,14 @@ test('recovery failure retains its finite entry stage without exporting private 
  const f=fixture(t);
  for(const recoveryStep of [undefined,'hilton-recovery-response']){
   let attempts=0;
-  const host=hostDouble({search:request=>({...refusal(request,'timeout'),phase:'initial-account',accountStage:'native-session-missing'})});
+  const host=hostDouble({search:request=>({...refusal(request,'signed-out'),phase:'initial-account'})});
   await assert.rejects(search(f,host,{},query,async()=>{attempts++;throw new HotelError('CREDENTIAL_ACCESS_DENIED',recoveryStep);}),error=>{
    assert.ok(error instanceof HotelError);assert.equal(error.code,'CREDENTIAL_ACCESS_DENIED');
-   assert.equal(error.step,recoveryStep??'hilton-initial-account-native-session-missing');
+   assert.equal(error.step,recoveryStep??'hilton-initial-account');
    for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(error).includes(secret),false);
    return true;
   });
-  assert.equal(attempts,1);assert.deepEqual(host.events,['host','wait','search','close']);assert.equal(host.requests.length,1);assert.deepEqual(f.cacheFiles(),[]);
+  assert.equal(attempts,1);assert.deepEqual(host.events,['host','wait','search','check','close']);assert.equal(host.requests.length,1);assert.deepEqual(f.cacheFiles(),[]);
  }
 });
 
@@ -257,6 +286,107 @@ test('the resumed request preserves its original query and filters across caller
  const host=hostDouble({search:request=>recovered?successful(request):refusal(request,'signed-out')});
  const result=await search(f,host,criteria,q,async()=>{recovered=true;q.destination='Changed';q.occupancy[0]!.adults=4;criteria.name='Changed';criteria.budgets.cash.max=1;});
  assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.equal(result.scan?.eligibleHotels,1);
+});
+
+function authenticatedCheck(request:HotelAccountRequest):HotelAccountResult {
+ assert.equal(request.action,'check');
+ return {status:'authenticated',proof:structuredClone(request.expected),confirmation:null};
+}
+test('session preflight reuses the held host and lock, skips credentials, and resumes the original search past a new cache',options,async t=>{
+ const f=fixture(t),prior=fs.readFileSync(f.bindingFile,'utf8'),q=structuredClone(query),criteria={name:'Synthetic',scanLimit:2,budgets:{cash:{max:400}}};
+ let searches=0,closed=0,recoveries=0;
+ const host=hostDouble({
+  search(request){return ++searches===1?{...refusal(request,'signed-out'),phase:'initial-account'}:successful(request);},
+  async check(request){
+   assert.deepEqual(host.events,['host','wait','search','check']);
+   await denied(f.sessions.locked('hilton',query.profile,async()=>{}),'PROFILE_BUSY');
+   assert.deepEqual(request,{source:'hilton',profile:query.profile,action:'check',expected:{salt:f.binding.salt,identityDigest:f.binding.identityDigest}});
+   q.destination='Changed';q.occupancy[0]!.adults=4;criteria.name='Changed';criteria.budgets.cash.max=1;
+   return authenticatedCheck(request);
+  },
+  close(){
+   closed++;
+   if(closed===1){
+    assert.deepEqual(f.cacheFiles(),[]);
+    // Simulate a concurrent valid cache publication after the initial failure.
+    const request=host.requests[0]!,key=createHash('sha256').update(JSON.stringify([5,JSON.stringify(f.binding),request])).digest('hex');
+    fs.mkdirSync(f.cacheDirectory,{recursive:true,mode:0o700});writeJSON(path.join(f.cacheDirectory,key+'.json'),successful(request));
+   }
+  },
+ });
+ const output=await search(f,host,criteria,q,async()=>{recoveries++;throw new HotelError('CREDENTIAL_ACCESS_DENIED');});
+ assert.equal(recoveries,0);assert.equal(closed,2);assert.equal(output.cached,false);assert.equal(output.query.destination,query.destination);assert.equal(output.scan?.eligibleHotels,1);
+ assert.deepEqual(host.requests[1],host.requests[0]);assert.equal(host.checks.length,1);assert.deepEqual(host.connections,[f.connection,f.connection]);
+ assert.deepEqual(host.events,['host','wait','search','check','close','host','wait','search','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+ for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(output).includes(secret),false);
+});
+
+test('a reused session lost before fresh prices reports session unavailable without recovery or another preflight',options,async t=>{
+  const f=fixture(t);let recoveries=0;
+  const host=hostDouble({search:request=>refusal(request,'signed-out'),check:authenticatedCheck});
+  await assert.rejects(search(f,host,{},query,async()=>{recoveries++;}),error=>{
+   assert.ok(error instanceof HotelError);assert.equal(error.code,'HOTEL_SESSION_UNAVAILABLE');assert.equal(error.step,'hilton-session-reuse-lost');
+   for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(error).includes(secret),false);
+   return true;
+  });
+  assert.equal(recoveries,0);assert.equal(host.requests.length,2);assert.equal(host.checks.length,1);assert.equal(host.events.filter(event=>event==='close').length,2);assert.deepEqual(f.cacheFiles(),[]);
+});
+
+test('preflight terminal failures and malformed authentication never reach credentials or fresh prices',options,async t=>{
+ const cases:[string,(request:HotelAccountRequest)=>HotelAccountResult,HotelError['code']][]=[
+  ['timeout',()=>({status:'timeout'}),'LOGIN_TIMEOUT'],
+  ['timeout with missing stage',()=>({status:'timeout',stage:'native-session-missing'}),'LOGIN_TIMEOUT'],
+  ['unknown page',()=>({status:'site-changed',stage:'sdk-missing'}),'SESSION_UNKNOWN'],
+  ['identity mismatch',()=>({status:'identity-mismatch'}),'IDENTITY_MISMATCH'],
+  ['access refusal',()=>({status:'access-denied'}),'ACCESS_DENIED'],
+  ['network failure',()=>({status:'network-error'}),'NETWORK_ERROR'],
+  ['cancelled',()=>({status:'cancelled'}),'LOGIN_CANCELLED'],
+  ['cleanup failure',()=>({status:'cleanup-failed'}),'HOTEL_CLEANUP_FAILED'],
+  ['browser missing',()=>({status:'browser-required'}),'HOTEL_BROWSER_CONNECTION_REQUIRED'],
+  ['permission missing',()=>({status:'permission-required'}),'HOTEL_BROWSER_PERMISSION_REQUIRED'],
+  ['wrong proof',request=>({...authenticatedCheck(request),proof:{salt:'d'.repeat(64),identityDigest:'f'.repeat(64)}}),'UNEXPECTED_RESPONSE'],
+  ['attach confirmation',request=>({...authenticatedCheck(request),confirmation:'d'.repeat(64)}),'UNEXPECTED_RESPONSE'],
+  ['extra payload',request=>({...authenticatedCheck(request),privatePayload:'synthetic'} as unknown as HotelAccountResult),'UNEXPECTED_RESPONSE'],
+  ['missing proof',()=>({status:'authenticated',confirmation:null} as HotelAccountResult),'UNEXPECTED_RESPONSE'],
+ ];
+ for(const [name,check,code] of cases)await t.test(name,async child=>{
+  const f=fixture(child),prior=fs.readFileSync(f.bindingFile,'utf8'),host=hostDouble({search:request=>refusal(request,'signed-out'),check});let recoveries=0;
+  await denied(search(f,host,{},query,async()=>{recoveries++;}),code);
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['host','wait','search','check','close']);assert.deepEqual(f.cacheFiles(),[]);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+ });
+});
+
+test('preflight continuity and cancellation are enforced on both sides of the held-host check',options,async t=>{
+ for(const phase of ['before','after'] as const)for(const change of ['binding','connection','removed','cancel'] as const)await t.test(phase+' '+change,async child=>{
+  const f=fixture(child),controller=new AbortController();let recoveries=0;
+  const mutate=()=>{
+   if(change==='binding')writeJSON(f.bindingFile,{...f.binding,establishedAt:2});
+   else if(change==='connection')writeJSON(path.join(f.bridge,'connection.json'),{...f.connection,port:32124});
+   else if(change==='removed')fs.rmSync(f.bindingFile);
+   else controller.abort();
+  };
+  const host=hostDouble({search(request){if(phase==='before')mutate();return refusal(request,'signed-out');},check(request){if(phase==='after')mutate();return authenticatedCheck(request);}});
+  await denied(search(f,host,{signal:controller.signal},query,async()=>{recoveries++;}),change==='cancel'?'LOGIN_CANCELLED':'PROFILE_MISMATCH');
+  assert.equal(recoveries,0);assert.equal(host.requests.length,1);assert.equal(host.checks.length,phase==='before'?0:1);assert.equal(host.events.at(-1),'close');assert.deepEqual(f.cacheFiles(),[]);
+ });
+});
+
+test('preflight throws and close failures are terminal on both reused and still-missing paths',options,async t=>{
+ for(const path of ['check-throw','reused-close','missing-close'] as const)await t.test(path,async child=>{
+  const f=fixture(child);let recoveries=0;
+  const host=hostDouble({search:request=>refusal(request,'signed-out'),check(request){if(path==='check-throw')throw new HotelHostError('timeout');return path==='reused-close'?authenticatedCheck(request):{status:'signed-out'};},close(){if(path!=='check-throw')throw new HotelHostError('cleanup-failed');}});
+  await denied(search(f,host,{},query,async()=>{recoveries++;}),path==='check-throw'?'LOGIN_TIMEOUT':'HOTEL_CLEANUP_FAILED');
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['host','wait','search','check','close']);assert.deepEqual(f.cacheFiles(),[]);
+ });
+});
+
+test('context changes and cancellation during close prevent reused continuation and missing-session credential handoff',options,async t=>{
+ for(const reused of [true,false])for(const cancel of [true,false])await t.test((reused?'reused':'missing')+(cancel?' cancelled':' context changed'),async child=>{
+  const f=fixture(child),controller=new AbortController();let recoveries=0;
+  const host=hostDouble({search:request=>refusal(request,'signed-out'),check:request=>reused?authenticatedCheck(request):{status:'signed-out'},async close(){await Promise.resolve();if(cancel)controller.abort();else writeJSON(f.bindingFile,{...f.binding,establishedAt:2});}});
+  await denied(search(f,host,{signal:controller.signal},query,async()=>{recoveries++;}),cancel?'LOGIN_CANCELLED':'PROFILE_MISMATCH');
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['host','wait','search','check','close']);assert.deepEqual(f.cacheFiles(),[]);
+ });
 });
 
 test('optional mixed failure is cached with exact payment scope and useful component error prose',options,async t=>{
@@ -310,8 +440,8 @@ test('bounded selection and cancellation evidence persists only in the normal va
  const cacheHost=hostDouble(),cached=await search(f,cacheHost,{},q);assert.equal(cached.cached,true);assert.deepEqual(cacheHost.events,[]);assert.deepEqual(cached.paymentCoverage,first.paymentCoverage);assert.doesNotMatch(JSON.stringify(cached),/validationEvidence|CHANGED|selectedRefundable/);
 });
 
-test('revision-1 and revision-2 native captures cannot bypass the per-room allocation guarantee',options,async t=>{
- for(const revision of [1,2]){
+test('revision-1 to revision-4 native captures cannot bypass the per-room allocation guarantee or room and cancellation fallbacks',options,async t=>{
+ for(const revision of [1,2,3,4]){
  const f=fixture(t),first=hostDouble();await search(f,first);
  const currentFile=f.cacheFiles()[0]!,saved=fs.readFileSync(currentFile,'utf8');
  // Previously shipped native captures lack the current allocation guarantee.
@@ -324,4 +454,16 @@ test('revision-1 and revision-2 native captures cannot bypass the per-room alloc
  assert.equal(f.cacheFiles().length,2);const cachedHost=hostDouble();
  assert.equal((await search(f,cachedHost)).cached,true);assert.deepEqual(cachedHost.events,[]);
  }
+});
+
+test('per-hotel payment lines expose a missing strategy beside an available payment, and aggregate detail names its hotel',()=>{
+ const request:HiltonPriceRequest={source:'hilton',profile:query.profile,action:'search-prices-v1',expected:{salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:structuredClone(query.occupancy),currency:query.currency,payments:['cash']},scanLimit:3,name:null,brand:null};
+ const raw=successful(request),prices=raw.hotels[0]!.prices;
+ prices.quotes=prices.quotes.filter(quote=>quote.strategy==='cash-nonrefundable');prices.coverage[0]!.status='unavailable';prices.status='partial';raw.status='partial';
+ const result=hiltonResult(query,raw,{});
+ assert.equal(result.paymentCoverage!.cash.status,'available');assert.match(result.paymentCoverage!.cash.detail!,/^Synthetic Hilton: /);
+ assert.equal(result.hotels[0]!.offers!.length,1,'no refundable offer is synthesized');
+ const text=renderHotels(result,{});
+ assert.match(text,/\n  Payments for this hotel: cash available \(.*cash-refundable: none in examined room types; cash-nonrefundable: quoted/);
+ assert.doesNotMatch(text,/checked-unavailable/);
 });

@@ -35,7 +35,9 @@ export interface HiltonNativePriceQuote {
  occupancy:{adults:number;childAges:number[]}[];
  scope:'all_rooms_stay';
  rooms:HiltonNativePriceRoom[];
- cash:{currency:string;totalMinor:number;totalMajor:number;currencyExponent:number;taxes:number|null;serviceCharges:number|null;mandatoryFees:'verified'|'unverified';serviceChargeDetails:{description:string;amount:number}[]};
+ cash:{currency:string;totalMinor:number;totalMajor:number;currencyExponent:number;taxes:number|null;serviceCharges:number|null;mandatoryFees:'verified'|'unverified';serviceChargeDetails:{description:string;amount:number}[];
+  /** Present only when every selected rate plan explicitly flags service charges and taxes as included. Absent means unverified, never excluded. */
+  serviceChargesIncluded?:'included'};
  points:number;
  cancellation:{refundable:boolean|null;descriptions:string[]};
  mixed?:{mechanism:'hilton-points-and-money';splitCoverage:'one-of-multiple';roomAllocations:('points-and-money'|'cash')[]};
@@ -115,7 +117,7 @@ export function validHiltonNativePriceResult(value:unknown,expected?:HiltonNativ
    if(!object(r)||!o||!exact(r,['roomTypeCode','roomTypeName','ratePlanCode','ratePlanName','adults','childAges'])||!code(r.roomTypeCode)||!code(r.ratePlanCode)||!text(r.roomTypeName,180)||!text(r.ratePlanName,180)||r.adults!==o.adults||JSON.stringify(r.childAges)!==JSON.stringify(o.childAges))return false;
   }
   const c=q.cash;
-  if(!object(c)||!exact(c,['currency','totalMinor','totalMajor','currencyExponent','taxes','serviceCharges','mandatoryFees','serviceChargeDetails'])||typeof c.currency!=='string'||!/^[A-Z]{3}$/.test(c.currency)||!integer(c.currencyExponent,0,4)||!integer(c.totalMinor,0)||!amount(c.totalMajor)||Math.abs(c.totalMajor*10**c.currencyExponent-c.totalMinor)>1.000001||!(c.taxes===null||amount(c.taxes))||!(c.serviceCharges===null||amount(c.serviceCharges))||!['verified','unverified'].includes(String(c.mandatoryFees))||!Array.isArray(c.serviceChargeDetails)||c.serviceChargeDetails.length>40||!c.serviceChargeDetails.every(d=>object(d)&&exact(d,['description','amount'])&&text(d.description,512)&&amount(d.amount)))return false;
+  if(!object(c)||!exact(c,['currency','totalMinor','totalMajor','currencyExponent','taxes','serviceCharges','mandatoryFees','serviceChargeDetails'],['serviceChargesIncluded'])||Object.hasOwn(c,'serviceChargesIncluded')&&c.serviceChargesIncluded!=='included'||typeof c.currency!=='string'||!/^[A-Z]{3}$/.test(c.currency)||!integer(c.currencyExponent,0,4)||!integer(c.totalMinor,0)||!amount(c.totalMajor)||Math.abs(c.totalMajor*10**c.currencyExponent-c.totalMinor)>1.000001||!(c.taxes===null||amount(c.taxes))||!(c.serviceCharges===null||amount(c.serviceCharges))||!['verified','unverified'].includes(String(c.mandatoryFees))||!Array.isArray(c.serviceChargeDetails)||c.serviceChargeDetails.length>40||!c.serviceChargeDetails.every(d=>object(d)&&exact(d,['description','amount'])&&text(d.description,512)&&amount(d.amount)))return false;
   try{if(new Intl.NumberFormat('en',{style:'currency',currency:c.currency}).resolvedOptions().maximumFractionDigits!==c.currencyExponent)return false;}catch{return false;}
   if(!integer(q.points,0)||q.payment==='cash'&&q.points!==0||q.payment==='points'&&q.points===0||q.payment==='cash_points'&&(q.points===0||c.totalMinor===0))return false;
   const cancel=q.cancellation;

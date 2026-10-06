@@ -51,11 +51,11 @@ function fixture(html=input+catalog()){
  const context=dom.getInternalVMContext();
  const fn=vm.runInContext('('+serialized+')',context) as typeof marriottDestinationPage;
  return {w,events,setTargets,dispatches,elapsed:()=>now-1000,nativeValue:(element:Element)=>value.get!.call(element),
-  run:async(destination='Miami',operationDeadline=45000)=>{
+  run:async(destination='Miami',operationDeadline=45000,maxClicks=0)=>{
    try{
     const result=JSON.parse(JSON.stringify(await fn(destination,w.location.href,operationDeadline))) as MarriottDestinationPageResult;
     assert.ok(validMarriottDestinationPageResult(result));
-    assert.equal(events.click,0);assert.equal(events.submit,0);assert.ok(events.set<=1);assert.ok(events.focus<=2);assert.ok(events.input<=1);assert.equal(events.change,0);
+    assert.ok(events.click<=maxClicks);assert.equal(events.submit,0);assert.ok(events.set<=1);assert.ok(events.focus<=2);assert.ok(events.input<=1);assert.equal(events.change,0);
     assert.ok(dispatches.filter(event=>event.type==='input').length<=1);assert.equal(dispatches.filter(event=>event.type==='change').length,0);
     if(result.evidence)assert.ok(validMarriottDestinationEvidence(result.evidence));return result;
    }finally{closed=true;dom.window.close();}
@@ -122,7 +122,7 @@ test('private, footer, history, recent and saved containers/options export no pr
  }
 });
 test('exactly one visible enabled public input is needed and private preexisting values stay untouched',async()=>{
- for(const html of [input+input+catalog(),'<footer>'+input+'</footer>'+catalog(),'<form>'+input+'<input type="password"></form>'+catalog(),input.replace('type="text"','type="email"')+catalog(),input.replace('type="text"','type="password"')+catalog(),input.replace('type="text"','type="hidden"')+catalog(),'<fieldset disabled>'+input+'</fieldset>'+catalog(),input.replace('type="text"','readonly type="text"')+catalog(),'<div hidden>'+input+'</div>'+catalog(),'<div style="display:none">'+input+'</div>'+catalog()]){
+ for(const html of [input+input+catalog(),'<footer>'+input+'</footer>'+catalog(),'<form>'+input+'<input type="password"></form>'+catalog(),input.replace('type="text"','type="email"')+catalog(),input.replace('type="text"','type="password"')+catalog(),input.replace('type="text"','type="hidden"')+catalog(),'<fieldset disabled>'+input+'</fieldset>'+catalog(),'<div hidden>'+input+'</div>'+catalog(),'<div style="display:none">'+input+'</div>'+catalog()]){
   const f=fixture(html);assert.equal((await f.run()).outcome,'site-changed');assert.equal(f.events.set,0);assert.equal(f.events.focus,0);
  }
 });
@@ -187,8 +187,9 @@ test('genuine account, form, history, footer and oversize metadata exclusions re
  }
 });
 test('readiness, focus, native setter and event failures expose finite stages without raw errors',async()=>{
- for(const [html,reason] of [['<main></main>','input-missing'],[input+input+catalog(),'input-ambiguous'],['<main hidden>'+input+'</main>'+catalog(),'input-hidden'],[input.replace('type="text"','disabled type="text"')+catalog(),'input-disabled']]){
-  const result=await fixture(html).run();assert.deepEqual(result.diagnostic,{stage:'input-readiness',reason});
+ for(const [html,reason] of [['<main></main>','input-missing'],[input+input+catalog(),'input-ambiguous'],['<main hidden>'+input+'</main>'+catalog(),'input-hidden'],[input.replace('type="text"','disabled type="text"')+catalog(),'input-disabled'],[input.replace('type="text"','readonly type="text"')+catalog(),'input-readonly'],[input.replace('type="text"','aria-disabled="true" type="text"')+catalog(),'input-aria-disabled'],[input.replace('type="text"','disabled readonly aria-disabled="true" type="text"')+catalog(),'input-disabled']]){
+  const f=fixture(html),result=await f.run('Miami',45000,reason==='input-readonly'?1:0);assert.deepEqual(result.diagnostic,{stage:reason==='input-readonly'?'opener-click':'input-readiness',reason});
+  if(String(reason).startsWith('input-'))assert.deepEqual(f.events,{input:0,change:0,focus:0,set:0,click:reason==='input-readonly'?1:0,submit:0});
  }
  for(const stage of ['focus','fill','input-event'] as const){
   const f=fixture(),field=f.w.document.querySelector('input')!;
@@ -200,6 +201,56 @@ test('readiness, focus, native setter and event failures expose finite stages wi
  }
  const missing=fixture();Object.defineProperty(missing.w.HTMLInputElement.prototype,'value',{get(){throw Error('No value reads');},set:undefined});
  assert.deepEqual((await missing.run()).diagnostic,{stage:'fill',reason:'setter-unavailable'});
+});
+test('observe mode clicks one unique public readonly destination opener before normal acquisition',async()=>{
+ const f=fixture(input.replace('type="text"','readonly type="text"')+catalog()),opener=f.w.document.querySelector('input')!;
+ opener.addEventListener('click',()=>{opener.outerHTML=input;});
+ const result=await f.run('Miami',45000,1);assert.equal(result.outcome,'catalog');assert.deepEqual(f.events,{input:1,change:0,focus:1,set:1,click:1,submit:0});
+});
+test('observe mode acquires only the exact enabled chooser field exposed by the readonly opener',async()=>{
+ const readonly=input.replace('type="text"','readonly type="text"'),chooser='<input id="Dropdown-downshift-0-input" type="text" name="input-text-Destination " aria-controls="locations">';
+ const f=fixture(readonly+catalog()),opener=f.w.document.querySelector('input')!;
+ opener.addEventListener('click',()=>f.w.document.body.insertAdjacentHTML('afterbegin',chooser));
+ const result=await f.run('Miami',45000,1);assert.equal(result.outcome,'catalog');assert.equal(f.setTargets.length,1);assert.equal(f.setTargets[0]!.getAttribute('name'),'input-text-Destination ');assert.equal(f.nativeValue(opener),'');
+ assert.deepEqual(f.events,{input:1,change:0,focus:1,set:1,click:1,submit:0});
+});
+test('an exact chooser focus remount is reacquired before the only fill',async()=>{
+ const readonly=input.replace('type="text"','readonly type="text"'),chooser='<input type="text" name="input-text-Destination " aria-controls="locations">';
+ const f=fixture(readonly+catalog()),opener=f.w.document.querySelector('input')!;let replacement:HTMLInputElement|undefined;
+ opener.addEventListener('click',()=>{f.w.document.body.insertAdjacentHTML('afterbegin',chooser);const first=f.w.document.querySelector<HTMLInputElement>('input[name="input-text-Destination "]')!;first.addEventListener('focus',()=>{first.outerHTML=chooser;replacement=f.w.document.querySelector<HTMLInputElement>('input[name="input-text-Destination "]')!;});});
+ const result=await f.run('Miami',45000,1);
+ assert.equal(result.outcome,'catalog');assert.deepEqual(f.setTargets,[replacement]);assert.equal(f.nativeValue(opener),'');assert.deepEqual(f.events,{input:1,change:0,focus:2,set:1,click:1,submit:0});
+});
+test('chooser acquisition rejects readonly, private, ambiguous and near-name alternatives',async()=>{
+ const readonly=input.replace('type="text"','readonly type="text"'),exact='<input type="text" name="input-text-Destination " aria-controls="locations">';
+ for(const alternative of [exact.replace('type="text"','readonly type="text"'),'<section id="account-panel">'+exact+'</section>',exact+exact,exact.replace('Destination ','Destination  '),exact.replace('input-text-Destination ',' input-text-Destination ')]){
+  const f=fixture(readonly+catalog()),opener=f.w.document.querySelector('input')!;opener.addEventListener('click',()=>f.w.document.body.insertAdjacentHTML('afterbegin',alternative));
+  const result=await f.run('Miami',45000,1);assert.equal(result.outcome,'site-changed');assert.equal(f.events.click,1);assert.equal(f.events.set,0);assert.equal(f.events.input,0);
+ }
+});
+test('one safe readonly opener is not masked by an ineligible duplicate in either DOM order',async()=>{
+ const readonly=input.replace('type="text"','readonly type="text"');
+ for(const duplicate of ['<main hidden>'+readonly+'</main>',readonly.replace('readonly','disabled readonly')])for(const order of ['before','after'] as const){
+  const f=fixture((order==='before'?duplicate:'')+readonly+(order==='after'?duplicate:'')+catalog());
+  const candidates=[...f.w.document.querySelectorAll('input')],opener=candidates.find(field=>!field.disabled&&!field.closest('[hidden]'))!;
+  opener.addEventListener('click',()=>{for(const field of candidates)field.remove();f.w.document.body.insertAdjacentHTML('afterbegin',input);});
+  const result=await f.run('Miami',45000,1);assert.equal(result.outcome,'catalog');assert.equal(f.events.click,1);assert.equal(f.events.set,1);assert.equal(f.events.input,1);
+ }
+});
+test('readonly opener stays bounded by eligibility, one click and the original readiness deadline',async()=>{
+ for(const html of [
+  input.replace('type="text"','disabled readonly type="text"')+catalog(),
+  input.replace('type="text"','readonly aria-disabled="true" type="text"')+catalog(),
+  '<main hidden>'+input.replace('type="text"','readonly type="text"')+'</main>'+catalog(),
+  '<main id="account-panel">'+input.replace('type="text"','readonly type="text"')+'</main>'+catalog(),
+  input.replace('type="text"','readonly type="text"')+input.replace('type="text"','readonly type="text"')+catalog(),
+ ]){const f=fixture(html),result=await f.run();assert.equal(result.outcome,'site-changed');assert.equal(f.events.click,0);assert.equal(f.events.focus,0);assert.equal(f.events.set,0);assert.equal(f.events.input,0);}
+ const persistent=fixture(input.replace('type="text"','readonly type="text"')+catalog()),result=await persistent.run('Miami',45000,1);assert.deepEqual(result.diagnostic,{stage:'opener-click',reason:'input-readonly'});assert.equal(persistent.elapsed(),8000);assert.deepEqual(persistent.events,{input:0,change:0,focus:0,set:0,click:1,submit:0});
+ const changed=fixture(input.replace('type="text"','readonly type="text"')+catalog());changed.w.document.querySelector('input')!.addEventListener('click',()=>changed.w.history.pushState({},'', '/default.mi'));
+ assert.deepEqual((await changed.run('Miami',45000,1)).diagnostic,{stage:'opener-click',reason:'url-changed'});assert.equal(changed.events.click,1);assert.equal(changed.events.set,0);
+ const late=fixture(input.replace('type="text"','readonly type="text"')+catalog()),lateInput=late.w.document.querySelector('input')!,get=lateInput.getAttribute.bind(lateInput);let crossed=false;
+ lateInput.getAttribute=name=>{if(name==='name'&&!crossed){crossed=true;late.w.Date.now=()=>9000;}return get(name);};
+ assert.deepEqual((await late.run()).diagnostic,{stage:'input-readiness',reason:'input-readonly'});assert.equal(late.events.click,0);assert.equal(late.events.set,0);
 });
 test('post-fill document changes, input mutations and catalog bounds report their specific causes',async()=>{
  const cases:[(f:ReturnType<typeof fixture>)=>void,string][]=[
@@ -283,14 +334,14 @@ test('catalog replacement waits for current visibility and enabled state without
 });
 
 test('missing or ineligible replacement reports the current reason at the original catalog deadline',async()=>{
- for(const state of ['absent','hidden','disabled'] as const){
+ for(const state of ['absent','hidden','disabled','readonly','aria-disabled'] as const){
   const f=fixture(input+catalog('')),original=f.w.document.querySelector('input')!;
   original.addEventListener('input',()=>f.w.setTimeout(()=>{
    original.remove();if(state==='absent')return;
    f.w.document.body.insertAdjacentHTML('afterbegin',input);const replacement=f.w.document.querySelector('input')!;
-   if(state==='hidden')replacement.hidden=true;else replacement.disabled=true;
+   if(state==='hidden')replacement.hidden=true;else if(state==='disabled')replacement.disabled=true;else if(state==='readonly')replacement.readOnly=true;else replacement.setAttribute('aria-disabled','true');
   },9500));
-  const result=await f.run();assert.deepEqual(result.diagnostic,{stage:'input-reacquisition',reason:state==='absent'?'input-missing':state==='hidden'?'input-hidden':'input-disabled'});
+  const result=await f.run();assert.deepEqual(result.diagnostic,{stage:'input-reacquisition',reason:state==='absent'?'input-missing':state==='hidden'?'input-hidden':state==='disabled'?'input-disabled':state==='readonly'?'input-readonly':'input-aria-disabled'});
   assert.equal(result.evidence,null);assert.equal(f.elapsed(),10000);assert.deepEqual(f.setTargets,[original]);
  }
 });

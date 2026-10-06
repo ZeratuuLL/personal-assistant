@@ -58,6 +58,14 @@ test('submit rechecks selected field, uses one native click, and does not fill o
  const f=fixture();try{f.nativeSet(f.w.document.querySelector('input')!,label);assert.deepEqual(await f.run('submit'),{outcome:'submission-acknowledged',diagnostic:null,selectionReason:null,selectionEvidence:null});assert.equal(f.calls.click,1);assert.equal(f.calls.set,0);assert.equal(f.calls.input,0);}finally{f.close();}
  const changed=fixture();try{changed.nativeSet(changed.w.document.querySelector('input')!,'Orlando');assert.equal((await changed.run('submit')).outcome,'site-changed');assert.equal(changed.calls.click,0);}finally{changed.close();}
 });
+test('readonly and aria-disabled destination inputs remain terminal diagnostics in select and submit modes',async()=>{
+ for(const [attribute,reason] of [['readonly','input-readonly'],['aria-disabled="true"','input-aria-disabled']] as const)for(const mode of ['select','submit'] as const){
+  const f=fixture(`<input name="input-text-Destination" ${attribute} aria-controls="places"><input name="input-text-Destination ">`+catalog()+'<button type="button">Find Hotels</button>');try{
+   f.nativeSet(f.w.document.querySelector('input')!,label);const result=await f.run(mode);
+   assert.deepEqual(result.diagnostic,{stage:mode==='select'?'input-readiness':'catalog-read',reason});assert.equal(f.calls.click,0);assert.equal(f.calls.input,0);assert.equal(f.calls.set,0);assert.equal(f.calls.read,0);
+  }finally{f.close();}
+ }
+});
 test('submit rejects private, ambiguous, disabled and foreign/native form actions without clicking',async()=>{
  for(const body of [
   '<form action="/reservation">'+input+'<button>Find Hotels</button></form>',

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {recoverRoutedCredentials,type callCredentialHelper,type HelperResult} from '../src/credential-helper.js';
+import {recoverRoutedCredentials,type callCredentialAccessor,type AccessorResult} from '../src/credential-accessor.js';
 import {coordinateRoutes,routePolicy,type Attempt,type FixedRouteCandidate,type RecoveryOutcome} from '../src/provider-routes.js';
 import {routedSearch,routeFailure,type RoutedSearchAdapter} from '../src/route-search.js';
 import {FlightError,IdentityRequiredError,renderError,failureReasons} from '../src/errors.js';
@@ -17,7 +17,7 @@ for(const source of ['delta','united'] as const)for(const mode of ['native-resul
  const calls:string[]=[];let attempts:Attempt[]=[];
  const query:FlightSearch={provider:source,profile:'synthetic',origin:'SEA',destination:'SFO',depart:'2099-02-02',adults:1,children:0,points:false};
  const adapters:RoutedSearchAdapter[]=routePolicy[source].map(route=>({route,cacheProvenance:()=>route+':synthetic',search:async()=>{calls.push(route+':session');throw new IdentityRequiredError();}}));
- const invoke:typeof callCredentialHelper=async(operation,_source,_profile,_ready,_events,options)=>{
+ const invoke:typeof callCredentialAccessor=async(operation,_source,_profile,_ready,_events,options)=>{
   assert.equal(operation,'recover');assert.equal(_source,source);assert.equal(_profile,'synthetic');calls.push(options!.route!.browser+':recover');
   if(mode==='thrown-validation-error'){const error=new FlightError('KEYCHAIN_ACCESS_DENIED');error.message='SYNTHETIC_PRIVATE_DETAIL';throw error;}
   return 'access-denied';
@@ -26,7 +26,7 @@ for(const source of ['delta','united'] as const)for(const mode of ['native-resul
   recover:(s,p,r,c)=>recoverRoutedCredentials(s,p,r,c,invoke),record:value=>{attempts=[...value];},
  }),error=>{
   assert.ok(error instanceof FlightError);assert.equal(error.code,'KEYCHAIN_ACCESS_DENIED');
-  assert.match(renderError(error).text,/normal macOS authorization/);assert.doesNotMatch(renderError(error).text,/binding|corrupt|re-enroll|SYNTHETIC_PRIVATE_DETAIL/i);return true;
+  assert.match(renderError(error).text,/Keychain Accessor access/);assert.doesNotMatch(renderError(error).text,/binding|corrupt|re-enroll|SYNTHETIC_PRIVATE_DETAIL/i);return true;
  });
  assert.deepEqual(calls,[...routePolicy[source].map(route=>route+':session'),routePolicy[source][0]+':recover']);
  const final=attempts.at(-1)!;assert.equal(final.reason,'credential-access-denied');assert.equal(final.eligibility,'terminal');
@@ -38,14 +38,14 @@ const route={browser:'firefox',humanPolicy:'after-password'} as const;
 const mappings=[
  ['access-denied','credential-access-denied','KEYCHAIN_ACCESS_DENIED'],['vault-locked','locked','KEYCHAIN_LOCKED'],
  ['profile-busy','busy','PROFILE_BUSY'],['cancelled','cancelled','LOGIN_CANCELLED'],
- ['helper-invalid','credential-setup-required','KEYCHAIN_SETUP_REQUIRED'],['not-enrolled','credential-setup-required','KEYCHAIN_SETUP_REQUIRED'],
+ ['accessor-invalid','credential-setup-required','KEYCHAIN_SETUP_REQUIRED'],['not-enrolled','credential-setup-required','KEYCHAIN_SETUP_REQUIRED'],
  ['invalid-input','credential-setup-required','KEYCHAIN_SETUP_REQUIRED'],['unsupported','recovery-unavailable','KEYCHAIN_RECOVERY_UNAVAILABLE'],
  ['verification-required','human-incomplete','VERIFICATION_REQUIRED'],['credential-rejected','credential-rejected','CREDENTIAL_REJECTED'],
  ['failed','invalid-evidence','UNEXPECTED_RESPONSE'],
 ] as const;
 for(const operation of ['recover','enroll'] as const)for(const [native,reason,code]of mappings)test(`${operation} native ${native} retains terminal ${reason}`,async()=>{
  const calls:string[]=[];
- const invoke:typeof callCredentialHelper=async(op)=>{calls.push(op);return operation==='enroll'&&calls.length===1?'not-enrolled':native as HelperResult;};
+ const invoke:typeof callCredentialAccessor=async(op)=>{calls.push(op);return operation==='enroll'&&calls.length===1?'not-enrolled':native as AccessorResult;};
  const result=await recoverRoutedCredentials('delta','synthetic',route,{signal:new AbortController().signal,allowEnrollment:operation==='enroll'},invoke);
  assert.deepEqual(calls,operation==='enroll'?['recover','enroll']:['recover']);
  assert.deepEqual(result,{kind:'failure',reason,evidence:'unverified',passwordSubmission:'unknown',cleanup:'unknown',human:'none',eligibility:'terminal'});
@@ -64,16 +64,16 @@ for(const passwordSubmission of [false,true,'unknown'] as const)test(`access den
 
 test('validated browser/account trust failure keeps its distinct binding guidance',async()=>{
  const receipt:RoutedRecoveryOutcome={version:2,source:'delta',route,helperPid:123,startedAt:456,result:'failed',events:['worker-started'],disposition:'trust-failure',passwordSubmission:false,cleanup:'confirmed',human:'none'};
- const invoke:typeof callCredentialHelper=async(_op,_s,_p,_ready,_events,options)=>{options?.onOutcome?.(receipt);return 'failed';};
+ const invoke:typeof callCredentialAccessor=async(_op,_s,_p,_ready,_events,options)=>{options?.onOutcome?.(receipt);return 'failed';};
  const result=await recoverRoutedCredentials('delta','synthetic',route,{signal:new AbortController().signal},invoke);
  assert.equal(result.reason,'trust-failure');assert.equal(result.evidence,'validated-v2');assert.equal(result.eligibility,'terminal');assert.equal(routeFailure(result.reason).code,'ACCOUNT_BINDING_INVALID');
- assert.match(failureReasons.KEYCHAIN_ACCESS_DENIED!,/normal macOS authorization/);assert.doesNotMatch(failureReasons.KEYCHAIN_ACCESS_DENIED!,/binding|corrupt|re-enroll/i);
+ assert.match(failureReasons.KEYCHAIN_ACCESS_DENIED!,/Keychain Accessor access/);assert.doesNotMatch(failureReasons.KEYCHAIN_ACCESS_DENIED!,/binding|corrupt|re-enroll/i);
 });
 
 test('synthetic diagnostics report enrollment only after explicit permission',async t=>{
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'credential-access-diagnostic-test-'));t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
  for(const allowEnrollment of [undefined,false,true])await withDiagnostics(async()=>{
-  const calls:string[]=[];const invoke:typeof callCredentialHelper=async op=>{calls.push(op);return op==='recover'?'not-enrolled':'access-denied';};
+  const calls:string[]=[];const invoke:typeof callCredentialAccessor=async op=>{calls.push(op);return op==='recover'?'not-enrolled':'access-denied';};
   const result=await recoverRoutedCredentials('delta','synthetic',route,{signal:new AbortController().signal,allowEnrollment},invoke);
   assert.notEqual(result.reason,'none');if(result.reason==='none')throw Error('Expected native failure');
   const log=reportFailure(routeFailure(result.reason),{},directory);assert.ok(log.logPath);

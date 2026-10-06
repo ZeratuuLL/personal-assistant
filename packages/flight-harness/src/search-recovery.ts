@@ -6,7 +6,7 @@ import type {SourceAdapter} from './providers/registry.js';
 import type {FlightSearch} from './types.js';
 
 // Called only for live searches. Browser cleanup releases the profile lock before
-// login starts; the native credential helper must acquire that same lock itself.
+// login starts; the native Keychain Accessor must acquire that same lock itself.
 export async function searchWithRecovery<T>(query:FlightSearch, adapter:Pick<SourceAdapter,'login'>&{search(query:FlightSearch):Promise<T>},
   invalidateCache:()=>void):Promise<T> {
   let recovered = false;

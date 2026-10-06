@@ -21,6 +21,9 @@ const legacySource=compilePage('../src/hotel/discovery-page-v1.ts');
 const origins={marriott:'https://www.marriott.com',hyatt:'https://www.hyatt.com'};
 const secret='PRIVATE_SYNTHETIC_VALUE';
 const copy=<T>(value:T):T=>JSON.parse(JSON.stringify(value));
+const emptyResourceBucket=()=>({total:0,status2xx:0,status3xx:0,status4xx:0,status5xx:0,statusUnknown:0,transferZero:0,transferNonzero:0});
+const emptyBootstrap=(resourceTiming:'available'|'unavailable'|'possibly-truncated'|'oversized'='available')=>({scriptTags:{appAsset:0,otherSameOrigin:0},resourceTiming,scriptResources:{appAsset:emptyResourceBucket(),otherSameOrigin:emptyResourceBucket()}});
+const emptyDocument=(pathClass:'homepage'|'search-results'|'other'='homepage')=>({pathClass,navigationType:null,redirectCount:null,responseStatus:null,transfer:null});
 
 class FixtureNode {
  parentNode:FixtureElement|FixtureShadowRoot|null=null;
@@ -91,7 +94,7 @@ class FixtureElement extends FixtureNode {
 }
 const el=(tag:string,attributes:Record<string,string>={},...children:(FixtureNode|string)[])=>new FixtureElement(tag,attributes,children);
 const shadow=(host:FixtureElement,...children:(FixtureNode|string)[])=>{host.shadowRoot=new FixtureShadowRoot(host,...children);return host;};
-type Options={legacy?:boolean;provider?:'marriott'|'hyatt';origin?:string;baseURI?:string;readyState?:string;setup?:string;root?:FixtureElement|null};
+type Options={legacy?:boolean;provider?:'marriott'|'hyatt';origin?:string;pathname?:string;baseURI?:string;readyState?:string;setup?:string;root?:FixtureElement|null};
 function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResult {
  const provider=options.provider??'marriott',root=options.root===undefined?el('html',{},el('head'),el('body',{},...children)):options.root;
  const document={documentElement:root,readyState:options.readyState??'complete',baseURI:options.baseURI??origins[provider]+'/',
@@ -99,7 +102,7 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
   get body():never{throw Error('No body text');},querySelectorAll():never{throw Error('No unbounded enumeration');},
  };
  const blocked=()=>{throw Error('No requests or mutation');};
- const context=vm.createContext({document,location:{origin:options.origin??origins[provider],pathname:'/'},
+ const context=vm.createContext({document,location:{origin:options.origin??origins[provider],pathname:options.pathname??'/'},
   URL,TextEncoder,ShadowRoot:FixtureShadowRoot,fetch:blocked,XMLHttpRequest:blocked,setTimeout:blocked,
   getComputedStyle:(element:FixtureElement)=>({display:element.shown?element.display:'none',visibility:element.visibility,opacity:element.opacity}),
  });
@@ -116,7 +119,7 @@ function invoke(children:FixtureNode[]=[],options:Options={}):HotelEntryPageResu
 test('compiled function is self-contained and both provider origins produce exact empty evidence',()=>{
  assert.doesNotMatch(source,/__name|module\.exports/);
  for(const provider of ['marriott','hyatt'] as const){
-  assert.deepEqual(invoke([],{provider}),{state:'ready',evidence:{readyState:'complete',controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:3,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0},diagnostics:{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]},...(provider==='marriott'?{pageText:[]}:{})}});
+  assert.deepEqual(invoke([],{provider}),{state:'ready',evidence:{readyState:'complete',controls:[],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:3,nativeControls:0,visibleNativeControls:0,authExcludedControls:0,openShadowHosts:0,frames:0},diagnostics:{omittedControls:{hidden:0,privateType:0,authContext:0,labelExcluded:0},customHosts:[],frames:[]},...(provider==='marriott'?{pageText:[],composition:{document:emptyDocument(),frames:{count:0,hiddenCount:0,sameOrigin:0,marriottSubdomain:0,thirdParty:0},scripts:{inline:0,external:0,sameOrigin:0,marriottSubdomain:0,thirdParty:0},bootstrap:emptyBootstrap(),nextMarkers:false,titleClass:'none',bodyTextLengthClass:'none'}}:{})}});
  }
  assert.equal(invoke([],{origin:'https://account.marriott.com'}).state,'site-changed');
  assert.equal(invoke([],{origin:'https://www.marriott.com.evil.example'}).state,'site-changed');
@@ -124,6 +127,66 @@ test('compiled function is self-contained and both provider origins produce exac
  assert.deepEqual(invoke([],{root:null}),{state:'pending',evidence:null});
  assert.deepEqual(invoke([],{readyState:'loading'}),{state:'pending',evidence:null});
  assert.equal(invoke([],{readyState:'interactive'}).evidence?.readyState,'interactive');
+});
+
+test('Marriott composition reports only closed bounded classes and validates its exact schema',()=>{
+ const hiddenFrame=el('iframe',{src:'https://hidden.example/'+secret});hiddenFrame.shown=false;
+ const root=el('html',{},el('head',{},el('title',{},'Please wait'),el('script'),el('script',{src:'/same.js'}),el('script',{src:'/mi-assets/mi-static/build/app.js?opaque='+secret}),el('script',{src:'https://assets.marriott.com/app.js'}),el('script',{src:'https://third.example/app.js?token='+secret})),el('body',{},el('div',{id:'__next'}),el('p',{},'Public summary'),el('iframe',{src:'/same-frame'}),el('iframe',{src:'https://widgets.marriott.com/frame'}),el('iframe',{src:'https://third.example/frame'}),hiddenFrame));
+ const result=invoke([],{root,setup:`performance={getEntriesByType(type){if(type!=='resource')throw Error('Wrong type');return [
+  {initiatorType:'script',name:'https://www.marriott.com/mi-assets/mi-static/build/app.js?opaque=${secret}',responseStatus:200,transferSize:123,get body(){getterCalls++;throw Error('No body');}},
+  {initiatorType:'script',name:'https://www.marriott.com/mi-assets/mi-static/build/cached.js',responseStatus:0,transferSize:0},
+  {initiatorType:'script',name:'https://www.marriott.com/assets/other.js',responseStatus:404,transferSize:11},
+  {initiatorType:'script',name:'https://www.marriott.com/assets/ignored.js',responseStatus:503,transferSize:'unknown'},
+  {initiatorType:'fetch',name:'https://www.marriott.com/mi-assets/mi-static/data.json',responseStatus:200,transferSize:9},
+  {initiatorType:'script',name:'https://third.example/private.js?token=${secret}',responseStatus:200,transferSize:9}
+ ];}};`}),evidence=result.evidence!;
+ assert.deepEqual(evidence.composition,{document:emptyDocument(),frames:{count:4,hiddenCount:1,sameOrigin:1,marriottSubdomain:1,thirdParty:1},scripts:{inline:1,external:4,sameOrigin:2,marriottSubdomain:1,thirdParty:1},bootstrap:{scriptTags:{appAsset:1,otherSameOrigin:1},resourceTiming:'available',scriptResources:{appAsset:{total:2,status2xx:1,status3xx:0,status4xx:0,status5xx:0,statusUnknown:1,transferZero:1,transferNonzero:1},otherSameOrigin:{total:1,status2xx:0,status3xx:0,status4xx:1,status5xx:0,statusUnknown:0,transferZero:0,transferNonzero:1}}},nextMarkers:true,titleClass:'challenge',bodyTextLengthClass:'short'});
+ assert.ok(validDiscoveryEvidence(evidence,'marriott'));assert.doesNotMatch(JSON.stringify(evidence.composition),new RegExp(secret));
+ const composition=evidence.composition!;
+ for(const invalid of [
+  {...composition,extra:true},
+  {...composition,document:{...composition.document,extra:true}},
+  {...composition,document:{...composition.document,pathClass:'account'}},
+  {...composition,document:{...composition.document,navigationType:null,responseStatus:200}},
+  {...composition,document:{...composition.document,navigationType:'navigate',redirectCount:21}},
+  {...composition,document:{...composition.document,navigationType:'navigate',responseStatus:600}},
+  {...composition,document:{...composition.document,navigationType:'navigate',transfer:'cached'}},
+  {...composition,bodyTextLengthClass:'medium'},
+  {...composition,titleClass:'Please wait'},
+  {...composition,frames:{...composition.frames,count:2}},
+  {...composition,frames:{...composition.frames,count:5}},
+  {...composition,scripts:{...composition.scripts,external:2}},
+  {...composition,scripts:{...composition.scripts,inline:24001}},
+  {...composition,bootstrap:{...composition.bootstrap,extra:true}},
+  {...composition,bootstrap:{...composition.bootstrap,resourceTiming:'complete'}},
+  {...composition,bootstrap:{...composition.bootstrap,resourceTiming:'unavailable'}},
+  {...composition,bootstrap:{...composition.bootstrap,scriptTags:{...composition.bootstrap.scriptTags,appAsset:3}}},
+  {...composition,bootstrap:{...composition.bootstrap,scriptResources:{...composition.bootstrap.scriptResources,appAsset:{...composition.bootstrap.scriptResources.appAsset,status2xx:0}}}},
+  {...composition,bootstrap:{...composition.bootstrap,scriptResources:{...composition.bootstrap.scriptResources,otherSameOrigin:{...composition.bootstrap.scriptResources.otherSameOrigin,transferNonzero:0}}}},
+  {...composition,nextMarkers:false},
+ ])assert.equal(validDiscoveryEvidence({...evidence,composition:invalid},'marriott'),false);
+ assert.equal(validDiscoveryEvidence({...evidence,composition},'hyatt'),false);
+});
+
+test('Marriott document identity exports only exact path and bounded navigation classes',()=>{
+ for(const [pathname,pathClass] of [['/','homepage'],['/search/findHotels.mi','search-results'],['/search/findHotels.mi/','other'],['/Search/findHotels.mi','other'],['/%73earch/findHotels.mi','other'],['/default.mi','other']] as const){
+  const value=invoke([],{pathname}).evidence!.composition!.document;assert.deepEqual(value,emptyDocument(pathClass));
+ }
+ const setup=`performance={getEntriesByType(type){if(type==='resource')return [];if(type!=='navigation')throw Error('Wrong type');return [{type:'reload',redirectCount:20,responseStatus:599,transferSize:1,get name(){getterCalls++;throw Error('No URL reads');}}];}};`;
+ assert.deepEqual(invoke([],{pathname:'/search/findHotels.mi',setup}).evidence!.composition!.document,{pathClass:'search-results',navigationType:'reload',redirectCount:20,responseStatus:599,transfer:'nonzero'});
+ for(const [entry,expected] of [
+  [`{type:'navigate',redirectCount:0,responseStatus:100,transferSize:0}`,{navigationType:'navigate',redirectCount:0,responseStatus:100,transfer:'zero'}],
+  [`{type:'back_forward',redirectCount:21,responseStatus:99,transferSize:-1}`,{navigationType:'back_forward',redirectCount:null,responseStatus:null,transfer:null}],
+  [`{type:'prerender',redirectCount:1.5,responseStatus:200.5,transferSize:'0'}`,{navigationType:'prerender',redirectCount:null,responseStatus:null,transfer:null}],
+  [`{type:'other',redirectCount:1,responseStatus:200,transferSize:1}`,{navigationType:null,redirectCount:null,responseStatus:null,transfer:null}],
+ ] as const){
+  const value=invoke([],{setup:`performance={getEntriesByType(type){return type==='navigation'?[${entry}]:[];}};`}).evidence!.composition!.document;
+  assert.deepEqual(value,{pathClass:'homepage',...expected});
+ }
+ for(const expression of [`[]`,`[{type:'navigate',redirectCount:0,responseStatus:200,transferSize:1},{type:'reload'}]`,`[{get type(){throw Error('Unavailable');}}]`]){
+  const value=invoke([],{setup:`performance={getEntriesByType(type){return type==='navigation'?${expression}:[];}};`}).evidence!.composition!.document;assert.deepEqual(value,emptyDocument());
+ }
+ const unavailable=invoke([],{pathname:'/other',setup:`performance={getEntriesByType(type){if(type==='navigation')throw Error('Unavailable');return [];}};`});assert.deepEqual(unavailable.evidence!.composition!.document,emptyDocument('other'));
 });
 
 test('public native controls retain relevance without reading any values',()=>{
@@ -605,9 +668,11 @@ test('resource additions obey combined cap and complete-record byte eviction',()
  assert.equal(result.evidence?.scripts[0],base+'entry.js');assert.ok(result.evidence?.scripts.every(url=>url.endsWith('.js')));
 });
 
-test('Marriott, legacy Hyatt and refusals do not access resource timing',()=>{
+test('legacy Hyatt and refusals do not access resource timing while Marriott tolerates unavailable diagnostics',()=>{
  const setup=`Object.defineProperty(globalThis,'performance',{get(){getterCalls++;throw Error('No resource access');}});`;
- assert.equal(invoke([],{setup}).state,'ready');
+ const marriott=invoke([],{setup:`performance={getEntriesByType(){throw Error('Unavailable');}};`});assert.equal(marriott.state,'ready');assert.deepEqual(marriott.evidence?.composition?.bootstrap,emptyBootstrap('unavailable'));assert.equal(marriott.evidence?.controls.length,0);
+ const truncated=invoke([],{setup:`performance={getEntriesByType(){return Array.from({length:250},()=>({get name(){getterCalls++;throw Error('Must not inspect');}}));}};`});assert.deepEqual(truncated.evidence?.composition?.bootstrap,emptyBootstrap('possibly-truncated'));
+ const oversized=invoke([],{setup:`performance={getEntriesByType(){return Array.from({length:2049},()=>({get name(){getterCalls++;throw Error('Must not inspect');}}));}};`});assert.deepEqual(oversized.evidence?.composition?.bootstrap,emptyBootstrap('oversized'));
  assert.equal(invoke([],{provider:'hyatt',legacy:true,setup}).state,'ready');
  assert.equal(invoke([el('h1',{},'Access Denied')],{provider:'hyatt',setup}).state,'access-denied');
 });
@@ -910,4 +975,20 @@ test('production-serialized Marriott context keeps public numeric IDs and form U
  assert.deepEqual(result.evidence?.pageText,[{kind:'leaf',text:'Public error paragraph'},{kind:'leaf',text:'Search is temporarily unavailable.'}]);
  assert.deepEqual(result.evidence?.diagnostics?.frames,[{reason:'public',origin:'https://www.marriott.com'},
   {reason:'public',origin:'https://www.marriott.com'},{reason:'private-context',origin:null}]);
+});
+
+
+test('document identity validator rejects mixed, coerced and undeclared metadata',()=>{
+ const evidence=invoke([]).evidence!,composition=evidence.composition!;
+ const document={pathClass:'homepage',navigationType:'navigate',redirectCount:0,responseStatus:200,transfer:'zero'};
+ const valid=(value:unknown)=>validDiscoveryEvidence({...evidence,composition:{...composition,document:value}},'marriott');
+ assert.ok(valid(document));
+ for(const bad of [undefined,null,[],{...document,extra:true},{...document,pathClass:['homepage']},{...document,navigationType:['navigate']},{...document,transfer:['zero']},{...document,navigationType:null},{...document,redirectCount:21},{...document,responseStatus:600},{...document,responseStatus:0},{...document,redirectCount:1.5}])assert.equal(valid(bad),false);
+ for(const key of Object.keys(document)){const bad:Record<string,unknown>={...document};delete bad[key];assert.equal(valid(bad),false);}
+});
+
+
+test('composition enums reject single-element arrays',()=>{
+ const evidence=invoke([]).evidence!,composition=evidence.composition!;
+ for(const invalid of [{...composition,titleClass:['none']},{...composition,bodyTextLengthClass:['short']},{...composition,bootstrap:{...composition.bootstrap,resourceTiming:['unavailable']}}])assert.equal(validDiscoveryEvidence({...evidence,composition:invalid},'marriott'),false);
 });

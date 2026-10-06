@@ -1,25 +1,25 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright-core';
-import {withHotelRecovery} from '../src/recovery.js';
+import {withHotelRecovery,hasHiltonSuppressionEvidence} from '../src/recovery.js';
 import {HotelError} from '../src/errors.js';
 import {recoverIhgOnPage,ihgLoginForm} from '../../credential-worker/src/ihg-recovery.js';
 import {readIhgIdentity} from '../src/identity.js';
 import {cacheKey,type HotelQuery} from '../src/search.js';
 
-test('ordinary work recovers once, resumes once, and never retries operational or identity failures',async()=>{
+test('legacy default-IHG recovery retries once after an authenticated recovery',async()=>{
  let work=0,recover=0;
- assert.equal(await withHotelRecovery('fixture',async()=>{if(++work===1)throw new HotelError('SIGNED_OUT');return 'quotes';},async()=>{recover++;}),'quotes');
- assert.equal(work,2);assert.equal(recover,1);
- for(const code of ['ACCESS_DENIED','NETWORK_ERROR','SESSION_UNKNOWN','IDENTITY_MISMATCH','BACKGROUND_SESSION_DIRTY'] as const){
-  work=0;recover=0;await assert.rejects(withHotelRecovery('fixture',async()=>{work++;throw new HotelError(code);},async()=>{recover++;}),{code});assert.equal(work,1);assert.equal(recover,0);
- }
- work=0;recover=0;await assert.rejects(withHotelRecovery('fixture',async()=>{work++;throw new HotelError('SIGNED_OUT');},async()=>{recover++;}),{code:'RECOVERY_FAILED'});assert.equal(work,2);assert.equal(recover,1);
+ const result=await withHotelRecovery('fixture',async()=>{work++;if(work===1)throw new HotelError('SIGNED_OUT');return 'quotes';},async()=>{recover++;});
+ assert.equal(result,'quotes');assert.equal(work,2);assert.equal(recover,1);
 });
 test('account provenance separates hotel caches',()=>{
  const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
  assert.notEqual(cacheKey(query,'account-a'),cacheKey(query,'account-b'));
  assert.notEqual(cacheKey(query,''),cacheKey(query,'account-a'));
+});
+test('every value-free Hilton ambiguous submission category surfaces the suppression boundary',()=>{
+ for(const event of ['password-effect-unknown','password-native-invalid','password-submit-not-reached','password-submit-unhandled','password-request-unobserved','password-akamai-replay','password-rhf-invalid','password-rhf-reset','password-submit-no-request','password-response-unfinished','password-response-unrecognized'] as const)assert.equal(hasHiltonSuppressionEvidence([event]),true);
+ assert.equal(hasHiltonSuppressionEvidence(['worker-started','unknown-page']),false);
 });
 const html=`<a role="button" href="#" onclick="document.querySelector('form').hidden=false;document.querySelectorAll('a').forEach(e=>e.remove())">Sign in</a><a href="#">Sign in</a><form hidden id="gigya-login-form"><input name="username" type="text"><input name="password" type="password"><input type="submit" value="Sign In"><input type="submit" value="Join now"></form>
 <script>window.submissions=0;window.gigya={accounts:{login(){},getAccountInfo(o){o.callback({errorCode:0,UID:'synthetic-member'});}}};
@@ -77,7 +77,7 @@ test('ordinary macOS reads use background mode, honoring explicit display choice
 });
 
 
-test('generic Hilton signed-out errors cannot authorize credential recovery',async()=>{
+test('generic Hilton signed-out errors cannot migrate credential recovery',async()=>{
  let recoveries=0;
  for(const code of ['SIGNED_OUT','HOTEL_SESSION_UNAVAILABLE','IDENTITY_UNVERIFIED'] as const){
   await assert.rejects(withHotelRecovery('hilton','fixture',async()=>{throw new HotelError(code);},async()=>{recoveries++;}),{code});

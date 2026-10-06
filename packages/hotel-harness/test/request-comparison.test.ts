@@ -2,8 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseOccupancy,parsePayments,expandStays,validateQuery,validateCriteria,assertProviderQuerySupported,comparisonTargets} from '../src/request.js';
 import {cacheKey,searchHotels,validateHotelResult} from '../src/search.js';
-import {compareHotels,comparisonJSON,renderComparison,type HotelComparisonRequest} from '../src/comparison.js';
+import {compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest} from '../src/comparison.js';
 import {HotelError} from '../src/errors.js';
+import {validateIhgOrdinarySearch} from '../src/ihg-ordinary-search.js';
 import type {HotelQuery,HotelResult} from '../src/types.js';
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 
@@ -40,6 +41,29 @@ test('payment, budget and source/profile validation is explicit',()=>{
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['selected']),[{source:'ihg',profile:'selected'},{source:'hilton',profile:'selected'}]);
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['first','second']),[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}]);
  for(const [sources,profiles] of [[['ihg'],[]],[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
+});
+test('comparison projects payment capabilities and reports skipped products',async()=>{
+ assert.deepEqual(comparisonPaymentPlan('hilton',['cash','points','cash_points']),{requested:['cash','points','cash_points'],attempted:['cash','points','cash_points'],unsupported:[]});
+ assert.deepEqual(comparisonPaymentPlan('hyatt',['cash','points','cash_points']),{requested:['cash','points','cash_points'],attempted:['cash','points'],unsupported:['cash_points']});
+ assert.deepEqual(comparisonPaymentPlan('marriott',['points']),{requested:['points'],attempted:['points'],unsupported:[]});
+ assert.deepEqual(comparisonPaymentPlan('ihg',['points']),{requested:['points'],attempted:['points'],unsupported:[]});
+ const calls:HotelQuery[]=[];
+ const request:HotelComparisonRequest={targets:[{source:'hilton',profile:'one'},{source:'marriott',profile:'two'},{source:'hyatt',profile:'three'}],destination:'Miami',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points'],stays:{checkIn:'2099-11-23',checkOut:'2099-11-25'}};
+ const result=await compareHotels(request,{},async q=>{calls.push(q);return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};});
+ assert.deepEqual(calls.map(call=>[call.source,call.payments]),[['hilton',['cash','points','cash_points']],['marriott',['cash','points']],['hyatt',['cash','points']]]);
+ assert.match(result.coverage,/marriott attempted cash, points; unsupported cash_points/);assert.match(result.coverage,/hyatt attempted cash, points; unsupported cash_points/);
+ assert.match(renderComparison(result),/Payments requested: cash, points, cash_points; attempted: cash, points; unsupported: cash_points/);
+ // Reward-only IHG comparisons dispatch the requested modes without adding cash.
+ for(const payments of [['points'],['cash_points'],['points','cash_points']] as HotelQuery['payments'][]){
+  const ihgCalls:HotelQuery[]=[];
+  const reward=await compareHotels({...request,targets:[{source:'ihg',profile:'selected'}],payments},{},async q=>{ihgCalls.push(q);return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};});
+  assert.deepEqual(ihgCalls.map(call=>call.payments),[payments]);
+  assert.equal(reward.outcomes[0]?.status,'success');assert.equal(reward.attemptedStays.length,1);
+  assert.doesNotMatch(renderComparison(reward),/PAYMENT_UNSUPPORTED|unsupported points|unsupported cash_points/);
+ }
+ // Marriott points-only is now attempted by the payment plan; only Points & Cash stays unsupported.
+ const unsupported=await compareHotels({...request,targets:[{source:'marriott',profile:'two'}],payments:['cash_points']},{},async()=>{throw Error('must not run');});
+ assert.equal(unsupported.outcomes[0]?.status,'unsupported');assert.equal(unsupported.attemptedStays.length,0);assert.match(renderComparison(unsupported),/PAYMENT_UNSUPPORTED/);
 });
 test('result/cache revisions isolate account, occupancy, currency, payments and native parser coverage',()=>{
  for(const change of [{currency:'EUR'},{occupancy:[{adults:2,childAges:[]}]},{occupancy:[{adults:1,childAges:[7]}]},{payments:['cash'] as HotelQuery['payments']}])assert.notEqual(cacheKey(query,'account-a'),cacheKey({...query,...change},'account-a'));
@@ -79,8 +103,54 @@ test('terminal access failure stops later provider dates while other providers c
  assert.equal(allStopped.attemptedStays.length,1);assert.equal(allStopped.plannedStays.length,3);
 });
 
+test('comparison renders only a closed Hilton failure phase',async()=>{
+ const request:HotelComparisonRequest={targets:[{source:'hilton',profile:'selected'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:query.payments,stays:{checkIn:'2099-11-23',checkOut:'2099-11-25'}};
+ const catalog=await compareHotels(request,{},async()=>{throw new HotelError('NETWORK_ERROR','hilton-catalog-response-received');});
+ assert.match(renderComparison(catalog),/NETWORK_ERROR:[^\n]+\nStage: catalog\nCatalog progress: response-received/);
+ const unrecognizedCatalog=await compareHotels(request,{},async()=>{throw new HotelError('NETWORK_ERROR','hilton-catalog-private-progress');});
+ assert.match(renderComparison(unrecognizedCatalog),/Stage: catalog/);assert.doesNotMatch(renderComparison(unrecognizedCatalog),/Catalog progress:|private-progress/);
+ const reason=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-catalog-environment-contract');});
+ assert.match(renderComparison(reason),/Stage: catalog\nCatalog failure: environment-contract/);
+ const progressReason=await compareHotels(request,{},async()=>{throw new HotelError('NETWORK_ERROR','hilton-catalog-fetch-sent-request-failed');});
+ assert.match(renderComparison(progressReason),/Catalog progress: fetch-sent\nCatalog failure: request-failed/);
+ const continuity=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-catalog-fetch-sent-continuity-navigation-pending-landing-hilton-sign-in');});
+ assert.match(renderComparison(continuity),/Catalog progress: fetch-sent\nCatalog failure: continuity-navigation-pending\nCatalog landing: hilton-sign-in/);
+ const continuityOnly=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-catalog-continuity-blank-landing-pending');});
+ assert.match(renderComparison(continuityOnly),/Stage: catalog\nCatalog failure: continuity-blank\nCatalog landing: pending/);
+ const mismatched=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-catalog-environment-contract-landing-pending');});
+ assert.doesNotMatch(renderComparison(mismatched),/Catalog failure:|Catalog landing:/);
+ const unknownLanding=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-catalog-continuity-blank-landing-private');});
+ assert.doesNotMatch(renderComparison(unknownLanding),/Catalog failure:|Catalog landing:|landing-private/);
+ const arbitrary=await compareHotels(request,{},async()=>{throw new HotelError('NETWORK_ERROR','private provider detail');});
+ assert.doesNotMatch(renderComparison(arbitrary),/Stage:|private provider detail/);
+});
+
 test('Hilton native boundary accepts adult-room and mixed requests but rejects children before host work',async()=>{
  const hilton:HotelQuery={...query,source:'hilton',occupancy:[{adults:2,childAges:[]},{adults:1,childAges:[]}],payments:['cash_points'],currency:'EUR'};
  assert.doesNotThrow(()=>assertProviderQuerySupported(hilton));
  await assert.rejects(searchHotels({...hilton,occupancy:[{adults:1,childAges:[7]}]}),{code:'OCCUPANCY_UNSUPPORTED',step:'hilton-child-pricing-unverified'});
+});
+
+test('comparison scan maximum respects IHG one-property coverage without narrowing other providers',async()=>{
+ const request:HotelComparisonRequest={destination:'Miami',occupancy:query.occupancy,currency:'USD',payments:['cash'],targets:[{source:'ihg',profile:'synthetic'},{source:'hilton',profile:'synthetic'}],stays:{checkIn:query.checkIn,checkOut:query.checkOut},criteria:{scanLimit:3,name:'Airport',limit:2}};
+ const calls:{source:string;scanLimit:number|undefined;name:string|undefined}[]=[];
+ const result=await compareHotels(request,{refresh:true},async(q,options={})=>{
+  if(q.source==='ihg')validateIhgOrdinarySearch(q,options);
+  assert.equal(options.refresh,true);assert.equal(options.limit,2);
+  calls.push({source:q.source,scanLimit:options.scanLimit,name:options.name});
+  return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};
+ });
+ assert.deepEqual(calls,[{source:'ihg',scanLimit:1,name:'Airport'},{source:'hilton',scanLimit:3,name:'Airport'}]);
+ assert.equal(request.criteria?.scanLimit,3);assert.ok(result.outcomes.every(outcome=>outcome.status==='success'));
+ assert.match(result.coverage,/IHG pricing is capped at one selected property per stay/);
+ await assert.rejects(compareHotels({...request,criteria:{scanLimit:0}},{},async()=>{throw Error('must not dispatch');}),{code:'INVALID_SEARCH'});
+});
+
+test('comparison displays finite IHG stages only for IHG',async()=>{
+ const request:HotelComparisonRequest={destination:'Miami',occupancy:query.occupancy,currency:'USD',payments:['cash'],targets:[{source:'ihg',profile:'synthetic'}],stays:{checkIn:query.checkIn,checkOut:query.checkOut}};
+ const run=async(source:'ihg'|'hilton',step:string)=>renderComparison(await compareHotels({...request,targets:[{source,profile:'synthetic'}]}, {},async()=>{throw new HotelError('HOTEL_SEARCH_TIMEOUT',step);}));
+ assert.match(await run('ihg','ihg-offers-fetch'),/Stage: offers-fetch/);
+ assert.match(await run('ihg','ihg-host-timeout'),/Browser connection: request timed out; search stage unavailable/);
+ assert.doesNotMatch(await run('hilton','ihg-offers-fetch'),/Stage: offers-fetch/);
+ assert.doesNotMatch(await run('ihg','ihg-offers-fetch-private'),/Stage:|private/);
 });

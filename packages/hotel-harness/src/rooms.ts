@@ -1,4 +1,4 @@
-import {assertProviderQuerySupported} from './request.js';
+import {assertProviderQuerySupported} from './provider-query.js';
 import type {HotelQuery} from './types.js';
 import {HotelError} from './errors.js';
 import {validateRewardPoints,validateCashPointsQuote} from './quotes.js';
@@ -65,6 +65,26 @@ function appendMixed(room:RoomOption,block:any,redemption:RewardPointsAmount|und
   room.cashPoints=combined;room.cashPointsCoverage={status:'available',detail:room.cashPointsCoverage?.detail};
  }catch(error){mixedError(room,error instanceof HotelError?error.step??'mixed-data':'mixed-data');}
 }
+// One native IHG Reward Night offer, shared by the room-page parser and the
+// ordinary extension projection. Pure points must pass the reward arithmetic;
+// Points & Cash is applied only when requested. Invalid pure points throw when
+// mixed was not requested and otherwise mark only this room's mixed capture.
+// Returns false when the offer contributed nothing to the room.
+export interface IhgRewardOfferInput {rateCode:string;rateName:string;refundable?:boolean;cancellation?:string;cancellationDeadline?:string;rewardOfferIndex:number;pointsOnly?:RewardPointsAmount;pointsCash?:unknown}
+export function applyIhgRewardOffer(room:RoomOption,offer:IhgRewardOfferInput,query:HotelQuery,fees:FeeInformation[]):boolean {
+  const points=offer.pointsOnly;
+  const mixedRequested=query.payments.includes('cash_points');
+  if(points){
+    try{validateRewardPoints(points,query);}catch(error){
+      if(!mixedRequested)throw error;
+      mixedError(room,'pure-points-prerequisite');return true;
+    }
+    if (!room.points || points.totalPoints<room.points.totalPoints) room.points={rateCode:offer.rateCode,rateName:offer.rateName,totalPoints:points.totalPoints,averageNightlyPoints:points.averageDailyPoints,refundable:offer.refundable,cancellation:offer.cancellation,cancellationDeadline:offer.cancellationDeadline,additionalCashCharges:'unverified',feeInformation:fees};
+  }
+  if(mixedRequested)appendMixed(room,offer.pointsCash,points,query,{rateCode:offer.rateCode,rateName:offer.rateName,pointsRefundRules:offer.cancellation,reservationRefundable:offer.refundable,cancellationDeadline:offer.cancellationDeadline,rewardOfferIndex:offer.rewardOfferIndex,feeInformation:fees});
+  else if(!points)return false;
+  return true;
+}
 export function parseRooms(payload: any, hotelCode: string, query: HotelQuery): RoomOption[] {
   assertProviderQuerySupported(query);
   if (payload?.startDate !== query.checkIn || payload?.endDate !== query.checkOut || !Array.isArray(payload.hotels)) throw new HotelError('SITE_CHANGED');
@@ -94,17 +114,7 @@ export function parseRooms(payload: any, hotelCode: string, query: HotelQuery): 
     const cancellationDeadline=offer.policies?.cancellationNoShow?.deadline?.dateTime;
     const refundable=typeof offer.policies?.isRefundable==='boolean'?offer.policies.isRefundable:undefined;
     if (plan.isRewardNight || offer.rewardNights) {
-      const points=offer.rewardNights?.pointsOnly;
-      const mixedRequested=query.payments.includes('cash_points');
-      if(points){
-        try{validateRewardPoints(points,query);}catch(error){
-          if(!mixedRequested)throw error;
-          mixedError(room,'pure-points-prerequisite');rooms.set(room.code,room);continue;
-        }
-        if (!room.points || points.totalPoints<room.points.totalPoints) room.points={rateCode:offer.ratePlanCode,rateName,totalPoints:points.totalPoints,averageNightlyPoints:points.averageDailyPoints,refundable,cancellation,cancellationDeadline,additionalCashCharges:'unverified',feeInformation:definitions.filter(d=>d.otaCodeType==='FEE'||d.parentTaxIds?.length).map(feeInformation)};
-      }
-      if(mixedRequested)appendMixed(room,offer.rewardNights?.pointsCash,points,query,{rateCode:offer.ratePlanCode,rateName,pointsRefundRules:cancellation,reservationRefundable:refundable,cancellationDeadline,rewardOfferIndex,feeInformation:definitions.filter(d=>d.otaCodeType==='FEE'||d.parentTaxIds?.length).map(feeInformation)});
-      else if(!points)continue;
+      if(!applyIhgRewardOffer(room,{rateCode:offer.ratePlanCode,rateName,refundable,cancellation,cancellationDeadline,rewardOfferIndex,pointsOnly:offer.rewardNights?.pointsOnly,pointsCash:offer.rewardNights?.pointsCash},query,definitions.filter(d=>d.otaCodeType==='FEE'||d.parentTaxIds?.length).map(feeInformation)))continue;
     } else {
       if (plan.areAmountsConfidential || refundable===undefined) continue;
       if (product.rates?.pricingFrequency !== 'PER_NIGHT' || product.rates?.pricingMethod !== 'PER_PRODUCT') throw new HotelError('SITE_CHANGED');

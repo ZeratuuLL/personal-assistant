@@ -1,5 +1,8 @@
+import {hyattUsdCents} from '../../browser-extension/src/hotel/hyatt-room-quotes-protocol.js';
+import {exactKeys} from '../../browser-extension/src/protocol.js';
 import {HotelError} from './errors.js';
 import {loyaltyPrograms,validateRooms} from './quotes.js';
+import {marriottCancellationLabel,marriottCancellationText,marriottRestrictedRateTitle,marriottRoomCode,marriottTimedDeadline} from './marriott-room-offers.js';
 import {validateOccupancy} from './request.js';
 import type {CashQuote,FeeInformation,HotelOffer,HotelOption,HotelQuery,PaymentCoverage,SearchCriteria} from './types.js';
 
@@ -16,8 +19,10 @@ function cashComponent(quote:CashQuote,fullStay:boolean):NonNullable<HotelOffer[
   total:verified?Math.round((amount!+excluded.reduce((sum,charge)=>sum+charge.stayAmount!,0))*100)/100:undefined,
   taxesIncluded:quote.taxesIncluded,feesIncluded:quote.feesIncluded,mandatoryCharges:verified?'verified':'unverified',charges:quote.charges,feeInformation:quote.feeInformation};
 }
+export const budgetUnverifiedLine=(count:number)=>String(count)+' offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
 export function offerEligibility(offer:HotelOffer,criteria:SearchCriteria):HotelOffer['eligibility'] {
  const cash=criteria.budgets?.cash,points=criteria.budgets?.points;
+ if(offer.scope.unit==='unverified'&&(cash||points))return 'budget-unverified';
  // An irrelevant component contributes zero only when this native payment kind
  // actually establishes its absence. Reward fees are not assumed to be zero.
  const checks:{amount:number|undefined;min?:number;max?:number}[]=[];
@@ -30,8 +35,97 @@ export function offerEligibility(offer:HotelOffer,criteria:SearchCriteria):Hotel
 }
 export function validateOffer(offer:HotelOffer,query:HotelQuery):void {
  const changed=()=>{throw new HotelError('SITE_CHANGED','normalized-offer');};
- const publicNightly=query.source==='marriott'&&offer?.payment==='cash'&&offer.scope?.unit==='per_room_night'&&offer.productLabel==='Public nightly-from cash'&&offer.cash?.amount!==undefined&&offer.cash.total===undefined&&offer.cash.taxesIncluded==='unverified'&&offer.cash.feesIncluded==='unverified'&&offer.cash.mandatoryCharges==='unverified'&&offer.cash.charges.length===0&&offer.cash.feeInformation.length===0&&Object.keys(offer.cancellation??{}).length===0;
- if(!offer||!['cash','points','cash_points'].includes(offer.payment)||!offer.id||!offer.rateCode||!offer.rateName||!offer.productLabel||!Number.isFinite(Date.parse(offer.capturedAt))||!Array.isArray(offer.rooms)||!offer.rooms.length&&!publicNightly||offer.rooms.some(room=>!room.code||!room.name||!Number.isSafeInteger(room.quantity)||room.quantity<1))changed();
+ const native=offer?.nativePrice,quantity=query.occupancy.length;
+ const hyattOccupancy=quantity>=1&&quantity<=2&&query.occupancy.every(room=>Number.isInteger(room.adults)&&room.adults>=1&&room.adults<=4&&room.adults===query.occupancy[0]!.adults&&room.childAges.length===0);
+ if(native){
+  const terms=offer.nativeTerms,cash=offer.cash,derived=quantity===2&&native.surface==='room-summary';
+  const multiplicands=derived?['providerPerRoomCash','providerPerRoomTaxTotal','providerPerRoomTaxes']:[];
+  const text=(value:unknown,max:number)=>value===null||typeof value==='string'&&value.length<=max&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value);
+  const usd=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>=0&&value<=2e10&&Number.isSafeInteger(Math.round(value*100))&&Math.abs(value*100-Math.round(value*100))<1e-6;
+  if(query.source!=='hyatt'||query.currency!=='USD'||!hyattOccupancy||quantity>1&&offer.payment==='points'||offer.publicPrice||offer.mixed||!['cash','points'].includes(offer.payment)||
+   !exactKeys(native,['source','surface','propertyCode','providerAmountBasis','amountBasis','requestProvenance','responseQueryEcho','rateAudience','rateChanged',...multiplicands])||native.source!=='hyatt'||!['room-list','room-summary'].includes(native.surface)||!/^[a-z0-9]{3,10}$/.test(native.propertyCode)||native.requestProvenance!=='owned-request-matched-seed'||native.responseQueryEcho!=='unverified'||native.rateAudience!=='unverified'||
+   native.amountBasis!==(quantity===1?'provider-per-room':derived?'derived-per-room-times-quantity':'unverified')||native.providerAmountBasis!==(native.surface==='room-list'?(quantity===1?'per_room_night':'unverified'):'per_room_stay')||offer.scope?.unit!==(native.surface==='room-list'?(quantity===1?'per_room_night':'unverified'):'all_rooms_stay')||
+   (native.surface==='room-list'?native.rateChanged!==null:native.rateChanged!==null&&typeof native.rateChanged!=='boolean')||!Array.isArray(offer.rooms)||offer.rooms.length!==1||offer.rooms[0]!.quantity!==quantity||!/^[A-Za-z0-9]{4}$/.test(offer.rooms[0]!.code)||!text(offer.rooms[0]!.name,160)||!text(offer.rateCode,80)||!text(offer.rateName,160)||
+   !exactKeys(terms,['mealPlan','paymentDescription','ratePlanDescription'])||!text(terms.mealPlan,80)||!text(terms.paymentDescription,2048)||!text(terms.ratePlanDescription,2048)||
+   !offer.cancellation||Object.keys(offer.cancellation).some(key=>!['description','refundable'].includes(key))||!text(offer.cancellation.description??null,2048)||offer.cancellation.refundable!==undefined&&(offer.cancellation.refundable!==false||offer.cancellation.description?.trim()!=='NO REFUND'))changed();
+  if(cash){
+   if(cash.currency!=='USD'||cash.total!==undefined||cash.mandatoryCharges!=='unverified'||cash.feesIncluded!=='unverified'||cash.taxesIncluded!==(native.surface==='room-summary'&&cash.amount!==undefined?'included':'unverified')||cash.amount!==undefined&&!usd(cash.amount)||!Array.isArray(cash.feeInformation)||cash.feeInformation.length||!Array.isArray(cash.charges)||cash.charges.length>20||native.surface==='room-list'&&cash.charges.length)changed();
+   let sum=0;
+   for(const charge of cash.charges){
+    if(!exactKeys(charge,['name','kind','stayAmount','amountScope','includedInStayTotal','rules'])||!text(charge.name,160)||!charge.name||charge.kind!=='TAXES_AND_FEES'||!usd(charge.stayAmount)||charge.amountScope!=='all_rooms_stay'||charge.includedInStayTotal!==true||!Array.isArray(charge.rules)||charge.rules.length)changed();
+    sum+=Math.round(charge.stayAmount!*100);if(!Number.isSafeInteger(sum))changed();
+   }
+   if(cash.charges.length&&(cash.amount===undefined||Math.round(cash.amount*100)<sum))changed();
+  }
+  if(derived){
+   {
+    const perRoom=hyattUsdCents(native.providerPerRoomCash),tax=hyattUsdCents(native.providerPerRoomTaxTotal),rows=native.providerPerRoomTaxes;
+    if(perRoom===null||tax===null||!cash||!usd(cash.amount)||!Number.isSafeInteger(perRoom*quantity)||Math.round(cash.amount!*100)!==perRoom*quantity||!Array.isArray(rows)||rows.length!==cash.charges.length||tax>perRoom)changed();
+    let sourceTax=0,scaledTax=0;
+    for(let i=0;i<rows!.length;i++){const row=rows![i]!,charge=cash!.charges[i]!;if(!exactKeys(row,['name','amount']))changed();const amount=hyattUsdCents(row.amount);
+     if(!exactKeys(row,['name','amount'])||!text(row.name,160)||!row.name||row.name!==charge.name||amount===null||!Number.isSafeInteger(amount*quantity)||Math.round(charge.stayAmount!*100)!==amount*quantity)changed();
+     sourceTax+=amount!;scaledTax+=Math.round(charge.stayAmount!*100);
+    }
+    if(!Number.isSafeInteger(sourceTax)||!Number.isSafeInteger(scaledTax)||sourceTax!==tax||scaledTax!==tax!*quantity)changed();
+   }
+  }
+  if(offer.payment==='cash'&&(!cash||cash.amount===undefined||offer.points)||offer.payment==='points'&&(!offer.points||cash?.amount!==undefined||!!cash?.charges.length))changed();
+ }else if(offer?.nativeTerms||offer.cash?.charges?.some(charge=>charge.kind==='TAXES_AND_FEES'))changed();
+ const roomPrice=offer?.marriottRoomPrice;
+ if(roomPrice!==undefined){
+  // One Marriott room, 1-3 adults, USD: the displayed stay total under the provider's
+  // own all-fees statement, with its dated or hotel-local timed free-cancellation line.
+  // Nothing else.
+  const room=query.occupancy[0],cash=offer.cash,cancel=offer.cancellation,booked=offer.rooms?.[0];
+  const cents=(value:unknown)=>typeof value==='number'&&Number.isFinite(value)&&value>0&&value<=100000&&Math.abs(value*100-Math.round(value*100))<1e-6;
+  if(query.source!=='marriott'||query.currency!=='USD'||quantity!==1||!room||!Number.isInteger(room.adults)||room.adults<1||room.adults>3||room.childAges.length||
+   !exactKeys(roomPrice,['source','surface','totalLabel','feeStatement','audienceLabel'])||roomPrice.source!=='marriott'||roomPrice.surface!=='room-rate-list'||roomPrice.totalLabel!=='Total Per Room'||roomPrice.feeStatement!=='Taxes and all fees included'||!['Member Rate','Non-Member Rate'].includes(roomPrice.audienceLabel)||
+   offer.payment!=='cash'||offer.points||offer.mixed||offer.nativePrice||offer.nativeTerms||offer.publicPrice||offer.productLabel!==`Room rate (${roomPrice.audienceLabel})`||offer.scope?.unit!=='all_rooms_stay'||
+   !Array.isArray(offer.rooms)||offer.rooms.length!==1||!exactKeys(booked,['code','name','quantity'])||booked.quantity!==1||typeof booked.name!=='string'||!booked.name||booked.name.length>160||booked.code!==marriottRoomCode(booked.name)||typeof offer.rateName!=='string'||!offer.rateName||offer.rateName.length>160||
+   !exactKeys(cash,['currency','amount','total','taxesIncluded','feesIncluded','mandatoryCharges','charges','feeInformation'])||cash.currency!=='USD'||!cents(cash.amount)||cash.total!==cash.amount||cash.taxesIncluded!=='included'||cash.feesIncluded!=='included'||cash.mandatoryCharges!=='verified'||!Array.isArray(cash.charges)||cash.charges.length||!Array.isArray(cash.feeInformation)||cash.feeInformation.length||
+   marriottRestrictedRateTitle(offer.rateName)||
+   !exactKeys(cancel,['refundable','description','deadline'])||cancel.refundable!==true||typeof cancel.deadline!=='string'||cancel.deadline.slice(0,10)>query.checkIn||marriottCancellationText(cancel.deadline)!==cancel.description)changed();
+ }
+ const roomPoints=offer?.marriottRoomPoints;
+ if(roomPoints!==undefined){
+  // One Marriott room, 1-3 adults: the displayed "Points / Stay" of one reward room with its
+  // dated or hotel-local timed free-cancellation line. No cash part at all: additional cash
+  // taxes and fees stay unverified and are never taken from a cash rate.
+  const room=query.occupancy[0],cancel=offer.cancellation,booked=offer.rooms?.[0];
+  if(query.source!=='marriott'||query.currency!=='USD'||quantity!==1||!room||!Number.isInteger(room.adults)||room.adults<1||room.adults>3||room.childAges.length||
+   !exactKeys(roomPoints,['source','surface','unitLabel','audienceLabel','roomMatch'])||roomPoints.source!=='marriott'||roomPoints.surface!=='room-rate-list'||roomPoints.unitLabel!=='Points / Stay'||roomPoints.audienceLabel!=='Member Rate'||!['cash-room','other-room'].includes(roomPoints.roomMatch)||
+   offer.payment!=='points'||offer.cash!==undefined||offer.mixed||offer.marriottRoomPrice||offer.nativePrice||offer.nativeTerms||offer.publicPrice||offer.productLabel!==`Reward room rate (${roomPoints.audienceLabel})`||offer.scope?.unit!=='all_rooms_stay'||
+   !exactKeys(offer.points,['program','amount'])||offer.points.program!==loyaltyPrograms.marriott||!Number.isSafeInteger(offer.points.amount)||offer.points.amount<1||offer.points.amount>10_000_000||
+   !Array.isArray(offer.rooms)||offer.rooms.length!==1||!exactKeys(booked,['code','name','quantity'])||booked.quantity!==1||typeof booked.name!=='string'||!booked.name||booked.name.length>160||booked.code!==marriottRoomCode(booked.name)||typeof offer.rateName!=='string'||!offer.rateName||offer.rateName.length>160||
+   marriottRestrictedRateTitle(offer.rateName)||
+   !exactKeys(cancel,['refundable','description','deadline'])||cancel.refundable!==true||typeof cancel.deadline!=='string'||cancel.deadline.slice(0,10)>query.checkIn||marriottCancellationText(cancel.deadline)!==cancel.description)changed();
+ }
+ const hyattProof=offer?.publicPrice;
+ if(hyattProof){
+  if(hyattProof.payment==='cash'){
+   const keys=['source','payment','currencyProof','unitSource','modifier'];
+   for(const key of ['nightlyIncludingFeesBeforeTaxes','nightlyAfterTax'] as const){
+    if(Object.hasOwn(hyattProof,key)){
+     keys.push(key);
+     if(hyattProof.unitSource!=='initial-props'||!Number.isFinite(hyattProof[key])||hyattProof[key]!<=0||hyattProof[key]!>=100000)changed();
+    }
+   }
+   if(!exactKeys(hyattProof,keys))changed();
+  }else if(hyattProof.payment==='points'){
+   if(!exactKeys(hyattProof,['source','payment','paymentModeProof','unitSource','modifier'])||hyattProof.paymentModeProof!=='verified'||hyattProof.unitSource!=='initial-props'||hyattProof.modifier!=='from')changed();
+  }else changed();
+ }
+ const publicScope=query.source==='hyatt'&&quantity===2&&hyattProof?.unitSource==='initial-props'?'unverified':'per_room_night';
+ if(hyattProof&&(!hyattOccupancy||quantity===2&&hyattProof.unitSource!=='initial-props'))changed();
+ const publicSource=query.source==='marriott'&&offer?.productLabel==='Public nightly-from cash'||query.source==='hyatt'&&offer?.productLabel==='Public nightly cash'&&hyattProof?.source==='hyatt'&&hyattProof.payment==='cash'&&hyattProof.currencyProof==='verified'&&['card','list-legend','initial-props'].includes(hyattProof.unitSource)&&['none','from','average','from-average'].includes(hyattProof.modifier);
+ const publicNightly=publicSource&&offer?.payment==='cash'&&offer.scope?.unit===publicScope&&offer.cash?.currency==='USD'&&Number.isFinite(offer.cash.amount)&&offer.cash.amount!>0&&offer.cash.total===undefined&&offer.cash.taxesIncluded==='unverified'&&offer.cash.feesIncluded==='unverified'&&offer.cash.mandatoryCharges==='unverified'&&Array.isArray(offer.cash.charges)&&offer.cash.charges.length===0&&Array.isArray(offer.cash.feeInformation)&&offer.cash.feeInformation.length===0&&Object.keys(offer.cancellation??{}).length===0;
+ const publicPoints=query.source==='hyatt'&&hyattProof?.source==='hyatt'&&hyattProof.payment==='points'&&offer?.productLabel==='Public nightly points'&&offer.payment==='points'&&offer.scope?.unit===publicScope&&offer.points?.program===loyaltyPrograms.hyatt&&Number.isSafeInteger(offer.points.amount)&&offer.points.amount>0&&offer.cash===undefined&&offer.mixed===undefined&&exactKeys(offer.cancellation,[]);
+ if(query.source==='hyatt'&&!native&&(!(publicNightly||publicPoints)||publicNightly&&offer.points||offer.mixed||offer.rooms?.length)||hyattProof&&query.source!=='hyatt')changed();
+ // Marriott displayed points: one room, per night only when the label says so,
+ // otherwise unverified; never a stay total, cash part or room selection.
+ const marriottPoints=query.source==='marriott'&&offer?.productLabel==='Displayed points'&&offer.payment==='points'&&quantity===1&&['per_room_night','unverified'].includes(String(offer.scope?.unit))&&offer.points?.program===loyaltyPrograms.marriott&&Number.isSafeInteger(offer.points.amount)&&offer.points.amount>0&&offer.cash===undefined&&offer.mixed===undefined&&exactKeys(offer.cancellation,[])&&!offer.rooms?.length;
+ if(offer?.productLabel==='Displayed points'&&!marriottPoints)changed();
+ if(!offer||!['cash','points','cash_points'].includes(offer.payment)||!offer.id||!offer.rateCode||!offer.rateName||!offer.productLabel||!Number.isFinite(Date.parse(offer.capturedAt))||!Array.isArray(offer.rooms)||!offer.rooms.length&&!publicNightly&&!publicPoints&&!marriottPoints||offer.rooms.some(room=>!room.code||!room.name||!Number.isSafeInteger(room.quantity)||room.quantity<1))changed();
  validateOccupancy(offer.scope?.occupancy);
  if(offer.scope.checkIn!==query.checkIn||offer.scope.checkOut!==query.checkOut||JSON.stringify(offer.scope.occupancy)!==JSON.stringify(query.occupancy)||!['all_rooms_stay','per_room_night','unverified'].includes(offer.scope.unit))changed();
  if(offer.scope.unit==='all_rooms_stay'&&offer.rooms.reduce((sum,room)=>sum+room.quantity,0)!==query.occupancy.length)changed();
@@ -97,7 +191,9 @@ export function aggregatePaymentCoverage(query:HotelQuery,hotels:HotelOption[]):
   const statuses=hotels.map(hotel=>hotel.paymentCoverage?.[payment].status??'unverified');
   const status=!query.payments.includes(payment)?'not-requested':payment==='cash_points'&&query.source!=='ihg'&&query.source!=='hilton'?'unsupported':statuses.includes('available')?'available':statuses.includes('error')?'error':statuses.length&&statuses.every(status=>status==='checked-unavailable')?'checked-unavailable':statuses.length&&statuses.every(status=>status==='unsupported')?'unsupported':'unverified';
   const failureCount=hotels.reduce((sum,hotel)=>sum+(hotel.paymentCoverage?.[payment].failureCount??(hotel.paymentCoverage?.[payment].status==='error'?1:0)),0);
-  const detail=hotels.find(hotel=>hotel.paymentCoverage?.[payment].failureCount)?.paymentCoverage?.[payment].detail??hotels.find(hotel=>hotel.paymentCoverage?.[payment].detail)?.paymentCoverage?.[payment].detail;
+  // A borrowed per-hotel detail names its hotel; it never describes the whole result.
+  const source=hotels.find(hotel=>hotel.paymentCoverage?.[payment].failureCount&&hotel.paymentCoverage[payment].detail)??hotels.find(hotel=>hotel.paymentCoverage?.[payment].detail);
+  const detail=source?`${source.name}: ${source.paymentCoverage![payment].detail}`:undefined;
   coverage[payment]={status,failureCount:failureCount||undefined,detail:failureCount&&status==='available'?`Partial failure: ${failureCount} capture(s) failed; available quotes cover only successful reads. ${detail??''}`:detail};
  }
  return coverage;
@@ -113,7 +209,13 @@ export function rankEligibleOffers(offers:HotelOffer[],query:HotelQuery):HotelOf
   .sort((a,b)=>objectiveAmount(a,query)-objectiveAmount(b,query));
 }
 export function projectOffers(offers:HotelOffer[],query:HotelQuery,roomLimit:number):HotelOffer[]{
- const eligible=rankEligibleOffers(offers,query);
+ let eligible=rankEligibleOffers(offers,query);
+ if(query.source==='hyatt'){
+  const summarized=new Set(eligible.filter(offer=>offer.nativePrice?.surface==='room-summary').map(offer=>JSON.stringify([offer.nativePrice!.propertyCode,offer.rooms[0]?.code,offer.rateCode,offer.payment])));
+  eligible=eligible.filter(offer=>offer.nativePrice?.surface!=='room-list'||!summarized.has(JSON.stringify([offer.nativePrice.propertyCode,offer.rooms[0]?.code,offer.rateCode,offer.payment])));
+  // Cards stay in the stored result, but cannot consume the first room slot.
+  eligible.sort((a,b)=>Number(!!b.nativePrice)-Number(!!a.nativePrice));
+ }
  // Keep each provider-quoted room selection intact. Rates for the same selection
  // remain independent alternatives; the projection neither joins nor splits them.
  const selection=(offer:HotelOffer)=>JSON.stringify(offer.rooms.map(room=>[room.code,room.quantity] as const).sort(([a],[b])=>a.localeCompare(b)));
@@ -141,11 +243,11 @@ function renderMoney(amount:number,currency:string):string {
 function renderOfferFees(offer:HotelOffer):string[]{
  const cash=offer.cash;if(!cash)return [];
  const lines:string[]=[],represented=new Set<string>();
- for(const charge of cash.charges.filter(charge=>charge.kind==='FEE'||charge.kind==='TAX'||charge.rules.some(rule=>/on fee/i.test(rule.description??'')))){
+ for(const charge of cash.charges.filter(charge=>charge.kind==='FEE'||charge.kind==='TAX'||charge.kind==='TAXES_AND_FEES'||charge.rules.some(rule=>/on fee/i.test(rule.description??'')))){
   const amount=charge.stayAmount===undefined?'amount unverified':`${renderMoney(charge.stayAmount,cash.currency)} per stay`;
-  const inclusion=charge.includedInStayTotal===true?'already included in total':charge.includedInStayTotal===false?
+  const inclusion=charge.includedInStayTotal===true?(charge.kind==='TAXES_AND_FEES'?'included in quoted after-tax stay amount; mandatory-charge completeness unverified':'already included in total'):charge.includedInStayTotal===false?
    `excluded from provider stay amount${cash.total!==undefined?'; included in displayed total':''}`:'total inclusion unverified';
-  lines.push(`${charge.name}: ${amount}; ${inclusion}.`);
+  lines.push(`${charge.kind==='TAXES_AND_FEES'?'Source taxes-and-fees — ':''}${charge.name}: ${amount}; ${inclusion}.`);
   const rules=new Set<string>();
   for(const rule of charge.rules){const key=feeKey(rule);represented.add(key);if(rules.has(key))continue;rules.add(key);lines.push('Rule: '+renderFeeRule(rule));}
  }
@@ -157,13 +259,50 @@ function renderOfferFees(offer:HotelOffer):string[]{
 export function renderOffer(offer:HotelOffer,indent='',includeMixedRules=true):string {
  const cashPurchase=offer.payment==='cash_points'&&offer.mixed?.cashPurchaseRefundable===false;
  const cashComponent=offer.payment==='points'||offer.payment==='cash_points';
- const cash=cashPurchase&&offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} cash purchase; additional reward-stay cash fees unverified`:offer.cash?.total!==undefined?`${renderMoney(offer.cash.total,offer.cash.currency)} ${cashComponent?'cash component':'total'} with taxes/fees`:offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} ${offer.scope.unit==='per_room_night'?'per room/night, from; final stay total unverified':(cashComponent?'cash component ':'')+'as quoted; final total unverified'}`:offer.cash?'additional cash charges unverified':'';
- const points=offer.points?`${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points`:'';
+ const nightlyModifier=offer.publicPrice?({none:'',from:', from',average:', average','from-average':', from average'} as const)[offer.publicPrice.modifier]:offer.nativePrice?'':', from';
+ const derived=offer.nativePrice?.amountBasis==='derived-per-room-times-quantity',quantity=offer.rooms[0]?.quantity??1;
+ const cash=cashPurchase&&offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} cash purchase; additional reward-stay cash fees unverified`:offer.cash?.total!==undefined?`${renderMoney(offer.cash.total,offer.cash.currency)} ${cashComponent?'cash component':'total'} with taxes/fees`:offer.cash?.amount!==undefined?`${renderMoney(offer.cash.amount,offer.cash.currency)} ${offer.scope.unit==='per_room_night'?'per room/night'+nightlyModifier+'; final stay total unverified':offer.scope.unit==='unverified'?'price unit unverified; final stay total unverified':derived?'for '+quantity+' rooms/stay, derived; final total unverified':(cashComponent?'cash component ':'')+'as quoted; final total unverified'}`:offer.cash?'additional cash charges unverified':'';
+ const points=offer.points?`${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points${offer.marriottRoomPoints?' for the stay (as displayed "'+offer.marriottRoomPoints.unitLabel+'"); additional cash taxes/fees unverified':offer.points.program==='Marriott Bonvoy'&&offer.productLabel==='Displayed points'?(offer.scope.unit==='per_room_night'?' per room/night, from (as displayed)':' from (as displayed; price unit unverified)')+'; stay total and additional cash fees unverified':offer.scope.unit==='unverified'?' (price unit unverified); stay total and additional cash fees unverified':offer.publicPrice?.payment==='points'?' per room/night, from; stay total and additional cash fees unverified':offer.nativePrice?derived?' for '+quantity+' rooms/stay, derived; additional cash fees unverified':offer.scope.unit==='per_room_night'?' per room/night; stay total and additional cash fees unverified':' per room/stay; additional cash fees unverified':''}`:'';
  const cancellation=offer.payment==='cash_points'?`reservation cancellation: ${offer.mixed?.reservationRefundable===true?'refundable subject to terms':offer.mixed?.reservationRefundable===false?'non-refundable':'see provider terms'}${cashPurchase?'; cash purchase non-refundable':offer.cancellation.description?'; '+offer.cancellation.description:''}`:
   offer.cancellation.refundable===true?'refundable':offer.cancellation.refundable===false?'non-refundable':'cancellation unverified';
  const mixed=offer.mixed?' | '+offer.productLabel+'; '+offer.mixed.mechanism+'; '+offer.mixed.splitCoverage+(includeMixedRules?'; cash: '+offer.mixed.cashRefundRules+'; points: '+offer.mixed.pointsRefundRules:'; refund terms as above for this room/rate'):'';
- const summary=`${offer.rooms.length?offer.rooms.map(room=>room.quantity>1?`${room.quantity} × ${room.name}`:room.name).join(' + '):offer.productLabel} | ${offer.payment} | ${[points,cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline?' | cancel by '+offer.cancellation.deadline:''}${mixed}`;
- return [indent+summary,...renderOfferFees(offer).map(line=>indent+'  '+line)].join('\n');
+ const summary=`${offer.rooms.length?offer.rooms.map(room=>room.quantity>1?`${room.quantity} × ${room.name}`:room.name).join(' + '):offer.productLabel} | ${offer.payment} | ${[points,cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline?' | '+((offer.marriottRoomPrice||offer.marriottRoomPoints)&&marriottCancellationLabel(offer.cancellation.deadline)||'cancel by '+offer.cancellation.deadline):''}${mixed}`;
+ const reportedNightly:string[]=[];
+ if(!offer.nativePrice&&offer.scope.unit==='all_rooms_stay'&&offer.cash?.amount!==undefined&&offer.cash.total===undefined&&offer.cash.taxesIncluded==='included'&&!cashPurchase)reportedNightly.push('Quoted cash '+(cashComponent?'component ':'')+'covers all requested rooms for the full stay and includes tax; additional hotel charges remain unverified.');
+ if(offer.cancellation.description)reportedNightly.push('Cancellation policy: '+offer.cancellation.description);
+ if(offer.marriottRoomPrice){
+  reportedNightly.push('Displayed Marriott "Total Per Room" for the full stay; the provider states "'+offer.marriottRoomPrice.feeStatement+'". No tax or fee breakdown was shown.');
+  reportedNightly.push(offer.cancellation.deadline&&marriottTimedDeadline(offer.cancellation.deadline)?'Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated.':'Cancellation deadline is a date only as displayed; time of day and time zone are not stated.');
+  reportedNightly.push(offer.marriottRoomPrice.audienceLabel+' as displayed; rate audience and eligibility unverified.');
+ }
+ if(offer.marriottRoomPoints){
+  reportedNightly.push('Displayed Marriott points for the full stay of one room ("'+offer.marriottRoomPoints.unitLabel+'"), read in the site\'s points mode. Any additional cash taxes or fees for this reward stay are unverified; none are taken from the cash rates.');
+  reportedNightly.push(offer.marriottRoomPoints.roomMatch==='cash-room'?'Same room type as the cash room rates.':'A different room type from the cash room rates.');
+  reportedNightly.push(offer.cancellation.deadline&&marriottTimedDeadline(offer.cancellation.deadline)?'Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated.':'Cancellation deadline is a date only as displayed; time of day and time zone are not stated.');
+  reportedNightly.push(offer.marriottRoomPoints.audienceLabel+' as displayed; award eligibility and availability at booking unverified.');
+ }
+ if(offer.nativePrice){
+  const basis=offer.nativePrice.providerAmountBasis==='unverified'?'of unverified price unit':offer.nativePrice.providerAmountBasis==='per_room_night'?'per room/night':'per room/stay';
+  if(derived){
+   const p=offer.nativePrice;
+   if(p.providerPerRoomCash!==undefined)reportedNightly.push('Provider per-room stay cash: '+renderMoney(p.providerPerRoomCash,offer.cash!.currency)+' × '+quantity+' = '+renderMoney(offer.cash!.amount!,offer.cash!.currency)+' for all requested rooms; included tax rows scaled the same way.');
+   reportedNightly.push('Derived from provider per-room stay summaries; no response field echoes room count. Mandatory-charge completeness remains unverified.');
+  }
+  if(!derived&&offer.cash?.amount!==undefined)reportedNightly.push(offer.cash.taxesIncluded==='included'?'Quoted cash amount is after tax, '+basis+'; mandatory hotel charges remain unverified.':'Listed cash amount is '+basis+'; tax inclusion and mandatory hotel charges remain unverified.');
+  if(offer.nativeTerms?.paymentDescription)reportedNightly.push('Payment terms: '+offer.nativeTerms.paymentDescription);
+  if(offer.nativeTerms?.ratePlanDescription)reportedNightly.push('Rate details: '+offer.nativeTerms.ratePlanDescription);
+  if(offer.nativeTerms?.mealPlan)reportedNightly.push('Provider meal plan: '+offer.nativeTerms.mealPlan+'; inclusions have not been inferred from branding.');
+  if(offer.nativePrice.rateChanged)reportedNightly.push('Provider reported a rate change; this summary supersedes the earlier nightly amount for this plan.');
+  reportedNightly.push('Public rate eligibility and response query echo unverified.');
+ }
+ if(offer.publicPrice?.payment==='cash'&&offer.publicPrice.unitSource==='initial-props'){
+  const proof=offer.publicPrice;
+  const label=offer.scope.unit==='unverified'?'search amount (price unit unverified)':'nightly amount';
+  if(proof.nightlyIncludingFeesBeforeTaxes!==undefined)reportedNightly.push('Provider-reported '+label+' including fees before taxes: '+renderMoney(proof.nightlyIncludingFeesBeforeTaxes,offer.cash!.currency)+'.');
+  if(proof.nightlyAfterTax!==undefined)reportedNightly.push('Provider-reported '+label+' after tax: '+renderMoney(proof.nightlyAfterTax,offer.cash!.currency)+'.');
+  if(reportedNightly.length)reportedNightly.push('These are alternative nightly search figures; final stay total and mandatory-charge coverage remain unverified.');
+ }
+ return [indent+summary,...reportedNightly.map(line=>indent+'  '+line),...renderOfferFees(offer).map(line=>indent+'  '+line)].join('\n');
 }
 
 // Repeated native splits share refund terms. Show those terms once per quoted

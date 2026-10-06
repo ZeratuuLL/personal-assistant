@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {connectHotelBrowser, hasHotelConnection, hotelConnectionRoot, readHotelBrowserBinding, setupHotelBrowser} from '../src/browser-connection.js';
+import {connectHotelBrowser, hasHotelConnection, hotelConnectionRoot, openHotelBrowser, readHotelBrowserBinding, setupHotelBrowser} from '../src/browser-connection.js';
 import {Sessions} from '../src/session.js';
+import {hasHiltonRecoverySuppression,readHotelBrowserSettings,suppressHiltonRecovery} from '../src/hotel-browser-state.js';
 import {HotelError} from '../src/errors.js';
 import {readDeviceConnection, type Connection} from '../../browser-extension/src/install.js';
 import {createHotelHost, HotelHostError, type HotelHost} from '../../browser-extension/src/hotel/host.js';
@@ -30,9 +31,11 @@ function fixture(t: TestContext) {
   'worker.js': '// synthetic worker', 'reload.html': '<script src="reload.js"></script>', 'reload.js': '// synthetic reload',
   'connect.html': '<script src="connect.js"></script>', 'connect.js': '// synthetic confirmation',
   'sites.html':'<script src="sites.js"></script>','sites.js':'// synthetic sites',
+  'bridge-wakeup.html':'<script src="bridge-wakeup.js"></script>',
+  'bridge-wakeup.js':'// synthetic wakeup page','bridge-wakeup-worker.js':'// synthetic wakeup worker',
  })) fs.writeFileSync(path.join(bundle, name), contents, {mode: 0o600});
  return {root, sessions, directory, bridge, bundle, bindingFile: path.join(bridge, 'account.json'), settingsFile: path.join(bridge, 'hotel.json'),
-  setup: (browserDirectory?: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory: bundle, ...(browserDirectory ? {browserDirectory} : {})})};
+  setup: (browserDirectory?: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory: bundle, ...(browserDirectory !== undefined ? {browserDirectory} : {})})};
 }
 type Fixture = ReturnType<typeof fixture>;
 async function initialized(t: TestContext) {
@@ -44,7 +47,7 @@ function writeJSON(file: string, value: unknown): void {fs.writeFileSync(file, J
 function readJSON(file: string): Record<string, unknown> {return JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;}
 function success(request: HotelAccountRequest): HotelAccountResult {
  return {status: 'authenticated', proof: request.action === 'attach' ? {salt: request.salt, identityDigest: digest} : request.expected,
-  confirmation: request.action === 'attach' ? request.nonce : null};
+  confirmation: request.action === 'attach' ? request.nonce : null,...(request.action!=='attach'?{loginObservation:{version:1,rows:[],truncated:false}}:{})};
 }
 function double(options: {
  run?: (request: HotelAccountRequest) => HotelAccountResult | Promise<HotelAccountResult>;
@@ -60,7 +63,12 @@ function double(options: {
   async discover(){throw new Error('Account fixture must not discover entries');},
   async observe(){throw new Error('Account fixture must not observe searches');},
   async wait() {events.push('wait'); await options.wait?.();},
-  async run(request) {events.push('run'); requests.push(structuredClone(request)); return options.run ? options.run(request) : success(request);},
+  async run(request) {
+   events.push('run'); requests.push(structuredClone(request));
+   const result=await (options.run ? options.run(request) : success(request));
+   return request.source==='hilton'&&request.action==='check'&&!Object.hasOwn(result,'loginObservation')
+    ?{...result,loginObservation:{version:1,rows:[],truncated:false}}:result;
+  },
   async close() {events.push('close'); await options.close?.();},
  };
  const hostFactory: typeof createHotelHost = async connection => {connections.push({...connection}); return host;};
@@ -86,18 +94,24 @@ test('setup creates one private connection, reuses its identity and updates only
  assert.equal(hasHotelConnection(source, profile, f.sessions), false);
  const first = await f.setup();
  const original = readDeviceConnection(f.bridge);
+ for(const name of ['bridge-wakeup.html','bridge-wakeup.js','bridge-wakeup-worker.js']) {
+  assert.equal(fs.readFileSync(path.join(first.extension,name),'utf8'),fs.readFileSync(path.join(f.bundle,name),'utf8'));
+ }
  assert.equal(first.created, true);
  assert.equal(first.changed, true);
- assert.equal(first.browserDirectory, path.join(f.directory, '.hotel-browser-chrome'));
- assert.deepEqual(readJSON(f.settingsFile), {version: 1, source, profile, browserSubdir: '.hotel-browser-chrome'});
+ assert.equal(Object.hasOwn(first, 'browserDirectory'), false);
+ assert.deepEqual(readJSON(f.settingsFile), {version: 2, source, profile});
+ assert.deepEqual(fs.readdirSync(f.directory).sort(), ['.harness-profile.json', '.hotel-browser-bridge']);
  assert.equal(hasHotelConnection(source, profile, f.sessions), true);
  assert.equal(hasHotelConnection(source, 'other', f.sessions), false);
- for (const directory of [f.bridge, first.browserDirectory, first.extension]) assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+ for (const directory of [f.bridge, first.extension]) assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
  for (const file of [f.settingsFile, path.join(f.bridge, 'connection.json'), first.instructions, path.join(first.extension, 'connect.js')]) {
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
  }
  assert.equal(readJSON(path.join(first.extension, 'manifest.json')).name, 'Personal Assistant — Hotels');
  assert.match(first.instructionsText, /Install Personal Assistant — Hotels/);
+ assert.match(first.instructionsText, /click Retry.*otherwise click Reload/);
+ assert.match(first.instructionsText, /Do not Remove it/);
  assert.match(first.instructionsText, /auth attach --source hilton --profile personal/);
  assert.match(first.instructionsText, /www\.hilton\.com/);
  assert.equal(JSON.stringify(first).includes(original.token), false);
@@ -116,38 +130,94 @@ test('setup creates one private connection, reuses its identity and updates only
  assert.notEqual(other.extension, first.extension);
 });
 
-test('setup selects a saved browser only when its direct child path is explicitly supplied', testOptions, async t => {
- const f = fixture(t);
+test('legacy settings stay inert and setup upgrades only metadata while preserving connection and account', testOptions, async t => {
+ const f = await initialized(t);
+ await connect(f, 'attach', double());
+ const bindingBytes = fs.readFileSync(f.bindingFile);
+ const connectionBytes = fs.readFileSync(path.join(f.bridge, 'connection.json'));
  const saved = path.join(f.directory, candidate);
  fs.mkdirSync(saved, {mode: 0o700});
- fs.writeFileSync(path.join(saved, 'synthetic-state.txt'), 'preserve synthetic login state');
- const normal = await f.setup();
- assert.notEqual(normal.browserDirectory, saved, 'setup must not scan for and adopt a saved candidate');
- const identity = readDeviceConnection(f.bridge);
- const selected = await f.setup(saved);
- assert.equal(selected.browserDirectory, saved);
- assert.equal(readJSON(f.settingsFile).browserSubdir, candidate);
- assert.deepEqual(readDeviceConnection(f.bridge), identity);
- assert.equal((await f.setup()).browserDirectory, saved, 'explicit selection persists without rescanning');
- assert.equal(fs.readFileSync(path.join(saved, 'synthetic-state.txt'), 'utf8'), 'preserve synthetic login state');
+ const canary = path.join(saved, 'synthetic-state.txt');
+ fs.writeFileSync(canary, 'preserve synthetic login state', {mode: 0o600});
+ const stateBytes = fs.readFileSync(canary);
+ const legacy = {version: 1, source, profile, browserSubdir: candidate};
+ writeJSON(f.settingsFile, legacy);
+ const legacyBytes = fs.readFileSync(f.settingsFile);
+ const originalLstat = fs.lstatSync;
+ const noLegacyRead = t.mock.method(fs, 'lstatSync', (...args: Parameters<typeof fs.lstatSync>) => {
+  assert.ok(String(args[0]) !== saved && !String(args[0]).startsWith(saved + path.sep), 'legacy browser directory must not be inspected');
+  return Reflect.apply(originalLstat, fs, args);
+ });
+ try {
+  assert.deepEqual(readHotelBrowserSettings(f.directory, source, profile), legacy);
+  await connect(f, 'check', double());
+  assert.deepEqual(fs.readFileSync(f.settingsFile), legacyBytes, 'ordinary use does not rewrite legacy settings');
+  const updated = await f.setup();
+  assert.equal(Object.hasOwn(updated, 'browserDirectory'), false);
+  assert.deepEqual(readJSON(f.settingsFile), {version: 2, source, profile});
+  assert.deepEqual(readDeviceConnection(f.bridge), f.connection);
+  assert.deepEqual(fs.readFileSync(path.join(f.bridge, 'connection.json')), connectionBytes);
+  assert.deepEqual(fs.readFileSync(f.bindingFile), bindingBytes);
+ } finally {noLegacyRead.mock.restore();}
+ assert.deepEqual(fs.readFileSync(canary), stateBytes);
+ assert.deepEqual(fs.readdirSync(saved), ['synthetic-state.txt']);
 });
 
-test('relative, external, nested, unrecognized and symlink browser selections are rejected', testOptions, async t => {
+test('validated legacy settings need no existing browser directory and reject malformed directory metadata', testOptions, async t => {
  const f = await initialized(t);
- const external = path.join(f.root, 'browser');
- fs.mkdirSync(external, {mode: 0o700});
- const nested = path.join(f.directory, 'nested', 'browser');
- fs.mkdirSync(nested, {recursive: true, mode: 0o700});
- const unknown = path.join(f.directory, 'unknown-browser');
- fs.mkdirSync(unknown, {mode: 0o700});
- const linked = path.join(f.directory, 'browser');
- fs.symlinkSync(external, linked);
- const original = fs.readFileSync(f.settingsFile, 'utf8');
- for (const selected of ['browser', external, nested, unknown, linked]) {
-  await denied(f.setup(selected), 'HOTEL_BROWSER_STATE_INVALID');
-  assert.equal(fs.readFileSync(f.settingsFile, 'utf8'), original);
-  assert.deepEqual(readDeviceConnection(f.bridge), f.connection);
+ for (const browserSubdir of ['.hotel-browser-chrome', candidate, 'browser']) {
+  writeJSON(f.settingsFile, {version: 1, source, profile, browserSubdir});
+  assert.equal(fs.existsSync(path.join(f.directory, browserSubdir)), false);
+  assert.equal(readHotelBrowserSettings(f.directory, source, profile).version, 1);
+  await connect(f, 'attach', double());
  }
+ for (const browserSubdir of ['', '../browser', '/tmp/browser', 'nested/browser', null, 1]) {
+  writeJSON(f.settingsFile, {version: 1, source, profile, browserSubdir});
+  await denied(f.setup(), 'HOTEL_BROWSER_STATE_INVALID');
+ }
+});
+
+test('all explicit browser-directory selections fail before session access or setup writes', testOptions, async t => {
+ const f = await initialized(t);
+ const settingsBytes = fs.readFileSync(f.settingsFile);
+ const connectionBytes = fs.readFileSync(path.join(f.bridge, 'connection.json'));
+ const forbidden = new Proxy(f.sessions, {get(){assert.fail('browser selection must fail before session access');}});
+ for (const browserDirectory of ['', 'browser', '/tmp/browser', path.join(f.directory, candidate)]) {
+  await denied(setupHotelBrowser(source, profile, {sessions: forbidden, bundleDirectory: f.bundle, browserDirectory}), 'HOTEL_BROWSER_OPEN_UNSUPPORTED');
+  assert.deepEqual(fs.readFileSync(f.settingsFile), settingsBytes);
+  assert.deepEqual(fs.readFileSync(path.join(f.bridge, 'connection.json')), connectionBytes);
+ }
+ const fresh = fixture(t);
+ await denied(fresh.setup(path.join(fresh.directory, candidate)), 'HOTEL_BROWSER_OPEN_UNSUPPORTED');
+ assert.equal(fs.existsSync(fresh.bridge), false);
+ assert.deepEqual(fs.readdirSync(fresh.directory), ['.harness-profile.json']);
+});
+
+test('browser open uses fixed provider account routes without reading sessions', testOptions, async t => {
+ const f = fixture(t);
+ const forbidden = new Proxy(f.sessions, {get(){assert.fail('browser open must not inspect or prepare a profile');}});
+ const routes={
+  ihg:'https://www.ihg.com/rewardsclub/us/en/sign-in',
+  hilton:'https://www.hilton.com/en/hilton-honors/login/',
+  marriott:'https://www.marriott.com/sign-in.mi',
+  hyatt:'https://www.hyatt.com/en-US/member/sign-in/traditional?returnUrl=https%3A%2F%2Fwww.hyatt.com',
+ } as const;
+ for(const [provider,url] of Object.entries(routes)){
+  const opened:string[]=[];
+  assert.equal(await openHotelBrowser(provider as keyof typeof routes,profile,forbidden,async value=>{opened.push(value);}),url);
+  assert.deepEqual(opened,[url]);
+ }
+ await denied(openHotelBrowser(source, '../invalid', forbidden), 'INVALID_INPUT');
+ await denied(openHotelBrowser(source,profile,forbidden,async()=>{throw new Error('synthetic launch failure');}),'BROWSER_ERROR');
+ assert.equal(fs.existsSync(f.bridge), false);
+});
+
+test('account routes include Hyatt traditional password login instead of email-first login', testOptions, async () => {
+ const forbidden=new Proxy({} as Sessions,{get(){assert.fail('browser open must not inspect sessions');}});
+ const opened:string[]=[];
+ assert.equal(await openHotelBrowser('hyatt',profile,forbidden,async url=>{opened.push(url);}),
+  'https://www.hyatt.com/en-US/member/sign-in/traditional?returnUrl=https%3A%2F%2Fwww.hyatt.com');
+ assert.deepEqual(opened,['https://www.hyatt.com/en-US/member/sign-in/traditional?returnUrl=https%3A%2F%2Fwww.hyatt.com']);
 });
 
 test('hotel source and profile are explicit before any setup or host dispatch', testOptions, async t => {
@@ -167,7 +237,7 @@ test('settings enforce exact source/profile/schema and retain the configured rou
  const f = await initialized(t);
  const settings = readJSON(f.settingsFile);
  const host = double();
- for (const value of [null, {...settings, source: 'ihg'}, {...settings, profile: 'other'}, {...settings, version: 2},
+ for (const value of [null, {...settings, source: 'ihg'}, {...settings, profile: 'other'}, {...settings, version: 3}, {version: 1, source, profile},
   {...settings, browserSubdir: '../browser'}, {...settings, unexpected: true}]) {
   writeJSON(f.settingsFile, value);
   assert.equal(hasHotelConnection(source, profile, f.sessions), true, 'corrupt configured state cannot silently route to a managed browser');
@@ -183,7 +253,7 @@ test('private settings, connection and directory modes are checked before a host
  const host = double();
  for (const [file, originalMode, invalidMode] of [
   [f.settingsFile, 0o600, 0o644], [path.join(f.bridge, 'connection.json'), 0o600, 0o644],
-  [f.bridge, 0o700, 0o755], [f.installed.browserDirectory, 0o700, 0o755], [f.installed.extension, 0o700, 0o755],
+  [f.bridge, 0o700, 0o755], [f.installed.extension, 0o700, 0o755],
  ] as const) {
   fs.chmodSync(file, invalidMode);
   await denied(connect(f, 'setup', host), 'HOTEL_BROWSER_STATE_INVALID');
@@ -192,10 +262,10 @@ test('private settings, connection and directory modes are checked before a host
  assert.equal(host.connections.length, 0);
 });
 
-test('symlinked settings, connection records, bridge roots and browser directories are rejected', testOptions, async t => {
+test('symlinked settings, connection records, bridge roots and extension directories are rejected', testOptions, async t => {
  const f = await initialized(t);
  const host = double();
- for (const file of [f.settingsFile, path.join(f.bridge, 'connection.json'), f.installed.browserDirectory, f.installed.extension, f.bridge]) {
+ for (const file of [f.settingsFile, path.join(f.bridge, 'connection.json'), f.installed.extension, f.bridge]) {
   const saved = path.join(f.root, 'moved-' + path.basename(file));
   fs.renameSync(file, saved);
   fs.symlinkSync(saved, file);
@@ -326,9 +396,15 @@ test('existing bindings route attach/setup/check to check and manual to manual w
  }
  const saved = path.join(f.directory, candidate);
  fs.mkdirSync(saved, {mode: 0o700});
- await denied(f.setup(saved), 'HOTEL_BROWSER_STATE_INVALID');
+ await denied(f.setup(saved), 'HOTEL_BROWSER_OPEN_UNSUPPORTED');
  assert.equal(fs.readFileSync(f.bindingFile, 'utf8'), existing);
- assert.equal(readJSON(f.settingsFile).browserSubdir, '.hotel-browser-chrome');
+ assert.deepEqual(readJSON(f.settingsFile), {version: 2, source, profile});
+});
+
+test('a cleaned authenticated check clears only the matching stale Hilton suppression',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());const existing=fs.readFileSync(f.bindingFile,'utf8'),established=binding(f,f.connection)!;
+ suppressHiltonRecovery(f.directory,established);assert.equal(hasHiltonRecoverySuppression(f.directory),true);
+ await connect(f,'check',double());assert.equal(hasHiltonRecoverySuppression(f.directory),false);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),existing);
 });
 
 test('changed account proof or unexpected confirmation on a bound check never replaces the binding', testOptions, async t => {
@@ -415,6 +491,18 @@ test('validated account stages reach HotelError.step without creating a binding 
  }
 });
 
+test('bound Hilton check reports only the closed login-shape trace and never reaches recovery',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());
+ const observation={version:1 as const,rows:[{epoch:1,transition:'initial' as const,shape:'ambiguous' as const,submit:'none' as const,settled:false,gap:'initial' as const}],truncated:false};
+ const host=double({run:()=>({status:'site-changed',stage:'sdk-missing-login-app',loginObservation:observation})});
+ await assert.rejects(connect(f,'check',host),error=>{
+  assert.ok(error instanceof HotelError);assert.equal(error.code,'SESSION_UNKNOWN');
+  assert.equal(error.step,'sdk-missing-login-app|e1:initial:ambiguous:none:unsettled:initial');
+  return true;
+ });
+ assert.deepEqual(host.events,['wait','run','close']);
+});
+
 test('the exported binding reader rejects a public or symlinked connection root on its own', testOptions, async t => {
  const f = await initialized(t);
  await connect(f, 'attach', double());
@@ -431,29 +519,29 @@ test('the exported binding reader rejects a public or symlinked connection root 
 });
 
 
-test('bound auth setup and check recover only validated missing state after closing and unlocking',testOptions,async t=>{
+test('bound auth setup and check recover only positive signed-out state after closing and unlocking',testOptions,async t=>{
  for(const action of ['setup','check'] as const)await t.test(action,async child=>{
   const f=await initialized(child);await connect(f,'attach',double());const prior=fs.readFileSync(f.bindingFile,'utf8');let recoveries=0;
-  const host=double({run:request=>recoveries?success(request):{status:'site-changed',stage:'native-session-missing'}});
+  const host=double({run:request=>recoveries?success(request):{status:'signed-out'}});
   await connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{
-   assert.deepEqual(host.events,['wait','run','close']);
+   assert.deepEqual(host.events,['wait','run','run','close']);
    await f.sessions.locked(source,profile,async()=>{recoveries++;});
   }});
-  assert.equal(recoveries,1);assert.deepEqual(host.requests[1],host.requests[0]);assert.deepEqual(host.events,['wait','run','close','wait','run','close']);
+  assert.equal(recoveries,1);assert.deepEqual(host.requests[1],host.requests[0]);assert.deepEqual(host.requests[2],host.requests[0]);assert.deepEqual(host.events,['wait','run','run','close','wait','run','close']);
   assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
  });
 });
 
 test('auth does not recover unknown, malformed, access, general error, manual or attachment failures',testOptions,async t=>{
  const f=await initialized(t);await connect(f,'attach',double());let recoveries=0;
- for(const result of [{status:'site-changed',stage:'sdk-missing'},{status:'network-error'},{status:'access-denied',stage:'native-session-missing'},
+ for(const result of [{status:'site-changed',stage:'sdk-missing'},{status:'site-changed',stage:'native-session-missing'},{status:'network-error'},{status:'access-denied',stage:'native-session-missing'},
   {status:'site-changed',stage:'native-session-missing',extra:true}] as const){
   const host=double({run:()=>result as HotelAccountResult});
   await assert.rejects(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}));
  }
  for(const action of ['manual','attach'] as const){
-  const host=double({run:()=>({status:'site-changed',stage:'native-session-missing'})});
-  await denied(connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'HOTEL_SESSION_UNAVAILABLE');
+  const host=double({run:()=>({status:'site-changed',stage:'native-session-missing',...(action==='manual'?{loginObservation:{version:1 as const,rows:[],truncated:false}}:{})})});
+  await denied(connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'SESSION_UNKNOWN');
  }
  const host=double({run:()=>{throw new HotelError('SIGNED_OUT');}});
  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'SIGNED_OUT');
@@ -470,7 +558,7 @@ test('auth recovery checks full connection and account continuity before the fre
    else if(change==='binding')writeJSON(f.bindingFile,{...readJSON(f.bindingFile),identityDigest:'f'.repeat(64)});
    else fs.rmSync(f.bindingFile);
   }}),'PROFILE_MISMATCH');
-  assert.equal(recoveries,1);assert.equal(host.requests.length,1);
+  assert.equal(recoveries,1);assert.equal(host.requests.length,2);
  });
 });
 
@@ -478,7 +566,152 @@ test('auth recovery has one attempt and second missing state becomes RECOVERY_FA
  const f=await initialized(t);await connect(f,'attach',double());let recoveries=0;
  const host=double({run:()=>({status:'signed-out'})});
  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'RECOVERY_FAILED');
- assert.equal(recoveries,1);assert.equal(host.requests.length,2);
+ assert.equal(recoveries,1);assert.equal(host.requests.length,3);
+});
+
+// The post-recovery failure keeps the same validated, finite Hilton login trace
+// as the ordinary failure path; still one recovery, no retry, binding untouched.
+test('post-recovery RECOVERY_FAILED preserves the validated Hilton login trace without a second recovery',testOptions,async t=>{
+ const observation={version:1 as const,rows:[{epoch:1,transition:'initial' as const,shape:'password-only' as const,submit:'sign-in' as const,settled:true,gap:'initial' as const}],truncated:false};
+ const cases:[string,HotelAccountResult,string][]=[
+  ['observed login shape',{status:'signed-out',stage:'sdk-missing-login-app',loginObservation:observation},'sdk-missing-login-app|e1:initial:password-only:sign-in:settled:initial'],
+  // The host always carries a (here empty) observation for a Hilton check.
+  ['empty observation',{status:'signed-out'},'no-stage|no-rows'],
+ ];
+ for(const [name,last,step] of cases)await t.test(name,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const prior=fs.readFileSync(f.bindingFile,'utf8');let recoveries=0,runs=0;
+  // Initial check and preflight are signed-out (missing); the check after recovery returns `last`.
+  const host=double({run:()=>++runs<3?{status:'signed-out'}:last});
+  await assert.rejects(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),error=>{
+   assert.ok(error instanceof HotelError);assert.equal(error.code,'RECOVERY_FAILED');assert.equal(error.step,step);return true;
+  });
+  assert.equal(recoveries,1);assert.equal(host.requests.length,3);assert.deepEqual(host.events,['wait','run','run','close','wait','run','close']);
+  assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+ });
+});
+
+test('known staged Hilton forms never invoke preflight or the credential recovery callback',testOptions,async t=>{
+ for(const stage of ['sdk-missing-stable-identifier-form','sdk-missing-stable-password-form'] as const)await t.test(stage,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());let recoveries=0;
+  const host=double({run:()=>({status:'signed-out',stage})});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'CREDENTIAL_RECOVERY_UNAVAILABLE');
+  assert.equal(recoveries,0);assert.equal(host.requests.length,1);assert.deepEqual(host.events,['wait','run','close']);
+ });
+});
+
+test('stable combined Hilton form reuses a fresh session before credential recovery',testOptions,async t=>{
+ for(const action of ['setup','check'] as const)await t.test(action,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());let recoveries=0;
+  let checks=0;
+  const host=double({run:request=>++checks===1?{status:'signed-out',stage:'sdk-missing-stable-login-form'}:success(request)});
+  await connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}});
+  assert.equal(recoveries,0);assert.equal(checks,2);assert.equal(host.requests.length,2);
+  assert.deepEqual(host.events,['wait','run','run','close']);
+ });
+});
+
+test('stable combined Hilton form hands off once only after a fresh missing-session preflight',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());let recoveries=0,hosts=0;
+ const first=double({run:()=>({status:'signed-out',stage:'sdk-missing-stable-login-form'})});
+ const second=double();
+ await connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:async connection=>{
+  hosts++;return (hosts===1?first:second).hostFactory(connection);
+ },recover:async()=>{assert.deepEqual(first.events,['wait','run','run','close']);recoveries++;}});
+ assert.equal(recoveries,1);assert.equal(first.requests.length,2);assert.equal(second.requests.length,1);
+ assert.deepEqual(first.events,['wait','run','run','close']);assert.deepEqual(second.events,['wait','run','close']);
+});
+
+test('stable combined Hilton preflight preserves continuity and cancellation before credential handoff',testOptions,async t=>{
+ for(const change of ['binding','connection','cancel'] as const)await t.test(change,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const controller=new AbortController();let recoveries=0;
+  const host=double({run:()=>({status:'signed-out',stage:'sdk-missing-stable-login-form'}),close(){
+   if(change==='binding')writeJSON(f.bindingFile,{...readJSON(f.bindingFile),establishedAt:2});
+   else if(change==='connection')writeJSON(path.join(f.bridge,'connection.json'),{...f.connection,token:'f'.repeat(64)});
+   else controller.abort();
+  }});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,signal:controller.signal,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),change==='cancel'?'LOGIN_CANCELLED':'PROFILE_MISMATCH');
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['wait','run','run','close']);
+ });
+});
+
+test('stable combined Hilton form still fails closed after the one recovery attempt',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());let recoveries=0;
+ const host=double({run:()=>({status:'signed-out',stage:'sdk-missing-stable-login-form'})});
+ await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'RECOVERY_FAILED');
+ assert.equal(recoveries,1);assert.equal(host.requests.length,3);assert.deepEqual(host.events,['wait','run','run','close','wait','run','close']);
+});
+
+test('malformed stable combined Hilton result cannot authorize credential recovery',testOptions,async t=>{
+ const f=await initialized(t);await connect(f,'attach',double());let recoveries=0;
+ const host=double({run:()=>({status:'signed-out',stage:'sdk-missing-stable-login-form',extra:true} as unknown as HotelAccountResult)});
+ await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),'UNEXPECTED_RESPONSE');
+ assert.equal(recoveries,0);assert.deepEqual(host.events,['wait','run','close']);
+});
+
+test('bound setup and check complete from a same-host session preflight without touching credentials or checking a third time',testOptions,async t=>{
+ for(const action of ['setup','check'] as const)await t.test(action,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const prior=fs.readFileSync(f.bindingFile,'utf8'),bound=binding(f,f.connection)!;
+  let checks=0,recoveries=0,closed=false;
+  const host=double({async run(request){
+   if(++checks===1)return {status:'signed-out'};
+   assert.deepEqual(host.events,['wait','run','run']);
+   await denied(f.sessions.locked(source,profile,async()=>{}),'PROFILE_BUSY');
+   assert.deepEqual(request,{source,profile,action:'check',expected:{salt:bound.salt,identityDigest:bound.identityDigest}});
+   return success(request);
+  },async close(){await Promise.resolve();closed=true;}});
+  await connectHotelBrowser(source,profile,action,{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;throw new HotelError('CREDENTIAL_ACCESS_DENIED');}});
+  assert.equal(recoveries,0);assert.equal(checks,2);assert.equal(closed,true);assert.deepEqual(host.connections,[f.connection]);assert.deepEqual(host.events,['wait','run','run','close']);
+  assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+ });
+});
+
+test('bound auth preflight timeout, malformed proof, and terminal refusal close before failing without recovery',testOptions,async t=>{
+ const cases:[string,(request:HotelAccountRequest)=>HotelAccountResult,HotelError['code']][]=[
+  ['timeout with missing stage',()=>({status:'timeout',stage:'native-session-missing'}),'LOGIN_TIMEOUT'],
+  ['access refusal',()=>({status:'access-denied'}),'ACCESS_DENIED'],
+  ['cleanup failure',()=>({status:'cleanup-failed'}),'HOTEL_CLEANUP_FAILED'],
+  ['wrong proof',request=>({...success(request),proof:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)}}),'UNEXPECTED_RESPONSE'],
+  ['unexpected confirmation',request=>({...success(request),confirmation:'b'.repeat(64)}),'UNEXPECTED_RESPONSE'],
+  ['extra fields',request=>({...success(request),extra:true} as unknown as HotelAccountResult),'UNEXPECTED_RESPONSE'],
+ ];
+ for(const [name,result,code] of cases)await t.test(name,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const prior=fs.readFileSync(f.bindingFile,'utf8');let checks=0,recoveries=0;
+  const host=double({run:request=>++checks===1?{status:'signed-out'}:result(request)});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),code);
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['wait','run','run','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
+ });
+});
+
+test('auth preflight context changes and cancellation on either side never hand off to credentials',testOptions,async t=>{
+ for(const phase of ['before','after'] as const)for(const change of ['binding','connection','cancel'] as const)await t.test(phase+' '+change,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const controller=new AbortController();let checks=0,recoveries=0;
+  const mutate=()=>{
+   if(change==='binding')writeJSON(f.bindingFile,{...readJSON(f.bindingFile),establishedAt:2});
+   else if(change==='connection')writeJSON(path.join(f.bridge,'connection.json'),{...f.connection,token:'f'.repeat(64)});
+   else controller.abort();
+  };
+  const host=double({run(request){if(++checks===1){if(phase==='before')mutate();return {status:'signed-out'};}if(phase==='after')mutate();return success(request);}});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,signal:controller.signal,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),change==='cancel'?'LOGIN_CANCELLED':'PROFILE_MISMATCH');
+  assert.equal(recoveries,0);assert.equal(checks,phase==='before'?1:2);assert.equal(host.events.at(-1),'close');assert.equal(host.connections.length,1);
+ });
+});
+
+test('auth closes after a thrown preflight and treats close failure as terminal for reused and missing sessions',testOptions,async t=>{
+ for(const path of ['check-throw','reused-close','missing-close'] as const)await t.test(path,async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());let checks=0,recoveries=0;
+  const host=double({run(request){if(++checks===1)return {status:'signed-out'};if(path==='check-throw')throw new HotelHostError('timeout');return path==='reused-close'?success(request):{status:'signed-out'};},close(){if(path!=='check-throw')throw new HotelHostError('cleanup-failed');}});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),path==='check-throw'?'LOGIN_TIMEOUT':'HOTEL_CLEANUP_FAILED');
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['wait','run','run','close']);assert.equal(host.connections.length,1);
+ });
+});
+
+test('auth context changes and cancellation during close block reused success and missing-session credential handoff',testOptions,async t=>{
+ for(const reused of [true,false])for(const cancel of [true,false])await t.test((reused?'reused':'missing')+(cancel?' cancelled':' context changed'),async child=>{
+  const f=await initialized(child);await connect(f,'attach',double());const controller=new AbortController();let checks=0,recoveries=0;
+  const host=double({run:request=>++checks===2&&reused?success(request):{status:'signed-out'},async close(){await Promise.resolve();if(cancel)controller.abort();else writeJSON(f.bindingFile,{...readJSON(f.bindingFile),establishedAt:2});}});
+  await denied(connectHotelBrowser(source,profile,'check',{sessions:f.sessions,signal:controller.signal,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),cancel?'LOGIN_CANCELLED':'PROFILE_MISMATCH');
+  assert.equal(recoveries,0);assert.deepEqual(host.events,['wait','run','run','close']);assert.equal(host.connections.length,1);
+ });
 });
 
 test('developer entry discovery uses selected installation without attaching or changing account state',testOptions,async t=>{
@@ -501,7 +734,7 @@ test('fixed cache developer path requires opt-in and never attaches an account o
  delete process.env.HOTEL_DEV_OBSERVATION;await denied(readHyattStaticCache('synthetic',profile,{sessions:f.sessions}),'INVALID_SEARCH');
  process.env.HOTEL_DEV_OBSERVATION='1';
  const forbidden=async()=>{throw Error('Cache development cannot invoke account, recovery, entry or prices');};
- const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},cacheAssets:async request=>{events.push('cache');assert.deepEqual(request,{source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v1'});return emptyStaticCache(request,'permission-required');}};
+ const host:HotelHost={marriottPublicPrices:async()=>{throw Error("Legacy fixture must not request Marriott public prices");},marriottNativeSearch:async()=>{throw Error("Must not submit Marriott native search");},marriottDestination:async()=>{throw Error("Must not mutate Marriott destination");},run:forbidden,search:forbidden,recover:forbidden,discover:forbidden,observe:forbidden,wait:async()=>{events.push('wait');},close:async()=>{events.push('close');},cacheAssets:async request=>{events.push('cache');assert.deepEqual(request,{source:'hyatt',profile:'synthetic',action:'dev-read-hyatt-static-cache-v3'});return emptyStaticCache(request,'permission-required');}};
  const result=await readHyattStaticCache('synthetic',profile,{sessions:f.sessions,hostFactory:async()=>host});
  assert.equal(result.outcome,'permission-required');assert.deepEqual(events,['wait','cache','close']);assert.equal(fs.existsSync(f.bindingFile),false);
  events.length=0;host.cacheAssets=async request=>({...emptyStaticCache(request,'permission-required'),profile:'different'});

@@ -35,7 +35,7 @@ export interface HyattUrlProjection {pathname:string;parameters:{name:string;kin
 export function hyattUrlValueKind(name:string,value:string,destination:string):HyattUrlValueKind {
  if(!publicName(name)||value.length>160)return 'omitted';
  if(/date|check[_.-]?in|check[_.-]?out|arrival|departure|start|end/i.test(name)&&date(value))return 'date';
- if(/adult|child|room|guest|occup|count|night/i.test(name)&&/^(?:0|[1-9]\d?)$/.test(value))return 'count';
+ if(/adult|child|kids|room|guest|occup|count|night/i.test(name)&&/^(?:0|[1-9]\d?)$/.test(value))return 'count';
  if(safeHyattText(value)&&normalizeHyattPlace(value)!==''&&normalizeHyattPlace(value)===normalizeHyattPlace(destination))return 'submitted-destination';
  return 'omitted';
 }

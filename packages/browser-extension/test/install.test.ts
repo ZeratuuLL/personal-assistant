@@ -9,7 +9,7 @@ function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'extension-install-test-'));
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
  fs.writeFileSync(path.join(bundle,'reload.html'),'<script src="reload.js"></script>');fs.writeFileSync(path.join(bundle,'reload.js'),'// reload fixture');
- fs.writeFileSync(path.join(bundle,'worker.js'),'// fixture');fs.writeFileSync(path.join(bundle,'manifest.json'),'{"manifest_version":3,"name":"Personal Assistant — Browser","version":"0.4.0"}');
+ fs.writeFileSync(path.join(bundle,'worker.js'),'// fixture');fs.writeFileSync(path.join(bundle,'manifest.json'),'{"manifest_version":3,"name":"Personal Assistant — Browser","version":"0.4.0","key":"SOURCE_SENTINEL"}');
  return {root,bundle,setup:(target:string)=>install(target,undefined,undefined,bundle)};
 }
 async function legacy(root:string,bundle:string,profile:string){
@@ -27,9 +27,13 @@ test('one device setup serves all aliases; repeats and bundle updates preserve i
   const first=path.join(root,'device-one'),second=path.join(root,'device-two');
   const a=await setup(first);assert.equal(a.created,true);
   const state=readDeviceConnection(first);assert.equal(state.extensionId,extensionId(state.publicKey));
+  assert.notEqual(JSON.parse(fs.readFileSync(path.join(a.extension,'manifest.json'),'utf8')).key,'SOURCE_SENTINEL');
   for(const name of ['reload.html','reload.js'])assert.equal(fs.readFileSync(path.join(a.extension,name),'utf8'),fs.readFileSync(path.join(bundle,name),'utf8'));
+  fs.writeFileSync(path.join(a.extension,'obsolete-reload.js'),'chrome.runtime.reload()',{mode:0o600});
+  const beforeUpdate=fs.statSync(a.extension).ino;
   fs.writeFileSync(path.join(bundle,'reload.js'),'// updated reload fixture');
   assert.equal((await setup(first)).changed,true);
+  assert.equal(fs.statSync(a.extension).ino,beforeUpdate);assert.equal(fs.existsSync(path.join(a.extension,'obsolete-reload.js')),false);
   assert.equal(fs.readFileSync(path.join(a.extension,'reload.js'),'utf8'),'// updated reload fixture');
   assert.deepEqual(readDeviceConnection(first),state);
   const again=await setup(first);assert.equal(again.created,false);assert.equal(again.changed,false);assert.equal(again.extension,a.extension);
@@ -50,6 +54,8 @@ test('one device setup serves all aliases; repeats and bundle updates preserve i
   assert.equal((await setup(first)).changed,false);
   const config=fs.readFileSync(path.join(a.extension,'config.js'),'utf8');
   assert.ok(!config.includes('profile'));assert.ok(!config.includes('source'));
+  for(const entry of fs.readdirSync(a.extension))assert.equal(fs.statSync(path.join(a.extension,entry)).mode&0o777,0o600);
+  assert.deepEqual(fs.readdirSync(first).filter(name=>name.startsWith('.extension-')),[]);
   await setup(second);const other=readDeviceConnection(second);assert.notEqual(other.token,state.token);assert.notEqual(other.extensionId,state.extensionId);
   assert.ok(!JSON.stringify(a).includes(state.token));
   assert.equal(fs.statSync(path.join(first,'connection.json')).mode&0o777,0o600);
@@ -59,6 +65,41 @@ test('one device setup serves all aliases; repeats and bundle updates preserve i
    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(a.extension,'manifest.json'),'utf8')),updated);
    assert.deepEqual(readDeviceConnection(first),state);
   }
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('atomic publication includes caller-owned extension assets',async()=>{
+ const {root,bundle}=fixture();try{
+  const stateRoot=path.join(root,'state'),assets=new Map([['connect.html','first'],['sites.js','one']]);
+  const first=await install(stateRoot,undefined,undefined,bundle,assets);assert.equal(first.changed,true);
+  assert.equal(fs.readFileSync(path.join(first.extension,'connect.html'),'utf8'),'first');
+  const before=fs.statSync(first.extension).ino;assets.set('connect.html','second');
+  const second=await install(stateRoot,undefined,undefined,bundle,assets);assert.equal(second.changed,true);assert.equal(fs.statSync(second.extension).ino,before);
+  assert.equal(fs.readFileSync(path.join(second.extension,'connect.html'),'utf8'),'second');assert.equal(fs.readFileSync(path.join(second.extension,'sites.js'),'utf8'),'one');
+  fs.writeFileSync(path.join(second.extension,'stale-helper.js'),'chrome.runtime.reload()',{mode:0o600});
+  const cleaned=await install(stateRoot,undefined,undefined,bundle,assets);assert.equal(cleaned.changed,true);
+  assert.equal(fs.existsSync(path.join(cleaned.extension,'stale-helper.js')),false);
+  assert.equal((await install(stateRoot,undefined,undefined,bundle,assets)).changed,false);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('setup recovers an interrupted extension swap and rejects built-in asset collisions',async()=>{
+ const {root,bundle}=fixture();try{
+  const stateRoot=path.join(root,'state'),first=await install(stateRoot,undefined,undefined,bundle);
+  const backup=path.join(stateRoot,'.extension-backup-aaaaaaaaaaaaaaaa'),staging=path.join(stateRoot,'.extension-staging-bbbbbbbbbbbbbbbb');
+  fs.renameSync(first.extension,backup);fs.mkdirSync(staging,{mode:0o700});fs.writeFileSync(path.join(staging,'partial'),'',{mode:0o600});
+  const recovered=await install(stateRoot,undefined,undefined,bundle);assert.equal(recovered.changed,false);
+  assert.equal(fs.existsSync(first.extension),true);assert.equal(fs.existsSync(backup),false);assert.equal(fs.existsSync(staging),false);
+  const worker=fs.readFileSync(path.join(first.extension,'worker.js'),'utf8');
+  await assert.rejects(install(stateRoot,undefined,undefined,bundle,new Map([['worker.js','override']])),{code:'BRIDGE_BUILD_REQUIRED'});
+  assert.equal(fs.readFileSync(path.join(first.extension,'worker.js'),'utf8'),worker);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('setup serializes extension recovery and reclaims only a dead installer lock',async()=>{
+ const {root,bundle}=fixture();try{
+  const stateRoot=path.join(root,'state');await install(stateRoot,undefined,undefined,bundle);
+  const lock=path.join(stateRoot,'.extension-install-lock');fs.mkdirSync(lock,{mode:0o700});fs.writeFileSync(path.join(lock,'owner'),String(process.pid),{mode:0o600});
+  await assert.rejects(install(stateRoot,undefined,undefined,bundle),{code:'PROFILE_BUSY'});assert.equal(fs.existsSync(lock),true);
+  fs.writeFileSync(path.join(lock,'owner'),'2147483647',{mode:0o600});
+  assert.equal((await install(stateRoot,undefined,undefined,bundle)).changed,false);assert.equal(fs.existsSync(lock),false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('one legacy installation migrates in place and preserves its connection without exposing secrets',async()=>{

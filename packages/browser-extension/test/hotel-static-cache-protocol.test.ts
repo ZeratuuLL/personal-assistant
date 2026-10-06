@@ -8,12 +8,12 @@ const files=():HotelStaticCacheFile[]=>staticCacheUrls.map(url=>({url,status:'ca
 const result=()=>({...emptyStaticCache(request,'ready'),files:files()});
 
 test('request has only an explicit Hyatt profile and fixed developer action',()=>{
- assert.equal(staticCacheAction,'dev-read-hyatt-static-cache-v1');assert.equal(staticCacheKind,'hotel-static-cache-v1');assert.equal(staticCacheLimit,6*1024*1024);
+ assert.equal(staticCacheAction,'dev-read-hyatt-static-cache-v3');assert.equal(staticCacheKind,'hotel-static-cache-v1');assert.equal(staticCacheLimit,6*1024*1024);
  assert.ok(validStaticCacheRequest(request));
  for(const key of ['step','url','urls','script','selector','tabId','headers','expected','body'])assert.equal(validStaticCacheRequest({...request,[key]:'untrusted'}),false);
  for(const source of ['marriott','hilton','ihg','HYATT',null,['hyatt']])assert.equal(validStaticCacheRequest({...request,source}),false);
  for(const profile of ['', 'A', '../synthetic','x'.repeat(33),null,0,['synthetic']])assert.equal(validStaticCacheRequest({...request,profile}),false);
- for(const action of ['dev-discover-hotel-entry-v2','dev-read-hyatt-static-cache-v2',null,['dev-read-hyatt-static-cache-v1']])assert.equal(validStaticCacheRequest({...request,action}),false);
+ for(const action of ['dev-discover-hotel-entry-v2','dev-read-hyatt-static-cache-v1',null,['dev-read-hyatt-static-cache-v1']])assert.equal(validStaticCacheRequest({...request,action}),false);
  assert.ok(validStaticCacheRequest({...request,profile:'a_2-'.repeat(8)}));
 });
 test('ready requires exactly all four fixed URLs in order and no extra file fields',()=>{
@@ -32,8 +32,8 @@ test('cached bodies require canonical base64, exact positive bytes and fatal UTF
  const check=(change:Record<string,unknown>)=>validStaticCacheFiles([{...files()[0],...change},...files().slice(1)]);
  for(const change of [{body:null},{body:''},{body:'Ly8K\n'},{body:'Ly8_'},{body:'Ly8K='},{body:'YQ==',bytes:2},{body:'YR==',bytes:1},{body:'YQ',bytes:1},{body:'/w==',bytes:1},{body:'4oI=',bytes:2},{bytes:0},{bytes:-1},{bytes:0.5},{bytes:Infinity},{bytes:'3'}])assert.equal(check(change),false);
  assert.ok(check({body:'YQ==',bytes:1}));assert.ok(check({body:Buffer.from('const x="✓";').toString('base64'),bytes:Buffer.byteLength('const x="✓";')}));
- for(const mime of ['application/javascript','text/javascript','application/ecmascript','text/ecmascript'])assert.ok(check({mime}));
- for(const mime of [null,'Text/JavaScript','text/javascript; charset=utf-8','application/json','text/html','text/javascriptx',['text/javascript']])assert.equal(check({mime}),false);
+ for(const mime of ['application/javascript','text/javascript','application/ecmascript','text/ecmascript','application/x-javascript'])assert.ok(check({mime}));
+ for(const mime of [null,'Text/JavaScript','text/javascript; charset=utf-8','application/json','text/html','text/javascriptx','application/x-javascriptx','application/xjavascript',['text/javascript']])assert.equal(check({mime}),false);
 });
 test('cached sizes are bounded before decoding and admit four one-MiB slots under the frame cap',()=>{
  const full=Buffer.alloc(1024*1024,32).toString('base64');

@@ -12,9 +12,9 @@ import {recoverOnPage, validCredential} from '../../credential-worker/src/recove
 const credential = {username:'fixture-identifier', password:'fixture-password-canary'};
 const form = '<form method="post" action="/account/login"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>';
 test('worker validates its private input without exposing malformed data', async () => {
-  assert.equal(validCredential(credential), true);
-  assert.equal(validCredential({...credential, destination:'https://example.com'}), false);
-  assert.equal(validCredential({username:'',password:'fixture'}), false);
+  assert.equal(validCredential(credential,'alaska'), true);
+  assert.equal(validCredential({...credential, destination:'https://example.com'},'alaska'), false);
+  assert.equal(validCredential({username:'',password:'fixture'},'alaska'), false);
   const entry = path.resolve('packages/credential-worker/src/entry.ts');
   const child = spawn(process.execPath,['--import','tsx',entry,'alaska','fixture'],{stdio:['pipe','pipe','pipe']});
   let stdout='',stderr='';
@@ -26,6 +26,15 @@ test('worker validates its private input without exposing malformed data', async
   assert.equal(code,1);
   assert.equal(stdout,'failed\n');
   assert.equal(stderr,'');
+});
+
+test('worker credential schema is exact and source-specific',()=>{
+  const hyatt={username:'fixture-member',lastName:'Fixture',password:'fixture-password'};
+  assert.equal(validCredential(hyatt,'hyatt'),true);
+  assert.equal(validCredential(credential,'hyatt'),false);
+  assert.equal(validCredential(hyatt,'hilton'),false);
+  assert.equal(validCredential({...hyatt,lastName:''},'hyatt'),false);
+  assert.equal(validCredential({...hyatt,extra:true},'hyatt'),false);
 });
 
 test('credential recovery submits once only to a recognized pinned form and stops on verification',

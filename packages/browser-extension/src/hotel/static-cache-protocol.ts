@@ -1,17 +1,18 @@
 import {exactKeys} from '../protocol.js';
 import {hotelFailures,type HotelBrowserFailure} from './protocol.js';
 
-export const staticCacheAction='dev-read-hyatt-static-cache-v1';
+export const staticCacheAction='dev-read-hyatt-static-cache-v3';
 export const staticCacheKind='hotel-static-cache-v1';
 export const staticCacheLimit=6*1024*1024;
+// Public profile assets observed by the v11 account-overview probe.
 export const staticCacheUrls=[
- 'https://www.hyatt.com/hds/static/elements/0.35.0/bellhop/p-ea042b0b.js',
- 'https://www.hyatt.com/hds/static/elements/0.35.0/bellhop/p-1ba9bbbd.js',
- 'https://www.hyatt.com/hds/static/elements/0.35.0/bellhop/p-d1242ae7.js',
- 'https://www.hyatt.com/hds/static/elements/0.35.0/bellhop/p-b62a8650.js',
+ 'https://www.hyatt.com/profile/_next/static/chunks/6213-61e8a08053418573.js',
+ 'https://www.hyatt.com/profile/_next/static/chunks/4303-69970ac46c60b32c.js',
+ 'https://www.hyatt.com/profile/_next/static/chunks/5576-3c5ba6db67f47be6.js',
+ 'https://www.hyatt.com/profile/_next/static/chunks/4509-5b5bd51d38c02027.js',
 ] as const;
 export const marriottStaticCacheAction='dev-read-marriott-static-cache-v1';
-export const marriottStaticCacheVersion=1;
+export const marriottStaticCacheVersion=2;
 const marriottPrefix='https://www.marriott.com/mi-assets/mi-static/mi-homepage-renderer/web-rel-26.9.2-090820261900/_next/static/';
 export const marriottStaticCacheUrls=[
  'h8UyYJ0AOZwxbvoagmVqB/_buildManifest.js',
@@ -45,7 +46,7 @@ export const staticCacheConfigurations={
 } as const;
 const validSource=(value:unknown):value is HotelStaticCacheSource=>value==='hyatt'||value==='marriott';
 const fileLimit=1024*1024;
-const scriptMimes=['application/javascript','text/javascript','application/ecmascript','text/ecmascript'];
+const scriptMimes=['application/javascript','text/javascript','application/ecmascript','text/ecmascript','application/x-javascript'];
 export type HotelStaticCacheRequest={profile:string}&({source:'hyatt';action:typeof staticCacheAction}|{source:'marriott';action:typeof marriottStaticCacheAction});
 export interface HotelStaticCacheFile {
  url:string;status:'cached'|'unavailable'|'rejected'|'too-large';mime:string|null;bytes:number;body:string|null;

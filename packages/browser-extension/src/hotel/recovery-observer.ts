@@ -1,4 +1,6 @@
-export type HiltonRecoveryObservation='installed'|'pending'|'accepted'|'challenge'|'credential-rejected'|'access-denied'|'unknown-page';
+export type HiltonRecoveryObservation='installed'|'pending'|'accepted'|'challenge'|'credential-rejected'|'access-denied'|'unknown-page'|'no-request-observed'|'akamai-replay'|'rhf-invalid'|'rhf-reset'|'submit-no-request'|'response-unfinished';
+type HiltonRecoveryTerminal=Exclude<HiltonRecoveryObservation,'installed'|'pending'>;
+type HiltonRecoveryMessage=HiltonRecoveryTerminal|'request-observed';
 
 // A fixed, value-reduced bridge keeps the observed outcome across the site's
 // immediate navigation. Only ISOLATED has access to extension runtime messaging.
@@ -15,7 +17,7 @@ export function hiltonRecoveryBridge(action:'install'|'stop',key:string):'instal
    const raw=(event as CustomEvent<unknown>).detail;
    if(typeof raw!=='string'||raw.length>256)return;
    const value=JSON.parse(raw) as {key?:unknown;state?:unknown};
-   if(!value||Object.keys(value).sort().join(',')!=='key,state'||value.key!==key||!['accepted','challenge','credential-rejected','access-denied','unknown-page'].includes(String(value.state)))return;
+   if(!value||Object.keys(value).sort().join(',')!=='key,state'||value.key!==key||!['request-observed','accepted','challenge','credential-rejected','access-denied','unknown-page','no-request-observed','akamai-replay','rhf-invalid','rhf-reset','submit-no-request','response-unfinished'].includes(String(value.state)))return;
    void scope.chrome!.runtime!.sendMessage({type:'hotel-hilton-recovery-observation-v1',key,state:value.state}).catch(()=>{});
   }catch{}
  };
@@ -27,34 +29,42 @@ export function hiltonRecoveryBridge(action:'install'|'stop',key:string):'instal
 // observes the site's one normal POST; it never constructs an auth request.
 export function hiltonRecoveryObserver(action:'install'|'read'|'stop',key:string):HiltonRecoveryObservation {
  if(window!==window.top||location.origin!=='https://www.hilton.com'||!/^[a-f0-9]{32}$/.test(key))return 'unknown-page';
- type State={key:string;read:()=>HiltonRecoveryObservation;stop:()=>void};
+ type State={key:string;read:()=>HiltonRecoveryObservation;stop:()=>HiltonRecoveryObservation};
  const scope=globalThis as unknown as {__personalAssistantHiltonRecoveryV1?:State};
  const descriptor=Object.getOwnPropertyDescriptor(scope,'__personalAssistantHiltonRecoveryV1');
  const current=descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value as State|undefined:undefined;
  if(action==='read'||action==='stop'){
   if(!current||current.key!==key||typeof current.read!=='function'||typeof current.stop!=='function')return 'unknown-page';
-  const result=current.read();if(action==='stop'){current.stop();delete scope.__personalAssistantHiltonRecoveryV1;}return result;
+  const result=action==='stop'?current.stop():current.read();if(action==='stop')delete scope.__personalAssistantHiltonRecoveryV1;return result;
  }
  if(action!=='install'||descriptor||location.pathname!=='/en/hilton-honors/login/')return 'unknown-page';
- let state:HiltonRecoveryObservation='pending',count=0,stopped=false;
+ let capturedUser:HTMLInputElement,capturedPass:HTMLInputElement;
+ try{
+  const forms=[...document.querySelectorAll<HTMLFormElement>('form')].filter(form=>!!form.querySelector('input[name="username"][type="text"]'));
+  if(forms.length!==1)return 'unknown-page';
+  const capturedUsers=forms[0]!.querySelectorAll<HTMLInputElement>('input[name="username"][type="text"]'),capturedPasswords=forms[0]!.querySelectorAll<HTMLInputElement>('input[name="password"][type="password"]');
+  if(capturedUsers.length!==1||capturedPasswords.length!==1||document.querySelectorAll('input[type="password"]').length!==1)return 'unknown-page';
+  capturedUser=capturedUsers[0]!;capturedPass=capturedPasswords[0]!;
+ }catch{return 'unknown-page';}
+ let state:HiltonRecoveryObservation='pending',count=0,stopped=false,akamaiReplay=false;
  const fetchOriginal=window.fetch,xhr=XMLHttpRequest.prototype,openOriginal=xhr.open,sendOriginal=xhr.send;
  const requests=new WeakMap<XMLHttpRequest,boolean>(),listeners=new Map<XMLHttpRequest,()=>void>(),readers=new Set<ReadableStreamDefaultReader<Uint8Array>>();
  const matches=(url:string,method:string)=>{try{const u=new URL(url,location.href);return method==='POST'&&u.origin==='https://www.hilton.com'&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/en\/auth2\/api\/guest\/login\/[^/]+\/$/.test(u.pathname);}catch{return false;}};
- const classify=(status:number,body:unknown):HiltonRecoveryObservation=>{
+ const classify=(status:number,body:unknown):HiltonRecoveryTerminal=>{
   if(status===403||status===429)return 'access-denied';
   if(!body||typeof body!=='object'||Array.isArray(body))return 'unknown-page';
   const v=body as {status?:unknown;data?:{userInfo?:{hhonorsNumber?:unknown}};error?:{status?:unknown};errors?:{extensions?:{code?:unknown}}[]};
   if(Array.isArray(v.errors)&&v.errors.some(e=>e&&['403','429'].includes(String(e.extensions?.code))))return 'access-denied';
-  if((status===200||status===400||status===401)&&typeof v.error?.status==='string'&&/^(?:invalid_credentials|invalid_password|incorrect_password|invalid_login)$/.test(v.error.status))return 'credential-rejected';
+  if((status===200||status===400||status===401)&&typeof v.error?.status==='string'&&/^(?:invalid_credentials|invalid_password|incorrect_password|invalid_login|invalid_grant)$/.test(v.error.status))return 'credential-rejected';
   if(status!==200)return 'unknown-page';
   if(v.status==='CHALLENGE'||v.status==='SOL')return 'challenge';
   const member=v.data?.userInfo?.hhonorsNumber;
   if(v.status==='CONTINUE'&&(typeof member==='string'&&/^\d{4,32}$/.test(member)||typeof member==='number'&&Number.isSafeInteger(member)&&member>0&&/^\d{4,32}$/.test(String(member))))return 'accepted';
   return 'unknown-page';
  };
- const report=()=>{window.dispatchEvent(new CustomEvent('hotel-hilton-recovery-observation-v1',{detail:JSON.stringify({key,state})}));};
- const begin=()=>{count++;if(count!==1){state='unknown-page';report();}return count===1&&!stopped;};
- const finish=(next:HiltonRecoveryObservation)=>{if(!stopped&&count===1&&state==='pending'){state=next;report();}};
+ const report=(value:HiltonRecoveryMessage)=>{window.dispatchEvent(new CustomEvent('hotel-hilton-recovery-observation-v1',{detail:JSON.stringify({key,state:value})}));};
+ const begin=()=>{count++;if(count===1&&!stopped){report('request-observed');return true;}if(count!==1){state='unknown-page';report(state);}return false;};
+ const finish=(next:HiltonRecoveryTerminal)=>{if(!stopped&&count===1&&state==='pending'){state=next;report(next);}};
  async function response(response:Response):Promise<void>{
   let reader:ReadableStreamDefaultReader<Uint8Array>|undefined,timer:ReturnType<typeof setTimeout>|undefined;
   try{
@@ -94,13 +104,38 @@ export function hiltonRecoveryObserver(action:'install'|'read'|'stop',key:string
   }
   try{return Reflect.apply(sendOriginal,this,args);}catch(error){finish('unknown-page');throw error;}
  } as typeof xhr.send;
- const stop=()=>{
-  if(stopped)return;stopped=true;clearTimeout(timer);
+ const onAkamai=()=>{akamaiReplay=true;};document.addEventListener('akamai-challenge-noreload',onAkamai);
+ const noRequest=():HiltonRecoveryTerminal=>{
+  if(akamaiReplay)return 'akamai-replay';
+  try{
+   if(location.pathname!=='/en/hilton-honors/login/')return 'no-request-observed';
+   // Prefer the exact controls validated before fill. If React replaced them,
+   // accept only one same-form replacement pair with the expected names and
+   // safe input types; this preserves value-free validation/reset evidence.
+   if(document.querySelectorAll('input[type="password"]').length!==1)return 'no-request-observed';
+   let user=capturedUser,pass=capturedPass;
+   if(!user.isConnected||!pass.isConnected){
+    const userSelector='input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]';
+    const currentForms=[...document.querySelectorAll<HTMLFormElement>('form')].filter(form=>!!form.querySelector(userSelector));
+    if(currentForms.length!==1)return 'no-request-observed';const current=currentForms[0]!;
+    const users=current.querySelectorAll<HTMLInputElement>(userSelector),passwords=current.querySelectorAll<HTMLInputElement>('input[name="password"]');
+    if(users.length!==1||passwords.length!==1)return 'no-request-observed';user=users[0]!;pass=passwords[0]!;
+    if(!user.isConnected||!pass.isConnected||user.form!==current||pass.form!==current||!['text','email'].includes(user.type)||pass.type!=='password')return 'no-request-observed';
+   }
+   const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;
+   if(typeof getter!=='function')return 'no-request-observed';
+   if(user.getAttribute('aria-invalid')==='true'||pass.getAttribute('aria-invalid')==='true')return 'rhf-invalid';
+   if(Reflect.apply(getter,user,[])===''||Reflect.apply(getter,pass,[])==='')return 'rhf-reset';
+   return 'submit-no-request';
+  }catch{return 'no-request-observed';}
+ };
+ const stop=():HiltonRecoveryObservation=>{
+  if(stopped)return state;if(state==='pending'){state=count===0?noRequest():'response-unfinished';report(state);}stopped=true;clearTimeout(timer);document.removeEventListener('akamai-challenge-noreload',onAkamai);
   if(window.fetch===fetchWrapped)window.fetch=fetchOriginal;if(xhr.open===openWrapped)xhr.open=openOriginal;if(xhr.send===sendWrapped)xhr.send=sendOriginal;
   for(const [request,listener] of listeners)request.removeEventListener('loadend',listener);listeners.clear();
-  for(const reader of readers)void reader.cancel().catch(()=>{});readers.clear();
+  for(const reader of readers)void reader.cancel().catch(()=>{});readers.clear();return state;
  };
- const timer=setTimeout(()=>{if(state==='pending')state='unknown-page';stop();},15000);
+ const timer=setTimeout(stop,15000);
  try{
   window.fetch=fetchWrapped;xhr.open=openWrapped;xhr.send=sendWrapped;
   if(window.fetch!==fetchWrapped||xhr.open!==openWrapped||xhr.send!==sendWrapped)throw Error();

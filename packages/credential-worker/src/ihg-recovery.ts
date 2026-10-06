@@ -1,3 +1,4 @@
+import {refuseManagedHotelBrowser} from '../../hotel-harness/src/ordinary-only.js';
 import type {Page,BrowserContext,Locator} from 'playwright-core';
 import {accountBrowserDirectory,accountMatches,establishAccountBinding,newAccountCandidate,readAccountBinding} from '../../flight-harness/src/account-binding.js';
 import {launchBrowser,closeBrowser,withWorkingPage,requireCleanSession} from '../../hotel-harness/src/browser.js';
@@ -71,6 +72,7 @@ export async function recoverIhgOnPage(page:Page,credential:Credential,emit:(eve
   finally{page.off('response',observe);}
 }
 export async function recoverIhgAccount(directory:string,profile:string,credential:Credential,runtime:{cancelled:()=>boolean;onContext:(c:BrowserContext|undefined)=>void;onEvent:(e:RecoveryEvent)=>void}):Promise<RecoveryResult>{
+  refuseManagedHotelBrowser('managed-recovery-disabled');
   const expected=readAccountBinding(directory,'ihg',profile);
   const subdir=expected?.browserSubdir??newAccountCandidate(directory);
   const browser=accountBrowserDirectory(directory,subdir);

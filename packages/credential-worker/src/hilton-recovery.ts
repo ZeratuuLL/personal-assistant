@@ -1,3 +1,4 @@
+import {refuseManagedHotelBrowser} from '../../hotel-harness/src/ordinary-only.js';
 import {HotelError} from '../../hotel-harness/src/errors.js';
 import type {Page,BrowserContext,Locator,Response} from 'playwright-core';
 import {accountBrowserDirectory,accountMatches,establishAccountBinding,newAccountCandidate,readAccountBinding} from '../../flight-harness/src/account-binding.js';
@@ -74,6 +75,7 @@ export async function recoverHiltonOnPage(page:Page,credential:Credential,emit:(
  }catch(error){if(error instanceof HotelError&&error.code==='ACCESS_DENIED'){emit('hotel-access-denied');return {result:'network-error'};}emit(submitted?'hotel-login-unconfirmed':'hotel-form-unrecognized');return {result:'unknown-page'};}finally{page.off('response',observe);}
 }
 export async function recoverHiltonAccount(directory:string,profile:string,credential:Credential,runtime:{cancelled:()=>boolean;onContext:(c:BrowserContext|undefined)=>void;onEvent:(e:RecoveryEvent)=>void}):Promise<RecoveryResult>{
+  refuseManagedHotelBrowser('managed-recovery-disabled');
  const expected=readAccountBinding(directory,'hilton',profile),subdir=expected?.browserSubdir??newAccountCandidate(directory),browser=accountBrowserDirectory(directory,subdir);
  let context:BrowserContext|undefined,identity:string|null=null,closed=false,submitted=false;
  let result:RecoveryResult='failed';

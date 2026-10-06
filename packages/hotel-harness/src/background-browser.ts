@@ -1,3 +1,4 @@
+import {refuseManagedHotelBrowser} from './ordinary-only.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFile} from 'node:child_process';
@@ -57,6 +58,7 @@ interface BackgroundState {browser:Browser; cdp:CDPSession; close:()=>Promise<vo
 const backgrounds=new WeakMap<BrowserContext,BackgroundState>();
 
 export async function launchBackgroundBrowser(inputDirectory:string):Promise<BrowserContext> {
+  refuseManagedHotelBrowser('managed-launch-disabled');
   if (process.platform!=='darwin') throw new BackgroundBrowserError('platform');
   fs.mkdirSync(inputDirectory,{recursive:true,mode:0o700});
   const directory=fs.realpathSync(inputDirectory);

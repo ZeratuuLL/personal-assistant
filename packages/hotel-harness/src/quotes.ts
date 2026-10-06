@@ -94,4 +94,4 @@ export function renderCashQuote(quote:CashQuote):string {
 }
 
 // These adapters do not establish exchange values between loyalty programs.
-export const loyaltyPrograms={ihg:'IHG One Rewards',hilton:'Hilton Honors',marriott:'Marriott Bonvoy'} as const;
+export const loyaltyPrograms={ihg:'IHG One Rewards',hilton:'Hilton Honors',marriott:'Marriott Bonvoy',hyatt:'World of Hyatt'} as const;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {parseRecoveryRoute, recoveryRouteArguments, validPasswordSubmission, validRecoveryRoute} from '../src/recovery-route.js';
+import {hyattBootstrapArguments, parseRecoveryRoute, parseWorkerArguments, recoveryRouteArguments, validPasswordSubmission, validRecoveryRoute} from '../src/recovery-route.js';
 
 test('route flags preserve legacy calls and round-trip only supported explicit routes', () => {
   for (const source of ['alaska', 'delta', 'united', 'ihg', 'hilton']) {
@@ -31,6 +31,22 @@ test('partial, repeated, malformed and wrong-source flags cannot select a route'
   ]) assert.throws(() => parseRecoveryRoute('united', args));
   assert.equal(validRecoveryRoute('delta', {browser: ['firefox'], humanPolicy: 'allow'}), false);
   assert.equal(validRecoveryRoute('delta', {browser: 'firefox', humanPolicy: 'allow', extra: true}), false);
+});
+
+test('worker arguments select Hyatt bootstrap only explicitly and keep other routes unchanged', () => {
+  assert.deepEqual(parseWorkerArguments('hyatt', []), {});
+  assert.deepEqual(parseWorkerArguments('hyatt', [...hyattBootstrapArguments]), {hyattAccount: 'bootstrap'});
+  for (const args of [
+    ['--hyatt-account'], ['--hyatt-account', 'bound'], ['--hyatt-account', 'Bootstrap'], ['bootstrap', '--hyatt-account'],
+    ['--hyatt-account', 'bootstrap', '--hyatt-account', 'bootstrap'], ['--hyatt-account', 'bootstrap', 'extra'],
+    ['--browser', 'chrome', '--human-policy', 'allow'],
+  ]) assert.throws(() => parseWorkerArguments('hyatt', args));
+  for (const source of ['alaska', 'delta', 'united', 'hilton', 'ihg', 'marriott']) {
+    assert.deepEqual(parseWorkerArguments(source, []), {});
+    assert.throws(() => parseWorkerArguments(source, [...hyattBootstrapArguments]));
+  }
+  assert.deepEqual(parseWorkerArguments('delta', ['--browser', 'firefox', '--human-policy', 'allow']), {route: {browser: 'firefox', humanPolicy: 'allow'}});
+  assert.throws(() => parseWorkerArguments('delta', ['--browser', 'chrome', '--human-policy', 'allow', ...hyattBootstrapArguments]));
 });
 
 test('submission uncertainty is explicit and cannot be coerced into no attempt', () => {

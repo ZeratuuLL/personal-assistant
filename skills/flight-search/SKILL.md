@@ -210,7 +210,7 @@ browser-profiles/SOURCE/PROFILE. The same alias is reused across updated worktre
 Historical auth outcomes are recorded in .auth-observations.jsonl under that root;
 they never replace operation-time checks. Cached searches do not check login.
 `auth check` is a live diagnostic for that invocation only.
-An existing profile for one source does not authorize its use with another.
+An existing profile for one source does not migrate its use with another.
 Live search automatically uses the selected profile and owns its authentication
 recovery. Run the search directly: do not precede it with auth check/login, inspect
 pages, or coordinate a retry after login. On positive sign-out, the program tries
@@ -380,7 +380,7 @@ For authentication failures, use the observed steps, not just the error code:
 
 - `session-authenticated`: saved login was recognized; diagnose any later failure
   at its reported stage instead of asking for another login.
-- `session-challenge`: stop automated attempts. This does not authorize a password
+- `session-challenge`: stop automated attempts. This does not migrate a password
   submission. Report verification as unresolved; auth login may stop at its
   preflight too. Never claim a verification window opened unless the running tool
   emitted its readiness message.

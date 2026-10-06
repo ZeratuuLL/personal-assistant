@@ -2830,3 +2830,7 @@ used one request and no extra authorization/retry. Neither result proves the
 stored password was rejected; macOS denied its read. These failures do not require
 credentials for Marriott or Hyatt public-page investigation and do not establish
 why the existing sessions could not finish the ordinary searches.
+
+Hotels203 diagnostic addendum: Marriott failure-context capture also accepts `input-readonly` and `input-aria-disabled`; all input states still stop before fill.
+
+2026-10-04 developer cache update: Hyatt uses `dev-read-hyatt-static-cache-v2` with four exact public Account Overview scripts observed by bootstrap v11. Cache-only reads and existing size, MIME, privacy and origin checks are unchanged; this is investigation, not authenticated-search acceptance.

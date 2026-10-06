@@ -4,7 +4,7 @@ import {HotelError} from './errors.js';
 import {offerEligibility,validateOffer} from './offers.js';
 import {loyaltyPrograms} from './quotes.js';
 import {validateOccupancy} from './request.js';
-import type {Charge,HotelOffer,HotelOption,HotelQuery,PaymentCoverage,PaymentKind,SearchCriteria} from './types.js';
+import type {Charge,FeeInformation,HotelOffer,HotelOption,HotelQuery,PaymentCoverage,PaymentKind,SearchCriteria} from './types.js';
 
 const strategies:HiltonNativePriceStrategy[]=['cash-refundable','cash-nonrefundable','points','cash_points'];
 const fail=(step='hilton-native-offer'):never=>{throw new HotelError('SITE_CHANGED',step);};
@@ -23,10 +23,13 @@ function validateResult(query:HotelQuery,result:HiltonNativePriceResult,hotelCod
 function nativeCash(quote:HiltonNativePriceQuote):NonNullable<HotelOffer['cash']>{
  const native=quote.cash,charges:Charge[]=[];
  if(native.taxes!==null)charges.push({name:'Taxes',kind:'TAX',stayAmount:native.taxes,amountScope:'all_rooms_stay',includedInStayTotal:true,rules:[]});
- if(native.serviceCharges!==null)charges.push({name:'Service charges',kind:'FEE',stayAmount:native.serviceCharges,amountScope:'all_rooms_stay',includedInStayTotal:true,rules:[]});
+ // Inclusion comes only from the provider's explicit rate-plan flag. Without it the
+ // charge is reported beside the quoted amount, neither added nor assumed inside.
+ if(native.serviceCharges!==null)charges.push({name:'Service charges',kind:'FEE',stayAmount:native.serviceCharges,amountScope:'all_rooms_stay',includedInStayTotal:native.serviceChargesIncluded==='included'?true:'unverified',rules:[]});
  // Period details have no proven nightly/stay basis. Preserve their numeric
  // values as fee information; even a coincidentally matching sum proves no scope.
- const feeInformation=native.serviceChargeDetails.map(detail=>({name:detail.description,values:[String(detail.amount)],currency:native.currency}));
+ const feeInformation:FeeInformation[]=native.serviceChargeDetails.map(detail=>({name:detail.description,values:[String(detail.amount)],currency:native.currency}));
+ feeInformation.push({name:'Parking',description:'Not returned by Hilton native pricing; availability, cost and inclusion unknown',values:[]});
  const value=native.totalMinor/10**native.currencyExponent;
  return {currency:native.currency,amount:value,total:native.mandatoryFees==='verified'?value:undefined,
   taxesIncluded:native.taxes===null?'unverified':'included',feesIncluded:native.mandatoryFees==='verified'?'included':'unverified',mandatoryCharges:native.mandatoryFees,charges,feeInformation};
@@ -69,11 +72,13 @@ export function hiltonNativePaymentCoverage(query:HotelQuery,result:HiltonNative
   const rows=selected.map(strategy=>({strategy,status:'unverified',...result.coverage.find(row=>row.strategy===strategy)}));
   const quoted=result.quotes.some(quote=>quote.payment===payment);
   const failed=!['complete','partial','unavailable','unsupported'].includes(result.status);
-  const status=quoted?'available':failed?'error':rows.every(row=>row.status==='unavailable')?'checked-unavailable':rows.every(row=>row.status==='unsupported')?'unsupported':'unverified';
+  // Native reads examine a bounded set of room types and rates, so an empty
+  // strategy is never hotel-wide proof that this payment is unavailable.
+  const status=quoted?'available':failed?'error':rows.every(row=>row.status==='unsupported')?'unsupported':'unverified';
   const contractReason=rows.find(row=>row.reason)?.reason;
-  const partial=rows.some(row=>row.status!=='quoted'&&row.status!=='unavailable');
-  const detail=[payment==='cash_points'&&quoted?`One native Points & Money allocation was quoted (${allocationDescription(result.quotes.find(q=>q.payment==='cash_points')!)}); other allocations and splits were not checked.`:'Only the bounded native room selection was checked.',
-   rows.map(row=>`${row.strategy}: ${row.status==='quoted'&&!result.quotes.some(quote=>quote.strategy===row.strategy)?'unverified':row.status}${row.validationReason?` (${row.validationReason})`:''}`).join('; '),
+  const partial=rows.some(row=>row.status!=='quoted');
+  const detail=[payment==='cash_points'&&quoted?`One native Points & Money allocation was quoted (${allocationDescription(result.quotes.find(q=>q.payment==='cash_points')!)}); other allocations and splits were not checked.`:'Bounded native check: one quote per strategy from up to three fit room types for one room, or the first fit type per room otherwise.',
+   rows.map(row=>`${row.strategy}: ${row.status==='quoted'&&!result.quotes.some(quote=>quote.strategy===row.strategy)?'unverified':row.status==='unavailable'?'none in examined room types':row.status}${row.validationReason?` (${row.validationReason})`:''}`).join('; '),
    contractReason?`The ${payment==='points'?'points':'mixed-payment'} totals request could not be verified (${contractReason}); earlier verified quotes were retained.`:undefined,
    failed?`Native read ended with ${result.status}; coverage is incomplete.`:partial?'Other rate availability remains unverified.':undefined].filter(Boolean).join(' ');
   coverage[payment]={status,detail,failureCount:failed||contractReason?1:undefined};

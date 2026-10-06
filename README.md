@@ -25,6 +25,22 @@ automatically. This README is for development, not ordinary user assistance.
   network/challenge failures from expired sessions. Never bypass verification.
 - Use uv for Python and locked dependencies. Keep skills and tools reusable across
   assistant products and devices; device credentials stay local.
+- Start with simple Codex/Claude Code brainstorming and concrete attempts through
+  the ordinary tool or website flow. Do not begin deeper investigation or build
+  diagnostic tooling until several simple attempts have failed. Then identify
+  the observed failure, the question the investigation must answer, and how its
+  answer will unblock the requested functionality. Keep investigations bounded
+  and explain what they established beyond the initial experiments.
+- Match execution to complexity. The coordinating agent owns brainstorming, the
+  overall technical plan, review requests, implementation assignments, integration
+  and final validation. Implement simple changes directly. For complex features,
+  delegate final implementation to workers; parallelize independent features and
+  their reviews when useful. Before delegation, agree on the technical approach,
+  dependencies, each worker's file scope, and validation and acceptance criteria.
+  Keep shared foundations under one writer. The coordinator independently runs
+  integration checks and verifies results, then assigns a fresh subagent a realistic
+  end-to-end task without implementation hints. Worker reports and parallel reviews
+  do not replace validation of the combined result.
 - Start collaborator reviews with a brief description of fixes, new behavior and
   validation. Share additional diagnostics only to answer specific review questions.
 - New or materially changed tools need a fresh subagent's realistic end-to-end
@@ -33,15 +49,17 @@ automatically. This README is for development, not ordinary user assistance.
 
 ## Accessors and current progress
 
+Hotel acceptance requires verified selected-account access, including session reuse and the saved-credential recovery path. Historical Marriott/Hyatt public-price results below are parser evidence only and do not satisfy that goal. Ordinary searches now require account proof before and after retrieval; live acceptance of this integration remains pending.
+
 | Source | Access method | Observed support |
 | --- | --- | --- |
 | Alaska | Dedicated background Chrome; website response parsing | A fresh consumer fetched eight live nonstop SEA–SFO options in 15.9 seconds. Currency and automatic password recovery need separate verification. |
 | Delta | Firefox container; automatic Chrome extension fallback; website parsing | Repaired Firefox retrieval passed 12/12 uncached calls, averaging 22.9 seconds. A separate fresh routed round-trip consumer passed in 23s and 22s without human help. Controlled Firefox outages verified automatic Chrome password recovery and subsequent Chrome session reuse. |
 | United | Chrome extension; website parsing | Chrome is the selected default. Historical repeated measurement passed 15/15 Chrome calls. After renewed human login, a fresh consumer returned nine live nonstop SEA–SFO options in 92.8s without another prompt. |
-| IHG | Dedicated background Chrome; shared Keychain worker | Live Keychain recovery and independent saved-session reuse verified. A fresh consumer retrieved Miami refundable/nonrefundable cash totals, included taxes/fees and numerical reward-night points without visible windows or human help. Reward-night cash fees remain unverified. A fresh live consumer also retrieved native Points & Cash alternatives with separate refund conditions. |
-| Hilton | Ordinary-Chrome hotel connection | After human login, fresh consumers reused the session and retrieved dated cash, reward and native Points & Money prices for Miami hotels. Returned fee information is preserved; additional mandatory-fee completeness remains unverified. A two-room cash example also passed; multiroom reward/mixed rates, automatic password acceptance and broader reliability remain unverified. |
-| Marriott | Ordinary-Chrome public-price path; explicit existing-installation route | Manual page access works signed in/out. Native039 verified destination selection and acknowledged submit; later result-page evidence showed named nightly rates for website-default dates. Hotels040 implements ordinary requested-date one-room USD nightly-from cash with URL/header proof and identity/audience unverified; its fresh ordinary consumer failed destination selection and returned no prices. Hotels041 applies a bounded public autocomplete correction. Local regressions pass; fresh041 live ordinary-price acceptance remains pending. Totals, points, fees and cancellation remain unverified. |
-| Hyatt | Ordinary-Chrome discovery under implementation | The user verified the public homepage manually, with and without login. Background inspection finds no booking controls. A temporary owned-tab selection comparison remained hidden before and after, so rendering is unresolved. Native search, account verification and dated prices remain unfinished. |
+| IHG | Everyday-Chrome account connection and one-property cash/points pricing | One-room cash stay totals, taxes and included mandatory fees, reward points and cancellation terms are verified. Controlled sign-out/search verified saved-credential recovery and subsequent session reuse. Reward-stay cash fees and parking remain unverified. |
+| Hilton | Everyday-Chrome selected-account connection | One-room cash and points for up to three adults. Live search verified automatic saved-credential sign-in, returned stay prices and cancellation terms, and a subsequent account check verified session reuse. Additional mandatory-fee inclusion and parking remain unverified. |
+| Marriott | Everyday-Chrome selected-account connection | One-room cash and points searches for 1–3 adults. The first verified hotel can return refundable cash totals including displayed taxes/all fees and reward points for the stay; other hotels may have nightly-from amounts only. Fresh comparison passed. Live recovery acknowledged saved-credential submission, independently verified the selected account, and returned cash/points prices without human help. Reward cash fees and parking remain unverified. |
+| Hyatt | Ordinary-Chrome public cash and points using initial hotel data; explicit existing-installation route | Fresh skill-only consumers passed ordinary cash, points, and cash-versus-points comparison for a dated Miami stay under [hyatt-public-r12](docs/plans/hyatt-public-prices.md): 18 cash and 16 points hotels. Separate nightly fee-inclusive and after-tax cash figures are retained when supplied. A fresh ordinary room-quote consumer under hyatt-room-quotes-r5 retrieved two cash plans and one points plan with reconciled stay amounts, policy prose and included cash-tax details in a single combined search, without new login. Device-local account binding and session-first, three-field Keychain recovery are implemented with independent post-login proof, but installed live acceptance is still pending. This passes the tested one-room cash/points quote example; broader reliability remains unproven. Complete final totals, refund guarantees, mixed payment and broader occupancy remain unverified. |
 
 Each airline owns its access route. Alaska keeps headless Chrome, Delta tries
 Firefox then Chrome, and United uses Chrome. The tool considers reusable sessions
@@ -211,10 +229,10 @@ tool returns an explicitly unsent draft and event link.
   verification instead of mislabeling extension recovery as reuse.
 - **Saved-session tests** initially looked like credential-recovery success, but
   no password was submitted. Acceptance now distinguishes those claims explicitly.
-- **Rebuilding the native Keychain helper** complicated access permissions. A stable
-  signed helper with a separately replaceable signed worker preserves that identity.
+- **Rebuilding the native Keychain Accessor** complicated access permissions. A stable
+  signed accessor with a separately replaceable signed worker preserves that identity.
 - **Interactive Keychain approval** succeeded while the next background read was
-  still denied. Authorization now checks access in a separate noninteractive helper
+  still denied. Migration now checks access in a separate noninteractive accessor
   process before reporting success. Normal OS authorization restored background
   access for Delta and United; that does not establish airline login success.
 
@@ -234,9 +252,10 @@ Use `npm run check` and `npm test`; opt-in browser fixtures use
 [Flight skill](skills/flight-search/SKILL.md) ·
 [Hotel skill](skills/hotel-search/SKILL.md) ·
 [Hotel provider requirements and verification](docs/plans/multi-hotel-search.md) ·
-[IHG verification](docs/plans/ihg-background-search.md) ·
+[Everyday-Chrome migration](docs/plans/hotel-everyday-chrome.md) ·
+[Historical IHG verification](docs/plans/ihg-background-search.md) ·
 [Authentication requirements and current verification](docs/authentication-design.md) ·
-[Credential helper setup](packages/credential-helper/README.md) ·
+[Keychain Accessor setup](packages/credential-accessor/README.md) ·
 [Browser extension setup](packages/browser-extension/README.md)
 
 Browser regressions: `npm run test:united-search` and
@@ -288,4 +307,4 @@ continuation is optional. A working login fallback alone does not prove retrieva
   not establish the cause of earlier live failures.
 
 - **Delta Firefox navigation timing** let a read reach the previous document after a successful search or fare selection. A read-only results-readiness gate now waits for the expected results document before reading filters or fares. It never repeats the selection. A fresh consumer then completed 12/12 uncached one-way, initial and selected-return searches without human help or retries (mean 22.9s, range 17.7–30.9s). This supports the repair for those scenarios; it does not prove longer sessions.
-- **Cross-browser recovery** needs explicit route, cleanup and password-submission evidence. Legacy boolean results could not safely authorize another credential attempt. The installed route contract preserves account identity across independent browser proofs and stops on contradictory or missing evidence. A fresh consumer passed Alaska but reached Keychain access denial for Delta and United after the native helper upgrade. The misleading account-binding error was corrected and background Keychain access was subsequently verified. Two controlled Firefox outages then proved live Chrome fallback: saved-password recovery without human help (151.4s overall), followed by session reuse (121.6s). Both include the normal 35s unavailable-browser check and are separate from the Firefox latency cohort.
+- **Cross-browser recovery** needs explicit route, cleanup and password-submission evidence. Legacy boolean results could not safely migrate another credential attempt. The installed route contract preserves account identity across independent browser proofs and stops on contradictory or missing evidence. A fresh consumer passed Alaska but reached Keychain access denial for Delta and United after the native accessor upgrade. The misleading account-binding error was corrected and background Keychain access was subsequently verified. Two controlled Firefox outages then proved live Chrome fallback: saved-password recovery without human help (151.4s overall), followed by session reuse (121.6s). Both include the normal 35s unavailable-browser check and are separate from the Firefox latency cohort.

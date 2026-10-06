@@ -29,6 +29,6 @@ export async function setupMarriottPublicRoute(profile:string,transportSource:st
    const route:MarriottPublicRoute={version:1,source:'marriott',profile,transport:{source:'hilton',profile:transportProfile}},temp=file+'.'+randomBytes(12).toString('hex');
    try{fs.writeFileSync(temp,JSON.stringify(route)+'\n',{flag:'wx',mode:0o600});fs.renameSync(temp,file);}finally{fs.rmSync(temp,{force:true});}
   });
-  return `Marriott public search ${profile} uses the existing ordinary Chrome installation ${transportSource}/${transportProfile}. Allow the Hotels extension access to www.marriott.com and keep that Chrome profile running. No Marriott account identity is asserted.`;
+  return `Marriott ${profile} uses the existing ordinary Chrome installation ${transportSource}/${transportProfile}. Allow the Hotels extension access to www.marriott.com and keep that Chrome profile running. Public search is ready. To bind the intended signed-in account, run hotel auth attach --source marriott --profile ${profile}.`;
  }catch(e){throw hotelBrowserError(e);}
 }

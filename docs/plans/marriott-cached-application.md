@@ -1,9 +1,9 @@
 # Marriott cached application investigation
 
-Revision: `3.13-marriott-cached-application-r2`.
-Status: implemented and offline verified; live usable-code acceptance failed.
+Revision: `3.13-marriott-cached-application-r3`.
+Status: r3 implemented, reviewed and live usable-code retrieval accepted with partial coverage. Ordinary Marriott search reliability remains unresolved.
 Design jointly aligned by Codex and Claude Code before implementation.
-Both providers accepted revision r2 after the critique resolutions below.
+Both providers accepted revision r3 after the critique resolutions below. Earlier r2 outcomes are retained as history.
 
 ## Objective and evidence
 
@@ -200,3 +200,75 @@ miss. The consumer found the output usable as failure evidence, not as input to
 code research. No retry, login, credential action or network-fetch fallback was
 performed. Live usable-code acceptance and all-four hotel-price acceptance remain
 unmet. Reassess the next evidence step before another read.
+
+
+### Revision r3: legacy JavaScript content type
+
+Status: jointly aligned by Codex and Claude Code before implementation; fresh
+installed-extension acceptance pending. This fixes a cache-reader compatibility
+error; it does not claim to fix ordinary Marriott price retrieval.
+
+Four exact public application URLs in the existing allowlist have cached HTTP200
+metadata with `Content-Type: application/x-javascript`, gzip encoding, valid
+cache integrity, and no private/no-store policy. The earlier reader rejects this
+MIME. That is evidence for this correction, not proof of the reason behind every
+earlier rejected result. No account, credential, cookie or page data is needed.
+
+Add only `application/x-javascript` to the serialized reader and independent
+validator's exact MIME lists. It is a JavaScript MIME type in the
+[WHATWG standard](https://mimesniff.spec.whatwg.org/#javascript-mime-type). These
+shared lists intentionally widen acceptance for Marriott, Hyatt's four fixed
+modules and the existing single-file cache reader. Only Marriott has a dedicated
+cache capability: increment it from1 to2 and Hotels0.1.84 to0.1.85. Ordinary price
+capabilities and global protocol stay unchanged. Other unlisted types and
+lookalikes remain rejected.
+
+Preserve fixed URLs, positional validation, HTTP200/exact URL/no redirects,
+same-origin/document checks, cache-only credentials-omit access with no network
+fallback, private/no-store rejection, fatal UTF8, and byte/time bounds. Cached
+code is exported as text and never executed. No broad cache scan, network-fetch
+primitive, login or provider retry is part of the utility change.
+
+Verify normalized uppercase/parameterized legacy MIME through the serialized
+reader and independent validator, reject lookalikes and private legacy responses
+without reading their bodies, and prove capability1 is refused before a provider
+command. Run the existing focused reader/protocol/flow/host/worker/wrapper/CLI
+suite, typecheck, Hotels build and diff check. Install only the reviewed Hotels
+worker/manifest version with exact previous-bundle rollback and protected-state
+verification. A fresh consumer must use the documented cache-only command once;
+record actual results. Cache miss, rejection or size failure is not acceptance.
+
+Claude's critique clarified the shared MIME consequence and that the old generic
+rejection bucket cannot prove a MIME cause. Both points are incorporated here;
+Codex and Claude align on this identified r3. The original four-provider goal and
+remaining ordinary Marriott search failures are unchanged.
+
+
+### R3 verification and fresh live acceptance
+
+Claude reviewed the actual frozen correction and returned CLEAR. The focused
+reader/protocol/flow/host/worker/connection-wrapper/CLI suite passed398/398 with
+zero skips; typecheck, Hotels build and diff check passed. Hotels0.1.85 was
+installed and provider-free verification confirmed Marriott cache2, Marriott
+prices14, Hyatt cards12 and Hyatt rooms16. Protected device settings/helper
+files remained unchanged and the owned reload tab closed. An initial scratch
+installer hash-pin typo stopped before writes; the corrected guarded install
+succeeded, preserving an exact previous-version backup.
+
+A fresh consumer used only the documented cache command. After a local permission
+failure before provider access, one identical approved invocation exited0 in
+15.892seconds with empty stderr. It returned ready with21/22 public modules,
+1,081,645bytes, and verified file sizes/SHA256 values. The remaining `_app` module
+was too large for the documented1MiB/file limit and exported no body. No login,
+provider retry, code execution or manual tab management was needed; the host
+accepted owned cleanup. This passes partial usable-code retrieval, not full
+coverage, account verification or hotel-price acceptance.
+
+The recovered public sources confirm native GET form fields but supply the
+submit action through runtime configuration. They do not prove a replacement
+JSON pricing endpoint. A separate root test of the existing homepage-native
+public-price action returned `site-changed` at destination selection, no prices,
+in31.47seconds including transport/cleanup. No submit or credential recovery was
+requested after that failure. This exploratory call is not ordinary acceptance.
+The ordinary direct route remains intermittent; do not infer that the MIME
+correction repaired its loading or selection behavior.

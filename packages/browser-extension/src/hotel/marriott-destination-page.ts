@@ -133,13 +133,22 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
  }
  // Selection reads only the observed public control contract. Reacquisition
  // never enters the one-time focus/setter/event sequence below.
- function selectInput(current:ReturnType<typeof scan>){
+ function unavailableInputReason(element:HTMLInputElement):MarriottDestinationDiagnosticReason|null {
+  // Preserve native disabled priority when multiple states are present. These
+  // are diagnostics only: none of the unavailable states may be clicked or filled.
+  if(element.matches(':disabled'))return 'input-disabled';
+  if(element.hasAttribute('readonly'))return 'input-readonly';
+  if(attr(element,'aria-disabled')==='true')return 'input-aria-disabled';
+  return null;
+ }
+ const destinationInputName=(element:HTMLInputElement,allowChooser=false)=>attr(element,'name')==='input-text-Destination'||allowChooser&&attr(element,'name')==='input-text-Destination ';
+ function selectInput(current:ReturnType<typeof scan>,allowChooser=false){
   const inputs:HTMLInputElement[]=[];
   let unavailable:MarriottDestinationDiagnosticReason='input-missing',invalid:MarriottDestinationDiagnosticReason|null=null;
   for(const element of current.elements){
-   if(!(element instanceof HTMLInputElement)||attr(element,'name')!=='input-text-Destination')continue;
+   if(!(element instanceof HTMLInputElement)||!destinationInputName(element,allowChooser))continue;
    if((attr(element,'type')??'text').toLowerCase()!=='text'){invalid='input-changed';continue;}
-   if(element.matches(':disabled')||element.hasAttribute('readonly')||attr(element,'aria-disabled')==='true'){unavailable='input-disabled';continue;}
+   const reason=unavailableInputReason(element);if(reason){unavailable=reason;continue;}
    if(!visible(element)){unavailable='input-hidden';continue;}
    const exclusion=current.contextReason(element);if(exclusion){invalid=exclusion;continue;}
    inputs.push(element);
@@ -147,6 +156,15 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   if(inputs.length>1)return {input:undefined,reason:'input-ambiguous' as const,terminal:true};
   if(inputs.length===1)return {input:inputs[0],reason:null,terminal:false};
   return {input:undefined,reason:invalid??unavailable,terminal:invalid!==null};
+ }
+ function readonlyOpener(current:ReturnType<typeof scan>):HTMLInputElement|undefined {
+  const candidates:HTMLInputElement[]=[];
+  for(const element of current.elements){
+   if(!(element instanceof HTMLInputElement)||attr(element,'name')!=='input-text-Destination'||(attr(element,'type')??'text').toLowerCase()!=='text'||!element.hasAttribute('readonly'))continue;
+   if(element.matches(':disabled')||attr(element,'aria-disabled')==='true'||!visible(element)||current.contextReason(element)!==null)continue;
+   candidates.push(element);
+  }
+  return candidates.length===1?candidates[0]:undefined;
  }
  const enabled=(element:Element)=>!element.matches(':disabled')&&!element.hasAttribute('readonly')&&attr(element,'aria-disabled')!=='true';
  type CandidateDescriptor=Omit<MarriottDestinationEvidence['candidates'][number],'relation'|'appeared'>;
@@ -184,7 +202,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   }
   return keys;
  }
- function inspect(current:ReturnType<typeof scan>,input:HTMLInputElement,before:Set<string>|null):MarriottDestinationEvidence {
+ function inspect(current:ReturnType<typeof scan>,input:HTMLInputElement,before:Set<string>|null,allowChooser=false):MarriottDestinationEvidence {
   const evidence:MarriottDestinationEvidence={relationships:[],options:[],scopeStatus:'unresolved',catalogCount:0,formControls:[],candidates:[]};
   const owners:{element:Element;owner:'input'|'combobox'}[]=[{element:input,owner:'input'}];
   let ancestor=input.parentElement,depth=0;
@@ -262,7 +280,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    const submits=elements.filter(element=>element.tagName==='BUTTON'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(current,element)?.replace(/\s+/g,' ').trim()==='Find Hotels');
    if(submits.length){
     if(!current.publicContainer(ancestor)){evidence.scopeStatus='excluded';break;}
-    if(submits.length!==1||selectInput({...current,elements}).input!==input){evidence.scopeStatus='ambiguous';break;}
+    if(submits.length!==1||selectInput({...current,elements},allowChooser).input!==input){evidence.scopeStatus='ambiguous';break;}
     evidence.scopeStatus='captured';
     const dates=elements.filter(element=>element instanceof HTMLInputElement&&(attr(element,'type')??'text').toLowerCase()==='text'&&enabled(element)&&visible(element)&&current.publicContext(element)&&labelOf(current,element)==='date-picker');
     const formControl=(element:Element,kind:MarriottDestinationEvidence['formControls'][number]['kind'])=>{
@@ -324,16 +342,20 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    }
   }
   stage='input-readiness';
-  let input:HTMLInputElement|undefined;
+  let input:HTMLInputElement|undefined,openerClicked=false;
   const inputDeadline=Math.min(operationDeadline,Date.now()+8000);
   while(!input){
    guard=pinReason();if(guard)return changed(guard);
    const first=scan();if(first.refusal)return result(first.refusal);
-   const selected=selectInput(first);if(selected.reason==='input-ambiguous')return changed(selected.reason);
+   const selected=selectInput(first,openerClicked);if(selected.reason==='input-ambiguous')return changed(selected.reason);
    input=selected.input;
-   if(!input){if(Date.now()>=inputDeadline)return changed(selected.reason!);await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));}
+   if(!input&&mode==='observe'&&!openerClicked&&!selected.terminal&&Date.now()<inputDeadline&&Date.now()<operationDeadline){
+    const opener=readonlyOpener(first);
+    if(opener){stage='opener-click';guard=pinReason();if(guard)return changed(guard);HTMLElement.prototype.click.call(opener);openerClicked=true;guard=pinReason();if(guard)return changed(guard);stage='input-readiness';continue;}
+   }
+   if(!input){if(Date.now()>=inputDeadline){if(openerClicked)stage='opener-click';return changed(selected.reason!);}await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,inputDeadline-Date.now())));}
   }
-  stage='catalog-read';const initial=scan(),before=baseline(initial);inspect(initial,input,null);
+  stage='catalog-read';const initial=scan(),before=baseline(initial);inspect(initial,input,null,openerClicked);
   stage='fill';const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;if(!setter)return changed('setter-unavailable');
   stage='focus';HTMLElement.prototype.focus.call(input,{preventScroll:true});guard=pinReason();if(guard)return changed(guard);
   // A first focus remount permits one focus on its replacement before the only
@@ -342,7 +364,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
   while(true){
    guard=pinReason();if(guard)return changed(guard);
    const current=scan();if(current.refusal)return result(current.refusal);
-   const selected=selectInput(current);
+   const selected=selectInput(current,openerClicked);
    if(input.isConnected){if(selected.input!==input)return changed(selected.reason??'input-changed');break;}
    if(selected.input){input=selected.input;break;}
    if(selected.terminal||Date.now()>=inputDeadline)return changed(selected.reason!);
@@ -352,7 +374,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    stage='refocus';HTMLElement.prototype.focus.call(input,{preventScroll:true});guard=pinReason();if(guard)return changed(guard);
    if(!input.isConnected)return changed('input-detached');
    const current=scan();if(current.refusal)return result(current.refusal);
-   const selected=selectInput(current);if(selected.input!==input)return changed(selected.reason??'input-changed');
+   const selected=selectInput(current,openerClicked);if(selected.input!==input)return changed(selected.reason??'input-changed');
   }
   stage='fill';setter.call(input,searchText);
   stage='input-event';input.dispatchEvent(new Event('input',{bubbles:true}));guard=pinReason();if(guard)return changed(guard);
@@ -363,7 +385,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    guard=pinReason();if(guard)return changed(guard);
    const current=scan();if(current.refusal)return result(current.refusal);
    if(!input.isConnected){
-    const selected=selectInput(current);
+    const selected=selectInput(current,openerClicked);
     if(selected.input)input=selected.input;
     else{
      if(selected.terminal||Date.now()>=deadline)return changed(selected.reason!);
@@ -373,9 +395,9 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
    stage='catalog-read';
    const exclusion=current.contextReason(input);if(exclusion)return changed(exclusion);
    if(!visible(input))return changed('input-hidden');
-   if((attr(input,'type')??'text').toLowerCase()!=='text'||attr(input,'name')!=='input-text-Destination')return changed('input-changed');
-   if(input.matches(':disabled')||input.hasAttribute('readonly')||attr(input,'aria-disabled')==='true')return changed('input-disabled');
-   const evidence=inspect(current,input,before);
+   if((attr(input,'type')??'text').toLowerCase()!=='text'||!destinationInputName(input,openerClicked))return changed('input-changed');
+   const unavailable=unavailableInputReason(input);if(unavailable)return changed(unavailable);
+   const evidence=inspect(current,input,before,openerClicked);
    if(mode==='public-select'){if(evidence.catalogCount>1){choices=[];resolvedLabel=null;}else if(evidence.catalogCount===1&&evidence.options.length)choices=[...new Set(evidence.options.map(row=>row.label))];}
    guard=pinReason();if(guard)return changed(guard);
    if(mode!=='observe'&&Date.now()>=deadline)return unverified(evidence.catalogCount>1?'ambiguous':'no-option');
@@ -383,8 +405,8 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
     if(mode==='observe')return result('catalog',evidence);
     // Freshly reacquire the declared catalog and option from this very document.
     const fresh=scan();if(fresh.refusal)return result(fresh.refusal);
-    const selectedInput=selectInput(fresh);if(selectedInput.input!==input)return changed(selectedInput.reason??'input-changed');
-    const freshEvidence=inspect(fresh,input,before);
+    const selectedInput=selectInput(fresh,openerClicked);if(selectedInput.input!==input)return changed(selectedInput.reason??'input-changed');
+    const freshEvidence=inspect(fresh,input,before,openerClicked);
     const place=(value:string)=>value.normalize('NFKC').replace(/(?:,|\s)\s*(?:United States|USA|US)\s*$/i,', USA').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
     const options=freshEvidence.options.filter(row=>mode==='public-select'?place(row.label)===place(destination):row.label===optionLabel);
     if(mode==='public-select'){if(freshEvidence.catalogCount>1){choices=[];resolvedLabel=null;}else if(options.length)choices=[...new Set(options.map(row=>row.label))];else if(freshEvidence.catalogCount===1&&freshEvidence.options.length)choices=[...new Set(freshEvidence.options.map(row=>row.label))];}
@@ -408,7 +430,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
     while(true){
      guard=pinReason();if(guard)return changed(guard);
      const after=scan();if(after.refusal)return result(after.refusal);
-     const accepted=selectInput(after);
+     const accepted=selectInput(after,openerClicked);
      if(!accepted.input){
       if(accepted.terminal||Date.now()>=verificationDeadline)return postClick('input-unavailable');
       await new Promise<void>(resolve=>setTimeout(resolve,Math.min(250,verificationDeadline-Date.now())));continue;
@@ -419,7 +441,7 @@ export async function marriottDestinationPage(destination:string,pinnedHref:stri
      const getter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.get;
      if(!getter)return changed('setter-unavailable');
      const value=getter.call(accepted.input) as string;
-     const afterEvidence=inspect(after,accepted.input,null);
+     const afterEvidence=inspect(after,accepted.input,null,openerClicked);
      const dismissalRequired=normalize(searchText)===normalizedLabel;
      if(dismissalRequired&&(afterEvidence.catalogCount>1||afterEvidence.relationships.some(row=>['excluded','malformed','mismatched'].includes(row.status))))return postClick('catalog-invalid');
      // A detached old catalog is not dismissal if the current declared catalog

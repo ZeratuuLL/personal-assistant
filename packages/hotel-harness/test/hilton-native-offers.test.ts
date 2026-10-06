@@ -28,18 +28,36 @@ function result(quotes:HiltonNativePriceQuote[]=[quote()],q:HotelQuery=query):Hi
 const normalize=(native=quote(),criteria:SearchCriteria={},q=query,h=hotel)=>normalizeHiltonNativeOffers(q,h,result([native],q),criteria)[0]!;
 
 test('final native minor-unit amount, itemized charges and cancellation normalize without arithmetic or mutation',()=>{
- const native=quote();native.cash.totalMajor=345.679;
+ const native=quote();native.cash.totalMajor=345.679;native.cash.serviceChargesIncluded='included';
  const before=structuredClone(native),offer=normalize(native);
  assert.equal(offer.cash?.amount,345.67);assert.equal(offer.cash?.total,345.67,'minor units win; taxes/service charges are not added again');
  assert.equal(offer.cash?.mandatoryCharges,'verified');assert.equal(offer.cash?.taxesIncluded,'included');assert.equal(offer.cash?.feesIncluded,'included');
  assert.deepEqual(offer.cash?.charges.map(charge=>[charge.name,charge.stayAmount,charge.amountScope,charge.includedInStayTotal]),[['Taxes',10,'all_rooms_stay',true],['Service charges',2,'all_rooms_stay',true]]);
- assert.deepEqual(offer.cash?.feeInformation,[{name:'Destination service charge',values:['2'],currency:'USD'}]);
+ assert.deepEqual(offer.cash?.feeInformation,[{name:'Destination service charge',values:['2'],currency:'USD'},{name:'Parking',description:'Not returned by Hilton native pricing; availability, cost and inclusion unknown',values:[]}]);
  assert.equal(offer.cancellation.refundable,true);assert.match(offer.cancellation.description??'',/selected stay guarantee/);assert.equal(offer.cancellation.deadline,undefined);
  assert.equal(offer.scope.unit,'all_rooms_stay');assert.deepEqual(offer.scope.occupancy,query.occupancy);
  assert.deepEqual(offer.rooms,[{code:'KING',name:'King room',quantity:1}]);assert.equal(offer.sourceLink,hotel.roomLink);assert.equal(offer.capturedAt,hotel.roomsCapturedAt);
  assert.match(renderOffer(offer),/USD 345.67 total with taxes\/fees/);assert.match(renderOffer(offer),/Service charges: USD 2.00 per stay; already included in total/);
  assert.match(renderOffer(offer),/Hotel fee information: Destination service charge; values: 2 USD/);assert.doesNotMatch(renderOffer(offer),/Destination service charge: USD 2.00 per stay/);
  assert.deepEqual(native,before);assert.notEqual(offer.scope.occupancy,query.occupancy);validateOffer(offer,query);
+});
+
+test('service-charge inclusion is true only from the explicit native flag; otherwise unverified and never added',()=>{
+ // YOTEL-shaped synthetic: amount equals before-tax plus taxes, which proves nothing about the separate service charge.
+ const native=quote();native.cash={...native.cash,totalMinor:90965,totalMajor:909.65,taxes:104.65,serviceCharges:117,mandatoryFees:'unverified',serviceChargeDetails:[{description:'Urban destination fee',amount:39}]};
+ const offer=normalize(native),charge=offer.cash?.charges.find(c=>c.name==='Service charges');
+ assert.equal(charge?.includedInStayTotal,'unverified');assert.equal(charge?.stayAmount,117);
+ assert.equal(offer.cash?.amount,909.65,'quoted room+tax amount is preserved without adding the service charge');
+ assert.equal(offer.cash?.total,undefined);assert.equal(offer.cash?.feesIncluded,'unverified');assert.equal(offer.cash?.mandatoryCharges,'unverified');
+ const text=renderOffer(offer);
+ assert.match(text,/Quoted cash covers all requested rooms for the full stay and includes tax; additional hotel charges remain unverified/);
+ assert.match(text,/USD 909.65 as quoted; final total unverified/);assert.match(text,/Service charges: USD 117.00 per stay; total inclusion unverified/);
+ assert.match(text,/Parking; Not returned by Hilton native pricing; availability, cost and inclusion unknown/);
+ native.cash.serviceChargesIncluded='included';
+ assert.equal(normalize(native).cash?.charges.find(c=>c.name==='Service charges')?.includedInStayTotal,true);
+ assert.equal(normalize(native).cash?.amount,909.65);assert.equal(normalize(native).cash?.total,undefined,'explicit inclusion alone does not prove fee completeness');
+ const bad=structuredClone(native) as any;bad.cash.serviceChargesIncluded='excluded';
+ assert.throws(()=>normalize(bad),{code:'SITE_CHANGED'});
 });
 
 test('zero-, two-, three- and four-decimal currencies use their ISO exponent and reject wrong exponent or reconciliation',()=>{
@@ -66,6 +84,7 @@ test('uncertain fees preserve quote amount but cannot pass or exclude against ca
  assert.equal(normalize(quote(),{budgets:{cash:{min:400}}}).eligibility,'under-budget');
  assert.equal(normalize(quote(),{budgets:{cash:{min:300,max:400}}}).eligibility,'eligible');
  const missing=quote();missing.cash.taxes=null;missing.cash.serviceCharges=null;missing.cash.serviceChargeDetails=[];missing.cash.mandatoryFees='unverified';
+ assert.doesNotMatch(renderOffer(normalize(missing)),/full stay and includes tax/);
  const normalized=normalize(missing);assert.equal(normalized.cash?.taxesIncluded,'unverified');assert.equal(normalized.cash?.feesIncluded,'unverified');assert.deepEqual(normalized.cash?.charges,[]);
  const incomplete=quote();incomplete.cash.serviceChargeDetails=[];incomplete.cash.mandatoryFees='unverified';
  assert.equal(normalize(incomplete).cash?.charges[1]?.name,'Service charges');assert.equal(normalize(incomplete).cash?.total,undefined);
@@ -74,7 +93,7 @@ test('uncertain fees preserve quote amount but cannot pass or exclude against ca
 test('period detail sums never establish stay scope or fee completeness, and explicit native zero is preserved',()=>{
  const native=quote();native.cash.mandatoryFees='unverified';native.cash.serviceChargeDetails=[{description:'Service period A',amount:1},{description:'Service period B',amount:1}];
  const offer=normalize(native);assert.equal(offer.cash?.total,undefined);assert.equal(offer.cash?.charges.filter(charge=>charge.kind==='FEE').length,1);
- assert.deepEqual(offer.cash?.feeInformation.map(rule=>[rule.name,rule.values,rule.frequency,rule.unit]),[['Service period A',['1'],undefined,undefined],['Service period B',['1'],undefined,undefined]]);
+ assert.deepEqual(offer.cash?.feeInformation.map(rule=>[rule.name,rule.values,rule.frequency,rule.unit]),[['Service period A',['1'],undefined,undefined],['Service period B',['1'],undefined,undefined],['Parking',[],undefined,undefined]]);
  native.cash.serviceChargeDetails[0]!.amount=40;assert.equal(normalize(native).cash?.total,undefined,'neither matching nor mismatching detail sums establish native coverage');
  const zero=quote('points');zero.cash={...zero.cash,totalMinor:0,totalMajor:0,taxes:0,serviceCharges:0,serviceChargeDetails:[]};
  assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).cash?.total,0);assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).eligibility,'eligible');
@@ -172,7 +191,11 @@ test('only complete selections from partial or timed-out reads may survive; auth
 
 test('native payment coverage keeps bounded availability, unknown, unsupported and explicit unavailability distinct',()=>{
  const unavailable=result([]);unavailable.status='unavailable';const empty=hiltonNativePaymentCoverage(query,unavailable);
- assert.equal(empty.cash.status,'checked-unavailable');assert.equal(empty.points.status,'checked-unavailable');assert.equal(empty.cash_points.status,'checked-unavailable');
+ // Bounded room-type reads never establish hotel-wide unavailability.
+ assert.equal(empty.cash.status,'unverified');assert.equal(empty.points.status,'unverified');assert.equal(empty.cash_points.status,'unverified');
+ assert.match(empty.cash.detail??'',/cash-refundable: none in examined room types; cash-nonrefundable: none in examined room types/);
+ const mixedCash=result([quote()]);mixedCash.coverage.find(row=>row.strategy==='cash-nonrefundable')!.status='unavailable';
+ const shown=hiltonNativePaymentCoverage(query,mixedCash).cash;assert.equal(shown.status,'available');assert.match(shown.detail??'',/cash-nonrefundable: none in examined room types/);
  const unsupported=result([]);unsupported.status='unsupported';unsupported.coverage.forEach(row=>row.status='unsupported');assert.equal(hiltonNativePaymentCoverage(query,unsupported).cash_points.status,'unsupported');
  const unknown=result([]);unknown.status='partial';for(const row of unknown.coverage)if(row.strategy==='cash-nonrefundable'||row.strategy==='cash_points')row.status='unverified';
  assert.equal(hiltonNativePaymentCoverage(query,unknown).cash.status,'unverified');assert.equal(hiltonNativePaymentCoverage(query,unknown).cash_points.status,'unverified');

@@ -1,0 +1,24 @@
+import type {IhgLoginShape} from './ihg-login-shape-protocol.js';
+
+// Developer-only structural reader. It never reads input values, arbitrary
+// text, storage, cookies, network state, or credentials.
+export function ihgLoginShapePage(href:string,allowChild=false):IhgLoginShape|null {
+ try{
+  if(location.origin!=='https://www.ihg.com'||!allowChild&&location.href!==href)return null;
+  const visible=(e:Element)=>e.isConnected&&e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
+  const roots:(Document|ShadowRoot)[]=[document];let scanned=0;for(let index=0;index<roots.length&&roots.length<17;index++)for(const element of roots[index]!.querySelectorAll('*')){if(++scanned>4096)break;const shadow=(element as HTMLElement).shadowRoot;if(shadow&&!roots.includes(shadow))roots.push(shadow);if(element instanceof HTMLIFrameElement)try{const child=element.contentDocument;if(child&&child.location.origin==='https://www.ihg.com'&&!roots.includes(child))roots.push(child);}catch{}}
+  const cap=(n:number)=>Math.min(512,n),all=<T extends Element>(s:string)=>roots.flatMap(root=>[...root.querySelectorAll<T>(s)]),shown=<T extends Element>(s:string)=>all<T>(s).filter(visible);
+  const frames=all<HTMLIFrameElement>('iframe'),forms=shown<HTMLFormElement>('form'),inputs=shown<HTMLInputElement>('input'),inputSubmits=shown<HTMLInputElement>('input[type="submit"]'),buttonSubmits=shown<HTMLButtonElement>('button[type="submit"],button:not([type])');
+  const origin=(raw:string|null)=>{try{return new URL(raw||'',document.baseURI).origin;}catch{return '';}};
+  const exact=(raw:string|null,value:string)=>raw?.trim().toLowerCase()===value;
+  const buttonSignIn=(e:HTMLButtonElement)=>/^sign in$/i.test((e.getAttribute('aria-label')??e.textContent??'').replace(/\s+/g,' ').trim());
+  let gigya=false,accounts=false,loginFunction=false;try{const g=(window as any).gigya;gigya=!!g;accounts=!!g?.accounts;loginFunction=typeof g?.accounts?.login==='function';}catch{}
+  return {
+   scope:'document',documents:roots.filter(root=>root instanceof Document).length,shadowRoots:roots.filter(root=>root instanceof ShadowRoot).length,route:location.pathname==='/hotels/us/en/reservation'?'reservation':'other-ihg',topLevel:window===window.top,ready:document.readyState==='interactive'||document.readyState==='complete',
+   frames:{total:cap(frames.length),visible:cap(frames.filter(visible).length),sameOrigin:cap(frames.filter(f=>origin(f.getAttribute('src'))==='https://www.ihg.com').length),gigya:cap(frames.filter(f=>/\.gigya\.com$/i.test(origin(f.getAttribute('src')).replace(/^https?:\/\//,''))).length)},
+   forms:{total:cap(all('form').length),visible:cap(forms.length),gigyaLogin:cap(forms.filter(f=>f.id==='gigya-login-form').length),withPassword:cap(forms.filter(f=>!!f.querySelector('input[type="password"]')).length)},
+   inputs:{total:cap(all('input').length),visible:cap(inputs.length),password:cap(inputs.filter(i=>i.type==='password').length),allPassword:cap(all<HTMLInputElement>('input[type="password"]').length),text:cap(inputs.filter(i=>i.type==='text').length),allText:cap(all<HTMLInputElement>('input[type=\"text\"]').length),email:cap(inputs.filter(i=>i.type==='email').length),allEmail:cap(all<HTMLInputElement>('input[type=\"email\"]').length),usernameName:cap(inputs.filter(i=>exact(i.getAttribute('name'),'username')).length),allUsernameName:cap(all<HTMLInputElement>('input[name]').filter(i=>exact(i.getAttribute('name'),'username')).length),emailName:cap(inputs.filter(i=>exact(i.getAttribute('name'),'email')).length),allEmailName:cap(all<HTMLInputElement>('input[name]').filter(i=>exact(i.getAttribute('name'),'email')).length),loginIdName:cap(inputs.filter(i=>exact(i.getAttribute('name'),'loginid')).length),allLoginIdName:cap(all<HTMLInputElement>('input[name]').filter(i=>exact(i.getAttribute('name'),'loginid')).length),userIdName:cap(inputs.filter(i=>exact(i.getAttribute('name'),'userid')).length),allUserIdName:cap(all<HTMLInputElement>('input[name]').filter(i=>exact(i.getAttribute('name'),'userid')).length),usernameAutocomplete:cap(inputs.filter(i=>exact(i.getAttribute('autocomplete'),'username')).length),allUsernameAutocomplete:cap(all<HTMLInputElement>('input[autocomplete]').filter(i=>exact(i.getAttribute('autocomplete'),'username')).length),currentPasswordAutocomplete:cap(inputs.filter(i=>exact(i.getAttribute('autocomplete'),'current-password')).length),allCurrentPasswordAutocomplete:cap(all<HTMLInputElement>('input[autocomplete]').filter(i=>exact(i.getAttribute('autocomplete'),'current-password')).length)},
+   submits:{input:cap(inputSubmits.length),button:cap(buttonSubmits.length),signInInput:cap(inputSubmits.filter(i=>/^sign in$/i.test((i.getAttribute('value')??'').trim())).length),signInButton:cap(buttonSubmits.filter(buttonSignIn).length)},sdk:{gigya,accounts,loginFunction}
+  };
+ }catch{return null;}
+}

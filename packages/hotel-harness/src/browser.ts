@@ -1,3 +1,4 @@
+import {refuseManagedHotelBrowser} from './ordinary-only.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import {chromium,type BrowserContext,type Page} from 'playwright-core';
@@ -32,6 +33,7 @@ function validateBrowserDirectory(directory:string):void {
 }
 
 export async function launchBrowser(directory: string, headless: boolean, background=false): Promise<BrowserContext> {
+  refuseManagedHotelBrowser('managed-launch-disabled');
   validateBrowserDirectory(directory);
   // A verified empty or entirely fresh profile has no tabs to restore. Its sole
   // startup page belongs to this launch even before Chrome gives it a URL.
@@ -92,6 +94,7 @@ export function ownPage(page:Page):(()=>Promise<void>) & {pages:()=>Page[]} {
 // Explicit setup repair for a dedicated profile whose saved tabs may be closed.
 // Local/offline only: no login, site navigation or credential operation.
 export async function prepareQuietBrowser(directory:string):Promise<void>{
+  refuseManagedHotelBrowser('managed-preparation-disabled');
   validateBrowserDirectory(directory);
   forgetCleanSession(directory);
   const proxy=await offlineProxy();

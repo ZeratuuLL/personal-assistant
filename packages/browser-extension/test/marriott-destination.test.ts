@@ -18,7 +18,7 @@ function fixture(){
  return {api,hooks,tabs,updates,injections,created,run:(signal=new AbortController().signal)=>performMarriottDestination(request,api,signal)};
 }
 test('destination requests allow only the fixed operation and explicit safe destination',()=>{
- assert.equal(marriottDestinationAction,'dev-observe-marriott-destination-v1');assert.equal(marriottDestinationKind,'hotel-marriott-destination-v1');assert.equal(marriottDestinationVersion,6);assert.ok(validMarriottDestinationRequest(request));
+ assert.equal(marriottDestinationAction,'dev-observe-marriott-destination-v1');assert.equal(marriottDestinationKind,'hotel-marriott-destination-v1');assert.equal(marriottDestinationVersion,10);assert.ok(validMarriottDestinationRequest(request));
  for(const extra of ['url','script','selector','tabId','account','proof','expected','step'])assert.equal(validMarriottDestinationRequest({...request,[extra]:'untrusted'}),false);
  for(const destination of ['',null,42,[],{},' ', 'x'.repeat(121),'a\nb','person@example.com','sessionToken=secret','Bearer secret','Account 12345','https://example.com','password=secret','token=secret','api_key=private','secret=private','authorization=private'])assert.equal(validMarriottDestinationRequest({...request,destination}),false);
  for(const source of ['hilton','hyatt',null,[]])assert.equal(validMarriottDestinationRequest({...request,source}),false);
@@ -72,8 +72,10 @@ test('diagnostics require exact finite stage/reason and only accompany site-chan
  const diagnostic={stage:'input-readiness',reason:'context-account'};
  const result={...emptyMarriottDestination(request,'site-changed','destination'),diagnostic,failureContext:{status:'read-failed',page:null}};
  assert.ok(validMarriottDestinationResult(result));
+ assert.ok(validMarriottDestinationResult({...result,diagnostic:{stage:'opener-click',reason:'input-readonly'}}));
  assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic}));
- for(const stage of ['pre-fill-reacquisition','refocus','input-reacquisition'])assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic:{stage,reason:'input-missing'}}));
+ for(const reason of ['input-disabled','input-readonly','input-aria-disabled'])assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic:{stage:'input-readiness',reason}}));
+ for(const stage of ['opener-click','pre-fill-reacquisition','refocus','input-reacquisition'])assert.ok(validMarriottDestinationPageResult({outcome:'site-changed',evidence:null,diagnostic:{stage,reason:'input-missing'}}));
  for(const bad of [null,{},[],{...diagnostic,stage:'private metadata'},{...diagnostic,reason:'person@example.com'},{...diagnostic,error:'private'},{...diagnostic,stage:['input-readiness']},{...diagnostic,reason:null}]){
   assert.equal(validMarriottDestinationDiagnostic(bad),false);assert.equal(validMarriottDestinationResult({...result,diagnostic:bad}),false);
  }

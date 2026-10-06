@@ -17,6 +17,23 @@ export interface HotelEntryDiagnostics {
 export interface HotelEntryPageText {
  kind:'title'|'heading'|'status'|'leaf';text:string;
 }
+export interface HotelEntryBootstrapResourceBucket {
+ total:number;status2xx:number;status3xx:number;status4xx:number;status5xx:number;statusUnknown:number;
+ transferZero:number;transferNonzero:number;
+}
+export interface HotelEntryComposition {
+ document:{pathClass:'homepage'|'search-results'|'other';navigationType:'navigate'|'reload'|'back_forward'|'prerender'|null;redirectCount:number|null;responseStatus:number|null;transfer:'zero'|'nonzero'|null};
+ frames:{count:number;hiddenCount:number;sameOrigin:number;marriottSubdomain:number;thirdParty:number};
+ scripts:{inline:number;external:number;sameOrigin:number;marriottSubdomain:number;thirdParty:number};
+ bootstrap:{
+  scriptTags:{appAsset:number;otherSameOrigin:number};
+  resourceTiming:'available'|'unavailable'|'possibly-truncated'|'oversized';
+  scriptResources:{appAsset:HotelEntryBootstrapResourceBucket;otherSameOrigin:HotelEntryBootstrapResourceBucket};
+ };
+ nextMarkers:boolean;
+ titleClass:'none'|'marriott'|'other-public'|'private-or-oversized'|'access-denied'|'challenge'|'rate-limited';
+ bodyTextLengthClass:'none'|'short'|'long';
+}
 export interface HotelEntryEvidence {
  readyState:'interactive'|'complete';controls:HotelEntryControl[];
  links:{label:string;path:string}[];scripts:string[];
@@ -25,6 +42,7 @@ export interface HotelEntryEvidence {
  publicFrames?:HotelEntryPublicFrame[];
  diagnostics?:HotelEntryDiagnostics;
  pageText?:HotelEntryPageText[];
+ composition?:HotelEntryComposition;
 }
 export interface HotelEntryPageResult {
  state:'ready'|'pending'|'access-denied'|'challenge'|'rate-limited'|'site-changed';
@@ -33,7 +51,10 @@ export interface HotelEntryPageResult {
 
 // executeScript serializes this function alone. It runs in ISOLATED, reads no
 // control values or application bodies, and neither invokes nor installs code.
-export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResult {
+// `rateLanding` (Marriott only): public room-selection links under /reservation/ may be
+// listed; guest, payment, checkout, review and confirmation paths stay excluded, and
+// every other guard is unchanged.
+export function hotelDiscoveryPage(source:'marriott'|'hyatt',rateLanding=false):HotelEntryPageResult {
  const result=(state:HotelEntryPageResult['state'],evidence:HotelEntryEvidence|null=null):HotelEntryPageResult=>({state,evidence});
  const origin=source==='marriott'?'https://www.marriott.com':source==='hyatt'?'https://www.hyatt.com':null;
  const privateText=/[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:access|refresh|session)[_-]?token\s*[:=]|eyJ[A-Za-z0-9_-]{16}|\d{7,}/i;
@@ -123,7 +144,7 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
   if(!raw||raw.length>2048)return null;
   try{
    const url=new URL(raw,origin+location.pathname),path=url.pathname;
-   if(url.origin!==origin||url.username||url.password||!/^\/[A-Za-z0-9/_.~-]*$/.test(path)||accountText.test(path)||/reservation|checkout/i.test(path))return null;
+   if(url.origin!==origin||url.username||url.password||!/^\/[A-Za-z0-9/_.~-]*$/.test(path)||accountText.test(path)||(rateLanding===true&&source==='marriott'?!/^\/reservation\//i.test(path)&&/reservation/i.test(path)||/checkout|guest|payment|review|confirm|book/i.test(path):/reservation|checkout/i.test(path)))return null;
    if(script){
     // Queries are not discarded from scripts: only literal public static assets
     // are evidence. Build hashes may contain long numbers, unlike control IDs.
@@ -249,6 +270,86 @@ export function hotelDiscoveryPage(source:'marriott'|'hyatt'):HotelEntryPageResu
    return finish(true);
   }
   const documentTitle=elements.find(element=>element.tagName==='TITLE'&&element.parentElement?.tagName==='HEAD'&&element.parentElement.parentElement===root);
+  if(source==='marriott'){
+   const capped=(value:number)=>Math.min(24000,value),frames={count:0,hiddenCount:0,sameOrigin:0,marriottSubdomain:0,thirdParty:0},scripts={inline:0,external:0,sameOrigin:0,marriottSubdomain:0,thirdParty:0};
+   const documentIdentity:HotelEntryComposition['document']={pathClass:location.pathname==='/'?'homepage':location.pathname==='/search/findHotels.mi'?'search-results':'other',navigationType:null,redirectCount:null,responseStatus:null,transfer:null};
+   try{
+    const navigations=performance.getEntriesByType('navigation');
+    if(Array.isArray(navigations)&&navigations.length===1&&navigations[0]&&typeof navigations[0]==='object'){
+     const entry=navigations[0] as {type?:unknown;redirectCount?:unknown;responseStatus?:unknown;transferSize?:unknown},type=entry.type;
+     if(typeof type==='string'&&['navigate','reload','back_forward','prerender'].includes(type)){
+      const redirectCount=entry.redirectCount,responseStatus=entry.responseStatus,transferSize=entry.transferSize;
+      documentIdentity.navigationType=type as HotelEntryComposition['document']['navigationType'];
+      documentIdentity.redirectCount=Number.isSafeInteger(redirectCount)&&Number(redirectCount)>=0&&Number(redirectCount)<=20?Number(redirectCount):null;
+      documentIdentity.responseStatus=Number.isInteger(responseStatus)&&Number(responseStatus)>=100&&Number(responseStatus)<=599?Number(responseStatus):null;
+      documentIdentity.transfer=typeof transferSize==='number'&&Number.isFinite(transferSize)&&transferSize>=0?(transferSize===0?'zero':'nonzero'):null;
+     }
+    }
+   }catch{
+    // Navigation identity is supplementary. Getter/call failures retain only
+    // the closed current-path class and never erase DOM-derived evidence.
+   }
+   const resourceBucket=():HotelEntryBootstrapResourceBucket=>({total:0,status2xx:0,status3xx:0,status4xx:0,status5xx:0,statusUnknown:0,transferZero:0,transferNonzero:0});
+   const bootstrap:HotelEntryComposition['bootstrap']={scriptTags:{appAsset:0,otherSameOrigin:0},resourceTiming:'unavailable',scriptResources:{appAsset:resourceBucket(),otherSameOrigin:resourceBucket()}};
+   const appAsset=(raw:string):boolean=>{
+    try{const url=new URL(raw,document.baseURI);return !url.username&&!url.password&&url.origin===origin&&url.pathname.startsWith('/mi-assets/mi-static/')&&url.pathname.endsWith('.js');}catch{return false;}
+   };
+   const classify=(raw:string|null,inline=false):'inline'|'sameOrigin'|'marriottSubdomain'|'thirdParty'=>{
+    if(inline&&(!raw||raw.trim()===''))return 'inline';
+    if(!raw||raw.trim()===''||raw==='about:blank'||raw.startsWith('about:srcdoc'))return 'sameOrigin';
+    try{const url=new URL(raw,document.baseURI);if(url.username||url.password)return 'thirdParty';if(url.origin===origin)return 'sameOrigin';if(url.protocol==='https:'&&(url.hostname==='marriott.com'||url.hostname.endsWith('.marriott.com')))return 'marriottSubdomain';return 'thirdParty';}catch{return 'thirdParty';}
+   };
+   for(const element of elements){
+    if(element.tagName==='IFRAME'){
+     frames.count=capped(frames.count+1);
+     if(!visible(element)){frames.hiddenCount=capped(frames.hiddenCount+1);continue;}
+     // A private frame still contributes to the aggregate count, but its URL is
+     // never inspected or classified.
+     if(!publicSupplement(element))continue;
+     const kind=classify(element.hasAttribute('srcdoc')?'about:srcdoc':attribute(element,'src'));frames[kind as 'sameOrigin'|'marriottSubdomain'|'thirdParty']=capped(frames[kind as 'sameOrigin'|'marriottSubdomain'|'thirdParty']+1);
+    }else if(element.tagName==='SCRIPT'){
+     const raw=attribute(element,'src'),kind=classify(raw,true);scripts[kind]=capped(scripts[kind]+1);if(kind!=='inline')scripts.external=capped(scripts.external+1);
+     if(kind==='sameOrigin'&&raw)bootstrap.scriptTags[appAsset(raw)?'appAsset':'otherSameOrigin']=capped(bootstrap.scriptTags[appAsset(raw)?'appAsset':'otherSameOrigin']+1);
+    }
+   }
+   // ResourceTiming is an already-recorded browser ledger. Export only closed
+   // aggregate classes: never resource names, paths, timings, or headers.
+   try{
+    const resources=performance.getEntriesByType('resource');
+    if(Array.isArray(resources)&&resources.length<250){
+     const candidate={appAsset:resourceBucket(),otherSameOrigin:resourceBucket()};
+     for(const resource of resources){
+      const entry=resource as {initiatorType?:unknown;name?:unknown;transferSize?:unknown;responseStatus?:unknown};
+      if(!entry||typeof entry!=='object'||entry.initiatorType!=='script'||typeof entry.name!=='string'||typeof entry.transferSize!=='number'||!Number.isFinite(entry.transferSize))continue;
+      let url:URL;try{url=new URL(entry.name,document.baseURI);}catch{continue;}
+      if(url.username||url.password||url.origin!==origin)continue;
+      const bucket=candidate[appAsset(url.href)?'appAsset':'otherSameOrigin'];bucket.total=capped(bucket.total+1);
+      const status=entry.responseStatus;
+      const statusKey=typeof status==='number'&&Number.isInteger(status)&&status>=200&&status<300?'status2xx':typeof status==='number'&&Number.isInteger(status)&&status>=300&&status<400?'status3xx':typeof status==='number'&&Number.isInteger(status)&&status>=400&&status<500?'status4xx':typeof status==='number'&&Number.isInteger(status)&&status>=500&&status<600?'status5xx':'statusUnknown';
+      bucket[statusKey]=capped(bucket[statusKey]+1);bucket[entry.transferSize<=0?'transferZero':'transferNonzero']=capped(bucket[entry.transferSize<=0?'transferZero':'transferNonzero']+1);
+     }
+     bootstrap.scriptResources=candidate;bootstrap.resourceTiming='available';
+    }else if(Array.isArray(resources))bootstrap.resourceTiming=resources.length>2048?'oversized':'possibly-truncated';
+   }catch{
+    // Supplementary diagnostics never erase the DOM-derived composition.
+   }
+   let rawTitle='';if(documentTitle)for(let node=documentTitle.firstChild;node;node=node.nextSibling)if(node.nodeType===3&&rawTitle.length<=256)rawTitle+=(node.nodeValue??'').slice(0,257-rawTitle.length);
+   const normalizedTitle=rawTitle.replace(/\s+/g,' ').trim(),refusalTitle=/^(?:access denied|forbidden|request (?:was )?(?:blocked|rejected)|you (?:do not|don't) have permission to access)/i.test(normalizedTitle)?'access-denied':/^(?:(?:429\s*[-:]?\s*)?too many requests|rate limit(?:ed| exceeded)?)/i.test(normalizedTitle)?'rate-limited':/(?:checking your browser|just a moment|verifying|please wait|verify (?:that )?you are (?:a )?human)/i.test(normalizedTitle)?'challenge':null;
+   const titleClass:HotelEntryComposition['titleClass']=normalizedTitle===''?'none':refusalTitle??(normalizedTitle.length>256||privateText.test(normalizedTitle)||accountText.test(normalizedTitle)?'private-or-oversized':/marriott/i.test(normalizedTitle)?'marriott':'other-public');
+   let bodyLength=0;const body=elements.find(element=>element.tagName==='BODY'&&element.parentElement===root);
+   if(body)walk(body,24000,node=>{
+    if(node.nodeType===1){
+     const element=node as Element;
+     if(['SCRIPT','STYLE','TEMPLATE','NOSCRIPT','IFRAME','INPUT','BUTTON','SELECT','TEXTAREA'].includes(element.tagName))return false;
+     const role=(attribute(element,'role')??'').toLowerCase();
+     if(['button','textbox','searchbox','combobox','listbox','option','spinbutton','slider'].includes(role)||!publicSupplement(element))return false;
+     return true;
+    }
+    if(node.nodeType===3)try{bodyLength=Math.min(4097,bodyLength+(node.nodeValue??'').length);}catch{bodyLength=4097;}
+    return bodyLength<=4096;
+   });
+   evidence.composition={document:documentIdentity,frames,scripts,bootstrap,nextMarkers:config.nextData||config.nextRoot,titleClass,bodyTextLengthClass:bodyLength===0?'none':bodyLength<=4096?'short':'long'};
+  }
   let textStopped=false;
   const textSeen=new Set<string>();
   function inspectText(element:Element):void {

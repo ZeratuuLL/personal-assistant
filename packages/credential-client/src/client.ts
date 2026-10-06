@@ -1,22 +1,26 @@
 import {readRecoveryOutcome, type RecoveryEvent} from '../../credential-worker/src/outcome.js';
+import {hyattBootstrapArguments,type HyattAccountMode} from '../../credential-worker/src/recovery-route.js';
+import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
+import {hyattWorkerExtensionMarker} from '../../browser-extension/src/hotel/hyatt-worker-marker.js';
+import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-export class CredentialClientError extends Error { constructor(readonly code:'INVALID_INPUT'|'KEYCHAIN_SETUP_REQUIRED'|'KEYCHAIN_ACCESS_DENIED'|'UNEXPECTED_RESPONSE'){super(code);} }
+export class CredentialClientError extends Error { constructor(readonly code:'INVALID_INPUT'|'KEYCHAIN_SETUP_REQUIRED'|'KEYCHAIN_ACCESSOR_UPDATE_REQUIRED'|'KEYCHAIN_WORKER_UPDATE_REQUIRED'|'KEYCHAIN_ACCESS_DENIED'|'UNEXPECTED_RESPONSE'){super(code);} }
 
-export const helperBundle = path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantHelper.app');
-export const helperExecutable = path.join(helperBundle,'Contents','MacOS','PersonalAssistantHelper');
-export type HelperOperation = 'enroll'|'authorize'|'status'|'recover';
-export type HelperResult = 'enrolled'|'not-enrolled'|'authenticated'|'vault-locked'|'access-denied'|'invalid-input'|'unsupported'|'profile-busy'|'verification-required'|'credential-rejected'|'unknown-page'|'network-error'|'helper-invalid'|'cancelled'|'failed';
-const results = new Set<HelperResult>(['enrolled','not-enrolled','authenticated','vault-locked','access-denied','invalid-input','unsupported','profile-busy','verification-required','credential-rejected','unknown-page','network-error','helper-invalid','cancelled','failed']);
-export function parseHelperResult(output:string, exit:number|null):HelperResult {
-  if (!/^[a-z-]+\n$/.test(output) || !results.has(output.trim() as HelperResult)) throw new CredentialClientError('UNEXPECTED_RESPONSE');
-  const result=output.trim() as HelperResult;
+export const accessorBundle = path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantKeychainAccessor.app');
+export const accessorExecutable = path.join(accessorBundle,'Contents','MacOS','PersonalAssistantKeychainAccessor');
+export type AccessorOperation = 'enroll'|'migrate'|'status'|'recover';
+export type AccessorResult = 'enrolled'|'not-enrolled'|'authenticated'|'vault-locked'|'access-denied'|'invalid-input'|'unsupported'|'profile-busy'|'verification-required'|'credential-rejected'|'unknown-page'|'network-error'|'accessor-invalid'|'migration-required'|'migration-incomplete'|'interaction-required'|'conflict'|'cleanup-pending'|'invalid-payload'|'accessor-update-required'|'authorization-incomplete'|'cancelled'|'failed';
+const results = new Set<AccessorResult>(['enrolled','not-enrolled','authenticated','vault-locked','access-denied','invalid-input','unsupported','profile-busy','verification-required','credential-rejected','unknown-page','network-error','accessor-invalid','migration-required','migration-incomplete','interaction-required','conflict','cleanup-pending','invalid-payload','accessor-update-required','authorization-incomplete','cancelled','failed']);
+export function parseAccessorResult(output:string, exit:number|null):AccessorResult {
+  if (!/^[a-z-]+\n$/.test(output) || !results.has(output.trim() as AccessorResult)) throw new CredentialClientError('UNEXPECTED_RESPONSE');
+  const result=output.trim() as AccessorResult;
   if ((result==='authenticated'||result==='enrolled') && exit!==0) throw new CredentialClientError('UNEXPECTED_RESPONSE');
   return result;
 }
-export class HelperOutput {
+export class AccessorOutput {
   private buffer='';
   private output='';
   private received=0;
@@ -31,27 +35,64 @@ export class HelperOutput {
       const line=this.buffer.slice(0,end);this.buffer=this.buffer.slice(end+1);
       if(line==='verification-ready' && this.allowVerification && !this.verificationSeen && !this.output) {
         this.verificationSeen=true;this.onVerification?.();
-      }else if(results.has(line as HelperResult) && !this.output)this.output=line+'\n';
+      }else if(results.has(line as AccessorResult) && !this.output)this.output=line+'\n';
       else throw new CredentialClientError('UNEXPECTED_RESPONSE');
     }
   }
-  finish(exit:number|null):HelperResult {
+  finish(exit:number|null):AccessorResult {
     if(this.buffer)throw new CredentialClientError('UNEXPECTED_RESPONSE');
-    return parseHelperResult(this.output,exit);
+    return parseAccessorResult(this.output,exit);
   }
 }
-export interface HelperInvocationOptions {verifyAccess?:boolean}
-export async function callCredentialHelper(operation:HelperOperation, source:string, profile:string, directory:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void, options:HelperInvocationOptions={}):Promise<HelperResult> {
-  if(!/^[a-z0-9_-]{1,32}$/.test(source)||!/^[a-z0-9_-]{1,32}$/.test(profile))throw new CredentialClientError('INVALID_INPUT');
+// hyattAccount is the internal first-login mode; omitted means bound recovery.
+export interface AccessorInvocationOptions {verifyAccess?:boolean;hyattAccount?:HyattAccountMode}
+const hyattBootstrapWorker='ordinary-extension-v3',hyattBoundWorkers=new Set(['ordinary-extension-v2',hyattBootstrapWorker]);
+// Both Hyatt modes also require the worker built for this extension's exact
+// Hyatt protocol versions; an older worker is refused before the accessor runs.
+const hyattWorkerCurrent=(manifest:Record<string,unknown>)=>manifest.hotelHyattExtension===hyattWorkerExtensionMarker;
+export function accessorArguments(operation:AccessorOperation,source:string,profile:string,options:AccessorInvocationOptions={}):string[]{
   if(options.verifyAccess!==undefined&&(operation!=='status'||typeof options.verifyAccess!=='boolean'))throw new CredentialClientError('INVALID_INPUT');
+  if(options.hyattAccount!==undefined&&(operation!=='recover'||source!=='hyatt'||options.hyattAccount!=='bootstrap'))throw new CredentialClientError('INVALID_INPUT');
+  return [operation,source,profile,...(options.verifyAccess?['--verify-access']:[]),...(options.hyattAccount?hyattBootstrapArguments:[])];
+}
+// Protocol 3 is unchanged. Explicit Hyatt bootstrap additionally requires the
+// narrowly named native capability; older accessors cannot carry the mode.
+export function accessorPlistSupported(plist:string,options:AccessorInvocationOptions={}):boolean{
+  return plist.length<=65_536&&/<key>CFBundleIdentifier<\/key>\s*<string>com\.personal-assistant\.keychain-accessor<\/string>/.test(plist)&&/<key>PAAccessorProtocolVersion<\/key>\s*<integer>3<\/integer>/.test(plist)&&
+    (options.hyattAccount!=='bootstrap'||/<key>PAHyattBootstrapRecoveryVersion<\/key>\s*<integer>1<\/integer>/.test(plist));
+}
+function validateAccessorInstall(options:AccessorInvocationOptions):void{
+  for(const [target,kind] of [[accessorBundle,'directory'],[path.join(accessorBundle,'Contents'),'directory'],[path.join(accessorBundle,'Contents','MacOS'),'directory'],[accessorExecutable,'file'],[path.join(accessorBundle,'Contents','Info.plist'),'file']] as const){
+    const stat=fs.lstatSync(target,{throwIfNoEntry:false});
+    if(!stat)throw new CredentialClientError('KEYCHAIN_ACCESSOR_UPDATE_REQUIRED');
+    if(stat.isSymbolicLink()||stat.uid!==process.getuid?.()||(kind==='file'?!stat.isFile():!stat.isDirectory()))throw new CredentialClientError('KEYCHAIN_ACCESS_DENIED');
+  }
+  const plist=fs.readFileSync(path.join(accessorBundle,'Contents','Info.plist'),'utf8');
+  if(!accessorPlistSupported(plist,options))throw new CredentialClientError('KEYCHAIN_ACCESSOR_UPDATE_REQUIRED');
+}
+export async function callCredentialAccessor(operation:AccessorOperation, source:string, profile:string, directory:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void, options:AccessorInvocationOptions={}):Promise<AccessorResult> {
+  if(!/^[a-z0-9_-]{1,32}$/.test(source)||!/^[a-z0-9_-]{1,32}$/.test(profile))throw new CredentialClientError('INVALID_INPUT');
+  const args=accessorArguments(operation,source,profile,options);
   const expected=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   if(directory!==expected)throw new CredentialClientError('INVALID_INPUT');
-  const file=fs.lstatSync(helperExecutable,{throwIfNoEntry:false});
-  if(!file) throw new CredentialClientError('KEYCHAIN_SETUP_REQUIRED');
-  if(!file.isFile()||file.isSymbolicLink()||file.uid!==process.getuid?.()) throw new CredentialClientError('KEYCHAIN_ACCESS_DENIED');
+  // Refuse before spawning any missing or stale ordinary-browser recovery worker.
+  if(operation==='recover'&&(source==='hilton'||source==='ihg'||source==='hyatt'||source==='marriott')){
+    const manifestFile=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
+    let supported=false;
+    try{
+      const stat=fs.lstatSync(manifestFile);
+      if(stat.isFile()&&!stat.isSymbolicLink()&&stat.uid===process.getuid?.()&&stat.size<=4096){
+        const manifest=JSON.parse(fs.readFileSync(manifestFile,'utf8'));
+        supported=manifest.hotelProtocol===hotelProtocolVersion&&Array.isArray(manifest.recovery)&&manifest.recovery.includes(source)&&
+          (source==='hilton'?manifest.hotelHiltonRecovery==='ordinary-extension-v14':source==='ihg'?manifest.hotelIhgRecovery==='ordinary-extension-v2'&&manifest.hotelIhgAccount===ihgWorkerExtensionMarker:source==='hyatt'?hyattWorkerCurrent(manifest)&&(options.hyattAccount==='bootstrap'?manifest.hotelHyattRecovery===hyattBootstrapWorker:hyattBoundWorkers.has(manifest.hotelHyattRecovery)):manifest.hotelMarriottRecovery==='ordinary-extension-v6');
+      }
+    }catch{ /* Missing or stale workers must never reach the native accessor. */ }
+    if(!supported)throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED');
+  }
+  validateAccessorInstall(options);
   return new Promise((resolve,reject)=>{
     const startedAfter=Date.now();
-    const child=spawn(helperExecutable,[operation,source,profile,...(options.verifyAccess?['--verify-access']:[])],{
+    const child=spawn(accessorExecutable,args,{
       stdio:['ignore','pipe','ignore'],
       env:{PATH:'/usr/bin:/bin',HOME:os.homedir(),LANG:'en_US.UTF-8',TMPDIR:os.tmpdir()},
     });
@@ -59,8 +100,8 @@ export async function callCredentialHelper(operation:HelperOperation, source:str
     let killTimer:ReturnType<typeof setTimeout>|undefined;
     const interrupt=()=>{child.kill('SIGTERM');killTimer??=setTimeout(()=>child.kill('SIGKILL'),15_000);};
     process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);
-    let timer=(operation==='enroll'||operation==='authorize')?undefined:setTimeout(()=>{invalid=true;interrupt();},110_000);
-    const protocol=new HelperOutput(operation==='recover',()=>{
+    let timer=(operation==='enroll'||operation==='migrate')?undefined:setTimeout(()=>{invalid=true;interrupt();},110_000);
+    const protocol=new AccessorOutput(operation==='recover',()=>{
       clearTimeout(timer);timer=undefined;
       onVerification?.();
     });

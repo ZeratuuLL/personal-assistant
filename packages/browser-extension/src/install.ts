@@ -62,6 +62,16 @@ function atomicWrite(file: string, contents: string): void {
   try { fs.writeFileSync(temp, contents, {mode:0o600, flag:'wx'}); fs.renameSync(temp, file); }
   finally { fs.rmSync(temp, {force:true}); }
 }
+function atomicExtensionWrite(file:string,contents:string):void{
+  if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())throw new BridgeError('BRIDGE_STATE_INVALID');
+  const temp=path.join(path.dirname(file),'.'+path.basename(file)+'.install-'+randomBytes(8).toString('hex'));
+  let fd:number|undefined;
+  try{
+    fd=fs.openSync(temp,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_EXCL,0o600);
+    fs.writeFileSync(fd,contents);fs.fsyncSync(fd);fs.closeSync(fd);fd=undefined;
+    fs.renameSync(temp,file);
+  }finally{if(fd!==undefined)fs.closeSync(fd);fs.rmSync(temp,{force:true});}
+}
 export function extensionId(key: string): string {
   try {
     const bytes = Buffer.from(key, 'base64');
@@ -95,16 +105,18 @@ function readLegacy(root: string, source: string, profile: string): LegacyConnec
   extensionDirectory(root,source+'/'+profile+'/extension');
   return value as unknown as LegacyConnection;
 }
-export function readDeviceConnection(root: string): Connection {
-  outsideCheckout(root); directory(root);
+function readDeviceConnectionRecord(root:string):Connection {
   const file=path.join(root,'connection.json');
   if (!exists(file)) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
   let value: unknown;
   try { value=JSON.parse(privateRead(file)); } catch { throw new BridgeError('BRIDGE_STATE_INVALID'); }
   if (!exactKeys(value,['version','token','port','publicKey','extensionId','extensionDirectory']) ||
       value.version !== 2 || !validIdentity(value) || typeof value.extensionDirectory !== 'string') throw new BridgeError('BRIDGE_STATE_INVALID');
-  extensionDirectory(root,value.extensionDirectory);
   return value as unknown as Connection;
+}
+export function readDeviceConnection(root: string): Connection {
+  outsideCheckout(root); directory(root);const value=readDeviceConnectionRecord(root);
+  extensionDirectory(root,value.extensionDirectory);return value;
 }
 export function readConnection(root: string, source: string, profile: string): Connection | LegacyConnection {
   requestContext(source,profile); outsideCheckout(root); directory(root);
@@ -143,18 +155,69 @@ function bundleFiles(bundleDir: string): {worker: string; manifest: Record<strin
     return {worker,manifest,reloadHtml,reloadJs};
   } catch { throw new BridgeError('BRIDGE_BUILD_REQUIRED'); }
 }
-function writeExtension(root: string, state: Connection, bundle: ReturnType<typeof bundleFiles>): boolean {
+function recoverExtensionSwap(root:string,relative:string):void {
+  if(!/^(?:extension|delta\/[a-z0-9_-]{1,32}\/extension)$/.test(relative))throw new BridgeError('BRIDGE_STATE_INVALID');
+  const extension=path.join(root,relative),parent=path.dirname(extension);
+  directory(parent);
+  try{
+    const names=fs.readdirSync(parent).filter(name=>/^\.extension-(?:staging|backup)-[a-f0-9]{16}$/.test(name));
+    const backups=names.filter(name=>name.startsWith('.extension-backup-'));
+    for(const name of names)directory(path.join(parent,name));
+    if(!exists(extension)){
+      if(backups.length>1)throw new BridgeError('BRIDGE_STATE_INVALID');
+      if(backups.length===1)fs.renameSync(path.join(parent,backups[0]!),extension);
+    }
+    for(const name of names){const candidate=path.join(parent,name);if(exists(candidate))fs.rmSync(candidate,{recursive:true});}
+  }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
+}
+function withInstallLock<T>(root:string,operation:()=>T):T{
+  const lock=path.join(root,'.extension-install-lock'),owner=path.join(lock,'owner');
+  const acquire=()=>{try{fs.mkdirSync(lock,{mode:0o700});fs.writeFileSync(owner,String(process.pid),{mode:0o600,flag:'wx'});return true;}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;return false;}};
+  if(!acquire()){
+    try{
+      directory(lock);const value=privateRead(owner,32);if(!/^[1-9]\d{0,9}$/.test(value))throw new BridgeError('BRIDGE_STATE_INVALID');
+      try{process.kill(Number(value),0);throw new BridgeError('PROFILE_BUSY');}catch(error){if(error instanceof BridgeError)throw error;if((error as NodeJS.ErrnoException).code!=='ESRCH')throw new BridgeError('PROFILE_BUSY');}
+      fs.rmSync(lock,{recursive:true});if(!acquire())throw new BridgeError('PROFILE_BUSY');
+    }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
+  }
+  try{return operation();}finally{fs.rmSync(lock,{recursive:true,force:true});}
+}
+function writeExtension(root: string, state: Connection, bundle: ReturnType<typeof bundleFiles>, extraFiles=new Map<string,string>()): boolean {
+  recoverExtensionSwap(root,state.extensionDirectory);
   const extension=extensionDirectory(root,state.extensionDirectory,true);
+  const builtInNames=new Set(['worker.js','reload.html','reload.js','config.js','manifest.json']);
+  for(const name of extraFiles.keys())if(builtInNames.has(name))throw new BridgeError('BRIDGE_BUILD_REQUIRED');
   const files = [
     ['worker.js',bundle.worker],
     ['reload.html',bundle.reloadHtml],['reload.js',bundle.reloadJs],
     ['config.js','const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+state.port+'/browser',token:state.token})+';\n'],
     ['manifest.json',JSON.stringify({...bundle.manifest,key:state.publicKey},null,2)+'\n'],
+    ...extraFiles,
   ];
-  let changed=false;
+  for(const [name,contents] of files)if(!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name!)||typeof contents!=='string'||contents.length>2*1024*1024)throw new BridgeError('BRIDGE_BUILD_REQUIRED');
+  const expectedNames=new Set(files.map(([name])=>name!));
+  let changed=fs.readdirSync(extension).some(name=>!expectedNames.has(name));
   for (const [name,contents] of files) {
     const file=path.join(extension,name!);
-    if (!exists(file) || privateRead(file,2*1024*1024) !== contents) { atomicWrite(file,contents!); changed=true; }
+    if (!exists(file) || privateRead(file,2*1024*1024) !== contents) { changed=true; break; }
+  }
+  if(!changed)return false;
+  // Keep the watched unpacked-extension directory continuously present. Chrome can
+  // otherwise observe the gap in a whole-directory swap and leave the extension
+  // disabled in DISABLE_RELOAD state.
+  const manifest=files.find(([name])=>name==='manifest.json')!;
+  for(const [name,contents] of files){
+    if(name==='manifest.json')continue;
+    const file=path.join(extension,name!);
+    if(!exists(file)||privateRead(file,2*1024*1024)!==contents)atomicExtensionWrite(file,contents!);
+  }
+  const manifestFile=path.join(extension,manifest[0]!);
+  if(!exists(manifestFile)||privateRead(manifestFile,2*1024*1024)!==manifest[1])atomicExtensionWrite(manifestFile,manifest[1]!);
+  for(const name of fs.readdirSync(extension)){
+    if(expectedNames.has(name))continue;
+    const candidate=path.join(extension,name),stat=fs.lstatSync(candidate);
+    if(stat.isDirectory()&&!stat.isSymbolicLink())fs.rmSync(candidate,{recursive:true});
+    else fs.unlinkSync(candidate);
   }
   return changed;
 }
@@ -167,7 +230,7 @@ function publishConnection(root: string, state: Connection): boolean {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; return false; }
   } finally { fs.rmSync(temp,{force:true}); }
 }
-export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension')) {
+export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension'), extraFiles=new Map<string,string>()) {
   if (source !== undefined || profile !== undefined) requestContext(source ?? '',profile ?? '');
   outsideCheckout(root); const bundle=bundleFiles(bundleDir); directory(root,true);
   let created=false,migrated=false;
@@ -188,9 +251,13 @@ export async function install(root: string, source?: string, profile?: string, b
     const published=publishConnection(root,next);
     created=published && !legacy; migrated=published && !!legacy;
   }
-  const state=readDeviceConnection(root);
-  if (source && profile && state.extensionDirectory !== source+'/'+profile+'/extension') throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
-  const changed=writeExtension(root,state,bundle);
+  const updated=withInstallLock(root,()=>{
+    const pending=readDeviceConnectionRecord(root);recoverExtensionSwap(root,pending.extensionDirectory);
+    const state=readDeviceConnection(root);
+    if (source && profile && state.extensionDirectory !== source+'/'+profile+'/extension') throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
+    return {state,changed:writeExtension(root,state,bundle,extraFiles)};
+  });
+  const {state,changed}=updated;
   const extension=extensionDirectory(root,state.extensionDirectory);
   const instructions=path.join(root,'instructions.txt');
   atomicWrite(instructions,`Install ${bundle.manifest.name} once in the intended ordinary Chrome profile on this device.\n`+

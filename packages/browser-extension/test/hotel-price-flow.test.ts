@@ -8,16 +8,29 @@ const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'sear
 function native(code='MIABVHX'){
  return {status:'partial',phase:'completed',requestCount:3,cacheOrigin:'existing',quotes:[{payment:'cash',strategy:'cash-refundable',ctyhocn:code,checkIn:request.query.checkIn,checkOut:request.query.checkOut,occupancy:request.query.occupancy,scope:'all_rooms_stay',rooms:[{roomTypeCode:'K1',roomTypeName:'King room',ratePlanCode:'FLEX',ratePlanName:'Flexible',adults:1,childAges:[]}],cash:{currency:'USD',totalMinor:45678,totalMajor:456.78,currencyExponent:2,taxes:56.78,serviceCharges:0,mandatoryFees:'unverified',serviceChargeDetails:[]},points:0,cancellation:{refundable:true,descriptions:['Cancel before the stated deadline.']}}],coverage:[{strategy:'cash-refundable',status:'quoted'},{strategy:'cash-nonrefundable',status:'unverified'}]};
 }
-function fixture({initial=member,final=member,nativeStatus='partial',wrongCode=false,catalogStatus='ok',navigated=false,permission=true,canonicalize=false,catalogCount=1,finalState='authenticated',cleanupFails=false,nativeMutate=(_result:any,_index:number)=>{}}={}){
- let next=2,doc=0,booked=false,priceReads=0;const rows=new Map<number,any>([[1,{id:1,windowId:7,url:'https://example.com/'}]]),navigation:string[]=[],removed:number[]=[];
- const api:any={permissions:{contains:async()=>permission},windows:{getAll:async()=>[{id:7,type:'normal'}],update:async()=>{throw Error('focus forbidden');}},
+// Scripted catalog continuity case, active after the first catalog run: `gets`
+// overrides successive owned-tab reads; the targeted re-pin may reject or report
+// loading once; `documentAfter` is the document every later pin reports.
+interface ContinuityScript {gets?:{url?:string;pendingUrl?:string}[];documentAfter?:string;rejectPin?:boolean;rejectRun?:boolean;loading?:boolean}
+function fixture({initial=member,final=member,nativeStatus='partial',wrongCode=false,catalogStatus='ok',catalogProgress=undefined as 'fetch-sent'|'response-received'|undefined,catalogFailure=undefined as 'environment-contract'|'request-failed'|undefined,catalogPendingReads=0,navigated=false,permission=true,canonicalize=false,catalogCount=1,finalState='authenticated',cleanupFails=false,nativeMutate=(_result:any,_index:number)=>{},continuity=undefined as ContinuityScript|undefined}={}){
+ let next=2,doc=0,booked=false,priceReads=0,catalogReads=0,triggered=false,pinRejected=false,pinLoading=false;const rows=new Map<number,any>([[1,{id:1,windowId:7,url:'https://example.com/'}]]),navigation:string[]=[],removed:number[]=[],catalogOperations:any[]=[],alarmListeners=new Set<(alarm:{name:string})=>void>(),alarms:string[]=[];
+ const api:any={permissions:{contains:async()=>permission},alarms:{create:async(name:string)=>{alarms.push(name);queueMicrotask(()=>{for(const listener of alarmListeners)listener({name});});},clear:async()=>true,onAlarm:{addListener:(listener:any)=>alarmListeners.add(listener),removeListener:(listener:any)=>alarmListeners.delete(listener)}},windows:{create:async()=>{throw Error('search must not create windows');},remove:async()=>{throw Error('search must not remove windows');},getAll:async()=>[{id:7,type:'normal'}],update:async()=>{throw Error('focus forbidden');}},
  tabs:{onCreated:{addListener(){},removeListener(){}},create:async(o:any)=>{assert.equal(o.active,false);const t={id:next++,windowId:7,url:o.url};rows.set(t.id,t);return t;},
- update:async(id:number,o:any)=>{assert.notEqual(id,1);assert.equal(o.active,undefined);navigation.push(o.url);if(o.url.includes('/book/reservation/rooms/'))booked=true;const t={...rows.get(id),url:canonicalize&&o.url.includes('hilton.com/en/')?o.url+(o.url.includes('?')?'&':'?')+'placeId=native':o.url};rows.set(id,t);doc++;return t;},query:async()=>[...rows.values()],get:async(id:number)=>rows.get(id),remove:async(id:number)=>{assert.notEqual(id,1);removed.push(id);if(cleanupFails)throw Error('synthetic cleanup failure');rows.delete(id);}},
+ update:async(id:number,o:any)=>{assert.notEqual(id,1);assert.equal(o.active,undefined);navigation.push(o.url);if(o.url.includes('/book/reservation/rooms/'))booked=true;const t={...rows.get(id),url:canonicalize&&o.url.includes('hilton.com/en/')?o.url+(o.url.includes('?')?'&':'?')+'placeId=native':o.url};rows.set(id,t);doc++;return t;},query:async()=>[...rows.values()],get:async(id:number)=>triggered&&id!==1&&continuity?.gets?.length?{...rows.get(id),...continuity.gets.shift()}:rows.get(id),remove:async(id:number)=>{assert.notEqual(id,1);removed.push(id);if(cleanupFails)throw Error('synthetic cleanup failure');rows.delete(id);}},
  scripting:{executeScript:async(o:any)=>{
   const current='doc'+doc;if(o.target.documentIds)assert.deepEqual(o.target.documentIds,[current]);
-  if(o.func.name==='hiltonDocument')return [{documentId:current,result:'ready'}];
+  if(o.func.name==='hiltonDocument'){
+   // After the first catalog run, the scripted continuity case shapes the targeted re-pin once and the untargeted landing pin.
+   if(triggered&&continuity&&o.target.documentIds){
+    if(continuity.rejectPin&&!pinRejected){pinRejected=true;throw Error('PRIVATE pin rejection https://www.hilton.com/en/private');}
+    if(continuity.loading&&!pinLoading){pinLoading=true;return [{documentId:current,result:'loading'}];}
+   }
+   return [{documentId:triggered&&continuity?.documentAfter||current,result:'ready'}];
+  }
   if(o.func.name==='hiltonPage')return [{documentId:current,result:booked&&finalState!=='authenticated'?{state:finalState}:{state:'authenticated',identity:booked?final:initial}}];
-  if(o.func.name==='hiltonCatalogPage')return [{documentId:current,result:{status:catalogStatus,resolvedDestination:catalogStatus==='ok'?'Miami, Florida, USA':null,bounded:true,hotels:catalogStatus==='ok'?Array.from({length:catalogCount},(_,i)=>({code:i?'MIA'+i+'HX':'MIABVHX',name:'Hampton Miami',brand:'Hampton',address:'Miami, FL',open:true,reservationEnabled:true})):[]}}];
+  if(o.func.name==='hiltonCatalogPage'){const operation=o.args[1];catalogOperations.push(operation);
+   if(continuity&&operation?.action==='run'){const first=!triggered;triggered=true;if(first&&continuity.rejectRun)throw Error('PRIVATE run rejection https://www.hilton.com/en/private');}
+   const pending=operation?.action==='run'&&catalogReads++<catalogPendingReads;return [{documentId:current,result:{status:pending?'pending':catalogStatus,resolvedDestination:!pending&&catalogStatus==='ok'?'Miami, Florida, USA':null,bounded:true,hotels:!pending&&catalogStatus==='ok'?Array.from({length:catalogCount},(_,i)=>({code:i?'MIA'+i+'HX':'MIABVHX',name:'Hampton Miami',brand:'Hampton',address:'Miami, FL',open:true,reservationEnabled:true})):[],...catalogProgress?{progress:catalogProgress}:{},...!pending&&catalogFailure?{failure:catalogFailure}:{}}}];}
   if(o.func.name==='hiltonNativePrices'){
    const result=native(wrongCode?'OTHERHX':o.args[0].ctyhocn);result.status=nativeStatus;
    if(!['partial','complete','timeout'].includes(nativeStatus)){result.quotes=[];result.coverage=[];result.phase='shop-availability';}
@@ -26,7 +39,7 @@ function fixture({initial=member,final=member,nativeStatus='partial',wrongCode=f
    return [{documentId:current,result}];
   }throw Error('Unexpected page function '+o.func.name);
  }},runtime:{id:'fixture',getURL:(p:string)=>'chrome-extension://fixture/'+p,onMessage:{addListener(){},removeListener(){}}}};
- return {api,rows,navigation,removed};
+ return {api,rows,navigation,removed,catalogOperations,alarms};
 }
 test('normal price flow keeps one inactive owned tab and binds final quotes',async()=>{
  const f=fixture(),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
@@ -42,7 +55,67 @@ for(const status of ['access-denied','rate-limited','challenge','account-changed
 test('wrong property response cannot enter returned quotes',async()=>{const f=fixture({wrongCode:true}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'site-changed');assert.equal(o.result.hotels.length,0);});
 test('navigation during native request invalidates it',async()=>{const f=fixture({navigated:true}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'site-changed');assert.equal(o.result.hotels.length,0);assert.deepEqual(f.removed,[2]);});
 test('permission failure opens no tab',async()=>{const f=fixture({permission:false}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'permission-required');assert.equal(f.navigation.length,0);assert.equal(f.rows.size,1);});
-test('catalog refusal stops before booking',async()=>{const f=fixture({catalogStatus:'access-denied'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'access-denied');assert.equal(f.navigation.length,2);assert.equal(o.result.hotels.length,0);});
+test('catalog refusal stops before booking',async()=>{const f=fixture({catalogStatus:'access-denied',catalogFailure:'environment-contract'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'access-denied');assert.equal(o.result.catalogFailure,'environment-contract');assert.equal(f.navigation.length,2);assert.equal(o.result.hotels.length,0);});
+test('catalog network failure preserves only its closed request progress',async()=>{
+ for(const catalogProgress of ['fetch-sent','response-received'] as const){
+  const f=fixture({catalogStatus:'network-error',catalogProgress,catalogFailure:'request-failed'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+  assert.equal(o.result.status,'network-error');assert.equal(o.result.phase,'catalog');assert.equal(o.result.catalogProgress,catalogProgress);assert.equal(o.result.catalogFailure,'request-failed');assert.equal(priceResultMatchesRequest(o.result,request),true);
+  assert.equal(priceResultMatchesRequest({...o.result,catalogProgress:'private-progress' as any},request),false);
+  assert.equal(priceResultMatchesRequest({...o.result,phase:'pricing'},request),false);
+  assert.equal(priceResultMatchesRequest({...o.result,status:'partial'},request),false);
+  assert.equal(priceResultMatchesRequest({...o.result,catalogFailure:'private-reason' as any},request),false);
+  assert.equal(priceResultMatchesRequest({...o.result,catalogFailure:null},request),false);
+ }
+});
+test('catalog driver reuses one key across alarm-backed pending polls and always stops it',async()=>{
+ const f=fixture({catalogPendingReads:2}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+ assert.equal(o.result.status,'partial');assert.equal(f.alarms.length,2);assert.equal(f.catalogOperations.length,4);
+ assert.deepEqual(f.catalogOperations.map(operation=>operation.action),['run','run','run','stop']);
+ assert.ok(f.catalogOperations.every(operation=>operation.key===f.catalogOperations[0].key&&/^[a-f0-9]{32}$/.test(operation.key)));
+});
+test('catalog continuity failures keep a finite pin reason, checked progress and one landing class',async()=>{
+ const login='https://www.hilton.com/en/hilton-honors/login/',other='https://www.hilton.com/en/search/?query=Other',hotels='https://www.hilton.com/en/hotels/private-path/';
+ const cases:[string,ContinuityScript,string,string][]=[
+  ['navigation pending, then a new document on the same route',{gets:[{pendingUrl:login}],documentAfter:'replacement'},'continuity-navigation-pending','same-route-new-document'],
+  ['blank, then the same document',{gets:[{url:'about:blank'}]},'continuity-blank','same-route-same-document'],
+  ['route changed to sign-in',{gets:[{url:login},{url:login}]},'continuity-route-changed','hilton-sign-in'],
+  ['route changed to another Hilton path',{gets:[{url:hotels},{url:hotels}]},'continuity-route-changed','hilton-other'],
+  ['navigation pending to another origin',{gets:[{pendingUrl:'https://example.com/private'},{url:'https://example.com/private'}]},'continuity-navigation-pending','other-origin'],
+  ['re-pin rejected',{rejectPin:true},'continuity-injection-rejected','same-route-same-document'],
+  ['catalog injection rejected',{rejectRun:true},'continuity-injection-rejected','same-route-same-document'],
+  ['document changed',{documentAfter:'replacement'},'continuity-document-changed','same-route-new-document'],
+  ['document loading',{loading:true},'continuity-document-loading','same-route-same-document'],
+  ['late pending navigation',{gets:[{},{pendingUrl:login}]},'continuity-late-pending','same-route-same-document'],
+  ['late route change to another search',{gets:[{},{url:other},{url:other}]},'continuity-late-route','search-other-query'],
+ ];
+ for(const [name,continuity,reason,landing] of cases){
+  const f=fixture({continuity,catalogProgress:'fetch-sent'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+  assert.equal(o.result.status,'site-changed',name);assert.equal(o.result.phase,'catalog',name);assert.equal(o.result.catalogFailure,reason,name);assert.equal(o.result.catalogLanding,landing,name);
+  // Progress comes from the failing poll itself, before the re-pin (none for a rejected run).
+  assert.equal(o.result.catalogProgress,continuity.rejectRun?null:'fetch-sent',name);
+  assert.equal(o.cleanupComplete,true,name);assert.equal(o.result.hotels.length,0,name);assert.equal(f.navigation.filter(url=>url.includes('/book/')).length,0,name);
+  assert.equal(priceResultMatchesRequest(o.result,request),true,name);assert.doesNotMatch(JSON.stringify(o.result),/PRIVATE|private|example\.com|login|query=Other/,name);
+  assert.equal(f.catalogOperations.filter(operation=>operation.action==='run').length,1,name+': no request retry');
+ }
+ // Unchecked progress from the page is never recorded.
+ const unchecked=fixture({continuity:{gets:[{pendingUrl:login}]},catalogProgress:'PRIVATE' as any}),u=await performHiltonPriceSearch(request,unchecked.api,new AbortController().signal);
+ assert.equal(u.result.catalogProgress,null);assert.equal(u.result.catalogFailure,'continuity-navigation-pending');
+ // A landing that never settles within the 3 s bound stays `pending`.
+ const pending=fixture({continuity:{gets:Array.from({length:40},()=>({pendingUrl:login}))}}),p=await performHiltonPriceSearch(request,pending.api,new AbortController().signal);
+ assert.equal(p.result.catalogFailure,'continuity-navigation-pending');assert.equal(p.result.catalogLanding,'pending');assert.equal(p.cleanupComplete,true);
+});
+test('catalog landing validation is closed and optional',async()=>{
+ const f=fixture({continuity:{gets:[{pendingUrl:'https://www.hilton.com/en/hilton-honors/login/'}]}}),{result}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+ assert.equal(priceResultMatchesRequest(result,request),true);
+ const {catalogLanding:_landing,...older}=result;assert.equal(priceResultMatchesRequest(older,request),true,'older results without the field stay valid');
+ assert.equal(priceResultMatchesRequest({...result,catalogLanding:null},request),true);
+ assert.equal(priceResultMatchesRequest({...result,catalogLanding:'https://www.hilton.com/' as any},request),false);
+ assert.equal(priceResultMatchesRequest({...result,catalogFailure:'environment-contract'},request),false,'landing only beside a continuity reason');
+ assert.equal(priceResultMatchesRequest({...result,catalogFailure:'document-continuity'},request),false);
+ assert.equal(priceResultMatchesRequest({...result,phase:'pricing'},request),false);
+ const ok=fixture(),complete=await performHiltonPriceSearch(request,ok.api,new AbortController().signal);
+ assert.equal(Object.hasOwn(complete.result,'catalogLanding'),false);assert.equal(priceResultMatchesRequest({...complete.result,catalogLanding:'pending'},request),false);
+});
 test('invalid request never initializes browser',async()=>{const f=fixture();await assert.rejects(performHiltonPriceSearch({...request,query:{...request.query,destination:''}},f.api,new AbortController().signal));assert.equal(f.navigation.length,0);});
 
 test('native URL canonicalization preserves one pinned document and requested search/booking params',async()=>{
@@ -145,6 +218,10 @@ test('the shared corrective request bound reduces six-room points-only scans bef
  assert.equal(nativeRequestBound(req.query),14);assert.equal(validHiltonPriceRequest(req),true);
  assert.equal(nativeRequestBound({...req.query,occupancy:Array.from({length:9},()=>({adults:1,childAges:[]})),payments:['cash','points','cash_points']}),59);
  assert.equal(nativeRequestBound({...req.query,payments:['cash_points']}),14,'mixed-only uses baseline plus mixed, not a points correction');
+ const one=[{adults:2,childAges:[]}];
+ assert.equal(nativeRequestBound({...req.query,occupancy:one,payments:['cash','points','cash_points']}),21,'one-room strategies reserve two further room-type reads and cash two further payment reads');
+ assert.equal(nativeRequestBound({...req.query,occupancy:one,payments:['cash']}),14);assert.equal(nativeRequestBound({...req.query,occupancy:one,payments:['points']}),6,'points gain no payment fallback');
+ assert.equal(Math.floor(120/nativeRequestBound({...req.query,occupancy:one,payments:['cash','points']})),6,'default three-hotel scan still fits');
  const f=fixture({catalogCount:12,nativeMutate(r){r.quotes=[];r.coverage=[{strategy:'points',status:'unverified'}];r.requestCount=14;}}),{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
  assert.equal(result.plannedHotels,8);assert.equal(result.hotels.length,8);assert.equal(result.requestCount,112);assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,8);assert.equal(priceResultMatchesRequest(result,req),true);assert.equal(cleanupComplete,true);
  assert.equal(priceResultMatchesRequest({...result,plannedHotels:9},req),false);

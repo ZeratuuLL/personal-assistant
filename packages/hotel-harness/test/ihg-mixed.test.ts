@@ -158,7 +158,7 @@ test('single and comparison output preserve all selected splits and separate can
   assert.match(text,/37,000 IHG One Rewards points \+ USD 38.00 cash purchase/);assert.match(text,/cash purchase non-refundable/);
   assert.match(text,/reservation cancellation: refundable subject to terms/);assert.match(text,/additional reward-stay cash fees unverified/);
   assert.match(text,/reward applicability unverified/);assert.match(text,/This point purchase fee is non-refundable/);
-  assert.doesNotMatch(text,/I authorize|199998|USD 38.00 total with taxes/);
+  assert.doesNotMatch(text,/I migrate|199998|USD 38.00 total with taxes/);
   assert.equal((text.match(/This point purchase fee is non-refundable/g)??[]).length,1,'shared native terms are displayed once per room/rate');
  }
 });

@@ -45,8 +45,8 @@ test('launch and tab-reset setup cannot follow a redirected browser profile',asy
   try {
     const browser=path.join(root,'browser');
     fs.symlinkSync(os.tmpdir(),browser);
-    await assert.rejects(launchBrowser(browser,true),{code:'PROFILE_MISMATCH'});
+    await assert.rejects(launchBrowser(browser,true),{code:'HOTEL_ORDINARY_BROWSER_REQUIRED'});
     fs.unlinkSync(browser);fs.mkdirSync(browser);fs.symlinkSync(os.tmpdir(),path.join(browser,'Default'));
-    await assert.rejects(launchBrowser(browser,true),{code:'PROFILE_MISMATCH'});
+    await assert.rejects(launchBrowser(browser,true),{code:'HOTEL_ORDINARY_BROWSER_REQUIRED'});
   } finally {fs.rmSync(root,{recursive:true,force:true});}
 });

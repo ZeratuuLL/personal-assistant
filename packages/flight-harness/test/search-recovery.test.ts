@@ -10,7 +10,7 @@ import {ProfileStore} from '../src/profile.js';
 import {SearchCache} from '../src/cache.js';
 import {FlightError, SignedOutError, type ErrorCode} from '../src/errors.js';
 import {adapterFor, type SourceAdapter} from '../src/providers/registry.js';
-import {recoverCredentials} from '../src/credential-helper.js';
+import {recoverCredentials} from '../src/credential-accessor.js';
 import type {FlightSearch, SearchResult} from '../src/types.js';
 
 const query:FlightSearch={provider:'alaska',profile:'fixture',origin:'SEA',destination:'SFO',depart:'2099-09-15',adults:1,children:0,points:false};

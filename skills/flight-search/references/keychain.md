@@ -1,17 +1,17 @@
 # Keychain setup and recovery
 
-Each source/profile pair has an independent credential entry: service
-`personal-assistant.flight.SOURCE`, account `PROFILE`. The account field is the
-local alias; the provider username/password are stored in its protected payload.
+Each source/profile pair has an independent credential entry under the shared
+service `personal-assistant.credential`; its account is `SOURCE/PROFILE`. The
+provider username/password are stored in that record's protected payload.
 Another source or alias never implicitly uses those credentials.
 
-The native helper enrolls `alaska`, `delta`, `united`, `marriott`, `hilton` and
+The native Keychain Accessor enrolls `alaska`, `delta`, `united`, `marriott`, `hilton` and
 `ihg`. Storage does not prove that a password works or that an accessor exists.
 The flight CLI accepts the airline sources; hotel enrollment uses the installed
-helper’s [package instructions](../../../packages/credential-helper/README.md).
+accessor's [package instructions](../../../packages/credential-accessor/README.md).
 
 The agent handles device setup with `npm run setup:credentials`. It preserves the
-installed native helper identity during routine worker updates. Users complete
+installed native accessor identity during routine worker updates. Users complete
 only native secure enrollment or genuine macOS/provider verification, never
 terminal commands or passwords in chat. For airline enrollment:
 
@@ -24,15 +24,15 @@ entry and does not log into the website. Reuse already enrolled credentials.
 For all three airlines, `auth setup` combines enrollment if missing with account
 verification. Ordinary search does not open credential enrollment.
 
-After a deliberate native-helper upgrade or a reported `KEYCHAIN_ACCESS_DENIED`,
-use the normal maintenance command for the affected source/profile:
+When status reports a legacy record or access needs migration, use the normal
+maintenance command for the affected source/profile:
 
 ```bash
-npm run flight -- auth authorize --source SOURCE --profile NAME
+npm run flight -- auth migrate --source SOURCE --profile NAME
 ```
 
-The tool permits the normal macOS authorization dialog, then verifies access in a
-separate noninteractive helper process. If the OS offers Always Allow, the user
+The accessor permits one normal macOS authorization dialog when necessary, then
+verifies access in a separate noninteractive process. If the OS offers Always Allow, the user
 can select it for future background access. A one-time approval may fail the
 second check; relay that failure rather than claiming setup is complete or
 re-enrolling. A successful command verifies credential access, not provider login.
@@ -58,7 +58,7 @@ Delta/United require an existing binding. A missing binding needs secure initial
   page inside the same request. This preserves a browser session; it does not store
   the password typed into the website. Secure enrollment remains separate.
 - `KEYCHAIN_ACCESS_DENIED`: resolve the reported access problem, never weaken
-  permissions or retry repeatedly. Worker updates preserve the native helper.
+  permissions or retry repeatedly. Worker updates preserve the native accessor.
 - `CREDENTIAL_REJECTED`: the attempt stopped. Update the entry through native
   enrollment; do not try alternate passwords.
 - `NETWORK_ERROR`, `PAGE_DATA_UNAVAILABLE` or `SOURCE_CONTRACT_UNOBSERVED`: inspect

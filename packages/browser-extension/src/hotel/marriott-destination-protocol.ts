@@ -5,7 +5,7 @@ import type {HotelEntryPageResult} from './discovery-page.js';
 
 export const marriottDestinationAction='dev-observe-marriott-destination-v1';
 export const marriottDestinationKind='hotel-marriott-destination-v1';
-export const marriottDestinationVersion=6;
+export const marriottDestinationVersion=10;
 export const marriottDestinationLimit=24*1024;
 export const marriottDestinationPhases=['initialization','entry-navigation','document-pinning','destination','cleanup','completed'] as const;
 export type MarriottDestinationPhase=typeof marriottDestinationPhases[number];
@@ -19,12 +19,12 @@ export interface MarriottDestinationEvidence {
  formControls:{kind:'destination'|'date-opener'|'submit';tag:'input'|'button';role:'textbox'|'searchbox'|'combobox'|'button'|null;id:string|null;label:string|null}[];
  candidates:{tag:'input'|'button'|'a'|'li'|'div'|'span'|'option';role:'option'|'button'|'link'|'menuitem'|null;id:string|null;label:string;affordance:'option'|'button'|'link';relation:'document-appeared'|'aria-target'|'scope-descendant';appeared:boolean}[];
 }
-export const marriottDestinationDiagnosticStages=['initial-pin','pre-fill-pin','page-execution','input-readiness','focus','pre-fill-reacquisition','refocus','fill','input-event','input-reacquisition','catalog-read','final-pin','result-validation'] as const;
-export const marriottDestinationDiagnosticReasons=['origin-mismatch','url-changed','document-changed','document-not-ready','document-unavailable','invalid-input','input-missing','input-ambiguous','input-hidden','input-disabled','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized','ancestor-limit','input-detached','input-changed','dom-limit','refusal-marker-limit','catalog-limit','baseline-limit','evidence-limit','setter-unavailable','script-failed','page-result-invalid','unexpected-exception'] as const;
+export const marriottDestinationDiagnosticStages=['initial-pin','pre-fill-pin','page-execution','input-readiness','opener-click','focus','pre-fill-reacquisition','refocus','fill','input-event','input-reacquisition','catalog-read','final-pin','result-validation'] as const;
+export const marriottDestinationDiagnosticReasons=['origin-mismatch','url-changed','document-changed','document-not-ready','document-unavailable','invalid-input','input-missing','input-ambiguous','input-hidden','input-disabled','input-readonly','input-aria-disabled','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized','ancestor-limit','input-detached','input-changed','dom-limit','refusal-marker-limit','catalog-limit','baseline-limit','evidence-limit','setter-unavailable','script-failed','page-result-invalid','unexpected-exception'] as const;
 export type MarriottDestinationDiagnosticStage=typeof marriottDestinationDiagnosticStages[number];
 export type MarriottDestinationDiagnosticReason=typeof marriottDestinationDiagnosticReasons[number];
 export interface MarriottDestinationDiagnostic {stage:MarriottDestinationDiagnosticStage;reason:MarriottDestinationDiagnosticReason}
-export const marriottFailureContextReasons=['input-missing','input-hidden','input-disabled','input-changed','input-ambiguous','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized'] as const;
+export const marriottFailureContextReasons=['input-missing','input-hidden','input-disabled','input-readonly','input-aria-disabled','input-changed','input-ambiguous','context-account','context-history','context-footer','context-auth-form','context-sensitive-control','context-oversized'] as const;
 export type MarriottDestinationFailureContext={status:'captured';page:HotelEntryPageResult}|{status:'pin-changed'|'timeout'|'read-failed'|'omitted-size';page:null};
 export interface MarriottDestinationResult {kind:typeof marriottDestinationKind;source:'marriott';profile:string;context:'unverified-browser';observedAt:number;outcome:MarriottDestinationOutcome;phase:MarriottDestinationPhase;evidence:MarriottDestinationEvidence|null;diagnostic:MarriottDestinationDiagnostic|null;failureContext:MarriottDestinationFailureContext|null}
 export interface MarriottDestinationPageResult {outcome:MarriottDestinationOutcome;evidence:MarriottDestinationEvidence|null;diagnostic:MarriottDestinationDiagnostic|null}
@@ -37,7 +37,7 @@ export const safeMarriottText=(value:unknown,max:number):value is string=>typeof
 const safeId=(value:unknown):value is string=>safeMarriottText(value,128)&&/^[A-Za-z0-9_:.-]+$/.test(value);
 const bytes=(value:unknown)=>{try{return new TextEncoder().encode(JSON.stringify(value)).byteLength;}catch{return Infinity;}};
 export function marriottDestinationFailureContextEligible(value:Pick<MarriottDestinationResult,'outcome'|'phase'|'evidence'|'diagnostic'>):boolean {
- return value.outcome==='site-changed'&&value.phase==='destination'&&value.evidence===null&&value.diagnostic?.stage==='input-readiness'&&marriottFailureContextReasons.some(reason=>reason===value.diagnostic?.reason);
+ return value.outcome==='site-changed'&&value.phase==='destination'&&value.evidence===null&&['input-readiness','opener-click'].includes(value.diagnostic?.stage??'')&&marriottFailureContextReasons.some(reason=>reason===value.diagnostic?.reason);
 }
 export function validMarriottDestinationFailureContext(value:unknown):value is MarriottDestinationFailureContext {
  if(!exactKeys(value,['status','page'])||typeof value.status!=='string'||!['captured','pin-changed','timeout','read-failed','omitted-size'].includes(value.status)||bytes(value)>23*1024)return false;

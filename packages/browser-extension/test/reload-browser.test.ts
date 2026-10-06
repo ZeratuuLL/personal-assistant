@@ -6,7 +6,7 @@ import path from 'node:path';
 import {generateKeyPairSync} from 'node:crypto';
 import {chromium,type BrowserContext} from 'playwright-core';
 
-test('packaged reload activates changed disk code and closes only its own tab',
+test('packaged update page never reloads or closes the extension',
  {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:60000},async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'extension-reload-test-'));
  const extension=path.join(root,'extension');fs.mkdirSync(extension);
@@ -40,20 +40,18 @@ test('packaged reload activates changed disk code and closes only its own tab',
   assert.equal(invalid.isClosed(),false);
   assert.equal(await worker.evaluate(()=>(globalThis as any).chrome.runtime.getManifest().version),'0.1.0');
   await invalid.close();
-  const reload=await context.newPage();const closed=reload.waitForEvent('close',{timeout:10000});
-  await reload.goto('chrome-extension://'+id+'/reload.html?version=0.2.0').catch(()=>{});await closed;
-  // A fresh service worker proves that running code changed, not just disk files.
-  let current;
-  for(let i=0;i<50;i++){
-   current=context.serviceWorkers().find(w=>w!==worker&&new URL(w.url()).hostname===id);
-   if(current)break;await new Promise(r=>setTimeout(r,100));
-  }
-  assert.ok(current,'reloaded service worker started');
-  assert.equal(await current.evaluate(()=>(globalThis as any).chrome.runtime.getManifest().version),'0.2.0');
-  const noop=await context.newPage();const noopClosed=noop.waitForEvent('close',{timeout:5000});
-  await noop.goto('chrome-extension://'+id+'/reload.html?version=0.2.0').catch(()=>{});await noopClosed;
-  // Already-current closes via tabs.remove and does not restart the worker.
-  assert.ok(context.serviceWorkers().includes(current));
+  const update=await context.newPage();await update.goto('chrome-extension://'+id+'/reload.html?version=0.2.0');
+  await assert.doesNotReject(()=>update.locator('#status').waitFor({state:'visible'}));
+  assert.match(await update.locator('#status').innerText(),/Open chrome:\/\/extensions and click Reload/);
+  await update.waitForTimeout(500);
+  assert.equal(update.isClosed(),false);assert.ok(context.serviceWorkers().includes(worker));
+  assert.equal(await worker.evaluate(()=>(globalThis as any).chrome.runtime.getManifest().version),'0.1.0');
+  await update.close();
   assert.deepEqual(context.pages(),originalPages);assert.deepEqual(context.pages().map(p=>p.url()),originalUrls);
  }finally{await context?.close();fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('update page source owns no extension lifecycle API',()=>{
+ const source=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
+ assert.doesNotMatch(source,/runtime\.reload|tabs\.(?:remove|update|create)|windows\./);
 });

@@ -1,3 +1,4 @@
+import {refuseManagedHotelBrowser} from './ordinary-only.js';
 import {navigateManualLogin,waitForManualIdentity,type LoginConfirmation} from './manual-login.js';
 import {verifyHotelAccount,hotelBinding} from './account.js';
 import {accountBrowserDirectory,accountMatches,newAccountCandidate,readAccountBinding,establishAccountBinding} from '../../flight-harness/src/account-binding.js';
@@ -11,7 +12,6 @@ import path from 'node:path';
 import {profilesDir} from '../../flight-harness/src/config.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
 import {FlightError} from '../../flight-harness/src/errors.js';
-import {legacyProfilesRoot} from './legacy-profiles.js';
 import {launchBrowser,closeBrowser,workingPage,ownPage,startupPages,requireCleanSession,resolveBackground} from './browser.js';
 export {launchBrowser,closeBrowser,workingPage,withWorkingPage,browserOptions,requireCleanSession} from './browser.js';
 import {hasCleanSession} from './quiet-session.js';
@@ -39,7 +39,6 @@ export class Sessions {
   ensure(source: string, profile: string, importing=false): string {
     const directory = this.directory(source, profile);
     this.safe(directory);
-    if(!importing && this.root===profilesRoot && !fs.existsSync(path.join(directory,'browser')) && fs.existsSync(path.join(legacyProfilesRoot,source,profile,'browser')))throw new HotelError('PROFILE_MIGRATION_REQUIRED');
     fs.mkdirSync(directory, {recursive: true, mode: 0o700});
     for (const item of [this.root, path.dirname(directory), directory]) fs.chmodSync(item, 0o700);
     const binding = path.join(directory, '.harness-profile.json');
@@ -71,6 +70,7 @@ export class Sessions {
 export async function connect(source: string, profile: string, login: boolean,
   store = new Sessions(), headed = false, background = resolveBackground(headed), clearSavedTabs = false, confirmation?:LoginConfirmation): Promise<void> {
   validate(source,profile);
+  refuseManagedHotelBrowser('managed-login-disabled');
   if(login && !confirmation)throw new HotelError('LOGIN_INPUT_UNAVAILABLE');
   if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
   const provider=hotelProvider(source),label=hotelSourceCatalog[source].label;

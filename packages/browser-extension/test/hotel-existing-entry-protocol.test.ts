@@ -5,8 +5,8 @@ for(const source of ['marriott','hyatt'] as const){
 const request:HotelDiscoveryRequest={source,profile:'fixture',action:discoveryAction,step:'existing-entry',tabId:17};
 const failure=()=>({kind:discoveryKind,source,profile:'fixture',context:'unverified-browser',observedAt:1,outcome:'site-changed',phase:'entry-document',evidence:null,inspection:'existing-tab'});
 const evidence=()=>({readyState:'complete',controls:[{tag:'input',type:'text',name:null,id:null,role:null,testId:null,label:'Destination',relevance:'search'}],links:[],scripts:[],config:{nextData:false,nextRoot:false,envKeys:[]},layout:{totalElements:1,nativeControls:1,visibleNativeControls:1,authExcludedControls:0,openShadowHosts:0,frames:0}});
-test(source+': existing request requires an exact positive integer tab id and revision 12',()=>{
- assert.equal(discoveryRevision,12);assert.ok(validDiscoveryRequest(request));
+test(source+': existing request requires an exact positive integer tab id and current revision',()=>{
+ assert.equal(discoveryRevision,14);assert.ok(validDiscoveryRequest(request));
  for(const tabId of [1,2147483647])assert.ok(validDiscoveryRequest({...request,tabId}));
  const {tabId:unused,...missing}=request;assert.equal(validDiscoveryRequest(missing),false);
  for(const tabId of [0,-1,1.5,2147483648,NaN,Infinity,'17','',null,undefined,true])assert.equal(validDiscoveryRequest({...request,tabId}),false);

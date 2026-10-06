@@ -6,7 +6,7 @@ import type {HotelEntryControl} from './discovery-page.js';
 import {validMarriottUrlContract,type MarriottUrlContract} from './marriott-native-search-url.js';
 export const marriottNativeSearchAction='dev-marriott-native-search-v1';
 export const marriottNativeSearchKind='hotel-marriott-native-search-v1';
-export const marriottNativeSearchVersion=5;
+export const marriottNativeSearchVersion=6;
 export const marriottNativeSearchLimit=24*1024;
 export interface MarriottNativeSearchRequest {source:'marriott';profile:string;action:typeof marriottNativeSearchAction;destination:string;optionLabel:string;tabId?:number}
 export type MarriottNativeSearchOutcome=HotelBrowserFailure|'challenge'|'rate-limited'|'selection-unverified'|'retained-form'|'url-contract'|'contract-unavailable';

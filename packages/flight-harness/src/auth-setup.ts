@@ -1,4 +1,4 @@
-import {credentialsEnrolled,enrollCredentials} from './credential-helper.js';
+import {credentialsEnrolled,enrollCredentials} from './credential-accessor.js';
 import {profiles} from './profile.js';
 import {adapterFor} from './providers/registry.js';
 import {FlightError} from './errors.js';

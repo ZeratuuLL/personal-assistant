@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {searchParametersMatch, type HotelQuery} from '../src/search.js';
+import {searchParametersMatch} from '../src/ihg-native-data.js';
+import type {HotelQuery} from '../src/types.js';
 
 const query: HotelQuery = {
   source:'ihg', profile:'example', destination:'Miami, FL, United States',

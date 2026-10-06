@@ -4,6 +4,8 @@ import {validate} from './session.js';
 import type {HotelSource} from './sources.js';
 import type {HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection} from './types.js';
 
+export {assertProviderQuerySupported} from './provider-query.js';
+
 export const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
 export function parseOccupancy(input:{rooms?:string;adults?:string;roomAdults?:string;childAges?:string}):Occupancy {
  if(input.adults!==undefined&&input.roomAdults!==undefined)throw new HotelError('INVALID_OCCUPANCY');
@@ -31,18 +33,6 @@ export function validateQuery(query:HotelQuery):void {
  validate(query.source,query.profile);validateOccupancy(query.occupancy);displayDate(query.checkIn);displayDate(query.checkOut);
  if('adults' in query||query.checkOut<=query.checkIn||query.checkIn<new Date().toISOString().slice(0,10)||typeof query.destination!=='string'||!query.destination.trim()||query.destination.length>75||/[\x00-\x1f\x7f]/.test(query.destination)||!/^[A-Z]{3}$/.test(query.currency))throw new HotelError('INVALID_SEARCH');
  if(!Array.isArray(query.payments)||!query.payments.length||query.payments.some(kind=>!paymentKinds.includes(kind))||new Set(query.payments).size!==query.payments.length)throw new HotelError('INVALID_PAYMENT');
-}
-// The existing native IHG request and parser prove only this occupancy and USD.
-// Guard at the service boundary, before recovery, locking, caches or browser work.
-export function assertProviderQuerySupported(query:HotelQuery):void {
- if(!['ihg','hilton'].includes(query.source)&&!query.payments.some(payment=>payment==='cash'||payment==='points'))throw new HotelError('PAYMENT_UNSUPPORTED','mixed-payment-unimplemented');
- if(query.source==='ihg'){
-  if(query.occupancy.length!==1||query.occupancy[0]!.childAges.length||query.occupancy[0]!.adults>4)throw new HotelError('OCCUPANCY_UNSUPPORTED','ihg-one-room-only');
-  if(query.currency!=='USD')throw new HotelError('CURRENCY_UNSUPPORTED','ihg-currency-selection-unverified');
- }
- // Native Hilton totals bind all supplied adult-room tuples and requested currency.
- // Children have no implemented native selection path yet.
- if(query.source==='hilton'&&query.occupancy.some(room=>room.childAges.length))throw new HotelError('OCCUPANCY_UNSUPPORTED','hilton-child-pricing-unverified');
 }
 export function validateCriteria(criteria:SearchCriteria):void {
  for(const [value,max] of [[criteria.scanLimit??10,30],[criteria.limit??3,10],[criteria.roomLimit??3,10]])if(!Number.isInteger(value)||value!<1||value!>max!)throw new HotelError('INVALID_SEARCH','limits');

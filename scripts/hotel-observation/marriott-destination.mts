@@ -23,6 +23,7 @@ try{
    console.log(`Public page state: ${context.page.state}.`);
    const entry=context.page.evidence;
    if(entry){
+    if(entry.composition){const d=entry.composition.document;console.log(`Document: ${d.pathClass}; navigation ${d.navigationType??'unavailable'}; redirects ${d.redirectCount??'unavailable'}; HTTP ${d.responseStatus??'unavailable'}; transfer ${d.transfer??'unavailable'}. Navigation describes initial loading; path class describes the current document URL.`);}
     console.log(`Public controls: ${entry.controls.length}; elements: ${entry.layout?.totalElements??'unavailable'}; frames: ${entry.layout?.frames??'unavailable'}.`);
     for(const row of entry.pageText??[])console.log(`Public ${row.kind}${row.kind==='title'?' (document metadata)':''}: ${row.text}`);
     for(const frame of entry.diagnostics?.frames??[])console.log(`Frame declaration: ${frame.reason}; declared origin ${frame.origin??'unavailable'}.`);

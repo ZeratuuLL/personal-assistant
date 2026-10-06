@@ -1,13 +1,13 @@
 import type {HotelAccountStage} from './protocol.js';
-import {HotelTabs,HotelFlowError,hotelBounded,hotelPause,type HotelBrowserApi} from './tabs.js';
+import {HotelTabs,HotelFlowError,hotelBounded,hotelPause,hiltonStabilityPause,hiltonLoginURL,type HotelBrowserApi} from './tabs.js';
 import {hiltonDocument} from './page.js';
 import {hotelAccountProof} from './proof.js';
-import {hiltonCatalogPage,type HiltonCatalog} from './native-catalog.js';
+import {hiltonCatalogPage,type HiltonCatalog,type HiltonCatalogFailureReason,type HiltonCatalogProgress,type HiltonCatalogContinuityReason,type HiltonCatalogLanding} from './native-catalog.js';
 import {hiltonNativePrices} from './native-prices.js';
 import {validHiltonNativePriceResult} from './native-prices-types.js';
 import {validHiltonPriceRequest,priceResultMatchesRequest,nativeRequestBound,type HiltonPriceRequest,type HiltonPriceResult} from './price-protocol.js';
 export function emptyPriceResult(req:HiltonPriceRequest,status:HiltonPriceResult['status'],phase:HiltonPriceResult['phase']='initialization'):HiltonPriceResult{
- return {kind:'hotel-prices-v1',status,phase,proof:req.expected,query:req.query,observedAt:Date.now(),resolvedDestination:null,hotels:[],catalogCount:0,plannedHotels:0,requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
+ return {kind:'hotel-prices-v1',status,phase,proof:req.expected,query:req.query,observedAt:Date.now(),resolvedDestination:null,hotels:[],catalogCount:0,plannedHotels:0,requestCount:0,bounded:true,nativeFailure:null,accountStage:null,catalogProgress:null,catalogFailure:null};
 }
 export function hiltonBookingURL(code:string,q:HiltonPriceRequest['query']):string{
  const url=new URL('https://www.hilton.com/en/book/reservation/rooms/');
@@ -26,8 +26,8 @@ export function hiltonPriceURLMatches(actual:string|undefined,expected:string):b
 export async function performHiltonPriceSearch(req:HiltonPriceRequest,api:HotelBrowserApi,signal:AbortSignal):Promise<{result:HiltonPriceResult;cleanupComplete:boolean}>{
  if(!validHiltonPriceRequest(req))throw new HotelFlowError('site-changed');
  const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
- const deadline=Date.now()+240000,timer=setTimeout(abort,240000),tabs=new HotelTabs(api,controller.signal);
- let phase:HiltonPriceResult['phase']='initialization',result=emptyPriceResult(req,'site-changed');
+ const deadline=Date.now()+240000,timer=setTimeout(abort,240000),tabs=new HotelTabs(api,controller.signal,'hilton',false,undefined,'existing');
+ let phase:HiltonPriceResult['phase']='initialization',result=emptyPriceResult(req,'site-changed'),catalogProgress:HiltonCatalogProgress|null=null,catalogFailure:HiltonCatalogFailureReason|null=null,catalogLanding=null as HiltonCatalogLanding|null;
  const within=()=>Math.max(1,deadline-Date.now());
  async function identity(id:number){
   const end=Math.min(deadline,Date.now()+20000);let lastStage:HotelAccountStage|undefined;
@@ -39,15 +39,46 @@ export async function performHiltonPriceSearch(req:HiltonPriceRequest,api:HotelB
    await hotelPause(150,controller.signal);
   }throw new HotelFlowError('timeout',lastStage);
  }
+ // Finite reason the last pin did not confirm its document; reported only by the
+ // catalog loop. Outcomes are unchanged: the same cases return null or throw.
+ let pinMiss=null as HiltonCatalogContinuityReason|null;
  async function pin(id:number,expectedURL:string,expectedDocument?:string){
+  pinMiss=null;
   const t=await hotelBounded(api.tabs.get(id),2000,controller.signal);
-  if(t.pendingUrl||t.url==='about:blank')return null;
-  if(!hiltonPriceURLMatches(t.url,expectedURL))throw new HotelFlowError('site-changed');
-  const found=await hotelBounded(api.scripting.executeScript({target:{tabId:id,...(expectedDocument?{documentIds:[expectedDocument]}:{})},injectImmediately:true,world:'ISOLATED',func:hiltonDocument,args:[]}),2500,controller.signal);
-  if(found.length!==1||!found[0]?.documentId||expectedDocument&&found[0].documentId!==expectedDocument)throw new HotelFlowError('site-changed');
-  if(found[0].result==='loading')return null;if(found[0].result!=='ready')throw new HotelFlowError('site-changed');
+  if(t.pendingUrl){pinMiss='continuity-navigation-pending';return null;}
+  if(t.url==='about:blank'){pinMiss='continuity-blank';return null;}
+  if(!hiltonPriceURLMatches(t.url,expectedURL)){pinMiss='continuity-route-changed';throw new HotelFlowError('site-changed');}
+  const found=await hotelBounded(api.scripting.executeScript({target:{tabId:id,...(expectedDocument?{documentIds:[expectedDocument]}:{})},injectImmediately:true,world:'ISOLATED',func:hiltonDocument,args:[]}),2500,controller.signal).catch((error:unknown)=>{if(!(error instanceof HotelFlowError))pinMiss='continuity-injection-rejected';throw error;});
+  if(found.length!==1||!found[0]?.documentId||expectedDocument&&found[0].documentId!==expectedDocument){pinMiss='continuity-document-changed';throw new HotelFlowError('site-changed');}
+  if(found[0].result==='loading'){pinMiss='continuity-document-loading';return null;}if(found[0].result!=='ready'){pinMiss='continuity-document-changed';throw new HotelFlowError('site-changed');}
   const again=await hotelBounded(api.tabs.get(id),2000,controller.signal);
-  return !again.pendingUrl&&hiltonPriceURLMatches(again.url,expectedURL)?found[0].documentId:null;
+  if(again.pendingUrl){pinMiss='continuity-late-pending';return null;}
+  if(!hiltonPriceURLMatches(again.url,expectedURL)){pinMiss='continuity-late-route';return null;}
+  return found[0].documentId;
+ }
+ // After a catalog continuity failure: one bounded (<=3 s, inside the existing
+ // deadline) read-only look at where the search tab went. Tab reads only, plus the
+ // existing ISOLATED document pin on the exact search route. Keeps one fixed class,
+ // never a URL; any failure, cancellation or exhausted budget is `unavailable`.
+ async function landing(id:number,expectedURL:string,expectedDocument:string):Promise<HiltonCatalogLanding>{
+  try{
+   const end=Math.min(Date.now()+3000,deadline-25000),left=(cap:number)=>Math.max(1,Math.min(cap,end-Date.now()));
+   if(end<=Date.now())return 'unavailable';
+   let t=await hotelBounded(api.tabs.get(id),left(2000),controller.signal);
+   while(t.pendingUrl||t.url==='about:blank'){
+    if(Date.now()+250>=end)return 'pending';
+    await hotelPause(250,controller.signal);t=await hotelBounded(api.tabs.get(id),left(2000),controller.signal);
+   }
+   let url:URL;try{url=new URL(t.url??'');}catch{return 'unavailable';}
+   if(url.origin!=='https://www.hilton.com')return 'other-origin';
+   if(hiltonPriceURLMatches(t.url,expectedURL)){
+    const found:{documentId?:string}[]=await hotelBounded(api.scripting.executeScript({target:{tabId:id},injectImmediately:true,world:'ISOLATED',func:hiltonDocument,args:[]}),left(2500),controller.signal).catch(()=>[]);
+    const document=found.length===1?found[0]?.documentId:undefined;
+    return !document?'same-route-document-unknown':document===expectedDocument?'same-route-same-document':'same-route-new-document';
+   }
+   if(url.pathname===new URL(expectedURL).pathname)return 'search-other-query';
+   return url.pathname===new URL(hiltonLoginURL).pathname?'hilton-sign-in':'hilton-other';
+  }catch{return 'unavailable';}
  }
  async function navigate(id:number,url:string){
   await hotelBounded(api.tabs.update(id,{url}),5000,controller.signal);
@@ -58,15 +89,34 @@ export async function performHiltonPriceSearch(req:HiltonPriceRequest,api:HotelB
  try{
   await tabs.initialize();const tab=await tabs.open('home');phase='initial-account';await identity(tab);
   phase='catalog';const searchURL='https://www.hilton.com/en/search/?query='+encodeURIComponent(req.query.destination);
-  const searchDocument=await navigate(tab,searchURL);let catalog:HiltonCatalog|undefined;const readyEnd=Math.min(deadline-25000,Date.now()+20000);
-  while(Date.now()<readyEnd){
-   const rows=await hotelBounded(api.scripting.executeScript({target:{tabId:tab,documentIds:[searchDocument]},injectImmediately:true,world:'MAIN',func:hiltonCatalogPage,args:[req.query.destination]}),17000,controller.signal);
-   if(rows.length!==1||rows[0]?.documentId!==searchDocument||!rows[0].result||await pin(tab,searchURL,searchDocument)!==searchDocument)throw new HotelFlowError('site-changed');
-   catalog=rows[0].result;if(catalog.status!=='pending')break;await hotelPause(150,controller.signal);
+  const searchDocument=await navigate(tab,searchURL);let catalog:HiltonCatalog|undefined;const readyEnd=Math.min(deadline-25000,Date.now()+45000);
+  const catalogKey=[...crypto.getRandomValues(new Uint8Array(16))].map(value=>value.toString(16).padStart(2,'0')).join('');
+  try{
+   while(Date.now()<readyEnd){
+    const rows=await hotelBounded(api.scripting.executeScript({target:{tabId:tab,documentIds:[searchDocument]},injectImmediately:true,world:'MAIN',func:hiltonCatalogPage,args:[req.query.destination,{action:'run',key:catalogKey}]}),5000,controller.signal).catch(async(error:unknown)=>{
+     if(!(error instanceof HotelFlowError)){catalogFailure='continuity-injection-rejected';catalogLanding=await landing(tab,searchURL,searchDocument);}throw error;
+    });
+    if(rows.length!==1||rows[0]?.documentId!==searchDocument||!rows[0].result){catalogFailure='driver-contract';throw new HotelFlowError('site-changed');}
+    // This poll's request progress, independently checked, is kept before the re-pin.
+    const rowProgress=typeof rows[0].result==='object'?(rows[0].result as {progress?:unknown}).progress:undefined;
+    if(rowProgress==='fetch-sent'||rowProgress==='response-received')catalogProgress=rowProgress;
+    let confirmed:string|null;
+    try{confirmed=await pin(tab,searchURL,searchDocument);}
+    catch(error){if(pinMiss){catalogFailure=pinMiss;catalogLanding=await landing(tab,searchURL,searchDocument);}throw error;}
+    if(confirmed!==searchDocument){catalogFailure=pinMiss??'document-continuity';catalogLanding=await landing(tab,searchURL,searchDocument);throw new HotelFlowError('site-changed');}
+    catalog=rows[0].result;if(catalog.progress)catalogProgress=catalog.progress;if(catalog.failure)catalogFailure=catalog.failure;if(catalog.status==='pending'&&!catalog.progress)catalogFailure='environment-unavailable';if(catalog.status!=='pending')break;await hiltonStabilityPause(api,750,controller.signal);
+   }
+  }finally{
+   try{
+    const current=await hotelBounded(api.tabs.get(tab),2000);
+    if(!current.pendingUrl&&hiltonPriceURLMatches(current.url,searchURL))await hotelBounded(api.scripting.executeScript({target:{tabId:tab,documentIds:[searchDocument]},injectImmediately:true,world:'MAIN',func:hiltonCatalogPage,args:[req.query.destination,{action:'stop',key:catalogKey}]}),2500);
+   }catch{}
   }
   if(!catalog||catalog.status==='pending')throw new HotelFlowError('timeout');
   if(catalog.status!=='ok'){
    result=emptyPriceResult(req,catalog.status,phase);
+   result.catalogProgress=catalog.progress??catalogProgress;
+   result.catalogFailure=catalog.failure??catalogFailure;
    if(catalog.status==='destination-unverified')result.resolvedDestination=catalog.resolvedDestination;
   }else{
    result={...emptyPriceResult(req,'complete','completed'),resolvedDestination:catalog.resolvedDestination,catalogCount:catalog.hotels.length};
@@ -92,7 +142,7 @@ export async function performHiltonPriceSearch(req:HiltonPriceRequest,api:HotelB
     if(!priceResultMatchesRequest(result,req))throw new HotelFlowError('site-changed');
    }
   }
- }catch(error){result=emptyPriceResult(req,signal.aborted?'cancelled':Date.now()>=deadline?'timeout':error instanceof HotelFlowError?error.reason:'site-changed',phase);result.accountStage=error instanceof HotelFlowError?error.stage??null:null;}
+ }catch(error){result=emptyPriceResult(req,signal.aborted?'cancelled':Date.now()>=deadline?'timeout':error instanceof HotelFlowError?error.reason:'site-changed',phase);result.accountStage=error instanceof HotelFlowError?error.stage??null:null;if(phase==='catalog'){result.catalogProgress=catalogProgress;result.catalogFailure=catalogFailure??'driver-contract';if(catalogLanding)result.catalogLanding=catalogLanding;}}
  finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
  const cleanupComplete=await tabs.close();
  return {result:cleanupComplete?result:emptyPriceResult(req,'cleanup-failed','cleanup'),cleanupComplete};

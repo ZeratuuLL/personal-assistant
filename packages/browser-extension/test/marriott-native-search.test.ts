@@ -23,7 +23,7 @@ function fixture(){
  return {api,hooks,tabs,injections,updates,created,run:(signal=new AbortController().signal)=>performMarriottNativeSearch(request,api,signal),actions:()=>injections.filter(call=>call.func===marriottDestinationPage).map(call=>call.args[3])};
 }
 test('fixed native contract rejects extra capabilities, unsafe input and forged result context',()=>{
- assert.equal(marriottNativeSearchVersion,5);assert.ok(validMarriottNativeSearchRequest(request));
+ assert.equal(marriottNativeSearchVersion,6);assert.ok(validMarriottNativeSearchRequest(request));
  for(const extra of ['url','script','selector','tabId','account','proof','step'])assert.equal(validMarriottNativeSearchRequest({...request,[extra]:'untrusted'}),false);
  for(const optionLabel of ['',null,42,'person@example.com','account Miami','password=private','Bearer private','x'.repeat(161)])assert.equal(validMarriottNativeSearchRequest({...request,optionLabel}),false);
  const result=emptyMarriottNativeSearch(request,'permission-required');assert.ok(marriottNativeSearchMatchesRequest(result,request));

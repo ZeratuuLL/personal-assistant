@@ -35,56 +35,13 @@ test('offline proxy rejects HTTP and CONNECT and closes idle sockets and listene
  }finally{clients.forEach(socket=>socket.destroy());await proxy.close();}
 });
 
-test('preparation rejects redirected profiles and closes its proxy after launch failure',async(t)=>{
- const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-preparation-failure-'));
+test('retired preparation does not launch or modify an existing profile',async t=>{
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-preparation-refusal-'));
  try{
-  const linked=path.join(directory,'linked');fs.symlinkSync(os.tmpdir(),linked);
-  await assert.rejects(prepareQuietBrowser(linked),{code:'PROFILE_MISMATCH'});
   fs.mkdirSync(path.join(directory,'Default'));recordCleanSession(directory);
-  let port:number|undefined;
-  t.mock.method(chromium,'launchPersistentContext',async(_directory:string,options:NonNullable<Parameters<typeof chromium.launchPersistentContext>[1]>)=>{
-   port=Number(new URL(options.proxy!.server).port);throw Error('synthetic launch failure');
-  });
-  await assert.rejects(prepareQuietBrowser(directory),/synthetic launch failure/);
-  assert.equal(hasCleanSession(directory),false);assert.ok(port);await assertPortClosed(port);
+  const before=fs.readdirSync(directory);let launches=0;
+  t.mock.method(chromium,'launchPersistentContext',async()=>{launches++;throw Error('Unexpected Chrome');});
+  await assert.rejects(prepareQuietBrowser(directory),{code:'HOTEL_ORDINARY_BROWSER_REQUIRED'});
+  assert.equal(launches,0);assert.equal(hasCleanSession(directory),true);assert.deepEqual(fs.readdirSync(directory),before);
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
-});
-
-test('preparation clears hanging restored pages without contacting the site and retains session cookies',
- {skip:process.env.HOTEL_BROWSER_TEST!=='1',timeout:60000},async()=>{
- const directory=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-preparation-browser-'));
- const pending=new Set<http.ServerResponse>();let requests=0;
- const server=http.createServer((request,response)=>{
-  requests++;
-  if(request.url==='/hanging.js'){pending.add(response);response.once('close',()=>pending.delete(response));return;}
-  response.writeHead(200,{'content-type':'text/html'});
-  response.end('<body>Local fixture<script async src="/hanging.js"></script>');
- });
- await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
- const address=server.address();assert.ok(address&&typeof address!=='string');
- const url=`http://127.0.0.1:${address.port}/`;
- let context:Awaited<ReturnType<typeof chromium.launchPersistentContext>>|undefined;
- try{
-  context=await chromium.launchPersistentContext(directory,{...browserOptions(true),timeout:10000});
-  const page=context.pages()[0]??await context.newPage();
-  await page.goto(url,{waitUntil:'domcontentloaded',timeout:5000});
-  await page.evaluate(()=>{document.cookie='preparation_session=retained; SameSite=Lax';});
-  await context.close();context=undefined;
-  const before=requests;const started=Date.now();
-  await prepareQuietBrowser(directory);
-  assert.ok(Date.now()-started<25000,'preparation should not wait for the restored resource to load');
-  assert.equal(requests,before,'no restored request reaches the site before offline emulation');
-  assert.equal(hasCleanSession(directory),true);
-  const processes=execFileSync('/bin/ps',['-axo','pid=,command='],{encoding:'utf8'});
-  assert.deepEqual(profileProcesses(processes,directory),[]);
-  context=await chromium.launchPersistentContext(directory,{...browserOptions(true),timeout:10000});
-  const read=context.pages()[0]??await context.newPage();
-  await read.goto(url,{waitUntil:'domcontentloaded',timeout:5000});
-  assert.equal(await read.evaluate(()=>document.cookie.includes('preparation_session=retained')),true);
-  for(const page of context.pages())await page.close();
- }finally{
-  await context?.close();for(const response of pending)response.end();
-  await new Promise<void>(resolve=>server.close(()=>resolve()));
-  fs.rmSync(directory,{recursive:true,force:true});
- }
 });

@@ -9,8 +9,8 @@ const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '.
 
 // Exported to verify that a failed acceptance check cannot reach installation.
 export async function setupCredentials({root, node, run, readIdentity}) {
-  const helper = path.join(root, 'packages/credential-helper');
-  await run('Configure local signing identity', node, [path.join(helper, 'create-identity.mjs')]);
+  const accessor = path.join(root, 'packages/credential-accessor');
+  await run('Configure local signing identity', node, [path.join(accessor, 'create-identity.mjs')]);
   const identity = await readIdentity();
   if (identity.version !== 1 || identity.name !== 'Personal Assistant Local Code Signing' ||
       typeof identity.fingerprint !== 'string' || !/^[A-F0-9]{40}$/.test(identity.fingerprint)) {
@@ -18,12 +18,12 @@ export async function setupCredentials({root, node, run, readIdentity}) {
   }
   await run('Build credential worker', node, [path.join(root, 'packages/credential-worker/build.mjs')]);
   await run('Verify Keychain access across worker updates', '/bin/bash', [
-    path.join(helper, 'scripts/keychain-acceptance.sh'), '--identity', identity.fingerprint, '--node', node,
+    path.join(accessor, 'scripts/keychain-acceptance.sh'), '--identity', identity.fingerprint, '--node', node,
   ]);
   // This only runs after real acceptance succeeds. The installer preserves the
-  // native helper on routine updates; native upgrades are deliberate maintenance.
-  await run('Install credential helper and worker', '/bin/bash', [
-    path.join(helper, 'scripts/build-install.sh'), '--worker', path.join(root, 'dist/credential-worker'),
+  // native accessor on routine updates; native upgrades are deliberate maintenance.
+  await run('Install Keychain Accessor and credential worker', '/bin/bash', [
+    path.join(accessor, 'scripts/build-install.sh'), '--worker', path.join(root, 'dist/credential-worker'),
     '--identity', identity.fingerprint, '--node', node, '--install',
   ]);
 }
@@ -47,7 +47,7 @@ export function assessConnectionPreparation(result) {
     if (((value?.status === 'busy' && result.status === 2) || (value?.status === 'error' && result.status === 1)) &&
         typeof value.message === 'string' && value.message.trim() && value.message.length <= 4096 &&
         !/[\u0000-\u001f\u007f]/.test(value.message)) {
-      // Only this helper's typed, sanitized message is safe for the terminal.
+      // Only this tool's typed, sanitized message is safe for the terminal.
       // Unknown output and all installation logs stay in the private log.
       return {status:value.status, message:value.message};
     }
@@ -121,7 +121,7 @@ async function main(argv) {
       if (!fs.existsSync('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')) throw new Error('Google Chrome is required');
     }
     await installRepository({root:repository, node, run, credentials, readIdentity:() => {
-      const file = path.join(home,'Library','Application Support','Personal Assistant','signing-identity.json');
+      const file = path.join(home,'Library','Application Support','Personal Assistant','signing','signing-identity.json');
       const stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.uid !== process.getuid()) throw new Error('Invalid signing identity file');
       return JSON.parse(fs.readFileSync(file,'utf8'));

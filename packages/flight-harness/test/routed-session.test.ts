@@ -6,7 +6,7 @@ import {FlightError} from '../src/errors.js';
 import type {AccountConnection,AccountProofs} from '../src/browser-transport.js';
 import type {ProfileStore} from '../src/profile.js';
 import type {AccountSource,Route,RecoveryOutcome} from '../src/provider-routes.js';
-import type {recoverRoutedCredentials} from '../src/credential-helper.js';
+import type {recoverRoutedCredentials} from '../src/credential-accessor.js';
 import type {DiagnosticStep} from '../src/diagnostics.js';
 import {AccountHostError,type AccountHost,type AccountHostOptions} from '../../credential-worker/src/extension-host.js';
 import {firefoxModeAllows} from '../../browser-extension/src/firefox-mode.js';

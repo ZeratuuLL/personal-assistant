@@ -132,6 +132,1343 @@ user's everyday browser or discard device trust as a side effect of testing. A
 private internal session handle separates the authentication module from the
 fetching module; no password or token becomes an agent-visible result.
 
+### Hyatt first-use bootstrap
+
+An unbound Hyatt profile follows the same session → Keychain → human ladder. The
+native accessor must receive an explicit `bootstrap` recovery mode; a missing or
+deleted binding never implicitly authorizes credential access. Under the Hyatt
+target lock and selected transport lock, bootstrap requires the route, transport
+settings and connection to remain unchanged and the account binding to be absent.
+The existing bound mode continues to require the exact saved binding.
+
+The mode is internal; users never supply it. Only the Hyatt connector selects it,
+from a positively signed-out preflight whose locked context had no binding, and
+passes it as `recoverHotel(..., {hyattAccount:'bootstrap'})` → shared credential
+client → native `recover hyatt PROFILE --hyatt-account bootstrap` → worker
+arguments. No mode means bound at every layer, and that pair is the only accepted
+mode argument; it is rejected for every other source, alongside flight routes,
+and for any other operation before credentials are read. Native bootstrap
+requires the selected transport to be valid and `lstat` of the binding path to
+fail with exactly `ENOENT`; any entry (including a malformed file or dangling
+symlink) or any other error refuses. The worker dispatches on the explicit mode
+only; bound recovery refuses a missing binding and bootstrap refuses any binding.
+
+Compatibility is a narrow capability, not a protocol change. Accessor protocol 3
+and the worker's 3..3 range are unchanged. The native `Info.plist` declares
+`PAHyattBootstrapRecoveryVersion` 1, and the worker manifest declares
+`hotelHyattRecovery` `ordinary-extension-v3`. Only explicit bootstrap requires
+both; the client refuses before spawning with `HYATT_BOOTSTRAP_ACCESSOR_UPDATE_REQUIRED`
+or `HYATT_BOOTSTRAP_WORKER_UPDATE_REQUIRED`, and the native accessor rechecks the
+signed worker's sealed manifest before Keychain. Bound recovery accepts worker v2
+or v3 with either accessor. Ordinary `npm run setup:credentials` preserves the
+installed accessor bytes, so enabling bootstrap needs one deliberate native
+upgrade with the existing signing identity:
+
+```
+node packages/credential-worker/build.mjs
+packages/credential-accessor/scripts/build-install.sh --worker dist/credential-worker \
+  --identity "$(node -p "require(process.env.HOME+'/Library/Application Support/Personal Assistant/signing/signing-identity.json').fingerprint")" \
+  --install --upgrade-accessor
+```
+
+The replaced accessor may require one macOS Keychain reauthorization. Offline
+native and TypeScript tests do not establish installed or live acceptance.
+
+The browser leg is a separate, credential-free capability. After the signed-out
+attach and before arming suppression, the worker requires the production host's
+`prepareHyattBootstrap`/`bootstrapHyatt` methods and a
+`hotel-hyatt-bootstrap-version` reply from the Hotels extension. A missing method
+or an old extension records `extension-reload-required` and writes no marker. Only
+then is the marker armed and the one `hyatt-bootstrap` command sent. Any later
+unexpected failure keeps the marker and records one finite
+`hyatt-bootstrap-<stage>` event plus `password-effect-unknown`; raw errors are
+never recorded. The first live run before this transport existed armed the marker
+and then failed on the missing host method before any command was built, so that
+marker reflects no dispatch, but it is still cleared only by explicit
+`hotel auth reauthorize`.
+
+A non-submitted bootstrap answer records three finite, value-free events:
+`hyatt-bootstrap-result-<status>`, `hyatt-bootstrap-phase-<phase>`, and
+`hyatt-bootstrap-stage-<stage>`. The stage is limited to a fixed allowlist;
+anything else is recorded as `other`. A form phase that ends unrecognized
+distinguishes `login-form-unpinned` from `login-form-unrecognized`.
+
+A `submitted` or `session-present` answer records
+`hyatt-bootstrap-answer-<status>`. If the independent fresh attach is then not
+authenticated, the worker also records `hyatt-bootstrap-fresh-<status>` and, when
+present, `hyatt-bootstrap-fresh-stage-<stage>` from a fixed allowlist (else
+`other`). The result stays `unknown-page` and the marker is kept. These events
+alone never show that a human is required or that a password was rejected.
+
+Account check (`hotel-hyatt-account-version` 6): an account document that is not
+recognized as signed in or signed out carries one fixed reason, reported as the
+`site-changed` stage: `account-pin-invalid`, `account-traversal-limit`,
+`account-controls-missing`, `account-identity-label-ambiguous`,
+`account-identity-value-invalid` or `account-identity-read-failed`. Without a
+reason the stage stays `account-document-unrecognized`. Unknown or free-text
+reasons are refused as `identity-invalid`. Recognition predicates are unchanged,
+and no page text, value or digest is recorded.
+
+When neither signed-in nor signed-out controls are visible, the read classifies
+the header account-menu button: a visible native `<button>` with exact
+aria-label "Your account" and `aria-haspopup` `menu` or `true`. The reasons are
+`account-menu-collapsed`, `account-menu-expanded`, `account-menu-ambiguous` and
+`account-menu-disabled`, or `account-controls-missing` when no such button exists.
+On the first collapsed reading, the check runs a separate opener once in the same
+pinned document, between two document pins. The opener re-checks the route,
+challenge and denial notices, the signed-in/signed-out controls and the exact
+button. It refuses a form-associated submit-capable button (`unsafe-control`) and
+never navigates, focuses, types or reads forms. After a click, the ordinary read
+loop continues within the same identity window, with no second click; a menu that
+stays collapsed ends as `account-menu-open-ineffective`. Opener refusals end as
+`account-menu-<result>`, while challenge and access-denied keep their own status.
+Proof still requires two equal reads in the same pinned document.
+
+Since v6 the only negative proof is that unique, enabled, visible header menu
+button whose own text is the canonical "Sign In or Join" (whitespace-normalized,
+case-insensitive, optional "Your account" prefix). A generic Sign In link
+elsewhere, such as a footer, is `account-signin-unanchored`; missing, duplicate or
+disabled menus never yield signed-out. Canonical wording beside visible Sign Out or
+My Account is `account-state-conflict`. The opener uses the same ordering, so
+generic links no longer block the one click. Positive identity proof is unchanged.
+
+Account version 7 adds a second negative-only variant, matching the header
+observed live by the structure probe. Candidates are visible `a`, `button` or
+`role=button` controls with the canonical "Sign In or Join" in aria-label, text,
+or both. They must sit under `role=banner` and also under `nav` or
+`role=navigation` (across shadow hosts), with no footer/contentinfo or main
+ancestry. Legacy menu elements are never counted. Popup and expanded attributes
+are not read.
+- Signed-out needs a unique, enabled native button: more than one candidate
+  (counted before the disabled filter) is `account-banner-signin-ambiguous`, a
+  disabled one is `account-banner-signin-disabled`, and an anchor or role-button
+  is `account-signin-unanchored`.
+- A candidate beside a legacy menu or a signed-in control is
+  `account-state-conflict`.
+- Unanchored canonical controls elsewhere are ignored, so they never block a
+  positive proof or the legacy variant.
+- Signed-out still needs two equal reads, and the opener never clicks a
+  candidate.
+- Bound recovery and bootstrap both call `checkHyatt` before arming, so account
+  version 7 gates them without a recovery or bootstrap bump.
+
+For investigation without another password, the developer-only command
+`HOTEL_DEV_OBSERVATION=1 hotel dev hyatt-form-probe --source hyatt --profile NAME`
+runs a typed `probe-form` operation (bootstrap protocol v3) under the Hyatt
+target and transport locks. It reuses the exact credential-free pre-form path.
+The page script is one self-contained matcher shared by `shape`, `inspect` and
+`fill-submit`, so the probe exercises the same recognition as the fill.
+
+The traditional-login pin still accepts only a tab whose URL is exactly the
+canonical traditional-login URL, with a ready document read through the same
+fixed checks. When an attempt does not pin, it reports one fixed reason, never a
+URL, query value or page text:
+
+| Situation | Reason |
+|---|---|
+| Tab state | `navigation-pending`, `blank`, `url-missing` |
+| Rejected URL, classified locally | `url-invalid`, `origin-mismatch`, `path-mismatch`, `query-mismatch`, `fragment-present`, `route-noncanonical` |
+| Document read | `document-loading`, `document-changed`, `document-unavailable`, `script-failed`, `context-changed` |
+
+- **Never pinned:** bootstrap and the credential-free form probe report the last
+  reason as `login-pin-<reason>` in the form phase. Without a reason they keep
+  `login-form-unpinned`.
+- **Pinned but unrecognized:** still `login-form-unrecognized`. A successful pin
+  clears any earlier reason.
+- **Thrown attempts** (`document-unavailable`, `script-failed`) keep their original
+  error and status, and carry the reason in the login-document phase.
+- **Bounded timeouts and cancellation** report no reason of their own.
+- The worker records these as fixed `hyatt-bootstrap-stage-login-pin-*` events.
+
+Since bootstrap protocol v6, the account inspection used by bootstrap, the form
+probe and bound recovery keeps the page's finite reason instead of collapsing it
+into `identity-unavailable`:
+- a non-recognized document reports its fixed reason stage (e.g.
+  `account-signin-unanchored`), or `account-document-unrecognized` when there is
+  no reason;
+- a ready page without exact identity labels reports `account-labels-missing`.
+
+Several candidates stay `identity-ambiguous`. Signed-out, challenge, denial,
+invalid results and the exact single-identity proof are unchanged. The stages are
+one shared fixed list, `hyattAccountInspectionStages`, accepted by the probe and
+recorded by the worker; anything else is still dropped or recorded as `other`.
+
+With `--target account-structure` (bootstrap protocol v5), the same command, locks
+and owned loyalty tab instead pin the account document. They take two finite
+structure reads 2 s apart, without the account reader, any account proof, menus,
+login navigation or credentials. Only existing canonical sign-in phrases are
+matched. Each distinct signature reports:
+- tag and visibility
+- native `header`, `role=banner`, `nav`/`role=navigation`, `footer`/`role=contentinfo`
+  and `main`/`role=main` ancestry, across shadow hosts
+- shadow placement
+- a locally classified link target (exact canonical traditional-login or account
+  path; credentials in the URL or a non-http(s) scheme count as `invalid`)
+- the exact "Your account" label, popup/expanded enums and disabled state
+
+The result also reports visible-only counts for sign-in, account-menu and signed-in
+controls.
+
+It also carries a readiness timeline: up to six pinned reads of the same document,
+about 2 s apart, inside the probe's existing deadline. Each read adds one sample
+of finite values only:
+- document `readyState`;
+- bucketed counts (`none`, `1-9`, `10-99`, `100-999`, `1000+`) of all elements,
+  undefined custom elements, custom-element hosts without an open shadow root, and
+  iframes. A host without an open root is only counted; that does not show it has
+  a closed root;
+- body-text presence (`empty`, `short`, `long`; never the text);
+- the route class;
+- a fixed notice class: `access-denied`, `challenge`, `site-error` or `none`;
+- the visible sign-in, account-menu, signed-in and banner sign-in control counts.
+
+`stable` compares only the account-control structure across all reads. `stable` means only that the two reads were structurally equal; it is
+never an authentication state. No text, attribute value, ID, URL or account value
+is returned.
+
+With `--target account-overview-structure` (bootstrap protocol v9), the same
+command, locks, pins, timeline and cleanup run on one owned tab opened directly at
+the fixed `https://www.hyatt.com/profile/en-US/account-overview`. There is no URL
+input. This is developer evidence only. The production account route, account
+proof, recovery and signed-out acceptance are unchanged.
+
+The structure adds an `account-overview` route and link-target class. Each read
+also adds one finite `overviews` entry:
+- for each exact identity label ("Member ID", "World of Hyatt Number"):
+  - the count of visible innermost elements with exactly that text;
+  - their tag classes and open-shadow presence;
+  - for each pairing (`labelControl`, the account reader's own `label` lookup;
+    `dtDd`; `aria-labelledby`; adjacent sibling), the count of visible paired
+    elements and whether every paired value matches the reader's identifier
+    pattern. The value itself is never returned, stored or digested;
+- separate visible counts for an exact "My Account" heading, a "My Account"
+  control and a "Sign Out" control.
+
+If the tab commits anywhere other than the exact overview URL, the probe ends with
+one fixed `overview-route-*` reason (`login-path`, `path-mismatch`,
+`query-mismatch`, `fragment-present`, `origin-mismatch`, `url-invalid`,
+`route-noncanonical`). It doesn't inspect that page. A reason is reported only once
+the redirect has settled (the same committed URL on two polls), or once the
+document has been pinned. A `login-path` reason is never signed-out or login
+acceptance.
+
+Bootstrap v10 adds one final `resources` summary to the overview target only. It
+is read once, after the timeline, from the same pinned document. The probe makes
+no request and reads no body, header, text, ID or attribute other than
+`script[src]`. The summary contains:
+- **Custom elements:** up to 12 tag names. A name is returned only if it is
+  lowercase custom-element grammar of at most 48 characters; others are counted as
+  `invalidNames`. Each tag has a count, an undefined count (from `:defined`) and an
+  open-root count, all bucketed. Undefined tags are listed first.
+- **Scripts**, from `script[src]` and script resource entries, with query and
+  fragment stripped:
+  - up to 24 same-origin paths, returned only if the directories are letters or a
+    version number, the filename is an `.js`/`.mjs` asset name, and the path is at
+    most 160 characters;
+  - up to 8 cross-origin hostnames;
+  - a bucketed count of everything else, as `redacted`.
+- **fetch/XHR requests:** up to 24 groups. Each group has the initiator; the scope
+  (`same-origin`, `hyatt-subdomain`, `other`); a fixed path class (`account`,
+  `profile`, `member`, `session`, `auth`, `other`); the exact integer
+  `responseStatus` (0 or 100–599) or `unavailable`; a duration bucket; and a
+  bucketed count. Request paths are never returned.
+- **Timeline state:** `timeline` is `available`, `empty` or `unavailable`. An
+  unavailable or empty timeline is never reported as "no requests".
+  `possiblyTruncated` means at least 250 entries were buffered.
+
+The summary is capped at 6 KiB, dropping the lowest-ranked rows and marking them
+truncated. The whole overview result is capped at 16 KiB.
+
+**v10 live evidence (credential-free, no password attempt).**
+- **Loyalty structure probe:** succeeded.
+- **First overview run:** `unknown-page` in phase `initial-account` with no stage,
+  meaning an untagged browser error. It did not reproduce.
+- **One bounded overview retry:** succeeded fully:
+  - `next-route-announcer` was undefined. Next.js never registers it, so that is
+    expected and doesn't explain the missing account values;
+  - the account components (`be-benefit`, `be-button`, `be-icon`) were defined with
+    open roots;
+  - same-origin `profile` fetch groups returned 200;
+  - most script paths were redacted because the v10 grammar excluded Next.js
+    `_next` paths.
+
+A 200 profile response is not identity or signed-in proof. A signed-out request
+can also return 200, and the account proof still requires the exact salted
+identity digest.
+
+Bootstrap v11 (resources version 2) also returns public Next.js static script
+paths:
+- **Prefix:** exactly `/_next/static/` or `/profile/_next/static/`.
+- **Directories:** at most 6. Each is a plain `[A-Za-z0-9_-]` name, an encoded
+  dynamic route segment with matching brackets (`%5Bname%5D`, `%5B...name%5D`,
+  `%5B%5B...name%5D%5D`), or a route group `(name)`.
+- **File:** one `.js` file, which may start with one such dynamic segment.
+- **Rejected:** any other percent encoding, dot segment, query, fragment or base
+  path.
+
+Paths are ranked:
+1. build/SSG manifests;
+2. `pages`/`app` route chunks;
+3. `main`/`webpack`/`framework`;
+4. the rest.
+
+The path cap is 32, and truncation drops the lowest-ranked paths first. A separate
+`nextRedacted` count records `_next` script paths that fail both grammars. These
+paths feed a later fixed, cache-only static read of the public app modules. That
+read finds which account fields the overview renders, under what label and from
+which API, before any account-proof change is agreed.
+
+**Hyatt account proof v8 (account 8, bootstrap 12, recovery 2).** The public
+profile bundles show the overview layout calling the read-only endpoint
+`GET /profile/api/member/profile`. A response whose `profile` is null makes the
+layout navigate to
+`/en-US/member/sign-in?returnUrl=<encoded overview URL>`. A present profile feeds
+the user context (`memberId = profile.full.accountNumber`). Only a profile with
+`full.accountNumber` counts as fully signed in; one with only `userName` is the
+site's "Semi" state.
+
+The proof therefore reads that endpoint itself, from the owned tab:
+- **Routes.** The owned tab opens the exact overview URL. Only that URL and the
+  exact sign-in URL are pinned; any other route keeps the existing `route-changed`
+  failure.
+- **The read.** One serialized ISOLATED-world reader:
+  - first runs the existing challenge and denial notice checks;
+  - then makes one GET with `cache:'no-store'`, `credentials:'same-origin'` and
+    `redirect:'error'`;
+  - reads at most 256 KiB inside one 5 s deadline that also covers streaming,
+    parsing and hashing;
+  - cancels the stream and aborts on timeout, the size limit or an error, and
+    re-checks the pin before and after.
+- **Classification:**
+  - `profile` must be an own key. `profile:null` is signed-out. An absent key, an
+    error envelope or any other shape is `account-profile-shape-invalid`;
+  - a valid `full.accountNumber` (the existing identifier pattern) becomes one
+    salted digest, `SHA-256(salt+'\0'+value)`, on the overview route only. On the
+    sign-in route it is `account-profile-route-conflict`;
+  - a missing account number (Semi) is `account-profile-identity-missing`;
+  - `extended.loyaltyAccountNumber` and any rendered member-card/header
+    `goldpassportId`, if present, must match, otherwise
+    `account-profile-identity-conflict`;
+  - HTTP errors (including 403), redirects and non-JSON bodies are finite
+    `account-profile-*` stages. They are never signed-out or access-denied, so they
+    never lead to a password.
+- **Signed-out needs two explicit null reads.** The ordinary, attach and manual
+  checks need two equal reads of one pinned document. `inspectHyatt` (recovery and
+  bootstrap) needs a second null on the same document at least 1 s after the first,
+  reporting `account-signed-out-unconfirmed` until then.
+- **The sign-in route alone proves nothing.** If the overview layout moves the tab
+  to the exact sign-in route after the first pin, the check settles that document
+  once and needs its own two reads. Any other route keeps the existing
+  `route-changed` failure.
+- **Review hardening:**
+  - **Response checks:**
+    - an `error` or `errors` key is refused before classification, even beside
+      `profile`;
+    - the media type must be exactly `application/json` (parameters allowed);
+    - any value resolved after the deadline is a timeout, checked again before a
+      signed-out or ready answer;
+    - the reader refuses an `href` other than the exact route it was given.
+  - **Props scripts:** every present member-card/header props script (at most 8)
+    must carry the same string `goldpassportId`; malformed ones conflict.
+  - **No re-settle after ready.** The single overview-to-sign-in re-settle is
+    allowed only before any ready identity was read; a ready account leaving the
+    overview fails closed.
+  - **Inspection pairs and navigation** (`inspectHyatt`):
+    - a null pair must be uninterrupted (any early return or exception discards
+      the first read);
+    - after each read, the tab must still be committed at the same exact URL with
+      no pending navigation, and a fresh pin must return the same ready
+      document. Otherwise the read is discarded as `document-changing`, without
+      navigating;
+    - an unrecognized route gets at most one overview navigation per tab and
+      phase, recorded before the update. A second one is
+      `account-route-unrecognized`;
+    - a traditional-login navigation or showing the tab starts a new phase, so
+      the post-submission check keeps its one navigation.
+- **No menu is opened.** The loyalty `account-structure` developer probe keeps the
+  legacy loyalty URL.
+- **No raw value leaves the reader.** The body, the raw identifier and URLs are
+  never returned.
+- **Status codes alone prove nothing.** A 200 profile response is not proof without
+  the exact field.
+
+**Hilton SDK-false stabilization (Hilton recovery v15).**
+- **Branch reason.** When `getIsLoggedIn()` returns `false` beside visible sign-in
+  evidence, `hiltonPage` now names the branch: `sdk-false-password-field` (a
+  password field wins) or `sdk-false-signin-control`. A header "Sign In" can
+  render before the SDK settles, so this is not yet signed-out.
+- **Two further samples.** The shared `tabs.inspect` (check, manual and recovery)
+  takes two more samples, 1.5 s and then a further 3 s later. Each checks:
+  - the same committed URL with no pending navigation;
+  - the same document;
+  - `readyState` `complete`;
+  - one `hiltonPage` read.
+- **Results:**
+  - both samples read the same branch: `sdk-false-stable-password-field` or
+    `sdk-false-stable-signin-control`;
+  - an authenticated sample becomes the result;
+  - incomplete documents and changed negative branches have distinct finite stages;
+    pending page stages are retained only from the fixed allowlist. Invalid replies
+    report `document-discovery`. Nothing carries over into the next inspection.
+- **Final check.** The final URL/document check always runs afterwards.
+- **Effect on credentials.** No credential path changes: a negative that never
+  stabilizes ends as the existing `site-changed` at the initial-window deadline.
+- **Recovery initial wait.** Recovery's initial account loop keeps waiting on
+  `sdk-false-document-incomplete`, as on its other settling stages, within the
+  existing absolute 18 s window. Each new inspection repeats the full
+  stabilization, so only a later stable negative reaches the existing single
+  recovery path.
+  - **Never completes:** the loop ends as `unknown-page`, or as `timeout` if the
+    last bounded inspection outlasts the window. Either way the stage is kept and
+    no credential was entered.
+  - **Reported error:** the harness reports `LOGIN_NOT_READY` only for Hilton,
+    only for a worker result of `unknown-page` or `network-error`, and only with
+    all three receipt events: `hilton-recovery-initial-account`,
+    `hilton-account-sdk-false-document-incomplete` and
+    `hilton-recovery-pre-submit-no-effect`. The message is "no saved password was
+    entered, repeat the request".
+  - **Unchanged:** every other case keeps its existing code, and
+    `sdk-false-branch-changed` and `document-discovery` still end the loop.
+- **Post-guest read.** The second, post-guest login-state read maps `false` with
+  sign-in evidence to the same named branch, so it is stabilized too.
+- **Version gate.** Hilton `account` commands (check, manual, attach) now use the
+  same `hiltonRecoveryVersion` handshake as Hilton recovery before dispatch:
+  - an old or silent extension gets `update-required`, with no command sent;
+  - the result is cached per live socket and re-probed after a reconnect;
+  - the probe time comes out of the caller's command timeout, with less than 1 s
+    left refused as `timeout`;
+  - other providers are unaffected.
+
+**Hilton pre-submission marker release.** The worker arms the Hilton suppression
+marker before the credential leaves it. Each arming now writes a v2 marker with a
+random 128-bit `attemptId`. `suppressHiltonRecovery` returns exactly what it wrote,
+and `clearHiltonRecoverySuppression(directory, binding, expected)` deletes the
+marker only if every field, including `createdAt` and `attemptId`, matches. Legacy
+v1 markers remain readable and keep suppressing; no attempt can release them, and
+there is no automatic legacy resolution.
+
+The extension advances its phase only forward and fills the page only after
+entering `submission`, so a validated result whose last phase is
+`initialization`, `initial-account`, `login-document` or `form` never filled or
+submitted. The worker releases this attempt's own marker only when all of these
+hold:
+- the result is structured and validated;
+- the phase is one of those four;
+- the status is `unknown-page`, `site-changed`, `access-denied`,
+  `budget-insufficient`, `timeout`, `network-error`, `browser-required` or
+  `permission-required`. `identity-mismatch` is conservatively excluded;
+- no human verification occurred;
+- the host closed cleanly;
+- nothing was aborted;
+- the connection and binding are unchanged.
+
+The original failure result is kept, and only after a successful exact clear does
+the receipt get `hilton-recovery-pre-submit-no-effect`; no success event is
+emitted. Every other outcome keeps the marker. Success clearing also uses the
+exact marker.
+
+**IHG negative stabilization (IHG account v10).**
+- **SDK missing.** A missing Gigya `getAccountInfo` is now always `pending`, whatever
+  sign-in or sign-out controls are visible. The stage is `ihg-sdk-missing-loading`,
+  `ihg-sdk-missing-complete` or `ihg-sdk-accounts-missing`. A check that never sees
+  the SDK ends with that stage at the existing initial-window deadline: no login
+  click and no password.
+- **Conflicting controls.** A visible password field beside a sign-out control is
+  `pending`/`ihg-signin-signout-conflict`.
+- **Named reasons.** Every signed-out answer names its reason:
+  `ihg-password-visible`, `ihg-sdk-unregistered` or `ihg-sdk-unauthorized`.
+- **Confirmation.** `inspectIhg` accepts a signed-out answer only if a second read
+  of the same pinned document, 1.5 s later, gives the same reason. Otherwise:
+  - a pending result, a different reason, or a document or URL change is
+    `ihg-signed-out-unconfirmed`;
+  - authenticated passes the same post-read continuity pin;
+  - access-denied, site-changed and network-error keep their terminal meaning.
+- **Unchanged.** The flow's single credential-free restoration, its deadlines, the
+  existing suppression markers and every credential path.
+
+**Hyatt profile response-shape reasons (account v9, bootstrap 13, recovery 3).**
+The former `profile-not-json` is split into fixed reasons:
+- `profile-mime-other` for an explicit non-JSON type (the body is not read);
+  `profile-mime-missing` is no longer emitted since v10 (see untyped responses
+  below), but stays valid for older receipts;
+- `profile-body-missing` and `profile-body-empty`;
+- `profile-utf8-invalid` and `profile-json-invalid`;
+- for `text/html` or `application/xhtml+xml`, read under the same 256 KiB and
+  5 s limits and parsed into detached template contents: `profile-html-denied` or
+  `profile-html-challenge` when a fixed `h1`/`h2`/`role=alert` heading matches,
+  otherwise `profile-mime-html`.
+
+Detached documents have no layout, so no visibility test is applied. These are
+response-heading evidence only: they stay `context-changed`, never authenticated,
+signed-out, a challenge, a denial or a human handoff, and no cause is inferred.
+No response text leaves the reader.
+
+**Untyped profile responses (Hyatt account v10, bootstrap 14, recovery 4).**
+Live checks returned HTTP 200 from the exact endpoint with no Content-Type. The
+site's own wrapper parses only `application/json`, so this is not its normal
+contract. Such a response is now read under the same 256 KiB and 5 s limits and
+put through the same strict UTF-8, JSON, error-envelope, shape, identity, route,
+cross-check and digest validation:
+- a strictly valid account yields the salted digest;
+- `profile:null` is `profile-mime-missing-null`, an unconfirmed negative that is
+  never signed-out;
+- every other failure keeps its existing specific reason.
+
+An explicit non-JSON type is never accepted: other types are not read, and HTML
+gets only the heading classification. A missing header is not authentication
+evidence; only the validated account body is.
+
+**Hyatt profile reader world (account v11, bootstrap 15, recovery 5).** The
+member-profile reader now runs in the page's MAIN world instead of ISOLATED, so
+its one GET goes through the site's ordinary fetch context. This is a change of
+request context only, not a proven cause of the untyped responses.
+- **Unchanged:** the endpoint, the request options (no new headers), the 256 KiB
+  and 5 s limits, every validation and reason, the exact `documentId` target and
+  the exact-route binding. No site or security script is touched.
+- **Pins stay independent.** Every document pin before and after the read is
+  still a separate ISOLATED read of the same exact document. A reader row that
+  names the pinned document never replaces the re-pin, so a replacement seen only
+  by the re-pin still discards the read.
+- **Trust.** Page script can observe or replace the globals the reader uses and
+  can see the salt. The salt is a per-binding random value, not a secret, and the
+  owned Hyatt document already holds the session, so the proof is no weaker than
+  that document. It still needs the exact salted digest.
+
+**Hyatt member-profile request bounds (account v12, recovery 6, bootstrap 19).**
+Source review found a request burst: the account check retried every unrecognized
+profile read after 250 ms for 20 s, and recovery's initial check (two inspections
+per 200 ms poll), recovery's human completion (350 ms) and bootstrap's pre-form
+check (200 ms) did the same through `inspectHyatt`. Each read is one GET of the
+member-profile endpoint, and 403/429 were folded into a retried `profile-http-4xx`.
+The live empty 200s and later 429 may have been aggravated by this; causality is
+unproven.
+- **One shared classifier** (`hyattAccountReasonRetry`) for every page reason:
+  - `stop` (no further GET): `profile-http-4xx`, the new `profile-http-429`,
+    `-5xx`, `-other`, `-redirected`, `-too-large`, `-identity-*`,
+    `-route-conflict`, `-html-denied`, `-html-challenge`;
+  - `once` (response anomaly): `-request-failed`, `-timeout`, `-body-*`,
+    `-mime-*`, `-utf8-invalid`, `-json-invalid`, `-shape-invalid`, legacy
+    `-not-json`, and a ready read without one identity. One more GET at least
+    3 s later in the same pinned document; a second anomaly is a stop;
+  - `retry`: no GET was made or the document is still moving (`pin-invalid`,
+    `traversal-limit`, legacy DOM reasons); unchanged.
+- **Account check.** A stop ends the check after its one GET as `site-changed`
+  with its stage; an anomaly waits 3 s. The one re-settle to the exact sign-in
+  document starts a fresh budget.
+- **`inspectHyatt`** keeps a per-tab budget for the pinned document, checked
+  before the reader runs, so every caller is covered. In automatic modes a stop is
+  terminal `site-changed`. In human mode it stays `pending` with **no further GET
+  for that document**; only a verified new document allows one more read, within
+  the existing human deadline. No new retries are added.
+- **Unchanged.** Two recognized observations (ready twice, or two explicit nulls
+  with their existing spacing) are still required. Nothing here is signed-out, a
+  credential failure, a reason for credential fallback, or persisted state; visible
+  challenge and denial keep their statuses.
+- **Gates.** Account 12 (harness ↔ extension), recovery 6 and bootstrap 19
+  (worker ↔ extension) refuse an older extension that could still burst. The
+  ordinary credential-worker rebuild picks these up; the accessor is unchanged.
+- **Worker marker.** An installed worker built before this change embeds
+  bootstrap 18/recovery 5: against the new extension it would fail its own
+  version probe and misreport an extension reload. The worker manifest therefore
+  adds `hotelHyattExtension`, exactly `hyatt-account-12-recovery-6-bootstrap-19`
+  (`hyattWorkerExtensionMarker`, a leaf module over the three versions; a test
+  ties the `build.mjs` literal to it). The credential client (bound and bootstrap)
+  and the harness require it before spawning the accessor; a missing or stale
+  marker is `HYATT_WORKER_UPDATE_REQUIRED` or `HYATT_BOOTSTRAP_WORKER_UPDATE_REQUIRED`
+  (client: `KEYCHAIN_WORKER_UPDATE_REQUIRED`), never an extension reload.
+  `hotelHyattRecovery` stays `ordinary-extension-v3`, because the stable
+  accessor's `BundleCheck.requireHyattBootstrapSupport` requires exactly that
+  value and reads no other key; the accessor's bytes are unchanged.
+
+**Hyatt overview navigation metadata (bootstrap 16, resources version 3).** Live
+account v11 still saw the member-profile GET return HTTP 200 with an empty body,
+and the developer overview probe's six reads all saw a complete document with 1–9
+elements, empty body text and no controls, resources or scripts. Neither fact
+proves signed-out state or a provider block. The existing one-time resource
+summary of the pinned overview document now also carries `navigation`, read from
+the page's own navigation timing entry. It makes no request and reads no URL,
+header or body; the pin is checked before and after as before.
+- **Match.** Exactly one entry, `entryType` `navigation`, `name` exactly the
+  pinned overview URL. Otherwise `state` is `unavailable` (API missing or threw),
+  `absent` (no entry) or `mismatch` (anything else), and every field is
+  `unavailable`.
+- **Fields.** `status`: integer `responseStatus` 100–599, else `unavailable`.
+  `type`: `navigate`, `reload`, `back-forward`, `prerender`, `other`.
+  `transfer`/`encoded`/`decoded` sizes: `zero`, `1-1023`, `1024-16383`,
+  `16384-plus`. `worker`: `workerStart > 0`. `redirects`: `none`, `one`, `many`.
+  Non-finite, negative or non-integer values are `unavailable`.
+- **Limits of interpretation.** These are clues, never authentication state:
+  - a decoded size under 1 KiB means a small delivered representation, not
+    necessarily an empty one;
+  - 16 KiB or more with a sparse DOM shows the content did not render, but not
+    why; it does not specifically prove a hydration failure;
+  - `worker: true`, a zero transfer size or other cache-like sizes are clues
+    about delivery, not proof of response provenance or interception;
+  - the browser reports zero redirects when any cross-origin redirect occurred,
+    so `none` is not proof of no redirect;
+  - a 4xx/5xx status records the document response only and is not by itself
+    signed-out or provider-block proof.
+
+One existing `account-overview-structure` probe is run after tests and install,
+with no retry; a failure is reported as returned.
+
+Live result: an exactly matching navigation entry with status 200, `encoded` and
+`decoded` `zero`, `transfer` `1-1023`, `navigate`, no worker and no recorded
+redirect, beside a stable, complete document of 1–9 elements in all six samples.
+The overview document itself was delivered empty, as the profile GET had been.
+This is no authentication conclusion.
+
+**Hyatt login-route probe (bootstrap 17, developer only).** The existing
+`login-form` target shares bootstrap's pre-form path, which requires a positive
+signed-out read first. Live, it stopped at `initial-account` with
+`account-profile-body-empty` without navigating, so it cannot show whether the
+login route itself is available. `--target login-route` answers only that:
+
+```
+HOTEL_DEV_OBSERVATION=1 hotel dev hyatt-form-probe --source hyatt --profile NAME --target login-route
+```
+
+- **Path.** Same command, Hyatt target and transport locks, deadline and owned-tab
+  cleanup. One owned tab is opened directly at the fixed traditional-login URL;
+  there is no URL input. It skips the account read and signed-out preflight in
+  this credential-free diagnostic only.
+- **Reads.** Pinned, value-free form-shape reads (ISOLATED, the existing shared
+  matcher) repeat about every 500 ms until the shape is `ready`, a notice appears,
+  or the form budget ends; the last valid shape is kept. Then one existing
+  resource summary (including navigation metadata) of that same document is read
+  between two pins of it.
+- **Never.** No Keychain, accessor, binding, salt, digest or suppression marker;
+  no click, focus, fill or submit; no MAIN-world script; no account inspection,
+  signed-out, session-present or authenticated classification. Production check,
+  attach, recovery, bootstrap and the connect ladder are unchanged.
+- **Result.** `{status:'login-route', shape, resources}`, accepted only for this
+  target. Failures carry only `login-pin-*`, `login-form-unpinned`,
+  `login-form-unrecognized` or `document-changing`; account and overview-route
+  stages are refused. A pin reason such as `login-pin-path-mismatch` is a route
+  reason only, never session presence.
+- **Interpretation.** A ready form proves only that the login route is available.
+  It does not prove signed-out state and does not authorize a login. A navigation
+  `decoded` of `zero` means the login document was also delivered empty; `1-1023`
+  means a small, not necessarily empty, representation.
+
+**Hyatt login-route paired fetch (bootstrap 18, developer only).** Live, the
+`login-route` probe saw the fixed sign-in document delivered as HTTP 200 with zero
+body bytes, like the account overview and the profile GET. After its shape and
+resource reads, the same probe now adds `fetches`: two same-origin GETs of the same
+fixed URL from the same pinned ISOLATED document, `credentials:'omit'` first and
+then `credentials:'include'`, otherwise identical (`cache:'no-store'`,
+`redirect:'manual'`).
+- **Bounds.** Each request has a 5 s abort deadline and a streamed read of at most
+  64 KiB, then cancellation. The pin is checked before and after; a lost pin or
+  invalid summary is `document-changing`. Nothing is retried. The credentialed
+  request is `skipped` after an explicit 403, 429, or a denied, challenge or
+  rate-limit notice on the first.
+- **Values.** Per request only: status (100–599, `opaque-redirect`,
+  `network-error`, `timeout`), MIME class (`html`, `json`, `none`, `other`), body
+  bucket, `truncated` at the cap, and a fixed heading notice (`none`, `denied`,
+  `challenge`, `rate-limited`, `not-html`, `unavailable`) read from detached
+  template contents with the account reader's and public-page reader's patterns.
+  No body, header value, cookie or URL is returned; no storage or cookie is read
+  or cleared. The credentialed request may update cookies the ordinary way.
+- **Interpretation.** A difference between the two rows is only an association
+  with the credentialed request: navigation and fetch differ beyond cookies, and a
+  non-empty body may be a challenge. It never proves cookie corruption and never
+  justifies automatic cookie clearing, an alternate browser, or any change to
+  account proof or recovery. Both rows empty leaves the empty member response
+  unresolved; the next step is the normal known route only. An explicit refusal
+  stops further probing. The existing `account-structure` target remains the
+  optional public-document control.
+
+**IHG destination route injection (IHG price v15).**
+- **Live failure.** A live, authenticated IHG search ended `site-changed` at
+  `destination-clarify`. The route helper returns its own finite phases, so that
+  result can only come from Chrome rejecting the injection itself.
+- **Config reads.** The helper now reads the page configuration (`IHG_Page`, the
+  API endpoint and the public key) inside its guarded body, so a throwing getter
+  or proxy gives `input-config`.
+- **Rejection handling.** The flow treats a rejected injection as follows. A
+  `HotelFlowError` (timeout, cancellation, refusal) is not a rejection and keeps its
+  meaning; the same is true of the re-pin's own timeout or refusal. After a
+  rejection, it waits for a fresh stable pin, then:
+  - **same href, different document:** a proven replacement, so the injection is
+    retried once. The helper makes only read-only public GETs with credentials
+    omitted. A second rejection gives `destination-injection-replaced`;
+  - **same document:** `destination-injection-rejected`, with no retry;
+  - **a different href:** `destination-injection-moved`, with no retry.
+
+  IHG price v16 sets a phase before the initial injection, re-pin and existing
+  retry. Re-pin origin and document refusals have fixed phases. Failures preserve
+  their original status and never include exception text.
+- **Unchanged.** Deadlines, every terminal timeout, credentials and the account
+  proofs. No exception text is recorded.
+
+**IHG catalog destination phases (IHG price v17).** On the results document, the
+catalog helper repeats the destination lookup before its GraphQL request. That
+lookup reports `catalog-` phases, distinct from the route helper's own:
+- `catalog-input-query` (including an invalid wait bound) and
+  `catalog-input-document` (the document or href is neither the pinned one nor a
+  correlated results URL);
+- **configuration readiness (IHG price v18).** Before any request the helper waits
+  for the public page configuration: `IHG_Page.Data` brand/language/country/locale,
+  the endpoint and the key.
+  - **The wait.** It polls every 250 ms, for at most the flow's fixed 10 s
+    measured by elapsed time, inside the existing catalog invocation.
+  - **Continuity.** Each poll rechecks the same document at a correlated href; a
+    move gives `catalog-config-document`.
+  - **One snapshot.** Once the configuration is complete and valid, one snapshot
+    is used for both requests.
+  - **What may wait.** Absent, `undefined`, `null` or blank values. At the bound
+    the phase is `catalog-config-timeout-absent` (none of the three globals ever
+    present), `-page`, `-endpoint` or `-key`, in that precedence.
+    `catalog-config-lexical` replaces it when an absent endpoint or key exists only
+    as a script-scope binding; only its `typeof` is read.
+  - **What fails at once:**
+    - an unsupported endpoint (`catalog-config-invalid-endpoint`);
+    - a non-string or short key (`-invalid-key`);
+    - a non-string or unsafe page field (`-invalid-page`);
+    - an own accessor (`catalog-config-accessor`), which is never invoked;
+    - a throwing descriptor or proxy trap (`catalog-config-threw`).
+
+  Every configuration failure is `site-changed` and makes no request. No value or
+  key appears in a result. `catalog-input-config` stays valid for older results;
+- `catalog-destination-request` (`network-error`) and
+  `catalog-destination-response-document`;
+- `catalog-destination-response-4xx` (403 `access-denied`, 429 `rate-limited`,
+  otherwise `site-changed`), `-5xx` and `-status` (any other non-ok status), and
+  `-body`;
+- `catalog-destination-shape`: a non-list is `destination-ambiguous`, an unsafe
+  label is `site-changed`;
+- `catalog-destination-match`: an empty list or no unique match is
+  `destination-ambiguous`.
+
+The harness reports `query-unverified` at `catalog-destination-shape` or
+`catalog-destination-match` as `DESTINATION_AMBIGUOUS`, as it does for the legacy
+`destination-clarify`, which stays valid for older results. Phases from
+`destination-proof` onward are unchanged. Apart from the configuration wait there
+are no retries, other readiness waits or pin changes.
+
+**IHG Reward Nights and payment-only searches (IHG price v19).** A live
+authenticated IHG cash search (Miami, November 23–26) succeeded at v18. The offers
+request already asks for `IVANI` with the `alternatePayments` fieldset, and the
+actual 2026-09-14 room-page capture showed `rewardNights.pointsOnly` and
+`pointsCash` on that endpoint. v19 projects them from the same response; no
+request, rate code, header or credential action is added.
+- **Payments.** Any non-empty, unique subset of `cash`, `points` and
+  `cash_points` is accepted by the protocol, the route, catalog, property and
+  offers helpers and the ordinary harness. The request is unchanged. Without cash,
+  the page skips the cash loop, returns no cash quotes, and cash coverage is
+  `not-requested`.
+- **Reward pass.** Only for a reward request, after the unchanged cash loop and in
+  its own guard. Offers count when the plan is `isRewardNight` or `rewardNights` is
+  present, and must pass the cash path's checks (available, room-only, one
+  displayable SR room, exact period, quantity 1, exact adults, no children). It
+  projects the room, rate, refund and cancellation fields; pure points; Points &
+  Cash (`nonRefundable` and up to 20 options: deposit ID, USD, points, daily points,
+  cash, purchased/redeemed points, consent) only when requested; and up to 20
+  hotel fee rules. Reward cancellation text is the Points & Cash points-refund
+  term, so like consent and `nonRefundable` it allows 8192 characters; longer or
+  unsafe terms mark the offer `text` and are never truncated (cash cancellation
+  keeps its 4096 limit). The confidential reward `totalRate` is never read. A malformed
+  Points & Cash block is marked `invalid` and keeps its pure points. Reward
+  problems never call the page's failure path and never change cash.
+- **Summary.** A closed `rewardSummary`: status (`not-requested`, `captured`,
+  `absent`, `uncorrelated`, `budget`, `error`), buckets for reward plans, offers,
+  correlated offers, pure points, Points & Cash and options, ordered reasons
+  (`availability`, `package`, `room`, `period`, `occupancy`, `shape`, `text`,
+  `limit`) and `mixedDropped`. No provider text.
+- **Budget.** The cash part keeps its v18 192 KiB acceptance unchanged. The reward
+  part has its own 96 KiB (offers, fees and summary): Points & Cash options are
+  dropped first (`mixedDropped`), then every reward offer (`budget`, summary only).
+  The total page and `IhgPriceResult` limit, and the host frame limit derived from
+  it, is 320 KiB, leaving 32 KiB for the envelope and the summary copy. An
+  oversized total drops reward offers, never cash.
+- **Fallback.** The flow validates the reward part separately; invalid reward data
+  becomes a summary-only `error`, so it cannot make a valid cash result
+  `site-changed`. A hotel left without cash is then an unavailable reward request.
+- **Status and coverage.** The extension never marks points or Points & Cash
+  available. `complete` is a cash-only request with cash; `partial` has cash or
+  captured reward data for another requested payment. A hotel needs a cash quote or
+  captured reward offers. Requested cash with no cash quote is `unverified`.
+- **Unavailable explanation.** On `pricing-unavailable` for a reward request the
+  result may carry the summary (`absent`, `uncorrelated`, `budget`, `error`), only
+  after the existing final selected-account proof. A failed proof returns the
+  account failure without it. The harness step appends `-rewards-<status>`.
+- **Harness.** The room-page parser's reward logic is now the shared
+  `applyIhgRewardOffer`, used by both paths with unchanged behavior, so points
+  become available only after the existing reward and Points & Cash arithmetic.
+  Invalid pure points set the hotel's points `error` with the failing step and
+  never discard cash; missing reward data stays `unverified` with the summary
+  reason. A reward-only search whose reward data all fails is `PRICING_UNAVAILABLE`
+  (`ihg-rewards-invalid`). The ordinary path does not use the room cache, and the
+  shared parser's behavior is unchanged, so no cache version changes.
+
+**Hilton catalog continuity diagnostics.** A live selected-account search ended
+`site-changed` at `hilton-catalog-document-continuity`. That label only meant the
+re-pin after a catalog poll returned no document: a pending navigation, a blank
+tab, a `loading` document, or a late navigation or route change. It did not
+establish a cause. Diagnostics only; no status, retry or request changes:
+- **Finite reasons** replace the combined label for new results. The navigation
+  cases are `continuity-navigation-pending`, `-blank`, `-late-pending` and
+  `-late-route`; the document cases are `-document-loading` and
+  `-document-changed`; the rest are `-route-changed` (first tab read) and
+  `-injection-rejected` (a non-flow rejection of the catalog or pin injection).
+  The last two were previously mislabelled `driver-contract`. `document-continuity`
+  stays valid for older results.
+- **Progress first.** The failing poll's `fetch-sent`/`response-received` progress,
+  checked against the fixed values, is kept before the re-pin.
+- **One landing class.** After such a failure, one read-only look (at most 3 s, inside the
+  existing deadline) records an optional `catalogLanding`:
+  - `same-route-same-document`, `same-route-new-document` or
+    `same-route-document-unknown`;
+  - `search-other-query`, `hilton-sign-in`, `hilton-other` or `other-origin`;
+  - `pending` or `unavailable`.
+
+  It uses only tab reads plus the existing ISOLATED document pin, and keeps no
+  URL or text.
+- **Compatibility.** The field is absent unless set, valid only beside a
+  continuity reason, and older results without it stay valid. The step appends
+  `-landing-<class>`. The reason and landing lists are compiled into both the
+  extension and the harness, so they must be rebuilt together. An older harness
+  would reject a new reason as an invalid response.
+
+**IHG recovery preparation (developer-only, `hotel-ihg-prepare-version` 11).**
+`HOTEL_DEV_OBSERVATION=1 hotel dev prepare-recovery --source ihg --profile NAME`
+with exactly one of `--inspect` or `--sign-out` prepares a real signed-out state
+for a saved-credential recovery test. It never reads Keychain or runs recovery;
+the next ordinary search does that.
+- **Ownership.** It holds the Hilton transport and IHG target locks, uses only
+  the bound account proof, and checks the installation before and after. It opens
+  one fresh owned inactive tab at the fixed IHG home. The human-ownership record
+  and any session anchor are never read, adopted, refreshed or closed.
+- **Verification.** The existing account reader must prove the bound account on
+  a settled document, and that document must still be the pinned one immediately
+  before the action. Otherwise it settles and verifies again. A different account
+  is `identity-mismatch`; an already signed-out session is `signed-out-before`.
+  Neither reaches the control.
+- **The control.** On that document one ISOLATED-world read classifies the
+  site's own sign-out control as `none`, `hidden-only`, `one`, `many` or
+  `unsafe`. It considers only `a`, `button`, `[role=button]` and `[role=link]`
+  whose present names (aria-label, text, title) are all exactly "Sign out" or
+  "Log out". It is `unsafe` for:
+  - broader or disagreeing wording, or `aria-labelledby`;
+  - a form or a disabled state;
+  - an anchor without a credential-free `https://www.ihg.com` URL, whose
+    per-anchor or base target is not self, or with `download`;
+  - broader wording in a descendant's aria-label or title;
+  - exact wording that is not on a control.
+
+  The existing refusal and challenge checks run first. For `hidden-only`,
+  `hiddenReason` names why the first hidden match is hidden: `inert`,
+  `aria-hidden`, `hidden-attr`, `style` or `no-rects`. An overlay that makes the
+  page `inert` or `aria-hidden` is not a closed menu.
+- **The menu.** `menu` (`none`, `one`, `many`, `unsafe`) classifies visible
+  elements linked to a hidden eligible control. A linked element either has an
+  aria-controls region containing it, or is named by the aria-labelledby of its
+  `role=menu` ancestor, or is the direct `<summary>` of its closed `<details>`.
+  Only a native `<button>` with `aria-expanded="false"` (not disabled, not in or
+  bound to a form, not in a link) or such a `<summary>` is safe. Any other linked
+  element is `unsafe`. Nothing else is guessed: with no such relationship the
+  menu is `none`.
+- **Topology (v3, `--inspect` only).** A live inspect returned `hidden-only`,
+  menu `none`, `no-rects`, and `hiddenReason` described only the first hidden
+  match of any kind. `inspect` now also returns a finite, value-free `topology`:
+  - `eligibleHidden` (`none`/`one`/`many`) counts hidden *eligible* controls only
+    (unsafe and plain-text matches are excluded); at most two are described, and
+    `truncated` marks more than two or a bounded scan (500 related elements);
+  - per target: its own hidden reason; the nearest hiding ancestor within six
+    levels (`depth` `1`–`6` or `beyond`, `cause` `display-none`/`visibility`/
+    `closed-details`/`none-found`, a role class `menu`/`list`/`dialog`/
+    `navigation`/`none`/`other`, and whether it is inside a header/banner or a
+    nav);
+  - visible elements related to that container, counted `none`/`one`/`many` per
+    kind: `aria-controls` or `aria-owns` pointing into it, a `role=menu`
+    `aria-labelledby`, a closed `<details>` summary, or a sibling
+    button/summary/role-button (report only); for exactly one such element its
+    kind, `aria-expanded` and `aria-haspopup` class, and whether the existing
+    safe-expander rule would accept it.
+
+  The pin is checked before and after. No text, ID, class, HTML, URL, account
+  name or raw attribute value is carried. It is evidence only: proximity or a new
+  relation kind never authorizes a click, and `--sign-out`'s expand and click
+  are unchanged and return no topology.
+- **Structure (v4, `--inspect --structure` only).** Live cap 3 found the control
+  itself `style`-hidden under a `display:none` header ancestor six levels up, with
+  no ARIA, `<details>` or sibling relation. Counts cannot show how the site opens
+  that menu, so one optional, bounded read returns the real fixed hooks:
+  - `chain`: the first eligible hidden control and its ancestors up to the
+    header/banner root (at most 13 nodes);
+  - `controls`: up to 40 visible interactive header elements, each with its
+    nearest chain ancestor and a label only from a fixed public vocabulary
+    (sign in/out, log in/out, account, my account, account menu, menu, main/open/
+    close menu, profile, rewards, close), otherwise `text`/`empty`;
+  - per node: tag, role, id, up to 12 classes, `data-testid`/`data-qa`, the
+    `aria-expanded`/`aria-haspopup`/`aria-hidden` classes, `aria-controls`/
+    `aria-owns`/`aria-labelledby` ID references, `hidden`/`inert`, computed
+    `display`/`visibility`/`position`/`opacity`/`pointer-events` and sibling
+    index. IDs, classes and test IDs pass a token filter (no email, run of four
+    or more digits, UUID or hex nonce, or numbered account-like token); dropped
+    tokens are only counted;
+  - `css`: up to 20 selectors from readable same-origin sheets containing
+    `:hover`, `:focus-within`, `:focus` or `:focus-visible` whose selector
+    *without* those pseudo-classes matches a chain node, with the visibility-
+    related properties they set. `match:'base-only'` records that the pseudo
+    state itself was never tested: nothing is hovered, focused or dispatched.
+    Cross-origin sheets are counted as unreadable.
+
+  Never collected: other text, `href`, form values, `outerHTML`, storage, cookies
+  or account identifiers. Pins are checked before and after; the result is capped
+  at 16 KiB with explicit truncation, printed only to the developer CLI and never
+  cached. `--structure` takes no selector, URL or script, requires `--inspect`,
+  and leaves expand and click unchanged. Its purpose is one grounded choice of a
+  native menu activation path, agreed separately before any action change.
+- **Header diagnostic without a site session (v5, structure v2).** After account
+  v12, a submitted password ended `password-effect-unknown` and the credential-free
+  preflight then timed out on `ihg-signin-signout-conflict`: the account reader saw
+  both a Sign In and a sign-out. `--inspect --structure` therefore no longer needs a
+  proved site session. On one settled pinned document it reads the account once
+  (still-loading SDK or document states are read again within the initial budget),
+  stops on `identity-mismatch` if an available SDK identity (`authenticated` or
+  `ihg-sdk-site-inactive`) is not the bound one, keeps refusals and challenges
+  terminal, runs the same zero-click structure read and checks the pin again. The
+  `inspected` result then carries the reader's last `stage` (null only when
+  `authenticated`); it is evidence, never an account claim. Structure v2 adds
+  `exactControls`: up to 8 visible elements anywhere in the document with the
+  exact Sign In / sign-out names (and visible leaf sign-out text) — deliberately
+  page-wide, the pre-v13 reader rule, even though account v13 counts only hooked
+  header anchors — each with the matched rule as `label`, `leaf`,
+  `inHeaderRoot`, the nearest `landmark` (`dialog` wins; else `header`, `nav`,
+  `main`, `footer`, `aside`, `form` or `none`) and the same sanitized node fields;
+  `exactTruncated` marks more matches or byte-budget removal. Plain `--inspect`
+  and `--sign-out` still require `authenticated` for the bound account.
+- **Why a sign-out is unsafe (v6, structure v3).** Under account v13 `--inspect`
+  reported `control:'unsafe'` beside the visible native header sign-out. The scan's
+  unchanged `classify` now also names its first failing check, and the structure
+  read reports it without any value: `unsafeSources` (`none`/`control`/
+  `plain-text`/`both`, from the scan itself), and on each sign-out
+  `exactControls` entry (null on Sign In) its `classification` (`eligible`,
+  `not-control` for plain text outside a control, `not-matched`, or one of
+  `name-broad`, `name-conflict`, `aria-labelledby`, `descendant-broad`,
+  `form-associated`, `disabled`, `href-missing`, `href-invalid`, `href-scheme`,
+  `href-origin`, `href-userinfo`, `target-other`, `download`), an `hrefKind`
+  category for a sign-out anchor (`absent`, `empty`, `hash`,
+  `relative-same-origin`, `https-same-origin`, `https-other-origin`, `http`,
+  `javascript-noop`, `javascript-other`, `other-scheme`, `invalid`; observation
+  only, nothing is evaluated or allowed by it) and `pageVisible` (the scan's own
+  stricter visibility). Every inspect, expand and click decision is unchanged;
+  any change to which native sign-out may be clicked is agreed separately.
+- **Native script-handled sign-out (v7).** The live v6 read showed the visible
+  header `a.logIn-link.logOut.login-signout` failing only `href-scheme` with
+  `hrefKind:'javascript-noop'`. The one agreed eligibility change: an anchor with
+  IHG's `login-signout` hook, inside a `header`/`[role="banner"]` visible to the
+  scan, whose href is exactly `javascript:void(0)` or `javascript:;` (whitespace
+  and case tolerated; bare `javascript:` or any other expression is not), skips
+  the URL checks. Nothing is evaluated by the extension; the one existing native
+  click lets the site's own handler sign out. Every name, broad-scope,
+  `aria-labelledby`, descendant, form, disabled, per-anchor/base target and
+  download check still applies; every other link still needs a credential-free
+  `https://www.ihg.com` URL. Account proof, pins, mismatch stops, the single
+  click and the confirmed signed-out requirement are unchanged.
+- **Unknown identity in the structure diagnostic (v8).** After the v7 click ended
+  `sign-out-unconfirmed`/`member-identity-invalid`, the structure read itself
+  stopped on that answer, contradicting its contract. Only for `--inspect
+  --structure`, exactly `site-changed`/`member-identity-invalid` is now recorded
+  as the result's `stage` (no account claim) and the same pinned read continues;
+  a different available identity, challenge, refusal, network error and every
+  other site-changed stage still stop, and plain `--inspect`/`--sign-out` are
+  unchanged. Structure stays v3.
+- **Native Sign In wording (v9, structure v4).** The v8 read showed a visible
+  header `a.logIn-link.logIn-block.login-signin` whose public label is `text`
+  (not an exact Sign In name), so the account reader cannot see it. `signinLabels`
+  (at most two, `signinTruncated`) reports, only for visible `a.login-signin`
+  inside a visible `header`/`[role="banner"]` (the scan's own visibility), the
+  `aria-label`, text and `title` of the anchor as a shape (`absent`, `empty`,
+  `whitespace`, `text`, `other`) and, for `text` only, the normalized wording if it
+  is at most 80 characters of letters, spaces and `/ & ' ’ - + ® ™` with at least
+  one letter; otherwise `other` with no wording. No other node, value, href, SDK or
+  account field is read. The grammar limits, but cannot by itself rule out,
+  personal words; it is applied only to the site's own Sign In anchor. No decision
+  or account reader changes; any reader fix (including an empty `aria-label`
+  fallback) is agreed separately from the observed wording.
+- **Rendered Sign In class (v10, structure v5).** The live v9 read gave
+  `aria-label` "Account Home" and text "Sign in Sign in" plus a member name, so the
+  DOM text mixes rendered and hidden parts. Each `signinLabels` entry adds
+  `renderClass` from the anchor's whitespace-normalized `innerText` (the rendered
+  text is never returned): `empty`, `sign-in` (the existing exact Sign In names),
+  `repeated-sign-in` (exactly two "Sign in" runs), `sign-out` (the existing exact
+  names) or `other`. Diagnostic only. A later reader fallback, if agreed, must
+  still require the rendered exact Sign In together with the SDK's positive
+  negative answer and no header sign-out; "Account Home" alone proves nothing.
+- **Shapes only (v11, structure v6).** The investigation is complete and the
+  live DOM text of the Sign In anchor carried a stale member name, so every raw
+  `wording` field is removed: each `signinLabels` field is now only `{shape}`
+  (`absent`, `empty`, `whitespace`, `text` for ordinary label wording, `other`)
+  beside `renderClass`. Structures v4/v5, or any field still carrying `wording`,
+  are refused. Caps, pins, stops and cleanup are unchanged; no account, price,
+  activation, worker or accessor change.
+
+**IHG site-session activation (developer-only, `hotel-ihg-activation-version` 3; v2 uses the account v13 header rule, v3 also its v14 rendered fallback).**
+`HOTEL_DEV_OBSERVATION=1 hotel dev prepare-recovery --source ihg --profile NAME --sign-in`
+(not combinable with `--inspect`, `--sign-out` or `--structure`). Live cap 4 showed
+a registered Gigya SDK identity matching the binding while the IHG header still
+offered its own Sign In (a hidden mobile sign-out only). SAP documents that an SDK
+session can need a user login action before the site's own session fires, so SDK
+identity alone does not prove an IHG site session. This separate module
+(`ihg-activation-*`; prepare v4 is unchanged) uses the prepare route's gate, both
+locks, binding proof and installation recheck, and one fresh owned inactive tab:
+
+1. The existing account reader proves the bound SDK identity on one settled pinned
+   document (pending keeps waiting within the initial budget; only a confirmed
+   signed-out answer is `not-sdk-authenticated`). The same document's header must
+   show Sign In and no sign-out (`sign-out-visible-before`, `sign-in-unavailable`).
+2. The existing `ihgAccountPage(href,'login')` injection runs once on that document
+   (a pinned refactor of the private `openIhgLogin`; existing callers unchanged).
+   `action` is `possible` from just before dispatch; a lost reply or throwing click
+   stays `possible`, only a valid reply makes it `none` or `clicked`.
+3. Read-only settling (8 s): a challenge is `challenge`; `form-shown` needs a
+   visible password on two reads of one document at least 1.5 s apart.
+4. Otherwise one navigation to the fresh IHG home and two same-document reads
+   1.5 s apart (SDK reads may stay pending up to 10 s each).
+   `site-session-confirmed` needs the bound SDK identity, a visible native
+   sign-out and no Sign In on both; anything else is `unverified`.
+
+The header reader repeats the account reader's exact Sign In/sign-out, password,
+refusal and challenge rules (no new selector) and returns booleans only. Nothing
+is clicked again, filled, submitted or signed out; no Keychain, binding, marker or
+anchor is touched. The run is bounded to 75 s plus cleanup. `unverified` is
+investigation evidence, not a proven human-only blocker. Since account v12 the
+reader reports this SDK-only state as `signed-out`/`ihg-sdk-site-inactive` with the
+identity kept in the extension; the diagnostic starts from that identity (or an
+`authenticated` read, which now already shows a visible sign-out) and its
+confirmation uses the same stricter reader.
+- **Modes.** `--inspect` never clicks and returns `control`, `menu` and
+  `hiddenReason`. `--sign-out` makes three ordered checks on the verified
+  document:
+  1. One `expand` injection. It never clicks a sign-out control. Only for
+     `hidden-only` with menu `one` does it click that expander, once. It then
+     reads, without clicking, for up to 2 s until exactly one control is visible.
+  2. The same document pin and the bound account, proved again with the existing
+     reader. A replaced document, a different account or a signed-out session
+     stops here; a new document is never adopted.
+  3. One `click` injection, which clicks only `one`, once, and never opens a
+     menu.
+
+  If no single control is available the result is `control-unavailable`, or
+  `expanded-control-unavailable` after an expansion. `signed-out` needs the
+  existing reader's confirmed signed-out read; otherwise it is
+  `sign-out-unconfirmed`. Nothing is retried.
+- **Action.** `action` covers only the sign-out control, never the expander. It
+  is `none`, then `possible` from just before the click injection until a valid
+  reply proves `clicked` or no click. Timeouts, cancellation, lost replies and
+  cleanup failure keep `possible` or `clicked`. Inspect mode is always `none`. A
+  thrown host or harness error carries no result and means unknown. After any
+  `--sign-out` outcome other than `signed-out` with `clicked`, run only
+  `--inspect` next; never repeat `--sign-out` after `possible` or `clicked`.
+- Every result is finite, the owned tab is always closed, and no text, URL or
+  identifier is returned.
+
+**Hilton recovery preparation (developer-only, `hotel-hilton-prepare-version` 1).**
+`HOTEL_DEV_OBSERVATION=1 hotel dev prepare-recovery --source hilton --profile NAME`
+with exactly one of `--inspect` or `--sign-out` prepares a real signed-out Hilton
+state for a saved-credential recovery test. It is a separate adapter: the IHG
+preparation, the global handshake (protocol 16) and the credential worker are
+unchanged. It never reads Keychain or runs recovery; the next ordinary search does.
+- **Ownership.** It holds the Hilton profile lock and uses only the bound account
+  proof. The extension opens one fresh owned inactive tab at the fixed Hilton
+  account home and always closes it; the binding must be unchanged afterwards.
+- **Verification.** The existing Hilton account reader must prove the bound
+  account between two equal document pins. A different account is
+  `identity-mismatch`; an already signed-out session is `signed-out-before`.
+- **The control.** One ISOLATED-world read classifies `a`, `button`,
+  `[role=button]` and `[role=link]` elements whose present names are all exactly
+  "Sign out"/"Log out" as `none`, `hidden-only`, `one`, `many` or `unsafe`
+  (conflicting names, aria-labelledby, form or disabled state, an anchor without a
+  credential-free `https://www.hilton.com` URL, a non-self target or `download`).
+  A menu counts only as a visible button with `aria-expanded="false"` whose single
+  `aria-controls` token names the container of the one hidden control; nothing
+  else is treated as a menu.
+- **Sign-out.** At most one `expand` click on that opener, then the same pin and
+  bound account again, then one click on the one visible control. After an
+  acknowledged click the logout navigation is observed read-only until the tab is
+  idle and stable (never interrupted); only then is the home page opened once, and
+  `signed-out` needs the reader's confirmed negative there. A missing or
+  unsettled outcome is `control-unavailable`, `expanded-control-unavailable` or
+  `sign-out-unconfirmed`. A lost click reply stays `possible`. Nothing is retried;
+  after anything but `signed-out` with `clicked`, run only `--inspect` next.
+- After a successful saved-credential recovery, ordinary commands print the
+  worker's single final category; only `hilton-success-password-accepted` says
+  saved credentials were used.
+
+**IHG recovery evidence (IHG account v11, worker `ordinary-extension-v2`).** An
+authenticated IHG recovery result requires `passwordSubmission` and `human`.
+Marriott results never carry them; Hilton's meaning is below.
+- **Submission.** The page dispatches at most once: Gigya `accounts.login` or one
+  native submit click. It reports `submitted` only for the site's acknowledgment:
+  callback `errorCode` 0, or the click returning. Any other outcome after
+  dispatch started is `submission-unknown`; every other page state proves no
+  dispatch started. The flow sets `passwordSubmission:'unknown'` after the pin
+  check, just before the injection. A valid reply sets `true`, keeps `'unknown'`,
+  or resets to `false` (no dispatch). A rejected, missing or wrong-document reply
+  stays `'unknown'`.
+- **After an unknown dispatch.** Only the existing bounded, read-only response
+  observation continues, and only while the run is neither cancelled nor out of
+  budget; nothing is filled or clicked again. Expiry, cancellation or no
+  observed effect is `password-effect-unknown`, and the guard stays armed.
+- **Human.** `human` becomes `completed` when the flow enters human completion.
+- **Success category.** After the same-host and independent proofs, both host
+  closures, state continuity and the guard clear, the worker emits exactly one
+  of:
+  - `ihg-success-human-completed` (`human:'completed'`);
+  - `ihg-success-password-verified` (`true`): an acknowledged password action
+    followed by fresh proofs, not independent proof that it caused the sign-in;
+  - `ihg-success-session-reused` (`false`);
+  - `ihg-success-unclassified` (`'unknown'`).
+
+  No failure emits one, and receipts without one are unclassified. The receipt
+  envelope stays v1.
+- **Retained guard.** A run refused by an earlier attempt's guard emits
+  `ihg-proof-suppressed-before-dispatch` before `password-effect-unknown`: no new
+  attempt was made.
+- **Compatibility.** The extension, harness and worker must be rebuilt together.
+  The exact account-version probe refuses a mismatched pair before any dispatch,
+  and the client and harness accept only worker `ordinary-extension-v2`.
+
+**Hilton recovery evidence (Hilton recovery v17, worker `ordinary-extension-v14`).**
+An authenticated Hilton recovery result requires the same two fields, with a
+stricter `true`.
+- **Submission.** `'unknown'` from the moment the single click injection may
+  start; only the page's pre-click `native-invalid` refusal proves no click and
+  resets it to `false`. No click at all is `false`. `true` only when the response
+  observer's final state is `accepted`: exactly one login POST to
+  `/en/auth2/api/guest/login/*/` answered 200 with `status:'CONTINUE'` and a
+  member-number shape, still unchanged when the result is returned. A submit event
+  (`submit-dispatched`) alone, a lost click reply, an unrecognized or unfinished
+  response, or any later conflicting observation stays `'unknown'`. Nothing is
+  filled or clicked again.
+- **Human.** `human` becomes `completed` when the flow enters human completion.
+  The worker requires it to match its own verification callback; a contradiction
+  is `failed` and keeps the guard.
+- **Success category.** After the in-tab proof, the clean host close, unchanged
+  state and the guard clear, the worker emits exactly one of:
+  - `hilton-success-human-completed` (`human:'completed'`);
+  - `hilton-success-password-accepted` (`true`): the site accepted this login
+    request and the fresh account proof matched;
+  - `hilton-success-session-reused` (`false`);
+  - `hilton-success-unclassified` (`'unknown'`).
+
+  No failure emits one, receipts without one are unclassified, and the receipt
+  envelope stays v1. These events are not failure steps.
+- **Compatibility.** The extension, harness and worker must be rebuilt together.
+  The exact Hilton recovery probe (also used by Hilton account commands) refuses a
+  mismatched pair before any dispatch, and the client and harness accept only
+  worker `ordinary-extension-v14`. The Keychain accessor is unchanged.
+
+**IHG registration flag.** Only an explicit `isRegistered:false` is
+`ihg-sdk-unregistered`. A missing or non-boolean flag is
+`site-changed`/`member-identity-invalid`, and an explicit `false` beside a visible
+sign-out control, before or after the read, is
+`pending`/`ihg-signin-signout-conflict`.
+
+**IHG site session (account v14, price v22).** A registered Gigya identity is an
+SDK session, not proof of an IHG site session: live activation showed a valid
+bound SDK identity while the site's own header still offered Sign In and the
+native Sign In opened a persistent password form. After a registered UID, the
+reader compares the site's own header controls before and after the SDK read.
+Since v13 those are only the site's native account anchors: a visible `<a>`
+inside a visible `header`/`[role="banner"]` carrying IHG's hook (`a.login-signout`
+or `a.login-signin`) with the existing exact public name. Live reads observed
+`a.logIn-link.logOut.login-signout` "Sign Out" when signed in and
+`a.logIn-link.login-signin` (role button, dialog popup) "Sign In" when signed out;
+v12's page-wide rule had counted an unrelated class-less Sign In outside the header
+as a conflict. Controls elsewhere (body, footer, dialogs), unhooked header links and
+leaf text are ignored; the password, refusal and challenge checks stay page-wide.
+The native Sign In click uses the same rule, so it can only open the hooked header
+anchor (with the existing form, disabled and target guards). Missing or renamed
+hooks are `pending`, never a session and never a credential trigger.
+
+v14 adds one rendered fallback, observed live after the controlled sign-out: the
+hooked header `a.login-signin` whose `aria-label` is exactly "Account Home" and
+whose rendered `innerText` (not its DOM text, which kept a stale duplicate and a
+hidden member name) is exactly the Sign In wording. It only corroborates the
+SDK's anonymous (403005) answer, before and after the read and with no header
+sign-out, giving `signed-out`/`ihg-sdk-unauthorized`; and it is a native entry for
+the login operation (strict anchors first). With a registered SDK identity it
+never yields `ihg-sdk-site-inactive`: alone it is `ihg-site-session-unverified`,
+beside a sign-out a conflict, and any change pending. Authentication still needs
+the stable native sign-out and no Sign In of either kind. Any other label,
+repeated or extra rendered text, unhooked or non-header anchor is not a negative.
+
+| Before and after the SDK read | Result |
+|---|---|
+| sign-out visible, no Sign In, no password | `authenticated` |
+| Sign In visible, no sign-out | `signed-out`/`ihg-sdk-site-inactive` |
+| both visible in either read | `pending`/`ihg-signin-signout-conflict` |
+| controls changed, or a password appeared | `pending`/`ihg-controls-changed` |
+| neither control visible | `pending`/`ihg-site-session-unverified` |
+
+No header disappearance, hidden control or account-menu guess counts as a
+session. `ihg-sdk-site-inactive` keeps the registered identity inside the
+extension only; the existing 1.5 s same-document confirmation also requires the
+same identity. Check, price, recovery and preflight compute its digest first: a
+different account is `identity-mismatch` before any Sign In or credential use.
+For the bound account the existing flows do the rest: one native Sign In, then a
+persistent password form is `signed-out`, which leads to the one ordinary Keychain
+submission. Final authentication anywhere needs the visible native sign-out on
+both reads; if a correct password leaves no visible sign-out the outcome stays
+pending or `password-effect-unknown` (suppression armed) for native structure
+inspection, never success.
+
+Gates: `ihgAccountVersion` 15 (check, recovery, preflight) and `ihgPriceVersion`
+24 (v12/v20 introduced the classification, v13/v21 the header-hook scope, v14/v22
+the rendered fallback, v15/v24 a stable fallback-only header with a registered SDK
+identity as SDK-only signed-out; v23 account-failure stages); developer activation is v3. The
+credential worker calls the host's credential-free `prepareIhgAccount`
+probe before it arms suppression, so a stale extension is refused with
+`extension-reload-required` and no dispatch. The worker manifest gains the
+additive `hotelIhgAccount: ihg-account-15`; the client and harness refuse an older
+worker with `IHG_WORKER_UPDATE_REQUIRED` before any Keychain read. The signed
+Keychain Accessor reads only `hotelHyattRecovery` from that manifest (4 KiB
+limit) and parses only worker status lines, so it is unchanged. Extension,
+harness and worker are rebuilt and installed together.
+
+**Local identity reading.** The user's request for authenticated selected-account
+verification already authorizes the extension to read and digest the account
+identifier locally, inside the owned tab. Raw identifiers, credentials and other
+secrets must never leave the device or appear in results, logs or diagnostics;
+only salted digests and finite evidence do. The exact account field used for proof
+is agreed after the static evidence.
+
+Recognition, per field:
+- Labels use exact canonical phrases from visible `innerText`, with a
+  `textContent` fallback.
+- Otherwise a label may match the canonical phrase as a prefix at an explicit
+  word boundary.
+- Otherwise the input's exact accessible name (`aria-label` or
+  `aria-labelledby`) can match.
+- Type constraints apply, and all three fields must share one form.
+- Distinct controls found by different strategies are a refusal.
+- Autocomplete, name, id, placeholder or position are never used to match.
+
+The submit control must be a submit-type `<button>` (the default type counts) or
+`<input type=submit>` named "Sign In". From protocol v4, `ready` is structural:
+the form is safe to fill, and a disabled submit is reported but allowed,
+because the site may enable it only after input.
+
+After the fill, the page waits at most 2 s, checking every 100 ms. Each check
+needs no notice, the same three controls, button and form, and the written
+values. The single native click happens only once the site itself has enabled
+the button. The code never enables the button, sends no extra events, and uses
+no other submit path. A submit that never enables returns `submit-unavailable`
+(no click, values cleared). Bootstrap records it as `unknown-page`, phase
+`submission`, stage `submit-still-disabled`. The suppression marker is
+unchanged. The probe returns only finite per-field
+strategy evidence, submit evidence, form booleans and the `ready` flag. No fill
+or submit is reachable from it, and it reads no Keychain and writes no binding
+or marker.
+
+After the single submission the extension observes its owned tab passively,
+without navigating or reading page content. A pending, loading or changing
+document keeps the tab open, and a committed non-Hyatt origin fails closed. Only
+the same committed `https://www.hyatt.com` document seen on two consecutive polls
+returns `submitted`. That is lifecycle evidence that closing the tab will not
+abort a navigation, not proof that login completed; the worker's separate fresh
+attach remains mandatory. No stable departure within the response budget is
+`password-effect-unknown`. The worker reserves 20 seconds for that fresh attach
+and gives it only the time actually remaining before its fixed deadline; if
+overhead consumed the reserve it fails bounded with `hotel-budget-insufficient`.
+
+The bootstrap worker first opens a fresh owned account-check tab with a fresh salt. An
+authenticated session establishes the binding without reading or submitting a
+credential. Only a positive signed-out result may arm an unbound, transport-scoped
+suppression marker and submit the enrolled three-field Hyatt credential once on
+the fixed traditional sign-in route. Credential fields never supply account
+identity. A second fresh owned account-check tab must independently return the
+salted account proof. The worker may publish the first binding only after both
+hosts close cleanly and the route, transport settings, connection and absence of a
+prior binding are revalidated while both locks remain held.
+
+Unknown password effect retains the unbound suppression marker. That marker also
+blocks a later bound recovery on the same transport so a manual sign-in followed
+by attachment cannot cause a second password submission. A verified account check
+or explicit recovery reauthorization may clear the matching marker. Challenges,
+credential rejection, access denial, cleanup failure and continuity changes are
+terminal for the automatic attempt; human login remains the last fallback.
+
+### Hilton recovery v12 submit guard
+
+Hilton recovery negotiates `hotel-hilton-recovery-version` 12 with a
+credential-free probe before any credential dispatch. The global hello is
+unchanged. The worker manifest declares `hotelHiltonRecovery`
+`ordinary-extension-v13` (since recovery version 16); older workers or
+extensions are refused before credentials move.
+
+**Submit readiness evidence (Hilton recovery v16).**
+- **Source of the reason.** The read-only `check` mode of the same
+  `hiltonRecoverySubmit` function that performs the click names the first failed
+  click precondition, in the click's own order:
+  - `route`, `form-count`, `form-target`;
+  - `control-count`, `control-form`, `control-disabled`;
+  - `button-target`, `own-override`, `prototype`;
+  - `empty-value`, `native-invalid`, `handler-pending`, `exception`.
+
+  `submit` mode returns exactly what it returned before. No values, validity
+  messages, handler names or attributes are read out.
+- **Flow.** Only `handler-pending` keeps polling within the unchanged 2 s budget;
+  every other reason stops at once, as before. A row for another document is
+  `document-mismatch`, and the budget ending is `deadline`.
+- **Result.** A never-ready check still clears the password and returns
+  `password-submit-not-ready`. In phase `submission` only, it carries
+  `readiness:{first,last,checks}`, where `checks` is `0`, `1`, `2-4`, `5-9` or
+  `10+`.
+- **Worker and harness.** The worker records `hilton-submit-first-<reason>`,
+  `hilton-submit-last-<reason>` and `hilton-submit-checks-<bucket>`, and the
+  harness step includes them.
+- **Unchanged:** suppression (the field was filled, so the attempt stays
+  suppressed), the guard, the click limit and authorization.
+
+Version 13 changes only the Hilton page reader's second login-state read, made
+after the SDK's existing guest promise resolves. It now uses the same rule as the
+first read:
+- a missing method or a non-boolean result is pending;
+- `false` is signed out only with visible sign-in evidence (a password input or an
+  exact "Sign In" control).
+
+Authentication still requires `true`, the same client, the same guest promise and
+a valid member number. The probe version gates credential dispatch on the updated
+reader. The worker manifest string is unchanged; a stale worker bundle fails the
+probe before anything is armed.
+- **Readiness:** after the fill and before the single click, MAIN-world readiness
+  polls for up to 2 s. It needs the same exact filled form with the page's React
+  `onSubmit` attached. If it never becomes ready, there is no click, the fields
+  are cleared, and the status is `password-submit-not-ready` (suppressed).
+- **Scoped guard:** the click runs with a window-capture `submit` guard scoped to
+  the exact form. It cancels only the browser's native form submission, so page
+  handlers still run, and is removed in `finally`. It is not absolute: an earlier
+  window-capture listener that stops immediate propagation, or page code calling
+  `form.submit()`, bypasses it.
+- **Neutral result:** the guard's own cancellation never counts as handled. The
+  result is the neutral `submit-dispatched`, plus a value-free count of window
+  `error` events during the click.
+- **Field lifetime:** only `native-invalid` is decided before the click and clears
+  immediately. Every other answer, including `submit-not-reached`, `unknown-page`
+  and a rejected or timed-out injection, may follow a click whose handler sent a
+  request. These keep the fields through the same bounded response observation,
+  then go to the fresh account proof, with no retry and no deadline extension.
+  Without a stronger terminal answer or proof, the effect stays unknown. Every
+  exit clears or closes the tab.
+- **Suppression timing:** the worker arms suppression after the credential-free
+  probe and before the credential leaves the worker. The marker is cleared only
+  when all four hold: the exact expected proof, a clean host close, an unchanged
+  connection and binding, and a successful clear. Only then are success events
+  emitted.
+- **Time budget:** `automaticTimeoutMs` is computed after the probe. The host
+  caches a successful probe on the live socket and drops it on disconnect. A
+  re-probe after a reconnect subtracts its elapsed time from the request
+  (minimum 1 s) before sending.
+- **Evidence priority:** a login request seen by the existing observer outranks a
+  handler error. With no request and an error, the status is
+  `password-submit-handler-error` (suppressed). Only the existing fresh
+  final-account identity proof returns `authenticated`.
+
 ### Current gap and acceptance
 
 S2-R1 below connects Alaska search to automatic renewal/Keychain recovery and
@@ -267,7 +1604,7 @@ signing. No system trust-root changes are required by this design. Actual access
 across rebuilds still requires an acceptance test. Local session IDs and raw review
 outputs are retained in the development session record outside Git.
 
-The implementation is in packages/credential-helper, packages/credential-worker,
+The implementation is in packages/credential-accessor, packages/credential-worker,
 and packages/flight-harness/src/credential-helper.ts. auth login first reuses the
 saved session and tries login-page renewal. Only positive signed-out evidence
 allows recovery. The installed helper uses a fixed Alaska URL, pinned origins,
@@ -4296,3 +5633,375 @@ capability tests; then deploy without rebuilding the signed credential helper an
 repeat a fresh subagent's real ordinary search. Fixtures are not live acceptance.
 If the hidden control is absent live, keep the refusal and use its finite diagnostic
 to choose the next fix. This change does not claim reliable multi-source completion.
+
+### H-Hyatt-R1 — ordinary Chrome account binding and Keychain recovery (2026-09-24)
+
+Hyatt uses a source/profile-owned device binding that points to an explicitly
+selected Hotels extension connection. The binding stores only a fresh salt, the
+salted digest of the verified member identity, transport source/profile, extension
+ID and establishment time. Raw member identifiers, cookies and credentials never
+enter repository files, connection state, logs or protocol results.
+
+The Keychain record has exactly three provider fields: membership number or
+username, last name and password. Recovery first performs a credential-free account
+check in a new inactive owned tab. Only an exact signed-out result for the bound
+proof permits one credential delivery to Hyatt's fixed traditional sign-in page.
+Durable replay suppression is written before dispatch. Same-tab login evidence is
+provisional; final success requires a separate fresh account-check command, the
+same salted proof, unchanged route/binding/connection, confirmed owned-tab cleanup
+and clean host shutdown. A verified existing session returns before credentials
+cross the worker boundary.
+
+`auth setup` attaches a first-time account or checks an existing binding. `auth
+login` opens the fixed traditional password route without reading Keychain; after
+human sign-in, `auth check` verifies an existing binding and clears matching stale
+suppression, while `auth attach` is only for a first-time profile. Automatic
+recovery remains suppressed after an uncertain saved-password attempt until an
+independent successful check or explicit `auth reauthorize`. The implementation
+and offline tests do not establish installed live acceptance.
+
+### H-Marriott-R6 — response exit and fresh-proof evidence (shared Marriott capability v6)
+
+Diagnostics only; every result, branch, marker and budget is unchanged.
+- **Response observation.** Phase `response` is the extension's observation
+  loop. It runs after the one credential click, and also for a manual or
+  challenge observation, so it does not by itself mean a password was submitted.
+  When that loop ends `password-effect-unknown`, the result names how it stopped
+  with one fixed `marriott-response-*` stage. Each stage comes only from the
+  URL and document checks the loop already makes:
+  - `pending`: no committed URL;
+  - `origin`: another origin;
+  - `path`: another Marriott URL;
+  - `document`: a different or not-ready document;
+  - `pin-error`: the pin threw;
+  - `page-unknown`: the page read returned unknown;
+  - `deadline`: the loop's time ran out.
+
+  The stage is valid only for that status and phase, and only for a Marriott
+  scope. The worker records it as an event.
+- **Fresh proof.** After dispatch, the worker records the validated fresh
+  proof's fixed outcome and stage
+  (`marriott-proof-fresh-outcome-<outcome>`, `marriott-proof-fresh-stage-<stage>`)
+  for every non-authenticated proof. The existing signed-out, branch and
+  unknown-effect events and the existing results follow unchanged.
+- **Gates.** The extension reports Marriott account-proof version 6. The worker
+  requires it in the existing probe before its first proof, so before any
+  credential dispatch. The worker manifest declares `hotelMarriottRecovery`
+  `ordinary-extension-v2`, and the credential client and harness refuse older
+  values.
+- **In-flight sign-in window (capability v7).** A live attempt ended
+  `marriott-response-page-unknown`: the post-click read of the same pinned login
+  document was unknown, and the owned tab then closed. While the site processes a
+  sign-in, a disabled form or a spinner can read as unknown.
+  - **The change.** After the one credential click only, an unknown read of that
+    same pinned document is re-read read-only every 350 ms for one window: at
+    most 8 s from the first unknown, ending at least 1 s before the flow's own
+    deadline.
+  - **Unchanged:** challenge, rejection and denial stay terminal; any pin change
+    still returns its stage immediately; an unknown that persists ends with the
+    same `marriott-response-page-unknown`; manual and challenge observation
+    return an unknown at once, as before.
+  - **Never:** a refill, a second click or any other read. This removes a
+    premature close; it is not a claimed root cause or a success signal, and only
+    the independent fresh proof can authenticate.
+  - **Gates:** the extension reports version 7, and the worker manifest declares
+    `ordinary-extension-v3`.
+
+### H-Marriott-R8 — unavailable account-proof detail (shared Marriott capability v8)
+
+Diagnostics only; every outcome, request option, read order and budget is
+unchanged. An `unavailable` account proof (reported as `SESSION_UNKNOWN`, step
+`marriott-account-complete`) did not say which read failed or why.
+- **Page.** The page reader's `unavailable` answer now carries
+  `failure:{read,failure}`.
+  - `read` is the fixed read in progress: `session-1`, `identity`, `session-2`,
+    or `digest` after the reads.
+  - `failure` names the existing check that failed: `pin`, `response-url`,
+    `http-4xx`, `http-5xx`, `http-other`, `mime`, `body-absent`,
+    `declared-length`, `oversize`, `body-empty`, `json`, `shape`,
+    `fetch-timeout`, `fetch-failed`, `authenticated-field`, `exception`, and
+    the identity checks `consumer-id`, `consumer-conflict`, `consumer-changed`,
+    `identity-status` and `mem-state-unauthenticated`. `member-number` remains
+    valid for older receipts but is no longer produced.
+  - No value, URL, header, identifier or body is carried. 401/403/429 and the
+    budget timeout keep their existing outcomes.
+- **Read shape (capability v9).** The page detail also carries
+  `shape:{session1,identityStatus,session2}`, built only from bodies already
+  read before the failure. A read that was not reached, or was not JSON, is
+  `unobserved`; no request is added for it.
+  - **Session reads.** Each session read classifies the site's own session-data
+    paths: `cacheData.data.consumerID` and `data.consumerID` as `absent`,
+    `null`, `empty`, `string` (1–64 characters, no control characters),
+    `number` or `other`; and `cacheData.data.AriesCommon.memState` and
+    `data.AriesCommon.memState` as `authenticated`, `remembered`,
+    `unauthenticated` (the site's own values), `other` or `absent`.
+  - **Identity read.** `status` is `success` (case-insensitive), `other` or
+    `absent`.
+  - **Never carried:** values, key names or lengths.
+  - **Surfacing:** the harness step appends
+    `s1-cc-<c>-dc-<c>-cm-<m>-dm-<m>-st-<s>-s2-…`, and the worker records
+    `marriott-proof-shape-*` events. Candidate acceptance is unchanged.
+- **Proof result.** It gains `unavailable:{proofRead,read,failure}` (with
+  `proofRead` `first-read` or `second-read`), non-null only on an `unavailable`
+  outcome. Like `branch`, it is diagnostic only.
+- **Harness.** The `SESSION_UNKNOWN` step becomes
+  `marriott-account-unavailable-<proofRead>-<read>-<failure>`. Without a detail
+  the step stays `marriott-account-<stage>`.
+- **Worker.** For the initial or fresh proof it records
+  `marriott-proof-unavailable-proof-*`, `marriott-proof-unavailable-read-*` and
+  `marriott-proof-unavailable-failure-*`. Results and the marker are unchanged.
+- **Gates.** The extension reports version 10, and the worker manifest declares
+  `ordinary-extension-v6`.
+
+**Marriott account identity (capability v10).** The account proof uses the
+site's own customer identifier, as its public application does: session
+`consumerID` (used for its customer queries), the top-level session
+`authenticated` flag, and userDetails `status` (its signed-in check).
+`userDetails.memberNumber` is not used: it can come from a remembered browser.
+- **Same requests.** The fixed GETs are unchanged and in the same order:
+  session, userDetails, session.
+- **Each session read:**
+  - `authenticated` must be `true`; `false` is signed-out, as before;
+  - an explicit memState `unauthenticated` on either path is a contradiction
+    (`mem-state-unauthenticated`). `authenticated`, `remembered` and other values
+    are not gates;
+  - the identifier is `data.consumerID`, or `cacheData.data.consumerID` only when
+    the first is absent. Any present path must be a 1–64 character string with
+    no control characters, never coerced or trimmed (`consumer-id`). Two
+    present paths must be equal (`consumer-conflict`).
+- **Across reads.** The identifier must be identical in both session reads
+  (`consumer-changed`), and userDetails `status` must be `success`
+  (case-insensitive; `identity-status`).
+- **The candidate** is SHA-256(salt + NUL + consumerID). The existing rule
+  requiring two equal proof reads still applies, and the identifier never leaves
+  the page.
+
+### H-Marriott-R4 — structural readiness with a bounded wait for the site's submit (v4)
+
+A credential-free probe of the live page found a valid blank sign-in form whose
+"Sign In" button was disabled until filled, which v3 refused before the fill.
+Since v4:
+- **Readiness is structural.** `inspect` is `ready` when it finds a trusted route,
+  no notice, and exactly one visible form with one text username, one password
+  and one exact "Sign In" submit. Both fields must be editable (not disabled,
+  read-only or `:disabled`) and the action and target must be same-origin and own.
+- **Fill.** It fills the username, then the password.
+- **Re-checks.** After each write, and on every poll of a wait of at most 1500 ms,
+  the page re-resolves the unique form and controls from scratch. It compares them
+  with the captured nodes and checks:
+  - the captured document;
+  - notices;
+  - field editability;
+  - every action and target against the current base URI;
+  - both values.
+- **Deadline before readiness.** The deadline is checked before button readiness
+  on every poll and once more before the single click. The click needs
+  `!:disabled` and `aria-disabled !== "true"` on the same button. Nothing forces
+  the button enabled, and no submit or Enter event is dispatched.
+- **If the button never enables,** there is no click, the written fields are
+  cleared, and the result is `password-submit-not-ready` in phase `submission`.
+- **Fixed effective endpoint.** At the start the page captures the effective
+  submission action and target:
+  - action: the button `formaction` if present, otherwise the form `action`
+    (empty means the document URL), resolved against the current base URI;
+  - target: button `formtarget`, then form `target`, then an inherited
+    `<base target>`.
+
+  The action must be same-origin and the target must be self. Both must stay
+  exactly equal throughout, so a same-origin change to the endpoint or a new
+  inherited target stops the submission. The values are never returned or logged.
+- **Caller expiry.** `fill-submit` carries one absolute expiry,
+  `min(flow end − 500 ms, dispatch + 3500 ms)`. The flow refuses
+  deterministically with `budget-insufficient` / `submission` before dispatch if
+  less than 1000 ms would remain.
+  - The page rejects a missing, invalid, past or implausibly distant expiry before
+    any write.
+  - It checks the expiry before and after each write, bounds the readiness wait
+    to `min(1500 ms, expiry)`, and re-checks after the final structural read
+    immediately before the click.
+  - The flow stops waiting shortly after the expiry.
+  - This prevents any late click after a known timeout. It does not claim to
+    handle arbitrary external cancellation of an already running script.
+- The credential object is always scrubbed.
+- The read-only shape diagnostic still reports `submitDisabled`; its reason
+  describes the current form shape, not a refusal to fill.
+- Credential recovery is gated by the worker's fresh account proof, which
+  negotiates the shared Marriott capability version 4 before arming or dispatch.
+
+### H-Marriott-R3 — finite sign-in form diagnostics (shared Marriott capability v3)
+
+A Marriott recovery whose initial read-only `inspect` refuses the sign-in form
+stops before any fill. It now runs one read-only `marriottRecoveryShape` read
+and reports `phase:'form'` with one fixed stage, `marriott-form-<reason>`, which
+the worker records as an event. The reason is the first failing check in
+`inspect`'s order:
+- `untrusted`, `notice`, `forms-none`, `forms-many`
+- `username-count` (`input[type=text]`), `password-count`, `submit-count`
+  (exact "Sign In")
+- `detached`, `field-disabled`, `submit-disabled`, `action-foreign`,
+  `target-foreign`, `read-failed`
+
+The developer command `HOTEL_DEV_OBSERVATION=1 hotel dev marriott-form-probe
+--source marriott --profile NAME` returns the full value-free shape. It runs under
+the Marriott target and transport locks, as the credential-free recovery operation
+`probe-form` over the existing transport. The shape gives counts for visible forms,
+text, email and other username inputs, passwords, submits and "Sign In" submits,
+plus disabled, action and target booleans.
+- `probe-form` has no credential field; its validator refuses one, and
+  `recoverMarriott` refuses the probe.
+- Probe results are accepted only for a probe scope, and form stages only on the
+  form phase.
+- The host requires the Marriott account-proof version 3 probe first, so older
+  extensions and workers are refused before dispatch.
+- Nothing is filled, clicked, stored or cleared, and no input value, URL or text
+  is returned.
+
+### H-Marriott-R2 — budgeted account proof (proof protocol v2)
+
+The host turns the caller's timeout into an explicit command budget. The time
+spent on version negotiation and installation probes counts against that timeout.
+`budgetMs` = remaining caller time − 1500 ms, clamped to 15000–68500. Less than
+16500 ms remaining is refused before dispatch, and the host timer equals the
+remaining time. The extension reserves cleanup inside the budget
+(clamp(budget/7, 4–10 s)), so its flow deadline is budget − cleanup. Each of the
+two equal identity reads, 3 s apart, gets an equal share of what remains after
+setup. A closing-pin reserve of 1.5–6.5 s, proportional to the window, is withheld
+from the page. The page bounds every fetch by its budget and reports `timeout`
+when that budget is exhausted. No proof is returned once the flow deadline has
+passed. The recovery worker keeps its 22 s proof allocation and checks the
+minimum before each proof (`hotel-budget-insufficient`); suppression handling is
+unchanged. The sign-in page clears only fields it wrote, so inspect and refused
+fills leave page values untouched.
+
+### H-Marriott-R1 — session-first ordinary Chrome bootstrap (2026-09-24)
+
+An unbound Marriott profile first proves the selected ordinary-Chrome session in
+an inactive owned tab. A positive authenticated proof establishes the immutable
+source/profile binding only after tab and host cleanup. Only a positive signed-out
+proof may reach Keychain status, enrollment and credential recovery.
+
+The Marriott recovery worker reuses the selected Hotels extension; it does not
+launch or copy a managed browser profile. Before credential delivery it writes a
+device-local bootstrap suppression record bound to the exact route, transport,
+extension and proof salt. Bound recovery reuses the binding salt and accepts the
+fresh session only when its identity digest matches the immutable binding. The
+worker honors both bootstrap and account-level suppression records, and a later
+independent exact account check clears them together. The fixed sign-in form is submitted at most once. Form
+navigation and same-tab state are never authentication proof: a separate Marriott
+account-proof operation must return the salted member digest, all owned tabs and
+the host must close, and route/connection state must remain unchanged before the
+binding is written; a bound account is never replaced. Any unknown password effect retains suppression. Credential
+unavailability or a conclusive pre-submit refusal may use one tool-owned human tab;
+suppression forbids that fallback after an uncertain submit. Offline tests cover
+these invariants; installed Keychain and live Marriott acceptance remain pending.
+
+### H-IHG-R1 — credential-free saved-session bootstrap (2026-09-24)
+
+An ordinary IHG account check begins on the fixed home route in one inactive owned
+tab. When that pinned document gives positive signed-out evidence, the check may
+invoke IHG's observed login control exactly once in the same tab. This is a
+site-directed session restoration attempt: it does not read Keychain, deliver a
+credential, show the tab, or request human action. Authentication on the login
+route is provisional; the check returns home once and accepts only the expected
+bound identity from a fresh pinned document. A stable login form returns signed
+out, identity drift is rejected, and every other state remains closed under the
+existing finite deadline.
+
+The developer request-contract flow applies the same rule only to its initial
+proof. Its final proof always follows the existing direct home re-proof and never
+retries restoration. Production hotel search remains inactive and silent; this
+bootstrap adds no activation, focus, credential fallback, or visual search path.
+
+### H-IHG-R3 — read-only ownership inspection
+
+`HOTEL_DEV_OBSERVATION=1 hotel dev ihg-ownership-probe --source ihg --profile NAME`
+classifies the extension's durable IHG ownership record as saved-credential
+recovery sees it. Recovery doesn't use the stale-anchor opt-in, so this view
+differs from `auth check`.
+
+**Inputs and locks**
+- It holds the Hilton transport and IHG target locks.
+- It reads only the existing binding, and uses its proof only to match the
+  record's context.
+- It never reads Keychain and never writes a binding, suppression marker or
+  outcome.
+
+**Transport**
+- The request is `{source:'ihg', profile, action:'inspect-ownership', expected}`.
+- It has no credential field and uses the existing command transport.
+- The IHG account version probe (8) refuses older extensions before dispatch.
+- Results are accepted only for this request; ordinary account requests and
+  results refuse this variant.
+
+**In the extension**
+- It reads only local and session storage, and checks recorded tab IDs with
+  `tabs.get` for existence.
+- It writes no storage, opens, closes or navigates no tab, and never retains
+  ownership.
+- Only the exact "no such tab" error counts as absent; any other lookup error is
+  `probe-error`.
+- Both stores are re-read after the probes; any change gives
+  `changed-during-read`.
+
+**Results.** One fixed class, with no IDs, URLs, salts, digests or generations:
+
+| Group | Classes |
+|---|---|
+| No usable record | `none`, `context-mismatch`, `record-invalid`, `generation-invalid`, `storage-unavailable` |
+| Current generation | `current-v1`, `current-v2-root-live`, `current-v2-root-absent` |
+| Overflow | `overflow-current`, `overflow-stale` |
+| Stale generation | `stale-v2-live`, `stale-v2-absent`, `stale-v1-live`, `stale-v1-absent` |
+| Errors | `probe-error`, `changed-during-read` |
+
+`stale-v2-live` is a stale v2 anchor whose recorded tab still exists.
+
+**Recovery beside a stale anchor (IHG account version 9).** Saved-credential
+recovery opens its owned account tab exactly as `auth check` does beside a stale
+v2 anchor: one fresh tab, while the old record, generation and tabs are never
+adopted, closed, navigated or rewritten. The stored record and generation must
+stay exactly as first observed, checked at three points:
+- immediately before the credential is dispatched (otherwise nothing is filled);
+- when any proof is accepted, including after human completion;
+- after cleanup, within the same cleanup allowance.
+
+Any change ends as `site-changed` with stage `ihg-anchor-stale-changed` in the
+final-account phase, never as success. Stale v1 records, overflow, invalid storage
+and a context mismatch are still refused at opening, with their stage in the
+initial-account phase. Suppression rules are unchanged.
+
+**Credential-free preflight.**
+`HOTEL_DEV_OBSERVATION=1 hotel dev ihg-ownership-probe --source ihg --profile NAME --target recovery-preflight`
+runs recovery's own opening helper and initial account read, under the same locks
+and version gate, with the selected identity verified against the binding. It then
+runs the same continuity checks and the cleanup. It never reads Keychain, never
+navigates to or clicks login, never shows a tab and writes no marker. It returns
+only `{status:'preflight', outcome, stage?}`:
+- outcomes: `authenticated`, `signed-out`, `identity-mismatch`, `challenge`,
+  `access-denied`, `site-changed`, `permission-required`, `browser-required`,
+  `cancelled`, `timeout`, `network-error`, `cleanup-failed`;
+- no proof or digest.
+
+Its cleanup is the same as recovery's.
+
+### H-IHG-R2 — checks beside a stale-generation session anchor (ihg account v7)
+
+A Hotels extension reload clears `storage.session`, so a durable v2 session
+anchor from before the reload no longer matches the ownership generation, while
+its tab is normally still open. A browser restart looks the same, and a live
+recorded ID may then belong to an unrelated user tab. Recorded IDs are therefore
+only probed for existence: they are never adopted, closed, navigated or read.
+
+The ordinary `auth check` and authenticated IHG price search opt in to an
+ephemeral mode. For a valid, matching, non-overflow v2 anchor with at least one
+live recorded ID, they prove the account in one fresh owned inactive tab, write
+no new anchor or generation, and close only that tab. The stored record and the
+observed generation are re-validated before a proof is returned (account check:
+before the authenticated result; price search: after the initial and the final
+account proofs). Any change ends as `site-changed` / `ihg-anchor-stale-changed`.
+Normal anchoring resumes once every recorded ID is confirmed absent.
+
+Password recovery, manual sign-in and v1 human-handoff records stay fail-closed.
+Stale-generation failures now carry finite stages: `ihg-anchor-stale-live`,
+`ihg-handoff-stale-live`, `ihg-ownership-stale-probe-error`,
+`ihg-ownership-stale-changed`, `ihg-ownership-generation-invalid` and
+`ihg-anchor-overflow-stale`. No IDs, URLs or record values are recorded.

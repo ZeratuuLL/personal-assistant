@@ -1,7 +1,7 @@
 import {profiles,type ProfileStore} from '../profile.js';
 import {readAccountConnection,readAccountProofs,accountHostOptions,type AccountConnection} from '../browser-transport.js';
 import {coordinateRoutes,routePolicy,type Route,type AccountSource,type FixedRouteCandidate} from '../provider-routes.js';
-import {recoverRoutedCredentials} from '../credential-helper.js';
+import {recoverRoutedCredentials} from '../credential-accessor.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
 import {validAccountCheck} from '../../../browser-extension/src/account-protocol.js';
 import {accountRouteFailure,classifyRouteError} from '../route-errors.js';
@@ -61,7 +61,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       if(initial.status!=='authenticated'){
        const failure=accountRouteFailure(initial);
        // A known signed-out/wrong account can enter deliberate manual login.
-       // A trusted proof conflict or unknown page failure cannot authorize it.
+       // A trusted proof conflict or unknown page failure cannot migrate it.
        if(!manual||failure.failure.eligibility!=='credentials')throw failure;
       }
       if(manual){

@@ -246,9 +246,13 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
    // their amounts without inferring stay scope or completeness from a sum.
    const charges=num(totals.totalServiceCharges)?totals.totalServiceCharges:null,taxes=num(totals.totalTaxes)?totals.totalTaxes:null;
    const fees='unverified' as const; // Native fee-period frequency is not selected; never infer its scope.
+   // Only an explicit true on every selected rate plan proves service charges are
+   // inside the quoted amount. False/absent/mixed proves neither inclusion nor
+   // exclusion (the flag describes the rate), and amount arithmetic proves neither.
+   const serviceChargesIncluded=matched.length>0&&matched.every(r=>r.ratePlan.serviceChargesAndTaxesIncluded===true);
    const rooms:HiltonNativePriceQuote['rooms']=[];
    for(let i=0;i<selected.length;i++){const s=selected[i]!,r=matched[i]!,roomTypeName=publicText(r.roomType.roomTypeName,180),ratePlanName=publicText(r.ratePlan.ratePlanName,180);if(!roomTypeName||!ratePlanName)return reject('room-name');rooms.push({roomTypeCode:s.roomTypeCode,ratePlanCode:s.ratePlanCode,roomTypeName,ratePlanName,adults:s.adults,childAges:[...s.childAges]});}
-   return {payment:cash?'cash':strategy==='points'?'points':'cash_points',strategy,ctyhocn:input.ctyhocn,checkIn:input.checkIn,checkOut:input.checkOut,occupancy:input.occupancy.map(r=>({adults:r.adults,childAges:[...r.childAges]})),scope:'all_rooms_stay',rooms,cash:{currency:input.currency,totalMinor:totals.totalAmountAfterTaxInMinorUnits,totalMajor:totals.totalAmountAfterTaxInMinorUnits/10**exponent,currencyExponent:exponent,taxes,serviceCharges:charges,mandatoryFees:fees,serviceChargeDetails:details},points:totals.totalCostPoints,cancellation:{refundable:ref,descriptions},...strategy==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const,roomAllocations:selected.map(s=>s.allocation)}}:{}};
+   return {payment:cash?'cash':strategy==='points'?'points':'cash_points',strategy,ctyhocn:input.ctyhocn,checkIn:input.checkIn,checkOut:input.checkOut,occupancy:input.occupancy.map(r=>({adults:r.adults,childAges:[...r.childAges]})),scope:'all_rooms_stay',rooms,cash:{currency:input.currency,totalMinor:totals.totalAmountAfterTaxInMinorUnits,totalMajor:totals.totalAmountAfterTaxInMinorUnits/10**exponent,currencyExponent:exponent,taxes,serviceCharges:charges,mandatoryFees:fees,serviceChargeDetails:details,...serviceChargesIncluded?{serviceChargesIncluded:'included' as const}:{}},points:totals.totalCostPoints,cancellation:{refundable:ref,descriptions},...strategy==='cash_points'?{mixed:{mechanism:'hilton-points-and-money' as const,splitCoverage:'one-of-multiple' as const,roomAllocations:selected.map(s=>s.allocation)}}:{}};
   };
   // Native payment modules6253/61612 orient the current redemption row and its
   // linked cash counterpart. Increment arrays always belong to the nested row.
@@ -346,32 +350,63 @@ export async function hiltonNativePrices(input:HiltonNativePriceInput):Promise<H
     return null; // Caller must stop every later strategy and property.
    }
   };
-  const run=async(strategy:HiltonNativePriceStrategy):Promise<{selected:Selection[];hotel:Record<string,any>}|null>=>{
+  // One-room searches may try up to this many distinct occupancy-fit room types,
+  // in native response order, when an earlier type has no candidate for the
+  // strategy. Multi-room searches keep the first fit type for each room.
+  const roomTypeAttempts=3;
+  // One-room cash strategies keep their availability and room-rate responses so a
+  // later candidate is chosen without re-reading them. `tried` holds room/rate
+  // keys whose final payment guarantee already rejected an unknown candidate.
+  type Memo={shop?:Record<string,any>;rates:Map<string,Record<string,any>>;tried:Set<string>};
+  const candidateKey=(roomTypeCode:string,ratePlanCode:string)=>JSON.stringify([roomTypeCode,ratePlanCode]);
+  const maxCashPaymentAttempts=3;
+  // `exhausted` means every fit room type in the native response was examined.
+  const run=async(strategy:HiltonNativePriceStrategy,memo?:Memo):Promise<{selected:Selection[];hotel:Record<string,any>}|{exhausted:boolean}>=>{
    const award=strategy==='points',selected:Selection[]=[];
    for(let room=0;room<input.occupancy.length;room++){
-    phase='shop-availability';const base=variables(room,selected,award),availability=await request(shopQuery,'getShopAvail',{...base,currentlySelectedRoomTypeCode:null,currentlySelectedRatePlanCode:null,roomTypeSortInput:[]});
+    const base=variables(room,selected,award);let availability=memo?.shop;
+    if(!availability){phase='shop-availability';availability=await request(shopQuery,'getShopAvail',{...base,currentlySelectedRoomTypeCode:null,currentlySelectedRatePlanCode:null,roomTypeSortInput:[]});if(memo)memo.shop=availability;}
     const available=obj(availability.shopAvail);if(!available||available.currencyCode!==input.currency||!Array.isArray(available!.roomTypes))fail('query-unverified');
-    if(available!.roomTypes.length===0)return null;
-    const chosen=available!.roomTypes.find((v:unknown)=>{const r=obj(v);return r&&code(r.roomTypeCode)&&publicText(r.roomTypeName,180)&&int(r.roomOccupancy,input.occupancy[room]!.adults);});
-    if(!chosen)return null;
-    phase='room-rates';const hotel=await request(roomQuery,'getRoomRates',{...base,selectedRoomTypeCode:chosen.roomTypeCode,ratePlanDescEnhance:true});
-    const avail=obj(hotel.shopAvail);if(!avail||avail.currencyCode!==input.currency||!Array.isArray(avail!.roomTypes)||avail!.roomTypes.length!==1||obj(avail!.roomTypes[0])?.roomTypeCode!==chosen.roomTypeCode)fail('query-unverified');
-    const r=obj(avail!.roomTypes[0])!,rates=award?r.redemptionRoomRates:r.roomOnlyRates;
-    if(!Array.isArray(rates))fail('query-unverified');
-    let candidates:Record<string,any>[]=[];
-    for(const value of rates){const rate=obj(value);if(!rate)continue;if(award){if(int(rate.totalCostPoints,1))candidates.push(rate);}else{if(retail(rate))candidates.push(rate);const child=obj(rate.hhonorsDiscountRate);if(child&&retail(child))candidates.push(child);}}
-    candidates=candidates.filter(rate=>code(rate.ratePlanCode)&&rate.roomTypeCode===chosen.roomTypeCode&&publicText(rate.ratePlan?.ratePlanName,180));
-    if(!award){const desired=strategy==='cash-refundable';candidates=candidates.filter(rate=>refundable(rate.guarantee)===desired||refundable(rate.guarantee)===null).sort((a,b)=>Number(refundable(a.guarantee)===null)-Number(refundable(b.guarantee)===null)||(num(a.rateAmount)&&num(b.rateAmount)?a.rateAmount-b.rateAmount:0));}
-    const rate=candidates[0];if(!rate)return null;
-    selected.push({roomTypeCode:chosen.roomTypeCode,ratePlanCode:rate.ratePlanCode,roomTypeName:chosen.roomTypeName,ratePlanName:rate.ratePlan.ratePlanName,adults:input.occupancy[room]!.adults,childAges:[],pamIncrementIndex:null,candidateRefundable:refundable(rate.guarantee),awardPoints:award&&int(rate.totalCostPoints,1)?rate.totalCostPoints:null,redemptionType:award?publicText(rate.ratePlan?.redemptionType,96):null,expectedPoints:null,allocation:award?'points-and-money':'cash',...award?retailProvenance(r,chosen.roomTypeCode):{retailCodes:[],retailOverflow:false}});
+    if(available!.roomTypes.length===0)return {exhausted:true};
+    const fit:Record<string,any>[]=[];
+    for(const v of available!.roomTypes){const r=obj(v);if(r&&code(r.roomTypeCode)&&publicText(r.roomTypeName,180)&&int(r.roomOccupancy,input.occupancy[room]!.adults)&&!fit.some(f=>f.roomTypeCode===r.roomTypeCode))fit.push(r);}
+    if(!fit.length)return {exhausted:true};
+    const attempts=input.occupancy.length===1?Math.min(roomTypeAttempts,fit.length):1;
+    let chosen:Record<string,any>|undefined,rate:Record<string,any>|undefined,r:Record<string,any>|undefined;
+    for(let attempt=0;attempt<attempts&&!rate;attempt++){
+     chosen=fit[attempt]!;let hotel=memo?.rates.get(chosen.roomTypeCode);
+     if(!hotel){phase='room-rates';hotel=await request(roomQuery,'getRoomRates',{...base,selectedRoomTypeCode:chosen.roomTypeCode,ratePlanDescEnhance:true});memo?.rates.set(chosen.roomTypeCode,hotel);}
+     const avail=obj(hotel.shopAvail);if(!avail||avail.currencyCode!==input.currency||!Array.isArray(avail!.roomTypes)||avail!.roomTypes.length!==1||obj(avail!.roomTypes[0])?.roomTypeCode!==chosen.roomTypeCode)fail('query-unverified');
+     r=obj(avail!.roomTypes[0])!;const rates=award?r.redemptionRoomRates:r.roomOnlyRates;
+     if(!Array.isArray(rates))fail('query-unverified');
+     let candidates:Record<string,any>[]=[];
+     for(const value of rates){const rate=obj(value);if(!rate)continue;if(award){if(int(rate.totalCostPoints,1))candidates.push(rate);}else{if(retail(rate))candidates.push(rate);const child=obj(rate.hhonorsDiscountRate);if(child&&retail(child))candidates.push(child);}}
+     candidates=candidates.filter(rate=>code(rate.ratePlanCode)&&rate.roomTypeCode===chosen!.roomTypeCode&&publicText(rate.ratePlan?.ratePlanName,180)&&!memo?.tried.has(candidateKey(chosen!.roomTypeCode,rate.ratePlanCode)));
+     if(!award){const desired=strategy==='cash-refundable';candidates=candidates.filter(rate=>refundable(rate.guarantee)===desired||refundable(rate.guarantee)===null).sort((a,b)=>Number(refundable(a.guarantee)===null)-Number(refundable(b.guarantee)===null)||(num(a.rateAmount)&&num(b.rateAmount)?a.rateAmount-b.rateAmount:0));}
+     rate=candidates[0];
+    }
+    if(!rate)return {exhausted:attempts===fit.length};
+    selected.push({roomTypeCode:chosen!.roomTypeCode,ratePlanCode:rate.ratePlanCode,roomTypeName:chosen!.roomTypeName,ratePlanName:rate.ratePlan.ratePlanName,adults:input.occupancy[room]!.adults,childAges:[],pamIncrementIndex:null,candidateRefundable:refundable(rate.guarantee),awardPoints:award&&int(rate.totalCostPoints,1)?rate.totalCostPoints:null,redemptionType:award?publicText(rate.ratePlan?.redemptionType,96):null,expectedPoints:null,allocation:award?'points-and-money':'cash',...award?retailProvenance(r!,chosen!.roomTypeCode):{retailCodes:[],retailOverflow:false}});
    }
    phase='payment-totals';return {selected,hotel:await payment(selected,award)};
   };
   for(const strategy of ['cash-refundable','cash-nonrefundable','points'] as const){
    if(strategy==='points'?!input.payments.some(p=>p==='points'||p==='cash_points'):!input.payments.includes('cash'))continue;
-   const c=coverage.find(c=>c.strategy===strategy),completed=await run(strategy);
-   if(!completed){if(c)c.status='unavailable';if(strategy==='points'){const mixed=coverage.find(c=>c.strategy==='cash_points');if(mixed)mixed.status='unavailable';}continue;}
-   const quote=normalize(completed.hotel,completed.selected,strategy);if(quote&&c){clear(strategy);quotes.push(quote);c.status='quoted';}
+   const memo:Memo|undefined=strategy!=='points'&&input.occupancy.length===1?{rates:new Map(),tried:new Set()}:undefined;
+   const c=coverage.find(c=>c.strategy===strategy);let completed=await run(strategy,memo);
+   // Unexamined fit room types leave the strategy unverified, never unavailable.
+   if(!('selected' in completed)){if(completed.exhausted){if(c)c.status='unavailable';if(strategy==='points'){const mixed=coverage.find(c=>c.strategy==='cash_points');if(mixed)mixed.status='unavailable';}}continue;}
+   let quote=normalize(completed.hotel,completed.selected,strategy);
+   // A one-room cash candidate of unknown refundability that its final payment
+   // guarantee contradicts is replaced by the next distinct candidate. Known
+   // candidates, other rejections and hard failures never retry; a quote still
+   // needs the final guarantee to prove the requested refundability.
+   for(let payments=1;memo&&!quote&&payments<maxCashPaymentAttempts&&c?.validationReason==='cancellation'&&completed.selected[0]!.candidateRefundable===null;payments++){
+    memo.tried.add(candidateKey(completed.selected[0]!.roomTypeCode,completed.selected[0]!.ratePlanCode));
+    const next=await run(strategy,memo);if(!('selected' in next))break;
+    completed=next;quote=normalize(completed.hotel,completed.selected,strategy);
+   }
+   if(quote&&c){clear(strategy);quotes.push(quote);c.status='quoted';}
    if(strategy!=='points')continue;
    if(!quote&&input.payments.includes('points')){
     const corrected=prepare(completed.hotel,completed.selected,'points');

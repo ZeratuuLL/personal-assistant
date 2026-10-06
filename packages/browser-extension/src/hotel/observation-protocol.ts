@@ -7,7 +7,7 @@ export const observationKind='hilton-search-evidence-v1' as const;
 export const observationLimit=24*1024;
 export interface HiltonObservationStay {destination:string;checkIn:string;checkOut:string}
 export interface HiltonObservationRequest {source:'hilton';profile:string;action:typeof observationAction;expected:AccountProof;stay:HiltonObservationStay}
-export const observationOutcomes=['captured','capture-unavailable','interaction-unavailable','query-unverified','schema-unrecognized','oversized','signed-out','identity-mismatch','access-denied','site-changed','browser-required','permission-required','cancelled','timeout','network-error','cleanup-failed'] as const;
+export const observationOutcomes=['captured','capture-unavailable','interaction-unavailable','query-unverified','schema-unrecognized','oversized','signed-out','identity-mismatch','access-denied','challenge','site-changed','browser-required','permission-required','cancelled','timeout','network-error','cleanup-failed'] as const;
 export type HiltonObservationOutcome=typeof observationOutcomes[number];
 export const observationPhases=['initialization','home-navigation','initial-account','entry-navigation','entry-account','document-pinning','search-account','controls-capture','final-account','final-proof','cleanup','completed'] as const;
 export type HiltonObservationPhase=typeof observationPhases[number];
