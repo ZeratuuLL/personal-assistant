@@ -208,13 +208,6 @@ export interface ScanCoverage {
     eligibleHotels: number;
     scanLimit: number;
     truncated: boolean;
-    captures?: {
-        payment: 'cash' | 'points';
-        candidateHotels: number;
-        scannedHotels: number;
-        truncated: boolean;
-        capturedAt: string;
-    }[];
     ranking: 'cash total within priced set' | 'points within one loyalty program' | 'native payment alternatives; no price ranking';
     budgetUnverifiedOffers: number;
 }

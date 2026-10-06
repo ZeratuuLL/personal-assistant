@@ -109,12 +109,12 @@ main().catch(error => {
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
   let publicSuffix='';
   if(selectedSource==='marriott'&&safe.step){
-    const tokens=safe.step.match(/(?:^| \| )marriott-public-[a-z-]+:stage=([a-z-]+):elapsedMs=(\d{1,6}):stageElapsedMs=(\d{1,6})$/);
+    const tokens=safe.step.match(/(?:^| \| )marriott-public-[a-z-]+:stage=([a-z-]+)$/);
     if(tokens){
-      const stage=tokens[1]!,elapsedMs=Number(tokens[2]),stageElapsedMs=Number(tokens[3]);
+      const stage=tokens[1]!;
       // This display projection has no nested browser observations to validate.
-      if((marriottPublicPriceStages as readonly string[]).includes(stage)&&Number.isSafeInteger(elapsedMs)&&elapsedMs>=0&&elapsedMs<=120000&&Number.isSafeInteger(stageElapsedMs)&&stageElapsedMs>=0&&stageElapsedMs<=elapsedMs)
-        publicSuffix=` Stage: ${stage}; elapsed ${(elapsedMs/1000).toFixed(1)}s (stage ${(stageElapsedMs/1000).toFixed(1)}s).`;
+      if((marriottPublicPriceStages as readonly string[]).includes(stage))
+        publicSuffix=` Stage: ${stage}.`;
     }
   }
   console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);

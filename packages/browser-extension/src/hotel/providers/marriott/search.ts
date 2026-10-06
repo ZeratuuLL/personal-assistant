@@ -46,7 +46,7 @@ export async function settleMarriottResult(tabs: Pick<MarriottTabAdapter, 'marri
 // Direct entry has no native original pin or retained-form outcome.
 export async function settleMarriottDirectResult(tabs: MarriottSettlingTabs, id: number, query: MarriottPublicQuery, deadline: number, signal: AbortSignal, observe?: (value: MarriottDirectSettlingDiagnostic) => void): Promise<HotelActivationPin> {
     const until = Math.min(deadline, Date.now() + 8000);
-    const observation: MarriottDirectSettlingDiagnostic = { lastState: null, iterations: 0, maxReadMs: 0, maxPauseMs: 0 }, duration = (started: number) => Math.min(120000, Math.max(0, Date.now() - started)), report = () => observe?.({ ...observation });
+    const observation: MarriottDirectSettlingDiagnostic = { lastState: null }, report = () => observe?.({ ...observation });
     report();
     while (Date.now() < until) {
         const revision = tabs.marriottUpdateRevision?.(id);
@@ -58,8 +58,6 @@ export async function settleMarriottDirectResult(tabs: MarriottSettlingTabs, id:
                 throw new HotelFlowError('cancelled');
             if (Date.now() >= until)
                 throw new HotelFlowError('timeout');
-            observation.iterations = Math.min(64, observation.iterations + 1);
-            const readStarted = Date.now();
             let reading = true, current: HotelActivationPin | null;
             try {
                 current = await hotelBounded(tabs.marriottDestinationDocument(id, undefined, 'initial-pin', state => {
@@ -74,7 +72,6 @@ export async function settleMarriottDirectResult(tabs: MarriottSettlingTabs, id:
             }
             finally {
                 reading = false;
-                observation.maxReadMs = Math.max(observation.maxReadMs, duration(readStarted));
                 report();
             }
             if (Date.now() >= until)
@@ -89,18 +86,11 @@ export async function settleMarriottDirectResult(tabs: MarriottSettlingTabs, id:
             observation.lastState = 'awaiting-stability';
             report();
         }
-        const pauseStarted = Date.now();
-        try {
-            const pause = Math.min(250, Math.max(1, until - Date.now()));
-            if (revision !== undefined && tabs.waitForMarriottUpdate)
-                await tabs.waitForMarriottUpdate(id, revision, pause);
-            else
-                await hotelBounded(hotelPause(pause, signal), until - Date.now(), signal);
-        }
-        finally {
-            observation.maxPauseMs = Math.max(observation.maxPauseMs, duration(pauseStarted));
-            report();
-        }
+        const pause = Math.min(250, Math.max(1, until - Date.now()));
+        if (revision !== undefined && tabs.waitForMarriottUpdate)
+            await tabs.waitForMarriottUpdate(id, revision, pause);
+        else
+            await hotelBounded(hotelPause(pause, signal), until - Date.now(), signal);
         if (Date.now() >= until)
             throw new HotelFlowError('timeout');
     }
@@ -135,7 +125,7 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
     if (signal.aborted)
         abort();
     const started = Date.now();
-    let stage: MarriottPublicPriceDiagnostic['stage'] = 'initialize', stageStarted = started;
+    let stage: MarriottPublicPriceDiagnostic['stage'] = 'initialize';
     let priceRead: MarriottPriceReadDiagnostic | null = null;
     let selection: MarriottPublicPriceDiagnostic['selection'] = null;
     const observePriceRead = (phase: MarriottPriceReadDiagnostic['phase'], pageRead: MarriottPriceReadDiagnostic['pageRead'] = null, executionPart: MarriottPriceReadDiagnostic['executionPart'] = null, initialRead?: MarriottPriceReadDiagnostic['initialRead'], documentRead?: 'replacement') => { priceRead = { ...(documentRead ? { documentRead } : {}), phase, reason: null, pageRead, urlChange: null, executionPart, initialRead: phase === 'pre-pin' ? null : initialRead === undefined ? priceRead?.initialRead ?? null : initialRead }; };
@@ -148,9 +138,9 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
             return { ...priceRead, reason: error.diagnostic.reason as MarriottPriceReadDiagnostic['reason'], urlChange: error.urlChange };
         return priceRead;
     };
-    let directSettling: MarriottDirectSettlingDiagnostic = { lastState: null, iterations: 0, maxReadMs: 0, maxPauseMs: 0 };
-    const enter = (next: typeof stage) => { stage = next; stageStarted = Date.now(); };
-    const diagnostic = (error?: unknown): MarriottPublicPriceDiagnostic => { const now = Date.now(), elapsedMs = Math.min(120000, Math.max(0, now - started)); return { stage, elapsedMs, stageElapsedMs: Math.min(elapsedMs, Math.max(0, now - stageStarted)), directSettling: stage === 'direct-settle' ? { ...directSettling } : null, priceRead: retainedPriceRead(error), selection: stage === 'select-execution' ? (selection ?? (error instanceof MarriottDestinationFlowError ? error.diagnostic : null)) : null }; };
+    let directSettling: MarriottDirectSettlingDiagnostic = { lastState: null };
+    const enter = (next: typeof stage) => { stage = next; };
+    const diagnostic = (error?: unknown): MarriottPublicPriceDiagnostic => { return { stage, directSettling: stage === 'direct-settle' ? { ...directSettling } : null, priceRead: retainedPriceRead(error), selection: stage === 'select-execution' ? (selection ?? (error instanceof MarriottDestinationFlowError ? error.diagnostic : null)) : null }; };
     // Each optional enrichment stays within its own absolute deadline and cannot
     // replace verified cash evidence. The final five seconds belong to cleanup.
     const cashBudgetMs = 60000, ratesBudgetMs = 85000, rewardBudgetMs = 115000;

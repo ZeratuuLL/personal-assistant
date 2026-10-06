@@ -129,7 +129,7 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
             budgetUnverifiedOffers: hotels.reduce((sum, h) => sum + (h.offers ?? []).filter(o => o.eligibility === 'budget-unverified').length, 0) } };
 }
 export function validateHiltonEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
-    if (evidence.scan.candidateHotels === null || evidence.scan.scannedHotels === null || evidence.scan.captures !== undefined)
+    if (evidence.scan.candidateHotels === null || evidence.scan.scannedHotels === null || 'captures' in evidence.scan && evidence.scan.captures !== undefined)
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
     for (const hotel of evidence.hotels)
         for (const offer of hotel.offers) {

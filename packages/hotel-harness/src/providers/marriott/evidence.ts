@@ -173,7 +173,7 @@ export function validateMarriottEvidence(result: HotelPriceEvidence, query: Hote
         for (const offer of offers)
             validateMarriottOffer(offer, query);
     }
-    if (result.cached || result.scan.candidateHotels === null || result.scan.scannedHotels === null || result.scan.captures !== undefined)
+    if (result.cached || result.scan.candidateHotels === null || result.scan.scannedHotels === null || 'captures' in result.scan && result.scan.captures !== undefined)
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
 }
 const resultKeys = new Set(['version', 'accountContext', 'accountProvenance', 'rateAudience', 'query', 'resolvedDestination', 'capturedAt', 'hotels', 'coverage', 'cached', 'scan', 'paymentCoverage']);
@@ -237,14 +237,10 @@ export function validHotelAccountAttestation(result: unknown, query: HotelQuery)
                 return false;
         }
     }
-    {
-        if (!record(result.scan))
-            return false;
-        if (Object.hasOwn(result.scan, 'captures') && (!Array.isArray(result.scan.captures) ||
-            result.scan.captures.some(capture => !record(capture) ||
-            !captured(capture.capturedAt))))
-            return false;
-    }
+    // No provider emits scan captures; reject the retired shape rather than
+    // treating its timestamps as an alternative account-proof source.
+    if (!record(result.scan) || Object.hasOwn(result.scan, 'captures'))
+        return false;
     return true;
 }
 function accountAttestationError(): HotelError {

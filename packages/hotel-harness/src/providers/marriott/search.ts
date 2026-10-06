@@ -54,7 +54,7 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
             const d = reported.diagnostic, fd = fallback?.diagnostic;
             const fallbackStep = retainDirectShell && fallback ? '|fallback:' + (fd?.stage ?? fallback.status) + (fd?.selection ? `:${fd.selection.stage}:${fd.selection.reason}` : '') : '';
             const directStep = directStaticShell && !retainDirectShell ? '|direct:static-shell' : '';
-            const step = staticShell ? 'marriott-public-static-shell' + fallbackStep : 'marriott-public-' + reported.status + (d ? `:stage=${d.stage}:elapsedMs=${d.elapsedMs}:stageElapsedMs=${d.stageElapsedMs}` : '') + directStep;
+            const step = staticShell ? 'marriott-public-static-shell' + fallbackStep : 'marriott-public-' + reported.status + (d ? `:stage=${d.stage}` : '') + directStep;
             const error = new HotelError(code, step), page = reported.page;
             if (reported.choices.length)
                 error.message += ' Offered choices: ' + reported.choices.join(' | ') + '.';
@@ -62,7 +62,7 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
                 error.message += ' Marriott returned an HTTP-success document without the verified destination control or rate structures after bounded background observation. No prices or availability are claimed; repeat the search later using the connected Chrome profile.';
             if (page) {
                 const r = page.readiness;
-                error.message += ` Proof: destination ${page.destinationProof}; readiness ${r.destination}; wait ${r.wait}; waitMs ${r.waitMs}; passes ${r.passes}; hintSamples ${r.hintSamples}; pauseOvershoot ${r.pauseOvershootClass}; window ${r.window ?? 'not-set'}; destinationHint ${r.destinationHint}; rateHint ${r.rateHint}.`;
+                error.message += ` Proof: destination ${page.destinationProof}; readiness ${r.destination}; wait ${r.wait}; waitMs ${r.waitMs}; passes ${r.passes}; window ${r.window ?? 'not-set'}; destinationHint ${r.destinationHint}; rateHint ${r.rateHint}.`;
                 if (page.failures.length)
                     error.message += ' Card failures: ' + page.failures.map(f => `${f.reason} ${f.count}`).join('; ') + '.';
             }

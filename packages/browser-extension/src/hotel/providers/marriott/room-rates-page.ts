@@ -234,8 +234,10 @@ export async function marriottRoomRatesPage(href: string, query: MarriottRoomRat
         return { tax, taxesShown: checkedOf.call(tax) === true, headings, roomButtons, labels, allowed, roomHeadings, rows, visible, publicContext, text };
     };
     try {
-        // Loading is a read-only observation, not a changed-context failure. The
-        // caller pins the document before and after each bounded inspection.
+        // The adapter checks complete readiness in a separate injection. A same-document
+        // rewrite can change readiness before this function runs; pin identity alone
+        // does not prove monotonic readiness. Retain this read-only observation and
+        // the caller's before/after pins, including when used outside the adapter.
         // Action modes still require complete readiness and never retry clicks.
         if (mode === 'inspect' && location.href === href && ['loading', 'interactive'].includes(document.readyState))
             return { outcome: 'document-loading' };

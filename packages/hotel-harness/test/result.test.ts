@@ -42,6 +42,7 @@ test('attestation rejects unattested, cross-account, overclaimed and secret-bear
  const {raw,provenance}=fixture(),good=attestHotelResult(raw,provenance);
  const mutations:Array<[string,(result:any)=>void]>=[
   ['old version',r=>r.version=6],['unverified identity',r=>r.accountContext='identity-unverified'],['member audience',r=>r.rateAudience='member'],['cached prices',r=>r.cached=true],
+  ['retired empty scan captures',r=>r.scan.captures=[]],['retired in-window scan captures',r=>r.scan.captures=[{payment:'cash',capturedAt}]],
   ['missing provenance',r=>delete r.accountProvenance],['wrong method',r=>r.accountProvenance.method='browser-signed-in'],['wrong source',r=>r.accountProvenance.source='ihg'],['wrong profile',r=>r.accountProvenance.profile='work'],
   ['wrong query profile',r=>r.query.profile='work'],['wrong query source',r=>r.query.source='ihg'],['transport source',r=>r.accountProvenance.transport.source='marriott'],['invalid transport profile',r=>r.accountProvenance.transport.profile='../other'],
   ['provenance digest',r=>r.accountProvenance.identityDigest='a'.repeat(64)],['provenance salt',r=>r.accountProvenance.salt='b'.repeat(64)],['connection token',r=>r.accountProvenance.transport.token='secret'],['top level account',r=>r.account={identityDigest:'secret'}],

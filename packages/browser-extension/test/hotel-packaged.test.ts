@@ -43,7 +43,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
  let context:BrowserContext|undefined;
  const wait=async(predicate:()=>unknown,message:string,timeout=15000)=>{const deadline=Date.now()+timeout;while(Date.now()<deadline){if(predicate())return;await sleep(30);}assert.fail(message+' '+JSON.stringify({results:[...results.values()],pages:context?.pages().map(page=>page.url())}));};
- let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false,missingSDK=false,nativeMode=false,nativeMissing=false,nativeStatus=200,nativeReads=0;const unexpected:string[]=[];
+ let signedIn:string|null=member,guestReads=0,passwordRequests=0,applicationLoads=0,marketingLoads=0,initializing=false,missingIdentity=false,promiseAccessor=false,missingSDK=false,nativeMode=false,nativeMissing=false,nativeStatus=200,nativeReads=0;const unexpected:string[]=[],nativeReadPages:string[]=[];
  let nativeApplication:'auth'|'search'='auth',nativeSDK=false;
  try{
   context=await chromium.launchPersistentContext(path.join(root,'chrome'),{executablePath:process.env.FLIGHT_TEST_CHROME??chromium.executablePath(),headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
@@ -54,7 +54,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
    if(url.origin!=='https://www.hilton.com'){unexpected.push(url.origin);await route.abort();return;}
    if(url.pathname==='/fixture/guest-read'){guestReads++;await route.fulfill({body:'{}'});return;}
    if(url.pathname==='/graphql/customer'){
-    nativeReads++;assert.equal(nativeMode,true);assert.equal(route.request().method(),'POST');
+    nativeReads++;nativeReadPages.push(route.request().frame().url());assert.equal(nativeMode,true);assert.equal(route.request().method(),'POST');
     assert.equal(url.href,nativeApplication==='auth'?'https://www.hilton.com/graphql/customer?appName=dx_auth2_app&operationName=guest':'https://www.hilton.com/graphql/customer?appName=dx_shop_search_app&operationName=guest');
     const body=route.request().postDataJSON();assert.equal(body.operationName,'guest');assert.deepEqual(body.variables,{guestId:'9876543210',language:'en'});
     assert.deepEqual(Object.keys(body).sort(),['operationName','query','variables']);assert.equal(Buffer.byteLength(body.query),1141);
@@ -120,11 +120,11 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   assert.deepEqual(originalActive,beforeCheck);
   const reused=start(manual);await finished(reused,'authenticated');assert.equal(progress.some(item=>item.id===reused),false);assert.deepEqual(await activeTabs(),beforeCheck);
   initializing=true;const startup=start(check);await finished(startup,'authenticated');initializing=false;assert.equal(progress.some(item=>item.id===startup),false);
-  missingIdentity=true;const unprotected=start(check);assert.deepEqual((await finished(unprotected,'site-changed')).result,{status:'site-changed',stage:'member-identity-invalid'});missingIdentity=false;
-  promiseAccessor=true;const accessor=start(check);assert.deepEqual((await finished(accessor,'site-changed')).result,{status:'site-changed',stage:'guest-promise-accessor'});promiseAccessor=false;assert.equal(guestReads,0,'do not invoke an unknown SDK accessor');
+  missingIdentity=true;const unprotected=start(check);assert.deepEqual((await finished(unprotected,'site-changed')).result,{status:'site-changed',stage:'member-identity-invalid',loginObservation:{version:1,rows:[],truncated:false}});missingIdentity=false;
+  promiseAccessor=true;const accessor=start(check);assert.deepEqual((await finished(accessor,'site-changed')).result,{status:'site-changed',stage:'guest-promise-accessor',loginObservation:{version:1,rows:[],truncated:false}});promiseAccessor=false;assert.equal(guestReads,0,'do not invoke an unknown SDK accessor');
 
   missingSDK=true;const missing=start(check);
-  assert.deepEqual((await finished(missing,'site-changed',30000)).result,{status:'site-changed',stage:'native-config-pending'});
+  assert.deepEqual((await finished(missing,'site-changed',30000)).result,{status:'site-changed',stage:'native-config-pending',loginObservation:{version:1,rows:[],truncated:false}});
   missingSDK=false;assert.equal(progress.some(item=>item.id===missing),false);assert.deepEqual(await activeTabs(),beforeCheck);
   assert.equal(JSON.stringify(messages).includes('Hilton Honors Login'),false);
   assert.equal(JSON.stringify(messages).includes('PRIVATE_DOCUMENT_CONTENT'),false);
@@ -137,16 +137,18 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   const nativeChanged=start(attach()),nativeChangedConsent=await confirmation(nativeChanged);signedIn='987654321';
   await nativeChangedConsent.locator('#connect').click();await finished(nativeChanged,'identity-mismatch');assert.equal(nativeReads,5);signedIn=member;
   nativeStatus=403;const nativeRefused=start(check);await finished(nativeRefused,'access-denied');assert.equal(nativeReads,6);assert.equal(progress.some(item=>item.id===nativeRefused),false);
-  nativeStatus=401;const nativeLogin=start(manual),nativeLoginPage=await human(nativeLogin);assert.equal(nativeReads,7);
-  await sleep(1000);assert.equal(nativeReads,7,'same human document must not repeat a native request');
-  nativeStatus=200;await nativeLoginPage.reload();await finished(nativeLogin,'authenticated');assert.equal(nativeReads,8,'same-URL human replacement re-arms once');
+  nativeStatus=401;const nativeLogin=start(manual),nativeLoginPage=await human(nativeLogin);
+  await wait(()=>nativeReads===8,'one read in the new human login document');
+  assert.deepEqual(nativeReadPages.slice(6),['https://www.hilton.com/en/hilton-honors/guest/my-account/','https://www.hilton.com/en/hilton-honors/login/']);
+  await sleep(1000);assert.equal(nativeReads,8,'same human document must not repeat a native request');
+  nativeStatus=200;await nativeLoginPage.reload();await finished(nativeLogin,'authenticated');assert.equal(nativeReads,9,'same-URL human replacement re-arms once');
   nativeMissing=true;const absent=start(attach());
   await wait(()=>context!.pages().some(page=>page.url().startsWith('https://www.hilton.com/')),'missing-session document');
   await worker.evaluate(()=>{const original=Date.now;(globalThis as any).restoreClock=()=>{Date.now=original;};Date.now=()=>original()+21000;});
   const absentPage=await human(absent);await worker.evaluate(()=>(globalThis as any).restoreClock());
-  assert.equal(nativeReads,8,'no native query without a session candidate');assert.equal(passwordRequests,0);
+  assert.equal(nativeReads,9,'no native query without a session candidate');assert.equal(passwordRequests,0);
   nativeMissing=false;await absentPage.reload();const absentConsent=await confirmation(absent);
-  assert.equal(nativeReads,9);await absentConsent.locator('#connect').click();await finished(absent,'authenticated');assert.equal(nativeReads,10);
+  assert.equal(nativeReads,10);await absentConsent.locator('#connect').click();await finished(absent,'authenticated');assert.equal(nativeReads,11);
 
   nativeApplication='search';
   for(const sdk of [false,true]){
@@ -174,8 +176,10 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   await lostConsent.locator('#connect').click();await finished(lostSession,'signed-out');
 
   signedIn=null;const readsBefore=guestReads,loadsBefore=applicationLoads,spa=start(manual),login=await human(spa);
-  assert.equal(applicationLoads,loadsBefore+1,'show the loaded login form without navigating again');
+  assert.equal(login.url(),'https://www.hilton.com/en/hilton-honors/login/');
+  assert.equal(applicationLoads,loadsBefore+2,'check the account page before opening the login form');
   await login.locator('input[type="password"]').fill('SYNTHETIC_TYPING_ONLY');await sleep(900);
+  assert.equal(applicationLoads,loadsBefore+2,'keep the loaded login form while the human types');
   assert.equal(guestReads,readsBefore);assert.equal(passwordRequests,0);
   await complete(login);await finished(spa,'authenticated');assert.equal(guestReads,readsBefore);
   const navigating=start(manual),navigationPage=await human(navigating);signedIn=member;

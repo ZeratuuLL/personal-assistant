@@ -54,7 +54,7 @@ async function fixture(){
 }
 
 test('IHG account support is additive and exact alongside global v17 hotel capabilities',()=>{
- assert.equal(ihgAccountVersion,15);assert.equal(hotelProtocolVersion,17);
+ assert.equal(ihgAccountVersion,15);assert.equal(hotelProtocolVersion,18);
  assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
  const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
  for(const source of ['ihg','hilton'])assert.equal(validHotelRequest({source,profile:'synthetic',action:'check',expected}),true);

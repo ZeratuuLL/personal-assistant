@@ -9,7 +9,7 @@ import { HotelFlowError, type HotelActivationPin } from '../src/hotel/runtime.js
 import {emptyMarriottPublicPrices,marriottPublicPriceVersion,marriottPriceReadPhases,marriottPricePinReasons,marriottInjectionObservations,marriottPublicStaticShell,marriottPublicStaticShellCandidate,validMarriottPricePageRead,validMarriottPriceInitialRead,validMarriottPriceReadDiagnostic,validMarriottPublicPriceDiagnostic,validMarriottPublicPriceRequest,validMarriottPublicPricePage,validMarriottPublicSelection,marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPricePage,type MarriottDirectSettlingDiagnostic,type MarriottPriceReadDiagnostic,type MarriottPricePageRead} from '../src/hotel/providers/marriott/protocol.js';
 const label='MiamiFL, USA',q:MarriottPublicQuery={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},request:MarriottPublicPriceRequest={source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:q,scanLimit:40};
 const old={...q,checkIn:'2026-09-16',checkOut:'2026-09-17',adults:1},oldHref='https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({...marriottManagedValues(old),'destinationAddress.destination':'Miami, FL, USA'}).toString()+'&placeId=opaque%2b%2F%3d&unknown=a+b%20c';
-const page=():MarriottPublicPricePage=>({status:'ready',destinationProof:'verified',ratesParsed:true,readiness:{destination:'visible',destinationHint:null,rateHint:null,wait:'not-needed',waitMs:0,passes:1,hintSamples:0,pauseOvershootClass:'none'},properties:[{name:'JW Marriott Miami',amount:401,reference:'https://www.marriott.com/search/availabilityCalendar.mi'}],failures:[],candidateCount:2,propertyCount:1,truncated:false,observedAt:Date.now()});
+const page=():MarriottPublicPricePage=>({status:'ready',destinationProof:'verified',ratesParsed:true,readiness:{destination:'visible',destinationHint:null,rateHint:null,wait:'not-needed',waitMs:0,passes:1},properties:[{name:'JW Marriott Miami',amount:401,reference:'https://www.marriott.com/search/availabilityCalendar.mi'}],failures:[],candidateCount:2,propertyCount:1,truncated:false,observedAt:Date.now()});
 const pageRead=(value=page()):MarriottPricePageRead=>({status:value.status,ratesParsed:value.ratesParsed,candidateCount:value.candidateCount,propertyCount:value.propertyCount,readiness:{...value.readiness}});
 const phaseOnly=(phase:MarriottPriceReadDiagnostic['phase']):MarriottPriceReadDiagnostic=>({phase,reason:null,pageRead:phase==='post-pin'?pageRead():null,urlChange:null,initialRead:null,executionPart:phase==='execution'||phase==='page-invalid'?'initial-snapshot':null});
 const failurePage=(status:'query-unverified'|'pricing-unavailable'='query-unverified'):MarriottPublicPricePage=>({...page(),status,destinationProof:status==='query-unverified'?'missing':'verified',ratesParsed:status==='pricing-unavailable',readiness:{...page().readiness,destination:status==='query-unverified'?'absent':'visible'},properties:[],candidateCount:0,propertyCount:0});
@@ -50,8 +50,8 @@ test('shared settling checks asynchronous late deadline and rejects foreign/priv
  let reads=0;const p=settleMarriottResult({marriottDestinationDocument:async()=>{if(++reads===2)t.mock.timers.tick(8000);return b;}},2,original,Date.now()+60000,new AbortController().signal);void p.catch(()=>{});await assert.rejects(drive(t,p),e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(reads,2);
 });
 test('r4 diagnostic field is required and strictly finite; invalid replacement has no retained evidence',()=>{
- const base=emptyMarriottPublicPrices(request,'timeout'),valid={stage:'select-execution',elapsedMs:300,stageElapsedMs:200,selection:null,directSettling:null,priceRead:null};assert.ok(marriottPublicPricesMatch({...base,diagnostic:valid},request));assert.ok(marriottPublicPricesMatch(base,request));const {diagnostic,...old}=base;assert.equal(marriottPublicPricesMatch(old,request),false);
- for(const patch of [{stage:'arbitrary'},{phase:'selection'},{elapsedMs:-1},{elapsedMs:120001},{elapsedMs:1.5},{elapsedMs:NaN},{stageElapsedMs:301},{stageElapsedMs:-1},{stageElapsedMs:Infinity},{tabId:7}])assert.equal(marriottPublicPricesMatch({...base,diagnostic:{...valid,...patch}},request),false);
+ const base=emptyMarriottPublicPrices(request,'timeout'),valid={stage:'select-execution',selection:null,directSettling:null,priceRead:null};assert.ok(marriottPublicPricesMatch({...base,diagnostic:valid},request));assert.ok(marriottPublicPricesMatch(base,request));const {diagnostic,...old}=base;assert.equal(marriottPublicPricesMatch(old,request),false);
+ for(const patch of [{stage:'arbitrary'},{phase:'selection'},{elapsedMs:0},{stageElapsedMs:0},{elapsedMs:-1},{elapsedMs:120001},{elapsedMs:1.5},{elapsedMs:NaN},{stageElapsedMs:301},{stageElapsedMs:-1},{stageElapsedMs:Infinity},{tabId:7}])assert.equal(marriottPublicPricesMatch({...base,diagnostic:{...valid,...patch}},request),false);
  assert.equal(marriottPublicPricesMatch({...emptyMarriottPublicPrices(request,'ready'),resolvedDestination:label,page:page(),diagnostic:valid},request),false);assert.equal(emptyMarriottPublicPrices(request,'site-changed').diagnostic,null);
 });
 
@@ -67,40 +67,40 @@ test('direct-r2 hung read reports read-timeout and bounded duration, and late ca
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,late:((state:'document-loading')=>void)|undefined,reads=0;
  const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;late=observe;return new Promise(()=>{});}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  t.mock.timers.tick(8000);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');
- assert.deepEqual(observation,{lastState:'read-timeout',iterations:1,maxReadMs:8000,maxPauseMs:0});late?.('document-loading');assert.equal(observation?.lastState,'read-timeout');assert.equal(reads,1);
+ assert.deepEqual(observation,{lastState:'read-timeout'});late?.('document-loading');assert.equal(observation?.lastState,'read-timeout');assert.equal(reads,1);
 });
 
-test('direct-r2 records existing read and pause durations independently and honors a shorter global remainder',async t=>{
+test('direct settling preserves read/pause deadlines and honors a shorter global remainder',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,reads=0;
  const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;await new Promise(resolve=>setTimeout(resolve,40));observe?.('document-loading');return null;}},2,q,start+500,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  for(const ms of [40,250,40,170]){t.mock.timers.tick(ms);await new Promise(resolve=>setImmediate(resolve));}
- await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,500);assert.equal(reads,2);assert.deepEqual(observation,{lastState:'document-loading',iterations:2,maxReadMs:40,maxPauseMs:250});
+ await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,500);assert.equal(reads,2);assert.deepEqual(observation,{lastState:'document-loading'});
 });
 
-test('direct-r2 a pause deadline retains its previous observation and records a pause rather than a read timeout',async t=>{
+test('direct settling pause deadline retains its previous observation without claiming a read timeout',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,reads=0,shortTimers=0;
  const schedule=globalThis.setTimeout;t.mock.method(globalThis,'setTimeout',((callback:any,ms?:number,...args:any[])=>schedule(ms===50&&++shortTimers===1?()=>{}:callback,ms,...args)) as typeof setTimeout);
  const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;await Promise.resolve();t.mock.timers.tick(7950);observe?.('document-loading');return null;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
- await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(49);await new Promise(resolve=>setImmediate(resolve));assert.equal(observation?.maxPauseMs,0);
- t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,8000);assert.equal(reads,1);assert.deepEqual(observation,{lastState:'document-loading',iterations:1,maxReadMs:7950,maxPauseMs:50});
+ await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(49);await new Promise(resolve=>setImmediate(resolve));
+ t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,8000);assert.equal(reads,1);assert.deepEqual(observation,{lastState:'document-loading'});
 });
 
-test('direct-r2 event-loop delay is observed without assigning a read-timeout cause or adding another read',async t=>{
+test('direct settling rejects a late wakeup without assigning a read-timeout cause or adding another read',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,reads=0;
  const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;observe?.('pending-navigation');return null;}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
- await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(17112);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(reads,1);assert.deepEqual(observation,{lastState:'pending-navigation',iterations:1,maxReadMs:0,maxPauseMs:17112});
+ await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(17112);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(reads,1);assert.deepEqual(observation,{lastState:'pending-navigation'});
 });
 
-test('direct-r2 required closed diagnostics reject wrong stages, malformed counters/durations and native direct evidence',()=>{
- const directSettling={lastState:'awaiting-stability',iterations:2,maxReadMs:100,maxPauseMs:250},diagnostic={stage:'direct-settle',elapsedMs:8200,stageElapsedMs:8000,selection:null,directSettling,priceRead:null},result={...emptyMarriottPublicPrices(directRequest,'timeout'),diagnostic};
+test('direct settling closed diagnostics reject wrong stages, retired telemetry and native direct evidence',()=>{
+ const directSettling={lastState:'awaiting-stability'},diagnostic={stage:'direct-settle',selection:null,directSettling,priceRead:null},result={...emptyMarriottPublicPrices(directRequest,'timeout'),diagnostic};
  assert.ok(validMarriottPublicPriceDiagnostic(diagnostic));assert.ok(marriottPublicPricesMatch(result,directRequest));assert.equal(marriottPublicPricesMatch({...result,kind:'marriott-public-prices-v1'},request),false);
  const {directSettling:omitted,...stale}=diagnostic;assert.equal(validMarriottPublicPriceDiagnostic(stale),false);
  for(const patch of [{stage:'price-read'},{stage:'initialize'},{selection:null,directSettling:null,priceRead:null},{selection:null,directSettling:[]},{selection:null,directSettling:{...directSettling,href:'private'}}])assert.equal(validMarriottPublicPriceDiagnostic({...diagnostic,...patch}),false);
- for(const patch of [{lastState:'ready'},{lastState:'https://www.marriott.com'},{iterations:-1},{iterations:65},{iterations:1.5},{iterations:Infinity},{iterations:NaN},{iterations:0},{maxReadMs:-1},{maxReadMs:8001},{maxReadMs:NaN},{maxReadMs:1.5},{maxPauseMs:-1},{maxPauseMs:8001},{maxPauseMs:Infinity}])assert.equal(validMarriottPublicPriceDiagnostic({...diagnostic,selection:null,directSettling:{...directSettling,...patch}}),false);
+ for(const patch of [{iterations:1},{maxReadMs:0},{maxPauseMs:0},{lastState:'ready'},{lastState:'https://www.marriott.com'},{iterations:-1},{iterations:65},{iterations:1.5},{iterations:Infinity},{iterations:NaN},{iterations:0},{maxReadMs:-1},{maxReadMs:8001},{maxReadMs:NaN},{maxReadMs:1.5},{maxPauseMs:-1},{maxPauseMs:8001},{maxPauseMs:Infinity}])assert.equal(validMarriottPublicPriceDiagnostic({...diagnostic,selection:null,directSettling:{...directSettling,...patch}}),false);
  for(const state of [null,'pending-navigation','document-loading','awaiting-stability','read-timeout','tab-unavailable'])assert.ok(validMarriottPublicPriceDiagnostic({...diagnostic,selection:null,directSettling:{...directSettling,lastState:state}}));
- assert.ok(validMarriottPublicPriceDiagnostic({...diagnostic,selection:null,directSettling:{lastState:null,iterations:0,maxReadMs:0,maxPauseMs:0}}));
- assert.ok(validMarriottPublicPriceDiagnostic({...diagnostic,elapsedMs:120000,stageElapsedMs:120000,selection:null,directSettling:{...directSettling,maxPauseMs:120000}}));
- const native={...emptyMarriottPublicPrices(request,'timeout'),diagnostic:{stage:'default-settle',elapsedMs:8000,stageElapsedMs:8000,selection:null,directSettling:null,priceRead:null}};assert.ok(marriottPublicPricesMatch(native,request));assert.equal(marriottPublicPricesMatch({...native,diagnostic:{...native.diagnostic,directSettling}},request),false);
+ assert.ok(validMarriottPublicPriceDiagnostic({...diagnostic,selection:null,directSettling:{lastState:null}}));
+ assert.equal(validMarriottPublicPriceDiagnostic({...diagnostic,selection:null,directSettling:{...directSettling,maxPauseMs:120000}}),false);
+ const native={...emptyMarriottPublicPrices(request,'timeout'),diagnostic:{stage:'default-settle',selection:null,directSettling:null,priceRead:null}};assert.ok(marriottPublicPricesMatch(native,request));assert.equal(marriottPublicPricesMatch({...native,diagnostic:{...native.diagnostic,directSettling}},request),false);
 });
 
 test('direct-r3 confirms a ready pair immediately with no polling pause',async t=>{
@@ -109,7 +109,7 @@ test('direct-r3 confirms a ready pair immediately with no polling pause',async t
  const schedule=globalThis.setTimeout,pollDelays:number[]=[];t.mock.method(globalThis,'setTimeout',((callback:any,ms?:number,...args:any[])=>{if(ms===250)pollDelays.push(ms);return schedule(callback,ms,...args);}) as typeof setTimeout);
  let reads=0,observation:MarriottDirectSettlingDiagnostic|undefined;
  const start=Date.now(),out=await settleMarriottDirectResult({marriottDestinationDocument:async()=>{reads++;return pin;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});
- assert.deepEqual(out,pin);assert.equal(reads,2);assert.equal(Date.now(),start);assert.deepEqual(pollDelays,[]);assert.deepEqual(observation,{lastState:'awaiting-stability',iterations:2,maxReadMs:0,maxPauseMs:0});
+ assert.deepEqual(out,pin);assert.equal(reads,2);assert.equal(Date.now(),start);assert.deepEqual(pollDelays,[]);assert.deepEqual(observation,{lastState:'awaiting-stability'});
 });
 
 test('direct-r3 changed pairs pause and discard both candidates before the next pair',async t=>{
@@ -119,7 +119,7 @@ test('direct-r3 changed pairs pause and discard both candidates before the next 
  const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async()=>[a,b,b,b][reads++]!},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.then(()=>{done=true;});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);assert.equal(done,false);
  t.mock.timers.tick(249);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);assert.equal(done,false);
- t.mock.timers.tick(1);assert.deepEqual(await pending,b);assert.equal(reads,4);assert.equal(Date.now()-start,250);assert.deepEqual(observation,{lastState:'awaiting-stability',iterations:4,maxReadMs:0,maxPauseMs:250});
+ t.mock.timers.tick(1);assert.deepEqual(await pending,b);assert.equal(reads,4);assert.equal(Date.now()-start,250);assert.deepEqual(observation,{lastState:'awaiting-stability'});
 });
 
 test('direct-r3 missing first or confirmation samples pause, and never bridge a missing sample',async t=>{
@@ -129,7 +129,7 @@ test('direct-r3 missing first or confirmation samples pause, and never bridge a 
  const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{const value=[null,pin,null,pin,pin][reads++];if(!value)observe?.('document-loading');return value!;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1);assert.equal(observation?.lastState,'document-loading');
  t.mock.timers.tick(250);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,3);assert.equal(observation?.lastState,'document-loading');
- t.mock.timers.tick(250);assert.deepEqual(await pending,pin);assert.equal(reads,5);assert.equal(Date.now()-start,500);assert.deepEqual(observation,{lastState:'awaiting-stability',iterations:5,maxReadMs:0,maxPauseMs:250});
+ t.mock.timers.tick(250);assert.deepEqual(await pending,pin);assert.equal(reads,5);assert.equal(Date.now()-start,500);assert.deepEqual(observation,{lastState:'awaiting-stability'});
 });
 
 test('direct-r3 validates each confirmation and rejects invalid query or origin before a pause',async t=>{
@@ -139,7 +139,7 @@ test('direct-r3 validates each confirmation and rejects invalid query or origin 
   for(const position of [1,2]){
    let reads=0,observation:MarriottDirectSettlingDiagnostic|undefined;
    await assert.rejects(settleMarriottDirectResult({marriottDestinationDocument:async()=>++reads===position?{...pin,href:invalid}:pin},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;}),e=>e instanceof HotelFlowError&&e.reason==='site-changed');
-   assert.equal(reads,position);assert.equal(observation?.iterations,position);assert.equal(observation?.maxPauseMs,0);
+   assert.equal(reads,position);
   }
  }
 });
@@ -149,9 +149,9 @@ test('direct-r3 confirmation read uses the remaining deadline and ignores its la
  const href='https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({'destinationAddress.destination':q.destination,...marriottManagedValues(q)}),pin={href,documentId:'ready'};
  let reads=0,observation:MarriottDirectSettlingDiagnostic|undefined,late:((state:'document-loading')=>void)|undefined;
  const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{if(++reads===1){await new Promise(resolve=>setTimeout(resolve,40));return pin;}late=observe;return new Promise(()=>{});}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
- t.mock.timers.tick(40);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);assert.equal(observation?.maxReadMs,40);assert.equal(observation?.maxPauseMs,0);
+ t.mock.timers.tick(40);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);
  t.mock.timers.tick(7959);await new Promise(resolve=>setImmediate(resolve));assert.equal(observation?.lastState,'awaiting-stability');
- t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,8000);assert.deepEqual(observation,{lastState:'read-timeout',iterations:2,maxReadMs:7960,maxPauseMs:0});
+ t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,8000);assert.deepEqual(observation,{lastState:'read-timeout'});
  late?.('document-loading');assert.equal(observation?.lastState,'read-timeout');assert.equal(reads,2);
 });
 
@@ -176,21 +176,21 @@ test('direct-r3 browser update wakes a pending navigation without waiting for it
  revision++;wake();assert.deepEqual(await pending,pin);assert.equal(reads,3);assert.equal(waits,1);
 });
 test('direct-r6 phase is required nullable closed finite evidence coupled to a thrown price-read with no returned page',()=>{
-	assert.equal(marriottPublicPriceVersion,34);
- const diagnostic={stage:'price-read',elapsedMs:5939,stageElapsedMs:5939,selection:null,directSettling:null,priceRead:null},base={...emptyMarriottPublicPrices(directRequest,'site-changed'),diagnostic};
+	assert.equal(marriottPublicPriceVersion,35);
+ const diagnostic={stage:'price-read',selection:null,directSettling:null,priceRead:null},base={...emptyMarriottPublicPrices(directRequest,'site-changed'),diagnostic};
  assert.ok(marriottPublicPricesMatch(base,directRequest));const {priceRead:omitted,...stale}=diagnostic;assert.equal(validMarriottPublicPriceDiagnostic(stale),false);
  for(const priceRead of [undefined,{},[],{phase:null},{phase:'complete'},{phase:'https://www.marriott.com/'},{phase:'execution',reason:'PRIVATE'},'execution',true])assert.equal(validMarriottPublicPriceDiagnostic({...diagnostic,priceRead}),false);
  for(const phase of marriottPriceReadPhases){
   const observed={...diagnostic,priceRead:phaseOnly(phase)};assert.ok(validMarriottPublicPriceDiagnostic(observed));assert.ok(marriottPublicPricesMatch({...base,diagnostic:observed},directRequest));assert.ok(marriottPublicPricesMatch({...base,kind:'marriott-public-prices-v1',diagnostic:observed},request));
   for(const stage of ['initialize','select-execution','result-validation','cleanup'])assert.equal(validMarriottPublicPriceDiagnostic({...observed,stage}),false);
-  assert.equal(validMarriottPublicPriceDiagnostic({...observed,stage:'direct-settle',selection:null,directSettling:{lastState:null,iterations:0,maxReadMs:0,maxPauseMs:0}}),false);
+  assert.equal(validMarriottPublicPriceDiagnostic({...observed,stage:'direct-settle',selection:null,directSettling:{lastState:null}}),false);
   for(const status of ['query-unverified','pricing-unavailable'] as const){const returned:Record<string,unknown>={...base,status,page:failurePage(status),diagnostic:observed};assert.equal(marriottPublicPricesMatch(returned,directRequest),false);assert.equal(marriottPublicPricesMatch({...returned,diagnostic},directRequest),true);assert.equal(marriottPublicPricesMatch({...returned,failureContext:{status:'pin-changed',page:null}},directRequest),false);}
   assert.equal(marriottPublicPricesMatch({...base,status:'ready',page:page(),diagnostic:observed},directRequest),false);
   assert.equal(marriottPublicPricesMatch({...base,diagnostic:observed,failureContext:{status:'pin-changed',page:null}},directRequest),false);
  }
 });
 test('direct-r8 closed nested diagnostics reject contradictory reasons, projections and URL summaries',()=>{
- const diagnostic={stage:'price-read',elapsedMs:100,stageElapsedMs:100,selection:null,directSettling:null,priceRead:{...phaseOnly('post-pin'),reason:'document-changed',pageRead:pageRead()}},base={...emptyMarriottPublicPrices(directRequest,'site-changed'),diagnostic};assert.ok(marriottPublicPricesMatch(base,directRequest));
+ const diagnostic={stage:'price-read',selection:null,directSettling:null,priceRead:{...phaseOnly('post-pin'),reason:'document-changed',pageRead:pageRead()}},base={...emptyMarriottPublicPrices(directRequest,'site-changed'),diagnostic};assert.ok(marriottPublicPricesMatch(base,directRequest));
  const check=(priceRead:unknown)=>validMarriottPublicPriceDiagnostic({...diagnostic,priceRead});
  for(const field of ['reason','pageRead','urlChange']){const missing={...diagnostic.priceRead};delete (missing as any)[field];assert.equal(check(missing),false);}
  for(const patch of [{reason:'input-missing'},{reason:'script-failed',phase:'execution'},{reason:'document-changed',phase:'page-invalid'},{phase:'pre-pin'},{pageRead:[]},{urlChange:{}},{urlChange:{kind:'equivalent',changedManagedKeys:[],addedKeyCount:0,removedKeyCount:0}},{private:'SECRET'}])assert.equal(check({...diagnostic.priceRead,...patch}),false);
@@ -198,7 +198,7 @@ test('direct-r8 closed nested diagnostics reject contradictory reasons, projecti
  assert.equal(check({...phaseOnly('pre-pin'),reason:'url-changed'}),false);
  assert.equal(marriottPublicPricesMatch({...base,status:'ready',page:page()},directRequest),false);assert.equal(marriottPublicPricesMatch({...base,status:'query-unverified',page:failurePage()},directRequest),false);
  const projection=pageRead();assert.ok(validMarriottPricePageRead(projection));
- for(const patch of [{status:'arbitrary'},{ratesParsed:false},{candidateCount:-1},{candidateCount:2049},{candidateCount:NaN},{candidateCount:1.5},{propertyCount:0},{propertyCount:3},{propertyCount:Infinity},{properties:[]},{destinationProof:'verified'},{readiness:{...projection.readiness,raw:'PRIVATE'}},{readiness:{...projection.readiness,destinationHint:true}},{readiness:{...projection.readiness,passes:2}},{readiness:{...projection.readiness,waitMs:1}},{readiness:{...projection.readiness,waitMs:120001}},{readiness:{...projection.readiness,hintSamples:-1}},{readiness:{...projection.readiness,hintSamples:31}},{readiness:{...projection.readiness,hintSamples:1.5}},{readiness:{...projection.readiness,hintSamples:1}},{readiness:{...projection.readiness,pauseOvershootClass:'lt1s'}},{readiness:{...projection.readiness,pauseOvershootClass:'private-value'}},{readiness:{...projection.readiness,wait:'hints-ready'}},{readiness:{...projection.readiness,wait:'context-changed'}},{readiness:{...projection.readiness,wait:'budget-exhausted',passes:2}}])assert.equal(validMarriottPricePageRead({...projection,...patch}),false);
+ for(const patch of [{readiness:{...projection.readiness,hintSamples:0}},{readiness:{...projection.readiness,pauseOvershootClass:'none'}},{status:'arbitrary'},{ratesParsed:false},{candidateCount:-1},{candidateCount:2049},{candidateCount:NaN},{candidateCount:1.5},{propertyCount:0},{propertyCount:3},{propertyCount:Infinity},{properties:[]},{destinationProof:'verified'},{readiness:{...projection.readiness,raw:'PRIVATE'}},{readiness:{...projection.readiness,destinationHint:true}},{readiness:{...projection.readiness,passes:2}},{readiness:{...projection.readiness,waitMs:1}},{readiness:{...projection.readiness,waitMs:120001}},{readiness:{...projection.readiness,hintSamples:-1}},{readiness:{...projection.readiness,hintSamples:31}},{readiness:{...projection.readiness,hintSamples:1.5}},{readiness:{...projection.readiness,hintSamples:1}},{readiness:{...projection.readiness,pauseOvershootClass:'lt1s'}},{readiness:{...projection.readiness,pauseOvershootClass:'private-value'}},{readiness:{...projection.readiness,wait:'hints-ready'}},{readiness:{...projection.readiness,wait:'context-changed'}},{readiness:{...projection.readiness,wait:'budget-exhausted',passes:2}}])assert.equal(validMarriottPricePageRead({...projection,...patch}),false);
  const unparsed=pageRead(failurePage());assert.ok(validMarriottPricePageRead(unparsed));for(const patch of [{candidateCount:1},{propertyCount:1},{status:'ready'},{ratesParsed:true}])assert.equal(validMarriottPricePageRead({...unparsed,...patch}),false);
  const waiting={...projection,readiness:{...projection.readiness,destinationHint:true,rateHint:true,wait:'hints-ready',waitMs:5000,passes:2,window:'ordinary' as const}};assert.ok(validMarriottPricePageRead(waiting));assert.ok(validMarriottPricePageRead({...unparsed,status:'site-changed',readiness:{...unparsed.readiness,wait:'context-changed'}}));
 });

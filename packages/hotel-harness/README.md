@@ -36,15 +36,16 @@ resolves IHG, Hilton and Marriott. CLI account dispatch, query support, searches
 comparison payment planning and scan limits use that contract. Each provider owns
 its account operations, retrieval and normalization. Global connection installation
 and explicit browser opening live in `browser-connection.ts`; they do not establish
-account identity. Existing state codecs and suppression operations remain active in
-their current owners until the separate state consolidation.
+account identity. `packages/hotel-state/src/` owns persisted provider codecs and
+atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapters
+and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
 payment coverage, and scan coverage. IHG rooms and quote arithmetic are private
 intermediates under `providers/ihg/`. Public results have one version-7 harness
 shape, mandatory verified account context and required provenance. There is no
 room-result renderer or anonymous-to-public version conversion. The extension wire
-versions and persisted cache/state schemas are independent and unchanged.
+versions are negotiated separately from persisted cache/state schemas.
 
 Only completed provider account operations produce `HotelResult`. IHG and Hilton
 validate their operation's bound proof and reread connection state before publishing.
@@ -67,12 +68,29 @@ only and preserve unknown fees, cancellation evidence and bounded coverage.
 The extension's `src/hotel/providers/marriott/` owns query and protocol validation,
 destination interaction, results and room parsing, and bounded search flow. Its tab
 adapter uses the shared owner to create, pin and close only operation-owned tabs.
-Cash results precede optional room-points enrichment. The direct-results path can
+The shared `src/hotel/owned-tabs.ts` owns tab descendants, navigation revisions,
+waiters, pin mechanics and bounded cleanup; provider adapters retain their own
+session policies. `src/hotel/version-probes.ts` is the closed operation-version
+table used by both host and worker. Injected page functions remain standalone
+serializable functions with no imported closure. Cash results precede optional
+room-points enrichment. The direct-results path can
 fall back to the home form only for the recognized static-shell condition.
 
 Ordinary searches return compact failures and verified price evidence. They do
 not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
+Hotels 0.3.0 uses shared hotel protocol 18 and Marriott price operation 35. The
+flight manifest and protocol are independent. Building produces local artifacts;
+updating an installed extension is a separate setup action that preserves its
+connection and extension ID.
+
+Price failures retain stage/reason and bounded evidence. Readiness `waitMs` is
+authorization evidence for the short static-shell window, not disposable telemetry;
+passes, window, destination/rate hints and initial response status also remain.
+Room inspection waits for the exact pinned document to be complete, including
+after the one points submission. Page-side loading observations remain guarded
+because readiness and inspection occur in separate injections. No read retry
+repeats a click or password submission.
 
 ## Device state and setup
 
@@ -117,6 +135,14 @@ Run `npm run check`, `npm run build:hotel-browser-extension`, and
 credential-worker and shared flight regression suites. The unchanged native
 accessor has its own component test script. Fixtures must not depend on a previously
 built local extension or access real saved credentials.
+
+Tests follow request/comparison, common offers/results, provider account/state,
+retrieval/normalization, injected pages, owned tabs, host/protocol and packaging
+boundaries. `test/fixtures/result.ts` supplies common result evidence and
+`test/fixtures/marriott-public.ts` supplies an isolated synthetic installation.
+Extension page serialization lives in `../browser-extension/test/fixtures/hotel-page.ts`;
+page tests remain separate from Node account/state tests. Preserve named auth,
+uncertainty, cleanup, fee and price-arithmetic assertions when consolidating tests.
 
 Real acceptance requires a fresh task agent to obtain authenticated offers through
 the ordinary interface for all supported providers. Separately verify saved-session

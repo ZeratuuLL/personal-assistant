@@ -2,7 +2,7 @@ import type { MarriottPublicQuery } from './query.js';
 import type { MarriottDestinationProof, MarriottPublicPricePage, MarriottPublicProperty, MarriottPriceReadiness, MarriottPriceHints } from './protocol.js';
 // Serialized alone. No source href, field value or account evidence is exported.
 export function marriottPublicPricePage(href: string, q: MarriottPublicQuery, label: string, limit: number, mode: 'snapshot' | 'hints' = 'snapshot', captureResponseStatus = true): MarriottPublicPricePage | MarriottPriceHints {
-    const readiness: MarriottPriceReadiness = { destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1, hintSamples: 0, pauseOvershootClass: 'none' };
+    const readiness: MarriottPriceReadiness = { destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1 };
     // The serialized reader cannot reference the imported URL helper.
     function marriottPublicPriceUrlsEquivalent(expected: unknown, current: unknown): boolean {
         const parse = (value: unknown) => {

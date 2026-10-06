@@ -76,9 +76,9 @@ export function validMarriottNativeSearchPageResult(value: unknown, mode: 'selec
         return false;
     return value.outcome === 'site-changed' ? validMarriottDestinationDiagnostic(value.diagnostic) : value.diagnostic === null;
 }
-// v34 removes exploratory card-points and diagnostic snapshots from the wire.
+// v35 removes output-only timing and counter fields; readiness waitMs remains fallback evidence.
 // Stale extensions must fail capability negotiation before opening a provider tab.
-export const marriottPublicPriceVersion = 34, marriottPublicPriceLimit = 128 * 1024;
+export const marriottPublicPriceVersion = 35, marriottPublicPriceLimit = 128 * 1024;
 export interface MarriottPublicPriceRequest {
     source: 'marriott';
     profile: string;
@@ -220,7 +220,6 @@ export interface MarriottPublicProperty {
 }
 export type MarriottDestinationProof = 'verified' | 'missing' | 'ambiguous' | 'mismatch' | 'unsafe';
 export const marriottDestinationReadiness = ['not-evaluated', 'absent', 'shape-mismatch', 'hidden', 'context-rejected', 'visible-empty', 'visible', 'ambiguous'] as const;
-export const marriottPauseOvershootClasses = ['none', 'lt1s', 'lt5s', 'lt15s', 'ge15s'] as const;
 export interface MarriottPriceReadiness {
     destination: typeof marriottDestinationReadiness[number];
     destinationHint: boolean | null;
@@ -228,8 +227,6 @@ export interface MarriottPriceReadiness {
     wait: 'not-needed' | 'hints-ready' | 'expired' | 'context-changed' | 'budget-exhausted';
     waitMs: number;
     passes: 1 | 2;
-    hintSamples: number;
-    pauseOvershootClass: typeof marriottPauseOvershootClasses[number];
     window?: 'short' | 'ordinary';
 }
 export interface MarriottPublicPricePage {
@@ -262,9 +259,6 @@ export const marriottPublicPriceStages = ['initialize', 'open-home', 'initial-do
 export const marriottDirectSettlingStates = ['pending-navigation', 'document-loading', 'awaiting-stability', 'read-timeout', 'tab-unavailable'] as const;
 export interface MarriottDirectSettlingDiagnostic {
     lastState: typeof marriottDirectSettlingStates[number] | null;
-    iterations: number;
-    maxReadMs: number;
-    maxPauseMs: number;
 }
 export const marriottPriceReadPhases = ['pre-pin', 'execution', 'page-invalid', 'post-pin'] as const;
 export const marriottPricePinReasons = ['document-unavailable', 'document-not-ready', 'origin-mismatch', 'url-changed', 'script-failed', 'document-changed'] as const;
@@ -285,8 +279,7 @@ export const marriottInjectionObservations = ['same', 'replaced', 'unavailable',
 export type MarriottInjectionObservation = typeof marriottInjectionObservations[number];
 const responseStatus = (v: unknown) => v === null || Number.isInteger(v) && Number(v) >= 100 && Number(v) <= 599;
 const metadataKeys = (v: unknown, keys: string[]) => typeof v === 'object' && v !== null ? [...keys, ...['initialResponseStatus', 'documentRead'].filter(key => Object.hasOwn(v, key))] : keys;
-const readinessKeys = (v: unknown) => typeof v === 'object' && v !== null ? [...['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes', 'hintSamples', 'pauseOvershootClass'], ...['window'].filter(key => Object.hasOwn(v, key))] : ['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes', 'hintSamples', 'pauseOvershootClass'];
-const validReadinessTiming = (r: Record<string, unknown>) => Number.isSafeInteger(r.hintSamples) && Number(r.hintSamples) >= 0 && Number(r.hintSamples) <= 30 && marriottPauseOvershootClasses.includes(r.pauseOvershootClass as any) && (r.passes === 1 ? r.hintSamples === 0 && r.pauseOvershootClass === 'none' : true);
+const readinessKeys = (v: unknown) => typeof v === 'object' && v !== null ? [...['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes'], ...['window'].filter(key => Object.hasOwn(v, key))] : ['destination', 'destinationHint', 'rateHint', 'wait', 'waitMs', 'passes'];
 const validDocumentRead = (v: Record<string, unknown>) => !Object.hasOwn(v, 'documentRead') || v.documentRead === 'replacement';
 export interface MarriottPriceReadDiagnostic {
     documentRead?: 'replacement';
@@ -304,7 +297,7 @@ export function validMarriottPricePageRead(v: unknown): v is MarriottPricePageRe
     const r = v.readiness;
     if (v.documentRead === 'replacement' && (!Object.hasOwn(v, 'initialResponseStatus') || typeof r !== 'object' || r === null || (r as Record<string, unknown>).wait !== 'not-needed' || (r as Record<string, unknown>).passes !== 1))
         return false;
-    if (!exactKeys(r, readinessKeys(r)) || !marriottDestinationReadiness.includes(r.destination as any) || ![null, true, false].includes(r.destinationHint as any) || ![null, true, false].includes(r.rateHint as any) || (r.destinationHint === null) !== (r.rateHint === null) || !['not-needed', 'hints-ready', 'expired', 'context-changed', 'budget-exhausted'].includes(String(r.wait)) || !Number.isSafeInteger(r.waitMs) || Number(r.waitMs) < 0 || Number(r.waitMs) > 120000 || ![1, 2].includes(Number(r.passes)) || typeof r.passes !== 'number' || !validReadinessTiming(r) || r.passes === 1 && Object.hasOwn(r, 'window') || r.passes === 2 && !['short', 'ordinary'].includes(String(r.window)))
+    if (!exactKeys(r, readinessKeys(r)) || !marriottDestinationReadiness.includes(r.destination as any) || ![null, true, false].includes(r.destinationHint as any) || ![null, true, false].includes(r.rateHint as any) || (r.destinationHint === null) !== (r.rateHint === null) || !['not-needed', 'hints-ready', 'expired', 'context-changed', 'budget-exhausted'].includes(String(r.wait)) || !Number.isSafeInteger(r.waitMs) || Number(r.waitMs) < 0 || Number(r.waitMs) > 120000 || ![1, 2].includes(Number(r.passes)) || typeof r.passes !== 'number' || r.passes === 1 && Object.hasOwn(r, 'window') || r.passes === 2 && !['short', 'ordinary'].includes(String(r.window)))
         return false;
     if (r.wait === 'not-needed' && (r.passes !== 1 || r.waitMs !== 0 || r.destinationHint !== null || r.rateHint !== null) || r.wait === 'hints-ready' && (r.passes !== 2 || r.destinationHint !== true || r.rateHint !== true) || ['context-changed', 'budget-exhausted'].includes(String(r.wait)) && r.passes !== 1 || r.wait === 'context-changed' && v.status !== 'site-changed' || r.window === 'short' && (r.wait !== 'expired' || r.destinationHint === true || r.rateHint === true))
         return false;
@@ -343,21 +336,19 @@ export function validMarriottPriceReadDiagnostic(v: unknown): v is MarriottPrice
 }
 export interface MarriottPublicPriceDiagnostic {
     stage: typeof marriottPublicPriceStages[number];
-    elapsedMs: number;
-    stageElapsedMs: number;
     directSettling: MarriottDirectSettlingDiagnostic | null;
     priceRead: MarriottPriceReadDiagnostic | null;
     selection: MarriottDestinationDiagnostic | null;
 }
 export function validMarriottPublicPriceDiagnostic(v: unknown): v is MarriottPublicPriceDiagnostic {
-    if (!exactKeys(v, ['stage', 'elapsedMs', 'stageElapsedMs', 'directSettling', 'priceRead', 'selection']) || !marriottPublicPriceStages.includes(v.stage as any) || !Number.isSafeInteger(v.elapsedMs) || Number(v.elapsedMs) < 0 || Number(v.elapsedMs) > 120000 || !Number.isSafeInteger(v.stageElapsedMs) || Number(v.stageElapsedMs) < 0 || Number(v.stageElapsedMs) > Number(v.elapsedMs) || v.selection !== null && (v.stage !== 'select-execution' || !validMarriottDestinationDiagnostic(v.selection)))
+    if (!exactKeys(v, ['stage', 'directSettling', 'priceRead', 'selection']) || !marriottPublicPriceStages.includes(v.stage as any) || v.selection !== null && (v.stage !== 'select-execution' || !validMarriottDestinationDiagnostic(v.selection)))
         return false;
     if (v.priceRead !== null && (v.stage !== 'price-read' || !validMarriottPriceReadDiagnostic(v.priceRead)))
         return false;
     if (v.stage !== 'direct-settle')
         return v.directSettling === null;
     const d = v.directSettling;
-    return exactKeys(d, ['lastState', 'iterations', 'maxReadMs', 'maxPauseMs']) && (d.lastState === null || marriottDirectSettlingStates.includes(d.lastState as any)) && Number.isSafeInteger(d.iterations) && Number(d.iterations) >= 0 && Number(d.iterations) <= 64 && Number.isSafeInteger(d.maxReadMs) && Number(d.maxReadMs) >= 0 && Number(d.maxReadMs) <= Number(v.stageElapsedMs) && Number.isSafeInteger(d.maxPauseMs) && Number(d.maxPauseMs) >= 0 && Number(d.maxPauseMs) <= Number(v.stageElapsedMs) && (d.iterations !== 0 || d.lastState === null && d.maxReadMs === 0 && d.maxPauseMs === 0);
+    return exactKeys(d, ['lastState']) && (d.lastState === null || marriottDirectSettlingStates.includes(d.lastState as any));
 }
 export interface MarriottPublicPriceResult {
     kind: 'marriott-public-prices-v1' | 'marriott-public-prices-direct-v1';
@@ -390,7 +381,7 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
     const r = v.readiness;
     if (v.documentRead === 'replacement' && (!Object.hasOwn(v, 'initialResponseStatus') || typeof r !== 'object' || r === null || (r as Record<string, unknown>).wait !== 'not-needed' || (r as Record<string, unknown>).passes !== 1))
         return false;
-    if (typeof v.ratesParsed !== 'boolean' || !exactKeys(r, readinessKeys(r)) || !marriottDestinationReadiness.includes(r.destination as any) || ![null, true, false].includes(r.destinationHint as any) || ![null, true, false].includes(r.rateHint as any) || !['not-needed', 'hints-ready', 'expired', 'context-changed', 'budget-exhausted'].includes(String(r.wait)) || !Number.isSafeInteger(r.waitMs) || Number(r.waitMs) < 0 || Number(r.waitMs) > 120000 || ![1, 2].includes(Number(r.passes)) || typeof r.passes !== 'number' || !validReadinessTiming(r) || r.passes === 1 && Object.hasOwn(r, 'window') || r.passes === 2 && !['short', 'ordinary'].includes(String(r.window)))
+    if (typeof v.ratesParsed !== 'boolean' || !exactKeys(r, readinessKeys(r)) || !marriottDestinationReadiness.includes(r.destination as any) || ![null, true, false].includes(r.destinationHint as any) || ![null, true, false].includes(r.rateHint as any) || !['not-needed', 'hints-ready', 'expired', 'context-changed', 'budget-exhausted'].includes(String(r.wait)) || !Number.isSafeInteger(r.waitMs) || Number(r.waitMs) < 0 || Number(r.waitMs) > 120000 || ![1, 2].includes(Number(r.passes)) || typeof r.passes !== 'number' || r.passes === 1 && Object.hasOwn(r, 'window') || r.passes === 2 && !['short', 'ordinary'].includes(String(r.window)))
         return false;
     if (r.wait === 'not-needed' && (r.passes !== 1 || r.waitMs !== 0 || r.destinationHint !== null || r.rateHint !== null) || r.wait === 'hints-ready' && (r.passes !== 2 || r.destinationHint !== true || r.rateHint !== true) || r.window === 'short' && (r.wait !== 'expired' || r.destinationHint === true || r.rateHint === true))
         return false;

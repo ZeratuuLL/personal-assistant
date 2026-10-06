@@ -161,7 +161,7 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
     };
 }
 export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
-    if (evidence.cached || evidence.scan.captures !== undefined)
+    if (evidence.cached || 'captures' in evidence.scan && evidence.scan.captures !== undefined)
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
     for (const hotel of evidence.hotels)
         for (const offer of hotel.offers) {

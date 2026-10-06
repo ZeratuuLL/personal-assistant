@@ -115,7 +115,9 @@ supported. One room, 1–3 adults, no children, USD.
 
 All providers use the Hotels extension in the user's everyday Chrome profile.
 Account aliases, connections and caches are device-local state outside Git;
-passwords stay behind the native macOS Keychain Accessor. Never ask for passwords
+passwords stay behind the native macOS Keychain Accessor. See the
+[saved-state contract](../../docs/device-local-state.md#hotel-state-contract) for
+installation routes and recovery suppression. Never ask for passwords
 in chat or pass them as shell arguments.
 
 - `HOTEL_BROWSER_SETUP_REQUIRED`: run

@@ -322,7 +322,7 @@ export class MarriottTabAdapter {
                 page = { ...page, readiness: { ...page.readiness, wait: 'budget-exhausted' } };
             }
             else {
-                let destinationHint: boolean | null = null, rateHint: boolean | null = null, ready = false, hintSamples = 0, maxPauseOvershoot = 0;
+                let destinationHint: boolean | null = null, rateHint: boolean | null = null, ready = false;
                 try {
                     for (let count = 0; count < 30 && Date.now() < cutoff; count++) {
                         notify('execution', 'hints');
@@ -331,7 +331,7 @@ export class MarriottTabAdapter {
                         if (pauseBudget <= 0)
                             break;
                         let pauseTimer: ReturnType<typeof setTimeout> | undefined;
-                        const requestedPause = Math.min(1000, pauseBudget), pauseStarted = Date.now();
+                        const requestedPause = Math.min(1000, pauseBudget);
                         try {
                             await hotelBounded(new Promise<void>(resolve => { pauseTimer = setTimeout(resolve, requestedPause); }), pauseBudget, this.signal);
                         }
@@ -344,7 +344,6 @@ export class MarriottTabAdapter {
                         }
                         finally {
                             clearTimeout(pauseTimer);
-                            maxPauseOvershoot = Math.max(maxPauseOvershoot, Math.max(0, Date.now() - pauseStarted - requestedPause));
                         }
                         this.check();
                         if (Date.now() >= cutoff)
@@ -356,7 +355,6 @@ export class MarriottTabAdapter {
                             break;
                         if (!validMarriottPriceHints(hints) || hints.state === 'context-changed')
                             throw new HotelFlowError('site-changed');
-                        hintSamples++;
                         destinationHint = hints.destinationHint;
                         rateHint = hints.rateHint;
                         if (shortShellWindow && (destinationHint || rateHint)) {
@@ -394,8 +392,7 @@ export class MarriottTabAdapter {
                 }
                 const waitMs = Math.min(120000, Math.max(0, Date.now() - waiting));
                 page = await read('final-snapshot') as MarriottPublicPricePage;
-                const pauseOvershootClass = maxPauseOvershoot === 0 ? 'none' : maxPauseOvershoot < 1000 ? 'lt1s' : maxPauseOvershoot < 5000 ? 'lt5s' : maxPauseOvershoot < 15000 ? 'lt15s' : 'ge15s';
-                page = { ...page, ...metadata, readiness: { ...page.readiness, destinationHint, rateHint, wait: ready ? 'hints-ready' : 'expired', waitMs, passes: 2, hintSamples, pauseOvershootClass, window: shortShellWindow && !windowRestored ? 'short' : 'ordinary' } };
+                page = { ...page, ...metadata, readiness: { ...page.readiness, destinationHint, rateHint, wait: ready ? 'hints-ready' : 'expired', waitMs, passes: 2, window: shortShellWindow && !windowRestored ? 'short' : 'ordinary' } };
             }
         }
         notify('post-pin', null, projection(page));
