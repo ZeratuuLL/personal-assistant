@@ -402,7 +402,7 @@ export class IhgTabAdapter {
         }
         if (url.origin !== 'https://www.ihg.com' || url.username || url.password)
             throw new HotelFlowError('site-changed', 'origin-mismatch');
-        const document = await this.lifecycle.documentObservation(id, expected?.documentId, { func: ihgAccountDocument, args: [tab.url] });
+        const document = await this.lifecycle.documentObservation(id, expected, { func: ihgAccountDocument, args: [tab.url] });
         if (document.state === 'changed') {
             this.ihgPinStage = 'ihg-document-replacement-repeated';
             return null;

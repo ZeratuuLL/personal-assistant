@@ -82,20 +82,22 @@ test('provider confirmation creates only owned blanks, validates before navigati
 });
 
 test('shared document observations retain Hilton and IHG loading, replacement and post-read policies', async () => {
- for(const source of ['hilton','ihg'] as const)for(const scenario of ['loading','replacement','navigation','error'] as const){
+ for(const source of ['hilton','ihg'] as const)for(const scenario of ['loading','replacement','navigation','error','empty-pin'] as const){
   const f=providerOwner(source),tabs=f.tabs;
   await tabs.initialize();const id=await tabs.open('home');
   const href=source==='hilton'?'https://www.hilton.com/en/hilton-honors/login/':'https://www.ihg.com/hotels/us/en/myaccount';
   f.browserTabs.get(id)!.url=href;
+  const expected=scenario==='empty-pin'?'':'document-a';
   f.api.scripting.executeScript=async<T>(options:HotelScript<T>)=>{
-   assert.deepEqual(options.target,{tabId:id,documentIds:['document-a']});
+   assert.deepEqual(options.target,{tabId:id,...(source==='hilton'&&!expected?{}:{documentIds:[expected]})});
    if(scenario==='error')throw Error('synthetic document replacement');
    if(scenario==='navigation')f.browserTabs.get(id)!.pendingUrl=href;
    return [{documentId:scenario==='replacement'?'document-b':'document-a',result:(scenario==='loading'?'loading':'ready') as T}];
   };
-  const pin=tabs.entrySource==='hilton'?tabs.recoveryDocument(id,'document-a'):tabs.ihgRecoveryPin(id,{documentId:'document-a',href});
+  const pin=tabs.entrySource==='hilton'?tabs.recoveryDocument(id,expected):tabs.ihgRecoveryPin(id,{documentId:expected,href});
   if(scenario==='error')await assert.rejects(pin,source==='hilton'?{reason:'site-changed',stage:'document-discovery'}:{message:'synthetic document replacement'});
   else if(scenario==='replacement'&&source==='hilton')await assert.rejects(pin,{reason:'site-changed',stage:'document-discovery'});
+  else if(scenario==='empty-pin')assert.deepEqual(await pin,source==='hilton'?'document-a':null);
   else assert.deepEqual(await pin,scenario==='loading'&&source==='ihg'?{documentId:'document-a',href}:null);
   assert.equal(await tabs.close(),true);assert.deepEqual([...f.browserTabs.keys()],[1]);
  }

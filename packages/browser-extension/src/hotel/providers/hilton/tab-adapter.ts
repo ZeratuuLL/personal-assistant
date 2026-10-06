@@ -357,7 +357,7 @@ export class HiltonTabAdapter {
             throw new HotelFlowError('site-changed');
         let document: Awaited<ReturnType<OwnedHotelTabs['documentObservation']>>;
         try {
-            document = await this.lifecycle.documentObservation(id, expected, { func: hiltonDocument, args: [] });
+            document = await this.lifecycle.documentObservation(id, expected ? { documentId: expected } : undefined, { func: hiltonDocument, args: [] });
         }
         catch (error) {
             if (error instanceof HotelFlowError) throw error;

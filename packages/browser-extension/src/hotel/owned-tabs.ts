@@ -177,10 +177,10 @@ export class OwnedHotelTabs {
     }
     // Observation only: callers decide whether loading/replacement is pending
     // or an error, and recheck the URL before accepting their provider evidence.
-    async documentObservation(id: number, expected: string | undefined, script: Pick<HotelScript<string>, 'func' | 'args'>): Promise<HotelDocumentObservation> {
-        const rows = await this.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected] } : {}) }, injectImmediately: true, world: 'ISOLATED', ...script }, 2500);
+    async documentObservation(id: number, expected: { documentId: string } | undefined, script: Pick<HotelScript<string>, 'func' | 'args'>): Promise<HotelDocumentObservation> {
+        const rows = await this.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected.documentId] } : {}) }, injectImmediately: true, world: 'ISOLATED', ...script }, 2500);
         const row = rows.length === 1 ? rows[0] : undefined;
-        if (expected && row?.documentId !== expected) return { state: 'changed' };
+        if (expected && row?.documentId !== expected.documentId) return { state: 'changed' };
         if (!row?.documentId || row.result !== 'ready' && row.result !== 'loading') return { state: 'invalid' };
         return { state: row.result, documentId: row.documentId };
     }
