@@ -1,20 +1,21 @@
-import { withVerifiedMarriottAccount } from '../../marriott-account-connect.js';
-import { attestHotelResult } from '../../account-attestation.js';
-import { createHotelHost, HotelHostError, type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
-import { marriottPublicPricesMatch, marriottPublicStaticShell, type MarriottPublicPriceRequest, type MarriottPublicPriceResult } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import { hotelCapabilities } from '../../sources.js';
+import { createHotelHost,HotelHostError,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
+import { marriottPublicPricesMatch,marriottPublicStaticShell,type MarriottPublicPriceRequest,type MarriottPublicPriceResult } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import { hotelBrowserError } from '../../browser-connection.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria } from '../../request.js';
-import type { HotelQuery, HotelResult, SearchCriteria } from '../../types.js';
-import { assertMarriottPublicQuery, normalizeMarriottPublicPrices } from './normalize.js';
-export { assertMarriottPublicQuery, normalizeMarriottPublicPrices } from './normalize.js';
+import type { HotelPriceEvidence,HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
+import type { HotelProvider } from '../provider.js';
+import { marriottAccount,withVerifiedMarriottAccount } from './account.js';
+import { attestHotelResult,validateMarriottEvidence } from './evidence.js';
+import { assertMarriottPublicQuery,normalizeMarriottPublicPrices } from './normalize.js';
 // Raw readers consume the connection already locked and verified by the account
 // connector. They never acquire locks or substitute another browser profile.
 async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, dependencies: {
     connection: Parameters<typeof createHotelHost>[0];
     signal: AbortSignal;
     hostFactory?: typeof createHotelHost;
-}): Promise<HotelResult> {
+}): Promise<HotelPriceEvidence> {
     const { connection, signal } = dependencies;
     if (signal.aborted)
         throw new HotelError('HOTEL_SEARCH_CANCELLED');
@@ -93,3 +94,14 @@ export async function searchMarriottOrdinary(query: HotelQuery, criteria: Search
         throw error;
     }
 }
+
+export const marriottProvider:HotelProvider={
+ source:'marriott',label:'Marriott',capabilities:hotelCapabilities.marriott,
+ assertQuerySupported:assertMarriottPublicQuery,
+ search(query,criteria,context){
+  if(context.headed!==undefined||context.background!==undefined)throw new HotelError('HOTEL_ORDINARY_BROWSER_REQUIRED');
+  return searchMarriottOrdinary(query,criteria,{signal:context.signal});
+ },
+ validateEvidence:validateMarriottEvidence,
+ account:marriottAccount,
+};

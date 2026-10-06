@@ -1,12 +1,16 @@
-import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {normalizeHotelOffers,offerEligibility,paymentCoverage,rankHotels,validateOffer,renderOffer} from '../src/offers.js';
-import {hotelJSON,filterHotels,renderHotels} from '../src/search.js';
-import {renderComparison,type HotelComparisonResult} from '../src/comparison.js';
-import type {CashQuote,HotelOffer,HotelOption,HotelQuery,HotelResult,SearchCriteria} from '../src/types.js';
+import { test } from 'node:test';
+import { renderComparison,type HotelComparisonResult } from '../src/comparison.js';
+import { offerEligibility,rankHotels,renderOffer,validateOffer } from '../src/offers.js';
+import type { IhgHotelEvidence } from '../src/providers/ihg/offers.js';
+import { normalizeHotelOffers,paymentCoverage } from '../src/providers/ihg/offers.js';
+import type { CashQuote } from '../src/providers/ihg/types.js';
+import { filterHotels,hotelJSON,renderHotels } from '../src/search.js';
+import type { HotelOffer,HotelQuery,HotelResult,SearchCriteria } from '../src/types.js';
+import { publicIhgHotel,resultFixture } from './fixtures/result.js';
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 const cash:CashQuote={currency:'USD',rateCode:'FLEX',rateName:'Room only flexible',stayTotalWithTaxes:400,refundable:true,taxesIncluded:'included',feesIncluded:'included',charges:[],feeInformation:[]};
-const hotel=(quote=cash):HotelOption=>({code:'TEST1',name:'Example hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',priceBasis:'unverified',roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.ihg.com/observed',scanned:true,pointsChecked:true,rooms:[{code:'KING',name:'King',description:'',currency:'USD',cashRefundable:quote,cashNonRefundable:{...cash,rateCode:'ADVANCE',rateName:'Room only advance',stayTotalWithTaxes:350,refundable:false},points:{rateCode:'REWARD',rateName:'Reward night',totalPoints:40000,averageNightlyPoints:20000,additionalCashCharges:'unverified',feeInformation:[]}}]});
+const hotel=(quote=cash):IhgHotelEvidence=>({code:'TEST1',name:'Example hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',priceBasis:'unverified',roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.ihg.com/observed',scanned:true,pointsChecked:true,rooms:[{code:'KING',name:'King',description:'',currency:'USD',cashRefundable:quote,cashNonRefundable:{...cash,rateCode:'ADVANCE',rateName:'Room only advance',stayTotalWithTaxes:350,refundable:false},points:{rateCode:'REWARD',rateName:'Reward night',totalPoints:40000,averageNightlyPoints:20000,additionalCashCharges:'unverified',feeInformation:[]}}]});
 
 test('legacy IHG normalization preserves native stay total, occupancy, fee inclusion and independent cancellation rates',()=>{
  const property=hotel({...cash,charges:[{name:'Resort fee',kind:'FEE',stayAmount:50,includedInStayTotal:true,rules:[]}]}),offers=normalizeHotelOffers(query,property);
@@ -63,18 +67,17 @@ test('points-only ranks within its loyalty program and presentation cannot leak 
  const q={...query,payments:['points'] as HotelQuery['payments']},a=hotel(),b=hotel();
  a.code='HIGH';a.distanceKm=1;b.code='LOW';b.distanceKm=10;b.rooms![0]!.points!.totalPoints=20000;
  for(const property of [a,b])property.offers=normalizeHotelOffers(q,property);
- assert.equal(rankHotels([a,b],q)[0]?.code,'LOW');
- const result:HotelResult={version:5,query:q,hotels:[a,b],capturedAt:'2099-10-01T00:00:00Z',cached:false,coverage:'Synthetic complete capture',scan:{candidateHotels:2,scannedHotels:2,pricedHotels:2,eligibleHotels:2,scanLimit:10,truncated:false,ranking:'points within one loyalty program',budgetUnverifiedOffers:0}};
+ assert.equal(rankHotels([a,b].map(publicIhgHotel),q)[0]?.code,'LOW');
+ const result=resultFixture(q,[a,b].map(publicIhgHotel),'2099-10-01T00:00:00Z');
  assert.equal(filterHotels(result,{limit:1})[0]?.code,'LOW');
- const projected=hotelJSON(result,{limit:1});assert.equal(projected.hotels[0]?.rooms,undefined);assert.equal(projected.hotels[0]?.offers?.length,1);assert.equal(projected.hotels[0]?.offers?.[0]?.payment,'points');
+ const projected=hotelJSON(result,{limit:1});assert.equal(Object.hasOwn(projected.hotels[0]!, 'rooms'),false);assert.equal(projected.hotels[0]?.offers?.length,1);assert.equal(projected.hotels[0]?.offers?.[0]?.payment,'points');
  assert.equal(a.rooms?.[0]?.cashRefundable?.stayTotalWithTaxes,400,'projection does not mutate native capture');
 });
 
 
-function resultWithOffers(q:HotelQuery,properties:HotelOption[],criteria:SearchCriteria={}):HotelResult {
+function resultWithOffers(q:HotelQuery,properties:IhgHotelEvidence[],criteria:SearchCriteria={}):HotelResult {
  for(const property of properties)property.offers=normalizeHotelOffers(q,property,criteria);
- return {version:5,query:q,hotels:properties,capturedAt:'2099-10-01T00:00:00Z',cached:false,coverage:'Synthetic room pricing regression.',
-  scan:{candidateHotels:properties.length,scannedHotels:properties.length,pricedHotels:properties.length,eligibleHotels:properties.length,scanLimit:10,truncated:false,ranking:q.payments.length===1&&q.payments[0]==='points'?'points within one loyalty program':'cash total within priced set',budgetUnverifiedOffers:0}};
+ return resultFixture(q,properties.map(publicIhgHotel),'2099-10-01T00:00:00Z');
 }
 function comparisonWithResult(result:HotelResult,criteria:SearchCriteria={}):HotelComparisonResult {
  const {query:q}=result,stay={checkIn:q.checkIn,checkOut:q.checkOut};
@@ -124,7 +127,7 @@ test('budget-excluded rates cannot choose a room or leak back through its refund
  const offers=hotelJSON(result,criteria).hotels[0]!.offers!;
  assert.equal(offers.length,1);assert.equal(offers[0]?.rooms[0]?.code,'WIN');assert.equal(offers[0]?.cash?.total,150);assert.equal(offers[0]?.cancellation.refundable,false);
  for(const text of [renderHotels(result,criteria),renderComparison(comparisonWithResult(result,criteria))]){
-  assert.match(text,/Eligible advance \| cash \| USD 150.00/);assert.doesNotMatch(text,/Below budget|Other eligible|USD 250.00|cash_points/);
+  assert.match(text,/Eligible advance \| cash \| USD 150.00/);assert.doesNotMatch(text,/Below budget|Other eligible|USD 250.00|\| cash_points \|/);
  }
  assert.deepEqual(result,before);
 });
@@ -161,4 +164,13 @@ test('IHG included tax details render without adding them again or implying unkn
  assert.equal(uncertain.cash?.total,undefined);
  assert.match(renderOffer(uncertain),/USD 400.00 as quoted; final total unverified/);
  assert.match(renderOffer(uncertain),/Room tax: USD 40.00 per stay; already included in total/);
+});
+
+test('partial points failure stays explicit while confirmed absence can be reported',()=>{
+ const result=resultFixture({source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']});
+ result.paymentCoverage.points={status:'error',detail:'POINTS_DATA_UNVERIFIED'};
+ assert.match(renderHotels(result,{}),/points error \(POINTS_DATA_UNVERIFIED\)/);
+ assert.doesNotMatch(renderHotels(result,{}),/checked-unavailable/);
+ result.paymentCoverage.points={status:'checked-unavailable'};
+ assert.match(renderHotels(result,{}),/points checked-unavailable/);
 });

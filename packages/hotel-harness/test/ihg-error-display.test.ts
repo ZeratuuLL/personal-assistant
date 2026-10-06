@@ -1,8 +1,8 @@
-import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {ihgErrorDisplay} from '../src/ihg-error-display.js';
-import {ihgPricePhases,ihgRewardStatuses} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
-import {hotelAccountStages} from '../../browser-extension/src/hotel/protocol.js';
+import { test } from 'node:test';
+import { ihgPricePhases,ihgRewardStatuses } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { hotelAccountStages } from '../../browser-extension/src/hotel/protocol.js';
+import { ihgErrorDisplay } from '../src/providers/ihg/errors.js';
 
 test('IHG finite error display accepts protocol combinations without guessing prefixes',()=>{
  for(const phase of ihgPricePhases){

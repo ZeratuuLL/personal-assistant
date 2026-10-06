@@ -1,18 +1,21 @@
-import test from 'node:test';
+import {validatePriceEvidence} from '../src/result.js';
+import {resultFixture} from './fixtures/result.js';
 import assert from 'node:assert/strict';
-import {attestHotelResult,validHotelAccountAttestation} from '../src/account-attestation.js';
-import {validateHotelResult} from '../src/search.js';
-import {HotelError} from '../src/errors.js';
-import type {HotelAccountProvenance,HotelResult} from '../src/types.js';
+import test from 'node:test';
+import { HotelError } from '../src/errors.js';
+import { attestHotelResult,validHotelAccountAttestation } from '../src/providers/marriott/evidence.js';
+import { renderHotels, validateHotelResult } from '../src/search.js';
+import type { HotelAccountProvenance,HotelPriceEvidence } from '../src/types.js';
+import { coverageFixture } from './fixtures/result.js';
 
 const before='2026-10-02T18:00:00.000Z',capturedAt='2026-10-02T18:00:15.000Z',after='2026-10-02T18:01:00.000Z';
-function fixture(source:'marriott'='marriott'):{raw:HotelResult;provenance:HotelAccountProvenance}{
+function fixture(source:'marriott'='marriott'):{raw:HotelPriceEvidence;provenance:HotelAccountProvenance}{
  const query={source,profile:'personal',destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash' as const]};
  return {provenance:{method:'same-source-identity-proof',source,profile:'personal',transport:{source:'hilton',profile:'transport'},bindingEstablishedAt:Date.parse(before)-1000,provedBefore:before,provedAfter:after},raw:{
-  version:6,accountContext:'identity-unverified',rateAudience:'unverified',query,capturedAt,cached:false,
+  query,capturedAt,cached:false,paymentCoverage:coverageFixture(),
   coverage:source==='marriott'?'Destination, dates and occupancy verified. Identity and rate audience unverified. Stay totals and cancellation unverified.':'Public nightly-from cash only; identity and rate audience unverified. Taxes and fees unverified.',
-  hotels:[{code:source+'-miami',name:'Example Miami Hotel',brand:'',address:'',currency:'USD',availability:'nightly rate displayed',priceBasis:'unverified',rooms:[],roomsCapturedAt:capturedAt,roomsCached:false,offers:[{
-   id:'miami:cash',payment:'cash',rateCode:'nightly-from',rateName:'Displayed nightly-from',productLabel:'Displayed nightly cash',rooms:[],scope:{unit:'per_room_night',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,cash:{currency:'USD',amount:179,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]},eligibility:'eligible',
+  hotels:[{code:source+'-miami',name:'Example Miami Hotel',brand:'',address:'',currency:'USD',availability:'nightly rate displayed',priceBasis:'unverified',paymentCoverage:coverageFixture(),roomsCapturedAt:capturedAt,roomsCached:false,offers:[{
+   id:'miami:cash',payment:'cash',rateCode:'nightly-from',rateName:'Displayed nightly-from',productLabel:'Public nightly-from cash',rooms:[],scope:{unit:'per_room_night',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,cash:{currency:'USD',amount:179,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]},eligibility:'eligible',
   }]}],scan:{candidateHotels:1,scannedHotels:1,pricedHotels:1,eligibleHotels:1,scanLimit:10,truncated:false,ranking:'native payment alternatives; no price ranking',budgetUnverifiedOffers:0},
  }};
 }
@@ -60,19 +63,19 @@ test('all capture timestamps must lie inside ordered canonical proof times',()=>
  for(const [label,mutate] of mutations){const result=structuredClone(good);mutate(result);assert.equal(validHotelAccountAttestation(result,raw.query),false,label);}
 });
 
-test('inclusive proof boundaries cover separate cash and points captures and room enrichment',()=>{
+test('inclusive proof boundaries cover offers and room enrichment',()=>{
  const {raw,provenance}=fixture();raw.query.payments=['cash','points'];raw.capturedAt=after;
  raw.hotels[0]!.offers![0]!.capturedAt=before;raw.hotels[0]!.roomsCapturedAt=after;
- raw.scan!.candidateHotels=null;raw.scan!.scannedHotels=null;raw.scan!.captures=[{payment:'cash',candidateHotels:1,scannedHotels:1,truncated:false,capturedAt:before},{payment:'points',candidateHotels:1,scannedHotels:1,truncated:false,capturedAt:after}];
+
  provenance.bindingEstablishedAt=Date.parse(before);
  assert.equal(validHotelAccountAttestation(attestHotelResult(raw,provenance),raw.query),true);
- raw.hotels=[];delete raw.scan;assert.equal(validHotelAccountAttestation(attestHotelResult(raw,provenance),raw.query),true);
+ raw.hotels=[];raw.scan.pricedHotels=0;raw.scan.eligibleHotels=0;assert.equal(validHotelAccountAttestation(attestHotelResult(raw,provenance),raw.query),true);
 });
 
 test('attestation builder refuses re-attestation and never repairs invalid raw evidence',()=>{
  const {raw,provenance}=fixture(),good=attestHotelResult(raw,provenance);
  for(const candidate of [good,{...raw,version:5},{...raw,cached:true},{...raw,rateAudience:'member'},{...raw,accountProvenance:undefined},{...raw,salt:'secret'},{...raw,capturedAt:'2026-10-01T00:00:00.000Z'}]){
-  assert.throws(()=>attestHotelResult(candidate as HotelResult,provenance),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='hotel-account-attestation');
+  assert.throws(()=>attestHotelResult(candidate as HotelPriceEvidence,provenance),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='hotel-account-attestation');
  }
 });
 
@@ -81,4 +84,64 @@ test('ordinary result validation rejects raw price evidence and invalid account 
  assert.throws(()=>validateHotelResult(raw,raw.query),{code:'SITE_CHANGED'});
  const verified=attestHotelResult(raw,provenance);
  for(const result of [{...verified,accountProvenance:undefined},{...verified,accountProvenance:{...provenance,profile:'work'}}])assert.throws(()=>validateHotelResult(result,raw.query),{code:'SITE_CHANGED'});
+});
+
+for(const source of ['marriott'] as const){
+ test(`${source} ordinary validation accepts valid attested quotes and refuses their valid anonymous originals`,()=>{
+  const {raw,provenance}=fixture(source);
+  // This must be valid price evidence: rejection cannot be explained by a bad fixture.
+  assert.doesNotThrow(()=>validatePriceEvidence(raw,raw.query));
+  assert.throws(()=>validateHotelResult(raw,raw.query),{code:'SITE_CHANGED',step:'hotel-account-attestation'});
+  const verified=attestHotelResult(raw,provenance);
+  assert.doesNotThrow(()=>validateHotelResult(verified,raw.query));
+  const corrupted=structuredClone(verified);corrupted.accountProvenance!.profile='different';
+  assert.throws(()=>validateHotelResult(corrupted,raw.query),{code:'SITE_CHANGED',step:'hotel-account-attestation'});
+ });
+ test(`${source} valid account provenance never replaces quote and query validation`,()=>{
+  const {raw,provenance}=fixture(source),verified=attestHotelResult(raw,provenance);
+  const invalidPrice=structuredClone(verified);invalidPrice.hotels[0]!.offers![0]!.cash!.amount=-1;
+  const invalidScope=structuredClone(verified);invalidScope.hotels[0]!.offers![0]!.scope.checkOut='2026-11-27';
+  const invalidQuery=structuredClone(verified);invalidQuery.query.destination='Different destination';
+  for(const candidate of [invalidPrice,invalidScope,invalidQuery]){
+   // The account proof remains valid, so the ordinary validator must also run its
+   // existing price/scope/query checks after accepting that independent proof.
+   assert.equal(validHotelAccountAttestation(candidate,raw.query),true);
+   assert.throws(()=>validateHotelResult(candidate,raw.query),{code:'SITE_CHANGED'});
+  }
+ });
+}
+
+for(const source of ['ihg','hilton','marriott'] as const)test(`${source} common result boundary requires offers, scan, account and valid prices`,()=>{
+ const query:import('../src/types.js').HotelQuery={source,profile:'synthetic',destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash']};
+ const capturedAt='2026-10-02T18:00:15.000Z';
+ const offer:import('../src/types.js').HotelOffer={id:'cash',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:source==='marriott'?'Public nightly-from cash':'Flexible',rooms:source==='marriott'?[]:[{code:'KING',name:'King',quantity:1}],scope:{unit:source==='marriott'?'per_room_night':'all_rooms_stay',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,eligibility:'eligible',cash:{currency:'USD',amount:100,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]}};
+ const good=resultFixture(query,[{code:'SYNTH',name:'Synthetic hotel',brand:'',address:'',currency:'USD',availability:'OPEN',priceBasis:'unverified',offers:[offer],paymentCoverage:coverageFixture()}],capturedAt);
+ validateHotelResult(good,query);
+ const missingScan={...good,scan:undefined},missingOffers={...good,hotels:[{...good.hotels[0],offers:undefined}]},missingProof={...good,accountProvenance:undefined};
+ for(const candidate of [missingScan,missingOffers,missingProof])assert.throws(()=>validateHotelResult(candidate,query),{code:'SITE_CHANGED'});
+ const mutations:((offer:import('../src/types.js').HotelOffer)=>void)[]=[
+  o=>{o.cash!.amount=-1;},o=>{o.scope.checkOut='2099-11-27';},o=>{o.cash!.currency='EUR';},o=>{o.cash!.charges=[{name:'Fee',kind:'FEE',stayAmount:-1,includedInStayTotal:false,rules:[]}];},
+ ];
+ for(const mutate of mutations){const candidate=structuredClone(good);mutate(candidate.hotels[0]!.offers[0]!);assert.throws(()=>validateHotelResult(candidate,query),{code:'SITE_CHANGED'});}
+ assert.throws(()=>validateHotelResult({...good,hotels:[{...good.hotels[0],rooms:[]}]},query),{code:'SITE_CHANGED'});
+});
+
+test('Hilton cached result provenance denotes account-bound history and cannot claim a fresh identity proof',()=>{
+ const query:import('../src/types.js').HotelQuery={source:'hilton',profile:'synthetic',destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash']};
+ const result=resultFixture(query);result.cached=true;
+ assert.throws(()=>validateHotelResult(result,query),{code:'SITE_CHANGED'});
+ result.accountProvenance={method:'account-bound-historical-capture',source:'hilton',profile:query.profile,capturedAt:result.capturedAt};
+ validateHotelResult(result,query);
+ assert.match(renderHotels(result,{}), /previous capture verified for this account; no fresh identity check/);
+ assert.doesNotMatch(renderHotels(result,{}), /account-bound-historical-capture/);
+ assert.throws(()=>validateHotelResult({...result,accountProvenance:{...result.accountProvenance,profile:'different'}},query),{code:'SITE_CHANGED'});
+});
+
+for (const source of ['ihg', 'hilton'] as const) test(`${source} public provenance rejects private and unknown fields`, () => {
+ const query: import('../src/types.js').HotelQuery = {source, profile:'synthetic', destination:'Synthetic City', checkIn:'2099-11-23', checkOut:'2099-11-26', occupancy:[{adults:2,childAges:[]}], currency:'USD', payments:['cash']};
+ const result = resultFixture(query);
+ validateHotelResult(result, query);
+ for (const key of ['password','token','identityDigest','salt','binding']) {
+  assert.throws(() => validateHotelResult({...result, accountProvenance:{...result.accountProvenance,[key]:'private'}},query), {code:'SITE_CHANGED',step:'hotel-account-attestation'});
+ }
 });

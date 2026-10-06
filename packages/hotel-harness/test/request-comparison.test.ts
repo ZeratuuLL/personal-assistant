@@ -1,11 +1,13 @@
-import {test} from 'node:test';
+import { assertProviderQuerySupported } from '../src/search.js';
 import assert from 'node:assert/strict';
-import {parseOccupancy,parsePayments,expandStays,validateQuery,validateCriteria,assertProviderQuerySupported,comparisonTargets} from '../src/request.js';
-import {searchHotels,validateHotelResult} from '../src/search.js';
-import {compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest} from '../src/comparison.js';
-import {HotelError} from '../src/errors.js';
-import {validateIhgOrdinarySearch} from '../src/ihg-ordinary-search.js';
-import type {HotelQuery,HotelResult} from '../src/types.js';
+import { test } from 'node:test';
+import { compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest } from '../src/comparison.js';
+import { HotelError } from '../src/errors.js';
+import { validateIhgOrdinarySearch } from '../src/providers/ihg/search.js';
+import { comparisonTargets,expandStays,parseOccupancy,parsePayments,validateCriteria,validateQuery } from '../src/request.js';
+import { searchHotels } from '../src/search.js';
+import type { HotelQuery } from '../src/types.js';
+import { resultFixture } from './fixtures/result.js';
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 
 test('canonical occupancy has one array truth and explicit per-room legacy translation',()=>{
@@ -48,14 +50,14 @@ test('comparison projects payment capabilities and reports skipped products',asy
  assert.deepEqual(comparisonPaymentPlan('ihg',['points']),{requested:['points'],attempted:['points'],unsupported:[]});
  const calls:HotelQuery[]=[];
  const request:HotelComparisonRequest={targets:[{source:'hilton',profile:'one'},{source:'marriott',profile:'two'}],destination:'Miami',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points'],stays:{checkIn:'2099-11-23',checkOut:'2099-11-25'}};
- const result=await compareHotels(request,{},async q=>{calls.push(q);return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};});
+ const result=await compareHotels(request,{},async q=>{calls.push(q);return resultFixture(q);});
  assert.deepEqual(calls.map(call=>[call.source,call.payments]),[['hilton',['cash','points','cash_points']],['marriott',['cash','points']]]);
  assert.match(result.coverage,/marriott attempted cash, points; unsupported cash_points/);
  assert.match(renderComparison(result),/Payments requested: cash, points, cash_points; attempted: cash, points; unsupported: cash_points/);
  // Reward-only IHG comparisons dispatch the requested modes without adding cash.
  for(const payments of [['points'],['cash_points'],['points','cash_points']] as HotelQuery['payments'][]){
   const ihgCalls:HotelQuery[]=[];
-  const reward=await compareHotels({...request,targets:[{source:'ihg',profile:'selected'}],payments},{},async q=>{ihgCalls.push(q);return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};});
+  const reward=await compareHotels({...request,targets:[{source:'ihg',profile:'selected'}],payments},{},async q=>{ihgCalls.push(q);return resultFixture(q);});
   assert.deepEqual(ihgCalls.map(call=>call.payments),[payments]);
   assert.equal(reward.outcomes[0]?.status,'success');assert.equal(reward.attemptedStays.length,1);
   assert.doesNotMatch(renderComparison(reward),/PAYMENT_UNSUPPORTED|unsupported points|unsupported cash_points/);
@@ -71,7 +73,7 @@ test('comparison preserves sequential per-stay failures and exact attempted date
  const result=await compareHotels(request,{},async q=>{
   assert.equal(active++,0);events.push(`${q.source}:${q.checkIn}`);await Promise.resolve();active--;
   if(q.source==='marriott')throw new HotelError('NETWORK_ERROR');
-  return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'No priced quotes in this synthetic regression.'};
+  return resultFixture(q);
  });
  assert.equal(result.outcomes.length,9);assert.equal(result.outcomes.filter(outcome=>outcome.status==='error').length,3);
  assert.deepEqual(events,['ihg:2099-11-23','hilton:2099-11-23','marriott:2099-11-23','ihg:2099-11-24','hilton:2099-11-24','marriott:2099-11-24','ihg:2099-11-25','hilton:2099-11-25','marriott:2099-11-25']);
@@ -84,7 +86,7 @@ test('terminal access failure stops later provider dates while other providers c
   let hiltonCalls=0;
   const result=await compareHotels(request,{},async q=>{
    if(q.source==='hilton'){hiltonCalls++;throw new HotelError(code);}
-   return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};
+   return resultFixture(q);
   });
   assert.equal(hiltonCalls,1);assert.equal(result.outcomes.filter(outcome=>outcome.status==='not-run').length,2);
   assert.equal(result.outcomes.filter(outcome=>outcome.status==='success').length,3);
@@ -130,7 +132,7 @@ test('comparison scan maximum respects IHG one-property coverage without narrowi
   if(q.source==='ihg')validateIhgOrdinarySearch(q,options);
   assert.equal(options.refresh,true);assert.equal(options.limit,2);
   calls.push({source:q.source,scanLimit:options.scanLimit,name:options.name});
-  return {version:5,query:q,capturedAt:new Date().toISOString(),hotels:[],cached:false,coverage:'fixture'};
+  return resultFixture(q);
  });
  assert.deepEqual(calls,[{source:'ihg',scanLimit:1,name:'Airport'},{source:'hilton',scanLimit:3,name:'Airport'}]);
  assert.equal(request.criteria?.scanLimit,3);assert.ok(result.outcomes.every(outcome=>outcome.status==='success'));

@@ -1,14 +1,13 @@
-import {readBoundIhgOrdinaryConnection,hasIhgRecoverySuppression,ihgRecoverySuppressed,suppressIhgRecovery,clearIhgRecoverySuppression,retainIhgRecoverySuppression} from '../src/ihg-browser-account.js';
-import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {setupIhgOrdinaryRoute,connectIhgOrdinaryBrowser,ihgOrdinaryAccountName,ihgOrdinaryRouteName} from '../src/ihg-browser-account.js';
-import {setupHotelBrowser,hotelConnectionRoot} from '../src/browser-connection.js';
-import {Sessions} from '../src/session.js';
-import {HotelHostError,type HotelHost,type createHotelHost} from '../../browser-extension/src/hotel/host.js';
-import type {HotelAccountRequest,HotelAccountResult} from '../../browser-extension/src/hotel/protocol.js';
+import test,{ type TestContext } from 'node:test';
+import { HotelHostError,type HotelHost,type createHotelHost } from '../../browser-extension/src/hotel/host.js';
+import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
+import { hotelConnectionRoot,setupHotelBrowser } from '../src/browser-connection.js';
+import { clearIhgRecoverySuppression,connectIhgOrdinaryBrowser,hasIhgRecoverySuppression,ihgOrdinaryAccountName,ihgOrdinaryRouteName,ihgRecoverySuppressed,readBoundIhgOrdinaryConnection,retainIhgRecoverySuppression,setupIhgOrdinaryRoute,suppressIhgRecovery } from '../src/providers/ihg/account.js';
+import { Sessions } from '../src/session.js';
 const profile='fixture',installation='a'.repeat(64),digest='d'.repeat(64),salt='e'.repeat(64);
 const write=(file:string,value:unknown)=>fs.writeFileSync(file,JSON.stringify(value)+'\n',{mode:0o600});
 async function fixture(t:TestContext){

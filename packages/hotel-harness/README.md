@@ -29,12 +29,40 @@ passes credentials to the worker over a private pipe. Keep its signed identity
 stable across normal worker updates. Never print credentials, cookies, raw account
 identifiers or page captures in ordinary results.
 
-## Marriott provider boundary
+## Harness provider and result boundaries
 
-The harness's `src/providers/marriott/search.ts` coordinates authenticated work
-and translates failures; `normalize.ts` and `room-offers.ts` convert verified
-provider evidence into hotel offers. Account binding and recovery remain in the
-shared account layer.
+`src/providers/provider.ts` defines the small provider contract; `providers/index.ts`
+resolves IHG, Hilton and Marriott. CLI account dispatch, query support, searches,
+comparison payment planning and scan limits use that contract. Each provider owns
+its account operations, retrieval and normalization. Global connection installation
+and explicit browser opening live in `browser-connection.ts`; they do not establish
+account identity. Existing state codecs and suppression operations remain active in
+their current owners until the separate state consolidation.
+
+Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
+payment coverage, and scan coverage. IHG rooms and quote arithmetic are private
+intermediates under `providers/ihg/`. Public results have one version-7 harness
+shape, mandatory verified account context and required provenance. There is no
+room-result renderer or anonymous-to-public version conversion. The extension wire
+versions and persisted cache/state schemas are independent and unchanged.
+
+Only completed provider account operations produce `HotelResult`. IHG and Hilton
+validate their operation's bound proof and reread connection state before publishing.
+Hilton cache reuse validates the original wire capture against the current binding
+and request; its provenance explicitly denotes an account-bound historical capture,
+not a fresh identity check. Marriott retains strict canonical before/after proof
+times, query/account binding, and every offer/room capture inside that proof window.
+A retrieval or final-proof error never initiates credential recovery.
+
+`request.ts`, `offers.ts` and `result.ts` are pure common validators; they never
+import provider execution. Static capabilities live in `sources.ts`. Public search
+composes common and provider evidence validation, and each completed provider
+operation runs the same checks locally before publishing an authenticated result. Marriott's room-total, reward and nightly-card
+rules belong to `providers/marriott/evidence.ts`; provider normalizers retain their
+native arithmetic and scope checks. Shared filtering and rendering consume offers
+only and preserve unknown fees, cancellation evidence and bounded coverage.
+
+## Marriott extension boundary
 
 The extension's `src/hotel/providers/marriott/` owns query and protocol validation,
 destination interaction, results and room parsing, and bounded search flow. Its tab

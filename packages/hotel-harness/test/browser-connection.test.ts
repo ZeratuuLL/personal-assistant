@@ -1,15 +1,16 @@
-import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {connectHotelBrowser, hasHotelConnection, hotelConnectionRoot, openHotelBrowser, readHotelBrowserBinding, setupHotelBrowser} from '../src/browser-connection.js';
-import {Sessions} from '../src/session.js';
-import {hasHiltonRecoverySuppression,readHotelBrowserSettings,suppressHiltonRecovery} from '../src/hotel-browser-state.js';
-import {HotelError} from '../src/errors.js';
-import {readDeviceConnection, type Connection} from '../../browser-extension/src/install.js';
-import {createHotelHost, HotelHostError, type HotelHost} from '../../browser-extension/src/hotel/host.js';
-import type {HotelAccountRequest, HotelAccountResult} from '../../browser-extension/src/hotel/protocol.js';
+import test,{ type TestContext } from 'node:test';
+import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
+import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
+import { readDeviceConnection,type Connection } from '../../browser-extension/src/install.js';
+import { hasHotelConnection,hotelConnectionRoot,openHotelBrowser,readHotelBrowserBinding,setupHotelBrowser } from '../src/browser-connection.js';
+import { HotelError } from '../src/errors.js';
+import { hasHiltonRecoverySuppression,readHotelBrowserSettings,suppressHiltonRecovery } from '../src/hotel-browser-state.js';
+import { connectHotelBrowser } from '../src/providers/hilton/account.js';
+import { Sessions } from '../src/session.js';
 
 // Only synthetic bundle files and temporary, private Sessions roots are used.
 // Browser workflow tests inject the host; no Chrome, credentials or saved profiles are accessed.

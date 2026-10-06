@@ -1,14 +1,15 @@
-import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {hiltonNativePaymentCoverage,normalizeHiltonNativeOffers} from '../src/hilton-native-offers.js';
-import {aggregatePaymentCoverage,rankEligibleOffers,renderOffer,validateOffer} from '../src/offers.js';
-import type {HiltonNativePriceQuote,HiltonNativePriceResult} from '../../browser-extension/src/hotel/native-prices-types.js';
-import type {HotelOption,HotelQuery,SearchCriteria} from '../src/types.js';
+import { test } from 'node:test';
+import type { HiltonNativePriceQuote,HiltonNativePriceResult } from '../../browser-extension/src/hotel/native-prices-types.js';
+import { aggregatePaymentCoverage,rankEligibleOffers,renderOffer,validateOffer } from '../src/offers.js';
+import { hiltonNativePaymentCoverage,normalizeHiltonNativeOffers } from '../src/providers/hilton/normalize.js';
+import type { HotelOption,HotelQuery,SearchCriteria } from '../src/types.js';
+import { coverageFixture } from './fixtures/result.js';
 
 // Synthetic regression fixtures only. These do not establish provider access,
 // real prices, live fee completeness, or ordinary-tool acceptance.
 const query:HotelQuery={source:'hilton',profile:'synthetic',destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points']};
-const hotel:HotelOption={code:'SYNTHHX',name:'Synthetic Hilton',brand:'Hampton',address:'Synthetic City',currency:'USD',availability:'OPEN',priceBasis:'unverified',scanned:true,roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.hilton.com/en/book/reservation/rooms/'};
+const hotel:HotelOption={code:'SYNTHHX',name:'Synthetic Hilton',brand:'Hampton',address:'Synthetic City',currency:'USD',availability:'OPEN',priceBasis:'unverified',offers:[],paymentCoverage:coverageFixture(),scanned:true,roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.hilton.com/en/book/reservation/rooms/'};
 function quote(payment:HiltonNativePriceQuote['payment']='cash'):HiltonNativePriceQuote {
  const cash=payment==='cash'?34567:payment==='points'?1200:8750;
  return {payment,strategy:payment==='cash'?'cash-refundable':payment,ctyhocn:hotel.code,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:structuredClone(query.occupancy),scope:'all_rooms_stay',

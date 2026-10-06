@@ -1,21 +1,18 @@
-import {setupIhgOrdinaryRoute,connectIhgOrdinaryBrowser,reauthorizeIhgRecovery} from './ihg-browser-account.js';
-import {refuseManagedHotelBrowser} from './ordinary-only.js';
-import {marriottPublicPriceStages} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import {setupMarriottPublicRoute} from './marriott-public-route.js';
-import {connectMarriottAccount,reauthorizeMarriottRecovery} from './marriott-account-connect.js';
-import {parseOccupancy,parsePayments,boundedInteger,expandStays,comparisonTargets,validateCriteria} from './request.js';
-import {compareHotels,comparisonJSON,renderComparison} from './comparison.js';
-import type {SearchCriteria} from './types.js';
-import {hasHotelConnection,setupHotelBrowser,openHotelBrowser,connectHotelBrowser,reauthorizeHotelRecovery} from './browser-connection.js';
-import {hotelSourceCatalog,isHotelSource,type HotelSource} from './sources.js';
-import {withIhgRecovery} from './recovery.js';
-import {hotelCredentials} from './credentials.js';
-import {searchHotels,renderHotels,hotelJSON} from './search.js';
-import {parseArgs} from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {HotelError,Sessions,validate} from './session.js';
+import { parseArgs } from 'node:util';
+import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import { openHotelBrowser } from './browser-connection.js';
+import { compareHotels,comparisonJSON,renderComparison } from './comparison.js';
+import { hotelCredentials } from './credentials.js';
+import { refuseManagedHotelBrowser } from './ordinary-only.js';
+import { hotelProvider } from './providers/index.js';
+import { boundedInteger,comparisonTargets,expandStays,parseOccupancy,parsePayments,validateCriteria } from './request.js';
+import { hotelJSON,renderHotels,searchHotels } from './search.js';
+import { HotelError,Sessions,validate } from './session.js';
+import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
+import type { SearchCriteria } from './types.js';
 
 let selectedSource:HotelSource|undefined;
 async function main(): Promise<void> {
@@ -35,7 +32,7 @@ async function main(): Promise<void> {
   if(values.headed||values.headless||values.background||values['clear-saved-tabs'])refuseManagedHotelBrowser('managed-mode-disabled');
   const sessions = new Sessions();
   if (positionals.join(' ') === 'sources') {
-    for(const [id,source] of Object.entries(hotelSourceCatalog))console.log(`${id} — ${source.name}; ${id==='hilton'?'requested currency, cash/points/cash_points':id==='ihg'?'USD, cash/points/cash_points':'USD, cash/points'}; ordinary Chrome, one room, 1–3 adults, no children.`); return;
+    for(const provider of (Object.keys(hotelSourceCatalog) as HotelSource[]).map(hotelProvider))console.log(`${provider.source} — ${hotelSourceCatalog[provider.source].name}; ${provider.capabilities.currency==='requested'?'requested currency':'USD'}, ${provider.capabilities.payments.join('/')}; ordinary Chrome, one room, 1–3 adults, no children.`); return;
   }
   if (positionals.join(' ') === 'profiles') {
     console.log(JSON.stringify(sessions.list(values.source ?? ''))); return;
@@ -76,43 +73,20 @@ async function main(): Promise<void> {
   if(values['verify-access']&&command!=='auth status')throw new HotelError('INVALID_INPUT');
   if(values['browser-directory']!==undefined && command!=='browser setup')throw new HotelError('INVALID_INPUT');
   if(command==='browser setup'){
-    if(source==='ihg'){if(values['browser-directory']!==undefined)throw new HotelError('INVALID_INPUT');console.log(await setupIhgOrdinaryRoute(values.profile,values['transport-source'],values['transport-profile'],sessions));return;}
-    if(source==='marriott'){if(values['browser-directory']!==undefined)throw new HotelError('INVALID_INPUT');console.log(await setupMarriottPublicRoute(values.profile,values['transport-source'],values['transport-profile'],sessions));return;}
-    if(values['transport-source']!==undefined||values['transport-profile']!==undefined)throw new HotelError('INVALID_INPUT');
-    const result=await setupHotelBrowser(source,values.profile,{browserDirectory:values['browser-directory'],sessions});
-    console.log(result.instructionsText+(result.changed?'Extension files are ready; load them or Reload an existing installation.':'Extension files are unchanged.'));return;
+    console.log(await hotelProvider(source).account.setupConnection(values.profile,{sessions,browserDirectory:values['browser-directory'],transportSource:values['transport-source'],transportProfile:values['transport-profile']}));return;
   }
   if(command==='browser open'){
     const url=await openHotelBrowser(source,values.profile,sessions);
     console.log(`Opened the fixed ${label} account sign-in page in everyday Chrome: ${url}\nThis explicit page open does not itself verify sign-in; auth login/check owns verification in a tool-created tab when that source supports it.`);return;
   }
-  if(source==='marriott'&&['auth setup','auth attach','auth check'].includes(command)){
-    if(values.headed||values.headless||values.background||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
-    await connectMarriottAccount(values.profile!,command==='auth check'?'check':command==='auth setup'?'setup':'attach',{sessions,onHumanLogin:message=>console.error(message)});
-    console.log(`Marriott profile ${values.profile}: account verified; owned tabs closed.`);return;
-  }
-  if(source==='marriott'&&command==='auth login'){
-    const url=await openHotelBrowser(source,values.profile!,sessions);console.log(`Opened Marriott sign-in in everyday Chrome: ${url}\nAfter signing in, run auth attach once.`);return;
-  }
-  if(source==='ihg'&&['auth setup','auth attach','auth login','auth check'].includes(command)){
-    if(values.headed||values.headless||values.background||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
-    const action=command==='auth login'?'manual':command==='auth setup'?'setup':command==='auth attach'?'attach':'check';
-    const onProgress=(event:import('../../browser-extension/src/hotel/protocol.js').HotelProgress)=>console.error(event==='account-confirmation'?`Confirm the signed-in IHG account for ${values.profile} in the connection page.`:'Complete IHG verification in the owned everyday-Chrome tab. Completion is detected automatically.');
-    if(action==='manual'||action==='attach')await connectIhgOrdinaryBrowser(values.profile!,action,{sessions,onProgress});
-    else await withIhgRecovery(values.profile!,(expectedContext,signal)=>connectIhgOrdinaryBrowser(values.profile!,action,{sessions,signal,expectedContext,onProgress}),{sessions,completeAfterManual:true});
-    console.log(`IHG profile ${values.profile}: account verified; transient tabs closed; one inactive session anchor retained.`);return;
-  }
-  const extensionRoute=source==='hilton'||hasHotelConnection(source,values.profile,sessions);
+  const provider=hotelProvider(source);
   if(command==='auth reauthorize'){
-    if((source!=='hilton'&&source!=='ihg'&&source!=='marriott')||values.headed||values.headless||values.background||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
-    const cleared=source==='ihg'?await reauthorizeIhgRecovery(values.profile,sessions):source==='marriott'?await reauthorizeMarriottRecovery(values.profile,sessions):await reauthorizeHotelRecovery(source,values.profile,sessions);
+    const cleared=await provider.account.reauthorize(values.profile,sessions);
     console.log(cleared?`${label} profile ${values.profile}: one saved-password recovery attempt reauthorized.`:`${label} profile ${values.profile}: no recovery suppression was present.`);return;
   }
-  if(command==='auth attach'||(extensionRoute&&['auth setup','auth login','auth check'].includes(command))){
-    if(values.headed||values.headless||values.background||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
+  if(['auth setup','auth attach','auth login','auth check'].includes(command)){
     const action=command==='auth login'?'manual':command==='auth setup'?'setup':command==='auth attach'?'attach':'check';
-    await connectHotelBrowser(source,values.profile,action,{sessions,onProgress:event=>console.error(event==='account-confirmation'?`Confirm the masked ${label} account for ${values.profile} in the connection page.`:`Complete ${label} sign-in in the owned browser tab. Completion is detected automatically.`)});
-    console.log(`${label} profile ${values.profile}: account verified; owned tabs closed.`);return;
+    console.log(await provider.account.connect(values.profile,action,{sessions,onHumanLogin:message=>console.error(message),onProgress:event=>console.error(event==='account-confirmation'?`Confirm the signed-in ${label} account for ${values.profile} in the connection page.`:`Complete ${label} verification in the owned everyday-Chrome tab. Completion is detected automatically.`)}));return;
   }
   if(command==='profile migrate')refuseManagedHotelBrowser('managed-migration-disabled');
   if(['auth status','auth enroll','auth migrate'].includes(command)){

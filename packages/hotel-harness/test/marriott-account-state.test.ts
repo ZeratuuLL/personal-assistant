@@ -1,19 +1,24 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {generateKeyPairSync} from 'node:crypto';
-import {extensionId} from '../../browser-extension/src/install.js';
-import {setupMarriottPublicRoute,marriottPublicRouteName} from '../src/marriott-public-route.js';
-import {Sessions} from '../src/session.js';
-import {HotelError} from '../src/errors.js';
+import test from 'node:test';
+import { extensionId } from '../../browser-extension/src/install.js';
+import { HotelError } from '../src/errors.js';
+import { marriottPublicRouteName,setupMarriottPublicRoute } from '../src/providers/marriott/state.js';
 import {
- marriottAccountBindingName,marriottRecoverySuppressionName,
- readMarriottAccountBinding,establishMarriottAccountBinding,
- hasMarriottRecoverySuppression,marriottRecoverySuppressed,suppressMarriottRecovery,clearMarriottRecoverySuppression,
- type MarriottAccountBinding,
-} from '../src/marriott-account-state.js';
+clearMarriottRecoverySuppression,
+establishMarriottAccountBinding,
+hasMarriottRecoverySuppression,
+marriottAccountBindingName,
+marriottRecoverySuppressed,
+marriottRecoverySuppressionName,
+readMarriottAccountBinding,
+suppressMarriottRecovery,
+type MarriottAccountBinding,
+} from '../src/providers/marriott/state.js';
+import { Sessions } from '../src/session.js';
 
 const denied=(value:()=>unknown,code:HotelError['code'])=>assert.throws(value,e=>e instanceof HotelError&&e.code===code);
 const proof={salt:'b'.repeat(64),identityDigest:'c'.repeat(64)};

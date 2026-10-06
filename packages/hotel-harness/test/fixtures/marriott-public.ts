@@ -1,11 +1,11 @@
+import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {generateKeyPairSync} from 'node:crypto';
-import type {TestContext} from 'node:test';
-import {extensionId} from '../../../browser-extension/src/install.js';
-import {setupMarriottPublicRoute} from '../../src/marriott-public-route.js';
-import {Sessions} from '../../src/session.js';
+import type { TestContext } from 'node:test';
+import { extensionId } from '../../../browser-extension/src/install.js';
+import { setupMarriottPublicRoute } from '../../src/providers/marriott/state.js';
+import { Sessions } from '../../src/session.js';
 
 export function marriottFixture(t:TestContext){
  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'marriott-public-service-')));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

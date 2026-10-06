@@ -1,14 +1,14 @@
-import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {connectMarriottAccount,retainMarriottRecoverySuppression} from '../src/marriott-account-connect.js';
-import {establishMarriottAccountBinding,readMarriottAccountBinding,hasMarriottRecoverySuppression,marriottAccountBindingName} from '../src/marriott-account-state.js';
-import {HotelError} from '../src/errors.js';
-import type {HotelHost} from '../../browser-extension/src/hotel/host.js';
-import {emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../../browser-extension/src/hotel/marriott-account-protocol.js';
-import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-state.js';
-import {marriottFixture} from './fixtures/marriott-public.js';
+import test,{ type TestContext } from 'node:test';
+import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
+import { emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../browser-extension/src/hotel/marriott-account-protocol.js';
+import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import { HotelError } from '../src/errors.js';
+import { connectMarriottAccount,retainMarriottRecoverySuppression } from '../src/providers/marriott/account.js';
+import { establishMarriottAccountBinding,hasMarriottRecoverySuppression,marriottAccountBindingName,readMarriottAccountBinding } from '../src/providers/marriott/state.js';
+import { marriottFixture } from './fixtures/marriott-public.js';
 const profile='personal',proof={salt:'b'.repeat(64),identityDigest:'c'.repeat(64)};
 const denied=(promise:Promise<unknown>,code:HotelError['code'])=>assert.rejects(promise,error=>error instanceof HotelError&&error.code===code);
 function ready(request:MarriottAccountProofRequest):MarriottAccountProofResult{return {...emptyMarriottAccountProof(request,'signed-out'),outcome:'authenticated',stage:'complete',settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:proof.identityDigest}};}

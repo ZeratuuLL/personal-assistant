@@ -1,14 +1,18 @@
-import {test} from 'node:test';
+import { assertProviderQuerySupported } from '../src/search.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {projectIhgPriceResult} from '../src/ihg-ordinary-search.js';
-import type {IhgPriceResult} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
-import {validateRooms} from '../src/quotes.js';
-import {assertProviderQuerySupported,parsePayments} from '../src/request.js';
-import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,renderOffers} from '../src/offers.js';
-import {hotelJSON,renderHotels} from '../src/search.js';
-import {renderComparison,type HotelComparisonResult} from '../src/comparison.js';
-import type {HotelQuery,HotelOption,HotelResult} from '../src/types.js';
+import { test } from 'node:test';
+import type { IhgPriceResult } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { renderComparison,type HotelComparisonResult } from '../src/comparison.js';
+import { aggregatePaymentCoverage,renderOffers } from '../src/offers.js';
+import { normalizeIhgHotel } from '../src/providers/ihg/normalize.js';
+import type { IhgHotelEvidence } from '../src/providers/ihg/offers.js';
+import { normalizeHotelOffers,paymentCoverage } from '../src/providers/ihg/offers.js';
+import { validateRooms } from '../src/providers/ihg/quotes.js';
+import { parsePayments } from '../src/request.js';
+import { hotelJSON,renderHotels } from '../src/search.js';
+import type { HotelOption,HotelQuery } from '../src/types.js';
+import { publicIhgHotel,resultFixture } from './fixtures/result.js';
 
 // Actual reward fields captured from the native one-room/two-adult response on
 // 2026-09-14. The surrounding room/cash fixture is synthetic regression data.
@@ -22,8 +26,8 @@ function fixture():any {
    rewards:{summary:{status:'captured',reasons:[]},fees:[{name:'Resort facilities fee',description:'Reward applicability has not been verified',values:['25'],currency:'USD',frequency:'PER_NIGHT',unit:null,computation:null,paidAtHotel:null}],offers:[{roomCode:'KING',roomName:'1 King Standard',description:'',rateCode:'IVANI',rateName:'REWARD NIGHTS',refundable:observed.isRefundable,cancellation:observed.cancellation.description,cancellationDeadline:observed.cancellation.deadline?.dateTime??null,pointsOnly:structuredClone(observed.rewardNights.pointsOnly),pointsCash:{...structuredClone(observed.rewardNights.pointsCash),invalid:false}}]}}],rewardSummary:{status:'captured',reasons:[]}};
 }
 const reward=(value:any)=>value.hotels[0].rewards.offers[0];
-function property(value=fixture(),q=query):HotelOption {
- return projectIhgPriceResult(q,value as IhgPriceResult).hotels[0]!;
+function property(value=fixture(),q=query):IhgHotelEvidence & {offers:HotelOption['offers'];paymentCoverage:HotelOption['paymentCoverage']} {
+ return normalizeIhgHotel(q,value as IhgPriceResult);
 }
 
 test('observed native Points & Cash totals and all six distinct splits survive parsing and normalization',()=>{
@@ -120,12 +124,12 @@ test('mixed coverage retains partial room failures at hotel and aggregate levels
  bad.roomCode='BAD';bad.roomName='Second room';bad.pointsCash.nonRefundable='';
  value.hotels[0].rewards.offers.push(bad);
  const hotel=property(value);assert.equal(hotel.paymentCoverage?.cash_points.status,'available');assert.equal(hotel.paymentCoverage?.cash_points.failureCount,1);
- const coverage=aggregatePaymentCoverage(query,[hotel]);assert.equal(coverage.cash_points.status,'available');assert.equal(coverage.cash_points.failureCount,1);assert.match(coverage.cash_points.detail??'',/Partial failure/);
+ const coverage=aggregatePaymentCoverage(query,[publicIhgHotel(hotel)]);assert.equal(coverage.cash_points.status,'available');assert.equal(coverage.cash_points.failureCount,1);assert.match(coverage.cash_points.detail??'',/Partial failure/);
 });
 
 test('single and comparison output preserve all selected splits and separate cancellation from nonrefundable cash purchase',()=>{
  const hotel=property(),q={...query,payments:['cash_points'] as HotelQuery['payments']};hotel.offers=normalizeHotelOffers(q,hotel);hotel.paymentCoverage=paymentCoverage(q,hotel);
- const result:HotelResult={version:5,query:q,hotels:[hotel],capturedAt:hotel.roomsCapturedAt!,cached:false,coverage:'Synthetic mixed regression.',paymentCoverage:aggregatePaymentCoverage(q,[hotel]),scan:{candidateHotels:1,scannedHotels:1,pricedHotels:1,eligibleHotels:1,scanLimit:10,truncated:false,ranking:'native payment alternatives; no price ranking',budgetUnverifiedOffers:0}};
+ const result=resultFixture(q,[publicIhgHotel(hotel)],hotel.roomsCapturedAt!);
  const stay={checkIn:q.checkIn,checkOut:q.checkOut};
  const comparison:HotelComparisonResult={version:1,capturedAt:result.capturedAt,request:{targets:[{source:q.source,profile:q.profile}],destination:q.destination,occupancy:q.occupancy,currency:q.currency,payments:q.payments,stays:stay,criteria:{roomLimit:1}},plannedStays:[stay],attemptedStays:[stay],outcomes:[{query:q,status:'success',result}],coverage:'Synthetic comparison.'};
  assert.equal(hotelJSON(result,{roomLimit:1}).hotels[0]?.offers?.length,6);

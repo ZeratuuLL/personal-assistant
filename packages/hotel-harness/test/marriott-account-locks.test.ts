@@ -1,11 +1,11 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {withMarriottAccountLocks} from '../src/marriott-account-locks.js';
-import {marriottPublicRouteName} from '../src/marriott-public-route.js';
-import {HotelError} from '../src/errors.js';
-import {marriottFixture} from './fixtures/marriott-public.js';
+import test from 'node:test';
+import { HotelError } from '../src/errors.js';
+import { marriottPublicRouteName } from '../src/providers/marriott/state.js';
+import { withMarriottAccountLocks } from '../src/providers/marriott/account.js';
+import { marriottFixture } from './fixtures/marriott-public.js';
 
 const denied=(value:Promise<unknown>,code:HotelError['code'])=>assert.rejects(value,error=>error instanceof HotelError&&error.code===code);
 

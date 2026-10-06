@@ -1,25 +1,26 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash,generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
-import {createHash,generateKeyPairSync} from 'node:crypto';
-import {Sessions} from '../src/session.js';
-import {hotelConnectionRoot} from '../src/browser-connection.js';
-import {connectIhgOrdinaryBrowser,ihgOrdinaryAccountName,ihgOrdinaryRouteName,suppressIhgRecovery,readBoundIhgOrdinaryConnection,hasIhgRecoverySuppression} from '../src/ihg-browser-account.js';
-import {searchIhgOrdinary} from '../src/ihg-ordinary-search.js';
-import {credentialStoreUnavailable} from '../src/credentials.js';
-import {recoverHotel,withIhgRecovery} from '../src/recovery.js';
-import {HotelError} from '../src/errors.js';
-import {extensionId,type Connection} from '../../browser-extension/src/install.js';
-import {HotelHostError,type HotelHost,type createHotelHost} from '../../browser-extension/src/hotel/host.js';
-import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
-import {emptyIhgPriceResult,fallbackIhgPriceRewards,type IhgPriceRequest} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
-import {assembleIhgPriceResult} from '../../browser-extension/src/hotel/ihg-price-flow.js';
-import type {HotelQuery} from '../src/types.js';
-import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { HotelHostError,type HotelHost,type createHotelHost } from '../../browser-extension/src/hotel/host.js';
+import { assembleIhgPriceResult } from '../../browser-extension/src/hotel/ihg-price-flow.js';
+import { emptyIhgPriceResult,fallbackIhgPriceRewards,type IhgPriceRequest } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { ihgWorkerExtensionMarker } from '../../browser-extension/src/hotel/ihg-worker-marker.js';
+import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
+import { extensionId,type Connection } from '../../browser-extension/src/install.js';
+import { hotelConnectionRoot } from '../src/browser-connection.js';
+import { credentialStoreUnavailable } from '../src/credentials.js';
+import { HotelError } from '../src/errors.js';
+import { connectIhgOrdinaryBrowser,hasIhgRecoverySuppression,ihgOrdinaryAccountName,ihgOrdinaryRouteName,readBoundIhgOrdinaryConnection,suppressIhgRecovery } from '../src/providers/ihg/account.js';
+import { searchIhgOrdinary } from '../src/providers/ihg/search.js';
+import { recoverHotel} from '../src/recovery.js';
+import {withIhgRecovery} from '../src/providers/ihg/account.js';
+import { Sessions } from '../src/session.js';
+import type { HotelQuery } from '../src/types.js';
 
 // Real native-helper parsing in an isolated HOME, with a synthetic executable
 // and host. No real credential, browser, provider, socket or installed worker.

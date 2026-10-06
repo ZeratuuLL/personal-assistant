@@ -1,15 +1,13 @@
-import {HotelError} from './errors.js';
-import {hotelCredentials,credentialStoreUnavailable} from './credentials.js';
-import {Sessions,validate} from './session.js';
-import {isHotelSource,hotelSourceCatalog,type HotelSource} from './sources.js';
-import {connectHotelBrowser} from './browser-connection.js';
-import {readBoundHotelConnection,hiltonRecoverySuppressed,hasHiltonRecoverySuppression} from './hotel-browser-state.js';
-import {connectIhgOrdinaryBrowser,assertIhgOrdinaryContext,type IhgOrdinaryContext,readBoundIhgOrdinaryConnection,ihgRecoverySuppressed,hasIhgRecoverySuppression,retainIhgRecoverySuppression} from './ihg-browser-account.js';
+import { credentialStoreUnavailable,hotelCredentials } from './credentials.js';
+import { HotelError } from './errors.js';
+import { hasHiltonRecoverySuppression,hiltonRecoverySuppressed,readBoundHotelConnection } from './hotel-browser-state.js';
+import { hasIhgRecoverySuppression,ihgRecoverySuppressed,readBoundIhgOrdinaryConnection } from './providers/ihg/account.js';
+import { Sessions,validate } from './session.js';
+import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
 
-import {connectMarriottAccount} from './marriott-account-connect.js';
-import {hasMarriottRecoverySuppression,marriottRecoverySuppressed} from './marriott-account-state.js';
-import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-state.js';
-import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
+import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import type { RecoveryEvent } from '../../credential-worker/src/outcome.js';
+import { hasMarriottRecoverySuppression,marriottRecoverySuppressed } from './providers/marriott/state.js';
 
 const hiltonSuppressionEvents=new Set<RecoveryEvent>(['password-effect-unknown','password-native-invalid','password-submit-not-reached','password-submit-unhandled','password-request-unobserved','password-akamai-replay','password-rhf-invalid','password-rhf-reset','password-submit-no-request','password-response-unfinished','password-response-unrecognized','password-submit-not-ready','password-submit-handler-error']);
 // Value-free worker stage events surfaced as the private diagnostic step.
@@ -132,52 +130,4 @@ export async function recoverHotel(sourceOrProfile:string,selectedProfile?:strin
  }
  catch(error){if(extensionFailure)throw new HotelError(extensionFailure,recoveryStep);
   const notReady=hiltonNotReadyFailure(source,receipt,error,recoveryStep);if(notReady)throw notReady;if(mismatch)throw new HotelError('IDENTITY_MISMATCH',recoveryStep);if(accessDenied)throw new HotelError('ACCESS_DENIED',recoveryStep);if(formMissing)throw new HotelError('LOGIN_FORM_UNRECOGNIZED',recoveryStep);if(recoveryStep&&error instanceof HotelError&&!credentialStoreUnavailable(error))throw new HotelError(error.code,recoveryStep);throw error;}
-}
-// Ordinary IHG operations retain their exact account/installation across the
-// unlocked native-helper tier. Only a parsed unavailable-store result permits
-// manual login; suppression and ambiguous password outcomes remain terminal.
-interface IhgRecoveryOptions {sessions?:Sessions;signal?:AbortSignal;recover?:()=>Promise<void>;hostFactory?:NonNullable<Parameters<typeof connectIhgOrdinaryBrowser>[2]>['hostFactory'];onHumanLogin?:(message:string)=>void}
-type IhgRecoveryWork<T>=(context:IhgOrdinaryContext|undefined,signal:AbortSignal)=>Promise<T>;
-export function withIhgRecovery(profile:string,work:IhgRecoveryWork<void>,options:IhgRecoveryOptions&{completeAfterManual:true}):Promise<void>;
-export function withIhgRecovery<T>(profile:string,work:IhgRecoveryWork<T>,options?:IhgRecoveryOptions&{completeAfterManual?:false}):Promise<T>;
-export async function withIhgRecovery<T>(profile:string,work:IhgRecoveryWork<T>,options:IhgRecoveryOptions&{completeAfterManual?:boolean}={}):Promise<T|void>{
- validate('ihg',profile);const sessions=options.sessions??new Sessions();
- const controller=new AbortController(),signal=options.signal??controller.signal,interrupt=()=>controller.abort();
- if(!options.signal){process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);}
- const cancelled=()=>{if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');};
- try{
-  cancelled();let context:IhgOrdinaryContext|undefined;
-  try{context=readBoundIhgOrdinaryConnection(profile,sessions);}catch(error){if(!(error instanceof HotelError)||error.code!=='HOTEL_ACCOUNT_CONNECT_REQUIRED')throw error;}
-  // First-time setup retains its existing explicit account-confirmation path.
-  if(!context)return await work(undefined,signal);
-  try{return await work(context,signal);}catch(error){
-   if(!(error instanceof HotelError)||!['SIGNED_OUT','IDENTITY_UNVERIFIED'].includes(error.code))throw error;
-  }
-  cancelled();assertIhgOrdinaryContext(profile,context,sessions);
-  let manualCompleted=false;
-  try{await (options.recover??(()=>recoverHotel('ihg',profile)))();}
-  catch(error){
-   const unavailable=credentialStoreUnavailable(error);if(!unavailable)throw error;
-   cancelled();assertIhgOrdinaryContext(profile,context,sessions);
-   let notified=false;
-   await connectIhgOrdinaryBrowser(profile,'manual',{sessions,signal,expectedContext:context,hostFactory:options.hostFactory,onProgress:event=>{
-    if(event!=='login-required'||notified)return;notified=true;
-    const why={'not-enrolled':'No saved IHG credentials are available','vault-locked':'The credential store is locked','access-denied':'The credential store denied access'}[unavailable];
-    (options.onHumanLogin??console.error)(why+'. Complete IHG sign-in in the owned Chrome tab. Completion is detected automatically.');
-   }});
-   manualCompleted=true;
-  }
-  cancelled();assertIhgOrdinaryContext(profile,context,sessions);
-  // A verified manual account operation already completes setup/check.
-  if(manualCompleted&&options.completeAfterManual)return;
-  try{return await work(context,signal);}catch(error){
-   if(error instanceof HotelError&&['SIGNED_OUT','IDENTITY_UNVERIFIED','IDENTITY_MISMATCH'].includes(error.code)){
-    // Unavailable saved credentials never caused a saved-password action.
-    // A search that loses the human session must not invent such evidence.
-    if(manualCompleted){if(error.code==='IDENTITY_MISMATCH')throw error;throw new HotelError('RECOVERY_FAILED',error.step);}
-    await retainIhgRecoverySuppression(profile,sessions);throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
-   }
-   throw error;
-  }
- }finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
 }

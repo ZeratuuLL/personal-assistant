@@ -1,10 +1,10 @@
+import { buildSync } from 'esbuild';
+import { JSDOM } from 'jsdom';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import {fileURLToPath} from 'node:url';
-import {buildSync} from 'esbuild';
-import {JSDOM} from 'jsdom';
-import {projectIhgPriceResult} from '../src/ihg-ordinary-search.js';
-import type {HotelQuery} from '../src/types.js';
-import type {IhgPriceResult} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import type { IhgPriceResult } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { normalizeIhgHotel } from '../src/providers/ihg/normalize.js';
+import type { HotelQuery } from '../src/types.js';
 
 const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../../browser-extension/src/hotel/ihg-public-offers-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'exports'});
 const context=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,context);
@@ -22,6 +22,6 @@ export async function projectNativeRooms(payload:unknown,code:string,query:Hotel
   const property={code,name:'Example Hotel',address:'Test address',brand:'Holiday Inn',availability:'AVAILABLE',distanceKm:null,rating:null,roomLink:room.href};
   const result=JSON.parse(JSON.stringify(await vm.runInContext('('+source+')',dom.getInternalVMContext())(url.href,url.href,q,q.destination,property)));
   if(result.status!=='ready')throw new Error(result.status+':'+result.phase);
-  return projectIhgPriceResult(query,{hotels:[result.hotel],resolvedDestination:q.destination,observedAt:Date.now(),candidateHotels:1,scannedHotels:1,rewardSummary:result.rewardSummary} as IhgPriceResult).hotels[0]!.rooms!;
+  return normalizeIhgHotel(query,{hotels:[result.hotel],resolvedDestination:q.destination,observedAt:Date.now(),candidateHotels:1,scannedHotels:1,rewardSummary:result.rewardSummary} as IhgPriceResult).rooms;
  }finally{w.close();}
 }

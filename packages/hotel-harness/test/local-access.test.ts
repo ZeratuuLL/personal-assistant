@@ -1,8 +1,9 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import {connectHotelBrowser,hotelBrowserError} from '../src/browser-connection.js';
-import {Sessions} from '../src/session.js';
-import {HotelError} from '../src/errors.js';
+import test from 'node:test';
+import { hotelBrowserError } from '../src/browser-connection.js';
+import { HotelError } from '../src/errors.js';
+import { connectHotelBrowser } from '../src/providers/hilton/account.js';
+import { Sessions } from '../src/session.js';
 
 for(const code of ['EPERM','EACCES'])test(`local ${code} stops before a browser connection with actionable guidance`,async()=>{
  class DeniedSessions extends Sessions {

@@ -1,9 +1,8 @@
-import type {HotelQuery} from './types.js';
-import {HotelError} from './errors.js';
-import {validateRewardPoints,validateCashPointsQuote} from './quotes.js';
+import { HotelError } from '../../errors.js';
+import type { FeeInformation,HotelQuery } from '../../types.js';
+import { validateCashPointsQuote,validateRewardPoints } from './quotes.js';
+import type { CashPointsQuote,RewardPointsAmount,RoomOption } from './types.js';
 
-export type {FeeInformation, Charge, CashQuote, PointsQuote, RoomOption} from './types.js';
-import type {FeeInformation,CashPointsQuote,RewardPointsAmount,RoomOption} from './types.js';
 function mixedError(room:RoomOption,step:string):void {
  delete room.cashPoints;
  room.cashPointsCoverage={status:'error',detail:`IHG Points & Cash could not be verified (${step}). Use independently returned cash or pure-points rates; refresh if the provider updates its offers.`};

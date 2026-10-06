@@ -1,20 +1,22 @@
-import test,{type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash,generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createHash,generateKeyPairSync} from 'node:crypto';
-import {hiltonPriceFailureStep,hiltonResult,searchHiltonOrdinary} from '../src/hilton-native-search.js';
-import {renderHotels} from '../src/search.js';
-import {Sessions} from '../src/session.js';
-import {HotelError} from '../src/errors.js';
-import {hotelConnectionRoot,type HotelBrowserBinding} from '../src/browser-connection.js';
-import {extensionId,type Connection} from '../../browser-extension/src/install.js';
-import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-extension/src/hotel/host.js';
-import type {HotelAccountRequest,HotelAccountResult} from '../../browser-extension/src/hotel/protocol.js';
-import {priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult} from '../../browser-extension/src/hotel/price-protocol.js';
-import type {HiltonNativePriceQuote} from '../../browser-extension/src/hotel/native-prices-types.js';
-import type {HotelQuery,SearchCriteria} from '../src/types.js';
+import test,{ type TestContext } from 'node:test';
+import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
+import type { HiltonNativePriceQuote } from '../../browser-extension/src/hotel/native-prices-types.js';
+import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../browser-extension/src/hotel/price-protocol.js';
+import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
+import { extensionId,type Connection } from '../../browser-extension/src/install.js';
+import { hotelConnectionRoot,type HotelBrowserBinding } from '../src/browser-connection.js';
+import { HotelError } from '../src/errors.js';
+import { hiltonPriceFailureStep,searchHiltonOrdinary } from '../src/providers/hilton/search.js';
+import {hiltonResult} from '../src/providers/hilton/normalize.js';
+import { renderHotels } from '../src/search.js';
+import { Sessions } from '../src/session.js';
+import type { HotelQuery,SearchCriteria } from '../src/types.js';
+import { authenticatedFixture } from './fixtures/result.js';
 
 // Synthetic private Sessions roots and injected hosts only. No install, listener,
 // browser, provider, credential, or device-profile action occurs in this suite.
@@ -58,7 +60,7 @@ function successful(request:HiltonPriceRequest,feesVerified=true):HiltonPriceRes
  return result;
 }
 function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):HiltonPriceResult {
- const result:HiltonPriceResult={kind:'hotel-prices-v1',status,phase:status==='cleanup-failed'?'cleanup':'pricing',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:null,
+ const result:HiltonPriceResult={kind:'hotel-prices-v1',status,phase:status==='cleanup-failed'?'cleanup':status==='signed-out'?'initial-account':'pricing',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:null,
   hotels:[],catalogCount:0,plannedHotels:0,requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
  assert.equal(priceResultMatchesRequest(result,request),true,'the refusal fixture must reach the service status mapping');return result;
 }
@@ -462,7 +464,15 @@ test('per-hotel payment lines expose a missing strategy beside an available paym
  const result=hiltonResult(query,raw,{});
  assert.equal(result.paymentCoverage!.cash.status,'available');assert.match(result.paymentCoverage!.cash.detail!,/^Synthetic Hilton: /);
  assert.equal(result.hotels[0]!.offers!.length,1,'no refundable offer is synthesized');
- const text=renderHotels(result,{});
+ const text=renderHotels(authenticatedFixture(result),{});
  assert.match(text,/\n  Payments for this hotel: cash available \(.*cash-refundable: none in examined room types; cash-nonrefundable: quoted/);
  assert.doesNotMatch(text,/checked-unavailable/);
+});
+
+test('retrieval and final-account signed-out failures never initiate credential recovery',options,async t=>{
+ for(const phase of ['pricing','final-account'] as const){
+  const f=fixture(t),host=hostDouble({search:request=>({...refusal(request,'signed-out'),phase})});let recoveries=0;
+  await assert.rejects(searchHiltonOrdinary(query,{refresh:true},{sessions:f.sessions,hostFactory:host.hostFactory,recover:async()=>{recoveries++;}}),{code:'SIGNED_OUT'});
+  assert.equal(recoveries,0);assert.equal(host.checks.length,0);assert.equal(f.cacheFiles().length,0);assert.equal(host.events.at(-1),'close');
+ }
 });

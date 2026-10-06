@@ -1,5 +1,6 @@
-import {ihgPricePhases,ihgRewardStatuses} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
-import {hotelAccountStages} from '../../browser-extension/src/hotel/protocol.js';
+import { ihgPricePhases,ihgRewardStatuses } from '../../../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { hotelAccountStages } from '../../../../browser-extension/src/hotel/protocol.js';
+import { HotelError } from '../../errors.js';
 
 // Only complete protocol-generated steps may reach plain-text output. Retain
 // ambiguity instead of guessing a decomposition of hyphenated enum values.
@@ -21,3 +22,6 @@ export function ihgErrorDisplay(step:string|undefined):string[]{
  }
  return matches.length===1?matches[0]!:[];
 }
+
+// A lost session after retrieval starts is terminal, never permission to submit a password.
+export class IhgRetrievalError extends HotelError {}

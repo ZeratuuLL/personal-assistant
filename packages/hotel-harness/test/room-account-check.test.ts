@@ -1,15 +1,15 @@
-import {test} from 'node:test';
+import { build } from 'esbuild';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
-import {build} from 'esbuild';
-import type {HotelResult,RoomOption} from '../src/types.js';
+import { test } from 'node:test';
+import type { RoomOption } from '../src/providers/ihg/types.js';
+import type { HotelResult } from '../src/types.js';
 
 interface FixtureResult {
- result:HotelResult; blocked?:{code:string;step?:string}; expanded?:HotelResult; projected?:HotelResult; rendered:string; roomCacheFiles:string[];
- cached?:{rooms:RoomOption[];pointsChecked:boolean;coverage:string};
+ blocked?:{code:string;step?:string};
  events:string[]; openBrowsers:number; openPages:number; credentialCalls:number; recoveryCalls:number; browserLaunches:number; accountReads:number; profileEnsures:number; connectionReads:number; boundConnectionReads:number; hostCalls:number;
 }
 
@@ -23,11 +23,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
   const fixtures:Record<string,string>={
    'hotel-fixture-state':`
     export const state={root:process.argv[2],failPostCheck:process.argv[3]==='fail',scan:process.argv[4]==='scan',extension:process.argv[5]==='extension',source:process.argv[6],cacheChange:process.argv[7],events:[],openBrowsers:0,openPages:0,credentialCalls:0,recoveryCalls:0,browserLaunches:0,accountReads:0,profileEnsures:0,connectionReads:0,boundConnectionReads:0,hostCalls:0};
-    export const provenance='synthetic-account-provenance';
-    export const rooms=[{code:'KING',name:'Synthetic verified King room',description:'Room only',currency:'USD',cashRefundable:{
-     currency:'USD',rateCode:'FLEX',rateName:'Flexible',averageNightlyWithFees:120,averageNightlyWithTaxes:140,stayTotalWithTaxes:280,
-     refundable:true,taxesIncluded:'included',feesIncluded:'included',charges:[],feeInformation:[]
-    }}];
+
    `,
    './browser-connection.js':`
     import {state} from 'hotel-fixture-state';import {HotelError} from ${JSON.stringify(errors)};
@@ -35,11 +31,14 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
     export function hasHotelConnection(){state.connectionReads++;return state.extension;}
     export function readBoundHotelConnection(){state.boundConnectionReads++;throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');}
     export function hotelBrowserError(error){return error instanceof HotelError?error:new HotelError('BROWSER_ERROR');}
-    export async function connectHotelBrowser(){throw new Error('Unexpected browser account operation');}
+    export async function setupHotelBrowser(){throw new Error('Unexpected browser setup');}
+    export async function openHotelBrowser(){throw new Error('Unexpected browser open');}
    `,
-   './ihg-browser-account.js':`
+   'ihg-account':`
     import {state} from 'hotel-fixture-state';
     const route={version:1,source:'ihg',profile:'fixture',transport:{source:'hilton',profile:'fixture'}};
+    export const ihgAccount={};
+    export async function withIhgRecovery(profile,work){state.recoveryCalls++;return work(readBoundIhgOrdinaryConnection(),new AbortController().signal);}
     export function readIhgOrdinaryRoute(){state.connectionReads++;return structuredClone(route);}
     export function readBoundIhgOrdinaryConnection(){state.boundConnectionReads++;return {route:structuredClone(route),connection:{version:2,source:'hilton',profile:'fixture',port:1,token:'synthetic',extensionId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',extensionDirectory:'extension'},binding:{version:1,source:'ihg',profile:'fixture',transport:{source:'hilton',profile:'fixture',extensionId:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'},salt:'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',identityDigest:'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',installationId:'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',establishedAt:1}};}
     export function assertIhgOrdinaryContext(profile,expected){if(JSON.stringify(readBoundIhgOrdinaryConnection(profile))!==JSON.stringify(expected))throw new Error('Unexpected IHG context change');}
@@ -48,9 +47,8 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
     export function ihgRecoverySuppressed(){return false;}
     export async function retainIhgRecoverySuppression(){throw new Error('Unexpected recovery suppression');}
    `,
-   './recovery.js':`import {state} from 'hotel-fixture-state';import {withIhgRecovery as realIhgRecovery,recoverHotel as realRecover} from ${JSON.stringify(recovery)};export async function withIhgRecovery(...args){state.recoveryCalls++;return realIhgRecovery(...args);}export async function recoverHotel(...args){state.recoveryCalls++;return realRecover(...args);}`,
+   './recovery.js':`import {state} from 'hotel-fixture-state';export async function recoverHotel(){state.recoveryCalls++;throw Error('Unexpected credential recovery');}`,
    '../../browser-extension/src/hotel/host.js':`import {state} from 'hotel-fixture-state';export class HotelHostError extends Error {} export async function createHotelHost(){state.hostCalls++;throw new Error('Unexpected ordinary-browser operation');}`,
-   './browser.js':`export function resolveBackground(headed=false,background){return background??!headed;}`,
    './session.js':`
     import fs from 'node:fs';import path from 'node:path';
     import {state} from 'hotel-fixture-state';
@@ -60,41 +58,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
      ensure(source,profile){state.profileEnsures++;validate(source,profile);const directory=path.join(state.root,source,profile);fs.mkdirSync(directory,{recursive:true,mode:0o700});return directory;}
      async locked(source,profile,work){return work(this.ensure(source,profile));}
     }
-    export function requireCleanSession(){}
-    export async function launchBrowser(){state.browserLaunches++;state.openBrowsers++;return {setDefaultTimeout(){}};}
-    export async function closeBrowser(){state.openBrowsers--;}
-    export async function withWorkingPage(context,work){
-     const page={phase:'new',async goto(){this.phase='home';return {status:()=>200};}};
-     state.openPages++;try{return await work(page);}finally{state.openPages--;}
-    }
-    export async function waitForHotelSession(){}
-    export async function connect(){throw new Error('Unexpected authentication setup');}
-   `,
-   './account.js':`
-    import path from 'node:path';import {state,provenance} from 'hotel-fixture-state';
-    import {HotelError} from ${JSON.stringify(errors)};
-    export function hotelBinding(){state.accountReads++;return {fixture:true};}
-    export function bindingProvenance(){return provenance;}
-    export function hotelBrowser(directory){return path.join(directory,'browser');}
-    export async function verifyHotelAccount(page){
-     if(page.phase==='room-loaded'){
-      state.events.push('post-load-account-check');
-      if(state.failPostCheck)throw new HotelError('NETWORK_ERROR');
-     }
-    }
-   `,
-   './providers/registry.js':`
-    import {state,rooms} from 'hotel-fixture-state';
-    const provider={id:'ihg',homeURL:'https://fixture.example.test/',loginURL:'https://fixture.example.test/',
-     async sessionState(){return 'authenticated';},async readIdentity(){return 'synthetic-identity';},
-     async search(page,query){
-      state.events.push('hotel-search');page.phase='search-loaded';
-      return {version:5,query,capturedAt:new Date().toISOString(),cached:false,coverage:'Synthetic hotel listing.',resolvedDestination:query.destination,
-       hotels:Array.from({length:state.scan?3:1},(_,i)=>({code:'TEST'+(i+1),name:'Synthetic hotel '+(i+1),brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',distanceKm:i,priceBasis:'unverified',roomLink:'https://fixture.example.test/rooms'}))};
-     },
-     async loadRooms(page,query,hotel){state.events.push(state.scan?'room-loaded-'+hotel.code:'room-loaded');page.phase='room-loaded';const captured=structuredClone(rooms);if(state.scan){const quote=captured[0].cashRefundable;quote.stayTotalWithTaxes={TEST1:700,TEST2:400,TEST3:200}[hotel.code];quote.averageNightlyWithTaxes=quote.stayTotalWithTaxes/2;}return {rooms:captured,pointsChecked:true,coverage:'Synthetic complete room capture.'};}
-    };
-    export function hotelProvider(){return provider;}
+
    `,
    './credentials.js':`
     import {state} from 'hotel-fixture-state';
@@ -118,7 +82,8 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
     b.onResolve({filter:/.*/},args=>{
      if(args.path===errors)return {path:errors,namespace:'file'};
      if(args.path===recovery)return {path:recovery,namespace:'file'};
-     const canonical=args.path.endsWith('/browser-extension/src/hotel/host.js')?'../../browser-extension/src/hotel/host.js':args.path;
+     const resolved=path.resolve(args.resolveDir,args.path),base=path.resolve('packages/hotel-harness/src');
+     const canonical=args.path==='hotel-fixture-state'?args.path:args.path.endsWith('/browser-extension/src/hotel/host.js')?'../../browser-extension/src/hotel/host.js':resolved===path.join(base,'providers/ihg/account.js')?'ihg-account':path.dirname(resolved)===base?'./'+path.basename(resolved):'';
      if(Object.hasOwn(fixtures,canonical))return {path:canonical,namespace:'fixture'};
      if(args.path==='playwright-core')return {path:args.path,namespace:'fixture'};
     });

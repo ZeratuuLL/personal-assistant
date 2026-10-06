@@ -1,10 +1,10 @@
-import {HotelError} from './errors.js';
+import { HotelError } from './errors.js';
 
-import {validate} from './session.js';
-import type {HotelSource} from './sources.js';
-import type {HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection} from './types.js';
+import type { HotelSource } from './sources.js';
+import { validateHotelProfile as validate } from './sources.js';
+import type { HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 
-export {assertProviderQuerySupported} from './provider-query.js';
+
 
 export const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
 export function parseOccupancy(input:{rooms?:string;adults?:string;roomAdults?:string;childAges?:string}):Occupancy {

@@ -1,5 +1,6 @@
-import {HotelError} from './errors.js';
-import type {CashQuote,CashPointsQuote,HotelQuery,RewardPointsAmount,RoomOption} from './types.js';
+import { HotelError } from '../../errors.js';
+import type { HotelQuery } from '../../types.js';
+import type { CashPointsQuote,CashQuote,RewardPointsAmount,RoomOption } from './types.js';
 
 const amountFields=['averageNightly','stayTotal','averageNightlyBase','averageNightlyWithFees','averageNightlyWithTaxes','stayTotalWithTaxes'] as const;
 const inclusion=['included','excluded','unverified'];
@@ -80,18 +81,3 @@ export function validateRooms(rooms:RoomOption[],currency?:string,query?:HotelQu
     if(room.points && (!Number.isSafeInteger(room.points.totalPoints)||room.points.totalPoints<=0||!Number.isFinite(room.points.averageNightlyPoints)||room.points.averageNightlyPoints<0||!Array.isArray(room.points.feeInformation)))throw new HotelError('SITE_CHANGED','points-quote');
   }
 }
-export function renderCashQuote(quote:CashQuote):string {
-  const prices:string[]=[];
-  if(quote.averageNightlyWithFees!==undefined)prices.push(`${quote.currency} ${quote.averageNightlyWithFees.toFixed(2)}/night including fees before taxes`);
-  else if(quote.averageNightlyWithTaxes!==undefined)prices.push(`${quote.currency} ${quote.averageNightlyWithTaxes.toFixed(2)}/night with taxes/fees`);
-  else if(quote.averageNightlyBase!==undefined)prices.push(`${quote.currency} ${quote.averageNightlyBase.toFixed(2)}/night base rate; taxes/fees additional or unverified`);
-  if(quote.stayTotalWithTaxes!==undefined)prices.push(`${prices.length?'':quote.currency+' '}${quote.stayTotalWithTaxes.toFixed(2)} total with taxes/fees`);
-  if(quote.averageNightly!==undefined)prices.push(`${quote.currency} ${quote.averageNightly.toFixed(2)}/night as displayed`);
-  if(quote.stayTotal!==undefined)prices.push(`${quote.currency} ${quote.stayTotal.toFixed(2)} ${allIncluded(quote)?'total with taxes/fees':'per stay as displayed'}`);
-  if(quote.averageNightly!==undefined||quote.stayTotal!==undefined)prices.push(`taxes ${quote.taxesIncluded}; fees ${quote.feesIncluded}`);
-  if(quote.stayTotalWithTaxes===undefined&&!(quote.stayTotal!==undefined&&allIncluded(quote)))prices.push('final total with taxes/fees unverified');
-  return prices.join('; ')+`.${quote.memberRate?' Member rate.':''}${quote.refundable&&quote.cancellationDeadline?` Cancel by ${quote.cancellationDeadline} hotel local time.`:''}`;
-}
-
-// These adapters do not establish exchange values between loyalty programs.
-export const loyaltyPrograms={ihg:'IHG One Rewards',hilton:'Hilton Honors',marriott:'Marriott Bonvoy'} as const;

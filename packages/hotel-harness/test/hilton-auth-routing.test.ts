@@ -1,11 +1,11 @@
-import test from 'node:test';
+import { build } from 'esbuild';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
-import {build} from 'esbuild';
-import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
+import test from 'node:test';
+import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
 
 test('Hilton CLI setup/check/login always use ordinary connection; credential status/enrollment need no browser',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hilton-auth-routing-'));
@@ -14,12 +14,20 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
   fs.writeFileSync(path.join(root,'package.json'),JSON.stringify({name:'personal-assistant',type:'module'}));
   fs.symlinkSync(path.resolve('node_modules'),path.join(root,'node_modules'));
   await build({entryPoints:[path.resolve('packages/hotel-harness/src/cli.ts')],outfile,bundle:true,platform:'node',format:'esm',external:['playwright-core','ws'],logLevel:'silent',plugins:[{name:'synthetic-auth-routing',setup(b){
-   b.onResolve({filter:/\/(?:browser-connection|ihg-browser-account|marriott-account-connect|browser|credentials|session)\.js$/},args=>{
-    const resolved=path.resolve(args.resolveDir,args.path);
-    if(resolved.startsWith(path.resolve('packages/hotel-harness/src')+'/'))return {path:path.basename(resolved),namespace:'fixture'};
+   b.onResolve({filter:/\/(?:index|browser-connection|credentials|session)\.js$/},args=>{
+    const resolved=path.resolve(args.resolveDir,args.path),root=path.resolve('packages/hotel-harness/src');
+    if(resolved===path.join(root,'providers/index.js'))return {path:'providers',namespace:'fixture'};
+    if(['browser-connection.js','credentials.js','session.js'].some(name=>resolved===path.join(root,name)))return {path:path.basename(resolved),namespace:'fixture'};
    });
    b.onLoad({filter:/.*/,namespace:'fixture'},args=>{
     const errorImport=`import {HotelError} from ${JSON.stringify(path.resolve('packages/hotel-harness/src/errors.ts'))};`;
+    if(args.path==='providers')return {contents:errorImport+`
+     export function hotelProvider(source){return {source,label:source,capabilities:{payments:['cash','points'],currency:'USD'},account:{
+      async connect(profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-'+(source==='hilton'?'':source+'-')+action);},
+      async setupConnection(profile,options){if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');throw Error('Unexpected setup');},
+      async reauthorize(){throw Error('Unexpected reauthorization');}
+     } };}
+    `,loader:'js',resolveDir:path.resolve('.')};
     if(args.path==='browser-connection.js')return {contents:errorImport+`
      export function readHotelConnection(){throw Error('Unexpected connection read');}
      export function hasHotelConnection(){return false;}
@@ -29,28 +37,6 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
      export function reauthorizeHotelRecovery(){throw Error('Unexpected recovery reauthorization');}
      export function readBoundHotelConnection(){throw Error('Unexpected connection read');}
      export function hotelBrowserError(error){return error;}
-    `,loader:'js',resolveDir:path.resolve('.')};
-    if(args.path==='ihg-browser-account.js')return {contents:errorImport+`
-     export async function connectIhgOrdinaryBrowser(profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-ihg-'+action);}
-     export function readIhgOrdinaryRoute(){throw Error('Unexpected route read');}
-     export function assertIhgOrdinaryContext(){throw Error('Unexpected IHG context check');}
-     export function setupIhgOrdinaryRoute(){throw Error('Unexpected route write');}
-     export function reauthorizeIhgRecovery(){throw Error('Unexpected recovery reauthorization');}
-     export function retainIhgRecoverySuppression(){throw Error('Unexpected recovery suppression');}
-     export function readBoundIhgOrdinaryConnection(){throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');}
-     export function ihgRecoverySuppressed(){return false;} export function hasIhgRecoverySuppression(){return false;}
-    `,loader:'js',resolveDir:path.resolve('.')};
-    if(args.path==='marriott-account-connect.js')return {contents:errorImport+`
-     export async function withVerifiedMarriottAccount(){throw Error('Unexpected Marriott price retrieval');}
-     export async function connectMarriottAccount(profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-marriott-'+action);}
-     export async function reauthorizeMarriottRecovery(){throw Error('Unexpected recovery reauthorization');}
-     export function retainMarriottRecoverySuppression(){throw Error('Unexpected recovery suppression');}
-    `,loader:'js',resolveDir:path.resolve('.')};
-    if(args.path==='browser.js')return {contents:errorImport+`
-     export async function openHotelBrowser(){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-marriott-manual');}
-     export function hotelPreparationBrowser(){throw Error('Unexpected managed browser');}
-     export function prepareQuietBrowser(){throw Error('Unexpected managed browser');}
-     export function resolveBackground(){return true;}
     `,loader:'js',resolveDir:path.resolve('.')};
     if(args.path==='credentials.js')return {contents:`export function credentialStoreUnavailable(){return undefined;} export async function hotelCredentials(operation,source,profile,onVerification,onEvidence,options){return options?.verifyAccess?'synthetic-verified':'synthetic-'+operation;}`,loader:'js',resolveDir:path.resolve('.')};
     return {contents:errorImport+`

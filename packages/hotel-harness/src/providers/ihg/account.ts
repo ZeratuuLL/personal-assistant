@@ -1,16 +1,19 @@
+import { createHash,randomBytes } from 'node:crypto';
 import fs from 'node:fs';
-import {isDeepStrictEqual} from 'node:util';
 import path from 'node:path';
-import {createHash,randomBytes} from 'node:crypto';
-import {privateRead,type Connection} from '../../browser-extension/src/install.js';
-import {exactKeys} from '../../browser-extension/src/protocol.js';
-import {validProof,type AccountProof} from '../../browser-extension/src/account-protocol.js';
-import {createHotelHost,type HotelHost} from '../../browser-extension/src/hotel/host.js';
-import {resultMatchesRequest,type HotelAccountRequest,type HotelProgress} from '../../browser-extension/src/hotel/protocol.js';
-import {validAccountBinding} from '../../flight-harness/src/account-binding.js';
-import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
-import {Sessions,validate} from './session.js';
-import {HotelError} from './errors.js';
+import { isDeepStrictEqual } from 'node:util';
+import { validProof,type AccountProof } from '../../../../browser-extension/src/account-protocol.js';
+import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
+import { resultMatchesRequest,type HotelAccountRequest,type HotelProgress } from '../../../../browser-extension/src/hotel/protocol.js';
+import { privateRead,type Connection } from '../../../../browser-extension/src/install.js';
+import { exactKeys } from '../../../../browser-extension/src/protocol.js';
+import { validAccountBinding } from '../../../../flight-harness/src/account-binding.js';
+import { hotelBrowserError,readHotelConnection } from '../../browser-connection.js';
+import { credentialStoreUnavailable } from '../../credentials.js';
+import { HotelError } from '../../errors.js';
+import { recoverHotel } from '../../recovery.js';
+import { Sessions,validate } from '../../session.js';
+import { IhgRetrievalError } from './errors.js';
 
 export const ihgOrdinaryRouteName='.ihg-ordinary-route.json',ihgOrdinaryAccountName='.ihg-ordinary-account.json';
 export const ihgRecoverySuppressionName='.ihg-recovery-suppression.json';
@@ -157,4 +160,66 @@ export async function connectIhgOrdinaryBrowser(profile:string,action:'attach'|'
   if(next&&(!binding||action==='attach'&&next.installationId!==binding.installationId))writePrivate(path.join(directory,ihgOrdinaryAccountName),next);
  }));}catch(error){throw hotelBrowserError(error);}
  finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
+}
+
+export const ihgAccount = {
+ async setupConnection(profile:string,options:import('../provider.js').ConnectionOptions):Promise<string>{
+  if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
+  return setupIhgOrdinaryRoute(profile,options.transportSource,options.transportProfile,options.sessions);
+ },
+ async connect(profile:string,action:'setup'|'attach'|'check'|'manual',options:import('../provider.js').AccountOptions):Promise<string>{
+  if(action==='manual'||action==='attach')await connectIhgOrdinaryBrowser(profile,action,options);
+  else await withIhgRecovery(profile,(expectedContext,signal)=>connectIhgOrdinaryBrowser(profile,action,{...options,signal,expectedContext}),{sessions:options.sessions,completeAfterManual:true,onHumanLogin:options.onHumanLogin});
+  return `IHG profile ${profile}: account verified; transient tabs closed; one inactive session anchor retained.`;
+ },
+ reauthorize:reauthorizeIhgRecovery,
+};
+
+// Ordinary IHG operations retain their exact account/installation across the
+// unlocked native-helper tier. Only a parsed unavailable-store result permits
+// manual login; suppression and ambiguous password outcomes remain terminal.
+interface IhgRecoveryOptions {sessions?:Sessions;signal?:AbortSignal;recover?:()=>Promise<void>;hostFactory?:NonNullable<Parameters<typeof connectIhgOrdinaryBrowser>[2]>['hostFactory'];onHumanLogin?:(message:string)=>void}
+type IhgRecoveryWork<T>=(context:IhgOrdinaryContext|undefined,signal:AbortSignal)=>Promise<T>;
+export function withIhgRecovery(profile:string,work:IhgRecoveryWork<void>,options:IhgRecoveryOptions&{completeAfterManual:true}):Promise<void>;
+export function withIhgRecovery<T>(profile:string,work:IhgRecoveryWork<T>,options?:IhgRecoveryOptions&{completeAfterManual?:false}):Promise<T>;
+export async function withIhgRecovery<T>(profile:string,work:IhgRecoveryWork<T>,options:IhgRecoveryOptions&{completeAfterManual?:boolean}={}):Promise<T|void>{
+ validate('ihg',profile);const sessions=options.sessions??new Sessions();
+ const controller=new AbortController(),signal=options.signal??controller.signal,interrupt=()=>controller.abort();
+ if(!options.signal){process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);}
+ const cancelled=()=>{if(signal.aborted)throw new HotelError('LOGIN_CANCELLED');};
+ try{
+  cancelled();let context:IhgOrdinaryContext|undefined;
+  try{context=readBoundIhgOrdinaryConnection(profile,sessions);}catch(error){if(!(error instanceof HotelError)||error.code!=='HOTEL_ACCOUNT_CONNECT_REQUIRED')throw error;}
+  // First-time setup retains its existing explicit account-confirmation path.
+  if(!context)return await work(undefined,signal);
+  try{return await work(context,signal);}catch(error){
+   if(error instanceof IhgRetrievalError||!(error instanceof HotelError)||!['SIGNED_OUT','IDENTITY_UNVERIFIED'].includes(error.code))throw error;
+  }
+  cancelled();assertIhgOrdinaryContext(profile,context,sessions);
+  let manualCompleted=false;
+  try{await (options.recover??(()=>recoverHotel('ihg',profile)))();}
+  catch(error){
+   const unavailable=credentialStoreUnavailable(error);if(!unavailable)throw error;
+   cancelled();assertIhgOrdinaryContext(profile,context,sessions);
+   let notified=false;
+   await connectIhgOrdinaryBrowser(profile,'manual',{sessions,signal,expectedContext:context,hostFactory:options.hostFactory,onProgress:event=>{
+    if(event!=='login-required'||notified)return;notified=true;
+    const why={'not-enrolled':'No saved IHG credentials are available','vault-locked':'The credential store is locked','access-denied':'The credential store denied access'}[unavailable];
+    (options.onHumanLogin??console.error)(why+'. Complete IHG sign-in in the owned Chrome tab. Completion is detected automatically.');
+   }});
+   manualCompleted=true;
+  }
+  cancelled();assertIhgOrdinaryContext(profile,context,sessions);
+  // A verified manual account operation already completes setup/check.
+  if(manualCompleted&&options.completeAfterManual)return;
+  try{return await work(context,signal);}catch(error){
+   if(!(error instanceof IhgRetrievalError)&&error instanceof HotelError&&['SIGNED_OUT','IDENTITY_UNVERIFIED','IDENTITY_MISMATCH'].includes(error.code)){
+    // Unavailable saved credentials never caused a saved-password action.
+    // A search that loses the human session must not invent such evidence.
+    if(manualCompleted){if(error.code==='IDENTITY_MISMATCH')throw error;throw new HotelError('RECOVERY_FAILED',error.step);}
+    await retainIhgRecoverySuppression(profile,sessions);throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
+   }
+   throw error;
+  }
+ }finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
 }

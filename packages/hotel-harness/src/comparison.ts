@@ -1,11 +1,12 @@
-import {HotelError} from './errors.js';
-import {ihgErrorDisplay} from './ihg-error-display.js';
-import {searchHotels,hotelJSON,filterHotels} from './search.js';
-import {comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery} from './request.js';
-import {renderOffers,budgetUnverifiedLine} from './offers.js';
-import {pricePhases} from '../../browser-extension/src/hotel/price-protocol.js';
-import {hiltonCatalogFailureReasons,hiltonCatalogContinuityReasons,hiltonCatalogLandings} from '../../browser-extension/src/hotel/native-catalog.js';
-import type {HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection} from './types.js';
+import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalogLandings } from '../../browser-extension/src/hotel/native-catalog.js';
+import { pricePhases } from '../../browser-extension/src/hotel/price-protocol.js';
+import { HotelError } from './errors.js';
+import { budgetUnverifiedLine,renderOffers } from './offers.js';
+import { ihgErrorDisplay } from './providers/ihg/errors.js';
+import { hotelProvider } from './providers/index.js';
+import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
+import { filterHotels,hotelJSON,searchHotels } from './search.js';
+import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
@@ -14,7 +15,7 @@ type Planned={query:HotelQuery;paymentPlan?:ComparisonPaymentPlan};
 export type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
 export interface HotelComparisonResult {version:1;capturedAt:string;request:HotelComparisonRequest;plannedStays:{checkIn:string;checkOut:string}[];attemptedStays:{checkIn:string;checkOut:string}[];outcomes:HotelComparisonOutcome[];coverage:string}
 export function comparisonPaymentPlan(source:HotelQuery['source'],requested:PaymentKind[]):ComparisonPaymentPlan{
- const attempted=source==='hilton'?[...requested]:source==='marriott'?requested.filter(payment=>payment!=='cash_points'):[...requested];
+ const attempted=requested.filter(payment=>hotelProvider(source).capabilities.payments.includes(payment));
  return {requested:[...requested],attempted,unsupported:requested.filter(payment=>!attempted.includes(payment))};
 }
 export async function compareHotels(request:HotelComparisonRequest,options:{headed?:boolean;background?:boolean;refresh?:boolean}={},search:typeof searchHotels=searchHotels):Promise<HotelComparisonResult>{
@@ -38,7 +39,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
   if(blocked){outcomes.push({query,status:'not-run',paymentPlan,reason:{code:blocked.code,message:blocked.message},blockedBy:{checkIn:blocked.checkIn,checkOut:blocked.checkOut}});continue;}
   attempted.set(query.checkIn+'/'+query.checkOut,{checkIn:query.checkIn,checkOut:query.checkOut});
   // A comparison scan limit is a maximum; IHG's current adapter prices one property.
-  const criteria=query.source==='ihg'&&request.criteria?.scanLimit!==undefined?{...request.criteria,scanLimit:1}:request.criteria;
+  const criteria=hotelProvider(query.source).capabilities.maxScan!==undefined&&request.criteria?.scanLimit!==undefined?{...request.criteria,scanLimit:Math.min(request.criteria.scanLimit,hotelProvider(query.source).capabilities.maxScan!)}:request.criteria;
   try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options})});}
   catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:safe.step}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
  }
@@ -74,20 +75,20 @@ export function renderComparison(result:HotelComparisonResult):string {
    continue;
   }
   const found=outcome.result,scan=found.scan;
-  lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt}${scan?` | ${scan.candidateHotels??'unknown'} candidates / ${scan.scannedHotels??'unknown'} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`:''}`);
+  lines.push(`${found.cached?'Cached':'Live'} listing ${found.capturedAt} | ${scan.candidateHotels??'unknown'} candidates / ${scan.scannedHotels??'unknown'} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`);
   if(['marriott'].includes(found.query.source))lines.push(found.coverage);
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
-  if(found.paymentCoverage)lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
+  lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
   const projected=hotelJSON(found,result.request.criteria);
   const hotels=filterHotels(found,result.request.criteria??{});
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
-   lines.push(...renderOffers(hotel.offers??[],'    '));
+   lines.push(...renderOffers(hotel.offers,'    '));
    if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
   if(!hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
-  if(scan?.budgetUnverifiedOffers)lines.push(budgetUnverifiedLine(scan.budgetUnverifiedOffers));
+  if(scan.budgetUnverifiedOffers)lines.push(budgetUnverifiedLine(scan.budgetUnverifiedOffers));
   for(const hotel of found.hotels.filter(hotel=>hotel.roomsError))lines.push(`Partial failure: ${hotel.name}: ${hotel.roomsError}`);
  }
  return lines.join('\n');

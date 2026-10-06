@@ -1,9 +1,9 @@
-import {isDeepStrictEqual} from 'node:util';
-import {HotelHostError,type HotelHost} from '../../browser-extension/src/hotel/host.js';
-import {resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelAccountStage} from '../../browser-extension/src/hotel/protocol.js';
-import type {readBoundHotelConnection} from './hotel-browser-state.js';
-import {HotelError} from './errors.js';
-import type {CredentialStoreUnavailableReason} from './credentials.js';
+import { isDeepStrictEqual } from 'node:util';
+import { HotelHostError,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
+import { resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelAccountStage } from '../../../../browser-extension/src/hotel/protocol.js';
+import type { CredentialStoreUnavailableReason } from '../../credentials.js';
+import { HotelError } from '../../errors.js';
+import type { readBoundHotelConnection } from '../../hotel-browser-state.js';
 
 type BoundContext=ReturnType<typeof readBoundHotelConnection>;
 export function hiltonCredentialRecoveryUnsupported(stage:HotelAccountStage|undefined):boolean{

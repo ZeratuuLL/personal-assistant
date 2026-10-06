@@ -1,19 +1,19 @@
-import {immutableAccountSnapshot,type VerifiedAccountValue} from './verified-account-work.js';
-import type {AccessorResult} from '../../credential-client/src/client.js';
-import {randomBytes} from 'node:crypto';
-import {isDeepStrictEqual} from 'node:util';
-import {createHotelHost,type HotelHost} from '../../browser-extension/src/hotel/host.js';
-import {validMarriottAccountProofResult,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../../browser-extension/src/hotel/marriott-account-protocol.js';
-import type {MarriottReadShape} from '../../browser-extension/src/hotel/marriott-account-page.js';
-import {recoveryResultMatchesRequest,type MarriottManualRecoveryRequest} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {readHotelConnection,hotelBrowserError} from './browser-connection.js';
-import {readMarriottPublicRoute} from './marriott-public-route.js';
-import {readMarriottAccountBinding,establishMarriottAccountBinding,hasMarriottRecoverySuppression,marriottRecoverySuppressed,suppressMarriottRecovery,clearMarriottRecoverySuppression,type MarriottAccountBinding} from './marriott-account-state.js';
-import {withMarriottAccountLocks,type MarriottAccountLockContext} from './marriott-account-locks.js';
-import {Sessions,validate} from './session.js';
-import {HotelError} from './errors.js';
-import {credentialStoreUnavailable,hotelCredentials} from './credentials.js';
-import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-state.js';
+import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
+import type { MarriottReadShape } from '../../../../browser-extension/src/hotel/marriott-account-page.js';
+import { validMarriottAccountProofResult,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../../../browser-extension/src/hotel/marriott-account-protocol.js';
+import { recoveryResultMatchesRequest,type MarriottManualRecoveryRequest } from '../../../../browser-extension/src/hotel/recovery-protocol.js';
+import type { Connection } from '../../../../browser-extension/src/install.js';
+import type { AccessorResult } from '../../../../credential-client/src/client.js';
+import { marriottWorkerStateAccess } from '../../../../credential-worker/src/marriott-state.js';
+import { hotelBrowserError,openHotelBrowser,readHotelConnection } from '../../browser-connection.js';
+import { credentialStoreUnavailable,hotelCredentials } from '../../credentials.js';
+import { HotelError } from '../../errors.js';
+import { Sessions,validate } from '../../session.js';
+import { immutableAccountSnapshot,type VerifiedAccountValue } from '../../verified-account-work.js';
+import type { MarriottPublicRoute } from './state.js';
+import { clearMarriottRecoverySuppression,establishMarriottAccountBinding,hasMarriottRecoverySuppression,marriottRecoverySuppressed,readMarriottAccountBinding,readMarriottPublicRoute,setupMarriottPublicRoute,suppressMarriottRecovery,type MarriottAccountBinding } from './state.js';
 
 function optionalBinding(profile:string,sessions:Sessions):MarriottAccountBinding|undefined {
  try{return readMarriottAccountBinding(profile,sessions).binding;}
@@ -164,7 +164,7 @@ export async function connectMarriottAccount(profile:string,action:'attach'|'che
    if(await credentials('enroll')!=='enrolled')throw new HotelError('UNEXPECTED_RESPONSE');
    continuity();
   }else if(status!=='enrolled')throw new HotelError('UNEXPECTED_RESPONSE');
-  try{await (options.recover??(async()=>{const {recoverHotel}=await import('./recovery.js');await recoverHotel('marriott',profile);}))();}
+  try{await (options.recover??(async()=>{const {recoverHotel}=await import('../../recovery.js');await recoverHotel('marriott',profile);}))();}
   catch(error){
    if(!credentialStoreUnavailable(error))throw error;
    continuity();
@@ -234,4 +234,45 @@ export async function withVerifiedMarriottAccount<T>(profile:string,work:(contex
  }});
  if(!completed)throw new HotelError('UNEXPECTED_RESPONSE');
  return completed;
+}
+
+export const marriottAccount = {
+ async setupConnection(profile:string,options:import('../provider.js').ConnectionOptions):Promise<string>{
+  if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');
+  return setupMarriottPublicRoute(profile,options.transportSource,options.transportProfile,options.sessions);
+ },
+ async connect(profile:string,action:'setup'|'attach'|'check'|'manual',options:import('../provider.js').AccountOptions):Promise<string>{
+  if(action==='manual'){
+   const url=await openHotelBrowser('marriott',profile,options.sessions);
+   return `Opened Marriott sign-in in everyday Chrome: ${url}\nAfter signing in, run auth attach once.`;
+  }
+  await connectMarriottAccount(profile,action,options);
+  return `Marriott profile ${profile}: account verified; owned tabs closed.`;
+ },
+ reauthorize:reauthorizeMarriottRecovery,
+};
+
+export interface MarriottAccountLockContext {
+ targetDirectory:string;
+ transportDirectory:string;
+ route:MarriottPublicRoute;
+ connection:Connection;
+}
+
+/// Account operations lock the Marriott target first and its explicit Hilton
+/// transport second. Both locks remain held through the caller's complete
+/// operation, including authenticated search and its final account proof.
+export async function withMarriottAccountLocks<T>(profile:string,work:(context:MarriottAccountLockContext)=>Promise<T>,sessions=new Sessions()):Promise<T>{
+ validate('marriott',profile);
+ return sessions.locked('marriott',profile,async targetDirectory=>{
+  const route=readMarriottPublicRoute(profile,sessions);
+  return sessions.locked(route.transport.source,route.transport.profile,async transportDirectory=>{
+   const current=readMarriottPublicRoute(profile,sessions);
+   if(JSON.stringify(current)!==JSON.stringify(route))throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+   let connection:Connection;
+   try{connection=readHotelConnection(transportDirectory,route.transport.source,route.transport.profile);}
+   catch(error){throw hotelBrowserError(error);}
+   return work({targetDirectory,transportDirectory,route,connection});
+  });
+ });
 }

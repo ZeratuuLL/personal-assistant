@@ -1,15 +1,15 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import {connectMarriottAccount,reauthorizeMarriottRecovery} from '../src/marriott-account-connect.js';
-import {establishMarriottAccountBinding,marriottAccountBindingName,readMarriottAccountBinding,suppressMarriottRecovery,hasMarriottRecoverySuppression} from '../src/marriott-account-state.js';
-import {marriottPublicRouteName} from '../src/marriott-public-route.js';
-import {HotelError} from '../src/errors.js';
-import type {HotelHost} from '../../browser-extension/src/hotel/host.js';
-import {emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../../browser-extension/src/hotel/marriott-account-protocol.js';
-import {marriottFixture} from './fixtures/marriott-public.js';
-import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-state.js';
+import test from 'node:test';
+import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
+import { emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../browser-extension/src/hotel/marriott-account-protocol.js';
+import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import { HotelError } from '../src/errors.js';
+import { connectMarriottAccount,reauthorizeMarriottRecovery } from '../src/providers/marriott/account.js';
+import { marriottPublicRouteName } from '../src/providers/marriott/state.js';
+import { establishMarriottAccountBinding,hasMarriottRecoverySuppression,marriottAccountBindingName,readMarriottAccountBinding,suppressMarriottRecovery } from '../src/providers/marriott/state.js';
+import { marriottFixture } from './fixtures/marriott-public.js';
 
 const digest='c'.repeat(64),denied=(value:Promise<unknown>,code:HotelError['code'])=>assert.rejects(value,error=>error instanceof HotelError&&error.code===code);
 function double(options:{result?:(request:MarriottAccountProofRequest,index:number)=>MarriottAccountProofResult;close?:()=>void}={}){

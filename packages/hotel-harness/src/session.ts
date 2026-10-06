@@ -3,13 +3,11 @@ import path from 'node:path';
 import {profilesDir} from '../../flight-harness/src/config.js';
 import {withProfileLock} from '../../flight-harness/src/profile-lock.js';
 import {FlightError} from '../../flight-harness/src/errors.js';
-import {isHotelSource} from './sources.js';
+import {isHotelSource,validateHotelProfile as validate} from './sources.js';
 export const profilesRoot=profilesDir;
 export {HotelError} from './errors.js';
 import {HotelError} from './errors.js';
-export function validate(source: string | undefined, profile: string | undefined): asserts profile is string {
-  if (!isHotelSource(source) || !profile || !/^[a-z0-9_-]{1,32}$/.test(profile)) throw new HotelError('INVALID_INPUT');
-}
+export { validateHotelProfile as validate } from './sources.js';
 export class Sessions {
   constructor(readonly root = profilesRoot) {}
   directory(source: string, profile: string): string {

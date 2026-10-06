@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {recoverIhgExtensionAccount} from '../src/ihg-extension-recovery.js';
 import {setupHotelBrowser} from '../../hotel-harness/src/browser-connection.js';
-import {setupIhgOrdinaryRoute,ihgOrdinaryAccountName} from '../../hotel-harness/src/ihg-browser-account.js';
+import {setupIhgOrdinaryRoute,ihgOrdinaryAccountName} from '../../hotel-harness/src/providers/ihg/account.js';
 import {Sessions} from '../../hotel-harness/src/session.js';
 import {HotelHostError,type HotelHost,type createHotelHost} from '../../browser-extension/src/hotel/host.js';
 import type {HotelAccountRequest} from '../../browser-extension/src/hotel/protocol.js';

@@ -1,25 +1,32 @@
-import test,{type TestContext} from 'node:test';
+import {validateOffer} from '../src/offers.js';
+import { build } from 'esbuild';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {generateKeyPairSync} from 'node:crypto';
-import {build} from 'esbuild';
-import {spawnSync} from 'node:child_process';
-import {extensionId} from '../../browser-extension/src/install.js';
-import {createHotelHost,HotelHostError,type HotelHost} from '../../browser-extension/src/hotel/host.js';
-import {marriottPublicPriceLimit,marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPriceResult} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import {readMarriottPublicRoute,setupMarriottPublicRoute,marriottPublicRouteName} from '../src/marriott-public-route.js';
-import {searchMarriottOrdinary,normalizeMarriottPublicPrices} from '../src/providers/marriott/search.js';
-import {validateHotelResult,validateUnattestedHotelResult,filterHotels,renderHotels,hotelJSON} from '../src/search.js';
-import {validateOffer,renderOffer} from '../src/offers.js';
-import {comparisonPaymentPlan} from '../src/comparison.js';
-import {marriottAccountBindingName,readMarriottAccountBinding} from '../src/marriott-account-state.js';
-import {Sessions} from '../src/session.js';
-import {HotelError} from '../src/errors.js';
-import type {HotelOffer,HotelQuery} from '../src/types.js';
-import {marriottRoomCode} from '../src/providers/marriott/room-offers.js';
-import {observedRoomName,observedRoomRows,observedAloftRoomName,observedAloftRoomRows,observedAloftOmitted,observedRewardRoomName,observedRewardRoomRows} from './marriott-room-rows.fixture.js';
+import test,{ type TestContext } from 'node:test';
+import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
+import { marriottPublicPriceLimit,marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPriceResult } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import { extensionId } from '../../browser-extension/src/install.js';
+import { HotelError } from '../src/errors.js';
+import { renderOffer } from '../src/offers.js';
+import { marriottPublicRouteName,readMarriottPublicRoute,setupMarriottPublicRoute } from '../src/providers/marriott/state.js';
+import { validateMarriottOffer as validateProviderOffer } from '../src/providers/marriott/evidence.js';
+import { marriottRoomCode } from '../src/providers/marriott/room-offers.js';
+import { searchMarriottOrdinary } from '../src/providers/marriott/search.js';
+import { normalizeMarriottPublicPrices } from '../src/providers/marriott/normalize.js';
+import { marriottAccountBindingName,readMarriottAccountBinding } from '../src/providers/marriott/state.js';
+import { validatePriceEvidence as validateCommonPriceEvidence } from '../src/result.js';
+import { validateMarriottEvidence } from '../src/providers/marriott/evidence.js';
+const validatePriceEvidence: typeof validateCommonPriceEvidence = (result, query) => { validateCommonPriceEvidence(result, query); validateMarriottEvidence(result, query); };
+import { filterHotels,hotelJSON,renderHotels,validateHotelResult } from '../src/search.js';
+import { Sessions } from '../src/session.js';
+import type { HotelOffer,HotelQuery } from '../src/types.js';
+import { authenticatedFixture } from './fixtures/result.js';
+import { observedAloftOmitted,observedAloftRoomName,observedAloftRoomRows,observedRewardRoomName,observedRewardRoomRows,observedRoomName,observedRoomRows } from './marriott-room-rows.fixture.js';
+function validateMarriottOffer(offer:HotelOffer,query:HotelQuery):void {validateOffer(offer,query);validateProviderOffer(offer,query);}
 const q:HotelQuery={source:'marriott',profile:'personal',destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 // Every direct request (cash, points or both) carries the rate-landing step; card points
 // are paused, so no ordinary request carries points. The main-site fallback keeps the
@@ -74,16 +81,16 @@ test('routes reject forged context, recursive transport, invalid modes and symli
  f.hooks.response=req=>({...response(req),profile:'wrong'});await denied(f.search(),'UNEXPECTED_RESPONSE');assert.equal(f.counts().closed,2);
 });
 test('nightly renderer/validator preserve empty room/cancellation facts and hard stay budgets exclude unknown totals',async t=>{
- const f=fixture(t);await f.route();const result=await f.search(),offer=result.hotels[0]!.offers![0]!;validateOffer(offer,q);const text=renderHotels(result,{});assert.match(text,/Marriott \| Miami, FL, USA \| 2026-11-23 → 2026-11-26/);assert.match(text,/Requested location text matches the rendered destination field; precise geographic resolution unverified/);assert.doesNotMatch(text,/Matched location:|MiamiFL, USA/);assert.match(text,/USD 401.00 per room\/night, from; final stay total unverified/);assert.match(text,/cancellation unverified/);assert.match(text,/Reference: https:\/\/www.marriott.com/);assert.doesNotMatch(text,/USD 1203|refundable|per stay/);assert.match(renderOffer(offer),/^Public nightly-from cash \| cash/);
- const budget=await f.search(q,{budgets:{cash:{max:2000}}});assert.equal(budget.scan!.budgetUnverifiedOffers,1);assert.equal(filterHotels(budget,{}).length,0);assert.equal(hotelJSON(budget,{}).hotels.length,0);assert.equal(filterHotels(result,{brand:'Marriott'}).length,0);assert.equal(filterHotels(result,{name:'JW Marriott'}).length,1);
- assert.throws(()=>validateHotelResult({...result,version:5},q),HotelError);assert.throws(()=>validateHotelResult({...result,accountContext:'verified' as any},q),HotelError);assert.throws(()=>validateOffer({...offer,scope:{...offer.scope,unit:'all_rooms_stay'}},q),HotelError);assert.throws(()=>validateOffer(offer,{...q,source:'hilton'}),HotelError);
- validateHotelResult({version:5,query:{...q,source:'ihg'},capturedAt:result.capturedAt,hotels:[],coverage:'legacy',cached:false},{...q,source:'ihg'});assert.throws(()=>validateHotelResult({...result,query:{...q,source:'hilton'}},{...q,source:'hilton'}),HotelError);
+ const f=fixture(t);await f.route();const result=await f.search(),offer=result.hotels[0]!.offers![0]!;validateMarriottOffer(offer,q);const text=renderHotels(authenticatedFixture(result),{});assert.match(text,/Marriott \| Miami, FL, USA \| 2026-11-23 → 2026-11-26/);assert.match(text,/Requested location text matches the rendered destination field; precise geographic resolution unverified/);assert.doesNotMatch(text,/Matched location:|MiamiFL, USA/);assert.match(text,/USD 401.00 per room\/night, from; final stay total unverified/);assert.match(text,/cancellation unverified/);assert.match(text,/Reference: https:\/\/www.marriott.com/);assert.doesNotMatch(text,/USD 1203|refundable|per stay/);assert.match(renderOffer(offer),/^Public nightly-from cash \| cash/);
+ const budget=await f.search(q,{budgets:{cash:{max:2000}}});assert.equal(budget.scan!.budgetUnverifiedOffers,1);assert.equal(filterHotels(authenticatedFixture(budget),{}).length,0);assert.equal(hotelJSON(authenticatedFixture(budget),{}).hotels.length,0);assert.equal(filterHotels(authenticatedFixture(result),{brand:'Marriott'}).length,0);assert.equal(filterHotels(authenticatedFixture(result),{name:'JW Marriott'}).length,1);
+ assert.throws(()=>validateHotelResult({...result,version:5},q),HotelError);assert.throws(()=>validateHotelResult({...result,accountContext:'verified' as any},q),HotelError);assert.throws(()=>validateMarriottOffer({...offer,scope:{...offer.scope,unit:'all_rooms_stay'}},q),HotelError);assert.throws(()=>validateMarriottOffer(offer,{...q,source:'hilton'}),HotelError);
+ assert.throws(()=>validateHotelResult({version:5,query:{...q,source:'ihg'},capturedAt:result.capturedAt,hotels:[],coverage:'legacy',cached:false},{...q,source:'ihg'}),HotelError);assert.throws(()=>validateHotelResult({...result,query:{...q,source:'hilton'}},{...q,source:'hilton'}),HotelError);
 });
 test('actual ordinary bundled CLI configures explicit route and delivers search/compare nightly-from JSON and text',async t=>{
  const f=fixture(t),file=path.join(f.root,'cli.mjs'),cwd=process.cwd(),sessionModule=path.join(cwd,'packages/hotel-harness/src/session.ts');
  const bundle=await build({entryPoints:['packages/hotel-harness/src/cli.ts'],bundle:true,write:false,format:'esm',platform:'node',target:'node22',packages:'external',logLevel:'silent',plugins:[{name:'synthetic-transport',setup(builder){
   builder.onResolve({filter:/config\.js$/},args=>path.resolve(path.dirname(args.importer),args.path)===path.join(cwd,'packages/flight-harness/src/config.js')?{path:'fixture-config',namespace:'fixture'}:undefined);
-  builder.onResolve({filter:/(?:^|\/)session\.js$/},()=>({path:'fixture-sessions',namespace:'fixture'}));
+  builder.onResolve({filter:/(?:^|\/)session\.js$/},args=>path.resolve(args.resolveDir,args.path)===path.join(cwd,'packages/hotel-harness/src/session.js')?{path:'fixture-sessions',namespace:'fixture'}:undefined);
   builder.onResolve({filter:/hotel\/host\.js$/},()=>({path:'fixture-host',namespace:'fixture'}));
   builder.onLoad({filter:/.*/,namespace:'fixture'},args=>args.path==='fixture-config'?{contents:`export const projectRoot=${JSON.stringify(cwd)},profilesDir=${JSON.stringify(f.sessions.root)},legacyProfilesDir=${JSON.stringify(path.join(cwd,'.data/browser-profiles'))},chromeExecutable='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';`,loader:'js'}:args.path==='fixture-sessions'?{contents:`export * from ${JSON.stringify(sessionModule)};import {Sessions as Base} from ${JSON.stringify(sessionModule)};export class Sessions extends Base {constructor(root=${JSON.stringify(f.sessions.root)}){super(root);}}`,loader:'ts',resolveDir:cwd}:{contents:`export class HotelHostError extends Error {constructor(reason){super(reason);this.reason=reason;}} export async function createHotelHost(){return {wait:async()=>{},close:async()=>{},marriottAccountProof:async req=>({kind:'marriott-account-proof-v1',source:'marriott',profile:req.profile,outcome:'authenticated',stage:'complete',elapsedMs:0,settleObservation:'exact-ready',proof:{salt:req.salt,identityDigest:'b'.repeat(64)},cleanupComplete:true,branch:null,unavailable:null}),marriottPublicPrices:async req=>{if(req.action!=='search-public-prices-direct-v1')throw new HotelHostError('invalid-response');const out=(${response.toString()})(req),status=process.env.MARRIOTT_FIXTURE_STATUS;if(status==='query-unverified'||status==='pricing-unavailable'||status==='invalid-proof'){const failed=(${proofFailure.toString()})(out,status==='pricing-unavailable'?status:'query-unverified');return status==='invalid-proof'?{...failed,page:{...failed.page,raw:'UNVALIDATED PRIVATE DATA'}}:failed;}if(status==='native-kind')return {...out,kind:'marriott-public-prices-v1',resolvedDestination:'MiamiFL, USA'};if(status==='destination-ambiguous')return {...out,kind:'marriott-public-prices-v1',status,page:null,resolvedDestination:null,choices:['MiamiFL, USA','Miami FL, United States'],diagnostic:{stage:'select-execution',elapsedMs:10000,stageElapsedMs:10000,selection:null,directSettling:null,priceRead:null}};if(status==='timeout'||status==='cancelled')return {...out,rates:{status:'unverified',reason:'cash-not-ready',landing:null},...(out.roomPoints?{roomPoints:{status:'unverified',reason:'cash-not-ready'}}:{}),status,page:null,resolvedDestination:null,diagnostic:{stage:'direct-settle',elapsedMs:9000,stageElapsedMs:8000,selection:null,directSettling:{lastState:'pending-navigation',iterations:3,maxReadMs:1000,maxPauseMs:250},priceRead:null}};return out;}}}`,loader:'js'});
  }}]});fs.writeFileSync(file,bundle.outputFiles[0]!.text,{mode:0o600});fs.symlinkSync(path.join(cwd,'node_modules'),path.join(f.root,'node_modules'),'dir');fs.writeFileSync(path.join(f.root,'package.json'),JSON.stringify({name:'personal-assistant',type:'module'}),{mode:0o600});
@@ -173,9 +180,9 @@ test('the observed room card becomes two flexible stay-total offers ahead of the
  assert.match(hotel.roomsCoverage!,/time of day and time zone not stated/);assert.match(hotel.roomsCoverage!,/nightly-from headline is a separate per-night card figure, not a stay total/);
  assert.doesNotMatch(hotel.roomsCoverage!,/cancellation, taxes and fees unverified/);
  assert.match(hotel.paymentCoverage!.cash.detail!,/Room stay totals with taxes and all fees included as displayed for one room type/);
- const rendered=renderHotels(result,{});assert.doesNotMatch(rendered,/USD 948\.00/);assert.match(rendered,/Guest room, 2 Double \| cash \| USD 805\.00 total with taxes\/fees \| refundable \| Stay Longer and Save \| cancel by 2026-11-21/);
- // The same response normalizes into a valid unattested v6 result too.
- const raw=f.hooks.response({...cashRequest});const plain=normalizeMarriottPublicPrices(raw,{...q,payments:['cash']});validateUnattestedHotelResult(plain,{...q,payments:['cash']});
+ const rendered=renderHotels(authenticatedFixture(result),{});assert.doesNotMatch(rendered,/USD 948\.00/);assert.match(rendered,/Guest room, 2 Double \| cash \| USD 805\.00 total with taxes\/fees \| refundable \| Stay Longer and Save \| cancel by 2026-11-21/);
+ // The same response normalizes into a valid private price evidence too.
+ const raw=f.hooks.response({...cashRequest});const plain=normalizeMarriottPublicPrices(raw,{...q,payments:['cash']});validatePriceEvidence(plain,{...q,payments:['cash']});
  assert.deepEqual(plain.hotels[0]!.offers!.map(offer=>offer.cash?.total),[948,805,undefined]);
  // A stamp before the cash page read is refused before any normalization.
  f.hooks.response=req=>{const out=response(req);return {...out,rates:{...rates,room:{name:observedRoomName,taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:[...observedRoomRows],omitted:0,observedAt:out.page!.observedAt-1}}};};
@@ -187,9 +194,9 @@ test('the observed room card becomes two flexible stay-total offers ahead of the
 test('result validation keeps Marriott room offers to one room type on one hotel and leaves other providers unchanged',()=>{
  const query={...q,payments:['cash'] as HotelQuery['payments']};
  const out=response({...cashRequest});const room={name:observedRoomName,taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:[...observedRoomRows],omitted:0,observedAt:out.page!.observedAt};
- const result=normalizeMarriottPublicPrices({...out,rates:{status:'unverified',reason:'rates-unparsed',landing:{pathClass:'reservation'},room}},query);validateUnattestedHotelResult(result,query);
+ const result=normalizeMarriottPublicPrices({...out,rates:{status:'unverified',reason:'rates-unparsed',landing:{pathClass:'reservation'},room}},query);validatePriceEvidence(result,query);
  const hotel=result.hotels[0]!,[a,b,card]=hotel.offers!;
- const broken=(offers:HotelOffer[],hotels:typeof result.hotels=[{...hotel,offers}])=>assert.throws(()=>validateUnattestedHotelResult({...result,hotels},query),e=>e instanceof HotelError&&e.code==='SITE_CHANGED');
+ const broken=(offers:HotelOffer[],hotels:typeof result.hotels=[{...hotel,offers}])=>assert.throws(()=>validatePriceEvidence({...result,hotels},query),e=>e instanceof HotelError&&e.code==='SITE_CHANGED');
  broken([a!,b!,card!,{...card!,id:card!.id+'-2'}]);
  broken([a!,{...b!,id:a!.id}]);
  broken([a!,{...b!,rooms:[{code:marriottRoomCode('Other room'),name:'Other room',quantity:1}]},card!]);
@@ -201,7 +208,7 @@ test('hotel-local cancellation cutoffs are normalized and described as hotel loc
  // The observed Aloft rows up to their last complete plan, synthetically treated as a whole card.
  const rows=observedAloftRoomRows.slice(0,observedAloftRoomRows.lastIndexOf('Select')+1);
  const out=response({...cashRequest}),room={name:observedAloftRoomName,taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:[...rows],omitted:0,observedAt:out.page!.observedAt};
- const result=normalizeMarriottPublicPrices({...out,rates:{status:'unverified',reason:'rates-unparsed',landing:{pathClass:'reservation'},room}},query);validateUnattestedHotelResult(result,query);
+ const result=normalizeMarriottPublicPrices({...out,rates:{status:'unverified',reason:'rates-unparsed',landing:{pathClass:'reservation'},room}},query);validatePriceEvidence(result,query);
  const hotel=result.hotels[0]!,rooms=hotel.offers!.filter(offer=>offer.marriottRoomPrice);
  assert.deepEqual(rooms.map(offer=>[offer.rateName,offer.cash!.total,offer.cancellation]),[
   ['Stay 3 and Save',610,{refundable:true,description:'Free cancellation before 05:59 PM hotel time on Sat, 21 Nov, 2026',deadline:'2026-11-21T17:59'}],
@@ -228,7 +235,7 @@ test('room points stay unparsed evidence: cash room offers are unchanged, covera
   [(at:number)=>({status:'unverified',reason:'expand-unverified',room:evidence(at,{change:'unchanged'})}),/not parsed yet and the card text did not settle into new text$/],
   [()=>({status:'unverified',reason:'points-mode-unverified'}),/^Room points not read: the room page did not settle in the site's points mode$/],
   [()=>({status:'unverified',reason:'timeout'}),/^Room points not read: the room points step ran out of time$/]] as const){
-  const result=normalizeMarriottPublicPrices(build(directRequest,points),q);validateUnattestedHotelResult(result,q);
+  const result=normalizeMarriottPublicPrices(build(directRequest,points),q);validatePriceEvidence(result,q);
   // Every room-points outcome keeps the exact cash offers; none adds a points offer.
   assert.deepEqual(cashOffers(result),cashOffers(cashOnly));assert.ok(result.hotels[0]!.offers!.every(offer=>offer.payment==='cash'));
   assert.equal(result.paymentCoverage!.points.status,'unverified');assert.match(result.paymentCoverage!.points.detail!,detail);
@@ -260,7 +267,7 @@ test('the observed reward card becomes one stay-points offer next to byte-identi
    ...(req.roomPoints?{roomPoints:{status:'unverified' as const,reason:'points-unparsed' as const,room:{name,match:over.match??'cash-room',mode:'points-checked' as const,open:'expanded' as const,change:'changed' as const,rows:[name,...observedRewardRoomRows.slice(1)],omitted:0,observedAt:cashAt}}}:{})} as MarriottPublicPriceResult;};
  const strip=(offers:HotelOffer[])=>offers.filter(offer=>offer.payment==='cash').map(({eligibility:_e,capturedAt:_c,...offer})=>JSON.stringify(offer));
  const cashOnly=normalizeMarriottPublicPrices(build(cashRequest),{...q,payments:['cash']});
- const result=normalizeMarriottPublicPrices(build(directRequest),q);validateUnattestedHotelResult(result,q);
+ const result=normalizeMarriottPublicPrices(build(directRequest),q);validatePriceEvidence(result,q);
  // Cash offers are byte-identical with and without the reward parser's output.
  assert.deepEqual(strip(result.hotels[0]!.offers!),strip(cashOnly.hotels[0]!.offers!));
  const rewards=result.hotels[0]!.offers!.filter(offer=>offer.marriottRoomPoints);assert.equal(rewards.length,1);
@@ -271,20 +278,20 @@ test('the observed reward card becomes one stay-points offer next to byte-identi
  assert.equal(Object.hasOwn(reward,'cash'),false);
  assert.equal(result.paymentCoverage!.points.status,'available');assert.match(result.paymentCoverage!.points.detail!,/151|Points \/ Stay/);assert.match(result.paymentCoverage!.points.detail!,/additional cash taxes\/fees unverified/);
  assert.match(result.hotels[0]!.roomsCoverage!,/Reward room Guest room, 2 Double \(same room as the cash rates\)/);
- const text=renderHotels(result,{});
+ const text=renderHotels(authenticatedFixture(result),{});
  assert.match(text,/151,000 Marriott Bonvoy points for the stay \(as displayed "Points \/ Stay"\); additional cash taxes\/fees unverified \| refundable \| Redemption \| cancel by 2026-11-21/);
  assert.match(text,/USD 948\.00 total with taxes\/fees/);assert.match(text,/USD 805\.00 total with taxes\/fees/);
  // A different reward room stays its own room selection; the result still validates.
- const other=normalizeMarriottPublicPrices(build(directRequest,{name:'Guest room, 1 King',match:'other-room'}),q);validateUnattestedHotelResult(other,q);
+ const other=normalizeMarriottPublicPrices(build(directRequest,{name:'Guest room, 1 King',match:'other-room'}),q);validatePriceEvidence(other,q);
  const otherReward=other.hotels[0]!.offers!.find(offer=>offer.marriottRoomPoints)!;
  assert.equal(otherReward.rooms[0]!.name,'Guest room, 1 King');assert.equal(otherReward.marriottRoomPoints!.roomMatch,'other-room');assert.deepEqual(strip(other.hotels[0]!.offers!),strip(cashOnly.hotels[0]!.offers!));
- assert.match(renderHotels(other,{}),/A different room type from the cash room rates\./);
+ assert.match(renderHotels(authenticatedFixture(other),{}),/A different room type from the cash room rates\./);
  // Points only: the reward offer alone, ranked within Marriott Bonvoy points.
  const pointsOnly={...q,payments:['points'] as HotelQuery['payments']};
- const onlyPoints=normalizeMarriottPublicPrices(build(directRequest),pointsOnly);validateUnattestedHotelResult(onlyPoints,pointsOnly);
+ const onlyPoints=normalizeMarriottPublicPrices(build(directRequest),pointsOnly);validatePriceEvidence(onlyPoints,pointsOnly);
  assert.deepEqual(onlyPoints.hotels[0]!.offers!.map(offer=>[offer.payment,offer.points?.amount]),[['points',151000]]);
  // Strict result validation: reward offers on a non-room unit, mixed with cash proof, or over 12 are refused.
- const broken=(mutate:(offers:HotelOffer[])=>HotelOffer[])=>assert.throws(()=>validateUnattestedHotelResult({...result,hotels:[{...result.hotels[0]!,offers:mutate(structuredClone(result.hotels[0]!.offers!))},...result.hotels.slice(1)]},q),e=>e instanceof HotelError&&e.code==='SITE_CHANGED');
+ const broken=(mutate:(offers:HotelOffer[])=>HotelOffer[])=>assert.throws(()=>validatePriceEvidence({...result,hotels:[{...result.hotels[0]!,offers:mutate(structuredClone(result.hotels[0]!.offers!))},...result.hotels.slice(1)]},q),e=>e instanceof HotelError&&e.code==='SITE_CHANGED');
  broken(offers=>offers.map(offer=>offer.marriottRoomPoints?{...offer,scope:{...offer.scope,unit:'per_room_night'}}:offer));
  broken(offers=>offers.map(offer=>offer.marriottRoomPoints?{...offer,cash:{currency:'USD',amount:0,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]}}:offer));
  broken(offers=>[...offers,...Array.from({length:12},(_,i)=>({...offers.find(offer=>offer.marriottRoomPoints)!,id:'extra-'+i}))]);

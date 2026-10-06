@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import type { MarriottRoomEvidence, MarriottRoomPointsEvidence } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import type { MarriottRoomEvidence,MarriottRoomPointsEvidence } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import { hotelLocalDeadlineParts } from '../../offers.js';
 import type { HotelQuery } from '../../types.js';
 // Strict reader of one selected Marriott room card's public rows (observed live on
 // /reservation/rateListMenu.mi with "Show with taxes and fees" checked):
@@ -47,22 +48,9 @@ const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const two = (n: number) => String(n).padStart(2, '0');
 // A deadline is either a date (YYYY-MM-DD, no time implied) or a hotel-local time
 // (YYYY-MM-DDTHH:MM, 24-hour, deliberately without any UTC offset).
-function deadlineParts(deadline: string): {
-    date: Date;
-    hour: number | null;
-    minute: number;
-} | null {
-    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T([01]\d|2[0-3]):([0-5]\d))?$/.exec(deadline);
-    if (!m)
-        return null;
-    const date = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== deadline.slice(0, 10))
-        return null;
-    return { date, hour: m[4] === undefined ? null : Number(m[4]), minute: Number(m[5] ?? '0') };
-}
 // The exact displayed policy line for a deadline, in whichever of the two observed forms.
 export function marriottCancellationText(deadline: string): string | null {
-    const p = deadlineParts(deadline);
+    const p = hotelLocalDeadlineParts(deadline);
     if (!p)
         return null;
     const month = months[p.date.getUTCMonth()], day = p.date.getUTCDate(), year = p.date.getUTCFullYear();
@@ -70,14 +58,6 @@ export function marriottCancellationText(deadline: string): string | null {
         return `Free cancellation before or on ${month} ${day}, ${year}`;
     return `Free cancellation before ${two(p.hour % 12 || 12)}:${two(p.minute)} ${p.hour < 12 ? 'AM' : 'PM'} hotel time on ${weekdays[p.date.getUTCDay()]}, ${two(day)} ${month}, ${year}`;
 }
-// "cancel by 2026-11-21" or "cancel before 2026-11-21 17:59 hotel time"; null if malformed.
-export function marriottCancellationLabel(deadline: string): string | null {
-    const p = deadlineParts(deadline);
-    if (!p)
-        return null;
-    return p.hour === null ? 'cancel by ' + deadline : `cancel before ${deadline.replace('T', ' ')} hotel time`;
-}
-export const marriottTimedDeadline = (deadline: string) => deadlineParts(deadline)?.hour != null;
 // Rate titles that name prepay or non-refundable terms are never flexible, whatever
 // policy line they carry (observed: "Prepay Non-Refundable Non-Changeable" with a
 // "Free cancellation before … hotel time" line).

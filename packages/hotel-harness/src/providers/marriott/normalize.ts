@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { marriottPublicPricesMatch, type MarriottRatesPart, type MarriottRoomPointsPart, type MarriottPublicPriceRequest, type MarriottPublicPriceResult } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import { loyaltyPrograms } from '../../quotes.js';
+import { marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPriceResult,type MarriottRatesPart,type MarriottRoomPointsPart } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import { HotelError } from '../../errors.js';
-import { validateQuery, validateCriteria } from '../../request.js';
-import { validateOffer, offerEligibility } from '../../offers.js';
-import { marriottTimedDeadline, parseMarriottRoomOffers, parseMarriottRoomPoints, type MarriottRoomParseFailure, type MarriottRoomPointsParseFailure } from './room-offers.js';
-import type { HotelQuery, HotelResult, SearchCriteria, HotelOffer, PaymentCoverage } from '../../types.js';
+import { hotelLocalTimedDeadline,offerEligibility,validateOffer } from '../../offers.js';
+import { validateCriteria,validateQuery } from '../../request.js';
+import { loyaltyPrograms } from '../../sources.js';
+import type { HotelOffer,HotelPriceEvidence,HotelQuery,PaymentCoverage,SearchCriteria } from '../../types.js';
+import { parseMarriottRoomOffers,parseMarriottRoomPoints,type MarriottRoomParseFailure,type MarriottRoomPointsParseFailure } from './room-offers.js';
 export function assertMarriottPublicQuery(query: HotelQuery): void {
     validateQuery(query);
     if (query.source !== 'marriott')
@@ -24,12 +24,12 @@ const roomParseDetail: Record<MarriottRoomParseFailure, string> = { 'room-unname
 const rewardParseDetail: Record<MarriottRoomPointsParseFailure, string> = { 'room-unnamed': 'the reward room card had no unique room name', 'rows-incomplete': 'the reward room card text was incomplete', 'preface-mismatch': 'the reward room card did not start with its name and one Hide Rates control', 'segment-shape': 'a reward card segment was neither the displayed Member Rate points per stay nor a recognized cash rate', 'no-reward-rate': 'no Member Rate reward with displayed points per stay and a dated or timed free-cancellation line was shown' };
 // Accurate to the parsed rates: date-only deadlines, hotel-local cutoffs, or both.
 function cancellationCoverage(deadlines: string[]): string {
-    const timed = deadlines.filter(marriottTimedDeadline).length;
+    const timed = deadlines.filter(hotelLocalTimedDeadline).length;
     return timed === 0 ? 'cancellation deadlines are dates as displayed (time of day and time zone not stated)' :
         timed === deadlines.length ? 'cancellation cutoffs are hotel local times as displayed (UTC offset not stated)' :
             'cancellation deadlines are as displayed: dates without a time of day, or hotel local times without a UTC offset';
 }
-export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResult, query: HotelQuery, criteria: SearchCriteria = {}): HotelResult {
+export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResult, query: HotelQuery, criteria: SearchCriteria = {}): HotelPriceEvidence {
     assertMarriottPublicQuery(query);
     validateCriteria(criteria);
     const action = response.kind === 'marriott-public-prices-v1' ? 'search-public-prices-v1' : 'search-public-prices-direct-v1';
@@ -86,9 +86,9 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
         const roomsCoverage = roomRead ? `Room ${roomRead.room}: ${roomRead.rates.length} flexible rate(s) with displayed stay totals; the provider states taxes and all fees are included (no breakdown shown); ${cancellationCoverage(roomRead.rates.map(rate => rate.deadline))}. Other room types` + (roomRead.skipped ? ` and ${roomRead.skipped} other rate plan(s) (prepay, package or other terms)` : '') + ' not normalized. The nightly-from headline is a separate per-night card figure, not a stay total. Reference links are not booking links or reproducible quote guarantees.' :
             rewardRoom ? 'Reference links are not booking links or reproducible quote guarantees.' : 'Room type, cancellation, taxes and fees unverified. Reference links are not booking links or reproducible quote guarantees.';
         const rewardCoverage = rewardRoom ? ` Reward room ${rewardRoom.room} (${rewardRoom.match === 'cash-room' ? 'same room as the cash rates' : 'a different room from the cash rates'}): ${rewardRoom.rates.length} flexible reward rate(s) with displayed points for the full stay; additional cash taxes/fees for the reward stay unverified (none are taken from the cash rates); ${cancellationCoverage(rewardRoom.rates.map(rate => rate.deadline))}.` + (rewardRoom.skipped ? ` ${rewardRoom.skipped} other segment(s) on the reward card (cash, restricted or package) not normalized as reward rates.` : '') : '';
-        return [{ code, name: property.name, address: '', brand: '', currency: 'USD', availability: 'public displayed rate', priceBasis: 'unverified' as const, offers, paymentCoverage: hotelPayments, scanned: true, rooms: [], roomsCapturedAt: !roomRead && rewardRoom ? new Date(roomPoints!.room!.observedAt).toISOString() : roomAt, roomsCached: false, roomsCoverage: roomsCoverage + rewardCoverage, roomLink: property.reference }];
+        return [{ code, name: property.name, address: '', brand: '', currency: 'USD', availability: 'public displayed rate', priceBasis: 'unverified' as const, offers, paymentCoverage: hotelPayments, scanned: true, roomsCapturedAt: !roomRead && rewardRoom ? new Date(roomPoints!.room!.observedAt).toISOString() : roomAt, roomsCached: false, roomsCoverage: roomsCoverage + rewardCoverage, roomLink: property.reference }];
     });
     const budgetUnverifiedOffers = hotels.reduce((n, h) => n + h.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0);
     const paymentText = (wantsCash ? (roomOffers ? 'Room stay totals for ' + first + ' plus public nightly-from cash' : 'Public nightly-from cash') : '') + (wantsCash && wantsPoints ? '; ' : '') + (wantsPoints ? (rewardRead ? 'reward room points for the full stay at ' + first + ' (additional cash taxes/fees unverified)' : 'points not captured') : '') + '; identity and rate audience unverified.';
-    return { version: 6, accountContext: 'identity-unverified', rateAudience: 'unverified', query: structuredClone(query), capturedAt, hotels, cached: false, paymentCoverage: payments, coverage: `Captured ${response.page!.propertyCount} distinct paired properties from ${response.page!.candidateCount} public rate anchors. ` + 'Requested location text matches the rendered destination field; precise geographic resolution unverified. Requested dates and occupancy verified in URL and rendered header. ' + paymentText + (response.page!.documentRead === 'replacement' ? ' Prices were read from one verified replacement results document.' : '') + (response.page!.failures.length ? ' Partial card failures: ' + response.page!.failures.map(f => `${f.reason} ${f.count}`).join('; ') + '.' : '') + roomRates, scan: { candidateHotels: response.page!.propertyCount, scannedHotels: response.page!.properties.length, pricedHotels: hotels.length, eligibleHotels: hotels.filter(h => h.offers.some(offer => offer.eligibility === 'eligible')).length, scanLimit: criteria.scanLimit ?? 40, truncated: response.page!.truncated, ranking: 'native payment alternatives; no price ranking', budgetUnverifiedOffers } };
+    return { query: structuredClone(query), capturedAt, hotels, cached: false, paymentCoverage: payments, coverage: `Captured ${response.page!.propertyCount} distinct paired properties from ${response.page!.candidateCount} public rate anchors. ` + 'Requested location text matches the rendered destination field; precise geographic resolution unverified. Requested dates and occupancy verified in URL and rendered header. ' + paymentText + (response.page!.documentRead === 'replacement' ? ' Prices were read from one verified replacement results document.' : '') + (response.page!.failures.length ? ' Partial card failures: ' + response.page!.failures.map(f => `${f.reason} ${f.count}`).join('; ') + '.' : '') + roomRates, scan: { candidateHotels: response.page!.propertyCount, scannedHotels: response.page!.properties.length, pricedHotels: hotels.length, eligibleHotels: hotels.filter(h => h.offers.some(offer => offer.eligibility === 'eligible')).length, scanLimit: criteria.scanLimit ?? 40, truncated: response.page!.truncated, ranking: 'native payment alternatives; no price ranking', budgetUnverifiedOffers } };
 }

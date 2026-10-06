@@ -1,23 +1,24 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHash,generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
-import {createHash,generateKeyPairSync} from 'node:crypto';
-import {Sessions} from '../src/session.js';
-import {connectHotelBrowser,hotelConnectionRoot,type HotelBrowserBinding} from '../src/browser-connection.js';
-import {searchHiltonOrdinary} from '../src/hilton-native-search.js';
-import {credentialStoreUnavailable} from '../src/credentials.js';
-import {recoverHotel} from '../src/recovery.js';
-import {HotelError} from '../src/errors.js';
-import {extensionId,type Connection} from '../../browser-extension/src/install.js';
-import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-extension/src/hotel/host.js';
-import type {HotelAccountRequest} from '../../browser-extension/src/hotel/protocol.js';
-import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
-import {priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult} from '../../browser-extension/src/hotel/price-protocol.js';
-import type {HotelQuery} from '../src/types.js';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
+import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../browser-extension/src/hotel/price-protocol.js';
+import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
+import type { HotelAccountRequest } from '../../browser-extension/src/hotel/protocol.js';
+import { extensionId,type Connection } from '../../browser-extension/src/install.js';
+import { hotelConnectionRoot,type HotelBrowserBinding } from '../src/browser-connection.js';
+import { credentialStoreUnavailable } from '../src/credentials.js';
+import { HotelError } from '../src/errors.js';
+import { connectHotelBrowser } from '../src/providers/hilton/account.js';
+import { searchHiltonOrdinary } from '../src/providers/hilton/search.js';
+import { recoverHotel } from '../src/recovery.js';
+import { Sessions } from '../src/session.js';
+import type { HotelQuery } from '../src/types.js';
 
 // Each case runs in a temporary HOME established before importing production
 // modules. The native-helper executable is synthetic. No real Keychain, worker,

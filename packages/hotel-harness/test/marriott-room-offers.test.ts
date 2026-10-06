@@ -1,12 +1,14 @@
+import {validateMarriottOffer} from '../src/providers/marriott/evidence.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {MarriottRoomEvidence,MarriottRoomPointsEvidence} from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import {parseMarriottRoomOffers,parseMarriottRoomPoints,marriottPoints,marriottCancellationText,marriottRoomCode,marriottUsdCents} from '../src/providers/marriott/room-offers.js';
-import {validateOffer,renderOffer,offerEligibility} from '../src/offers.js';
+import {validateOffer as validateCommonOffer,renderOffer,offerEligibility} from '../src/offers.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelOffer,HotelQuery} from '../src/types.js';
 import {observedRoomName,observedRoomRows,observedAloftRoomName,observedAloftRoomRows,observedAloftOmitted,observedRewardRoomName,observedRewardRoomRows} from './marriott-room-rows.fixture.js';
 
+function validateOffer(offer:HotelOffer,query:HotelQuery):void {validateCommonOffer(offer,query);validateMarriottOffer(offer,query);}
 const q:HotelQuery={source:'marriott',profile:'personal',destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash']};
 const evidence=(rows:readonly string[]=observedRoomRows,extra:Partial<MarriottRoomEvidence>={}):MarriottRoomEvidence=>({name:observedRoomName,taxes:'shown',year:'cash-search',change:'changed',rows:[...rows],omitted:0,observedAt:Date.now(),...extra});
 const flexible=(title:string,audience:string,total:string,badge=false)=>[title,...(badge?['Most Popular']:[]),'Free cancellation before or on Nov 21, 2026','Taxes and all fees included',audience,String(Math.floor(Number(total.replace(/,/g,''))/3)),'USD Avg / Night',total+' Total Per Room','Select'];
