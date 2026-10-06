@@ -22,6 +22,11 @@ function validateCoverage(coverage: PaymentCoverage): void {
     }
 }
 export function validatePriceEvidence(result: HotelPriceEvidence, query: HotelQuery): void {
+    if (!result || ['version', 'accountContext', 'accountProvenance', 'rateAudience'].some(key => Object.hasOwn(result, key)))
+        fail('hotel-price-evidence');
+    validatePriceShape(result, query);
+}
+function validatePriceShape(result: HotelPriceEvidence, query: HotelQuery): void {
     if (!result ||
         Object.keys(result).some(key => !['query', 'resolvedDestination', 'capturedAt', 'hotels', 'coverage', 'cached', 'scan', 'paymentCoverage', 'version', 'accountContext', 'accountProvenance', 'rateAudience'].includes(key)) ||
         !result.query ||
@@ -77,7 +82,7 @@ export function validatePriceEvidence(result: HotelPriceEvidence, query: HotelQu
         scan.eligibleHotels !== result.hotels.filter(h => h.offers.some(o => o.eligibility === 'eligible')).length)
         fail('hotel-capture-counts');
 }
-export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
+export function validateCommonResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
     const result = value as HotelResult;
     if (!result || result.version !== 7 || result.accountContext !== 'identity-verified' || result.rateAudience !== 'unverified')
         fail('hotel-account-attestation');
@@ -94,5 +99,5 @@ export function validateHotelResult(value: unknown, query: HotelQuery): asserts 
         proof.method !== (result.cached ? 'account-bound-historical-capture' : 'in-operation-identity-proof') ||
         result.cached && query.source !== 'hilton')
         fail('hotel-account-attestation');
-    validatePriceEvidence(result, query);
+    validatePriceShape(result, query);
 }

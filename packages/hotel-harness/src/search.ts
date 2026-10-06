@@ -1,7 +1,7 @@
 import { hotelDisplayOrder, hotelName } from './hotel-display.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
-import { validateHotelResult as validateCommonResult } from './result.js';
+import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine, projectOffers, rankEligibleOffers, renderOffers } from './offers.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, SearchCriteria } from './types.js';

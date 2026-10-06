@@ -117,6 +117,12 @@ for(const source of ['ihg','hilton','marriott'] as const)test(`${source} common 
  const offer:import('../src/types.js').HotelOffer={id:'cash',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:source==='marriott'?'Public nightly-from cash':'Flexible',rooms:source==='marriott'?[]:[{code:'KING',name:'King',quantity:1}],scope:{unit:source==='marriott'?'per_room_night':'all_rooms_stay',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{},capturedAt,eligibility:'eligible',cash:{currency:'USD',amount:100,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]}};
  const good=resultFixture(query,[{code:'SYNTH',name:'Synthetic hotel',brand:'',address:'',currency:'USD',availability:'OPEN',priceBasis:'unverified',offers:[offer],paymentCoverage:coverageFixture()}],capturedAt);
  validateHotelResult(good,query);
+ const {version,accountContext,accountProvenance,rateAudience,...evidence}=good;
+ validatePriceEvidence(evidence,query);
+ for(const key of ['version','accountContext','accountProvenance','rateAudience']){
+  assert.throws(()=>validatePriceEvidence({...evidence,[key]:undefined},query),{code:'SITE_CHANGED',step:'hotel-price-evidence'});
+ }
+ assert.throws(()=>validatePriceEvidence(good,query),{code:'SITE_CHANGED',step:'hotel-price-evidence'});
  const missingScan={...good,scan:undefined},missingOffers={...good,hotels:[{...good.hotels[0],offers:undefined}]},missingProof={...good,accountProvenance:undefined};
  for(const candidate of [missingScan,missingOffers,missingProof])assert.throws(()=>validateHotelResult(candidate,query),{code:'SITE_CHANGED'});
  const mutations:((offer:import('../src/types.js').HotelOffer)=>void)[]=[
