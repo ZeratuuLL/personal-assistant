@@ -48,7 +48,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
     export function ihgRecoverySuppressed(){return false;}
     export async function retainIhgRecoverySuppression(){throw new Error('Unexpected recovery suppression');}
    `,
-   './recovery.js':`import {state} from 'hotel-fixture-state';import {withHotelRecovery as realRecovery,withIhgRecovery as realIhgRecovery,recoverHotel as realRecover} from ${JSON.stringify(recovery)};export async function withIhgRecovery(...args){state.recoveryCalls++;return realIhgRecovery(...args);}export async function withHotelRecovery(...args){state.recoveryCalls++;return realRecovery(...args);}export async function recoverHotel(...args){state.recoveryCalls++;return realRecover(...args);}`,
+   './recovery.js':`import {state} from 'hotel-fixture-state';import {withIhgRecovery as realIhgRecovery,recoverHotel as realRecover} from ${JSON.stringify(recovery)};export async function withIhgRecovery(...args){state.recoveryCalls++;return realIhgRecovery(...args);}export async function recoverHotel(...args){state.recoveryCalls++;return realRecover(...args);}`,
    '../../browser-extension/src/hotel/host.js':`import {state} from 'hotel-fixture-state';export class HotelHostError extends Error {} export async function createHotelHost(){state.hostCalls++;throw new Error('Unexpected ordinary-browser operation');}`,
    './browser.js':`export function resolveBackground(headed=false,background){return background??!headed;}`,
    './session.js':`

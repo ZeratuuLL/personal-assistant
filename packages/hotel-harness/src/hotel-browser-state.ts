@@ -27,10 +27,6 @@ function privateDirectory(directory:string):void {
  if(!stat?.isDirectory()||stat.isSymbolicLink()||(process.getuid&&stat.uid!==process.getuid())||(process.platform!=='win32'&&(stat.mode&0o077)!==0))invalidHotelBrowserState();
 }
 const legacyBrowserSubdir=/^(?:\.hotel-browser-chrome|\.account-session-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}|browser)$/;
-export function hotelBrowserDirectory(directory:string,subdir:string):string {
- if(!legacyBrowserSubdir.test(subdir))invalidHotelBrowserState();
- const selected=path.join(directory,subdir);privateDirectory(selected);return selected;
-}
 export function readHotelBrowserSettings(directory:string,source:HotelSource,profile:string):HotelBrowserSettings {
  assertHotelBrowserSource(source);const root=hotelConnectionRoot(directory);privateDirectory(root);
  let value:unknown;try{value=JSON.parse(privateRead(path.join(root,hotelSettingsName)));}catch{invalidHotelBrowserState();}

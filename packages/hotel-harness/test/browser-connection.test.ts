@@ -28,7 +28,7 @@ function fixture(t: TestContext) {
  fs.mkdirSync(bundle, {mode: 0o700});
  for (const [name, contents] of Object.entries({
   'manifest.json': JSON.stringify({manifest_version: 3, name: 'Personal Assistant — Hotels', version: '0.0.1', permissions: ['tabs'], host_permissions: ['https://www.hilton.com/*']}),
-  'worker.js': '// synthetic worker', 'reload.html': '<script src="reload.js"></script>', 'reload.js': '// synthetic reload',
+  'worker.js': '// synthetic worker',
   'connect.html': '<script src="connect.js"></script>', 'connect.js': '// synthetic confirmation',
   'sites.html':'<script src="sites.js"></script>','sites.js':'// synthetic sites',
   'bridge-wakeup.html':'<script src="bridge-wakeup.js"></script>',

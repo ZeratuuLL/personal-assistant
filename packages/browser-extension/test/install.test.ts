@@ -8,7 +8,6 @@ import {parseArgs} from '../src/cli.js';
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'extension-install-test-'));
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
- fs.writeFileSync(path.join(bundle,'reload.html'),'<script src="reload.js"></script>');fs.writeFileSync(path.join(bundle,'reload.js'),'// reload fixture');
  fs.writeFileSync(path.join(bundle,'worker.js'),'// fixture');fs.writeFileSync(path.join(bundle,'manifest.json'),'{"manifest_version":3,"name":"Personal Assistant — Browser","version":"0.4.0","key":"SOURCE_SENTINEL"}');
  return {root,bundle,setup:(target:string)=>install(target,undefined,undefined,bundle)};
 }
@@ -28,13 +27,15 @@ test('one device setup serves all aliases; repeats and bundle updates preserve i
   const a=await setup(first);assert.equal(a.created,true);
   const state=readDeviceConnection(first);assert.equal(state.extensionId,extensionId(state.publicKey));
   assert.notEqual(JSON.parse(fs.readFileSync(path.join(a.extension,'manifest.json'),'utf8')).key,'SOURCE_SENTINEL');
-  for(const name of ['reload.html','reload.js'])assert.equal(fs.readFileSync(path.join(a.extension,name),'utf8'),fs.readFileSync(path.join(bundle,name),'utf8'));
+  for(const name of ['reload.html','reload.js']){
+   assert.equal(fs.existsSync(path.join(a.extension,name)),false);
+   fs.writeFileSync(path.join(a.extension,name),'obsolete update UI',{mode:0o600});
+  }
   fs.writeFileSync(path.join(a.extension,'obsolete-reload.js'),'chrome.runtime.reload()',{mode:0o600});
   const beforeUpdate=fs.statSync(a.extension).ino;
-  fs.writeFileSync(path.join(bundle,'reload.js'),'// updated reload fixture');
   assert.equal((await setup(first)).changed,true);
   assert.equal(fs.statSync(a.extension).ino,beforeUpdate);assert.equal(fs.existsSync(path.join(a.extension,'obsolete-reload.js')),false);
-  assert.equal(fs.readFileSync(path.join(a.extension,'reload.js'),'utf8'),'// updated reload fixture');
+  for(const name of ['reload.html','reload.js'])assert.equal(fs.existsSync(path.join(a.extension,name)),false);
   assert.deepEqual(readDeviceConnection(first),state);
   const again=await setup(first);assert.equal(again.created,false);assert.equal(again.changed,false);assert.equal(again.extension,a.extension);
   assert.deepEqual(readConnection(first,'delta','account_a'),state);assert.deepEqual(readConnection(first,'delta','account_b'),state);

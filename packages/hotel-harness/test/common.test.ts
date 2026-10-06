@@ -10,7 +10,6 @@ import {newAccountCandidate,establishAccountBinding,isAccountSource} from '../..
 import {renderHotels,validateHotelResult} from '../src/search.js';
 import {validateCashQuote,validateRooms,renderCashQuote} from '../src/quotes.js';
 import {hotelRecoveryInstalled,assertHotelRecoveryInstalled} from '../src/credentials.js';
-import {withHotelRecovery} from '../src/recovery.js';
 import {HotelError} from '../src/errors.js';
 import type {CashQuote,HotelQuery,HotelResult} from '../src/types.js';
 import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
@@ -72,12 +71,4 @@ test('rendering keeps provider coverage and fee inclusion separate from unknown 
  validateHotelResult(result,result.query);
  assert.throws(()=>validateHotelResult(result,{...result.query,occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']}),{code:'SITE_CHANGED'});
  assert.throws(()=>validateHotelResult(result,{...result.query,source:'marriott'}),{code:'SITE_CHANGED'});
-});
-
-test('IHG retries once after saved-credential recovery while successful Marriott work does not recover',async()=>{
- let calls=0,recoveries=0;
- assert.equal(await withHotelRecovery('ihg','fixture',async()=>{calls++;if(calls===1)throw new HotelError('SIGNED_OUT');return 'ihg';},async()=>{recoveries++;}),'ihg');
- assert.equal(calls,2);assert.equal(recoveries,1);
- assert.equal(await withHotelRecovery('marriott','fixture',async()=>{calls++;return 'marriott';},async()=>{recoveries++;}),'marriott');
- assert.equal(calls,3);assert.equal(recoveries,1);
 });

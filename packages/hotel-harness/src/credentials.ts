@@ -56,8 +56,6 @@ export function assertHotelRecoveryInstalled(source:HotelSource,manifestFile?:st
   if(state==='stale')throw new HotelError('IHG_WORKER_UPDATE_REQUIRED');
   throw new HotelError(source==='hilton'?'CREDENTIAL_WORKER_UPDATE_REQUIRED':'CREDENTIAL_RECOVERY_UNAVAILABLE');
 }
-// Legacy IHG form retained for existing direct consumers. CLI always passes source.
-export function ihgRecoveryInstalled():boolean{return hotelRecoveryInstalled('ihg');}
 export function hotelCredentials(operation:AccessorOperation,source:HotelSource,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void,options?:AccessorInvocationOptions):Promise<AccessorResult>;
 export function hotelCredentials(operation:AccessorOperation,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void):Promise<AccessorResult>;
 export async function hotelCredentials(operation:AccessorOperation,sourceOrProfile:string,profileOrVerification?:string|(()=>void),verificationOrEvidence?:(()=>void)|((events:RecoveryEvent[])=>void),evidence?:(events:RecoveryEvent[])=>void,options:AccessorInvocationOptions={}):Promise<AccessorResult>{

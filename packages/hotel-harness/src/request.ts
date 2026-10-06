@@ -1,5 +1,5 @@
 import {HotelError} from './errors.js';
-import {displayDate} from './ihg-form.js';
+
 import {validate} from './session.js';
 import type {HotelSource} from './sources.js';
 import type {HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection} from './types.js';
@@ -30,7 +30,7 @@ export function parsePayments(value?:string):PaymentKind[]{
  return paymentKinds.filter(kind=>values.includes(kind));
 }
 export function validateQuery(query:HotelQuery):void {
- validate(query.source,query.profile);validateOccupancy(query.occupancy);displayDate(query.checkIn);displayDate(query.checkOut);
+ validate(query.source,query.profile);validateOccupancy(query.occupancy);validateDate(query.checkIn);validateDate(query.checkOut);
  if('adults' in query||query.checkOut<=query.checkIn||query.checkIn<new Date().toISOString().slice(0,10)||typeof query.destination!=='string'||!query.destination.trim()||query.destination.length>75||/[\x00-\x1f\x7f]/.test(query.destination)||!/^[A-Z]{3}$/.test(query.currency))throw new HotelError('INVALID_SEARCH');
  if(!Array.isArray(query.payments)||!query.payments.length||query.payments.some(kind=>!paymentKinds.includes(kind))||new Set(query.payments).size!==query.payments.length)throw new HotelError('INVALID_PAYMENT');
 }
@@ -46,9 +46,9 @@ export function expandStays(selection:StaySelection):{checkIn:string;checkOut:st
  const flexible=selection.arrivalFrom!==undefined||selection.arrivalThrough!==undefined||selection.nights!==undefined;
  if(exact===flexible)throw new HotelError('INVALID_SEARCH','exact-or-flexible-dates');
  let stays:{checkIn:string;checkOut:string}[]=[];
- if(exact){displayDate(selection.checkIn??'');displayDate(selection.checkOut??'');if(selection.checkOut!<=selection.checkIn!)throw new HotelError('INVALID_SEARCH');stays=[{checkIn:selection.checkIn!,checkOut:selection.checkOut!}];}
+ if(exact){validateDate(selection.checkIn??'');validateDate(selection.checkOut??'');if(selection.checkOut!<=selection.checkIn!)throw new HotelError('INVALID_SEARCH');stays=[{checkIn:selection.checkIn!,checkOut:selection.checkOut!}];}
  else {
-  displayDate(selection.arrivalFrom??'');displayDate(selection.arrivalThrough??'');
+  validateDate(selection.arrivalFrom??'');validateDate(selection.arrivalThrough??'');
   const count=(Date.parse(selection.arrivalThrough!)-Date.parse(selection.arrivalFrom!))/86400000+1;
   if(!Number.isSafeInteger(count)||count<1||count>31||!Number.isSafeInteger(selection.nights)||selection.nights!<1||selection.nights!>365)throw new HotelError('INVALID_SEARCH','flexible-date-bounds');
   stays=Array.from({length:count},(_,i)=>({checkIn:new Date(Date.parse(selection.arrivalFrom!)+i*86400000).toISOString().slice(0,10),checkOut:new Date(Date.parse(selection.arrivalFrom!)+(i+selection.nights!)*86400000).toISOString().slice(0,10)}));
@@ -62,3 +62,7 @@ export function comparisonTargets(sources:string[],profiles:string[]):{source:Ho
  return sources.map((source,i)=>{const profile=profiles.length===1?profiles[0]!:profiles[i]!;validate(source,profile);return {source:source as HotelSource,profile};});
 }
 export function occupancyLabel(occupancy:Occupancy):string {return `${occupancy.length} room(s); ${occupancy.map((room,i)=>`room ${i+1}: ${room.adults} adult(s), ${room.childAges.length} child(ren)${room.childAges.length?' ages '+room.childAges.join(','):''}`).join('; ')}`;}
+
+function validateDate(iso:string):void {
+ if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || !Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0,10) !== iso) throw new HotelError('INVALID_SEARCH');
+}

@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {createHash} from 'node:crypto';
-import {parseRooms} from '../src/rooms.js';
+import {projectIhgPriceResult} from '../src/ihg-ordinary-search.js';
+import type {IhgPriceResult} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
 import {validateRooms} from '../src/quotes.js';
 import {assertProviderQuerySupported,parsePayments} from '../src/request.js';
 import {normalizeHotelOffers,paymentCoverage,aggregatePaymentCoverage,renderOffers} from '../src/offers.js';
@@ -16,19 +16,14 @@ import type {HotelQuery,HotelOption,HotelResult} from '../src/types.js';
 const observed=JSON.parse(fs.readFileSync(new URL('./fixtures/ihg-points-cash-reward.json',import.meta.url),'utf8'));
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points']};
 function fixture():any {
- const product={inventoryTypeCode:'KING',isMainProduct:true,quantity:1,period:{start:query.checkIn,end:query.checkOut},guestCounts:[{guestType:'ADULT',count:2}],rates:{pricingFrequency:'PER_NIGHT',pricingMethod:'PER_PRODUCT'}};
- return {startDate:query.checkIn,endDate:query.checkOut,hotels:[{hotelMnemonic:'TEST1',propertyCurrency:'USD',
-  productDefinitions:[{inventoryTypeCode:'KING',inventoryTypeName:'1 King Standard',productCode:'SR',isAvailable:true,isDisplayable:true}],
-  ratePlanDefinitions:[{code:'FLEX',name:'Best Flexible'},{code:'IVANI',name:'REWARD NIGHTS',isRewardNight:true,areAmountsConfidential:true}],
-  rateDetails:{feeTaxDefinitions:[{name:'Resort facilities fee',otaCodeType:'FEE',formattedDescription:'Reward applicability has not been verified',values:[{value:'25'}],currency:'USD',chargeFrequency:'PER_NIGHT'}],offers:[
-   {ratePlanCode:'FLEX',availableStatus:'AVAILABLE',productUses:[structuredClone(product)],totalRate:{average:{baseAmount:'100',basePlusExcludedFeesAmount:'100',amountAfterTax:'120'},amountAfterTax:'240'},policies:{isRefundable:true}},
-   {ratePlanCode:'IVANI',availableStatus:'AVAILABLE',productUses:[structuredClone(product)],rewardNights:structuredClone(observed.rewardNights),policies:{isRefundable:observed.isRefundable,cancellationNoShow:structuredClone(observed.cancellation)},totalRate:{average:{baseAmount:'99999',amountAfterTax:'99999'},amountAfterTax:'199998'}},
-  ]}}]};
+ return {kind:'hotel-ihg-prices-v1',status:'complete',phase:'completed',observedAt:Date.parse('2026-09-14T00:04:47Z'),resolvedDestination:'Miami',candidateHotels:1,scannedHotels:1,scanLimit:1,
+  hotels:[{code:'TEST1',name:'Synthetic IHG hotel',brand:'Holiday Inn',address:'Miami',availability:'OPEN',distanceKm:null,rating:null,roomLink:'https://www.ihg.com/observed-room',
+   quotes:[{roomCode:'KING',roomName:'1 King Standard',description:'',rateCode:'FLEX',rateName:'Best Flexible',averageNightlyBase:100,averageNightlyWithFees:100,averageNightlyWithTaxes:120,stayTotalWithTaxes:240,refundable:true,memberRate:false,cancellation:null,cancellationDeadline:null,charges:[{name:'Taxes',kind:'TAX',stayAmount:40,includedInBase:false,rules:[]}]}],
+   rewards:{summary:{status:'captured',reasons:[]},fees:[{name:'Resort facilities fee',description:'Reward applicability has not been verified',values:['25'],currency:'USD',frequency:'PER_NIGHT',unit:null,computation:null,paidAtHotel:null}],offers:[{roomCode:'KING',roomName:'1 King Standard',description:'',rateCode:'IVANI',rateName:'REWARD NIGHTS',refundable:observed.isRefundable,cancellation:observed.cancellation.description,cancellationDeadline:observed.cancellation.deadline?.dateTime??null,pointsOnly:structuredClone(observed.rewardNights.pointsOnly),pointsCash:{...structuredClone(observed.rewardNights.pointsCash),invalid:false}}]}}],rewardSummary:{status:'captured',reasons:[]}};
 }
-const reward=(value:any)=>value.hotels[0].rateDetails.offers[1];
+const reward=(value:any)=>value.hotels[0].rewards.offers[0];
 function property(value=fixture(),q=query):HotelOption {
- const hotel:HotelOption={code:'TEST1',name:'Synthetic IHG hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',priceBasis:'unverified',scanned:true,pointsChecked:true,roomsCapturedAt:'2026-09-14T00:04:47Z',roomLink:'https://www.ihg.com/observed-room',rooms:parseRooms(value,'TEST1',q)};
- hotel.offers=normalizeHotelOffers(q,hotel);hotel.paymentCoverage=paymentCoverage(q,hotel);return hotel;
+ return projectIhgPriceResult(q,value as IhgPriceResult).hotels[0]!;
 }
 
 test('observed native Points & Cash totals and all six distinct splits survive parsing and normalization',()=>{
@@ -47,37 +42,36 @@ test('observed native Points & Cash totals and all six distinct splits survive p
   assert.equal(offer.scope.unit,'all_rooms_stay');assert.equal(offer.mixed?.splitCoverage,'one-of-multiple');
   assert.equal(offer.cancellation.refundable,undefined);assert.equal(offer.mixed?.reservationRefundable,true);assert.equal(offer.mixed?.cashPurchaseRefundable,false);
  }
- assert.doesNotMatch(JSON.stringify(hotel.offers),/199998|99999/,'confidential reward totalRate never becomes guest cash');
  validateRooms(hotel.rooms!,'USD',query);
 });
 test('missing or empty mixed blocks stay unverified even when pure points were checked',()=>{
  for(const block of [undefined,null,{}, {options:[]}, {nonRefundable:observed.rewardNights.pointsCash.nonRefundable}]){
-  const value=fixture();reward(value).rewardNights.pointsCash=block;
+  const value=fixture();reward(value).pointsCash=block==null?null:{...block,options:block.options??[],invalid:false};
   const hotel=property(value);assert.equal(hotel.rooms![0]!.cashPoints,undefined);
-  assert.equal(hotel.pointsChecked,true);assert.equal(hotel.paymentCoverage?.cash_points.status,'unverified');
+  assert.equal(hotel.pointsChecked,false);assert.equal(hotel.paymentCoverage?.cash_points.status,'unverified');
   assert.equal(hotel.rooms![0]!.points?.totalPoints,41000);
  }
 });
 test('malformed mixed options invalidate only their room mixed capture, preserving cash and pure points',()=>{
  const edits:((value:any)=>void)[]=[
-  value=>{reward(value).rewardNights.pointsCash.options[0].daily[0].stayDate='2026-11-24';},
-  value=>{reward(value).rewardNights.pointsCash.options[0].daily[0].points++;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].daily[0].points=-1;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].averageDailyPoints=1;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].totalPoints=37000.5;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].currency='EUR';},
-  value=>{reward(value).rewardNights.pointsCash.options[0].totalCash=-1;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].averageDailyCash=20;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].totalPointsPurchased=1;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].totalPointsRedeemed=41001;},
-  value=>{reward(value).rewardNights.pointsCash.options[0].consent='';},
-  value=>{reward(value).rewardNights.pointsCash.options[0].consent='x'.repeat(8193);},
-  value=>{reward(value).rewardNights.pointsCash.nonRefundable=undefined;},
-  value=>{reward(value).policies.cancellationNoShow.description='';},
-  value=>{reward(value).rewardNights.pointsCash.options[0].depositId='x'.repeat(129);},
-  value=>{reward(value).rewardNights.pointsCash.options[0].depositId=undefined;},
-  value=>{reward(value).rewardNights.pointsCash.options[1].depositId=reward(value).rewardNights.pointsCash.options[0].depositId;},
-  value=>{reward(value).rewardNights.pointsCash.options='not-an-array';},
+  value=>{reward(value).pointsCash.options[0].daily[0].stayDate='2026-11-24';},
+  value=>{reward(value).pointsCash.options[0].daily[0].points++;},
+  value=>{reward(value).pointsCash.options[0].daily[0].points=-1;},
+  value=>{reward(value).pointsCash.options[0].averageDailyPoints=1;},
+  value=>{reward(value).pointsCash.options[0].totalPoints=37000.5;},
+  value=>{reward(value).pointsCash.options[0].currency='EUR';},
+  value=>{reward(value).pointsCash.options[0].totalCash=-1;},
+  value=>{reward(value).pointsCash.options[0].averageDailyCash=20;},
+  value=>{reward(value).pointsCash.options[0].totalPointsPurchased=1;},
+  value=>{reward(value).pointsCash.options[0].totalPointsRedeemed=41001;},
+  value=>{reward(value).pointsCash.options[0].consent='';},
+  value=>{reward(value).pointsCash.options[0].consent='x'.repeat(8193);},
+  value=>{reward(value).pointsCash.nonRefundable=undefined;},
+  value=>{reward(value).cancellation='';},
+  value=>{reward(value).pointsCash.options[0].depositId='x'.repeat(129);},
+  value=>{reward(value).pointsCash.options[0].depositId=undefined;},
+  value=>{reward(value).pointsCash.options[1].depositId=reward(value).pointsCash.options[0].depositId;},
+  value=>{reward(value).pointsCash.options='not-an-array';},
  ];
  for(const edit of edits){const value=fixture();edit(value);const hotel=property(value),room=hotel.rooms![0]!;
   assert.equal(room.cashPoints,undefined);assert.equal(room.cashPointsCoverage?.status,'error');
@@ -86,27 +80,26 @@ test('malformed mixed options invalidate only their room mixed capture, preservi
  }
 });
 test('missing pure-points prerequisite cannot verify mixed amounts and does not erase cash',()=>{
- const value=fixture();delete reward(value).rewardNights.pointsOnly;
+ const value=fixture();reward(value).pointsOnly=null;
  const hotel=property(value);assert.equal(hotel.rooms![0]!.cashPointsCoverage?.status,'error');assert.equal(hotel.rooms![0]!.cashRefundable?.stayTotalWithTaxes,240);
  assert.equal(hotel.offers!.some(offer=>offer.payment==='cash_points'),false);
 });
 test('option limits apply per native reward offer and per room; split identities are scoped to rate plan',()=>{
- const value=fixture(),r=reward(value),template=structuredClone(r.rewardNights.pointsCash.options[0]);
- r.rewardNights.pointsCash.options=Array.from({length:20},(_,i)=>({...structuredClone(template),depositId:'OPTION'+i}));
+ const value=fixture(),r=reward(value),template=structuredClone(r.pointsCash.options[0]);
+ r.pointsCash.options=Array.from({length:20},(_,i)=>({...structuredClone(template),depositId:'OPTION'+i}));
  assert.equal(property(value).rooms![0]!.cashPoints?.length,20);
- r.rewardNights.pointsCash.options.push({...structuredClone(template),depositId:'EXCESS'});
+ r.pointsCash.options.push({...structuredClone(template),depositId:'EXCESS'});
  assert.equal(property(value).rooms![0]!.cashPointsCoverage?.status,'error');
- r.rewardNights.pointsCash.options.pop();
- for(let i=1;i<5;i++){const code='REWARD'+i;value.hotels[0].ratePlanDefinitions.push({code,name:'REWARD NIGHTS',isRewardNight:true});value.hotels[0].rateDetails.offers.push({...structuredClone(r),ratePlanCode:code});}
+ r.pointsCash.options.pop();
+ for(let i=1;i<5;i++){const code='REWARD'+i;value.hotels[0].rewards.offers.push({...structuredClone(r),rateCode:code});}
  const full=property(value);assert.equal(full.rooms![0]!.cashPoints?.length,100);validateRooms(full.rooms!,'USD',query);
  assert.equal(new Set(full.offers!.filter(offer=>offer.payment==='cash_points').map(offer=>offer.id)).size,100);
- value.hotels[0].ratePlanDefinitions.push({code:'EXCESS',name:'REWARD NIGHTS',isRewardNight:true});
- value.hotels[0].rateDetails.offers.push({...structuredClone(r),ratePlanCode:'EXCESS'});
+ value.hotels[0].rewards.offers.push({...structuredClone(r),rateCode:'EXCESS'});
  const overflow=property(value);assert.equal(overflow.rooms![0]!.cashPoints,undefined);assert.equal(overflow.rooms![0]!.cashPointsCoverage?.status,'error');assert.equal(overflow.rooms![0]!.points?.totalPoints,41000);
- const duplicate=fixture();duplicate.hotels[0].rateDetails.offers.push(structuredClone(reward(duplicate)));assert.equal(property(duplicate).rooms![0]!.cashPointsCoverage?.status,'error');
+ const duplicate=fixture();duplicate.hotels[0].rewards.offers.push(structuredClone(reward(duplicate)));assert.equal(property(duplicate).rooms![0]!.cashPointsCoverage?.status,'error');
 });
 test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG requests are supported',()=>{
- const value=fixture();reward(value).rewardNights.pointsCash.options='broken';
+ const value=fixture();reward(value).pointsCash.options='broken';
  const q={...query,payments:['cash'] as HotelQuery['payments']},hotel=property(value,q);
  assert.equal(hotel.rooms![0]!.cashPoints,undefined);assert.equal(hotel.rooms![0]!.cashPointsCoverage,undefined);
  assert.equal(hotel.offers!.length,1);assert.equal(hotel.paymentCoverage?.cash_points.status,'not-requested');
@@ -123,9 +116,9 @@ test('mixed cash budgets remain unverified while exact program points budgets se
  const wrongProgram=normalizeHotelOffers(only,hotel,{budgets:{points:{program:'Hilton Honors',max:999999}}});assert.ok(wrongProgram.every(offer=>offer.eligibility==='budget-unverified'));
 });
 test('mixed coverage retains partial room failures at hotel and aggregate levels',()=>{
- const value=fixture(),definition=structuredClone(value.hotels[0].productDefinitions[0]),bad=structuredClone(reward(value));
- definition.inventoryTypeCode='BAD';definition.inventoryTypeName='Second room';bad.productUses[0].inventoryTypeCode='BAD';bad.rewardNights.pointsCash.nonRefundable='';
- value.hotels[0].productDefinitions.push(definition);value.hotels[0].rateDetails.offers.push(bad);
+ const value=fixture(),bad=structuredClone(reward(value));
+ bad.roomCode='BAD';bad.roomName='Second room';bad.pointsCash.nonRefundable='';
+ value.hotels[0].rewards.offers.push(bad);
  const hotel=property(value);assert.equal(hotel.paymentCoverage?.cash_points.status,'available');assert.equal(hotel.paymentCoverage?.cash_points.failureCount,1);
  const coverage=aggregatePaymentCoverage(query,[hotel]);assert.equal(coverage.cash_points.status,'available');assert.equal(coverage.cash_points.failureCount,1);assert.match(coverage.cash_points.detail??'',/Partial failure/);
 });

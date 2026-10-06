@@ -19,8 +19,6 @@ function fixture(t:{after:(fn:()=>void)=>void}) {
  const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
  fs.writeFileSync(path.join(bundle,'worker.js'),'// synthetic setup fixture');
  fs.writeFileSync(path.join(bundle,'manifest.json'),JSON.stringify({manifest_version:3,name:'Synthetic setup fixture',version:'0.0.1'}));
- fs.writeFileSync(path.join(bundle,'reload.html'),'<script src="reload.js"></script>');
- fs.writeFileSync(path.join(bundle,'reload.js'),'// synthetic reload fixture');
  return {root,bundle,store:new ProfileStore(path.join(root,'profiles'))};
 }
 test('setup routes each source/profile, enrolls once, accepts first binding and legitimate same-account renewal',async t=>{

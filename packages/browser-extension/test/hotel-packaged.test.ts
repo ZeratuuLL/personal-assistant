@@ -38,7 +38,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
   });
  });
  const bundle=new URL('../../../dist/hotel-browser-extension/',import.meta.url);
- for(const file of ['worker.js','reload.html','reload.js','connect.html','connect.js'])fs.copyFileSync(new URL(file,bundle),path.join(extension,file));
+ for(const file of ['worker.js','connect.html','connect.js'])fs.copyFileSync(new URL(file,bundle),path.join(extension,file));
  fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({...JSON.parse(fs.readFileSync(new URL('manifest.json',bundle),'utf8')),key}));
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
  let context:BrowserContext|undefined;

@@ -6,7 +6,7 @@ import {connectHotelBrowser} from './browser-connection.js';
 import {readBoundHotelConnection,hiltonRecoverySuppressed,hasHiltonRecoverySuppression} from './hotel-browser-state.js';
 import {connectIhgOrdinaryBrowser,assertIhgOrdinaryContext,type IhgOrdinaryContext,readBoundIhgOrdinaryConnection,ihgRecoverySuppressed,hasIhgRecoverySuppression,retainIhgRecoverySuppression} from './ihg-browser-account.js';
 
-import {connectMarriottAccount,retainMarriottRecoverySuppression} from './marriott-account-connect.js';
+import {connectMarriottAccount} from './marriott-account-connect.js';
 import {hasMarriottRecoverySuppression,marriottRecoverySuppressed} from './marriott-account-state.js';
 import {marriottWorkerStateAccess} from '../../credential-worker/src/marriott-state.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
@@ -180,45 +180,4 @@ export async function withIhgRecovery<T>(profile:string,work:IhgRecoveryWork<T>,
    throw error;
   }
  }finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
-}
-
-// Work closes its browser and releases the shared OS lock before recovery.
-export function withHotelRecovery<T>(source:HotelSource,profile:string,work:()=>Promise<T>,recover?:()=>Promise<void>):Promise<T>;
-export function withHotelRecovery<T>(profile:string,work:()=>Promise<T>,recover?:()=>Promise<void>):Promise<T>;
-export async function withHotelRecovery<T>(sourceOrProfile:string,profileOrWork:string|(()=>Promise<T>),workOrRecover?:(()=>Promise<T>)|(()=>Promise<void>),selectedRecover?:()=>Promise<void>):Promise<T>{
- const explicit=typeof profileOrWork==='string';
- const source=explicit?sourceOrProfile:'ihg',profile=explicit?profileOrWork:sourceOrProfile;
- if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
- validate(source,profile);
- const work=(explicit?workOrRecover:profileOrWork) as ()=>Promise<T>;
- const recover=(explicit?selectedRecover:workOrRecover) as (()=>Promise<void>)|undefined;
- // Hilton recovery requires the private, validated ordinary-browser context.
- // A generic error code from another caller must not migrate credentials.
- if(source==='hilton')return work();
- try{return await work();}catch(error){
-  if(!(error instanceof HotelError)||!['SIGNED_OUT','IDENTITY_UNVERIFIED'].includes(error.code))throw error;
-  await (recover??(()=>recoverHotel(source,profile)))();
-  try{return await work();}catch(next){
-   if(next instanceof HotelError&&['SIGNED_OUT','IDENTITY_UNVERIFIED','IDENTITY_MISMATCH'].includes(next.code)){
-    if(source==='ihg')await retainIhgRecoverySuppression(profile);
-
-    if(source==='marriott')await retainMarriottRecoverySuppression(profile);
-    throw new HotelError(source==='ihg'||source==='marriott'?'CREDENTIAL_RECOVERY_SUPPRESSED':'RECOVERY_FAILED');
-   }
-   throw next;
-  }
- }
-}
-export async function setupHotel(source:HotelSource,profile:string):Promise<void>;
-export async function setupHotel(profile:string):Promise<void>;
-export async function setupHotel(sourceOrProfile:string,selectedProfile?:string):Promise<void>{
- const source=selectedProfile===undefined?'ihg':sourceOrProfile,profile=selectedProfile??sourceOrProfile;
- if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
- validate(source,profile);
- if(source==='hilton')return connectHotelBrowser(source,profile,'setup');
-
- if(source==='marriott'){
-  return connectMarriottAccount(profile,'setup');
- }
- await withIhgRecovery(profile,(expectedContext,signal)=>connectIhgOrdinaryBrowser(profile,'setup',{expectedContext,signal}),{completeAfterManual:true});
 }

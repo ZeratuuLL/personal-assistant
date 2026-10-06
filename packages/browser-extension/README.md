@@ -108,12 +108,10 @@ retry. The local host permits 75 seconds after connection for this operation.
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
 reports whether extension code changed and Chrome Reload is required. Ordinary
-repeated commands need no Reload. The packaged local update page supports remote
-maintenance activation; this was verified live for 0.5.0 → 0.6.0 without a desktop
-click or new permissions. It is not an automatic step in setup. Maintenance must
-claim the existing connection port, use the fixed own-extension reload page with
-the packaged version, and verify the current capability handshake. Do not delete
-connection state to repair an error or create a different profile silently.
+repeated commands need no Reload. When setup reports changed code, reload the
+matching extension in `chrome://extensions`; the next connection verifies its
+capability handshake. Do not delete connection state to repair an error or create
+a different profile silently.
 
 ## Another device and private storage
 
