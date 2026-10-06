@@ -1,8 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {buildSync} from 'esbuild';
-import {fileURLToPath} from 'node:url';
+import { serializeHotelPage } from './fixtures/hotel-page.js';
 import {JSDOM} from 'jsdom';
 import {validMarriottRoomRatesPageResult,type MarriottRoomRatesMode} from '../src/hotel/providers/marriott/room-rates-page.js';
 
@@ -10,11 +9,8 @@ import {validMarriottRoomRatesPageResult,type MarriottRoomRatesMode} from '../sr
 // rate rows here are invented test text, not Marriott labels.
 const href='https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW';
 const query={checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},hotel='JW Marriott Miami';
-function serialize(path:string,name:string){
- const bundle=buildSync({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'kernel',logLevel:'silent'}),outer=vm.createContext({});
- vm.runInContext(bundle.outputFiles[0]!.text,outer);const source=vm.runInContext(`kernel.${name}.toString()`,outer) as string;assert.doesNotMatch(source,/__name|kernel\./);return source;
-}
-const source=serialize('../src/hotel/providers/marriott/room-rates-page.ts','marriottRoomRatesPage');
+const source=serializeHotelPage(new URL('../src/hotel/providers/marriott/room-rates-page.ts',import.meta.url),'marriottRoomRatesPage');
+assert.doesNotMatch(source,/__name|kernel\./);
 const card=(room:string,extra='',button='<button type="button" data-testid="rate-button">View Rates</button>')=>`<li><div class="room-card"><h3>${room}</h3><div class="actions">${button}</div><p>${room} text</p>${extra}</div></li>`;
 const header=(o:{taxId?:string;points?:boolean;taxes?:boolean}={})=>`<h1>${hotel}</h1>
  <button type="button">Stay Dates <span>(3 NIGHTS)Mon, Nov 23Thu, Nov 26</span></button><button type="button" id="guests">1 Room, 2 Guests</button>

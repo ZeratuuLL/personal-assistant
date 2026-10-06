@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ihgHumanOwnershipKey,ihgOwnershipSessionKey,trackIhgHumanTabCreated} from '../src/hotel/ihg-human-ownership.js';
+import {ihgHumanOwnershipKey,ihgOwnershipSessionKey,trackIhgHumanTabCreated} from '../src/hotel/providers/ihg/ownership.js';
 import {performHotelAccount} from '../src/hotel/flow.js';
-import {performIhgRecoveryPreflight} from '../src/hotel/ihg-recovery-flow.js';
-import {ihgAccountPage,ihgAccountDocument,ihgHomeURL,type IhgAccountInspection} from '../src/hotel/ihg-account-page.js';
+import {performIhgRecoveryPreflight} from '../src/hotel/providers/ihg/recovery.js';
+import {ihgAccountPage,ihgAccountDocument,ihgHomeURL,type IhgAccountInspection} from '../src/hotel/providers/ihg/account-page.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
-import {HotelTabs,type HotelBrowserApi,type HotelMessageListener,type HotelTab} from '../src/hotel/tabs.js';
+import { createHotelTabs } from './fixtures/hotel-tabs.js';
+import { type HotelBrowserApi, type HotelMessageListener, type HotelTab } from '../src/hotel/runtime.js';
 import {hotelCapabilities,hotelProtocolVersion,ihgAccountVersion,resultMatchesRequest,validHotelRequest,type HotelAccountRequest,type HotelProgress} from '../src/hotel/protocol.js';
 
 async function fixture(){
@@ -191,7 +192,7 @@ test('attach confirmation masks opaque UID and rechecks identity before acceptin
 
 test('same-URL document replacement and pending navigation discard an otherwise valid UID',async()=>{
  for(const scenario of ['reload','navigation'] as const){
-  const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+  const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
   f.hooks.afterRead=()=>{if(scenario==='reload')f.hooks.document='document-b';else f.tabs.get(id)!.pendingUrl=ihgHomeURL;};
   assert.deepEqual(await owned.inspect(id),{state:'pending',stage:scenario==='reload'?'ihg-document-replacement-repeated':'ihg-pending-navigation'});assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
  }
@@ -199,19 +200,19 @@ test('same-URL document replacement and pending navigation discard an otherwise 
 
 test('IHG pinning rejects an uncommitted blank tab but safely inspects a committed parsing document',async()=>{
  {
-  const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+  const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
   Object.assign(f.tabs.get(id)!,{url:'about:blank',status:'loading'});
   assert.deepEqual(await owned.inspect(id),{state:'pending',stage:'ihg-document-blank'});assert.equal(await owned.close(),true);
  }
  {
-  const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg'),execute=f.api.scripting.executeScript.bind(f.api.scripting);await owned.initialize();const id=await owned.open('home');
+  const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg'),execute=f.api.scripting.executeScript.bind(f.api.scripting);await owned.initialize();const id=await owned.open('home');
   f.api.scripting.executeScript=async options=>options.func===ihgAccountDocument?[{documentId:'document-a',result:'loading' as any}]:execute(options as any) as any;
   assert.deepEqual(await owned.inspect(id),{state:'authenticated',identity:f.identity});assert.equal(await owned.close(),true);
  }
 });
 
 test('same-document IHG href rewrite is re-pinned and re-inspected before accepting identity',async()=>{
- const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+ const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
  f.hooks.read=count=>count===1?{state:'signed-out'}:{state:'authenticated',identity:f.identity};
  f.hooks.afterRead=()=>{if(f.counts().reads===1)f.tabs.get(id)!.url=ihgHomeURL+'?anonymous=1';};
  assert.deepEqual(await owned.inspect(id),{state:'authenticated',identity:f.identity});
@@ -235,7 +236,7 @@ test('an SDK-only identity for a different account is a mismatch with no Sign In
 });
 test('an SDK-only negative is confirmed only by the same stage and the same registered identity',async()=>{
  for(const [second,state] of [[{state:'signed-out',stage:'ihg-sdk-site-inactive',identity:'synthetic-ihg-uid'},'signed-out'],[{state:'signed-out',stage:'ihg-sdk-site-inactive',identity:'other-ihg-uid'},'pending'],[{state:'signed-out',stage:'ihg-sdk-unauthorized'},'pending']] as const){
-  const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+  const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
   f.hooks.read=count=>count===1?{state:'signed-out',stage:'ihg-sdk-site-inactive',identity:'synthetic-ihg-uid'}:second as IhgAccountInspection;
   const answer=await owned.inspect(id);assert.equal(answer.state,state,JSON.stringify(second));if(state==='pending')assert.deepEqual(answer,{state:'pending',stage:'ihg-signed-out-unconfirmed'});
   assert.equal(f.counts().loginClicks,0);assert.equal(await owned.close(),true);
@@ -254,13 +255,13 @@ test('IHG signed-out needs a second same-document read with the same reason; ter
   ['site-changed',{state:'site-changed',stage:'member-identity-invalid'},{state:'site-changed',stage:'member-identity-invalid'}],
  ];
  for(const [name,second,expected] of cases){
-  const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+  const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
   f.hooks.read=count=>count===1?{state:'signed-out',stage:'ihg-sdk-unauthorized'}:second;
   assert.deepEqual(await owned.inspect(id),expected,name);assert.equal(f.counts().reads,2,name);assert.equal(f.counts().loginClicks,0,name);assert.equal(await owned.close(),true);
  }
  // A document replacement or URL change between the reads is never confirmation.
  for(const change of ['document','url'] as const){
-  const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+  const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
   f.hooks.read=()=>({state:'signed-out',stage:'ihg-sdk-unauthorized'});
   f.hooks.afterRead=()=>{if(f.counts().reads!==1)return;if(change==='document')f.hooks.document='document-b';else setTimeout(()=>{f.tabs.get(id)!.url=ihgHomeURL+'?moved=1';},10);};
   const answer=await owned.inspect(id);assert.notEqual(answer.state,'signed-out',change);assert.equal(answer.state,'pending',change);assert.equal(await owned.close(),true);
@@ -275,7 +276,7 @@ test('an IHG check whose SDK never loads ends with its fixed SDK stage, never si
 });
 
 test('untrusted documents and unowned tabs are rejected before any IHG SDK injection',async()=>{
- const f=await fixture(),owned=new HotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
+ const f=await fixture(),owned=createHotelTabs(f.api,f.controller.signal,'ihg');await owned.initialize();const id=await owned.open('home');
  await assert.rejects(owned.inspect(1),{reason:'site-changed'});
  f.tabs.get(id)!.url='https://other.example/';await assert.rejects(owned.inspect(id),{reason:'site-changed',stage:'origin-mismatch'});
  assert.equal(f.injections.length,0);assert.equal(await owned.close(),true);
@@ -430,7 +431,7 @@ test('stale anchors stay fail-closed outside the credential-free check with fini
   assert.deepEqual(result,{result:{status:'site-changed',stage:'ihg-anchor-stale-live'},cleanupComplete:false,humanTabRetained:true});untouched(s);assert.deepEqual([...s.f.tabs.keys()],[1,2]);
  }
  {
-  const s=await staleAnchor(),owned=new HotelTabs(s.f.api,new AbortController().signal,'ihg');await owned.initialize();
+  const s=await staleAnchor(),owned=createHotelTabs(s.f.api,new AbortController().signal,'ihg');await owned.initialize();
   await assert.rejects(owned.openIhgAccount(s.f.check),{reason:'site-changed',stage:'ihg-anchor-stale-live'});untouched(s);assert.deepEqual([...s.f.tabs.keys()],[1,2]);
  }
  // Ambiguous lookup, a stale overflow record and a probe-time race keep the record.

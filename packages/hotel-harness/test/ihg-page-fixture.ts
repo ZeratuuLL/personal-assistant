@@ -2,11 +2,11 @@ import { buildSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import type { IhgPriceResult } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import type { IhgPriceResult } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { normalizeIhgHotel } from '../src/providers/ihg/normalize.js';
 import type { HotelQuery } from '../src/types.js';
 
-const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../../browser-extension/src/hotel/ihg-public-offers-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'exports'});
+const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../../browser-extension/src/hotel/providers/ihg/search-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'exports'});
 const context=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,context);
 const source=vm.runInContext('exports.ihgOffersPage.toString()',context);
 // Exercise the deployed, standalone page function before the harness projection.

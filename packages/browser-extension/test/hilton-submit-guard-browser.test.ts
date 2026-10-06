@@ -19,7 +19,7 @@ const html=`<!doctype html><html><head><title>Hilton Honors Login</title></head>
 <form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form></body></html>`;
 
 function serialized(){
- const {code}=transformSync(fs.readFileSync(new URL('../src/hotel/recovery-page.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
+ const {code}=transformSync(fs.readFileSync(new URL('../src/hotel/providers/hilton/recovery-page.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
  const context=vm.createContext({module:{exports:{}},exports:{}});vm.runInContext(code,context);
  return vm.runInContext('module.exports.hiltonRecoverySubmit.toString()',context) as string;
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assembleIhgPriceResult,validIhgPriceEvidence,type IhgPriceEvidence} from '../src/hotel/ihg-price-flow.js';
-import {emptyIhgPriceResult,fallbackIhgPriceRewards,ihgPriceCashLimit,ihgPriceResponseLimit,ihgPriceRewardLimit,ihgPriceVersion,ihgPriceResultMatchesRequest,validIhgPriceRequest,validIhgPriceRewards,validIhgPricedHotel,type IhgPriceRequest,type IhgRewardSummary} from '../src/hotel/ihg-price-protocol.js';
+import {assembleIhgPriceResult,validIhgPriceEvidence,type IhgPriceEvidence} from '../src/hotel/providers/ihg/search.js';
+import {emptyIhgPriceResult,fallbackIhgPriceRewards,ihgPriceCashLimit,ihgPriceResponseLimit,ihgPriceRewardLimit,ihgPriceVersion,ihgPriceResultMatchesRequest,validIhgPriceRequest,validIhgPriceRewards,validIhgPricedHotel,type IhgPriceRequest,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
 
 const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected,query:{destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',adults:2,currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:'Holiday Inn'};

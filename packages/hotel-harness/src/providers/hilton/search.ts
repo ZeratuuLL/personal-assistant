@@ -2,7 +2,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
-import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../../../browser-extension/src/hotel/price-protocol.js';
+import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { hasHotelConnection,hotelBrowserError,readBoundHotelConnection } from '../../browser-connection.js';
 import { credentialStoreUnavailable } from '../../credentials.js';
 import { HotelError } from '../../errors.js';

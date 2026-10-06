@@ -5,7 +5,7 @@ import {EventEmitter} from 'node:events';
 import {createRequire} from 'node:module';
 import {build} from 'esbuild';
 import type {HotelHost} from '../src/hotel/host.js';
-import {emptyIhgPriceResult,ihgPriceVersion,type IhgPriceRequest} from '../src/hotel/ihg-price-protocol.js';
+import {emptyIhgPriceResult,ihgPriceVersion,type IhgPriceRequest} from '../src/hotel/providers/ihg/protocol.js';
 import {hotelCapabilities,hotelProtocolVersion,ihgAccountVersion,type HotelAccountRequest} from '../src/hotel/protocol.js';
 import {hiltonRecoveryVersion} from '../src/hotel/recovery-protocol.js';
 

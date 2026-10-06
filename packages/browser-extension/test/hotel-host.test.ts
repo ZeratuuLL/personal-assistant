@@ -1,6 +1,6 @@
 
 import {emptyMarriottPublicPrices,marriottPublicPriceVersion,type MarriottPublicPriceRequest} from '../src/hotel/providers/marriott/protocol.js';
-import {emptyIhgPriceResult,ihgPriceVersion,type IhgPriceRequest} from '../src/hotel/ihg-price-protocol.js';
+import {emptyIhgPriceResult,ihgPriceVersion,type IhgPriceRequest} from '../src/hotel/providers/ihg/protocol.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -398,11 +398,11 @@ test('an installed account-only hotel bundle requires Reload for observation cap
 });
 
 test('price results require exact query, account, bounded fields and owned cleanup',testOptions,async t=>{
- const {emptyPriceResult}=await import('../src/hotel/price-flow.js');
+ const {emptyPriceResult}=await import('../src/hotel/providers/hilton/search.js');
  const request={source:'hilton',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:null} as const;
  for(const scenario of ['success','query','proof','private-field','cleanup','account-result'] as const)await t.test(scenario,async child=>{
   const {host,connect}=await fixture(child),client=await connect(),incoming=message(client);
-  const input=structuredClone(request) as unknown as import('../src/hotel/price-protocol.js').HiltonPriceRequest;
+  const input=structuredClone(request) as unknown as import('../src/hotel/providers/hilton/protocol.js').HiltonPriceRequest;
   const answer=host.search(input,signal(),2000);void answer.catch(()=>{});const sent=await incoming;
   assert.deepEqual(sent.request,input);await rejected(host.run(check,signal()),'busy');
   const value:any=emptyPriceResult(input,'complete','completed');value.resolvedDestination='Miami, Florida, USA';
@@ -554,8 +554,8 @@ test('Hilton recovery v12 stale or silent extensions get no credential command',
 });
 
 test('host accepts a corrective-points partial only with prior quotes and completed owned cleanup',testOptions,async t=>{
- const {emptyPriceResult}=await import('../src/hotel/price-flow.js');
- const request:import('../src/hotel/price-protocol.js').HiltonPriceRequest={source:'hilton',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:null};
+ const {emptyPriceResult}=await import('../src/hotel/providers/hilton/search.js');
+ const request:import('../src/hotel/providers/hilton/protocol.js').HiltonPriceRequest={source:'hilton',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:null};
  for(const scenario of ['valid','no-quote','reason-and-validation','cleanup'] as const)await t.test(scenario,async child=>{
   const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.search(request,signal(),2000);void answer.catch(()=>{});const sent=await incoming;
   const value:any={...emptyPriceResult(request,'partial','completed'),catalogCount:1,plannedHotels:1,requestCount:9,resolvedDestination:'Miami',hotels:[{code:'MIABVHX',name:'Synthetic hotel',brand:'Hampton',address:'Miami',open:true,reservationEnabled:true,prices:{status:'partial',phase:'completed',requestCount:9,cacheOrigin:'existing',quotes:[{payment:'cash',strategy:'cash-nonrefundable',ctyhocn:'MIABVHX',checkIn:request.query.checkIn,checkOut:request.query.checkOut,occupancy:request.query.occupancy,scope:'all_rooms_stay',rooms:[{roomTypeCode:'KING',roomTypeName:'King',ratePlanCode:'ADV',ratePlanName:'Advance',adults:1,childAges:[]}],cash:{currency:'USD',totalMinor:30000,totalMajor:300,currencyExponent:2,taxes:30,serviceCharges:0,mandatoryFees:'unverified',serviceChargeDetails:[]},points:0,cancellation:{refundable:false,descriptions:[]}}],coverage:[{strategy:'cash-refundable',status:'unverified'},{strategy:'cash-nonrefundable',status:'quoted'},{strategy:'points',status:'unverified',reason:'graphql-errors'}]}}]};

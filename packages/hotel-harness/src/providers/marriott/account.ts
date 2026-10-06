@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
-import type { MarriottReadShape } from '../../../../browser-extension/src/hotel/marriott-account-page.js';
-import { validMarriottAccountProofResult,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../../../browser-extension/src/hotel/marriott-account-protocol.js';
+import type { MarriottReadShape } from '../../../../browser-extension/src/hotel/providers/marriott/account-page.js';
+import { validMarriottAccountProofResult,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
 import { recoveryResultMatchesRequest,type MarriottManualRecoveryRequest } from '../../../../browser-extension/src/hotel/recovery-protocol.js';
 import type { Connection } from '../../../../browser-extension/src/install.js';
 import type { AccessorResult } from '../../../../credential-client/src/client.js';

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {performHiltonPriceSearch,hiltonPriceURLMatches} from '../src/hotel/price-flow.js';
+import {performHiltonPriceSearch,hiltonPriceURLMatches} from '../src/hotel/providers/hilton/search.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
-import {nativeRequestBound,validHiltonPriceRequest,priceResultMatchesRequest,type HiltonPriceRequest} from '../src/hotel/price-protocol.js';
+import {nativeRequestBound,validHiltonPriceRequest,priceResultMatchesRequest,type HiltonPriceRequest} from '../src/hotel/providers/hilton/protocol.js';
 const member='1234567890',expected=await hotelAccountProof('a'.repeat(64),member);
 const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'search-prices-v1',expected,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
 function native(code='MIABVHX'){

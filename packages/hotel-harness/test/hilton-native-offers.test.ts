@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { HiltonNativePriceQuote,HiltonNativePriceResult } from '../../browser-extension/src/hotel/native-prices-types.js';
+import type { HiltonNativePriceQuote,HiltonNativePriceResult } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { aggregatePaymentCoverage,rankEligibleOffers,renderOffer,validateOffer } from '../src/offers.js';
 import { hiltonNativePaymentCoverage,normalizeHiltonNativeOffers } from '../src/providers/hilton/normalize.js';
 import type { HotelOption,HotelQuery,SearchCriteria } from '../src/types.js';

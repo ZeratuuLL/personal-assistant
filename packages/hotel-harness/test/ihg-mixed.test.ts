@@ -2,7 +2,7 @@ import { assertProviderQuerySupported } from '../src/search.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import type { IhgPriceResult } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import type { IhgPriceResult } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { renderComparison,type HotelComparisonResult } from '../src/comparison.js';
 import { aggregatePaymentCoverage,renderOffers } from '../src/offers.js';
 import { normalizeIhgHotel } from '../src/providers/ihg/normalize.js';

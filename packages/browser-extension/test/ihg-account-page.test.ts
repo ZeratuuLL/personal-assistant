@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {ihgAccountPage,ihgAccountDocument,ihgHomeURL,validIhgAccountPageResult,ihgSiteInactiveIdentity} from '../src/hotel/ihg-account-page.js';
+import {ihgAccountPage,ihgAccountDocument,ihgHomeURL,validIhgAccountPageResult,ihgSiteInactiveIdentity} from '../src/hotel/providers/ihg/account-page.js';
 
 async function fixture(html:string,run:(window:any)=>Promise<void>,url=ihgHomeURL){
  const dom=new JSDOM(html,{url}),window=dom.window;

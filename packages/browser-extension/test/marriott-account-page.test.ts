@@ -6,10 +6,10 @@ import {TextEncoder as NodeTextEncoder,TextDecoder as NodeTextDecoder} from 'nod
 import {fileURLToPath} from 'node:url';
 import {buildSync} from 'esbuild';
 import {JSDOM} from 'jsdom';
-import {validMarriottAccountPageResult} from '../src/hotel/marriott-account-page.js';
+import {validMarriottAccountPageResult} from '../src/hotel/providers/marriott/account-page.js';
 
 const origin='https://www.marriott.com',href=origin+'/',salt='a'.repeat(64),secret='PRIVATE12345';
-const built=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/marriott-account-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'proofPage',logLevel:'silent'}),compiled=vm.createContext({});
+const built=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/providers/marriott/account-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'proofPage',logLevel:'silent'}),compiled=vm.createContext({});
 vm.runInContext(built.outputFiles[0]!.text,compiled);const serialized=vm.runInContext('proofPage.marriottAccountPage.toString()',compiled) as string;assert.doesNotMatch(serialized,/__name|proofPage\./);
 
 type Reply={status:number;body:unknown;contentType?:string;url?:string;declaredLength?:string|null;chunks?:Uint8Array[];after?:()=>void;hang?:boolean;noBody?:boolean;reject?:boolean};

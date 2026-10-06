@@ -6,7 +6,7 @@ import path from 'node:path';
 import test,{ type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
-import { emptyMarriottAccountProof } from '../../browser-extension/src/hotel/marriott-account-protocol.js';
+import { emptyMarriottAccountProof } from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
 import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
 import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
 import { hotelCredentials } from '../src/credentials.js';

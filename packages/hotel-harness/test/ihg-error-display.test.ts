@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ihgPricePhases,ihgRewardStatuses } from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { ihgPricePhases,ihgRewardStatuses } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { hotelAccountStages } from '../../browser-extension/src/hotel/protocol.js';
 import { ihgErrorDisplay } from '../src/providers/ihg/errors.js';
 

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {HotelFlowError} from '../src/hotel/tabs.js';
-import {performIhgPriceSearch} from '../src/hotel/ihg-price-flow.js';
+import { HotelFlowError } from '../src/hotel/runtime.js';
+import {performIhgPriceSearch} from '../src/hotel/providers/ihg/search.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
-import {ihgAccountDocument,ihgAccountPage} from '../src/hotel/ihg-account-page.js';
-import {ihgDestinationRedirectPage,type IhgPublicRoutePhase} from '../src/hotel/ihg-public-route-page.js';
-import {type IhgPropertyProjection} from '../src/hotel/ihg-public-property-page.js';
-import {ihgCatalogPage,type IhgCatalogPagePhase} from '../src/hotel/ihg-public-catalog-page.js';
-import {ihgOffersPage} from '../src/hotel/ihg-public-offers-page.js';
-import {fallbackIhgPriceRewards,ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPricedHotel,type IhgRewardSummary} from '../src/hotel/ihg-price-protocol.js';
+import {ihgAccountDocument,ihgAccountPage} from '../src/hotel/providers/ihg/account-page.js';
+import {ihgDestinationRedirectPage,type IhgPublicRoutePhase} from '../src/hotel/providers/ihg/search-page.js';
+import {type IhgPropertyProjection} from '../src/hotel/providers/ihg/search-page.js';
+import {ihgCatalogPage,type IhgCatalogPagePhase} from '../src/hotel/providers/ihg/search-page.js';
+import {ihgOffersPage} from '../src/hotel/providers/ihg/search-page.js';
+import {fallbackIhgPriceRewards,ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPricedHotel,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
 
 const member='1234567890';
 const expected=await hotelAccountProof('a'.repeat(64),member);

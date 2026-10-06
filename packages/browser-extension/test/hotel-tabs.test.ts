@@ -1,24 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from '../src/hotel/native-account.js';
-import {hiltonPage,hiltonLoginShape,hiltonDocumentComplete,type HiltonInspection,type HiltonLoginShapeEvidence} from '../src/hotel/page.js';
-import {HotelTabs,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
+import {hiltonNativeAccount,hiltonNativeConfig,type HiltonNativeResult} from '../src/hotel/providers/hilton/account-page.js';
+import {hiltonPage,hiltonLoginShape,hiltonDocumentComplete,type HiltonInspection,type HiltonLoginShapeEvidence} from '../src/hotel/providers/hilton/account-page.js';
+import { createHotelTabs, hotelTabFixture as fixture } from './fixtures/hotel-tabs.js';
+import { type HotelBrowserApi, type HotelTab } from '../src/hotel/runtime.js';
 
-function fixture(){
- const tabs=new Map<number,HotelTab>([[1,{id:1,url:'https://unrelated.example/',windowId:1}]]);
- const created=new Set<(tab:HotelTab)=>void>();let next=2;
- const injections:{tabId:number;documentIds?:string[]}[]=[];
- const api:HotelBrowserApi={
-  permissions:{contains:async()=>true},windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>({})},
-  tabs:{onCreated:{addListener:fn=>{created.add(fn);},removeListener:fn=>{created.delete(fn);}},
-   create:async options=>{const tab={id:next++,...options};tabs.set(tab.id,tab);for(const fn of created)fn(tab);return tab;},
-   update:async(id,options)=>{const tab=tabs.get(id);if(!tab)throw Error('No tab');Object.assign(tab,options);return tab;},
-   query:async()=>[...tabs.values()],get:async id=>{const tab=tabs.get(id);if(!tab)throw Error('No tab');return {...tab};},remove:async id=>{tabs.delete(id);}},
-  scripting:{executeScript:async<T>(options:Parameters<HotelBrowserApi['scripting']['executeScript']>[0])=>{injections.push(options.target);return [{documentId:'document-a',result:(options.world==='MAIN'?{state:'authenticated',identity:'12345678'}:'ready') as T}];}},
-  runtime:{id:'extension',getURL:file=>'chrome-extension://extension/'+file,onMessage:{addListener:()=>{},removeListener:()=>{}}},
- };
- return {api,tabs,created,injections,own:()=>new HotelTabs(api,new AbortController().signal)};
-}
+
 test('hotel permission checks precede page creation',async()=>{
  const f=fixture(),owned=f.own();f.api.permissions.contains=async()=>false;
  await assert.rejects(owned.initialize(),{reason:'permission-required'});assert.equal(await owned.close(),true);assert.equal(f.tabs.size,1);
@@ -28,46 +15,23 @@ test('Marriott recovery owns an inactive blank tab before one fixed login naviga
  f.api.windows.update=async()=>{throw Error('must not focus');};
  f.api.tabs.create=async options=>{creates.push(options);return create(options);};
  f.api.tabs.update=async(id,options)=>{updates.push({id,...options});return update(id,options);};
- const owned=new HotelTabs(f.api,new AbortController().signal,'marriott');await owned.initialize();const root=await owned.openMarriottLogin();
+ const owned=createHotelTabs(f.api,new AbortController().signal,'marriott');await owned.initialize();const root=await owned.openMarriottLogin();
  assert.deepEqual(creates,[{windowId:1,url:'about:blank',active:false}]);
  assert.deepEqual(updates,[{id:root,url:'https://www.marriott.com/sign-in.mi'}]);
  assert.equal(f.tabs.get(root)?.active,false);assert.equal(f.tabs.get(root)?.url,'https://www.marriott.com/sign-in.mi');
  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
 });
-test('Hilton can use an owned minimized unfocused window whose active tab is removed at cleanup',async()=>{
- const f=fixture();let options:unknown,removed=0;
- f.api.windows.create=async value=>{options=value;const tab={id:2,windowId:2,url:'about:blank',active:true};f.tabs.set(2,tab);return {id:2,type:'normal',focused:false,state:'minimized',tabs:[tab]};};
- f.api.windows.remove=async id=>{assert.equal(id,2);removed++;for(const [tabId,tab] of f.tabs)if(tab.windowId===id)f.tabs.delete(tabId);};
- const owned=new HotelTabs(f.api,new AbortController().signal,'hilton','minimized');await owned.initialize();const root=await owned.open('home');assert.equal(root,2);
- assert.deepEqual(options,{url:'about:blank',focused:false,state:'minimized',type:'normal'});assert.equal(f.tabs.get(1)?.url,'https://unrelated.example/');
- assert.equal(await owned.close(),true);assert.equal(removed,1);assert.deepEqual([...f.tabs.keys()],[1]);
-});
+
 test('Hilton default mode uses one inactive owned tab without creating or focusing a window',async()=>{
  const f=fixture();let windowCreated=false;
- f.api.windows.create=async()=>{windowCreated=true;throw Error('must not create a search window');};
- f.api.windows.remove=async()=>{throw Error('must not remove an unrelated window');};
- const owned=new HotelTabs(f.api,new AbortController().signal);await owned.initialize();const root=await owned.open('home');
+ Object.assign(f.api.windows,{create:async()=>{windowCreated=true;throw Error('must not create a search window');}});
+ Object.assign(f.api.windows,{remove:async()=>{throw Error('must not remove an unrelated window');}});
+ const owned=createHotelTabs(f.api,new AbortController().signal);await owned.initialize();const root=await owned.open('home');
  assert.equal(windowCreated,false);assert.equal(root,2);assert.equal(f.tabs.get(root)?.active,false);assert.equal(f.tabs.get(root)?.windowId,1);
  assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);
 });
-test('Hilton search can use one owned normal unfocused window and closes the whole window',async()=>{
- const f=fixture();let options:unknown,removed=0;
- f.api.windows.create=async value=>{options=value;const tab={id:2,windowId:2,url:'about:blank',active:true};f.tabs.set(2,tab);return {id:2,type:'normal',focused:false,state:'normal',tabs:[tab]};};
- f.api.windows.remove=async id=>{assert.equal(id,2);removed++;for(const [tabId,tab] of f.tabs)if(tab.windowId===id)f.tabs.delete(tabId);};
- const owned=new HotelTabs(f.api,new AbortController().signal,'hilton','normal');await owned.initialize();assert.equal(await owned.open('home'),2);
- assert.deepEqual(options,{url:'about:blank',focused:false,state:'normal',type:'normal'});assert.equal(f.tabs.get(1)?.url,'https://unrelated.example/');
- assert.equal(await owned.close(),true);assert.equal(removed,1);assert.deepEqual([...f.tabs.keys()],[1]);
-});
-test('Hilton cancellation waits for an in-flight minimized window and removes it exactly once',async()=>{
- const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal,'hilton','minimized');
- let finish:(window:{id:number;type:'normal';focused:false;state:'minimized';tabs:HotelTab[]})=>void=()=>{},removed=0;
- f.api.windows.create=()=>new Promise(resolve=>{finish=resolve;});
- f.api.windows.remove=async id=>{assert.equal(id,2);removed++;for(const [tabId,tab] of f.tabs)if(tab.windowId===id)f.tabs.delete(tabId);};
- await owned.initialize();const opening=owned.open('home');controller.abort();await assert.rejects(opening,{reason:'cancelled'});
- const closing=owned.close();const tab={id:2,windowId:2,url:'about:blank',active:true};f.tabs.set(2,tab);
- finish({id:2,type:'normal',focused:false,state:'minimized',tabs:[tab]});
- assert.equal(await closing,true);assert.equal(removed,1);assert.deepEqual([...f.tabs.keys()],[1]);
-});
+
+
 test('hotel reads pin MAIN injection and final verification to the discovered document',async()=>{
  const f=fixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');
  assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
@@ -87,11 +51,11 @@ test('hotel cleanup does not acknowledge a tab that Chrome failed to remove',asy
  f.api.tabs.remove=async()=>{throw Error('blocked');};assert.equal(await owned.close(),false);assert.equal(f.tabs.size,2);
 });
 test('IHG cleanup does not acknowledge a resolved removal while the tab still exists',async()=>{
- const f=fixture(),owned=new HotelTabs(f.api,new AbortController().signal,'ihg');await owned.initialize();await owned.open('home');
+ const f=fixture(),owned=createHotelTabs(f.api,new AbortController().signal,'ihg');await owned.initialize();await owned.open('home');
  f.api.tabs.remove=async()=>{};assert.equal(await owned.close(),false);assert.equal(f.tabs.size,2);
 });
 test('IHG cleanup waits for Chrome to observe an acknowledged tab removal',async()=>{
- const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal,'ihg');await owned.initialize();const root=await owned.open('home');
+ const f=fixture(),controller=new AbortController(),owned=createHotelTabs(f.api,controller.signal,'ihg');await owned.initialize();const root=await owned.open('home');
  let reads=0;const get=f.api.tabs.get;
  f.api.tabs.remove=async id=>{assert.equal(id,root);};
  f.api.tabs.get=async id=>{
@@ -101,7 +65,7 @@ test('IHG cleanup waits for Chrome to observe an acknowledged tab removal',async
  controller.abort();assert.equal(await owned.close(),true);assert.ok(reads>=3);assert.deepEqual([...f.tabs.keys()],[1]);
 });
 test('IHG cleanup retries an acknowledged removal while Chrome still reports the owned tab',async()=>{
- const f=fixture(),owned=new HotelTabs(f.api,new AbortController().signal,'ihg');await owned.initialize();const root=await owned.open('home'),get=f.api.tabs.get;let removes=0;
+ const f=fixture(),owned=createHotelTabs(f.api,new AbortController().signal,'ihg');await owned.initialize();const root=await owned.open('home'),get=f.api.tabs.get;let removes=0;
  f.api.tabs.remove=async id=>{assert.equal(id,root);if(++removes===2)f.tabs.delete(id);};
  f.api.tabs.get=async id=>{if(!f.tabs.has(id))throw Error(`No tab with id: ${id}.`);return get(id);};
  assert.equal(await owned.close(),true);assert.equal(removes,2);assert.deepEqual([...f.tabs.keys()],[1]);
@@ -130,7 +94,7 @@ test('account checks accept Hilton same-origin login redirects without exporting
  }
 });
 test('hotel cancellation waits for an in-flight tab creation before cleanup acknowledgment',async()=>{
- const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal);await owned.initialize();
+ const f=fixture(),controller=new AbortController(),owned=createHotelTabs(f.api,controller.signal);await owned.initialize();
  let finish:(tab:HotelTab)=>void=()=>{};f.api.tabs.create=()=>new Promise(resolve=>{finish=resolve;});
  const opening=owned.open('home');controller.abort();await assert.rejects(opening,{reason:'cancelled'});
  const closing=owned.close();f.tabs.set(2,{id:2,url:'about:blank',windowId:1});finish(f.tabs.get(2)!);
@@ -146,7 +110,7 @@ test('Marriott tab events are passive owned-tab wakeups and listeners are remove
  const f=fixture(),updates=new Set<(id:number,change:Record<string,unknown>,tab:HotelTab)=>void>(),removals=new Set<(id:number)=>void>();
  f.api.tabs.onUpdated={addListener:listener=>{updates.add(listener);},removeListener:listener=>{updates.delete(listener);}};
  f.api.tabs.onRemoved={addListener:listener=>{removals.add(listener);},removeListener:listener=>{removals.delete(listener);}};
- const controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal,'marriott');await owned.initialize();const root=await owned.open('home');
+ const controller=new AbortController(),owned=createHotelTabs(f.api,controller.signal,'marriott');await owned.initialize();const root=await owned.open('home');
  assert.equal(updates.size,1);assert.equal(removals.size,1);assert.equal(owned.marriottUpdateRevision(root),0);
  for(const listener of updates)listener(1,{status:'complete'},f.tabs.get(1)!);assert.equal(owned.marriottUpdateRevision(root),0);
  for(const listener of updates)listener(root,{title:'ignored'},f.tabs.get(root)!);assert.equal(await owned.waitForMarriottUpdate(root,0,1000),1);
@@ -159,7 +123,7 @@ test('IHG settlement events wake only the owned account tab and listeners are re
  const f=fixture(),updates=new Set<(id:number,change:Record<string,unknown>,tab:HotelTab)=>void>(),removals=new Set<(id:number)=>void>();
  f.api.tabs.onUpdated={addListener:listener=>{updates.add(listener);},removeListener:listener=>{updates.delete(listener);}};
  f.api.tabs.onRemoved={addListener:listener=>{removals.add(listener);},removeListener:listener=>{removals.delete(listener);}};
- const owned=new HotelTabs(f.api,new AbortController().signal,'ihg');await owned.initialize();const root=await owned.open('home');
+ const owned=createHotelTabs(f.api,new AbortController().signal,'ihg');await owned.initialize();const root=await owned.open('home');
  assert.equal(updates.size,1);assert.equal(removals.size,1);assert.equal(owned.ihgUpdateRevision(root),0);
  for(const listener of updates)listener(1,{status:'complete'},f.tabs.get(1)!);assert.equal(owned.ihgUpdateRevision(root),0);
  const waiting=owned.waitForIhgUpdate(root,0,1000);for(const listener of updates)listener(root,{status:'loading'},f.tabs.get(root)!);assert.equal(await waiting,1);
@@ -271,7 +235,7 @@ test('forced Hilton fallback tolerates the prior cross-origin document until its
 });
 test('Hilton settlement cancellation and an exhausted navigation deadline start no forced navigation',async()=>{
  for(const scenario of ['cancelled','expired'] as const){
-  const f=fixture(),controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal);await owned.initialize();const root=await owned.open('home');
+  const f=fixture(),controller=new AbortController(),owned=createHotelTabs(f.api,controller.signal);await owned.initialize();const root=await owned.open('home');
   f.tabs.get(root)!.url='https://www.hilton.com/en/hilton-honors/login/';let navigations=0;f.api.scripting.executeScript=async()=>[{documentId:'before',result:'ready' as any}];
   const update=f.api.tabs.update;f.api.tabs.update=async(id,options)=>{navigations++;return update(id,options);};
   if(scenario==='cancelled'){
@@ -383,7 +347,7 @@ test('cancelled stable Hilton alarm wait removes its listener and clears its ala
  const f=nativeFixture(),listeners=new Set<(alarm:{name:string})=>void>(),created:string[]=[],cleared:string[]=[];
  f.hooks.result={inspection:{state:'pending',stage:'native-session-missing'},attempted:false};
  f.api.alarms={create:async name=>{created.push(name);},clear:async name=>{cleared.push(name);return true;},onAlarm:{addListener:listener=>listeners.add(listener),removeListener:listener=>listeners.delete(listener)}};
- const controller=new AbortController(),owned=new HotelTabs(f.api,controller.signal);await owned.initialize();const root=await owned.open('home'),pending=owned.inspect(root);
+ const controller=new AbortController(),owned=createHotelTabs(f.api,controller.signal);await owned.initialize();const root=await owned.open('home'),pending=owned.inspect(root);
  while(created.length<1)await Promise.resolve();controller.abort();await assert.rejects(pending,{reason:'cancelled'});
  assert.deepEqual(cleared,created);assert.equal(listeners.size,0);assert.equal(await owned.close(),true);
 });
@@ -516,7 +480,7 @@ test('current and legacy discovery use the exact public provider entry pages',as
   ['marriott',true,'https://www.marriott.com/'],
   ['hilton',false,'https://www.hilton.com/en/hilton-honors/guest/my-account/'],
  ] as const){
-  const f=fixture(),owned=new HotelTabs(f.api,new AbortController().signal,source);
+  const f=fixture(),owned=createHotelTabs(f.api,new AbortController().signal,source);
   f.api.permissions.contains=async options=>{assert.deepEqual(options.origins,[new URL(url).origin+'/*']);return true;};
   f.api.windows.update=async()=>{throw Error('Must not focus');};
   await owned.initialize();const id=await owned.open('home');
@@ -532,4 +496,37 @@ test('Hilton SDK-false stabilization preserves terminal provider outcomes after 
   const current=await sdkFalse(t,f=>{f.hooks.sdkQueue=[falseControl,outcome];});
   assert.deepEqual(current.answer,outcome);
  }
+});
+
+test('common revision waits reject wrong providers, unowned tabs and invalid bounds', async () => {
+ const f = fixture();
+ const owned = createHotelTabs(f.api, new AbortController().signal, 'marriott');
+ await owned.initialize();
+ const id = await owned.open('home');
+ assert.equal('ihgUpdateRevision' in owned, false);
+ assert.equal('waitForIhgUpdate' in owned, false);
+ assert.throws(() => owned.marriottUpdateRevision(1), {reason: 'site-changed'});
+ for (const [after, ms] of [[-1, 100], [0.5, 100], [0, 0], [0, Infinity]]) {
+  await assert.rejects(owned.waitForMarriottUpdate(id, after!, ms!), {reason: 'site-changed'});
+ }
+ const waiting = owned.waitForMarriottUpdate(id, 0, 10000);
+ const rejected = assert.rejects(waiting, {reason: 'cancelled'});
+ assert.equal(await owned.close(), true);
+ await rejected;
+ assert.deepEqual([...f.tabs.keys()], [1]);
+});
+
+test('IHG human handoff releases revision waiters and cleans up non-retained tabs', async () => {
+ const f = fixture();
+ const updates = new Set<(...args: any[]) => void>();
+ f.api.tabs.onUpdated = {addListener: fn => {updates.add(fn);}, removeListener: fn => {updates.delete(fn);}};
+ const owned = createHotelTabs(f.api, new AbortController().signal, 'ihg');
+ await owned.initialize();
+ const id = await owned.open('home');
+ const waiting = owned.waitForIhgUpdate(id, 0, 10000);
+ const rejected = assert.rejects(waiting, {reason: 'cancelled'});
+ await owned.retainIhgHuman();
+ await rejected;
+ assert.equal(updates.size, 0);
+ assert.deepEqual([...f.tabs.keys()], [1]);
 });

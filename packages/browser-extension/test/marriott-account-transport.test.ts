@@ -8,7 +8,7 @@ import {WebSocket} from 'ws';
 import {build} from 'esbuild';
 import {createHotelHost,HotelHostError} from '../src/hotel/host.js';
 import {hotelCapabilities,hotelProtocolVersion} from '../src/hotel/protocol.js';
-import {marriottAccountProofAction,marriottAccountProofVersion,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../src/hotel/marriott-account-protocol.js';
+import {marriottAccountProofAction,marriottAccountProofVersion,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../src/hotel/providers/marriott/account-protocol.js';
 
 const token='a'.repeat(64),extensionId='a'.repeat(32),origin=`chrome-extension://${extensionId}`;
 const request:MarriottAccountProofRequest={source:'marriott',profile:'synthetic',action:marriottAccountProofAction,salt:'b'.repeat(64)};
@@ -65,7 +65,7 @@ test('Marriott account proof negotiation owns the shared pending slot',async t=>
 // recovery transport; it carries no credential and never uses recoverMarriott.
 
 test('bundled worker negotiates and dispatches Marriott account proof without changing hello',async()=>{
- const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',plugins:[{name:'marriott-account-fixture',setup(builder){builder.onLoad({filter:/marriott-account-flow\.ts$/},()=>({loader:'ts',contents:`export async function performMarriottAccountProof(r){return {kind:'marriott-account-proof-v1',source:'marriott',profile:r.profile,outcome:'authenticated',stage:'complete',elapsedMs:1,settleObservation:'exact-ready',proof:{salt:r.salt,identityDigest:'${'c'.repeat(64)}'},cleanupComplete:true,branch:null,unavailable:null}}`}));}}]});
+ const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',plugins:[{name:'marriott-account-fixture',setup(builder){builder.onLoad({filter:/providers\/marriott\/account\.ts$/},()=>({loader:'ts',contents:`export async function performMarriottAccountProof(r){return {kind:'marriott-account-proof-v1',source:'marriott',profile:r.profile,outcome:'authenticated',stage:'complete',elapsedMs:1,settleObservation:'exact-ready',proof:{salt:r.salt,identityDigest:'${'c'.repeat(64)}'},cleanupComplete:true,branch:null,unavailable:null}}`}));}}]});
  const sent:any[]=[],sockets:any[]=[],event={addListener(){},removeListener(){}};class Socket{static OPEN=1;static CONNECTING=0;readyState=1;onopen?:()=>void;onmessage?:(event:{data:string})=>void;constructor(){sockets.push(this);}send(raw:string){sent.push(JSON.parse(raw));}}
  const context=vm.createContext({crypto:webcrypto,URL,URLSearchParams,TextEncoder,AbortController,Date,Promise,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},WebSocket:Socket,importScripts(){},BRIDGE:{url:'ws://127.0.0.1:23456/browser',token},chrome:{tabs:{onCreated:event},action:{setBadgeText:async()=>{}},alarms:{get:async()=>true,onAlarm:event},runtime:{onInstalled:event,onStartup:event,onMessage:event}}});
  vm.runInContext(bundle.outputFiles[0]!.text,context);for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));const socket=sockets[0]!;socket.onopen();assert.deepEqual(sent.shift(),{type:'hello',token,version:hotelProtocolVersion,capabilities:[...hotelCapabilities]});

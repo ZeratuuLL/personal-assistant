@@ -3,9 +3,9 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {validRecoveryRoute,validPasswordSubmission,type RecoveryRoute,type PasswordSubmission} from './recovery-route.js';
 import {recoveryPhases,marriottFormStages,marriottResponseStages,hiltonSubmitReadinessReasons,hiltonSubmitCheckBuckets} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {marriottAccountProofOutcomes,marriottAccountProofStages,marriottAccountProofReads} from '../../browser-extension/src/hotel/marriott-account-protocol.js';
+import {marriottAccountProofOutcomes,marriottAccountProofStages,marriottAccountProofReads} from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
 import {hotelAccountStages} from '../../browser-extension/src/hotel/protocol.js';
-import {marriottSignedOutReasons,marriottUnavailableReads,marriottUnavailableFailures,marriottConsumerClasses,marriottMemStateClasses,marriottIdentityStatusClasses} from '../../browser-extension/src/hotel/marriott-account-page.js';
+import {marriottSignedOutReasons,marriottUnavailableReads,marriottUnavailableFailures,marriottConsumerClasses,marriottMemStateClasses,marriottIdentityStatusClasses} from '../../browser-extension/src/hotel/providers/marriott/account-page.js';
 
 // Value-free IHG post-recovery proof branches; each is emitted at most once.
 export const ihgProofStages=['recovered','same-host-signed-out','same-host-failed','settle-retry','independent-signed-out','independent-failed','independent-error','suppressed-before-dispatch'] as const;

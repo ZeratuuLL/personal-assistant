@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {performMarriottAccountProof} from '../src/hotel/marriott-account-flow.js';
-import {marriottAccountEntryURL,marriottAccountProofAction,marriottAccountProofCleanupMs,validMarriottAccountProofResult,type MarriottAccountProofCommand} from '../src/hotel/marriott-account-protocol.js';
-import {marriottAccountPage} from '../src/hotel/marriott-account-page.js';
-import {hotelEntryDocument,HotelFlowError,type HotelBrowserApi,type HotelTab} from '../src/hotel/tabs.js';
+import {performMarriottAccountProof} from '../src/hotel/providers/marriott/account.js';
+import {marriottAccountEntryURL,marriottAccountProofAction,marriottAccountProofCleanupMs,validMarriottAccountProofResult,type MarriottAccountProofCommand} from '../src/hotel/providers/marriott/account-protocol.js';
+import {marriottAccountPage} from '../src/hotel/providers/marriott/account-page.js';
+import { HotelFlowError, type HotelBrowserApi, type HotelTab } from '../src/hotel/runtime.js';
+import { hotelEntryDocument } from '../src/hotel/providers/marriott/tab-adapter.js';
 
 const salt='a'.repeat(64),digest='c'.repeat(64),request:MarriottAccountProofCommand={source:'marriott',profile:'proof_test',action:marriottAccountProofAction,salt,budgetMs:68500};
 

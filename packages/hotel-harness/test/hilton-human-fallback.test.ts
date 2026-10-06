@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
-import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../browser-extension/src/hotel/price-protocol.js';
+import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
 import type { HotelAccountRequest } from '../../browser-extension/src/hotel/protocol.js';
 import { extensionId,type Connection } from '../../browser-extension/src/install.js';

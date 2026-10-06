@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performHotelAccount} from '../src/hotel/flow.js';
-import {hiltonNativeConfig,hiltonNativeAccount} from '../src/hotel/native-account.js';
+import {hiltonNativeConfig,hiltonNativeAccount} from '../src/hotel/providers/hilton/account-page.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
-import {hiltonLoginShape,type HiltonInspection} from '../src/hotel/page.js';
-import type {HotelBrowserApi,HotelMessageListener,HotelTab} from '../src/hotel/tabs.js';
+import {hiltonLoginShape,type HiltonInspection} from '../src/hotel/providers/hilton/account-page.js';
+import { type HotelBrowserApi, type HotelMessageListener, type HotelTab } from '../src/hotel/runtime.js';
 import type {HotelAccountRequest,HotelProgress} from '../src/hotel/protocol.js';
 
 async function fixture(){
@@ -15,7 +15,7 @@ async function fixture(){
  const controller=new AbortController();let next=2,reads=0;
  const hooks={read:(_count:number):HiltonInspection=>({state:'authenticated',identity}),notify:(_event:HotelProgress)=>{}};
  const api:HotelBrowserApi={
-  permissions:{contains:async()=>true},windows:{create:async()=>{throw Error('default account flow must not create a window');},remove:async()=>{throw Error('default account flow must not remove a window');},getAll:async()=>[{id:1,type:'normal'}],update:async()=>({})},
+  permissions:{contains:async()=>true},windows:{getAll:async()=>[{id:1,type:'normal'}],update:async()=>({})},
   tabs:{onCreated:{addListener:fn=>{created.add(fn);},removeListener:fn=>{created.delete(fn);}},
    create:async options=>{const tab={id:next++,...options};tabs.set(tab.id,tab);return {...tab};},
    update:async(id,options)=>{updates.push(options);Object.assign(tabs.get(id)!,options);return {...tabs.get(id)!};},

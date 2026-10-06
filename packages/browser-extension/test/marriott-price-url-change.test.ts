@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {classifyMarriottPriceUrlChange,marriottPublicPriceUrlsEquivalent,validMarriottPriceUrlChange,marriottPriceManagedQueryKeys} from '../src/hotel/providers/marriott/url-validation.js';
+import {classifyMarriottPriceUrlChange,marriottPublicPriceUrlsEquivalent,validMarriottPriceUrlChange,marriottPriceManagedQueryKeys} from '../src/hotel/providers/marriott/query.js';
 import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
 const url='https://www.marriott.com/search/findHotels.mi',summary=(kind:string,changedManagedKeys:string[]=[],addedKeyCount:number|null=0,removedKeyCount:number|null=0)=>({kind,changedManagedKeys,addedKeyCount,removedKeyCount});
 test('r8 URL classifier uses the fixed managed vocabulary and compares full per-key lists including multiplicity',()=>{

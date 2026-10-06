@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 
 import {marriottManagedValues,type MarriottPublicQuery} from '../src/hotel/providers/marriott/query.js';
 
-import {settleMarriottDirectResult,settleMarriottResult} from '../src/hotel/providers/marriott/results-settling.js';
+import {settleMarriottDirectResult,settleMarriottResult} from '../src/hotel/providers/marriott/search.js';
 
-import {HotelFlowError,type HotelActivationPin} from '../src/hotel/tabs.js';
+import { HotelFlowError, type HotelActivationPin } from '../src/hotel/runtime.js';
 import {emptyMarriottPublicPrices,marriottPublicPriceVersion,marriottPriceReadPhases,marriottPricePinReasons,marriottInjectionObservations,marriottPublicStaticShell,marriottPublicStaticShellCandidate,validMarriottPricePageRead,validMarriottPriceInitialRead,validMarriottPriceReadDiagnostic,validMarriottPublicPriceDiagnostic,validMarriottPublicPriceRequest,validMarriottPublicPricePage,validMarriottPublicSelection,marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPricePage,type MarriottDirectSettlingDiagnostic,type MarriottPriceReadDiagnostic,type MarriottPricePageRead} from '../src/hotel/providers/marriott/protocol.js';
 const label='MiamiFL, USA',q:MarriottPublicQuery={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},request:MarriottPublicPriceRequest={source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:q,scanLimit:40};
 const old={...q,checkIn:'2026-09-16',checkOut:'2026-09-17',adults:1},oldHref='https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({...marriottManagedValues(old),'destinationAddress.destination':'Miami, FL, USA'}).toString()+'&placeId=opaque%2b%2F%3d&unknown=a+b%20c';

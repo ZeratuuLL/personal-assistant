@@ -1,7 +1,7 @@
-import type { HiltonNativePriceQuote, HiltonNativePriceResult, HiltonNativePriceStrategy } from '../../../../browser-extension/src/hotel/native-prices-types.js';
-import { validHiltonNativePriceResult } from '../../../../browser-extension/src/hotel/native-prices-types.js';
-import { hiltonBookingURL } from '../../../../browser-extension/src/hotel/price-flow.js';
-import type { HiltonPriceResult } from '../../../../browser-extension/src/hotel/price-protocol.js';
+import type { HiltonNativePriceQuote, HiltonNativePriceResult, HiltonNativePriceStrategy } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import { validHiltonNativePriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import { hiltonBookingURL } from '../../../../browser-extension/src/hotel/providers/hilton/search.js';
+import type { HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, offerEligibility, validateOffer } from '../../offers.js';
 import { validateOccupancy } from '../../request.js';

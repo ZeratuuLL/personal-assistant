@@ -5,7 +5,7 @@ import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {buildMarriottDirectResultsUrl,marriottManagedValues,buildMarriottRequestedUrl,matchesMarriottRequestedUrl,normalizeMarriottPlace,type MarriottPublicQuery} from '../src/hotel/providers/marriott/query.js';
-import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/url-validation.js';
+import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/query.js';
 import {validMarriottPublicPricePage,validMarriottPublicSelection,validMarriottPriceHints} from '../src/hotel/providers/marriott/protocol.js';
 const q:MarriottPublicQuery={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},label='MiamiFL, USA';
 const href=(query=q)=>'https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({...marriottManagedValues(query),'destinationAddress.destination':'Miami, FL, USA'}).toString();

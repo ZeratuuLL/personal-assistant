@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {fileURLToPath} from 'node:url';
 import {buildSync} from 'esbuild';
 import {JSDOM} from 'jsdom';
-import {validMarriottNativeSearchPageResult} from '../src/hotel/providers/marriott/destination-contract.js';
+import {validMarriottNativeSearchPageResult} from '../src/hotel/providers/marriott/protocol.js';
 const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/providers/marriott/destination-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'pageExports',logLevel:'silent'});
 const compiled=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,compiled);
 const serialized=vm.runInContext('pageExports.marriottDestinationPage.toString()',compiled) as string;

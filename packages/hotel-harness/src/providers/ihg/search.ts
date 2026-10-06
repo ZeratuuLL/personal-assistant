@@ -1,5 +1,5 @@
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
-import { ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPriceResult } from '../../../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPriceResult } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { hotelBrowserError } from '../../browser-connection.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria,validateQuery } from '../../request.js';

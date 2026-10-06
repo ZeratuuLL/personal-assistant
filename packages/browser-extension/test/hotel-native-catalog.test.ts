@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import fs from 'node:fs';
 import {transform} from 'esbuild';
-const source=fs.readFileSync(new URL('../src/hotel/native-catalog.ts',import.meta.url),'utf8');
+const source=fs.readFileSync(new URL('../src/hotel/providers/hilton/search-page.ts',import.meta.url),'utf8');
 const code=(await transform(source,{loader:'ts',format:'cjs',target:'es2022'})).code;
 function fixture(change:{status?:number;country?:string;errors?:boolean;afterIdentity?:boolean;contentType?:string;oversized?:boolean;env?:Record<string,unknown>;waitForAbort?:boolean;fetchReject?:boolean}={}){
  const body:any={data:{geocode:{match:{name:change.country?'Miami, Australia':'Miami, Florida, USA',type:'locality',address:{city:'Miami',country:change.country??'US',state:change.country?'QLD':'FL'}},

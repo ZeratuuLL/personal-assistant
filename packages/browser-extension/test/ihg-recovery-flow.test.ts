@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ihgRecoveryBudget,performIhgRecovery,type IhgRecoveryDependencies} from '../src/hotel/ihg-recovery-flow.js';
+import {ihgRecoveryBudget,performIhgRecovery,type IhgRecoveryDependencies} from '../src/hotel/providers/ihg/recovery.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import type {AccountProof} from '../src/hotel/protocol.js';
 import type {IhgRecoveryRequest} from '../src/hotel/recovery-protocol.js';
-import {HotelFlowError,type HotelBrowserApi,type HotelActivationPin} from '../src/hotel/tabs.js';
+import { HotelFlowError, type HotelBrowserApi, type HotelActivationPin } from '../src/hotel/runtime.js';
 
 // `fill` is the synthetic page's reply to the one fill-submit injection; `reject`,
 // `wrong-document` and `missing` model a lost or unusable reply after dispatch.

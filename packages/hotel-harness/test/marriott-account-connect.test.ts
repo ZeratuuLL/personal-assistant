@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
-import { emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../browser-extension/src/hotel/marriott-account-protocol.js';
+import { emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
 import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
 import { HotelError } from '../src/errors.js';
 import { connectMarriottAccount,reauthorizeMarriottRecovery } from '../src/providers/marriott/account.js';

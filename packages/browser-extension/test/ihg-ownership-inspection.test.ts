@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inspectIhgOwnership,ihgHumanOwnershipKey,ihgOwnershipSessionKey} from '../src/hotel/ihg-human-ownership.js';
-import {validIhgOwnershipRequest,validIhgOwnershipResult,ihgOwnershipClasses,type IhgOwnershipRequest} from '../src/hotel/ihg-ownership-protocol.js';
+import {inspectIhgOwnership,ihgHumanOwnershipKey,ihgOwnershipSessionKey} from '../src/hotel/providers/ihg/ownership.js';
+import {validIhgOwnershipRequest,validIhgOwnershipResult,ihgOwnershipClasses,type IhgOwnershipRequest} from '../src/hotel/providers/ihg/protocol.js';
 import {validHotelRequest,validHotelResult,resultMatchesRequest,type HotelAccountRequest} from '../src/hotel/protocol.js';
-import type {HotelBrowserApi} from '../src/hotel/tabs.js';
+import { type HotelBrowserApi } from '../src/hotel/runtime.js';
 
 // Synthetic storage and tab IDs only. Every write or tab mutation fails the test.
 const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},generation='c'.repeat(64),stale='d'.repeat(64);

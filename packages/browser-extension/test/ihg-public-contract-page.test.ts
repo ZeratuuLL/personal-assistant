@@ -1,14 +1,14 @@
+import { serializeHotelPage } from './fixtures/hotel-page.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {ihgUsStateAliasSpec,validIhgPublicRouteResult} from '../src/hotel/ihg-public-route-page.js';
-import {validIhgCatalogPageResult} from '../src/hotel/ihg-public-catalog-page.js';
-import {validIhgPropertyPageResult,type IhgPropertyProjection} from '../src/hotel/ihg-public-property-page.js';
-import {validIhgOffersPageResult} from '../src/hotel/ihg-public-offers-page.js';
-import {ihgPriceResponseLimit,ihgPriceRewardLimit,type IhgPriceQuery} from '../src/hotel/ihg-price-protocol.js';
+import {ihgUsStateAliasSpec,validIhgPublicRouteResult} from '../src/hotel/providers/ihg/search-page.js';
+import {validIhgCatalogPageResult} from '../src/hotel/providers/ihg/search-page.js';
+import {validIhgPropertyPageResult,type IhgPropertyProjection} from '../src/hotel/providers/ihg/search-page.js';
+import {validIhgOffersPageResult} from '../src/hotel/providers/ihg/search-page.js';
+import {ihgPriceResponseLimit,ihgPriceRewardLimit,type IhgPriceQuery} from '../src/hotel/providers/ihg/protocol.js';
 import fs from 'node:fs';
 
 const query:IhgPriceQuery={destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-26',adults:2,currency:'USD',payments:['cash']};
@@ -16,11 +16,16 @@ const resolved='Miami, Florida, United States',keyCanary='KEY_CANARY_DO_NOT_EXPO
 const month=(value:string)=>String(Number(value.slice(5,7))-1).padStart(2,'0')+value.slice(0,4);
 function resultsHref(destination=resolved,q=query){const u=new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');for(const [k,v] of Object.entries({qDest:destination,qCiD:String(Number(q.checkIn.slice(8))),qCoD:String(Number(q.checkOut.slice(8))),qCiMy:month(q.checkIn),qCoMy:month(q.checkOut),qAdlt:String(q.adults),qRms:'1',qChld:'0',qRtP:'6CBARC'}))u.searchParams.set(k,v);return u.href;}
 function roomHref(code='MIABC',destination=resolved,q=query){const u=new URL('https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate');for(const [k,v] of Object.entries({qDest:destination,qCiD:String(Number(q.checkIn.slice(8))),qCoD:String(Number(q.checkOut.slice(8))),qCiMy:month(q.checkIn),qCoMy:month(q.checkOut),qAdlt:String(q.adults),qRms:'1',qChld:'0',qAAR:'6CBARC',qSlH:code}))u.searchParams.set(k,v);return u.href;}
-function serialized(file:string,name:string){const bundle=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/'+file,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'exports',logLevel:'silent'});const context=vm.createContext({});vm.runInContext(bundle.outputFiles[0]!.text,context);const source=vm.runInContext(`exports.${name}.toString()`,context) as string;assert.doesNotMatch(source,/__name|exports\./);return source;}
-const routeSource=serialized('ihg-public-route-page.ts','ihgDestinationRedirectPage');
-const catalogSource=serialized('ihg-public-catalog-page.ts','ihgCatalogPage');
-const propertySource=serialized('ihg-public-property-page.ts','ihgPropertyPage');
-const offersSource=serialized('ihg-public-offers-page.ts','ihgOffersPage');
+function serialized(file:string,name:string){
+ const source=serializeHotelPage(new URL('../src/hotel/'+file,import.meta.url),name);
+ assert.doesNotMatch(source,/__name|kernel\./);
+ return source;
+}
+
+const routeSource=serialized('providers/ihg/search-page.ts','ihgDestinationRedirectPage');
+const catalogSource=serialized('providers/ihg/search-page.ts','ihgCatalogPage');
+const propertySource=serialized('providers/ihg/search-page.ts','ihgPropertyPage');
+const offersSource=serialized('providers/ihg/search-page.ts','ihgOffersPage');
 function response(status:number,value:unknown,headers:Record<string,string>={}){const text=JSON.stringify(value);return {status,ok:status>=200&&status<300,headers:{get:(name:string)=>headers[name.toLowerCase()]??(name.toLowerCase()==='content-length'?String(text.length):name.toLowerCase()==='content-type'?'application/json':null)},text:async()=>text};}
 function page(html:string,url:string){const dom=new JSDOM(html,{url,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;Object.defineProperty(w,'TextEncoder',{value:TextEncoder});Object.defineProperty(w,'APIGEE_ENDPOINT',{value:'https://apis.ihg.com/',configurable:true});Object.defineProperty(w,'APIGEE_APIKEY_VALUE',{value:keyCanary,configurable:true});Object.defineProperty(w,'IHG_Page',{value:{Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}},configurable:true});return {dom,w,fn:(source:string)=>vm.runInContext('('+source+')',dom.getInternalVMContext())};}
 

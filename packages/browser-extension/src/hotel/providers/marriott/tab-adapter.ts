@@ -1,36 +1,95 @@
-import { classifyMarriottPriceUrlChange, marriottPublicPriceUrlsEquivalent, type MarriottPriceUrlChange } from './url-validation.js';
+import { OwnedHotelTabs } from '../../owned-tabs.js';
+import { buildMarriottDirectResultsUrl } from './query.js';
+import { classifyMarriottPriceUrlChange, marriottPublicPriceUrlsEquivalent, type MarriottPriceUrlChange } from './query.js';
 import { buildMarriottRequestedUrl, matchesMarriottRequestedUrl, type MarriottPublicQuery } from './query.js';
 import { marriottPublicPricePage } from './results-page.js';
 import { marriottRateLinkHref } from './rate-link-page.js';
 import { marriottPublicStaticShellCandidate, validMarriottPublicSelection, validMarriottPublicPricePage, validMarriottPriceHints, type MarriottPublicSelection, type MarriottPublicPricePage, type MarriottPriceReadDiagnostic, type MarriottPricePageRead, type MarriottPriceInitialRead, type MarriottPriceExecutionPart, type MarriottInjectionObservation } from './protocol.js';
-import { validMarriottNativeSearchPageResult, type MarriottNativeSearchPageResult } from './destination-contract.js';
+import { validMarriottNativeSearchPageResult, type MarriottNativeSearchPageResult } from './protocol.js';
 import { marriottDestinationPage } from './destination-page.js';
-import { type MarriottDestinationDiagnosticReason } from './destination-contract.js';
-import { HotelFlowError, MarriottDestinationFlowError, MarriottPriceInjectionFlowError, hotelBounded, hotelEntryDocument, type HotelBrowserApi, type HotelActivationPin, type MarriottDestinationDocumentObservation } from '../../tabs.js';
+import { type MarriottDestinationDiagnosticReason } from './protocol.js';
+import { HotelFlowError, MarriottDestinationFlowError, MarriottPriceInjectionFlowError, hotelBounded, type HotelBrowserApi, type HotelActivationPin, type MarriottDestinationDocumentObservation } from '../../runtime.js';
 /** Provider search operations use only tabs owned by the current request. */
 export class MarriottTabAdapter {
-    constructor(readonly api: HotelBrowserApi, readonly signal: AbortSignal, private readonly lifecycle: {
-        check: () => void;
-        owns: (id: number) => boolean;
-        closing: () => boolean;
-    }) { }
-    private check() { this.lifecycle.check(); }
+    readonly entrySource = 'marriott' as const;
+    constructor(readonly api: HotelBrowserApi, readonly signal: AbortSignal, private readonly lifecycle = new OwnedHotelTabs(api, signal, 'https://www.marriott.com/*')) { }
+    check() { this.lifecycle.check(); }
     private marriottTarget(id: number) { return this.lifecycle.owns(id); }
-    private get closing() { return this.lifecycle.closing(); }
+    private get closing() { return this.lifecycle.closing; }
+    private get windowId() { return this.lifecycle.windowId; }
+    private openOwnedBlank() { return this.lifecycle.openBlank(); }
+    initialize() { return this.lifecycle.initialize(); }
+    show(id: number) { return this.lifecycle.show(id); }
+    close(timeoutMs = 10000) { return this.lifecycle.close(timeoutMs); }
+    open(kind: 'home') { return this.openMarriottHome(); }
+    marriottUpdateRevision(id: number) { return this.lifecycle.revision(id); }
+    waitForMarriottUpdate(id: number, after: number, ms: number) { return this.lifecycle.waitForUpdate(id, after, ms); }
+    async openMarriottHome(): Promise<number> {
+        this.check();
+        if (this.entrySource !== 'marriott')
+            throw new HotelFlowError('site-changed');
+        return this.openOwnedMarriott('https://www.marriott.com/');
+    }
+    async openMarriottLogin(): Promise<number> {
+        this.check();
+        if (this.entrySource !== 'marriott')
+            throw new HotelFlowError('site-changed');
+        return this.openOwnedMarriott('https://www.marriott.com/sign-in.mi');
+    }
+    private async openOwnedMarriott(href: string): Promise<number> {
+        this.check();
+        if (this.entrySource !== 'marriott' || this.windowId === undefined)
+            throw new HotelFlowError('site-changed');
+        let url: URL;
+        try {
+            url = new URL(href);
+        }
+        catch {
+            throw new HotelFlowError('site-changed');
+        }
+        if (url.origin !== 'https://www.marriott.com' || !(href === 'https://www.marriott.com/' || url.pathname === '/search/findHotels.mi' || url.pathname === '/sign-in.mi'))
+            throw new HotelFlowError('site-changed');
+        // Register ownership while the tab is still blank, then perform exactly one
+        // fixed provider navigation. This matches the extension's ordinary owned-tab
+        // lifecycle and keeps descendants and cleanup attributable to this request.
+        const id = await this.openOwnedBlank();
+        await hotelBounded(this.api.tabs.update(id, { url: href }), 5000, this.signal);
+        this.check();
+        return id;
+    }
+    async openMarriottResults(query: MarriottPublicQuery): Promise<number> {
+        this.check();
+        const href = buildMarriottDirectResultsUrl(query);
+        if (this.entrySource !== 'marriott' || !href)
+            throw new HotelFlowError('site-changed');
+        return this.openOwnedMarriott(href);
+    }
     async marriottDestinationDocument(id: number, expected?: {
         documentId: string;
         href: string;
-    }, stage: 'initial-pin' | 'pre-fill-pin' | 'final-pin' = 'initial-pin', observe?: (state: MarriottDestinationDocumentObservation) => void, sameUrl: (expected: string, current: string | undefined) => boolean = (expected, current) => expected === current, deadline?: number): Promise<{
+    }, stage: 'initial-pin' | 'pre-fill-pin' | 'final-pin' = 'initial-pin', observe?: (state: MarriottDestinationDocumentObservation) => void, sameUrl: (expected: string, current: string | undefined) => boolean = (expected, current) => expected === current, deadline?: number, readiness: 'interactive' | 'complete' = 'interactive'): Promise<{
         documentId: string;
         href: string;
     } | null> {
-        const failure = (reason: MarriottDestinationDiagnosticReason, urlChange: MarriottPriceUrlChange | null = null) => { if (reason === 'document-unavailable' || reason === 'script-failed')
-            observe?.('tab-unavailable'); return new MarriottDestinationFlowError({ stage, reason }, urlChange); };
-        const check = () => { this.check(); if (deadline !== undefined && Date.now() >= deadline)
-            throw new HotelFlowError('timeout'); };
-        const budget = (ms: number) => { this.check(); if (deadline === undefined)
-            return ms; const remaining = deadline - Date.now(); if (remaining <= 0)
-            throw new HotelFlowError('timeout'); return Math.min(ms, remaining); };
+        const failure = (reason: MarriottDestinationDiagnosticReason, urlChange: MarriottPriceUrlChange | null = null) => {
+            if (reason === 'document-unavailable' || reason === 'script-failed')
+                observe?.('tab-unavailable');
+            return new MarriottDestinationFlowError({ stage, reason }, urlChange);
+        };
+        const check = () => {
+            this.check();
+            if (deadline !== undefined && Date.now() >= deadline)
+                throw new HotelFlowError('timeout');
+        };
+        const budget = (ms: number) => {
+            this.check();
+            if (deadline === undefined)
+                return ms;
+            const remaining = deadline - Date.now();
+            if (remaining <= 0)
+                throw new HotelFlowError('timeout');
+            return Math.min(ms, remaining);
+        };
         try {
             check();
             if (!this.marriottTarget(id))
@@ -62,7 +121,7 @@ export class MarriottTabAdapter {
             }[];
             try {
                 const scriptBudget = budget(2500);
-                reads = await hotelBounded(this.api.scripting.executeScript({ target: { tabId: id, ...(expected ? { documentIds: [expected.documentId] } : {}) }, injectImmediately: true, world: 'ISOLATED', func: hotelEntryDocument, args: ['marriott'] }), scriptBudget, this.signal);
+                reads = await this.lifecycle.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected.documentId] } : {}) }, injectImmediately: true, world: 'ISOLATED', func: hotelEntryDocument, args: ['marriott', readiness] }, scriptBudget);
             }
             catch (error) {
                 if (error instanceof HotelFlowError)
@@ -79,7 +138,7 @@ export class MarriottTabAdapter {
                 throw failure('origin-mismatch');
             if (!['ready', 'loading'].includes(read.result ?? ''))
                 throw failure('document-unavailable');
-            if (read.result === 'loading') {
+            if (read.result === 'loading' && readiness === 'interactive') {
                 observe?.('document-loading');
                 if (expected)
                     throw failure('document-not-ready');
@@ -102,6 +161,10 @@ export class MarriottTabAdapter {
                     throw failure(after.pendingUrl ? 'document-not-ready' : 'url-changed', after.pendingUrl ? null : classifyMarriottPriceUrlChange(expected.href, after.url));
                 return null;
             }
+            if (read.result === 'loading') {
+                observe?.('document-loading');
+                return null;
+            }
             return { documentId: read.documentId, href: tab.url! };
         }
         catch (error) {
@@ -122,7 +185,7 @@ export class MarriottTabAdapter {
             documentId?: string;
         }[];
         try {
-            reads = await hotelBounded(this.api.scripting.executeScript({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottDestinationPage, args: [destination, pin.href, deadline, 'submit', label] }), Math.min(8000, deadline - Date.now()), this.signal);
+            reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottDestinationPage, args: [destination, pin.href, deadline, 'submit', label] }, Math.min(8000, deadline - Date.now()));
         }
         catch (error) {
             if (error instanceof HotelFlowError && error.reason === 'cancelled')
@@ -143,7 +206,7 @@ export class MarriottTabAdapter {
         if (!this.marriottTarget(id))
             throw new HotelFlowError('site-changed');
         await this.marriottDestinationDocument(id, pin, 'pre-fill-pin');
-        const reads = await hotelBounded(this.api.scripting.executeScript({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottDestinationPage, args: [destination, pin.href, deadline, 'public-select'] }), Math.min(24000, deadline - Date.now()), this.signal);
+        const reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottDestinationPage, args: [destination, pin.href, deadline, 'public-select'] }, Math.min(24000, deadline - Date.now()));
         this.check();
         if (reads.length !== 1 || reads[0]?.documentId !== pin.documentId || !validMarriottPublicSelection(reads[0].result))
             throw new HotelFlowError('site-changed');
@@ -181,16 +244,24 @@ export class MarriottTabAdapter {
         pin: HotelActivationPin;
     }> {
         let initialRead: MarriottPriceInitialRead | null = null, replacementRead = false, replacementEligible = false;
-        const notify = (phase: MarriottPriceReadDiagnostic['phase'], part: MarriottPriceExecutionPart | null = null, pageRead: MarriottPricePageRead | null = null) => { try {
-            observe?.(phase, pageRead, part, initialRead, replacementRead ? 'replacement' : undefined);
-        }
-        catch { } };
-        const check = (end: number) => { this.check(); if (Date.now() >= end)
-            throw new HotelFlowError('timeout'); };
+        const notify = (phase: MarriottPriceReadDiagnostic['phase'], part: MarriottPriceExecutionPart | null = null, pageRead: MarriottPricePageRead | null = null) => {
+            try {
+                observe?.(phase, pageRead, part, initialRead, replacementRead ? 'replacement' : undefined);
+            }
+            catch { }
+        };
+        const check = (end: number) => {
+            this.check();
+            if (Date.now() >= end)
+                throw new HotelFlowError('timeout');
+        };
         // The returned pin is the final verified capture document with its current
         // (presentation-equivalent) href, never the stale input after an adopted replacement.
-        const verified = (current: HotelActivationPin | null): HotelActivationPin => { if (!current || current.documentId !== pin.documentId || !marriottPublicPriceUrlsEquivalent(pin.href, current.href))
-            throw new HotelFlowError('site-changed'); return { documentId: current.documentId, href: current.href }; };
+        const verified = (current: HotelActivationPin | null): HotelActivationPin => {
+            if (!current || current.documentId !== pin.documentId || !marriottPublicPriceUrlsEquivalent(pin.href, current.href))
+                throw new HotelFlowError('site-changed');
+            return { documentId: current.documentId, href: current.href };
+        };
         const projection = (page: MarriottPublicPricePage): MarriottPricePageRead => ({ status: page.status, ratesParsed: page.ratesParsed, candidateCount: page.candidateCount, propertyCount: page.propertyCount, readiness: { ...page.readiness }, ...(Object.hasOwn(page, 'initialResponseStatus') ? { initialResponseStatus: page.initialResponseStatus } : {}), ...(page.documentRead ? { documentRead: page.documentRead } : {}) });
         notify('pre-pin');
         this.check();
@@ -214,7 +285,7 @@ export class MarriottTabAdapter {
             }
             let reads: Awaited<ReturnType<HotelBrowserApi['scripting']['executeScript']>>;
             try {
-                reads = await hotelBounded(this.api.scripting.executeScript({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPublicPricePage, args: [pin.href, q, label, limit, mode, freshNavigationStatus] }), readBudget, this.signal);
+                reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPublicPricePage, args: [pin.href, q, label, limit, mode, freshNavigationStatus] }, readBudget);
             }
             catch (error) {
                 if (error instanceof HotelFlowError)
@@ -339,10 +410,20 @@ export class MarriottTabAdapter {
         if (deadline - started < 4000)
             return 'budget-unavailable';
         const end = started + 4000;
-        const check = () => { this.check(); if (Date.now() >= end || Date.now() >= deadline)
-            throw new HotelFlowError('timeout'); };
-        const read = async <T>(operation: () => Promise<T>): Promise<T> => { check(); const budget = Math.min(end, deadline) - Date.now(); if (budget <= 0)
-            throw new HotelFlowError('timeout'); const value = await hotelBounded(operation(), budget, this.signal); check(); return value; };
+        const check = () => {
+            this.check();
+            if (Date.now() >= end || Date.now() >= deadline)
+                throw new HotelFlowError('timeout');
+        };
+        const read = async <T>(operation: () => Promise<T>): Promise<T> => {
+            check();
+            const budget = Math.min(end, deadline) - Date.now();
+            if (budget <= 0)
+                throw new HotelFlowError('timeout');
+            const value = await hotelBounded(operation(), budget, this.signal);
+            check();
+            return value;
+        };
         let stage: 'tab' | 'probe' = 'tab';
         try {
             const before = await read(() => this.api.tabs.get(id));
@@ -375,4 +456,10 @@ export class MarriottTabAdapter {
             return stage === 'tab' ? 'tab-unavailable' : 'probe-failed';
         }
     }
+}
+export function hotelEntryDocument(source: 'marriott', readiness: 'interactive' | 'complete' = 'interactive'): 'ready' | 'loading' | 'untrusted' {
+    const origin = source === 'marriott' ? 'https://www.marriott.com' : null;
+    if (!origin || location.origin !== origin)
+        return 'untrusted';
+    return document.readyState === 'complete' || readiness === 'interactive' && document.readyState === 'interactive' ? 'ready' : 'loading';
 }

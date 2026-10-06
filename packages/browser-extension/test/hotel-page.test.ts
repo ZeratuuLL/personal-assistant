@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {hiltonPage,hiltonLoginShape,type HiltonInspection} from '../src/hotel/page.js';
+import {hiltonPage,hiltonLoginShape,type HiltonInspection} from '../src/hotel/providers/hilton/account-page.js';
 
 const identity='123456789';
 const guest=()=>({guest:{hhonors:{hhonorsNumber:identity}}});

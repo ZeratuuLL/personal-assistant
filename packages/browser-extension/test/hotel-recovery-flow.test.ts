@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {performHiltonRecovery,hiltonRecoveryBudget,type HiltonRecoveryDependencies} from '../src/hotel/recovery-flow.js';
+import {performHiltonRecovery,hiltonRecoveryBudget,type HiltonRecoveryDependencies} from '../src/hotel/providers/hilton/recovery.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import {validHiltonRecoveryResult,type HiltonRecoveryRequest} from '../src/hotel/recovery-protocol.js';
-import type {HiltonInspection} from '../src/hotel/page.js';
-import {HotelFlowError,type HotelBrowserApi,type HotelMessageListener} from '../src/hotel/tabs.js';
+import type {HiltonInspection} from '../src/hotel/providers/hilton/account-page.js';
+import { HotelFlowError, type HotelBrowserApi, type HotelMessageListener } from '../src/hotel/runtime.js';
 
 const identity='123456789',expected=await hotelAccountProof('a'.repeat(64),identity);
 const authenticated=(passwordSubmission:boolean|'unknown',human:'none'|'completed')=>({status:'authenticated',proof:expected,passwordSubmission,human});

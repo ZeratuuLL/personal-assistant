@@ -1,9 +1,9 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {performMarriottRecovery,marriottResponseSettleMs,marriottDepartureSettleMs} from '../src/hotel/marriott-recovery-flow.js';
-import {marriottRecoveryPage,marriottRecoveryShape} from '../src/hotel/marriott-recovery-page.js';
+import {performMarriottRecovery,marriottResponseSettleMs,marriottDepartureSettleMs} from '../src/hotel/providers/marriott/recovery.js';
+import {marriottRecoveryPage,marriottRecoveryShape} from '../src/hotel/providers/marriott/account-page.js';
 import {marriottResponseReasons,recoveryResultMatchesRequest,validHiltonRecoveryResult,type MarriottFormShape,type MarriottRecoveryOperation} from '../src/hotel/recovery-protocol.js';
-import type {HotelBrowserApi,HotelTab} from '../src/hotel/tabs.js';
+import { type HotelBrowserApi, type HotelTab } from '../src/hotel/runtime.js';
 
 // Synthetic owned tab only: no browser, provider or credential store.
 const loginUrl='https://www.marriott.com/sign-in.mi',salt='c'.repeat(64);

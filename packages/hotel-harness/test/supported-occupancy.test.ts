@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {searchHotels} from '../src/search.js';
 import {Sessions} from '../src/session.js';
 import {validateQuery} from '../src/request.js';
-import {validHiltonPriceRequest} from '../../browser-extension/src/hotel/price-protocol.js';
-import {validIhgPriceRequest} from '../../browser-extension/src/hotel/ihg-price-protocol.js';
+import {validHiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {validIhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {validMarriottPublicQuery} from '../../browser-extension/src/hotel/providers/marriott/query.js';
 import type {HotelQuery} from '../src/types.js';
 

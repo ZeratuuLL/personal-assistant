@@ -1,19 +1,20 @@
+import { serializeHotelPage } from './fixtures/hotel-page.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import {transformSync} from 'esbuild';
 import {hiltonSubmitCheckReasons} from '../src/hotel/recovery-protocol.js';
 
 function serialized(file:string,name:string){
- const {code}=transformSync(fs.readFileSync(new URL('../src/hotel/'+file,import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
- const context=vm.createContext({module:{exports:{}},exports:{}});vm.runInContext(code,context);
- return vm.runInContext('module.exports.'+name+'.toString()',context) as string;
+ const source=serializeHotelPage(new URL('../src/hotel/'+file,import.meta.url),name);
+ assert.doesNotMatch(source,/__name|kernel\./);
+ return source;
 }
-const pageSource=serialized('recovery-page.ts','hiltonRecoveryPage');
-const submitSource=serialized('recovery-page.ts','hiltonRecoverySubmit');
-const observerSource=serialized('recovery-observer.ts','hiltonRecoveryObserver');
-const bridgeSource=serialized('recovery-observer.ts','hiltonRecoveryBridge');
+
+const pageSource=serialized('providers/hilton/recovery-page.ts','hiltonRecoveryPage');
+const submitSource=serialized('providers/hilton/recovery-page.ts','hiltonRecoverySubmit');
+const observerSource=serialized('providers/hilton/recovery-page.ts','hiltonRecoveryObserver');
+const bridgeSource=serialized('providers/hilton/recovery-page.ts','hiltonRecoveryBridge');
 
 // A DOM model for serialized-function regression; no browser or site request.
 // Selectors are evaluated against elements rather than returning canned arrays.

@@ -1,23 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import {buildSync} from 'esbuild';
-import {fileURLToPath} from 'node:url';
+import { serializeHotelPage } from './fixtures/hotel-page.js';
 import {JSDOM} from 'jsdom';
 import {marriottRoomPointsPage,validMarriottRoomPointsPageResult,type MarriottRoomPointsMode} from '../src/hotel/providers/marriott/room-points-page.js';
-import {performMarriottRoomPoints} from '../src/hotel/providers/marriott/room-points.js';
-import {HotelFlowError,MarriottDestinationFlowError,type HotelActivationPin} from '../src/hotel/tabs.js';
+import {performMarriottRoomPoints} from '../src/hotel/providers/marriott/room-search.js';
+import { HotelFlowError, MarriottDestinationFlowError, type HotelActivationPin } from '../src/hotel/runtime.js';
 import {validMarriottRoomPointsPart} from '../src/hotel/providers/marriott/protocol.js';
 
 // Synthetic regression fixtures shaped like the observed public room page controls; the
 // reward rows here are invented test text, not Marriott labels.
 const href='https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW';
 const query={checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},hotel='JW Marriott Miami',cashName='Guest room, 2 Double';
-function serialize(path:string,name:string){
- const bundle=buildSync({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'kernel',logLevel:'silent'}),outer=vm.createContext({});
- vm.runInContext(bundle.outputFiles[0]!.text,outer);const source=vm.runInContext(`kernel.${name}.toString()`,outer) as string;assert.doesNotMatch(source,/__name|kernel\./);return source;
-}
-const source=serialize('../src/hotel/providers/marriott/room-points-page.ts','marriottRoomPointsPage');
+const source=serializeHotelPage(new URL('../src/hotel/providers/marriott/room-points-page.ts',import.meta.url),'marriottRoomPointsPage');
+assert.doesNotMatch(source,/__name|kernel\./);
 const card=(room:string|null,label='View Rates',extra='')=>`<li><div class="room-card">${room?`<h3>${room}</h3>`:''}<div class="actions"><button type="button" data-testid="rate-button">${label}</button></div><p>${room??'Unnamed'} text</p>${extra}</div></li>`;
 const update='<button type="button" data-testid="shop-FindBtn">Update Search</button>';
 // The observed collapsed header (Stay Dates, guests, points box, Edit); `form` adds the
@@ -461,4 +457,21 @@ test('read waits through headline hydration for a complete expanded plan and nev
    const out=await q.call('read',{preferred:cashName,ms:700});assert.ok(out.outcome==='rows');assert.notEqual(out.change,'changed');assert.deepEqual(q.clicks,[cashName]);
   }finally{q.w.close();}
  }
+});
+
+test('flow: points waits for complete on the authorized new document without replaying clicks', async () => {
+ const f = flow();
+ const pin = f.tabs.marriottDestinationDocument;
+ let waits = 0;
+ f.tabs.marriottDestinationDocument = async (...args: any[]) => {
+  if (args[1]) {
+   assert.equal(args[6], 'complete');
+   if (args[1].documentId === submittedDoc.documentId && waits++ < 2) return null;
+  }
+  return pin(...args);
+ };
+ const out = await f.run();
+ assert.equal(out.reason, 'points-unparsed');
+ assert.ok(waits >= 3);
+ for (const action of ['open-search', 'select-points', 'submit-points', 'read']) assert.equal(count(f.calls, action), 1);
 });

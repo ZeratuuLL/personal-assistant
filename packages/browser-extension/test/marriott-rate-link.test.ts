@@ -4,13 +4,13 @@ import vm from 'node:vm';
 import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {performMarriottRateLanding} from '../src/hotel/providers/marriott/rate-landing.js';
+import {performMarriottRateLanding} from '../src/hotel/providers/marriott/room-search.js';
 import {marriottRateLinkPage,marriottRateLinkHref,validMarriottRateLinkPageResult} from '../src/hotel/providers/marriott/rate-link-page.js';
 import {marriottRoomRatesPage} from '../src/hotel/providers/marriott/room-rates-page.js';
 import {buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
-import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/url-validation.js';
+import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/query.js';
 import {emptyMarriottPublicPrices,marriottPublicPricesMatch,marriottRateLandingPath,validMarriottPublicPriceRequest,validMarriottRatesPart,type MarriottPublicPriceRequest,type MarriottPublicPricePage} from '../src/hotel/providers/marriott/protocol.js';
-import {HotelFlowError,MarriottDestinationFlowError,type HotelActivationPin} from '../src/hotel/tabs.js';
+import { HotelFlowError, MarriottDestinationFlowError, type HotelActivationPin } from '../src/hotel/runtime.js';
 
 const query={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2};
 const cashHref=buildMarriottDirectResultsUrl(query)!,cash:HotelActivationPin={documentId:'cash-doc',href:cashHref};

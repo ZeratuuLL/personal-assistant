@@ -1,5 +1,5 @@
-import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalogLandings } from '../../browser-extension/src/hotel/native-catalog.js';
-import { pricePhases } from '../../browser-extension/src/hotel/price-protocol.js';
+import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalogLandings } from '../../browser-extension/src/hotel/providers/hilton/search-page.js';
+import { pricePhases } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from './errors.js';
 import { budgetUnverifiedLine,renderOffers } from './offers.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';

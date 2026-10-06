@@ -1,4 +1,4 @@
-import { type IhgPriceCashQuote, type IhgPriceResult, type IhgPriceRule, type IhgRewardSummary } from '../../../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { type IhgPriceCashQuote, type IhgPriceResult, type IhgPriceRule, type IhgRewardSummary } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage } from '../../offers.js';
 import type { FeeInformation, HotelOption, HotelPriceEvidence, HotelQuery, SearchCriteria } from '../../types.js';

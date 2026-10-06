@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
-import {ihgRecoveryPage} from '../src/hotel/ihg-recovery-page.js';
-import {ihgHomeURL} from '../src/hotel/ihg-account-page.js';
+import {ihgRecoveryPage} from '../src/hotel/providers/ihg/account-page.js';
+import {ihgHomeURL} from '../src/hotel/providers/ihg/account-page.js';
 
 async function fixture(html:string,run:(window:any,submit:HTMLInputElement)=>Promise<void>,url=ihgHomeURL){
  const dom=new JSDOM(html,{url}),window=dom.window,submit=window.document.querySelector('input[type="submit"]') as HTMLInputElement;

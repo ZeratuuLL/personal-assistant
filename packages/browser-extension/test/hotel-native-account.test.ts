@@ -3,19 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {createHash} from 'node:crypto';
-import {transformSync} from 'esbuild';
-import type {HiltonNativeApplication,HiltonNativeResult} from '../src/hotel/native-account.js';
+import { serializeHotelPage } from './fixtures/hotel-page.js';
+import type {HiltonNativeApplication,HiltonNativeResult} from '../src/hotel/providers/hilton/account-page.js';
 
 // Compile the source, then serialize each function into a fresh VM just as
 // executeScript does. Do not serialize a tsx-imported function: tsx may inject
 // lexical __name helpers that are unavailable in the destination world.
-const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/native-account.ts',import.meta.url),'utf8'),{
- loader:'ts',format:'cjs',target:'chrome120',keepNames:false,
-});
-const compiledContext=vm.createContext({module:{exports:{}},exports:{}});
-vm.runInContext(compiled.code,compiledContext);
-const configSource=vm.runInContext('module.exports.hiltonNativeConfig.toString()',compiledContext) as string;
-const accountSource=vm.runInContext('module.exports.hiltonNativeAccount.toString()',compiledContext) as string;
+const accountEntry=new URL('../src/hotel/providers/hilton/account-page.ts',import.meta.url);
+const configSource=serializeHotelPage(accountEntry,'hiltonNativeConfig');
+const accountSource=serializeHotelPage(accountEntry,'hiltonNativeAccount');
+assert.doesNotMatch(configSource,/__name|kernel\./);
+assert.doesNotMatch(accountSource,/__name|kernel\./);
 
 const origin='https://www.hilton.com';
 const endpoint=origin+'/graphql/customer?appName=dx_auth2_app&operationName=guest';

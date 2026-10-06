@@ -1,4 +1,4 @@
-import { ihgPricePhases,ihgRewardStatuses } from '../../../../browser-extension/src/hotel/ihg-price-protocol.js';
+import { ihgPricePhases,ihgRewardStatuses } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { hotelAccountStages } from '../../../../browser-extension/src/hotel/protocol.js';
 import { HotelError } from '../../errors.js';
 

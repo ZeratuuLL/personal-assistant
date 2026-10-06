@@ -5,10 +5,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {transformSync} from 'esbuild';
-import {validHiltonNativePriceInput,validHiltonNativePriceResult} from '../src/hotel/native-prices-types.js';
-import type {HiltonNativePriceInput,HiltonNativePriceResult} from '../src/hotel/native-prices-types.js';
+import {validHiltonNativePriceInput,validHiltonNativePriceResult} from '../src/hotel/providers/hilton/protocol.js';
+import type {HiltonNativePriceInput,HiltonNativePriceResult} from '../src/hotel/providers/hilton/protocol.js';
 
-const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/native-prices.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
+const compiled=transformSync(fs.readFileSync(new URL('../src/hotel/providers/hilton/search-page.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120',keepNames:false});
 const compiledContext=vm.createContext({module:{exports:{}},exports:{}});
 vm.runInContext(compiled.code,compiledContext);
 const serialized=vm.runInContext('module.exports.hiltonNativePrices.toString()',compiledContext) as string;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {marriottAccountProofAction,marriottAccountProofVersion,marriottAccountProofBudgetMs,marriottAccountProofCleanupMs,validMarriottAccountDocumentURL,validMarriottAccountProofRequest,validMarriottAccountProofCommand,validMarriottAccountProofResult,type MarriottAccountProofCommand,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../src/hotel/marriott-account-protocol.js';
+import {marriottAccountProofAction,marriottAccountProofVersion,marriottAccountProofBudgetMs,marriottAccountProofCleanupMs,validMarriottAccountDocumentURL,validMarriottAccountProofRequest,validMarriottAccountProofCommand,validMarriottAccountProofResult,type MarriottAccountProofCommand,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../src/hotel/providers/marriott/account-protocol.js';
 
 const salt='a'.repeat(64),digest='b'.repeat(64);
 const request:MarriottAccountProofRequest={source:'marriott',profile:'personal',action:marriottAccountProofAction,salt};

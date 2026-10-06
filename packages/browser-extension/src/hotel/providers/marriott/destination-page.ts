@@ -1,6 +1,6 @@
 import type { MarriottPublicSelection } from './protocol.js';
-import type { MarriottNativeSearchPageResult, MarriottNativeSelectionReason, MarriottNativeSelectionEvidence } from './destination-contract.js';
-import type { MarriottDestinationEvidence, MarriottDestinationDiagnostic, MarriottDestinationDiagnosticStage, MarriottDestinationDiagnosticReason } from './destination-contract.js';
+import type { MarriottNativeSearchPageResult, MarriottNativeSelectionReason, MarriottNativeSelectionEvidence } from './protocol.js';
+import type { MarriottDestinationEvidence, MarriottDestinationDiagnostic, MarriottDestinationDiagnosticStage, MarriottDestinationDiagnosticReason } from './protocol.js';
 // Serialized alone into the isolated world. Only ordinary DOM APIs are used;
 // these local guards intentionally do not depend on module scope.
 export function marriottDestinationPage(destination: string, pinnedHref: string, operationDeadline: number, mode: 'submit', optionLabel: string): Promise<MarriottNativeSearchPageResult>;
