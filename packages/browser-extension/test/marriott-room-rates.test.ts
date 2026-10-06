@@ -23,7 +23,7 @@ const header=(o:{taxId?:string;points?:boolean;taxes?:boolean}={})=>`<h1>${hotel
 const rooms=(first=card('Deluxe King'),second=card('Two Queens','<p>USD 999 total</p>'))=>`<h2>Select a Room and Rate</h2><ul>${first}${second}</ul>`;
 function page(body:string){
  const dom=new JSDOM(`<main>${body}</main>`,{url:href,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
- Object.defineProperty(w.document,'readyState',{get:()=>'complete'});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
+ Object.defineProperty(w.document,'readyState',{get:()=>'complete',configurable:true});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
  const fn=vm.runInContext('('+source+')',dom.getInternalVMContext());
  const call=async(mode:MarriottRoomRatesMode,o:{q?:typeof query;ms?:number}={})=>{const value=JSON.parse(JSON.stringify(await fn(href,o.q??query,hotel,mode,mode==='expand'?Date.now()+(o.ms??1200):0)));assert.ok(validMarriottRoomRatesPageResult(value,mode),JSON.stringify(value));return value;};
  const clicks:string[]=[];
@@ -32,6 +32,21 @@ function page(body:string){
  return {w,d:w.document,call,clicks,onExpand};
 }
 const cardOf=(b:Element)=>b.closest('.room-card')!;
+
+test('loading is retryable only for a read-only inspection of the same room URL',async()=>{
+ const p=page(header({taxes:false})+rooms());let state='interactive';
+ try{
+  Object.defineProperty(p.d,'readyState',{get:()=>state});p.onExpand(()=>{});
+  assert.deepEqual(await p.call('inspect'),{outcome:'document-loading'});
+  for(const mode of ['show-taxes','expand'] as const)assert.deepEqual(await p.call(mode),{outcome:'context-changed'});
+  assert.equal((p.d.getElementById('Showwithtaxesandfees') as HTMLInputElement).checked,false);assert.deepEqual(p.clicks,[]);
+  state='complete';assert.deepEqual(await p.call('inspect'),{outcome:'ready',taxes:false});
+  state='interactive';p.w.history.replaceState(null,'',href+'&changed=1');
+  assert.deepEqual(await p.call('inspect'),{outcome:'context-changed'});
+  assert.equal(validMarriottRoomRatesPageResult({outcome:'document-loading'},'expand'),false);
+  assert.equal(validMarriottRoomRatesPageResult({outcome:'document-loading',extra:true},'inspect'),false);
+ }finally{p.w.close();}
+});
 
 test('taxes are shown with one click only when unchecked; expand needs shown taxes and never clicks first',async()=>{
  const p=page(header({taxes:false})+rooms());

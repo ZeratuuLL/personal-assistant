@@ -163,6 +163,29 @@ function roomScript(o:{taxes?:boolean;sticky?:boolean;expand?:unknown;inspect?:u
   return o.expand??{outcome:'rows',change:'changed',room:'Deluxe King',rows,omitted:1};
  };
 }
+test('room step waits for document completion without repeating tax or expand actions',async()=>{
+ let pending=2;const ready=roomScript(),s=step({landing:[roomPin],room:(mode,deadline)=>mode==='inspect'&&pending-->0?{outcome:'document-loading'}:ready(mode,deadline)});
+ const out=await run(s);assert.equal(out.reason,'rates-unparsed');
+ assert.equal(s.calls.filter(c=>c==='room:show-taxes').length,1);
+ assert.equal(s.calls.filter(c=>c==='room:expand').length,1);
+ assert.equal(s.calls.filter(c=>c==='room:inspect').length,6);
+});
+test('a persistently loading room stays bounded and performs no actions',async()=>{
+ const s=step({landing:[roomPin],room:()=>({outcome:'document-loading'})}),started=Date.now();
+ const out=await run(s,started+1200);assert.equal(out.reason,'reader-pending');
+ assert.ok(Date.now()-started<2500);assert.ok(s.calls.includes('room:inspect'));
+ assert.ok(!s.calls.some(c=>c==='room:show-taxes'||c==='room:expand'));
+});
+test('a changed room context while loading stops instead of retrying it',async()=>{
+ let reads=0;const s=step({landing:[roomPin],room:()=>({outcome:++reads===1?'document-loading':'context-changed'})});
+ const out=await run(s);assert.equal(out.reason,'context-changed');assert.equal(reads,2);
+ assert.ok(!s.calls.some(c=>c==='room:show-taxes'||c==='room:expand'));
+});
+test('cancellation during room loading does not issue an action',async()=>{
+ const controller=new AbortController(),s=step({landing:[roomPin],room:()=>{controller.abort();return {outcome:'document-loading'};}});
+ await assert.rejects(run(s,Date.now()+5000,controller.signal));
+ assert.ok(!s.calls.some(c=>c==='room:show-taxes'||c==='room:expand'));
+});
 test('room step: verified header, one tax click, then one expand injection returns the selected card as unparsed evidence',async()=>{
  const before=Date.now(),s=step({landing:[roomPin],room:roomScript()}),part=await run(s);
  const stamp=part.room?.observedAt;assert.ok(Number.isSafeInteger(stamp)&&stamp!>=before&&stamp!<=Date.now(),'room read stamped after the expand injection, never in the future');

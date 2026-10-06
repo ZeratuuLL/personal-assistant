@@ -14,6 +14,8 @@ export interface MarriottRoomRatesQuery {
 // before it. It is capture evidence only: never proof that rates opened or of any quote.
 export type MarriottRoomCardChange = 'changed' | 'unchanged' | 'unstable';
 export type MarriottRoomRatesPageResult = {
+    outcome: 'document-loading';
+} | {
     outcome: 'ready';
     taxes: boolean;
 } | {
@@ -37,6 +39,8 @@ export function validMarriottRoomRatesPageResult(value: unknown, mode: MarriottR
     if (!value || typeof value !== 'object' || Array.isArray(value))
         return false;
     const v = value as Record<string, unknown>, keys = Object.keys(v).sort().join(',');
+    if (v.outcome === 'document-loading')
+        return mode === 'inspect' && keys === 'outcome';
     if (failures.includes(String(v.outcome)))
         return keys === 'outcome';
     if (mode === 'inspect')
@@ -230,6 +234,11 @@ export async function marriottRoomRatesPage(href: string, query: MarriottRoomRat
         return { tax, taxesShown: checkedOf.call(tax) === true, headings, roomButtons, labels, allowed, roomHeadings, rows, visible, publicContext, text };
     };
     try {
+        // Loading is a read-only observation, not a changed-context failure. The
+        // caller pins the document before and after each bounded inspection.
+        // Action modes still require complete readiness and never retry clicks.
+        if (mode === 'inspect' && location.href === href && ['loading', 'interactive'].includes(document.readyState))
+            return { outcome: 'document-loading' };
         if (!same() || typeof hotel !== 'string' || hotel.length === 0 || hotel.length > 256 || !query || !Number.isInteger(query.adults) || query.adults < 1 || query.adults > 8 || !['inspect', 'show-taxes', 'expand'].includes(mode))
             return fail('context-changed');
         const inDay = day(query.checkIn), outDay = day(query.checkOut);
