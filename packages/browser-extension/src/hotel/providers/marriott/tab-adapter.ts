@@ -64,13 +64,15 @@ export class MarriottTabAdapter {
             throw new HotelFlowError('site-changed');
         return this.openOwnedMarriott(href);
     }
-    async marriottDestinationDocument(id: number, expected?: {
-        documentId: string;
-        href: string;
-    }, stage: 'initial-pin' | 'pre-fill-pin' | 'final-pin' = 'initial-pin', observe?: (state: MarriottDestinationDocumentObservation) => void, sameUrl: (expected: string, current: string | undefined) => boolean = (expected, current) => expected === current, deadline?: number, readiness: 'interactive' | 'complete' = 'interactive'): Promise<{
-        documentId: string;
-        href: string;
-    } | null> {
+    async marriottDestinationDocument(id: number, expected?: HotelActivationPin, {
+        stage = 'initial-pin', observe, sameUrl = (expected, current) => expected === current, deadline, readiness = 'interactive',
+    }: {
+        stage?: 'initial-pin' | 'pre-fill-pin' | 'final-pin';
+        observe?: (state: MarriottDestinationDocumentObservation) => void;
+        sameUrl?: (expected: string, current: string | undefined) => boolean;
+        deadline?: number;
+        readiness?: 'interactive' | 'complete';
+    } = {}): Promise<HotelActivationPin | null> {
         const failure = (reason: MarriottDestinationDiagnosticReason, urlChange: MarriottPriceUrlChange | null = null) => {
             if (reason === 'document-unavailable' || reason === 'script-failed')
                 observe?.('tab-unavailable');
@@ -205,12 +207,12 @@ export class MarriottTabAdapter {
         this.check();
         if (!this.marriottTarget(id))
             throw new HotelFlowError('site-changed');
-        await this.marriottDestinationDocument(id, pin, 'pre-fill-pin');
+        await this.marriottDestinationDocument(id, pin, { stage: 'pre-fill-pin' });
         const reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottDestinationPage, args: [destination, pin.href, deadline, 'public-select'] }, Math.min(24000, deadline - Date.now()));
         this.check();
         if (reads.length !== 1 || reads[0]?.documentId !== pin.documentId || !validMarriottPublicSelection(reads[0].result))
             throw new HotelFlowError('site-changed');
-        await this.marriottDestinationDocument(id, pin, 'final-pin');
+        await this.marriottDestinationDocument(id, pin, { stage: 'final-pin' });
         return reads[0].result;
     }
     async marriottRequestedNavigation(id: number, pin: HotelActivationPin, label: string, q: MarriottPublicQuery, deadline: number): Promise<string> {
@@ -220,7 +222,7 @@ export class MarriottTabAdapter {
         const href = buildMarriottRequestedUrl(pin.href, label, q);
         if (!href)
             throw new HotelFlowError('site-changed');
-        await this.marriottDestinationDocument(id, pin, 'final-pin');
+        await this.marriottDestinationDocument(id, pin, { stage: 'final-pin' });
         if (Date.now() >= deadline)
             throw new HotelFlowError('timeout');
         await hotelBounded(this.api.tabs.update(id, { url: href }), Math.min(5000, deadline - Date.now()), this.signal);
@@ -233,7 +235,7 @@ export class MarriottTabAdapter {
         this.check();
         if (!this.marriottTarget(id) || !marriottRateLinkHref(href))
             throw new HotelFlowError('site-changed');
-        await this.marriottDestinationDocument(id, pin, 'final-pin', undefined, marriottPublicPriceUrlsEquivalent, deadline);
+        await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline });
         if (Date.now() >= deadline)
             throw new HotelFlowError('timeout');
         await hotelBounded(this.api.tabs.update(id, { url: href }), Math.min(5000, deadline - Date.now()), this.signal);
@@ -267,7 +269,7 @@ export class MarriottTabAdapter {
         this.check();
         if (!this.marriottTarget(id) || !matchesMarriottRequestedUrl(pin.href, label, q))
             throw new HotelFlowError('site-changed');
-        await this.marriottDestinationDocument(id, pin, 'final-pin', undefined, marriottPublicPriceUrlsEquivalent, deadline);
+        await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline });
         check(deadline);
         const initialSnapshotMs = 32000, finalSnapshotMs = 8000, minimumSnapshotMs = 4000, captureEnd = Math.min(Date.now() + 40000, deadline - 8500);
         const read = async (part: MarriottPriceExecutionPart, readEnd = captureEnd, freshNavigationStatus = part === 'initial-snapshot') => {
@@ -379,14 +381,14 @@ export class MarriottTabAdapter {
                     notify('pre-pin');
                     check(captureEnd);
                     for (let sample = 0; sample < 2; sample++) {
-                        await this.marriottDestinationDocument(id, pin, 'final-pin', undefined, marriottPublicPriceUrlsEquivalent, captureEnd);
+                        await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline: captureEnd });
                         check(captureEnd);
                     }
                     page = { ...await read('final-snapshot', captureEnd, true) as MarriottPublicPricePage, documentRead: 'replacement' };
                     if (!validMarriottPublicPricePage(page))
                         throw new HotelFlowError('site-changed');
                     notify('post-pin', null, projection(page));
-                    const final = verified(await this.marriottDestinationDocument(id, pin, 'final-pin', undefined, marriottPublicPriceUrlsEquivalent, captureEnd));
+                    const final = verified(await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline: captureEnd }));
                     check(captureEnd);
                     return { page, pin: final };
                 }
@@ -396,7 +398,7 @@ export class MarriottTabAdapter {
             }
         }
         notify('post-pin', null, projection(page));
-        const final = verified(await this.marriottDestinationDocument(id, pin, 'final-pin', undefined, marriottPublicPriceUrlsEquivalent, deadline));
+        const final = verified(await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline }));
         return { page, pin: final };
     }
     private async marriottInjectionObservation(id: number, pin: HotelActivationPin, label: string, q: MarriottPublicQuery, deadline: number, observeReplacement?: (pin: HotelActivationPin) => void): Promise<MarriottInjectionObservation> {

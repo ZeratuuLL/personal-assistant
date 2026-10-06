@@ -65,14 +65,14 @@ test('one hung direct document read is capped by the remaining eight-second obse
 
 test('direct-r2 hung read reports read-timeout and bounded duration, and late callbacks cannot overwrite it',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,late:((state:'document-loading')=>void)|undefined,reads=0;
- const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;late=observe;return new Promise(()=>{});}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
+ const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{reads++;late=observe;return new Promise(()=>{});}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  t.mock.timers.tick(8000);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');
  assert.deepEqual(observation,{lastState:'read-timeout'});late?.('document-loading');assert.equal(observation?.lastState,'read-timeout');assert.equal(reads,1);
 });
 
 test('direct settling preserves read/pause deadlines and honors a shorter global remainder',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,reads=0;
- const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;await new Promise(resolve=>setTimeout(resolve,40));observe?.('document-loading');return null;}},2,q,start+500,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
+ const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{reads++;await new Promise(resolve=>setTimeout(resolve,40));observe?.('document-loading');return null;}},2,q,start+500,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  for(const ms of [40,250,40,170]){t.mock.timers.tick(ms);await new Promise(resolve=>setImmediate(resolve));}
  await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,500);assert.equal(reads,2);assert.deepEqual(observation,{lastState:'document-loading'});
 });
@@ -80,14 +80,14 @@ test('direct settling preserves read/pause deadlines and honors a shorter global
 test('direct settling pause deadline retains its previous observation without claiming a read timeout',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,reads=0,shortTimers=0;
  const schedule=globalThis.setTimeout;t.mock.method(globalThis,'setTimeout',((callback:any,ms?:number,...args:any[])=>schedule(ms===50&&++shortTimers===1?()=>{}:callback,ms,...args)) as typeof setTimeout);
- const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;await Promise.resolve();t.mock.timers.tick(7950);observe?.('document-loading');return null;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
+ const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{reads++;await Promise.resolve();t.mock.timers.tick(7950);observe?.('document-loading');return null;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(49);await new Promise(resolve=>setImmediate(resolve));
  t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,8000);assert.equal(reads,1);assert.deepEqual(observation,{lastState:'document-loading'});
 });
 
 test('direct settling rejects a late wakeup without assigning a read-timeout cause or adding another read',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,reads=0;
- const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{reads++;observe?.('pending-navigation');return null;}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
+ const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{reads++;observe?.('pending-navigation');return null;}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  await new Promise(resolve=>setImmediate(resolve));t.mock.timers.tick(17112);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(reads,1);assert.deepEqual(observation,{lastState:'pending-navigation'});
 });
 
@@ -126,7 +126,7 @@ test('direct-r3 missing first or confirmation samples pause, and never bridge a 
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
  const href='https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({'destinationAddress.destination':q.destination,...marriottManagedValues(q)}),pin={href,documentId:'ready'};
  let reads=0,observation:MarriottDirectSettlingDiagnostic|undefined;
- const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{const value=[null,pin,null,pin,pin][reads++];if(!value)observe?.('document-loading');return value!;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});
+ const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{const value=[null,pin,null,pin,pin][reads++];if(!value)observe?.('document-loading');return value!;}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});
  await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,1);assert.equal(observation?.lastState,'document-loading');
  t.mock.timers.tick(250);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,3);assert.equal(observation?.lastState,'document-loading');
  t.mock.timers.tick(250);assert.deepEqual(await pending,pin);assert.equal(reads,5);assert.equal(Date.now()-start,500);assert.deepEqual(observation,{lastState:'awaiting-stability'});
@@ -148,7 +148,7 @@ test('direct-r3 confirmation read uses the remaining deadline and ignores its la
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
  const href='https://www.marriott.com/search/findHotels.mi?'+new URLSearchParams({'destinationAddress.destination':q.destination,...marriottManagedValues(q)}),pin={href,documentId:'ready'};
  let reads=0,observation:MarriottDirectSettlingDiagnostic|undefined,late:((state:'document-loading')=>void)|undefined;
- const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,_stage,observe)=>{if(++reads===1){await new Promise(resolve=>setTimeout(resolve,40));return pin;}late=observe;return new Promise(()=>{});}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
+ const start=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{if(++reads===1){await new Promise(resolve=>setTimeout(resolve,40));return pin;}late=observe;return new Promise(()=>{});}},2,q,start+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
  t.mock.timers.tick(40);await new Promise(resolve=>setImmediate(resolve));assert.equal(reads,2);
  t.mock.timers.tick(7959);await new Promise(resolve=>setImmediate(resolve));assert.equal(observation?.lastState,'awaiting-stability');
  t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-start,8000);assert.deepEqual(observation,{lastState:'read-timeout'});

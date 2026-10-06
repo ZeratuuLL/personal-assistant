@@ -45,7 +45,7 @@ function fixture() {
 test('serialized Marriott document readiness keeps interactive forms usable but waits for complete rooms', async () => {
     const f = fixture();
     assert.deepEqual(await f.adapter.marriottDestinationDocument(7, pin), pin);
-    assert.equal(await f.adapter.marriottDestinationDocument(7, pin, 'final-pin', undefined, undefined, undefined, 'complete'), null);
+    assert.equal(await f.adapter.marriottDestinationDocument(7, pin, { stage: 'final-pin', readiness: 'complete' }), null);
     f.complete();
     assert.deepEqual(await waitForMarriottRoomDocument(f.adapter, 7, pin, Date.now() + 1000, f.controller.signal), pin);
 });

@@ -107,7 +107,7 @@ function step(options:{read?:any;navigate?:Error;landing?:(HotelActivationPin|nu
   return [{documentId:cash.documentId,result:options.read??{outcome:'found',href:rateHref}}];
  }}};
  const tabs:any={
-  marriottDestinationDocument:async(_id:number,expected?:HotelActivationPin,_stage?:string,_observe?:unknown,sameUrl:(a:string,b:string)=>boolean=(a,b)=>a===b)=>{
+  marriottDestinationDocument:async(_id:number,expected?:HotelActivationPin,{sameUrl=(a:string,b:string)=>a===b}={})=>{
    if(!navigated){if(expected&&(expected.documentId!==cash.documentId||!sameUrl(expected.href,cash.href)))throw new HotelFlowError('site-changed');return cash;}
    const next=landing.length>1?landing.shift()!:landing[0]!;if(next instanceof Error)throw next;return next;
   },
@@ -224,12 +224,12 @@ test('room step stops with a finite reason and never repeats an action',async()=
  // A room pin that no longer matches the settled landing stops before any page read.
  const moved=step({landing:[roomPin],room:roomScript({taxes:true})});
  const pinned=moved.tabs.marriottDestinationDocument;let pins=0;
- moved.tabs.marriottDestinationDocument=async(...args:any[])=>{const pin=await pinned(...args);return args[2]==='final-pin'&&args[1]?.documentId==='room-doc'&&++pins>2?{...pin,href:landingHref+'&changed=1'}:pin;};
+ moved.tabs.marriottDestinationDocument=async(...args:any[])=>{const pin=await pinned(...args);return args[2]?.stage==='final-pin'&&args[1]?.documentId==='room-doc'&&++pins>2?{...pin,href:landingHref+'&changed=1'}:pin;};
  const movedPart=await run(moved);assert.equal(movedPart.reason,'context-changed');assert.ok(validMarriottRatesPart(movedPart));assert.equal(moved.calls.includes('room:expand'),false);
  // The pin is checked again after the awaited expand injection: a moved page discards the card text.
  const after=step({landing:[roomPin],room:roomScript({taxes:true})});
  const original=after.tabs.marriottDestinationDocument;
- after.tabs.marriottDestinationDocument=async(...args:any[])=>{const pin=await original(...args);return args[2]==='final-pin'&&args[1]?.documentId==='room-doc'&&after.calls.includes('room:expand')?{...pin,documentId:'other-doc'}:pin;};
+ after.tabs.marriottDestinationDocument=async(...args:any[])=>{const pin=await original(...args);return args[2]?.stage==='final-pin'&&args[1]?.documentId==='room-doc'&&after.calls.includes('room:expand')?{...pin,documentId:'other-doc'}:pin;};
  const afterPart=await run(after);assert.equal(afterPart.reason,'context-changed');assert.equal(Object.hasOwn(afterPart,'room'),false);assert.equal(after.calls.filter(c=>c==='room:expand').length,1);
 });
 test('protocol: room evidence rides on rates-unparsed (changed) or expand-unverified (unchanged/unstable) only and is closed',()=>{
@@ -282,4 +282,23 @@ test('protocol: rates ride on either action without points, need ready cash, and
  assert.equal(validMarriottRatesPart({status:'unverified',reason:'reader-pending',landing:{pathClass:'availability-calendar'}}),true);
  assert.deepEqual([rateHref,landingHref,'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/overview/',cashHref,'https://www.marriott.com/search/default.mi','https://www.marriott.com/sign-in.mi','https://www.marriott.com/x','not a url'].map(marriottRateLandingPath),['availability-calendar','reservation','property','search-results','search','sign-in','other','other']);
  assert.ok(marriottPublicPriceUrlsEquivalent(cashHref,cashHref));
+});
+
+test('room stability resets after a loading read and never combines matching payloads across documents', async () => {
+ const ready=roomScript({taxes:true});let inspections=0;
+ const s=step({landing:[roomPin],room:(mode,deadline)=>mode==='inspect'&&++inspections===2?{outcome:'document-loading'}:ready(mode,deadline)});
+ assert.equal((await run(s)).reason,'rates-unparsed');
+ assert.equal(inspections,4);assert.equal(s.calls.filter(call=>call==='room:expand').length,1);
+ for(const change of ['reply','after'] as const){
+  const changed=step({landing:[roomPin],room:roomScript({taxes:true})});
+  if(change==='reply'){
+   const execute=changed.api.scripting.executeScript;
+   changed.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);return options.func===marriottRoomRatesPage?rows.map((row:any)=>({...row,documentId:'other-room'})):rows;};
+  }else{
+   const pin=changed.tabs.marriottDestinationDocument;
+   changed.tabs.marriottDestinationDocument=async(...args:any[])=>{const value=await pin(...args);return args[1]?.documentId===roomPin.documentId&&changed.calls.includes('room:inspect')?{...value,documentId:'other-room'}:value;};
+  }
+  assert.equal((await run(changed)).reason,'context-changed');
+  assert.deepEqual(changed.calls.filter(call=>call.startsWith('room:')),['room:inspect']);
+ }
 });

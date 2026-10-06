@@ -465,7 +465,7 @@ test('flow: points waits for complete on the authorized new document without rep
  let waits = 0;
  f.tabs.marriottDestinationDocument = async (...args: any[]) => {
   if (args[1]) {
-   assert.equal(args[6], 'complete');
+   assert.equal(args[2].readiness, 'complete');
    if (args[1].documentId === submittedDoc.documentId && waits++ < 2) return null;
   }
   return pin(...args);
@@ -474,4 +474,27 @@ test('flow: points waits for complete on the authorized new document without rep
  assert.equal(out.reason, 'points-unparsed');
  assert.ok(waits >= 3);
  for (const action of ['open-search', 'select-points', 'submit-points', 'read']) assert.equal(count(f.calls, action), 1);
+});
+
+test('flow: interrupted checked-state confirmation resets before the single points submit', async () => {
+ let checkedReads=0;
+ const f=flow({page:(pin,mode,state)=>mode==='inspect'&&state.checked&&!state.submitted&&++checkedReads===2?{outcome:'ready',points:false,form:true}:sitePage(pin,mode,state)});
+ assert.equal((await f.run()).reason,'points-unparsed');
+ assert.equal(checkedReads,4);
+ for(const action of ['open-search','select-points','submit-points','read'])assert.equal(count(f.calls,action),1);
+});
+
+test('flow: matching inspection payload on a changed document cannot authorize points actions', async () => {
+ for(const change of ['reply','after'] as const){
+  const f=flow();
+  if(change==='reply'){
+   const execute=f.api.scripting.executeScript;
+   f.api.scripting.executeScript=async(options:any)=>(await execute(options)).map((row:any)=>({...row,documentId:'other-room'}));
+  }else{
+   const pin=f.tabs.marriottDestinationDocument;
+   f.tabs.marriottDestinationDocument=async(...args:any[])=>{const value=await pin(...args);return args[1]&&count(f.calls,'inspect')?{...value,documentId:'other-room'}:value;};
+  }
+  assert.equal((await f.run()).reason,'context-changed');
+  assert.deepEqual(f.calls,['inspect@room-doc']);
+ }
 });

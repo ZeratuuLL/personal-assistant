@@ -1,4 +1,4 @@
-import { HotelFlowError, hotelBounded, hotelPause, type HotelActivationPin, type HotelBrowserApi, MarriottDestinationFlowError } from '../../runtime.js';
+import { HotelFlowError, hotelBounded, hotelPause, type HotelActivationPin, type HotelBrowserApi, type HotelScript, MarriottDestinationFlowError } from '../../runtime.js';
 import { MarriottTabAdapter } from './tab-adapter.js';
 import { marriottRoomExpandMs, marriottRoomRatesPage, validMarriottRoomRatesPageResult, type MarriottRoomRatesMode, type MarriottRoomRatesPageResult, type MarriottRoomRatesQuery } from './room-rates-page.js';
 import { type MarriottRatesPart, type MarriottRoomEvidence, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, marriottRateLandingPath, unverifiedMarriottRates } from './protocol.js';
@@ -13,6 +13,38 @@ export type MarriottRoomStep = {
     reason: 'rates-unparsed' | 'expand-unverified';
     room: MarriottRoomEvidence;
 };
+// These mechanics are shared only by exact room-document operations. Public cash
+// capture keeps its different replacement/readiness policy in the tab adapter.
+async function runPinnedRoomPage<T>({ tabs, api, id, pin, end, signal, budget }: {
+    tabs: MarriottTabAdapter; api: HotelBrowserApi; id: number; pin: HotelActivationPin; end: number; signal: AbortSignal; budget: number;
+}, script: Pick<HotelScript<T>, 'func' | 'args'>, valid: (value: unknown) => value is T): Promise<T | { outcome: 'context-changed' }> {
+    const pinned = async () => {
+        const current = await waitForMarriottRoomDocument(tabs, id, pin, end, signal);
+        return current.documentId === pin.documentId && current.href === pin.href;
+    };
+    if (!await pinned()) return { outcome: 'context-changed' };
+    budget = Math.min(budget, end - Date.now());
+    if (budget <= 0) throw new HotelFlowError('timeout');
+    const rows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', ...script }), budget, signal);
+    const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : undefined;
+    if (row?.documentId !== pin.documentId || !valid(row.result)) return { outcome: 'context-changed' };
+    return await pinned() ? row.result : { outcome: 'context-changed' };
+}
+// Read-only inspections: null resets stability; terminal values retain each
+// caller's failure policy. Actions are issued explicitly outside this loop.
+async function stableRoomRead<T>(until: number, signal: AbortSignal, read: () => Promise<T>, key: (value: T) => string | null, stop: (value: T) => boolean): Promise<{ last: T | null; stable: boolean }> {
+    let previous: string | null = null, last: T | null = null;
+    while (Date.now() < until) {
+        last = await read();
+        if (stop(last)) return { last, stable: false };
+        const current = key(last);
+        if (current !== null && current === previous) return { last, stable: true };
+        previous = current;
+        if (Date.now() + 250 >= until) break;
+        await hotelPause(250, signal);
+    }
+    return { last, stable: false };
+}
 // On the settled public room page `landing`: verify the hotel, dates and occupancy (two
 // identical reads), show taxes and fees with at most one click, then one `expand`
 // injection that clicks the first public room's "View Rates" once and observes the room
@@ -24,37 +56,16 @@ export async function performMarriottRoomRates(tabs: MarriottTabAdapter, api: Ho
     const named: Record<string, StopReason> = { 'header-mismatch': 'header-mismatch', 'controls-unverified': 'controls-unverified', 'points-mode-active': 'points-mode-active', 'room-missing': 'room-missing', 'room-replaced': 'room-replaced', 'context-changed': 'context-changed', 'taxes-hidden': 'tax-toggle-unverified' };
     const failure = (outcome: string, fallback: StopReason) => stop(named[outcome] ?? fallback);
     let stage: 'ready' | 'taxes' | 'expand' = 'ready';
-    const pinned = async () => { const now = await waitForMarriottRoomDocument(tabs, id, landing, end, signal); return now?.documentId === landing.documentId && now.href === landing.href; };
-    const run = async (mode: MarriottRoomRatesMode, budget: number, deadline = 0): Promise<MarriottRoomRatesPageResult> => {
-        if (!await pinned())
-            return { outcome: 'context-changed' };
-        budget = Math.min(budget, end - Date.now());
-        if (budget <= 0)
-            throw new HotelFlowError('timeout');
-        const rows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [landing.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottRoomRatesPage, args: [landing.href, query, hotel, mode, deadline] }), budget, signal);
-        const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : undefined, value: unknown = row?.result;
-        if (row?.documentId !== landing.documentId || !validMarriottRoomRatesPageResult(value, mode))
-            return { outcome: 'context-changed' };
-        // The awaited injection's document must still be the pinned one before any output counts.
-        return await pinned() ? value : { outcome: 'context-changed' };
-    };
-    // Read-only readiness: two identical `inspect` results 250ms apart inside a fixed budget.
+    const run = (mode: MarriottRoomRatesMode, budget: number, deadline = 0): Promise<MarriottRoomRatesPageResult> =>
+        runPinnedRoomPage({ tabs, api, id, pin: landing, end, signal, budget },
+            { func: marriottRoomRatesPage, args: [landing.href, query, hotel, mode, deadline] },
+            (value): value is MarriottRoomRatesPageResult => validMarriottRoomRatesPageResult(value, mode));
     const settled = async (ms: number, accept: (taxes: boolean) => boolean): Promise<MarriottRoomRatesPageResult | null> => {
-        const until = Math.min(end, Date.now() + ms);
-        let previous: string | null = null, last: MarriottRoomRatesPageResult | null = null;
-        while (Date.now() < until) {
-            last = await run('inspect', Math.min(2500, end - Date.now()));
-            if (last.outcome === 'context-changed')
-                return last;
-            const key = last.outcome === 'ready' && accept(last.taxes) ? JSON.stringify(last) : null;
-            if (key !== null && key === previous)
-                return last;
-            previous = key;
-            if (Date.now() + 250 >= until)
-                break;
-            await hotelPause(250, signal);
-        }
-        return last?.outcome === 'ready' ? null : last;
+        const { last, stable } = await stableRoomRead(Math.min(end, Date.now() + ms), signal,
+            () => run('inspect', Math.min(2500, end - Date.now())),
+            value => value.outcome === 'ready' && accept(value.taxes) ? JSON.stringify(value) : null,
+            value => value.outcome === 'context-changed');
+        return stable || last?.outcome !== 'ready' ? last : null;
     };
     try {
         const ready = await settled(4000, () => true);
@@ -105,7 +116,7 @@ export async function waitForMarriottRoomDocument(tabs: Pick<MarriottTabAdapter,
     // Readiness consumes the existing operation budget, with its own short cap.
     const deadline = Math.min(end, Date.now() + 4000);
     while (Date.now() < deadline) {
-        const current = await tabs.marriottDestinationDocument(id, pin, 'final-pin', undefined, undefined, deadline, 'complete');
+        const current = await tabs.marriottDestinationDocument(id, pin, { stage: 'final-pin', deadline, readiness: 'complete' });
         if (current)
             return current;
         const remaining = deadline - Date.now();
@@ -135,49 +146,19 @@ export async function performMarriottRoomPoints(tabs: MarriottTabAdapter, api: H
     const stop = unverifiedMarriottRoomPoints;
     const named: Record<string, MarriottRoomPointsPart['reason']> = { 'header-mismatch': 'header-mismatch', 'points-control-unverified': 'points-control-unverified', 'points-mode-active': 'points-mode-unverified', 'points-mode-unverified': 'points-mode-unverified', 'room-missing': 'room-missing', 'room-replaced': 'room-replaced', 'context-changed': 'context-changed' };
     const failure = (outcome: string, fallback: MarriottRoomPointsPart['reason']) => stop(named[outcome] ?? fallback);
-    const exact = (a: HotelActivationPin | null, b: HotelActivationPin) => a?.documentId === b.documentId && a.href === b.href;
-    const pinned = async (pin: HotelActivationPin) => exact(await waitForMarriottRoomDocument(tabs, id, pin, end, signal), pin);
-    // Every injection is pinned to its exact document and address before and after it runs.
-    const run = async (pin: HotelActivationPin, mode: MarriottRoomPointsMode, budget: number, deadline = 0): Promise<MarriottRoomPointsPageResult> => {
-        if (!await pinned(pin))
-            return { outcome: 'context-changed' };
-        budget = Math.min(budget, end - Date.now());
-        if (budget <= 0)
-            throw new HotelFlowError('timeout');
-        const rows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottRoomPointsPage, args: [pin.href, query, hotel, mode, cash.name, cash.rows, deadline] }), budget, signal);
-        const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : undefined, value: unknown = row?.result;
-        if (row?.documentId !== pin.documentId || !validMarriottRoomPointsPageResult(value, mode))
-            return { outcome: 'context-changed' };
-        return await pinned(pin) ? value : { outcome: 'context-changed' };
-    };
+    const run = (pin: HotelActivationPin, mode: MarriottRoomPointsMode, budget: number, deadline = 0): Promise<MarriottRoomPointsPageResult> =>
+        runPinnedRoomPage({ tabs, api, id, pin, end, signal, budget },
+            { func: marriottRoomPointsPage, args: [pin.href, query, hotel, mode, cash.name, cash.rows, deadline] },
+            (value): value is MarriottRoomPointsPageResult => validMarriottRoomPointsPageResult(value, mode));
     const budget = () => Math.min(2500, end - Date.now());
     let stage: 'ready' | 'edit' | 'form' | 'select' | 'confirm' | 'submit' | 'mode' | 'read' = 'ready';
-    // Two identical read-only inspections of the original room page with the wanted box state
-    // (and, when `form` is set, the search form's one submit control too).
     const confirmed = async (points: boolean, form = false): Promise<MarriottRoomPointsPageResult | null> => {
-        let previous: string | null = null;
-        for (const until = Math.min(end, Date.now() + 4000); Date.now() < until;) {
-            const now = await run(landing, 'inspect', budget());
-            if (now.outcome !== 'ready')
-                return now;
-            if (now.points !== points) {
-                previous = null;
-                if (!points)
-                    return now;
-            }
-            else if (form && !now.form)
-                previous = null;
-            else {
-                const key = JSON.stringify(now);
-                if (key === previous)
-                    return now;
-                previous = key;
-            }
-            if (Date.now() + 250 >= until)
-                break;
-            await hotelPause(250, signal);
-        }
-        return null;
+        const terminal = (value: MarriottRoomPointsPageResult) => value.outcome !== 'ready' || !points && value.points;
+        const { last, stable } = await stableRoomRead(Math.min(end, Date.now() + 4000), signal,
+            () => run(landing, 'inspect', budget()),
+            value => value.outcome === 'ready' && value.points === points && (!form || value.form) ? JSON.stringify(value) : null,
+            terminal);
+        return stable || last && terminal(last) ? last : null;
     };
     try {
         // 1. The verified cash room page, still in cash mode.
@@ -250,7 +231,7 @@ export async function performMarriottRoomPoints(tabs: MarriottTabAdapter, api: H
         while (Date.now() < settleEnd) {
             let doc: HotelActivationPin | null = null;
             try {
-                doc = await tabs.marriottDestinationDocument(id, undefined, 'initial-pin', undefined, undefined, settleEnd);
+                doc = await tabs.marriottDestinationDocument(id, undefined, { deadline: settleEnd });
             }
             catch (error) {
                 if (signal.aborted)
@@ -371,7 +352,7 @@ export async function performMarriottRateLanding(tabs: MarriottTabAdapter, api: 
     };
     const timeout = (error: unknown) => error instanceof HotelFlowError && error.reason === 'timeout';
     try {
-        await tabs.marriottDestinationDocument(id, cash, 'final-pin', undefined, marriottPublicPriceUrlsEquivalent, end);
+        await tabs.marriottDestinationDocument(id, cash, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline: end });
         let href: string;
         try {
             const budget = Math.min(3000, end - Date.now());
@@ -405,7 +386,7 @@ export async function performMarriottRateLanding(tabs: MarriottTabAdapter, api: 
         while (Date.now() < settleEnd) {
             let doc: HotelActivationPin | null = null;
             try {
-                doc = await tabs.marriottDestinationDocument(id, undefined, 'initial-pin', undefined, undefined, settleEnd);
+                doc = await tabs.marriottDestinationDocument(id, undefined, { deadline: settleEnd });
             }
             catch (error) {
                 quiet(error);

@@ -60,10 +60,10 @@ export async function settleMarriottDirectResult(tabs: MarriottSettlingTabs, id:
                 throw new HotelFlowError('timeout');
             let reading = true, current: HotelActivationPin | null;
             try {
-                current = await hotelBounded(tabs.marriottDestinationDocument(id, undefined, 'initial-pin', state => {
+                current = await hotelBounded(tabs.marriottDestinationDocument(id, undefined, { observe: state => {
                     if (reading)
                         observation.lastState = state;
-                }), until - Date.now(), signal);
+                } }), until - Date.now(), signal);
             }
             catch (error) {
                 if (error instanceof HotelFlowError && error.reason === 'timeout')
@@ -206,7 +206,7 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
             else {
                 const label = selected.optionLabel;
                 enter('pre-submit-pin');
-                await tabs.marriottDestinationDocument(id, original, 'final-pin');
+                await tabs.marriottDestinationDocument(id, original, { stage: 'final-pin' });
                 if (Date.now() >= deadline)
                     throw new HotelFlowError('timeout');
                 enter('submit-execution');
