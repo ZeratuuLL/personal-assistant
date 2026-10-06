@@ -1,12 +1,12 @@
-import { createHash,randomBytes } from 'node:crypto';
+import {readIhgOrdinaryRoute,readBinding,readBoundIhgOrdinaryConnection,hasIhgRecoverySuppression,ihgRecoverySuppressed,suppressIhgRecovery,clearIhgRecoverySuppression,writeIhgRoute,writeIhgBinding,fingerprint,type Binding,type Route,type IhgOrdinaryContext} from './state.js';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { validProof,type AccountProof } from '../../../../browser-extension/src/account-protocol.js';
+import { type AccountProof } from '../../../../browser-extension/src/account-protocol.js';
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
 import { resultMatchesRequest,type HotelAccountRequest,type HotelProgress } from '../../../../browser-extension/src/hotel/protocol.js';
-import { privateRead,type Connection } from '../../../../browser-extension/src/install.js';
-import { exactKeys } from '../../../../browser-extension/src/protocol.js';
+import { privateRead } from '../../../../browser-extension/src/install.js';
 import { validAccountBinding } from '../../../../flight-harness/src/account-binding.js';
 import { hotelBrowserError,readHotelConnection } from '../../browser-connection.js';
 import { credentialStoreUnavailable } from '../../credentials.js';
@@ -15,57 +15,9 @@ import { recoverHotel } from '../../recovery.js';
 import { Sessions,validate } from '../../session.js';
 import { IhgRetrievalError } from './errors.js';
 
-export const ihgOrdinaryRouteName='.ihg-ordinary-route.json',ihgOrdinaryAccountName='.ihg-ordinary-account.json';
-export const ihgRecoverySuppressionName='.ihg-recovery-suppression.json';
-interface Route {version:1;source:'ihg';profile:string;transport:{source:'hilton';profile:string};connectionDigest:string}
-interface Binding extends AccountProof {version:1;source:'ihg';profile:string;connectionDigest:string;installationId:string;establishedAt:number}
-interface IhgRecoverySuppression {version:1;source:'ihg';profile:string;connectionDigest:string;installationId:string;bindingFingerprint:string;reason:'password-effect-unknown';createdAt:number}
 const hex=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const invalid=():never=>{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');};
-const fingerprint=(connection:Connection)=>createHash('sha256').update(JSON.stringify([connection.extensionId,connection.port,connection.token])).digest('hex');
-function writePrivate(file:string,value:unknown):void {
- if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())invalid();
- const temporary=file+'.'+randomBytes(12).toString('hex');
- try{fs.writeFileSync(temporary,JSON.stringify(value)+'\n',{flag:'wx',mode:0o600});fs.renameSync(temporary,file);}
- finally{fs.rmSync(temporary,{force:true});}
-}
-export function readIhgOrdinaryRoute(profile:string,sessions=new Sessions()):Route {
- validate('ihg',profile);const file=path.join(sessions.directory('ihg',profile),ihgOrdinaryRouteName);
- if(!fs.lstatSync(file,{throwIfNoEntry:false}))throw new HotelError('IHG_ORDINARY_ROUTE_REQUIRED');
- try{
-  const value:unknown=JSON.parse(privateRead(file,4096));
-  if(!exactKeys(value,['version','source','profile','transport','connectionDigest'])||value.version!==1||value.source!=='ihg'||value.profile!==profile||!hex(value.connectionDigest)||!exactKeys(value.transport,['source','profile'])||value.transport.source!=='hilton'||typeof value.transport.profile!=='string')return invalid();
-  validate('hilton',value.transport.profile);return value as unknown as Route;
- }catch(error){if(error instanceof HotelError)throw error;return invalid();}
-}
-function readBinding(directory:string,profile:string):Binding|undefined {
- const file=path.join(directory,ihgOrdinaryAccountName);if(!fs.lstatSync(file,{throwIfNoEntry:false}))return;
- try{
-  const value:unknown=JSON.parse(privateRead(file,4096));
-  if(!exactKeys(value,['version','source','profile','connectionDigest','installationId','establishedAt','salt','identityDigest'])||value.version!==1||value.source!=='ihg'||value.profile!==profile||!hex(value.connectionDigest)||!hex(value.installationId)||!Number.isSafeInteger(value.establishedAt)||Number(value.establishedAt)<=0||!validProof({salt:value.salt,identityDigest:value.identityDigest}))return invalid();
-  return value as unknown as Binding;
- }catch{return invalid();}
-}
-const bindingFingerprint=(binding:Binding)=>createHash('sha256').update(binding.salt+'\0'+binding.identityDigest).digest('hex');
-function suppressionFile(directory:string):string{return path.join(directory,ihgRecoverySuppressionName);}
-export function hasIhgRecoverySuppression(directory:string):boolean{return !!fs.lstatSync(suppressionFile(directory),{throwIfNoEntry:false});}
-export function ihgRecoverySuppressed(directory:string,binding:Binding):boolean {
- const file=suppressionFile(directory);if(!fs.lstatSync(file,{throwIfNoEntry:false}))return false;
- try{
-  const value:unknown=JSON.parse(privateRead(file,4096));
-  if(!exactKeys(value,['version','source','profile','connectionDigest','installationId','bindingFingerprint','reason','createdAt'])||value.version!==1||value.source!=='ihg'||value.profile!==binding.profile||value.connectionDigest!==binding.connectionDigest||value.installationId!==binding.installationId||value.bindingFingerprint!==bindingFingerprint(binding)||value.reason!=='password-effect-unknown'||!Number.isSafeInteger(value.createdAt)||Number(value.createdAt)<=0)invalid();
-  return true;
- }catch(error){if(error instanceof HotelError)throw error;return invalid();}
-}
-export function suppressIhgRecovery(directory:string,binding:Binding):void {
- const value:IhgRecoverySuppression={version:1,source:'ihg',profile:binding.profile,connectionDigest:binding.connectionDigest,installationId:binding.installationId,bindingFingerprint:bindingFingerprint(binding),reason:'password-effect-unknown',createdAt:Date.now()};
- writePrivate(suppressionFile(directory),value);
-}
-export function clearIhgRecoverySuppression(directory:string,binding:Binding):boolean {
- const file=suppressionFile(directory);if(!fs.lstatSync(file,{throwIfNoEntry:false}))return false;
- if(!ihgRecoverySuppressed(directory,binding))return false;
- try{fs.unlinkSync(file);return true;}catch{return invalid();}
-}
+
 // The old file supplies an expected identity only. No browser path is opened or
 // copied, and its saved session is never treated as current authentication.
 function readLegacyExpectation(directory:string,profile:string):AccountProof|undefined {
@@ -76,15 +28,6 @@ function readLegacyExpectation(directory:string,profile:string):AccountProof|und
   return {salt:value.salt,identityDigest:value.identityDigest};
  }catch{return invalid();}
 }
-// Read a previously verified ordinary binding for fixed searches/diagnostics.
-// This is connection provenance, never a claim that the current session is live.
-export function readBoundIhgOrdinaryConnection(profile:string,sessions=new Sessions()) {
- const route=readIhgOrdinaryRoute(profile,sessions),binding=readBinding(sessions.directory('ihg',profile),profile);
- if(!binding)throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
- const connection=readHotelConnection(sessions.directory('hilton',route.transport.profile),'hilton',route.transport.profile);
- if(fingerprint(connection)!==route.connectionDigest||binding.connectionDigest!==route.connectionDigest)throw new HotelError('PROFILE_MISMATCH');
- return {route,connection,binding};
-}
 export async function setupIhgOrdinaryRoute(profile:string,transportSource:string|undefined,transportProfile:string|undefined,sessions=new Sessions()):Promise<string>{
  validate('ihg',profile);validate(transportSource,transportProfile);
  if(transportSource!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');
@@ -94,7 +37,7 @@ export async function setupIhgOrdinaryRoute(profile:string,transportSource:strin
    const connectionDigest=fingerprint(connection),binding=readBinding(directory,profile);
    if(binding&&binding.connectionDigest!==connectionDigest)throw new HotelError('PROFILE_MISMATCH');
    const route:Route={version:1,source:'ihg',profile,transport:{source:'hilton',profile:transportProfile},connectionDigest};
-   writePrivate(path.join(directory,ihgOrdinaryRouteName),route);
+   writeIhgRoute(directory,route);
    return `IHG ${profile} uses the Hotels extension already installed for ${transportSource}/${transportProfile}. Allow www.ihg.com in the extension, then run hotel auth attach --source ihg --profile ${profile}. The account is verified live before attachment; no browser profile is copied.`;
   });
  });}catch(error){throw hotelBrowserError(error);}
@@ -114,7 +57,6 @@ export async function retainIhgRecoverySuppression(profile:string,sessions=new S
   suppressIhgRecovery(directory,binding);
  }));
 }
-export type IhgOrdinaryContext=ReturnType<typeof readBoundIhgOrdinaryConnection>;
 export function assertIhgOrdinaryContext(profile:string,expected:IhgOrdinaryContext,sessions=new Sessions()):void {
  try{if(!isDeepStrictEqual(readBoundIhgOrdinaryConnection(profile,sessions),expected))throw new HotelError('PROFILE_MISMATCH');}
  catch{throw new HotelError('PROFILE_MISMATCH');}
@@ -157,7 +99,7 @@ export async function connectIhgOrdinaryBrowser(profile:string,action:'attach'|'
   // makes an older unknown-password-effect marker stale. Clear it only after
   // browser cleanup and every connection/binding continuity check succeeds.
   if(binding&&next&&hasIhgRecoverySuppression(directory))clearIhgRecoverySuppression(directory,binding);
-  if(next&&(!binding||action==='attach'&&next.installationId!==binding.installationId))writePrivate(path.join(directory,ihgOrdinaryAccountName),next);
+  if(next&&(!binding||action==='attach'&&next.installationId!==binding.installationId))writeIhgBinding(directory,next);
  }));}catch(error){throw hotelBrowserError(error);}
  finally{if(!options.signal){process.removeListener('SIGINT',interrupt);process.removeListener('SIGTERM',interrupt);}}
 }

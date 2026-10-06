@@ -4,7 +4,7 @@ import path from 'node:path';
 import test,{ type TestContext } from 'node:test';
 import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
 import { emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
-import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import { marriottState } from '../src/providers/marriott/state.js';
 import { HotelError } from '../src/errors.js';
 import { connectMarriottAccount,retainMarriottRecoverySuppression } from '../src/providers/marriott/account.js';
 import { establishMarriottAccountBinding,hasMarriottRecoverySuppression,marriottAccountBindingName,readMarriottAccountBinding } from '../src/providers/marriott/state.js';
@@ -44,9 +44,9 @@ for(const scenario of ['unavailable','access-denied','network-error','cleanup-fa
  await denied(connectMarriottAccount(profile,'setup',{sessions:f.sessions,hostFactory:f.hostFactory,credentials:forbidden,recover:forbidden}),code[scenario]);assert.equal(f.events.at(-1),'close');
 });
 for(const bound of [false,true])test(`Marriott ${bound?'bound':'bootstrap'} suppression prevents credential access`,async t=>{
- const f=await configured(t,bound),directory=f.sessions.directory('marriott',profile),state=marriottWorkerStateAccess.read(directory,profile);marriottWorkerStateAccess.suppress(directory,state,proof.salt);
+ const f=await configured(t,bound),directory=f.sessions.directory('marriott',profile),state=marriottState.read(directory,profile);marriottState.suppress(directory,state,proof.salt);
  f.host.marriottAccountProof=async request=>emptyMarriottAccountProof(request,'signed-out');const forbidden=async()=>{assert.fail('Suppression must stop credentials');};
- await denied(connectMarriottAccount(profile,'setup',{sessions:f.sessions,hostFactory:f.hostFactory,credentials:forbidden,recover:forbidden}),'CREDENTIAL_RECOVERY_SUPPRESSED');assert.equal(marriottWorkerStateAccess.suppressed(directory,state),true);
+ await denied(connectMarriottAccount(profile,'setup',{sessions:f.sessions,hostFactory:f.hostFactory,credentials:forbidden,recover:forbidden}),'CREDENTIAL_RECOVERY_SUPPRESSED');assert.equal(marriottState.suppressed(directory,state),true);
 });
 for(const scenario of ['cancel-close','cancel-status','cancel-enroll','connection-close','connection-status','connection-recover','binding-recover'] as const)test(`Marriott ${scenario} prevents unsafe continuation`,async t=>{
  const f=await configured(t,true),controller=new AbortController();let recoveries=0,proofs=0;
@@ -90,7 +90,7 @@ for(const bound of [false,true])test(`Marriott retains suppression under both lo
  await f.sessions.locked('hilton','transport',async()=>{await denied(retainMarriottRecoverySuppression(profile,f.sessions),'PROFILE_BUSY');});
  assert.equal(hasMarriottRecoverySuppression(profile,f.sessions),false);
  await retainMarriottRecoverySuppression(profile,f.sessions);
- const state=marriottWorkerStateAccess.read(directory,profile);
- assert.ok(marriottWorkerStateAccess.suppressed(directory,state)||marriottWorkerStateAccess.accountSuppressed(directory,state));
+ const state=marriottState.read(directory,profile);
+ assert.ok(marriottState.suppressed(directory,state)||marriottState.accountSuppressed(directory,state));
  await retainMarriottRecoverySuppression(profile,f.sessions);
 });

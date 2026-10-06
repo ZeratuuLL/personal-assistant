@@ -8,10 +8,14 @@ import { HotelHostError } from '../../browser-extension/src/hotel/host.js';
 import { install,readDeviceConnection,repositoryRoot } from '../../browser-extension/src/install.js';
 import { hotelAccountLoginURL } from './account-routes.js';
 import { HotelError } from './errors.js';
-import { assertHotelBrowserSource as assertSource,hotelConnectionRoot,invalidHotelBrowserState as invalid,readHotelBrowserSettings as readSettings,hotelSettingsName as settingsName,type HotelBrowserSettings as Settings } from './hotel-browser-state.js';
+import {createHiltonState,hotelSettingsName as settingsName,type HotelBrowserSettings as Settings} from '../../hotel-state/src/hilton.js';
 import { Sessions,validate } from './session.js';
 import type { HotelSource } from './sources.js';
-export { hotelConnectionRoot,readBoundHotelConnection,readHotelBrowserBinding,type HotelBrowserBinding } from './hotel-browser-state.js';
+export {hotelBindingName,hotelSettingsName,type HotelBrowserBinding,type HotelBrowserSettings,type HiltonRecoverySuppression} from '../../hotel-state/src/hilton.js';
+export const {writeHotelBrowserSettings,establishHotelBrowserBinding,hotelConnectionRoot,invalidHotelBrowserState,readHotelBrowserSettings,readHotelBrowserBinding,readBoundHotelConnection,hasHiltonRecoverySuppression,hiltonRecoverySuppressed,suppressHiltonRecovery,clearHiltonRecoverySuppression}=createHiltonState(code=>new HotelError(code));
+export function assertHotelBrowserSource(source:string):asserts source is 'hilton' {if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
+const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
+const invalid=invalidHotelBrowserState,readSettings=readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
 
 const exec=promisify(execFile);
@@ -60,7 +64,7 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
   const installed=await install(root,undefined,undefined,bundle,extraAssets);
   const changed=installed.changed;
   const settings:Settings={version:2,source,profile};
-  writePrivate(settingsFile,JSON.stringify(settings)+'\n');
+  writeHotelBrowserSettings(directory,settings);
   const instructions=`Install Personal Assistant — Hotels in your everyday Chrome profile.\nOpen that profile yourself, then open chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${installed.extension}\nFor an existing installation, click Retry if Chrome reports a load error; otherwise click Reload. Make sure the extension is On. Do not Remove it because removal resets its installation identity.\nAllow access to www.hilton.com when Chrome asks. Keep this Chrome profile running with Hotels enabled.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`;
   writePrivate(installed.instructions,instructions);
   return {...installed,changed,instructionsText:instructions};

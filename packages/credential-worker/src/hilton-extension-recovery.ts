@@ -1,7 +1,8 @@
 import {hotelAccountStages,type HotelAccountStage} from '../../browser-extension/src/hotel/protocol.js';
 import {createHotelHost,HotelHostError,type HotelHost} from '../../browser-extension/src/hotel/host.js';
 import {clearRecoveryCredential,recoveryResultMatchesRequest,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryScope} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {readBoundHotelConnection,hiltonRecoverySuppressed,suppressHiltonRecovery,clearHiltonRecoverySuppression,type HiltonRecoverySuppression} from '../../hotel-harness/src/hotel-browser-state.js';
+import {hiltonState,type HiltonRecoverySuppression} from '../../hotel-state/src/hilton.js';
+const {readBoundHotelConnection,hiltonRecoverySuppressed,suppressHiltonRecovery,clearHiltonRecoverySuppression}=hiltonState;
 import type {Credential} from './recovery.js';
 import type {HiltonSuccessCategory,RecoveryEvent,RecoveryResult} from './outcome.js';
 

@@ -3,7 +3,7 @@ import { HotelHostError,type HotelHost } from '../../../../browser-extension/src
 import { resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelAccountStage } from '../../../../browser-extension/src/hotel/protocol.js';
 import type { CredentialStoreUnavailableReason } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
-import type { readBoundHotelConnection } from '../../hotel-browser-state.js';
+import type { readBoundHotelConnection } from '../../browser-connection.js';
 
 type BoundContext=ReturnType<typeof readBoundHotelConnection>;
 export function hiltonCredentialRecoveryUnsupported(stage:HotelAccountStage|undefined):boolean{

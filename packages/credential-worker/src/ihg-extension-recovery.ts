@@ -4,7 +4,8 @@ import os from 'node:os';
 import {createHotelHost,HotelHostError,type HotelHost} from '../../browser-extension/src/hotel/host.js';
 import {clearRecoveryCredential,recoveryResultMatchesRequest,recoveryHumanTimeoutMs,type IhgRecoveryRequest,type IhgRecoveryScope} from '../../browser-extension/src/hotel/recovery-protocol.js';
 import {resultMatchesRequest,type HotelAccountRequest} from '../../browser-extension/src/hotel/protocol.js';
-import {readIhgWorkerState,ihgWorkerRecoverySuppressed,suppressIhgWorkerRecovery,clearIhgWorkerRecoverySuppression,type IhgWorkerBinding} from './ihg-state.js';
+import {ihgState,type IhgBinding as IhgWorkerBinding} from '../../hotel-state/src/ihg.js';
+const {readIhgState:readIhgWorkerState,ihgRecoverySuppressed:ihgWorkerRecoverySuppressed,suppressIhgRecovery:suppressIhgWorkerRecovery,clearIhgVerifiedRecoverySuppression:clearIhgWorkerRecoverySuppression}=ihgState;
 import type {Credential} from './recovery.js';
 import type {IhgSuccessCategory,RecoveryEvent,RecoveryResult} from './outcome.js';
 

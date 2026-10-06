@@ -1,11 +1,11 @@
 import { credentialStoreUnavailable,hotelCredentials } from './credentials.js';
 import { HotelError } from './errors.js';
-import { hasHiltonRecoverySuppression,hiltonRecoverySuppressed,readBoundHotelConnection } from './hotel-browser-state.js';
-import { hasIhgRecoverySuppression,ihgRecoverySuppressed,readBoundIhgOrdinaryConnection } from './providers/ihg/account.js';
+import { hasHiltonRecoverySuppression,hiltonRecoverySuppressed,readBoundHotelConnection } from './browser-connection.js';
+import { hasIhgRecoverySuppression,ihgRecoverySuppressed,readBoundIhgOrdinaryConnection } from './providers/ihg/state.js';
 import { Sessions,validate } from './session.js';
 import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
 
-import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import { marriottState } from './providers/marriott/state.js';
 import type { RecoveryEvent } from '../../credential-worker/src/outcome.js';
 import { hasMarriottRecoverySuppression,marriottRecoverySuppressed } from './providers/marriott/state.js';
 
@@ -84,8 +84,8 @@ export async function recoverHotel(sourceOrProfile:string,selectedProfile?:strin
 
  if(source==='marriott'){
   const directory=new Sessions().ensure(source,profile);let state;
-  try{state=marriottWorkerStateAccess.read(directory,profile);}catch{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
-  if(marriottWorkerStateAccess.suppressed(directory,state)||state.binding&&hasMarriottRecoverySuppression(profile)&&marriottRecoverySuppressed(profile,state.binding))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
+  try{state=marriottState.read(directory,profile);}catch{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
+  if(marriottState.suppressed(directory,state)||state.binding&&hasMarriottRecoverySuppression(profile)&&marriottRecoverySuppressed(profile,state.binding))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
  }
  let mismatch=false,formMissing=false,accessDenied=false,receipt:readonly RecoveryEvent[]=[],extensionFailure:HotelError['code']|undefined,recoveryStep:string|undefined;
  try{await hotelCredentials('recover',source,profile,()=>console.error(`${hotelSourceCatalog[source].label} requires human verification in its login page.`),events=>{

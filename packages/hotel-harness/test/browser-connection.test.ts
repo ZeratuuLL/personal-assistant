@@ -8,7 +8,7 @@ import type { HotelAccountRequest,HotelAccountResult } from '../../browser-exten
 import { readDeviceConnection,type Connection } from '../../browser-extension/src/install.js';
 import { hasHotelConnection,hotelConnectionRoot,openHotelBrowser,readHotelBrowserBinding,setupHotelBrowser } from '../src/browser-connection.js';
 import { HotelError } from '../src/errors.js';
-import { hasHiltonRecoverySuppression,readHotelBrowserSettings,suppressHiltonRecovery } from '../src/hotel-browser-state.js';
+import { hasHiltonRecoverySuppression,readHotelBrowserSettings,suppressHiltonRecovery } from '../src/browser-connection.js';
 import { connectHotelBrowser } from '../src/providers/hilton/account.js';
 import { Sessions } from '../src/session.js';
 

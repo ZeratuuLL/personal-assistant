@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
 import { emptyMarriottAccountProof } from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
 import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
-import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import { marriottState } from '../src/providers/marriott/state.js';
 import { hotelCredentials } from '../src/credentials.js';
 import { HotelError } from '../src/errors.js';
 import { connectMarriottAccount } from '../src/providers/marriott/account.js';
@@ -39,7 +39,7 @@ async function fixture(bound:boolean,scenario:string,reason:string,action:'check
  const codes:Record<string,string>={timeout:'HOTEL_HUMAN_LOGIN_TIMEOUT',rejected:'CREDENTIAL_REJECTED',cancel:'LOGIN_CANCELLED','still-signed-out':'SIGNED_OUT',mismatch:'IDENTITY_MISMATCH'};
  if(codes[scenario]){assert.ok(error instanceof HotelError);assert.equal(error.code,codes[scenario]);}else{assert.equal(error,undefined);assert.equal(readMarriottAccountBinding(profile,f.sessions).binding.identityDigest,proof.identityDigest);}
  assert.equal(recoveries,statusPhase?0:1);assert.equal(manuals,1);assert.equal(messages,1);assert.equal(closes,2);assert.equal(proofs,['timeout','rejected'].includes(scenario)?1:2);assert.equal(hasMarriottRecoverySuppression(profile,f.sessions),false);
- const directory=f.sessions.directory('marriott',profile);assert.equal(marriottWorkerStateAccess.suppressed(directory,marriottWorkerStateAccess.read(directory,profile)),false);
+ const directory=f.sessions.directory('marriott',profile);assert.equal(marriottState.suppressed(directory,marriottState.read(directory,profile)),false);
  }finally{for(const cleanup of cleanups)cleanup();}process.stdout.write('PASS\n');
 }
 if(process.env.MARRIOTT_SYNTHETIC_HOME)await fixture(process.argv[2]==='bound',process.argv[3]!,process.argv[4]!,process.argv[5] as 'check'|'setup');

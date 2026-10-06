@@ -6,7 +6,9 @@ import { validMarriottAccountProofResult,type MarriottAccountProofRequest,type M
 import { recoveryResultMatchesRequest,type MarriottManualRecoveryRequest } from '../../../../browser-extension/src/hotel/recovery-protocol.js';
 import type { Connection } from '../../../../browser-extension/src/install.js';
 import type { AccessorResult } from '../../../../credential-client/src/client.js';
-import { marriottWorkerStateAccess } from '../../../../credential-worker/src/marriott-state.js';
+// Preserve the generic recovery-state error boundary; account codecs in state.ts
+// separately translate their failures to specific harness errors.
+import { marriottState } from '../../../../hotel-state/src/marriott.js';
 import { hotelBrowserError,openHotelBrowser,readHotelConnection } from '../../browser-connection.js';
 import { credentialStoreUnavailable,hotelCredentials } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
@@ -94,12 +96,12 @@ async function connectMarriottOnce(profile:string,action:'attach'|'check'|'setup
    if(signedOut){missingSessions.set(signedOut,{context,binding,...(signedOut.step?{step:signedOut.step}:{})});throw signedOut;}
    if(selected==='check'){
    if(proof!.salt!==binding!.salt||proof!.identityDigest!==binding!.identityDigest)throw new HotelError('IDENTITY_MISMATCH');
-    marriottWorkerStateAccess.clearVerified(context.targetDirectory,profile);
+    marriottState.clearVerified(context.targetDirectory,profile);
     clearMarriottRecoverySuppression(profile,binding!,sessions);
     await options.afterAuthenticated?.(context,binding!,signal);
     return;
    }
-   establishMarriottAccountBinding(profile,proof!,sessions);marriottWorkerStateAccess.clearVerified(context.targetDirectory,profile);
+   establishMarriottAccountBinding(profile,proof!,sessions);marriottState.clearVerified(context.targetDirectory,profile);
    await options.afterAuthenticated?.(context,readMarriottAccountBinding(profile,sessions).binding,signal);
   },sessions);
  }catch(error){throw hotelBrowserError(error);}
@@ -114,8 +116,8 @@ async function manualMarriottAccount(profile:string,missing:MissingMarriottSessi
  await withMarriottAccountLocks(profile,async context=>{
   assertContinuity(profile,missing.context,missing.binding,sessions,signal);
   if(!isDeepStrictEqual(context,missing.context))throw new HotelError('PROFILE_MISMATCH');
-  const binding=missing.binding,state=marriottWorkerStateAccess.read(context.targetDirectory,profile);
-  if(marriottWorkerStateAccess.suppressed(context.targetDirectory,state)||marriottWorkerStateAccess.accountSuppressed(context.targetDirectory,state))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED',missing.step);
+  const binding=missing.binding,state=marriottState.read(context.targetDirectory,profile);
+  if(marriottState.suppressed(context.targetDirectory,state)||marriottState.accountSuppressed(context.targetDirectory,state))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED',missing.step);
   const salt=binding?.salt??randomBytes(32).toString('hex'),scope={source:'marriott' as const,profile,salt};
   const request:MarriottManualRecoveryRequest={...scope,action:'manual',automaticTimeoutMs:70000};let host:HotelHost|undefined,proof:{salt:string;identityDigest:string}|undefined,notified=false;
   try{
@@ -134,7 +136,7 @@ async function manualMarriottAccount(profile:string,missing:MissingMarriottSessi
   }finally{await host?.close();}
   assertContinuity(profile,context,binding,sessions,signal);
   if(!binding)establishMarriottAccountBinding(profile,proof!,sessions);
-  marriottWorkerStateAccess.clearVerified(context.targetDirectory,profile);
+  marriottState.clearVerified(context.targetDirectory,profile);
   if(binding)clearMarriottRecoverySuppression(profile,binding,sessions);
   await options.afterAuthenticated?.(context,readMarriottAccountBinding(profile,sessions).binding,signal);
  },sessions);
@@ -149,8 +151,8 @@ export async function connectMarriottAccount(profile:string,action:'attach'|'che
   try{return await connectMarriottOnce(profile,'setup',{...options,sessions,signal});}
   catch(error){const evidence=error instanceof HotelError&&!retrievalFailures.has(error)?missingSessions.get(error):undefined;if(!evidence)throw error;missing=evidence;}
   const continuity=()=>assertContinuity(profile,missing.context,missing.binding,sessions,signal);continuity();
-  const state=marriottWorkerStateAccess.read(missing.context.targetDirectory,profile);
-  if(marriottWorkerStateAccess.suppressed(missing.context.targetDirectory,state)||marriottWorkerStateAccess.accountSuppressed(missing.context.targetDirectory,state))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED',missing.step);
+  const state=marriottState.read(missing.context.targetDirectory,profile);
+  if(marriottState.suppressed(missing.context.targetDirectory,state)||marriottState.accountSuppressed(missing.context.targetDirectory,state))throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED',missing.step);
   const credentials=options.credentials??(operation=>hotelCredentials(operation,'marriott',profile));
   let status:AccessorResult;
   try{status=await credentials('status');}
@@ -186,24 +188,24 @@ export async function connectMarriottAccount(profile:string,action:'attach'|'che
 
 export async function retainMarriottRecoverySuppression(profile:string,sessions=new Sessions()):Promise<void>{
  await withMarriottAccountLocks(profile,async context=>{
-  const directory=context.targetDirectory,state=marriottWorkerStateAccess.read(directory,profile);
-  if(marriottWorkerStateAccess.suppressed(directory,state))return;
+  const directory=context.targetDirectory,state=marriottState.read(directory,profile);
+  if(marriottState.suppressed(directory,state))return;
   if(hasMarriottRecoverySuppression(profile,sessions)){
    if(state.binding&&marriottRecoverySuppressed(profile,state.binding,sessions))return;
    throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
   }
   if(state.binding)suppressMarriottRecovery(profile,state.binding,sessions);
-  else marriottWorkerStateAccess.suppress(directory,state,randomBytes(32).toString('hex'));
+  else marriottState.suppress(directory,state,randomBytes(32).toString('hex'));
  },sessions);
 }
 
 export async function reauthorizeMarriottRecovery(profile:string,sessions=new Sessions()):Promise<boolean>{
  validate('marriott',profile);
  return withMarriottAccountLocks(profile,async context=>{
-  const state=marriottWorkerStateAccess.read(context.targetDirectory,profile);
-  const bootstrap=marriottWorkerStateAccess.suppressed(context.targetDirectory,state);
+  const state=marriottState.read(context.targetDirectory,profile);
+  const bootstrap=marriottState.suppressed(context.targetDirectory,state);
   const account=!!state.binding&&hasMarriottRecoverySuppression(profile,sessions)&&marriottRecoverySuppressed(profile,state.binding,sessions);
-  const clearedBootstrap=bootstrap?marriottWorkerStateAccess.reauthorize(context.targetDirectory,state):false;
+  const clearedBootstrap=bootstrap?marriottState.reauthorize(context.targetDirectory,state):false;
   const clearedAccount=account?clearMarriottRecoverySuppression(profile,state.binding!,sessions):false;
   return clearedBootstrap||clearedAccount;
  },sessions);

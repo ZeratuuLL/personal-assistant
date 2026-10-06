@@ -15,10 +15,12 @@ import { extensionId,type Connection } from '../../browser-extension/src/install
 import { hotelConnectionRoot } from '../src/browser-connection.js';
 import { credentialStoreUnavailable } from '../src/credentials.js';
 import { HotelError } from '../src/errors.js';
-import { connectIhgOrdinaryBrowser,hasIhgRecoverySuppression,ihgOrdinaryAccountName,ihgOrdinaryRouteName,readBoundIhgOrdinaryConnection,suppressIhgRecovery } from '../src/providers/ihg/account.js';
+import { connectIhgOrdinaryBrowser} from '../src/providers/ihg/account.js';
+import {hasIhgRecoverySuppression,ihgOrdinaryAccountName,ihgOrdinaryRouteName,readBoundIhgOrdinaryConnection,suppressIhgRecovery } from '../src/providers/ihg/state.js';
 import { searchIhgOrdinary } from '../src/providers/ihg/search.js';
 import { recoverHotel} from '../src/recovery.js';
 import {withIhgRecovery} from '../src/providers/ihg/account.js';
+
 import { Sessions } from '../src/session.js';
 import type { HotelQuery } from '../src/types.js';
 

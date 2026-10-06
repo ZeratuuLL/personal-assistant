@@ -1,13 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
 import { resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelProgress } from '../../../../browser-extension/src/hotel/protocol.js';
 import { readDeviceConnection,type Connection } from '../../../../browser-extension/src/install.js';
 import { hasHotelConnection,hotelBrowserError as mapError,setupHotelBrowser } from '../../browser-connection.js';
 import { credentialStoreUnavailable } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
-import { assertHotelBrowserSource as assertSource,hotelBindingName as bindingName,clearHiltonRecoverySuppression,hotelConnectionRoot,invalidHotelBrowserState as invalid,readBoundHotelConnection,readHotelBrowserBinding,readHotelBrowserSettings as readSettings,type HotelBrowserBinding } from '../../hotel-browser-state.js';
+import { assertHotelBrowserSource as assertSource,establishHotelBrowserBinding,clearHiltonRecoverySuppression,hotelConnectionRoot,readBoundHotelConnection,readHotelBrowserBinding,readHotelBrowserSettings as readSettings,type HotelBrowserBinding } from '../../browser-connection.js';
 import { assertHotelSessionContext,hiltonCredentialRecoveryUnsupported,hotelHumanFallbackError,hotelManualSession,hotelSessionPreflight } from '../../providers/hilton/session.js';
 import { recoverHotel } from '../../recovery.js';
 import { Sessions,validate } from '../../session.js';
@@ -18,13 +16,6 @@ function accountFailureStep(source:HotelSource,result:HotelAccountResult):string
  const rows=result.loginObservation.rows.map(row=>`e${row.epoch}:${row.transition}:${row.shape}:${row.submit}:${row.settled?'settled':'unsettled'}:${row.gap}`);
  const trace=rows.length?rows.join(','):'no-rows';
  return `${result.status==='authenticated'?'authenticated':result.stage??'no-stage'}|${trace}${result.loginObservation.truncated?'|truncated':''}`;
-}
-function writePrivate(file:string,text:string,once=false):void {
- if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())invalid();
- const temp=file+'.'+randomBytes(12).toString('hex');
- try{fs.writeFileSync(temp,text,{flag:'wx',mode:0o600});if(once)fs.linkSync(temp,file);else fs.renameSync(temp,file);}
- catch(error){if(error instanceof HotelError)throw error;invalid();}
- finally{fs.rmSync(temp,{force:true});}
 }
 interface MissingAccountSession {connection:Connection;binding:HotelBrowserBinding}
 export async function connectHotelBrowser(source:HotelSource,profile:string,action:'setup'|'attach'|'check'|'manual',options:{sessions?:Sessions;signal?:AbortSignal;onProgress?:(event:HotelProgress)=>void;hostFactory?:typeof createHotelHost;recover?:()=>Promise<void>;onHumanLogin?:(message:string)=>void}={}):Promise<void>{
@@ -73,7 +64,7 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
   if(!binding){
    if(result.status!=='authenticated'||request.action!=='attach'||result.confirmation!==request.nonce)throw new HotelError('UNEXPECTED_RESPONSE');
    const next:HotelBrowserBinding={version:1,source,profile,extensionId:connection.extensionId,establishedAt:Date.now(),...result!.proof};
-   writePrivate(path.join(hotelConnectionRoot(directory),bindingName),JSON.stringify(next)+'\n',true);
+   establishHotelBrowserBinding(directory,next);
   }else if(JSON.stringify(readBoundHotelConnection(directory,source,profile))!==JSON.stringify({connection,binding}))throw new HotelError('PROFILE_MISMATCH');
   // Any cleaned authenticated proof for the exact bound account makes an
   // older unknown-password-effect marker stale. Clear it only after the host

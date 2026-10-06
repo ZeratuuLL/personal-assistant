@@ -6,7 +6,7 @@ import {createHotelHost} from '../../browser-extension/src/hotel/host.js';
 import type {MarriottReadShape} from '../../browser-extension/src/hotel/providers/marriott/account-page.js';
 import {validMarriottAccountProofResult,marriottAccountProofBudgetMs,marriottAccountProofMarginMs,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
 import {clearRecoveryCredential,recoveryHumanTimeoutMs,recoveryResultMatchesRequest,marriottFormStages,marriottResponseStages,type MarriottFormStage,type MarriottResponseStage,type MarriottRecoveryRequest,type MarriottRecoveryScope,type HiltonRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
-import {marriottWorkerStateAccess,type MarriottWorkerStateAccess} from './marriott-state.js';
+import {marriottState,type MarriottStateAccess} from '../../hotel-state/src/marriott.js';
 import type {Credential} from './recovery.js';
 import type {RecoveryEvent,RecoveryResult} from './outcome.js';
 
@@ -18,7 +18,7 @@ export interface MarriottRecoveryHost {
  close():Promise<void>;
 }
 type HostFactory=(connection:Connection,options:{cleanupTimeoutMs:number})=>Promise<MarriottRecoveryHost>;
-interface Runtime {signal:AbortSignal;startedAt:number;onEvent:(event:RecoveryEvent)=>void;onVerificationReady:()=>void;hostFactory?:HostFactory;state?:MarriottWorkerStateAccess;now?:()=>number}
+interface Runtime {signal:AbortSignal;startedAt:number;onEvent:(event:RecoveryEvent)=>void;onVerificationReady:()=>void;hostFactory?:HostFactory;state?:MarriottStateAccess;now?:()=>number}
 
 // This worker is invoked while the native accessor holds the Marriott target
 // and selected Hilton transport locks. It never launches a browser. A session
@@ -28,8 +28,8 @@ interface Runtime {signal:AbortSignal;startedAt:number;onEvent:(event:RecoveryEv
 export async function recoverMarriottExtensionAccount(directory:string,profile:string,credential:Credential,runtime:Runtime):Promise<RecoveryResult>{
  const expectedDirectory=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles','marriott',profile);
  if(path.resolve(directory)!==path.resolve(expectedDirectory)||'lastName' in credential)return 'failed';
- const stateAccess=runtime.state??marriottWorkerStateAccess,now=runtime.now??Date.now,controller=new AbortController(),abort=()=>controller.abort();runtime.signal.addEventListener('abort',abort,{once:true});if(runtime.signal.aborted)abort();
- let host:MarriottRecoveryHost|undefined,request:MarriottRecoveryRequest|undefined,timer:ReturnType<typeof setTimeout>|undefined,result:RecoveryResult='failed',initialState:ReturnType<MarriottWorkerStateAccess['read']>|undefined,proof:{salt:string;identityDigest:string}|undefined,suppressionArmed=false,hostClosed=false;
+ const stateAccess=runtime.state??marriottState,now=runtime.now??Date.now,controller=new AbortController(),abort=()=>controller.abort();runtime.signal.addEventListener('abort',abort,{once:true});if(runtime.signal.aborted)abort();
+ let host:MarriottRecoveryHost|undefined,request:MarriottRecoveryRequest|undefined,timer:ReturnType<typeof setTimeout>|undefined,result:RecoveryResult='failed',initialState:ReturnType<MarriottStateAccess['read']>|undefined,proof:{salt:string;identityDigest:string}|undefined,suppressionArmed=false,hostClosed=false;
  let deadlineAt=runtime.startedAt+automaticBudgetMs-cleanupReserveMs;const remaining=()=>Math.floor(deadlineAt-now()),arm=(ms:number)=>{clearTimeout(timer);timer=setTimeout(abort,Math.max(0,ms));},emit=runtime.onEvent;
  const proofRequest=(salt:string):MarriottAccountProofRequest=>({source:'marriott',profile,action:'read-marriott-account-proof-v1',salt});
  const account=async(salt:string,timeout:number)=>{const wanted=proofRequest(salt),answer=await host!.marriottAccountProof(wanted,controller.signal,timeout);return validMarriottAccountProofResult(answer,wanted)?answer:undefined;};

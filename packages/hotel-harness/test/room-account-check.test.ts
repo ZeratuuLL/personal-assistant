@@ -27,6 +27,9 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
    `,
    './browser-connection.js':`
     import {state} from 'hotel-fixture-state';import {HotelError} from ${JSON.stringify(errors)};
+    export function assertHotelBrowserSource(source){if(source!=='hilton')throw new HotelError('HOTEL_BROWSER_UNSUPPORTED');}
+    const unexpected=()=>{throw new Error('Unexpected persisted-state operation');};
+    export const establishHotelBrowserBinding=unexpected,clearHiltonRecoverySuppression=unexpected,hotelConnectionRoot=unexpected,readHotelBrowserBinding=unexpected,readHotelBrowserSettings=unexpected;
     export function readHotelConnection(){throw new Error('Unexpected public connection');}
     export function hasHotelConnection(){state.connectionReads++;return state.extension;}
     export function readBoundHotelConnection(){state.boundConnectionReads++;throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');}
@@ -83,7 +86,7 @@ async function runSearchFixture(failPostCheck:boolean,scan=false,extension=false
      if(args.path===errors)return {path:errors,namespace:'file'};
      if(args.path===recovery)return {path:recovery,namespace:'file'};
      const resolved=path.resolve(args.resolveDir,args.path),base=path.resolve('packages/hotel-harness/src');
-     const canonical=args.path==='hotel-fixture-state'?args.path:args.path.endsWith('/browser-extension/src/hotel/host.js')?'../../browser-extension/src/hotel/host.js':resolved===path.join(base,'providers/ihg/account.js')?'ihg-account':path.dirname(resolved)===base?'./'+path.basename(resolved):'';
+     const canonical=args.path==='hotel-fixture-state'?args.path:args.path.endsWith('/browser-extension/src/hotel/host.js')?'../../browser-extension/src/hotel/host.js':[path.join(base,'providers/ihg/account.js'),path.join(base,'providers/ihg/state.js')].includes(resolved)?'ihg-account':path.dirname(resolved)===base?'./'+path.basename(resolved):'';
      if(Object.hasOwn(fixtures,canonical))return {path:canonical,namespace:'fixture'};
      if(args.path==='playwright-core')return {path:args.path,namespace:'fixture'};
     });

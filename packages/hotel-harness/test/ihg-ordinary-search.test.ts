@@ -1,4 +1,5 @@
 import {withIhgRecovery} from '../src/providers/ihg/account.js';
+
 import assert from 'node:assert/strict';
 import { createHash,generateKeyPairSync } from 'node:crypto';
 import fs from 'node:fs';
@@ -12,7 +13,7 @@ import { extensionId,type Connection } from '../../browser-extension/src/install
 import { hotelConnectionRoot } from '../src/browser-connection.js';
 import { compareHotels,renderComparison } from '../src/comparison.js';
 import { HotelError } from '../src/errors.js';
-import { ihgOrdinaryAccountName,ihgOrdinaryRouteName,readBoundIhgOrdinaryConnection } from '../src/providers/ihg/account.js';
+import { ihgOrdinaryAccountName,ihgOrdinaryRouteName,readBoundIhgOrdinaryConnection } from '../src/providers/ihg/state.js';
 import { normalizeIhgHotel,projectIhgPriceResult } from '../src/providers/ihg/normalize.js';
 import { searchIhgOrdinary,validateIhgOrdinarySearch } from '../src/providers/ihg/search.js';
 import { validateRooms } from '../src/providers/ihg/quotes.js';

@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { HotelHost } from '../../browser-extension/src/hotel/host.js';
 import { emptyMarriottAccountProof,type MarriottAccountProofRequest,type MarriottAccountProofResult } from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
-import { marriottWorkerStateAccess } from '../../credential-worker/src/marriott-state.js';
+import { marriottState } from '../src/providers/marriott/state.js';
 import { HotelError } from '../src/errors.js';
 import { connectMarriottAccount,reauthorizeMarriottRecovery } from '../src/providers/marriott/account.js';
 import { marriottPublicRouteName } from '../src/providers/marriott/state.js';
@@ -100,31 +100,31 @@ test('the signed-out branch is the SIGNED_OUT step and survives into the suppres
  await assert.rejects(connectMarriottAccount('personal','attach',{sessions:plain.sessions,hostFactory:double({result:request=>emptyMarriottAccountProof(request,'signed-out')}).hostFactory}),
   error=>error instanceof HotelError&&error.code==='SIGNED_OUT'&&error.step==='marriott-account-complete');
  // An armed marker after the fresh signed-out: suppressed, with the same step, before any credential use.
- const f=marriottFixture(t);await f.route();const directory=f.sessions.ensure('marriott','personal'),state=marriottWorkerStateAccess.read(directory,'personal');
- marriottWorkerStateAccess.suppress(directory,state,'f'.repeat(64));const order:string[]=[];
+ const f=marriottFixture(t);await f.route();const directory=f.sessions.ensure('marriott','personal'),state=marriottState.read(directory,'personal');
+ marriottState.suppress(directory,state,'f'.repeat(64));const order:string[]=[];
  await assert.rejects(connectMarriottAccount('personal','setup',{sessions:f.sessions,hostFactory:double({result:branched}).hostFactory,credentials:async()=>{order.push('status');return 'enrolled';},recover:async()=>{order.push('recover');}}),
   error=>error instanceof HotelError&&error.code==='CREDENTIAL_RECOVERY_SUPPRESSED'&&error.step==='marriott-account-first-read-session-1-401');
- assert.deepEqual(order,[],'no credential status or recovery');assert.equal(marriottWorkerStateAccess.suppressed(directory,marriottWorkerStateAccess.read(directory,'personal')),true);
+ assert.deepEqual(order,[],'no credential status or recovery');assert.equal(marriottState.suppressed(directory,marriottState.read(directory,'personal')),true);
 });
 
 test('verified attach promotes an unbound unknown-effect marker by clearing it only after binding and cleanup',async t=>{
- const f=marriottFixture(t);await f.route();const directory=f.sessions.ensure('marriott','personal'),state=marriottWorkerStateAccess.read(directory,'personal');
- marriottWorkerStateAccess.suppress(directory,state,'f'.repeat(64));assert.equal(marriottWorkerStateAccess.suppressed(directory,state),true);
+ const f=marriottFixture(t);await f.route();const directory=f.sessions.ensure('marriott','personal'),state=marriottState.read(directory,'personal');
+ marriottState.suppress(directory,state,'f'.repeat(64));assert.equal(marriottState.suppressed(directory,state),true);
  const d=double();await connectMarriottAccount('personal','attach',{sessions:f.sessions,hostFactory:d.hostFactory});
- const current=marriottWorkerStateAccess.read(directory,'personal');assert.ok(current.binding);assert.equal(marriottWorkerStateAccess.suppressed(directory,current),false);assert.equal(d.events.at(-1),'close');
+ const current=marriottState.read(directory,'personal');assert.ok(current.binding);assert.equal(marriottState.suppressed(directory,current),false);assert.equal(d.events.at(-1),'close');
 });
 
 test('verified check clears both Marriott suppression records while identity mismatch clears neither',async t=>{
  for(const mismatch of [false,true])await t.test(mismatch?'mismatch':'verified',async child=>{
   const f=marriottFixture(child);await f.route();const directory=f.sessions.ensure('marriott','personal');
-  const binding=establishMarriottAccountBinding('personal',{salt:'b'.repeat(64),identityDigest:digest},f.sessions),state=marriottWorkerStateAccess.read(directory,'personal');
-  marriottWorkerStateAccess.suppress(directory,state,binding.salt);suppressMarriottRecovery('personal',binding,f.sessions);
-  assert.equal(marriottWorkerStateAccess.suppressed(directory,state),true);assert.equal(marriottWorkerStateAccess.accountSuppressed(directory,state),true);
+  const binding=establishMarriottAccountBinding('personal',{salt:'b'.repeat(64),identityDigest:digest},f.sessions),state=marriottState.read(directory,'personal');
+  marriottState.suppress(directory,state,binding.salt);suppressMarriottRecovery('personal',binding,f.sessions);
+  assert.equal(marriottState.suppressed(directory,state),true);assert.equal(marriottState.accountSuppressed(directory,state),true);
   const d=double({result:request=>({kind:'marriott-account-proof-v1',source:'marriott',profile:request.profile,outcome:'authenticated',stage:'complete',elapsedMs:1,settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:mismatch?'d'.repeat(64):digest},cleanupComplete:true,branch:null,unavailable:null})});
   if(mismatch)await denied(connectMarriottAccount('personal','check',{sessions:f.sessions,hostFactory:d.hostFactory}),'IDENTITY_MISMATCH');
   else await connectMarriottAccount('personal','check',{sessions:f.sessions,hostFactory:d.hostFactory});
-  const current=marriottWorkerStateAccess.read(directory,'personal');
-  assert.equal(marriottWorkerStateAccess.suppressed(directory,current),mismatch);assert.equal(hasMarriottRecoverySuppression('personal',f.sessions),mismatch);
+  const current=marriottState.read(directory,'personal');
+  assert.equal(marriottState.suppressed(directory,current),mismatch);assert.equal(hasMarriottRecoverySuppression('personal',f.sessions),mismatch);
  });
 });
 
@@ -132,13 +132,24 @@ test('explicit reauthorization clears bootstrap and bound suppression records un
  for(const bound of [false,true])await t.test(bound?'bound':'bootstrap',async child=>{
   const f=marriottFixture(child);await f.route();const directory=f.sessions.ensure('marriott','personal');
   if(bound){
-   const binding=establishMarriottAccountBinding('personal',{salt:'b'.repeat(64),identityDigest:digest},f.sessions),state=marriottWorkerStateAccess.read(directory,'personal');
-   marriottWorkerStateAccess.suppress(directory,state,binding.salt);suppressMarriottRecovery('personal',binding,f.sessions);
+   const binding=establishMarriottAccountBinding('personal',{salt:'b'.repeat(64),identityDigest:digest},f.sessions),state=marriottState.read(directory,'personal');
+   marriottState.suppress(directory,state,binding.salt);suppressMarriottRecovery('personal',binding,f.sessions);
   }else{
-   const state=marriottWorkerStateAccess.read(directory,'personal');marriottWorkerStateAccess.suppress(directory,state,'f'.repeat(64));
+   const state=marriottState.read(directory,'personal');marriottState.suppress(directory,state,'f'.repeat(64));
   }
   assert.equal(await reauthorizeMarriottRecovery('personal',f.sessions),true);
-  const current=marriottWorkerStateAccess.read(directory,'personal');assert.equal(marriottWorkerStateAccess.suppressed(directory,current),false);assert.equal(hasMarriottRecoverySuppression('personal',f.sessions),false);
+  const current=marriottState.read(directory,'personal');assert.equal(marriottState.suppressed(directory,current),false);assert.equal(hasMarriottRecoverySuppression('personal',f.sessions),false);
   assert.equal(await reauthorizeMarriottRecovery('personal',f.sessions),false);
  });
+});
+
+
+test('malformed Marriott bootstrap suppression preserves the recovery error boundary and marker', async t => {
+ const f = marriottFixture(t);
+ await f.route();
+ establishMarriottAccountBinding('personal', {salt:'b'.repeat(64), identityDigest:digest}, f.sessions);
+ const file = path.join(f.sessions.directory('marriott', 'personal'), '.marriott-bootstrap-suppression.json');
+ fs.writeFileSync(file, '{}\n', {mode:0o600});
+ await denied(connectMarriottAccount('personal', 'check', {sessions:f.sessions, hostFactory:double().hostFactory}), 'BROWSER_ERROR');
+ assert.equal(fs.readFileSync(file, 'utf8'), '{}\n');
 });

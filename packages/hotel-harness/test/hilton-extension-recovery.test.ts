@@ -9,7 +9,7 @@ import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-exten
 import {clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
 import {extensionId,type Connection} from '../../browser-extension/src/install.js';
 import {hotelConnectionRoot} from '../src/browser-connection.js';
-import {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery} from '../src/hotel-browser-state.js';
+import {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery} from '../src/browser-connection.js';
 import {Sessions} from '../src/session.js';
 import {validOutcome,type RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import {hotelRecoveryStep} from '../src/recovery.js';

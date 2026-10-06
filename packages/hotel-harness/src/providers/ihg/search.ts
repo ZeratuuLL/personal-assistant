@@ -8,7 +8,8 @@ import { Sessions } from '../../session.js';
 import { hotelCapabilities } from '../../sources.js';
 import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
 import type { HotelProvider } from '../provider.js';
-import { assertIhgOrdinaryContext,ihgAccount,readBoundIhgOrdinaryConnection,readIhgOrdinaryRoute,withIhgRecovery,type IhgOrdinaryContext } from './account.js';
+import { assertIhgOrdinaryContext,ihgAccount,withIhgRecovery} from './account.js';
+import {readBoundIhgOrdinaryConnection,readIhgOrdinaryRoute,type IhgOrdinaryContext } from './state.js';
 import { IhgRetrievalError } from './errors.js';
 import { projectIhgPriceResult,validateIhgEvidence } from './normalize.js';
 
