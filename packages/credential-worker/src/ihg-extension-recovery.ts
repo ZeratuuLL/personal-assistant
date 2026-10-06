@@ -40,7 +40,7 @@ export async function recoverIhgExtensionAccount(directory:string,profile:string
   host=await (runtime.hostFactory??createHotelHost)(connection,{cleanupTimeoutMs:cleanupReserveMs,expectedInstallationId:binding.installationId});
   await host.wait(controller.signal,Math.min(reconnectLimitMs,Math.max(0,remaining())));
   const automaticTimeoutMs=Math.min(70000,remaining()-freshCheckReserveMs);if(controller.signal.aborted)return 'failed';if(automaticTimeoutMs<1000){emit('hotel-budget-insufficient');return 'network-error';}
-  if(!host.recoverIhg||!host.prepareIhgAccount){emit('extension-reload-required');return 'failed';}
+  if(!host.recover||!host.prepareIhgAccount){emit('extension-reload-required');return 'failed';}
   // Credential-free account-version probe first: an extension that does not
   // speak this worker's IHG account protocol is refused before suppression is
   // armed or any credential is dispatched.
@@ -49,7 +49,7 @@ export async function recoverIhgExtensionAccount(directory:string,profile:string
   // operation proves the expected identity and this host closes cleanly.
   suppressIhgWorkerRecovery(directory,binding);suppressionArmed=true;
   request={...scope,action:'recover',credential,automaticTimeoutMs};
-  const recovered=await host.recoverIhg(request,controller.signal,()=>{
+  const recovered=await host.recover(request,controller.signal,()=>{
    if(verification||controller.signal.aborted)throw new HotelHostError('invalid-response');clearRecoveryCredential(request);verification=true;
    deadlineAt=now()+recoveryHumanTimeoutMs+freshCheckReserveMs;arm(remaining());emit('verification-ready');runtime.onVerificationReady();
   });

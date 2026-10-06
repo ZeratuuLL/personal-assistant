@@ -2,7 +2,7 @@ import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {performMarriottRecovery,marriottResponseSettleMs,marriottDepartureSettleMs} from '../src/hotel/providers/marriott/recovery.js';
 import {marriottRecoveryPage,marriottRecoveryShape} from '../src/hotel/providers/marriott/account-page.js';
-import {marriottResponseReasons,recoveryResultMatchesRequest,validHiltonRecoveryResult,type MarriottFormShape,type MarriottRecoveryOperation} from '../src/hotel/recovery-protocol.js';
+import {marriottResponseReasons,recoveryResultMatchesRequest,validHotelRecoveryResult,type MarriottFormShape,type MarriottRecoveryOperation} from '../src/hotel/recovery-protocol.js';
 import { type HotelBrowserApi, type HotelTab } from '../src/hotel/runtime.js';
 
 // Synthetic owned tab only: no browser, provider or credential store.
@@ -190,9 +190,9 @@ test('Marriott response stages are closed to their exact status, phase and sourc
  const marriott={source:'marriott' as const,profile:'synthetic',salt},hilton={source:'hilton' as const,profile:'synthetic',expected:{salt,identityDigest:'d'.repeat(64)}};
  for(const reason of marriottResponseReasons){
   const value={status:'password-effect-unknown',phase:'response',stage:`marriott-response-${reason}`};
-  assert.equal(validHiltonRecoveryResult(value),true,reason);assert.equal(recoveryResultMatchesRequest(value,marriott),true,reason);
+  assert.equal(validHotelRecoveryResult(value),true,reason);assert.equal(recoveryResultMatchesRequest(value,marriott),true,reason);
   assert.equal(recoveryResultMatchesRequest(value,hilton),false,reason+': never a Hilton result');
  }
  for(const value of [{status:'unknown-page',phase:'response',stage:'marriott-response-path'},{status:'password-effect-unknown',phase:'submission',stage:'marriott-response-path'},{status:'password-effect-unknown',phase:'response',stage:'marriott-response-PRIVATE'},{status:'password-effect-unknown',phase:'response',stage:'marriott-form-submit-disabled'}])
-  assert.equal(validHiltonRecoveryResult(value),false,JSON.stringify(value));
+  assert.equal(validHotelRecoveryResult(value),false,JSON.stringify(value));
 });

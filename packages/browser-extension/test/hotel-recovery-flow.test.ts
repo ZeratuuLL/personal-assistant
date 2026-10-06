@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {performHiltonRecovery,hiltonRecoveryBudget,type HiltonRecoveryDependencies} from '../src/hotel/providers/hilton/recovery.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
-import {validHiltonRecoveryResult,type HiltonRecoveryRequest} from '../src/hotel/recovery-protocol.js';
+import {validHotelRecoveryResult,type HiltonRecoveryRequest} from '../src/hotel/recovery-protocol.js';
 import type {HiltonInspection} from '../src/hotel/providers/hilton/account-page.js';
 import { HotelFlowError, type HotelBrowserApi, type HotelMessageListener } from '../src/hotel/runtime.js';
 
@@ -239,7 +239,7 @@ test('v16 readiness evidence names the first and last finite reasons and a bucke
   assert.deepEqual(outcome.result,{status:'password-submit-not-ready',readiness,phase:'submission'},ready.join());
   assert.equal(f.calls.filter(call=>call==='hiltonRecoverySubmit:check').length,checks,'only handler-pending keeps polling');
   assert.equal(f.calls.includes('hiltonRecoverySubmit:submit'),false);assert.ok(f.calls.includes('hiltonRecoveryPage:clear'));assert.equal(f.counts().fills,1);
-  assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);assert.doesNotMatch(JSON.stringify(outcome),/PRIVATE|synthetic/);
+  assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);assert.doesNotMatch(JSON.stringify(outcome),/PRIVATE|synthetic/);
  }
  const mismatch=fixture({ready:['ready'],readyDocument:'other-document'}),m=await mismatch.run();
  assert.deepEqual(m.result,{status:'password-submit-not-ready',readiness:{first:'document-mismatch',last:'document-mismatch',checks:'1'},phase:'submission'});
@@ -265,17 +265,17 @@ test('matching saved session succeeds without form access; wrong or unknown acco
  for(const initial of [{state:'authenticated',identity},{state:'authenticated',identity:'999999999'},{state:'access-denied'},{state:'site-changed',stage:'native-metadata-invalid'},{state:'network-error'},{state:'pending',stage:'scripting-failure'}] as HiltonInspection[]){
   const f=fixture({initial}),outcome=await f.run();
   const status=initial.state==='authenticated'?(initial.identity===identity?'authenticated':'identity-mismatch'):initial.state==='pending'?'unknown-page':initial.state;
-  assert.equal(outcome.result.status,status);assert.equal(f.counts().fills,0);assert.deepEqual(f.injections,[]);assert.equal(outcome.cleanupComplete,true);assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);
+  assert.equal(outcome.result.status,status);assert.equal(f.counts().fills,0);assert.deepEqual(f.injections,[]);assert.equal(outcome.cleanupComplete,true);assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);
  }
 });
 test('explicit rejection and refusal are terminal; unmatched responses require independent account proof',async()=>{
  for(const response of ['credential-rejected','access-denied']){
   const f=fixture({response}),outcome=await f.run();assert.equal(outcome.result.status,response);
-  assert.equal(f.counts().fills,1);assert.equal(f.calls.includes('fresh'),false);assert.deepEqual(f.notifications,[]);assert.equal(outcome.cleanupComplete,true);assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);
+  assert.equal(f.counts().fills,1);assert.equal(f.calls.includes('fresh'),false);assert.deepEqual(f.notifications,[]);assert.equal(outcome.cleanupComplete,true);assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);
  }
  for(const response of ['unknown-page','pending']){
   const f=fixture({response}),outcome=await f.run();assert.equal(outcome.result.status,'authenticated');
-  assert.equal(f.counts().fills,1);assert.equal(f.calls.includes('fresh'),true);assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);
+  assert.equal(f.counts().fills,1);assert.equal(f.calls.includes('fresh'),true);assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);
  }
 });
 test('only an accepted response receives the bounded settlement slice before fresh proof',async()=>{
@@ -328,7 +328,7 @@ test('post-submit diagnostics distinguish no request, unfinished response and un
 });
 test('an unchanged fresh-document ID or mismatched final account refuses success',async()=>{
  for(const [options,status] of [[{freshSame:true},'password-effect-unknown'],[{final:{state:'authenticated',identity:'999999999'}},'identity-mismatch'],[{final:{state:'signed-out'}},'password-effect-unknown']] as const){
-  const f=fixture(options),outcome=await f.run();assert.equal(outcome.result.status,status);assert.equal(f.counts().fills,1);assert.equal(outcome.cleanupComplete,true);assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);
+  const f=fixture(options),outcome=await f.run();assert.equal(outcome.result.status,status);assert.equal(f.counts().fills,1);assert.equal(outcome.cleanupComplete,true);assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);
  }
 });
 test('an unchanged document cannot erase a value-free post-submit diagnosis',async()=>{
@@ -362,7 +362,7 @@ test('authenticated evidence distinguishes reuse, an accepted login response, an
  ] as [Parameters<typeof fixture>[0],boolean|'unknown','none'|'completed'][]){
   const f=fixture(options),outcome=await f.run();
   assert.deepEqual(outcome,{result:authenticated(submission,human),cleanupComplete:true},JSON.stringify(options));
-  assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);assert.equal(validHiltonRecoveryResult(outcome.result),false,'unscoped keeps the plain shape');
+  assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);assert.equal(validHotelRecoveryResult(outcome.result),false,'unscoped keeps the plain shape');
   assert.ok(f.calls.filter(call=>call==='hiltonRecoverySubmit:submit').length<=1,'never more than one click');assert.ok(f.counts().fills<=1);
  }
 });
@@ -370,6 +370,6 @@ test('authenticated evidence distinguishes reuse, an accepted login response, an
 test('human window expires, cancellation closes the owned tab and cleanup failure overrides success',async()=>{
  for(const options of [{response:'challenge',humanTimeout:true},{cancel:'submit' as const},{response:'challenge',cancel:'human' as const},{cleanup:false}]){
   const f=fixture(options),outcome=await f.run();assert.equal(outcome.result.status,'humanTimeout' in options?'timeout':options.cancel==='submit'?'password-effect-unknown':'cancel' in options?'cancelled':'cleanup-failed');
-  assert.equal(f.calls.at(-1),'close');assert.equal(f.listeners.size,0);assert.equal(validHiltonRecoveryResult(outcome.result,'hilton'),true);
+  assert.equal(f.calls.at(-1),'close');assert.equal(f.listeners.size,0);assert.equal(validHotelRecoveryResult(outcome.result,'hilton'),true);
  }
 });

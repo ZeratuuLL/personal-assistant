@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {validHiltonRecoveryRequest,validMarriottRecoveryRequest,validMarriottRecoveryOperation,validMarriottFormShape,marriottFormStages,validHiltonRecoveryResult,recoveryResultMatchesRequest,clearRecoveryCredential} from '../src/hotel/recovery-protocol.js';
+import {validHiltonRecoveryRequest,validMarriottRecoveryRequest,validMarriottRecoveryOperation,validMarriottFormShape,marriottFormStages,validHotelRecoveryResult,recoveryResultMatchesRequest,clearRecoveryCredential} from '../src/hotel/recovery-protocol.js';
 const proof={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request=()=>({source:'hilton',profile:'synthetic',action:'recover',expected:{...proof},credential:{username:'example',password:'example'},automaticTimeoutMs:60000} as const);
 test('fixed recovery requires an existing proof, bounded credential and automatic deadline',()=>{
@@ -22,15 +22,15 @@ test('Marriott rejects removed probe operations and retains fixed form diagnosti
  assert.equal(validMarriottRecoveryOperation(probe),false);
  const shape={reason:'submit-disabled',forms:'one',usernameText:'one',usernameEmail:'none',usernameOther:'none',passwords:'one',submits:'one',signInSubmits:'one',usernameDisabled:false,passwordDisabled:false,submitDisabled:true,actionSameOrigin:true,targetOwn:true};
  assert.equal(validMarriottFormShape(shape),true);
- assert.equal(validHiltonRecoveryResult({status:'unknown-page',phase:'form',stage:'marriott-form-submit-disabled'}),true);
- for(const value of [{status:'unknown-page',phase:'form',stage:'marriott-form-ready'},{status:'unknown-page',phase:'form',stage:'marriott-form-PRIVATE'},{status:'unknown-page',phase:'submission',stage:'marriott-form-submit-disabled'}])assert.equal(validHiltonRecoveryResult(value),false);
+ assert.equal(validHotelRecoveryResult({status:'unknown-page',phase:'form',stage:'marriott-form-submit-disabled'}),true);
+ for(const value of [{status:'unknown-page',phase:'form',stage:'marriott-form-ready'},{status:'unknown-page',phase:'form',stage:'marriott-form-PRIVATE'},{status:'unknown-page',phase:'submission',stage:'marriott-form-submit-disabled'}])assert.equal(validHotelRecoveryResult(value),false);
 });
 
 test('credential-free scoped result matching rejects unknown or private response data',()=>{
  const input=request();clearRecoveryCredential(input);assert.equal(validHiltonRecoveryRequest(input),false);
  assert.equal(recoveryResultMatchesRequest({status:'authenticated',proof,passwordSubmission:true,human:'none'},input),true);
  for(const value of [{status:'authenticated',proof:{...proof,identityDigest:'c'.repeat(64)},passwordSubmission:true,human:'none'},{status:'authenticated',proof,passwordSubmission:true,human:'none',credential:'private'},{status:'authenticated',proof},{status:'unknown-page',raw:'private'},{status:'invalid-password-guess'},{status:'authenticated'}])assert.equal(recoveryResultMatchesRequest(value,input),false);
- assert.equal(validHiltonRecoveryResult({status:'budget-insufficient'}),true);
+ assert.equal(validHotelRecoveryResult({status:'budget-insufficient'}),true);
  assert.deepEqual(input.credential,{username:'',password:''});
 });
 
@@ -41,7 +41,7 @@ test('IHG and Hilton authenticated recovery require their finite evidence; Marri
   const value={status:'authenticated',proof,passwordSubmission,human};
   assert.equal(recoveryResultMatchesRequest(value,ihg),true,JSON.stringify(value));assert.equal(recoveryResultMatchesRequest(value,hilton),true,JSON.stringify(value));
   assert.equal(recoveryResultMatchesRequest(value,marriott),false,JSON.stringify(value));
-  assert.equal(validHiltonRecoveryResult(value),false,'an unscoped check keeps the plain shape');
+  assert.equal(validHotelRecoveryResult(value),false,'an unscoped check keeps the plain shape');
  }
  // Marriott keeps the plain shape; the v16 Hilton and v10 IHG shapes are refused.
  assert.equal(recoveryResultMatchesRequest({status:'authenticated',proof},marriott),true);
@@ -53,7 +53,7 @@ test('IHG and Hilton authenticated recovery require their finite evidence; Marri
 });
 
 test('failure diagnostics are finite and account stages cannot leak into other phases or successes',()=>{
- assert.equal(validHiltonRecoveryResult({status:'unknown-page',phase:'form'}),true);
- assert.equal(validHiltonRecoveryResult({status:'site-changed',phase:'initial-account',stage:'native-session-missing'}),true);
- for(const value of [{status:'unknown-page',phase:'private text'},{status:'unknown-page',phase:'form',stage:'native-session-missing'},{status:'site-changed',stage:'native-session-missing'},{status:'site-changed',phase:'initial-account',stage:'private text'},{status:'authenticated',proof,phase:'final-account'},{status:'unknown-page',phase:'form',detail:'private'}])assert.equal(validHiltonRecoveryResult(value),false);
+ assert.equal(validHotelRecoveryResult({status:'unknown-page',phase:'form'}),true);
+ assert.equal(validHotelRecoveryResult({status:'site-changed',phase:'initial-account',stage:'native-session-missing'}),true);
+ for(const value of [{status:'unknown-page',phase:'private text'},{status:'unknown-page',phase:'form',stage:'native-session-missing'},{status:'site-changed',stage:'native-session-missing'},{status:'site-changed',phase:'initial-account',stage:'private text'},{status:'authenticated',proof,phase:'final-account'},{status:'unknown-page',phase:'form',detail:'private'}])assert.equal(validHotelRecoveryResult(value),false);
 });

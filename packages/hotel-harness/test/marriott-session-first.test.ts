@@ -63,18 +63,18 @@ for(const mismatch of [false,true])test(`Marriott successful credential recovery
  await denied(connectMarriottAccount(profile,'check',{sessions:f.sessions,hostFactory:f.hostFactory,credentials:async()=> 'enrolled',recover:async()=>{recoveries++;recovered=true;}}),'CREDENTIAL_RECOVERY_SUPPRESSED');assert.equal(recoveries,1);assert.equal(hasMarriottRecoverySuppression(profile,f.sessions),true);
 });
 for(const bound of [false,true])for(const code of ['CREDENTIAL_RECOVERY_UNAVAILABLE','LOGIN_UNCONFIRMED','LOGIN_FORM_UNRECOGNIZED','NETWORK_ERROR','CREDENTIAL_SETUP_REQUIRED'] as const)test(`Marriott ${bound?'bound':'bootstrap'} generic ${code} does not impersonate trusted unavailable`,async t=>{
- const f=await configured(t,bound);f.host.marriottAccountProof=async request=>emptyMarriottAccountProof(request,'signed-out');f.host.recoverMarriott=async()=>{assert.fail('Generic error must not permit manual fallback');};
+ const f=await configured(t,bound);f.host.marriottAccountProof=async request=>emptyMarriottAccountProof(request,'signed-out');f.host.recover=async()=>{assert.fail('Generic error must not permit manual fallback');};
  await denied(connectMarriottAccount(profile,'check',{sessions:f.sessions,hostFactory:f.hostFactory,credentials:async()=> 'enrolled',recover:async()=>{throw new HotelError(code);}}),code);assert.equal(hasMarriottRecoverySuppression(profile,f.sessions),false);
 });
 
 for(const bound of [false,true])for(const code of ['CREDENTIAL_ACCESS_DENIED','CREDENTIAL_LOCKED','CREDENTIAL_SETUP_REQUIRED','PROFILE_BUSY'] as const)test(`Marriott generic status ${code} cannot authorize manual (${bound})`,async t=>{
  const f=await configured(t,bound);f.host.marriottAccountProof=async request=>emptyMarriottAccountProof(request,'signed-out');
- f.host.recoverMarriott=async()=>{assert.fail('Generic status cannot authorize manual');};
+ f.host.recover=async()=>{assert.fail('Generic status cannot authorize manual');};
  await denied(connectMarriottAccount(profile,'check',{sessions:f.sessions,hostFactory:f.hostFactory,credentials:async()=>{throw new HotelError(code);},recover:async()=>{assert.fail('Failed status cannot authorize recovery');}}),code);
 });
 for(const scenario of ['cancel','connection','binding'] as const)test(`Marriott missing status ${scenario} cannot open manual`,async t=>{
  const f=await configured(t,true),controller=new AbortController();f.host.marriottAccountProof=async request=>emptyMarriottAccountProof(request,'signed-out');
- f.host.recoverMarriott=async()=>{assert.fail('Changed context cannot authorize manual');};
+ f.host.recover=async()=>{assert.fail('Changed context cannot authorize manual');};
  await denied(connectMarriottAccount(profile,'check',{sessions:f.sessions,hostFactory:f.hostFactory,signal:controller.signal,credentials:async()=>{
   if(scenario==='cancel')controller.abort();
   else {const file=scenario==='connection'?path.join(f.bridge,'connection.json'):path.join(f.sessions.directory('marriott',profile),marriottAccountBindingName),value=JSON.parse(fs.readFileSync(file,'utf8'));value[scenario==='connection'?'token':'identityDigest']='e'.repeat(64);fs.writeFileSync(file,JSON.stringify(value),{mode:0o600});}

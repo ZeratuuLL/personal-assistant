@@ -3,7 +3,7 @@ import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type Ho
 import { hotelAccountProof } from '../../proof.js';
 import { type HotelAccountStage } from '../../protocol.js';
 import { hiltonRecoveryPage, hiltonRecoverySubmit, type HiltonRecoveryPageState, hiltonRecoveryObserver, hiltonRecoveryBridge, type HiltonRecoveryObservation } from './recovery-page.js';
-import { clearRecoveryCredential, validHiltonRecoveryRequest, recoveryHumanTimeoutMs, hiltonSubmitCheckReasons, hiltonSubmitCheckBucket, type HiltonSubmitCheckReason, type HiltonSubmitReadiness, type HiltonSubmitReadinessReason, type HiltonRecoveryRequest, type HiltonRecoveryResult, type HiltonRecoveryProgress, type HiltonRecoveryPhase, type IhgPasswordSubmission, type IhgHumanCompletion } from '../../recovery-protocol.js';
+import { clearRecoveryCredential, validHiltonRecoveryRequest, recoveryHumanTimeoutMs, hiltonSubmitCheckReasons, hiltonSubmitCheckBucket, type HiltonSubmitCheckReason, type HiltonSubmitReadiness, type HiltonSubmitReadinessReason, type HiltonRecoveryRequest, type HotelRecoveryResult, type HotelRecoveryProgress, type HotelRecoveryPhase, type HotelPasswordSubmission, type HotelHumanCompletion } from '../../recovery-protocol.js';
 // Independent allowances, all reserved before either credential field is filled.
 export const hiltonRecoveryBudget = { submission: 3000, observation: 12000, navigation: 8000, proof: 18000, cleanup: 8000 } as const;
 // Readiness polling before the click has its own reservation so it can never
@@ -17,8 +17,8 @@ export interface HiltonRecoveryDependencies {
     tabs: (api: HotelBrowserApi, signal: AbortSignal) => RecoveryTabs;
 }
 const defaults: HiltonRecoveryDependencies = { now: Date.now, pause: hotelPause, tabs: (api, signal) => new HiltonTabAdapter(api, signal) };
-export async function performHiltonRecovery(request: HiltonRecoveryRequest, api: HotelBrowserApi, signal: AbortSignal, notify: (event: HiltonRecoveryProgress) => void = () => { }, dependencies: HiltonRecoveryDependencies = defaults): Promise<{
-    result: HiltonRecoveryResult;
+export async function performHiltonRecovery(request: HiltonRecoveryRequest, api: HotelBrowserApi, signal: AbortSignal, notify: (event: HotelRecoveryProgress) => void = () => { }, dependencies: HiltonRecoveryDependencies = defaults): Promise<{
+    result: HotelRecoveryResult;
     cleanupComplete: boolean;
 }> {
     if (!validHiltonRecoveryRequest(request)) {
@@ -34,9 +34,9 @@ export async function performHiltonRecovery(request: HiltonRecoveryRequest, api:
     // Evidence for an authenticated result (v17): `'unknown'` from the moment the one
     // click may start; `true` only for the observer's single `accepted` login
     // response; `human` once human completion is entered.
-    let passwordSubmission: IhgPasswordSubmission = false, human: IhgHumanCompletion = 'none', acceptedResponse = false;
-    let phase: HiltonRecoveryPhase = 'initialization', stage: HotelAccountStage | undefined;
-    const at = (next: HiltonRecoveryPhase) => { phase = next; stage = undefined; };
+    let passwordSubmission: HotelPasswordSubmission = false, human: HotelHumanCompletion = 'none', acceptedResponse = false;
+    let phase: HotelRecoveryPhase = 'initialization', stage: HotelAccountStage | undefined;
+    const at = (next: HotelRecoveryPhase) => { phase = next; stage = undefined; };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.max(1, workEnd - now())); };
     arm();
@@ -44,7 +44,7 @@ export async function performHiltonRecovery(request: HiltonRecoveryRequest, api:
     let tab: number | undefined, documentId: string | undefined, observing = false;
     let observed: HiltonRecoveryObservation = 'pending', requestObserved = false;
     const key = [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('');
-    let result: HiltonRecoveryResult = { status: 'unknown-page' }, readiness: HiltonSubmitReadiness | null = null;
+    let result: HotelRecoveryResult = { status: 'unknown-page' }, readiness: HiltonSubmitReadiness | null = null;
     const check = () => {
         if (signal.aborted || controller.signal.aborted)
             throw new HotelFlowError(timedOut ? 'timeout' : 'cancelled');
@@ -167,7 +167,7 @@ export async function performHiltonRecovery(request: HiltonRecoveryRequest, api:
         const found = await bounded(api.scripting.executeScript({ target: { tabId: tab!, documentIds: [doc] }, injectImmediately: true, world: 'ISOLATED', func: hiltonRecoveryBridge, args: ['install', key] }), 2500);
         return found.length === 1 && found[0]?.documentId === doc && found[0].result === 'installed';
     }
-    async function verified(doc: string, humanCheck = false): Promise<HiltonRecoveryResult | null> {
+    async function verified(doc: string, humanCheck = false): Promise<HotelRecoveryResult | null> {
         const state = await bounded(tabs.inspect(tab!, { human: humanCheck }), hiltonRecoveryBudget.proof);
         stage = state.state === 'authenticated' ? undefined : state.stage;
         check();
@@ -183,7 +183,7 @@ export async function performHiltonRecovery(request: HiltonRecoveryRequest, api:
             return null;
         return { status: state.state };
     }
-    async function humanCompletion(): Promise<HiltonRecoveryResult> {
+    async function humanCompletion(): Promise<HotelRecoveryResult> {
         clearRecoveryCredential(request);
         human = 'completed';
         check();
@@ -441,7 +441,7 @@ export async function performHiltonRecovery(request: HiltonRecoveryRequest, api:
                                                 }
                                             };
                                             while (now() < proofEnd) {
-                                                let answer: HiltonRecoveryResult | null;
+                                                let answer: HotelRecoveryResult | null;
                                                 try {
                                                     answer = await bounded(verified(proofDocument), proofEnd - now());
                                                 }
@@ -498,7 +498,7 @@ export async function performHiltonRecovery(request: HiltonRecoveryRequest, api:
     }
     const cleanupComplete = await tabs.close(hiltonRecoveryBudget.cleanup).catch(() => false);
     if (result.status !== 'authenticated')
-        result = { ...result, phase, ...(stage && (['initial-account', 'final-account', 'verification'] as HiltonRecoveryPhase[]).includes(phase) ? { stage } : {}) };
+        result = { ...result, phase, ...(stage && (['initial-account', 'final-account', 'verification'] as HotelRecoveryPhase[]).includes(phase) ? { stage } : {}) };
     // A later conflicting observation downgrades `accepted` (the listener stops at finally).
     else
         result = { status: 'authenticated', proof: result.proof, passwordSubmission: passwordSubmission !== false && acceptedResponse && observed === 'accepted' ? true : passwordSubmission === false ? false : 'unknown', human };

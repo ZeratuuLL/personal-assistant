@@ -2,7 +2,7 @@ import { IhgTabAdapter } from './tab-adapter.js';
 import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type HotelActivationPin } from '../../runtime.js';
 import { hotelAccountProof } from '../../proof.js';
 import { ihgRecoveryPage, type IhgRecoveryPageState, ihgSiteInactiveIdentity } from './account-page.js';
-import { clearRecoveryCredential, recoveryHumanTimeoutMs, validIhgRecoveryRequest, type IhgHumanCompletion, type IhgPasswordSubmission, type IhgRecoveryRequest, type HiltonRecoveryResult, type HiltonRecoveryProgress, type HiltonRecoveryPhase } from '../../recovery-protocol.js';
+import { clearRecoveryCredential, recoveryHumanTimeoutMs, validIhgRecoveryRequest, type HotelHumanCompletion, type HotelPasswordSubmission, type IhgRecoveryRequest, type HotelRecoveryResult, type HotelRecoveryProgress, type HotelRecoveryPhase } from '../../recovery-protocol.js';
 import { type AccountProof, type HotelAccountStage } from '../../protocol.js';
 import { validIhgOwnershipRequest, ihgPreflightOutcomes, type IhgOwnershipRequest, type IhgOwnershipResult, type IhgPreflightOutcome } from './protocol.js';
 export const ihgRecoveryBudget = { initial: 28000, loginDocument: 18000, form: 12000, submission: 4000, settlement: 12000, response: 30000, proof: 18000, cleanup: 8000 } as const;
@@ -21,7 +21,7 @@ type AccountScope = {
     expected: AccountProof;
 };
 type Verified = (end: number, human?: boolean) => Promise<{
-    answer: HiltonRecoveryResult | null;
+    answer: HotelRecoveryResult | null;
     state: Awaited<ReturnType<RecoveryTabs['inspect']>>;
 }>;
 // Shared by recovery and its credential-free preflight, so the preflight runs the
@@ -51,19 +51,19 @@ function accountVerifier(tabs: RecoveryTabs, expected: AccountProof, tab: () => 
             return { answer: state.stage === 'ihg-human-verification' ? { status: 'challenge' as const, stage: state.stage } : { status: 'access-denied' as const }, state };
         if (state.state === 'signed-out' || state.state === 'pending')
             return { answer: null, state };
-        return { answer: { status: state.state, ...(state.stage ? { stage: state.stage } : {}) } as HiltonRecoveryResult, state };
+        return { answer: { status: state.state, ...(state.stage ? { stage: state.stage } : {}) } as HotelRecoveryResult, state };
     };
 }
 // The shared initial account read: an answer, positive signed-out, another
 // terminal state, or exhaustion of the initial window.
 async function initialRecoveryAccount(verified: Verified, now: () => number, pause: (ms: number, signal: AbortSignal) => Promise<void>, signal: AbortSignal, initialEnd: number): Promise<{
     kind: 'answer';
-    answer: HiltonRecoveryResult;
+    answer: HotelRecoveryResult;
 } | {
     kind: 'signed-out';
 } | {
     kind: 'state';
-    result: HiltonRecoveryResult;
+    result: HotelRecoveryResult;
 } | {
     kind: 'exhausted';
 }> {
@@ -74,7 +74,7 @@ async function initialRecoveryAccount(verified: Verified, now: () => number, pau
         if (state.state === 'signed-out')
             return { kind: 'signed-out' };
         if (state.state !== 'pending')
-            return { kind: 'state', result: { status: state.state, ...('stage' in state && state.stage ? { stage: state.stage } : {}) } as HiltonRecoveryResult };
+            return { kind: 'state', result: { status: state.state, ...('stage' in state && state.stage ? { stage: state.stage } : {}) } as HotelRecoveryResult };
         const remaining = initialEnd - now();
         if (remaining <= 0)
             break;
@@ -86,8 +86,8 @@ const staleChanged = (error: unknown) => error instanceof HotelFlowError && erro
 // IHG recovery uses one extension-owned ordinary-Chrome tab. A password is
 // submitted at most once, and success always requires the independent Gigya
 // account proof to match the profile's existing binding.
-export async function performIhgRecovery(request: IhgRecoveryRequest, api: HotelBrowserApi, signal: AbortSignal, notify: (event: HiltonRecoveryProgress) => void = () => { }, dependencies: IhgRecoveryDependencies = defaults): Promise<{
-    result: HiltonRecoveryResult;
+export async function performIhgRecovery(request: IhgRecoveryRequest, api: HotelBrowserApi, signal: AbortSignal, notify: (event: HotelRecoveryProgress) => void = () => { }, dependencies: IhgRecoveryDependencies = defaults): Promise<{
+    result: HotelRecoveryResult;
     cleanupComplete: boolean;
 }> {
     if (!validIhgRecoveryRequest(request)) {
@@ -100,15 +100,15 @@ export async function performIhgRecovery(request: IhgRecoveryRequest, api: Hotel
         abort();
     const automaticEnd = now() + request.automaticTimeoutMs, workEnd = automaticEnd - ihgRecoveryBudget.cleanup;
     let timer: ReturnType<typeof setTimeout> | undefined, timedOut = false, effectKnown = false;
-    // Sticky evidence for an authenticated result (see IhgPasswordSubmission).
-    let passwordSubmission: IhgPasswordSubmission = false, human: IhgHumanCompletion = 'none';
-    let phase: HiltonRecoveryPhase = 'initialization', stage: HotelAccountStage | undefined;
-    const at = (next: HiltonRecoveryPhase) => { phase = next; stage = undefined; };
+    // Sticky evidence for an authenticated result (see HotelPasswordSubmission).
+    let passwordSubmission: HotelPasswordSubmission = false, human: HotelHumanCompletion = 'none';
+    let phase: HotelRecoveryPhase = 'initialization', stage: HotelAccountStage | undefined;
+    const at = (next: HotelRecoveryPhase) => { phase = next; stage = undefined; };
     const arm = (end: number) => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.max(1, end - now())); };
     arm(workEnd);
     const tabs = dependencies.tabs(api, controller.signal);
     let tab: number | undefined;
-    let result: HiltonRecoveryResult = { status: 'unknown-page' };
+    let result: HotelRecoveryResult = { status: 'unknown-page' };
     const check = (end = workEnd) => {
         if (signal.aborted || controller.signal.aborted)
             throw new HotelFlowError(timedOut ? 'timeout' : 'cancelled');
@@ -157,7 +157,7 @@ export async function performIhgRecovery(request: IhgRecoveryRequest, api: Hotel
         return row.result as IhgRecoveryPageState;
     }
     const verified = accountVerifier(tabs, request.expected, () => tab!, bounded, check, value => { stage = value; });
-    async function humanCompletion(pin?: HotelActivationPin): Promise<HiltonRecoveryResult> {
+    async function humanCompletion(pin?: HotelActivationPin): Promise<HotelRecoveryResult> {
         clearRecoveryCredential(request);
         human = 'completed';
         at('verification');
@@ -376,7 +376,7 @@ export async function performIhgRecovery(request: IhgRecoveryRequest, api: Hotel
         result = { status: 'site-changed' };
     }
     if (result.status !== 'authenticated')
-        result = { ...result, phase, ...(stage && (['initial-account', 'final-account', 'verification'] as HiltonRecoveryPhase[]).includes(phase) ? { stage } : {}) };
+        result = { ...result, phase, ...(stage && (['initial-account', 'final-account', 'verification'] as HotelRecoveryPhase[]).includes(phase) ? { stage } : {}) };
     else
         result = { status: 'authenticated', proof: result.proof, passwordSubmission, human };
     return { result: cleanupComplete ? result : { status: 'cleanup-failed', phase: 'cleanup' }, cleanupComplete };

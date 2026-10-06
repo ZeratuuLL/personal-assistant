@@ -5,7 +5,7 @@ import type {Connection} from '../../browser-extension/src/install.js';
 import {createHotelHost} from '../../browser-extension/src/hotel/host.js';
 import type {MarriottReadShape} from '../../browser-extension/src/hotel/providers/marriott/account-page.js';
 import {validMarriottAccountProofResult,marriottAccountProofBudgetMs,marriottAccountProofMarginMs,type MarriottAccountProofRequest,type MarriottAccountProofResult} from '../../browser-extension/src/hotel/providers/marriott/account-protocol.js';
-import {clearRecoveryCredential,recoveryHumanTimeoutMs,recoveryResultMatchesRequest,marriottFormStages,marriottResponseStages,type MarriottFormStage,type MarriottResponseStage,type MarriottRecoveryRequest,type MarriottRecoveryScope,type HiltonRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
+import {clearRecoveryCredential,recoveryHumanTimeoutMs,recoveryResultMatchesRequest,marriottFormStages,marriottResponseStages,type MarriottFormStage,type MarriottResponseStage,type MarriottRecoveryRequest,type MarriottRecoveryScope,type HotelRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
 import {marriottState,type MarriottStateAccess} from '../../hotel-state/src/marriott.js';
 import type {Credential} from './recovery.js';
 import type {RecoveryEvent,RecoveryResult} from './outcome.js';
@@ -14,7 +14,7 @@ const automaticBudgetMs=88000,cleanupReserveMs=8000,proofReserveMs=22000,reconne
 export interface MarriottRecoveryHost {
  wait(signal:AbortSignal,timeout:number):Promise<void>;
  marriottAccountProof(request:MarriottAccountProofRequest,signal:AbortSignal,timeout:number):Promise<MarriottAccountProofResult>;
- recoverMarriott(request:MarriottRecoveryRequest,signal:AbortSignal,onVerificationReady:()=>void):Promise<HiltonRecoveryResult>;
+ recover(request:MarriottRecoveryRequest,signal:AbortSignal,onVerificationReady:()=>void):Promise<HotelRecoveryResult>;
  close():Promise<void>;
 }
 type HostFactory=(connection:Connection,options:{cleanupTimeoutMs:number})=>Promise<MarriottRecoveryHost>;
@@ -59,7 +59,7 @@ export async function recoverMarriottExtensionAccount(directory:string,profile:s
   if(stateAccess.suppressed(directory,state)||state.binding&&stateAccess.accountSuppressed(directory,state)){emit('marriott-proof-suppressed-before-dispatch');emit('password-effect-unknown');return 'unknown-page';}
   const automaticTimeoutMs=Math.min(70000,remaining()-proofReserveMs);if(controller.signal.aborted||automaticTimeoutMs<1000){emit('hotel-budget-insufficient');return 'network-error';}
   stateAccess.suppress(directory,state,salt);suppressionArmed=true;emit('marriott-recovery-armed');request={...scope,action:'recover',credential,automaticTimeoutMs};
-  const recovered=await host.recoverMarriott(request,controller.signal,()=>{clearRecoveryCredential(request);deadlineAt=now()+recoveryHumanTimeoutMs+proofReserveMs;arm(remaining());emit('verification-ready');runtime.onVerificationReady();});clearRecoveryCredential(request);
+  const recovered=await host.recover(request,controller.signal,()=>{clearRecoveryCredential(request);deadlineAt=now()+recoveryHumanTimeoutMs+proofReserveMs;arm(remaining());emit('verification-ready');runtime.onVerificationReady();});clearRecoveryCredential(request);
   if(!recoveryResultMatchesRequest(recovered,scope)||!unchanged())return 'failed';
   if(recovered.status!=='authenticated'&&recovered.phase)emit(`marriott-recovery-${recovered.phase}`);
   // Pre-fill form refusal: one fixed value-free reason, already validated.

@@ -75,7 +75,7 @@ export function validHiltonSubmitReadiness(value:unknown):value is HiltonSubmitR
 }
 export const recoveryFailures=[...hotelFailures,'challenge','credential-rejected','unknown-page','password-effect-unknown','password-native-invalid','password-submit-not-reached','password-submit-unhandled','password-request-unobserved','password-akamai-replay','password-rhf-invalid','password-rhf-reset','password-submit-no-request','password-response-unfinished','password-response-unrecognized','password-submit-not-ready','password-submit-handler-error','budget-insufficient'] as const;
 export const recoveryPhases=['initialization','initial-account','login-document','form','submission','response','fresh-document','final-account','verification','cleanup'] as const;
-export type HiltonRecoveryPhase=typeof recoveryPhases[number];
+export type HotelRecoveryPhase=typeof recoveryPhases[number];
 // IHG only (account capability v11): how an authenticated recovery was reached.
 // `passwordSubmission` is `true` only for a site-acknowledged action (Gigya
 // `errorCode` 0, or a completed native submit click), never independent causal
@@ -86,10 +86,10 @@ export type HiltonRecoveryPhase=typeof recoveryPhases[number];
 // response observer classified the page's single login request as `accepted`
 // (a submit event alone is never `true`); `'unknown'` once the one click started
 // without that; `false` when no click started.
-export type IhgPasswordSubmission=boolean|'unknown';
-export type IhgHumanCompletion='none'|'completed';
-export type HiltonRecoveryResult={status:'authenticated';proof:AccountProof;passwordSubmission?:IhgPasswordSubmission;human?:IhgHumanCompletion}|{status:typeof recoveryFailures[number];phase?:HiltonRecoveryPhase;stage?:HotelAccountStage|MarriottFormStage|MarriottResponseStage;readiness?:HiltonSubmitReadiness};
-export type HiltonRecoveryProgress='verification-ready';
+export type HotelPasswordSubmission=boolean|'unknown';
+export type HotelHumanCompletion='none'|'completed';
+export type HotelRecoveryResult={status:'authenticated';proof:AccountProof;passwordSubmission?:HotelPasswordSubmission;human?:HotelHumanCompletion}|{status:typeof recoveryFailures[number];phase?:HotelRecoveryPhase;stage?:HotelAccountStage|MarriottFormStage|MarriottResponseStage;readiness?:HiltonSubmitReadiness};
+export type HotelRecoveryProgress='verification-ready';
 export const recoveryHumanTimeoutMs=15*60*1000;
 export function validHiltonRecoveryRequest(value:unknown):value is HiltonRecoveryRequest {
  return validHotelRecoveryRequest(value)&&value.source==='hilton';
@@ -114,11 +114,11 @@ export function validHotelRecoveryRequest(value:unknown):value is HotelRecoveryR
 }
 // `source` selects the authenticated shape: IHG and Hilton require their two
 // evidence fields; Marriott (and an unscoped check) refuses them.
-export function validHiltonRecoveryResult(value:unknown,source?:HotelRecoverySource):value is HiltonRecoveryResult {
+export function validHotelRecoveryResult(value:unknown,source?:HotelRecoverySource):value is HotelRecoveryResult {
  if(!value||typeof value!=='object')return false;
  const v=value as Record<string,unknown>;
  if(v.status==='authenticated')return source==='ihg'||source==='hilton'?
-  exactKeys(v,['status','proof','passwordSubmission','human'])&&validProof(v.proof)&&[true,false,'unknown'].includes(v.passwordSubmission as IhgPasswordSubmission)&&(v.human==='none'||v.human==='completed'):
+  exactKeys(v,['status','proof','passwordSubmission','human'])&&validProof(v.proof)&&[true,false,'unknown'].includes(v.passwordSubmission as HotelPasswordSubmission)&&(v.human==='none'||v.human==='completed'):
   exactKeys(v,['status','proof'])&&validProof(v.proof);
  const hasPhase=Object.hasOwn(v,'phase'),hasStage=Object.hasOwn(v,'stage'),hasReadiness=Object.hasOwn(v,'readiness');
  // Readiness evidence belongs only to a never-ready submit check, with no stage.
@@ -127,15 +127,15 @@ export function validHiltonRecoveryResult(value:unknown,source?:HotelRecoverySou
  // to the form phase; Marriott response stages only to an unknown-effect
  // `response` result. Nothing else may carry a stage.
  return exactKeys(v,['status',...(hasPhase?['phase']:[]),...(hasStage?['stage']:[]),...(hasReadiness?['readiness']:[])])&&recoveryFailures.includes(v.status as typeof recoveryFailures[number])&&
-  (!hasPhase||recoveryPhases.includes(v.phase as HiltonRecoveryPhase))&&(!hasStage||hasPhase&&(['initial-account','final-account','verification'].includes(String(v.phase))&&hotelAccountStages.includes(v.stage as HotelAccountStage)||v.phase==='form'&&marriottFormStages.includes(v.stage as MarriottFormStage)||v.phase==='response'&&v.status==='password-effect-unknown'&&(marriottResponseStages as readonly string[]).includes(String(v.stage))));
+  (!hasPhase||recoveryPhases.includes(v.phase as HotelRecoveryPhase))&&(!hasStage||hasPhase&&(['initial-account','final-account','verification'].includes(String(v.phase))&&hotelAccountStages.includes(v.stage as HotelAccountStage)||v.phase==='form'&&marriottFormStages.includes(v.stage as MarriottFormStage)||v.phase==='response'&&v.status==='password-effect-unknown'&&(marriottResponseStages as readonly string[]).includes(String(v.stage))));
 }
 
 // This matcher needs no credential or serialized request.
-export function recoveryResultMatchesRequest(value:unknown,scope:HotelRecoveryScope):value is HiltonRecoveryResult {
+export function recoveryResultMatchesRequest(value:unknown,scope:HotelRecoveryScope):value is HotelRecoveryResult {
  const validScope=/^[a-z0-9_-]{1,32}$/.test(scope.profile)&&(scope.source==='marriott'?/^[a-f0-9]{64}$/.test(scope.salt):validProof(scope.expected));
 
  // Marriott response stages are valid only for a Marriott scope.
- return validScope&&validHiltonRecoveryResult(value,scope.source)&&(scope.source==='marriott'||value.status==='authenticated'||!(marriottResponseStages as readonly string[]).includes(String(value.stage)))&&(value.status!=='authenticated'||(scope.source==='marriott'?value.proof.salt===scope.salt:value.proof.salt===scope.expected.salt&&value.proof.identityDigest===scope.expected.identityDigest));
+ return validScope&&validHotelRecoveryResult(value,scope.source)&&(scope.source==='marriott'||value.status==='authenticated'||!(marriottResponseStages as readonly string[]).includes(String(value.stage)))&&(value.status!=='authenticated'||(scope.source==='marriott'?value.proof.salt===scope.salt:value.proof.salt===scope.expected.salt&&value.proof.identityDigest===scope.expected.identityDigest));
 }
 // Release intentional JS references. This is not a secure memory erasure claim.
 export function clearRecoveryCredential(value:unknown):void {

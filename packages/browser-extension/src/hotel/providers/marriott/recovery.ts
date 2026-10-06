@@ -1,7 +1,7 @@
 import { MarriottTabAdapter } from './tab-adapter.js';
 import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type HotelTab } from '../../runtime.js';
 import { marriottRecoveryPage, marriottRecoveryShape, type MarriottRecoveryPageState } from './account-page.js';
-import { clearRecoveryCredential, recoveryHumanTimeoutMs, validMarriottRecoveryOperation, validMarriottFormShape, type MarriottResponseReason, type MarriottRecoveryOperation, type HiltonRecoveryResult, type HiltonRecoveryProgress, type MarriottFormShape, type MarriottFormStage } from '../../recovery-protocol.js';
+import { clearRecoveryCredential, recoveryHumanTimeoutMs, validMarriottRecoveryOperation, validMarriottFormShape, type MarriottResponseReason, type MarriottRecoveryOperation, type HotelRecoveryResult, type HotelRecoveryProgress, type MarriottFormShape, type MarriottFormStage } from '../../recovery-protocol.js';
 const loginUrl = 'https://www.marriott.com/sign-in.mi', cleanupMs = 8000;
 // v7: the post-click window in which the pinned login document may read unknown.
 export const marriottResponseSettleMs = 8000;
@@ -14,8 +14,8 @@ const marriottOrigin = 'https://www.marriott.com';
 // A password click never proves authentication. This operation reports only
 // known terminal form states or an unknown effect; the native worker performs
 // a separate account-proof operation before it may establish a binding.
-export async function performMarriottRecovery(request: MarriottRecoveryOperation, api: HotelBrowserApi, signal: AbortSignal, notify: (event: HiltonRecoveryProgress) => void = () => { }): Promise<{
-    result: HiltonRecoveryResult;
+export async function performMarriottRecovery(request: MarriottRecoveryOperation, api: HotelBrowserApi, signal: AbortSignal, notify: (event: HotelRecoveryProgress) => void = () => { }): Promise<{
+    result: HotelRecoveryResult;
     cleanupComplete: boolean;
 }> {
     if (!validMarriottRecoveryOperation(request)) {
@@ -27,7 +27,7 @@ export async function performMarriottRecovery(request: MarriottRecoveryOperation
     if (signal.aborted)
         abort();
     let workEnd = Date.now() + request.automaticTimeoutMs - cleanupMs, timer: ReturnType<typeof setTimeout> | undefined, owner: MarriottTabAdapter | undefined, id: number | undefined, documentId: string | undefined, submitted = false;
-    let result: HiltonRecoveryResult = { status: 'unknown-page' };
+    let result: HotelRecoveryResult = { status: 'unknown-page' };
     const arm = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), Math.max(1, workEnd - Date.now())); };
     arm();
     const check = () => { if (signal.aborted || controller.signal.aborted)
@@ -106,7 +106,7 @@ export async function performMarriottRecovery(request: MarriottRecoveryOperation
     // `response` is this observation loop, entered after the one credential click or
     // for a manual/challenge observation. An unknown-effect exit names only how the
     // loop stopped (`marriott-response-*`), never whether a password was submitted.
-    const unknown = (reason: MarriottResponseReason): HiltonRecoveryResult => ({ status: 'password-effect-unknown', phase: 'response', stage: `marriott-response-${reason}` });
+    const unknown = (reason: MarriottResponseReason): HotelRecoveryResult => ({ status: 'password-effect-unknown', phase: 'response', stage: `marriott-response-${reason}` });
     // A committed or pending http(s) URL on another origin; unparseable or non-web
     // addresses (about:blank, browser error pages) are not treated as an origin.
     const foreign = (href: string | undefined) => { if (!href)
@@ -124,7 +124,7 @@ export async function performMarriottRecovery(request: MarriottRecoveryOperation
     // pending or committed URL ends it at once as `origin`. Only an exact settled login
     // page gets one read-only reinspection for an existing terminal state; otherwise the
     // original unknown stage is kept. No fill, click, navigation or display happens.
-    const settleDeparture = async (reason: 'pending' | 'path' | 'document'): Promise<HiltonRecoveryResult> => {
+    const settleDeparture = async (reason: 'pending' | 'path' | 'document'): Promise<HotelRecoveryResult> => {
         const until = Math.min(Date.now() + marriottDepartureSettleMs, workEnd - 1000);
         let previous: string | undefined, settled: string | undefined;
         while (Date.now() < until) {
@@ -180,7 +180,7 @@ export async function performMarriottRecovery(request: MarriottRecoveryOperation
     const observe = async (pinValue: {
         href: string;
         documentId: string;
-    }, human = false): Promise<HiltonRecoveryResult> => {
+    }, human = false): Promise<HotelRecoveryResult> => {
         let unknownSince: number | undefined;
         if (human) {
             workEnd = Date.now() + recoveryHumanTimeoutMs;

@@ -121,8 +121,8 @@ async function manualMarriottAccount(profile:string,missing:MissingMarriottSessi
   const salt=binding?.salt??randomBytes(32).toString('hex'),scope={source:'marriott' as const,profile,salt};
   const request:MarriottManualRecoveryRequest={...scope,action:'manual',automaticTimeoutMs:70000};let host:HotelHost|undefined,proof:{salt:string;identityDigest:string}|undefined,notified=false;
   try{
-   host=await (options.hostFactory??createHotelHost)(context.connection);await host.wait(signal);if(!host.recoverMarriott||!host.marriottAccountProof)throw new HotelError('HOTEL_BROWSER_UPDATE_REQUIRED');
-   const result=await host.recoverMarriott(request,signal,()=>{if(!notified){notified=true;options.onHumanLogin?.('Complete Marriott sign-in in the owned Chrome tab. Completion is detected automatically.');}});
+   host=await (options.hostFactory??createHotelHost)(context.connection);await host.wait(signal);if(!host.recover||!host.marriottAccountProof)throw new HotelError('HOTEL_BROWSER_UPDATE_REQUIRED');
+   const result=await host.recover(request,signal,()=>{if(!notified){notified=true;options.onHumanLogin?.('Complete Marriott sign-in in the owned Chrome tab. Completion is detected automatically.');}});
    if(!recoveryResultMatchesRequest(result,scope))throw new HotelError('UNEXPECTED_RESPONSE');
    // Manual navigation is deliberately inconclusive; only a fresh identity
    // proof can establish success. Known terminal failures remain authoritative.

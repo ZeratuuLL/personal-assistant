@@ -39,7 +39,7 @@ test('bundled worker preserves exact v16 hello; installation and IHG probes do n
   static OPEN=1;static CONNECTING=0;readyState=1;onopen?:()=>void;onmessage?:(event:{data:string})=>void;
   constructor(){sockets.push(this);}send(raw:string){sent.push(JSON.parse(raw));}
  }
- const context=vm.createContext({crypto:webcrypto,URL,URLSearchParams,TextEncoder,AbortController,Date,Promise,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},WebSocket:Socket,importScripts(){},
+ const context=vm.createContext({structuredClone,crypto:webcrypto,URL,URLSearchParams,TextEncoder,AbortController,Date,Promise,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},WebSocket:Socket,importScripts(){},
   BRIDGE:{url:'ws://127.0.0.1:23456/browser',token:'a'.repeat(64)},chrome:{
    storage:{local:{get:async(key:string)=>{storageReads++;return Object.hasOwn(values,key)?{[key]:values[key]}:{};},set:async(next:Record<string,unknown>)=>{storageWrites++;Object.assign(values,next);}}},
    permissions:{contains:forbidden},scripting:{executeScript:forbidden},tabs:{onCreated:event,query:forbidden,get:forbidden,create:forbidden,remove:forbidden,update:forbidden},

@@ -72,8 +72,11 @@ destination interaction, results and room parsing, and bounded search flow. Its 
 adapter uses the shared owner to create, pin and close only operation-owned tabs.
 The shared `src/hotel/owned-tabs.ts` owns tab descendants, navigation revisions,
 waiters, pin mechanics and bounded cleanup; provider adapters retain their own
-session policies. `src/hotel/version-probes.ts` is the closed operation-version
-table used by both host and worker. Injected page functions remain standalone
+session policies. `src/hotel/operations.ts` owns the pure request/result contracts,
+frame limits, default budgets and source-specific probe selection shared by host
+and worker. `src/hotel/version-probes.ts` owns probe wire versions and transport
+failure policies. Browser execution stays in the worker; pending host operations
+retain credential-free matching scopes. Injected page functions remain standalone
 serializable functions with no imported closure. Cash results precede optional
 room-points enrichment. The direct-results path can
 fall back to the home form only for the recognized static-shell condition.

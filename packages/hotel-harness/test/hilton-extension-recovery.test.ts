@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {recoverHiltonExtensionAccount} from '../../credential-worker/src/hilton-extension-recovery.js';
 import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-extension/src/hotel/host.js';
-import {clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HiltonRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
+import {clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HotelRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
 import {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery} from '../src/browser-connection.js';
 import {validOutcome,type RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import {hotelRecoveryStep} from '../src/recovery.js';
@@ -18,11 +18,12 @@ function fixture(t:TestContext){
  writePrivateJSON(path.join(fixture.bridge,'account.json'),{version:1,source:'hilton',profile:'synthetic',extensionId:fixture.connection.extensionId,establishedAt:1,...proof});
  return fixture;
 }
-function double(options:{wait?:(signal:AbortSignal,timeout:number)=>Promise<void>|void;recover?:(request:HiltonRecoveryRequest,signal:AbortSignal,progress:()=>void)=>Promise<HiltonRecoveryResult>|HiltonRecoveryResult;close?:()=>void|Promise<void>;prepare?:()=>void|Promise<void>;withoutPrepare?:boolean}={}){
+function double(options:{wait?:(signal:AbortSignal,timeout:number)=>Promise<void>|void;recover?:(request:HiltonRecoveryRequest,signal:AbortSignal,progress:()=>void)=>Promise<HotelRecoveryResult>|HotelRecoveryResult;close?:()=>void|Promise<void>;prepare?:()=>void|Promise<void>;withoutPrepare?:boolean}={}){
  const calls:string[]=[],requests:HiltonRecoveryRequest[]=[],connections:unknown[]=[],hostOptions:unknown[]=[];
  const host=hotelHost({
   async wait(signal,timeout){calls.push('wait');await options.wait?.(signal,timeout!);},
   async recover(request,signal,progress){
+   assert.ok(request.source==='hilton');
    calls.push('recover');requests.push(structuredClone(request));
    const result=options.recover?options.recover(request,signal,()=>progress?.('verification-ready')):{status:'authenticated',proof:{...request.expected},passwordSubmission:true,human:'none'} as const;
    clearRecoveryCredential(request);return result;
@@ -53,10 +54,10 @@ test('Hilton suppression is armed before credential dispatch and kept on uncerta
  for(const [label,recover] of [
   ['rejected',async()=>{throw new HotelHostError('cleanup-failed');}],
   ['timeout',async()=>{throw new HotelHostError('timeout');}],
-  ['invalid',()=>({status:'unknown-page',phase:'PRIVATE'} as unknown as HiltonRecoveryResult)],
+  ['invalid',()=>({status:'unknown-page',phase:'PRIVATE'} as unknown as HotelRecoveryResult)],
  ] as const){
   const f=fixture(t);let armedAtDispatch=false;
-  const attempt=run(f,double({recover:async(request,signal,progress)=>{armedAtDispatch=suppressed(f);return (recover as (...args:unknown[])=>Promise<HiltonRecoveryResult>|HiltonRecoveryResult)(request,signal,progress);}}));
+  const attempt=run(f,double({recover:async(request,signal,progress)=>{armedAtDispatch=suppressed(f);return (recover as (...args:unknown[])=>Promise<HotelRecoveryResult>|HotelRecoveryResult)(request,signal,progress);}}));
   assert.notEqual(await attempt.result,'authenticated',label);assert.equal(armedAtDispatch,true,label);assert.equal(suppressed(f),true,label);
   const again=double(),second=run(f,again);assert.equal(await second.result,'unknown-page');assert.deepEqual(again.calls,[],'no retry after uncertainty');
  }
@@ -103,7 +104,7 @@ test('Hilton v16 readiness evidence adds three finite events and keeps the attem
  }
  // Readiness outside its exact status/phase, or with an unknown reason, is an invalid result: no events from it.
  for(const recovered of [{status:'password-submit-not-ready',phase:'form',readiness:{first:'route',last:'route',checks:'1'}},{status:'unknown-page',phase:'submission',readiness:{first:'route',last:'route',checks:'1'}},{status:'password-submit-not-ready',phase:'submission',readiness:{first:'PRIVATE',last:'route',checks:'1'}},{status:'password-submit-not-ready',phase:'submission',readiness:{first:'route',last:'route',checks:'11'}},{status:'password-submit-not-ready',phase:'submission',stage:'document-discovery',readiness:{first:'route',last:'route',checks:'1'}},{status:'password-submit-not-ready',phase:'submission',readiness:{first:'route',last:'route',checks:'1',extra:true}}]){
-  const f=fixture(t),attempt=run(f,double({recover:()=>recovered as unknown as HiltonRecoveryResult}));
+  const f=fixture(t),attempt=run(f,double({recover:()=>recovered as unknown as HotelRecoveryResult}));
   assert.equal(await attempt.result,'failed');assert.equal(attempt.events.some(event=>event.startsWith('hilton-submit-')),false);assert.doesNotMatch(JSON.stringify(attempt.events),/PRIVATE/);
  }
 });
@@ -137,7 +138,7 @@ test('worker preserves bounded failure categories and rejects mismatched or malf
  }
  // Wrong proof, an extra field, the v16 shape without evidence, and invalid evidence values.
  for(const recovered of [{status:'authenticated',proof:{...proof,identityDigest:'f'.repeat(64)},passwordSubmission:true,human:'none'},{status:'authenticated',proof,passwordSubmission:true,human:'none',extra:'RAW_RESPONSE'},{status:'authenticated',proof},{status:'authenticated',proof,passwordSubmission:'dispatched',human:'none'},{status:'authenticated',proof,passwordSubmission:true,human:'partial'}]){
-  const f=fixture(t),attempt=run(f,double({recover:()=>recovered as HiltonRecoveryResult}));assert.equal(await attempt.result,'failed');assert.deepEqual(attempt.events,[]);assert.equal(attempt.credential.password,'');
+  const f=fixture(t),attempt=run(f,double({recover:()=>recovered as HotelRecoveryResult}));assert.equal(await attempt.result,'failed');assert.deepEqual(attempt.events,[]);assert.equal(attempt.credential.password,'');
   assert.equal(suppressed(f),true);
  }
 });
@@ -170,7 +171,7 @@ test('cleanup failure overrides authenticated results and host errors stay finit
 test('finite recovery phase and account stage reach outcome evidence without raw response data',async t=>{
  const f=fixture(t),attempt=run(f,double({recover:()=>({status:'site-changed',phase:'final-account',stage:'native-session-missing'})}));
  assert.equal(await attempt.result,'unknown-page');assert.deepEqual(attempt.events,['hilton-recovery-final-account','hilton-account-native-session-missing','unknown-page']);
- const invalid=run(fixture(t),double({recover:()=>({status:'unknown-page',phase:'PRIVATE_EXCEPTION'} as unknown as HiltonRecoveryResult)}));
+ const invalid=run(fixture(t),double({recover:()=>({status:'unknown-page',phase:'PRIVATE_EXCEPTION'} as unknown as HotelRecoveryResult)}));
  assert.equal(await invalid.result,'failed');assert.deepEqual(invalid.events,[]);
 });
 
@@ -181,7 +182,7 @@ const markerFile=(f:ReturnType<typeof fixture>)=>path.join(f.bridge,'recovery-su
 test('a proven pre-submission failure releases only its own marker, keeps its result and lets the next attempt proceed',async t=>{
  const mapped:Record<string,string>={'unknown-page':'unknown-page','site-changed':'unknown-page','access-denied':'failed','budget-insufficient':'network-error','timeout':'network-error','network-error':'network-error','browser-required':'failed','permission-required':'failed'};
  for(const phase of ['initialization','initial-account','login-document','form'] as const)for(const status of Object.keys(mapped)){
-  const f=fixture(t),attempt=run(f,double({recover:()=>({status,phase} as HiltonRecoveryResult)}));
+  const f=fixture(t),attempt=run(f,double({recover:()=>({status,phase} as HotelRecoveryResult)}));
   assert.equal(await attempt.result,mapped[status],phase+'/'+status);assert.equal(suppressed(f),false,phase+'/'+status);
   assert.equal(attempt.events.at(-1),'hilton-recovery-pre-submit-no-effect');assert.equal(attempt.events.filter(event=>event==='hilton-recovery-pre-submit-no-effect').length,1);
   assert.equal(attempt.events.some(event=>event==='account-verified'||event==='session-authenticated'),false,'never a success');
@@ -192,7 +193,7 @@ test('a proven pre-submission failure releases only its own marker, keeps its re
 });
 test('an incomplete-document initial check keeps its stage and pre-submission evidence for unknown-page and timeout',async t=>{
  for(const [status,result] of [['unknown-page','unknown-page'],['timeout','network-error']] as const){
-  const f=fixture(t),attempt=run(f,double({recover:()=>({status,phase:'initial-account',stage:'sdk-false-document-incomplete'} as HiltonRecoveryResult)}));
+  const f=fixture(t),attempt=run(f,double({recover:()=>({status,phase:'initial-account',stage:'sdk-false-document-incomplete'} as HotelRecoveryResult)}));
   assert.equal(await attempt.result,result,status);assert.equal(suppressed(f),false,status);
   for(const event of ['hilton-recovery-initial-account','hilton-account-sdk-false-document-incomplete','hilton-recovery-pre-submit-no-effect'])assert.ok(attempt.events.includes(event as never),status+': '+event);
   assert.equal(attempt.credential.password,'');
@@ -205,11 +206,11 @@ test('any contradiction to pre-submission evidence keeps the marker and emits no
  };
  // Phases from submission onward, or no phase at all.
  for(const phase of ['submission','response','fresh-document','final-account','verification','cleanup',undefined]){
-  const f=fixture(t);await kept('phase '+phase,f,run(f,double({recover:()=>({status:'unknown-page',...(phase?{phase}:{})} as HiltonRecoveryResult)})));
+  const f=fixture(t);await kept('phase '+phase,f,run(f,double({recover:()=>({status:'unknown-page',...(phase?{phase}:{})} as HotelRecoveryResult)})));
  }
  // Statuses outside the no-effect list, including the conservative identity mismatch.
  for(const status of ['identity-mismatch','cancelled','challenge','credential-rejected','cleanup-failed','password-effect-unknown','password-submit-not-reached']){
-  const f=fixture(t);await kept('status '+status,f,run(f,double({recover:()=>({status,phase:'initial-account'} as HiltonRecoveryResult)})));
+  const f=fixture(t);await kept('status '+status,f,run(f,double({recover:()=>({status,phase:'initial-account'} as HotelRecoveryResult)})));
  }
  const pre={status:'unknown-page',phase:'initial-account'} as const;
  // Human verification fired during the attempt.
@@ -228,7 +229,7 @@ test('any contradiction to pre-submission evidence keeps the marker and emits no
  assert.deepEqual(JSON.parse(fs.readFileSync(markerFile(replaced),'utf8')),replacement);
  // No structured result: host exception or an invalid result.
  const thrown=fixture(t);await kept('host error',thrown,run(thrown,double({recover:async()=>{throw new HotelHostError('timeout');}})));
- const invalid=fixture(t);await kept('invalid',invalid,run(invalid,double({recover:()=>({status:'unknown-page',phase:'PRIVATE'} as unknown as HiltonRecoveryResult)})));
+ const invalid=fixture(t);await kept('invalid',invalid,run(invalid,double({recover:()=>({status:'unknown-page',phase:'PRIVATE'} as unknown as HotelRecoveryResult)})));
 });
 
 test('missing or changed account binding never creates a host or managed-browser fallback',async t=>{
@@ -282,7 +283,7 @@ test('a human marker that contradicts the worker verification callback is never 
 });
 
 test('no Hilton failure emits a success category',async t=>{
- for(const recover of [()=>({status:'password-effect-unknown',phase:'final-account'}),()=>({status:'credential-rejected',phase:'response'}),()=>({status:'identity-mismatch',phase:'final-account'})] as (()=>HiltonRecoveryResult)[]){
+ for(const recover of [()=>({status:'password-effect-unknown',phase:'final-account'}),()=>({status:'credential-rejected',phase:'response'}),()=>({status:'identity-mismatch',phase:'final-account'})] as (()=>HotelRecoveryResult)[]){
   const f=fixture(t),attempt=run(f,double({recover}));
   assert.notEqual(await attempt.result,'authenticated');assert.deepEqual(successEvents(attempt.events),[]);
  }

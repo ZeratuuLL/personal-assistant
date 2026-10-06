@@ -1,22 +1,22 @@
+import { acceptHotelCommand, type AcceptedHotelCommand } from './operations.js';
 import { hotelVersionProbeReply } from './version-probes.js';
 import { trackIhgHumanTabCreated } from './providers/ihg/ownership.js';
 import { createInstallationReader, type InstallationStorage } from './installation.js';
 import { validInstallationProbe, installationProtocolVersion } from './installation-protocol.js';
-import { validMarriottPublicPriceRequest, marriottPublicPricesMatch, emptyMarriottPublicPrices, type MarriottPublicPriceRequest } from './providers/marriott/protocol.js';
+import { emptyMarriottPublicPrices } from './providers/marriott/protocol.js';
 import { performMarriottPublicPriceSearch } from './providers/marriott/search.js';
-import { validHotelRecoveryRequest, validHiltonRecoveryRequest, validIhgRecoveryRequest, validMarriottRecoveryOperation, recoveryResultMatchesRequest, clearRecoveryCredential, type HotelRecoveryRequest, type MarriottRecoveryOperation } from './recovery-protocol.js';
+import { clearRecoveryCredential } from './recovery-protocol.js';
 import { performHiltonRecovery } from './providers/hilton/recovery.js';
 import { performIhgRecovery } from './providers/ihg/recovery.js';
 import { performMarriottRecovery } from './providers/marriott/recovery.js';
-import { validHiltonPriceRequest, priceResultMatchesRequest, type HiltonPriceRequest } from './providers/hilton/protocol.js';
 import { performHiltonPriceSearch, emptyPriceResult } from './providers/hilton/search.js';
-import { validIhgPriceRequest, ihgPriceResultMatchesRequest, emptyIhgPriceResult, type IhgPriceRequest } from './providers/ihg/protocol.js';
+import { emptyIhgPriceResult } from './providers/ihg/protocol.js';
 import { performIhgPriceSearch } from './providers/ihg/search.js';
-import { validMarriottAccountProofCommand, validMarriottAccountProofResult, emptyMarriottAccountProof, type MarriottAccountProofRequest } from './providers/marriott/account-protocol.js';
+import { emptyMarriottAccountProof } from './providers/marriott/account-protocol.js';
 import { performMarriottAccountProof } from './providers/marriott/account.js';
 import { exactKeys } from '../protocol.js';
 import { validHotelBridgeWake } from './bridge-wakeup-protocol.js';
-import { hotelCapabilities, hotelProtocolVersion, validHotelRequest, type HotelAccountRequest } from './protocol.js';
+import { hotelCapabilities, hotelProtocolVersion } from './protocol.js';
 import { performHotelAccount } from './flow.js';
 import { type HotelBrowserApi } from './runtime.js';
 declare function importScripts(...urls: string[]): void;
@@ -79,55 +79,59 @@ type Operation = {
     id: string;
     controller: AbortController;
 };
-type HotelRequest = MarriottAccountProofRequest | MarriottPublicPriceRequest | HotelAccountRequest | HiltonPriceRequest | IhgPriceRequest | HotelRecoveryRequest | MarriottRecoveryOperation;
+
 let active: Operation | undefined;
 let creatingWakeup: Promise<void> | undefined;
 const badge = (text: string) => { void chrome.action.setBadgeText({ text }).catch(() => { }); };
 const clearRequestCredential = (request: unknown) => { clearRecoveryCredential(request); };
 // Parse the socket frame synchronously elsewhere. This async function never retains
 // the raw frame/event string while waiting for a human verification step.
-async function dispatch(current: WebSocket, operation: Operation, request: HotelRequest): Promise<void> {
-    const scope = { source: request.source, profile: request.profile };
-    // Classify before the flow clears credential fields, which would invalidate the shape.
-    const recoveryScope = validMarriottRecoveryOperation(request) ? { source: 'marriott' as const, profile: request.profile, salt: request.salt } : validHotelRecoveryRequest(request) ? { source: request.source, profile: request.profile, expected: { ...request.expected } } : undefined;
+// Browser-only execution registry: contracts above never import page/flow code.
+function execute(command: AcceptedHotelCommand, signal: AbortSignal, notify: (event: 'login-required' | 'account-confirmation' | 'verification-ready') => void) {
+    switch (command.kind) {
+        case 'marriott-account-proof': return performMarriottAccountProof(command.request, chrome, signal).then(result => ({ result, cleanupComplete: result.cleanupComplete }));
+        case 'marriott-public-prices': return performMarriottPublicPriceSearch(command.request, chrome, signal);
+        case 'prices': return performHiltonPriceSearch(command.request, chrome, signal);
+        case 'ihg-prices': return performIhgPriceSearch(command.request, chrome, signal);
+        case 'account': return performHotelAccount(command.request, chrome, signal, notify);
+        case 'recovery':
+            switch (command.request.source) {
+                case 'hilton': return performHiltonRecovery(command.request, chrome, signal, notify);
+                case 'ihg': return performIhgRecovery(command.request, chrome, signal, notify);
+                case 'marriott': return performMarriottRecovery(command.request, chrome, signal, notify);
+            }
+    }
+}
+// Busy, unexpected exceptions, and invalid flow results have different wire
+// meanings. Keep these branches explicit, including IHG's phase and cleanup.
+function failedResult(command: AcceptedHotelCommand, branch: 'busy' | 'catch' | 'invalid', cleanupComplete = false): Awaited<ReturnType<typeof execute>>['result'] {
+    switch (command.kind) {
+        case 'marriott-account-proof': return emptyMarriottAccountProof(command.request, branch === 'invalid' ? 'invalid-response' : 'cleanup-failed', branch === 'invalid' && cleanupComplete);
+        case 'marriott-public-prices': return emptyMarriottPublicPrices(command.request, branch === 'busy' ? 'browser-required' : 'site-changed');
+        case 'prices': return emptyPriceResult(command.request, branch === 'busy' ? 'browser-required' : 'site-changed');
+        case 'ihg-prices': return emptyIhgPriceResult(command.request, branch === 'busy' ? 'browser-required' : branch === 'catch' ? 'cleanup-failed' : 'site-changed', branch === 'busy' ? 'initialization' : 'cleanup');
+        default: return { status: branch === 'busy' ? 'browser-required' : 'site-changed' };
+    }
+}
+async function dispatch(current: WebSocket, operation: Operation, command: AcceptedHotelCommand): Promise<void> {
+    const { request } = command, scope = { source: request.source, profile: request.profile };
     const notify = (event: 'login-required' | 'account-confirmation' | 'verification-ready') => {
-        if (event === 'verification-ready')
-            clearRequestCredential(request);
-        if (socket !== current || current.readyState !== WebSocket.OPEN)
-            throw new Error('disconnected');
+        if (event === 'verification-ready') clearRequestCredential(request);
+        if (socket !== current || current.readyState !== WebSocket.OPEN) throw new Error('disconnected');
         current.send(JSON.stringify({ type: 'hotel-progress', id: operation.id, ...scope, event }));
         badge('USER');
     };
     try {
-        const outcome = validMarriottAccountProofCommand(request) ? await performMarriottAccountProof(request, chrome, operation.controller.signal).then(result => ({ result, cleanupComplete: result.cleanupComplete })) : validMarriottPublicPriceRequest(request) ? await performMarriottPublicPriceSearch(request, chrome, operation.controller.signal) : validHiltonRecoveryRequest(request) ? await performHiltonRecovery(request, chrome, operation.controller.signal, notify) : validIhgRecoveryRequest(request) ? await performIhgRecovery(request, chrome, operation.controller.signal, notify) : validMarriottRecoveryOperation(request) ? await performMarriottRecovery(request, chrome, operation.controller.signal, notify) :
-            validHiltonPriceRequest(request) ? await performHiltonPriceSearch(request, chrome, operation.controller.signal) :
-                validIhgPriceRequest(request) ? await performIhgPriceSearch(request, chrome, operation.controller.signal) :
-                    await performHotelAccount(request as HotelAccountRequest, chrome, operation.controller.signal, notify);
-        if (validMarriottAccountProofCommand(request) && !validMarriottAccountProofResult(outcome.result, request))
-            outcome.result = emptyMarriottAccountProof(request, 'invalid-response', outcome.cleanupComplete);
-        if (recoveryScope && !recoveryResultMatchesRequest(outcome.result, recoveryScope))
-            outcome.result = { status: 'site-changed' };
-        if (validMarriottPublicPriceRequest(request) && !marriottPublicPricesMatch(outcome.result, request))
-            outcome.result = emptyMarriottPublicPrices(request, 'site-changed');
-        if (validHiltonPriceRequest(request) && !priceResultMatchesRequest(outcome.result, request))
-            outcome.result = emptyPriceResult(request, 'site-changed');
-        if (validIhgPriceRequest(request) && !ihgPriceResultMatchesRequest(outcome.result, request))
-            outcome.result = emptyIhgPriceResult(request, 'site-changed', 'cleanup');
-        if (socket === current && current.readyState === WebSocket.OPEN)
-            current.send(JSON.stringify({ type: 'hotel-result', id: operation.id, ...scope, ...outcome }));
-    }
-    catch {
-        // Unknown exceptions are never serialized and cannot claim successful cleanup.
-        const result = validMarriottAccountProofCommand(request) ? emptyMarriottAccountProof(request, 'cleanup-failed', false) : validMarriottPublicPriceRequest(request) ? emptyMarriottPublicPrices(request, 'site-changed') : validHiltonPriceRequest(request) ? emptyPriceResult(request, 'site-changed') : validIhgPriceRequest(request) ? emptyIhgPriceResult(request, 'cleanup-failed', 'cleanup') : { status: 'site-changed' };
-        if (socket === current && current.readyState === WebSocket.OPEN)
-            current.send(JSON.stringify({ type: 'hotel-result', id: operation.id, ...scope, result, cleanupComplete: false }));
-    }
-    finally {
+        const outcome = await execute(command, operation.controller.signal, notify);
+        // Account flow retains its existing host-side final validation. Other
+        // flows are checked here too using the scope captured before execution.
+        if (command.kind !== 'account' && !command.matches(outcome.result)) outcome.result = failedResult(command, 'invalid', outcome.cleanupComplete);
+        if (socket === current && current.readyState === WebSocket.OPEN) current.send(JSON.stringify({ type: 'hotel-result', id: operation.id, ...scope, ...outcome }));
+    } catch {
+        if (socket === current && current.readyState === WebSocket.OPEN) current.send(JSON.stringify({ type: 'hotel-result', id: operation.id, ...scope, result: failedResult(command, 'catch'), cleanupComplete: false }));
+    } finally {
         clearRequestCredential(request);
-        if (active === operation) {
-            active = undefined;
-            badge(ready ? 'ON' : 'OFF');
-        }
+        if (active === operation) { active = undefined; badge(ready ? 'ON' : 'OFF'); }
     }
 }
 function connect(): void {
@@ -194,25 +198,24 @@ function connect(): void {
             active?.controller.abort();
             return;
         }
-        if (!exactKeys(message, ['type', 'id', 'request']) || message.type !== 'hotel-command' || typeof message.id !== 'string' || !/^[a-f0-9]{32}$/.test(message.id) || (!validMarriottAccountProofCommand(message.request) && !validMarriottPublicPriceRequest(message.request) && !validHotelRequest(message.request) && !validHiltonPriceRequest(message.request) && !validIhgPriceRequest(message.request) && !validHotelRecoveryRequest(message.request) && !validMarriottRecoveryOperation(message.request))) {
-            if (message && typeof message === 'object')
-                clearRequestCredential((message as {
-                    request?: unknown;
-                }).request);
+        const command = exactKeys(message, ['type', 'id', 'request']) && message.type === 'hotel-command' && typeof message.id === 'string' && /^[a-f0-9]{32}$/.test(message.id)
+            ? acceptHotelCommand(message.request) : null;
+        if (!command) {
+            if (message && typeof message === 'object') clearRequestCredential((message as { request?: unknown }).request);
             return;
         }
-        const { id, request } = message;
+        const id = (message as { id: string }).id, { request } = command;
         const scope = { source: request.source, profile: request.profile };
         // Do not let a second request claim the current operation's cleanup state.
         if (active) {
-            current.send(JSON.stringify({ type: 'hotel-result', id, ...scope, result: validMarriottAccountProofCommand(request) ? emptyMarriottAccountProof(request, 'cleanup-failed', false) : validMarriottPublicPriceRequest(request) ? emptyMarriottPublicPrices(request, 'browser-required') : validHiltonPriceRequest(request) ? emptyPriceResult(request, 'browser-required') : validIhgPriceRequest(request) ? emptyIhgPriceResult(request, 'browser-required', 'initialization') : { status: 'browser-required' }, cleanupComplete: false }));
+            current.send(JSON.stringify({ type: 'hotel-result', id, ...scope, result: failedResult(command, 'busy'), cleanupComplete: false }));
             clearRequestCredential(request);
             return;
         }
         const operation = { id, controller: new AbortController() };
         active = operation;
         badge('RUN');
-        void dispatch(current, operation, request);
+        void dispatch(current, operation, command);
     };
 }
 async function ensureBridgeWakeup(): Promise<void> {
