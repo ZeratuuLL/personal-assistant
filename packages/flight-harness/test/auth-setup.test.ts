@@ -16,10 +16,15 @@ import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import type {SourceName} from '../src/sources.js';
 function fixture(t:{after:(fn:()=>void)=>void}) {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'auth-setup-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
- return {root,store:new ProfileStore(path.join(root,'profiles'))};
+ const bundle=path.join(root,'bundle');fs.mkdirSync(bundle,{mode:0o700});
+ fs.writeFileSync(path.join(bundle,'worker.js'),'// synthetic setup fixture');
+ fs.writeFileSync(path.join(bundle,'manifest.json'),JSON.stringify({manifest_version:3,name:'Synthetic setup fixture',version:'0.0.1'}));
+ fs.writeFileSync(path.join(bundle,'reload.html'),'<script src="reload.js"></script>');
+ fs.writeFileSync(path.join(bundle,'reload.js'),'// synthetic reload fixture');
+ return {root,bundle,store:new ProfileStore(path.join(root,'profiles'))};
 }
 test('setup routes each source/profile, enrolls once, accepts first binding and legitimate same-account renewal',async t=>{
- const {root,store}=fixture(t),state=path.join(root,'extension');await install(state);const connection=readDeviceConnection(state);
+ const {root,bundle,store}=fixture(t),state=path.join(root,'extension');await install(state,undefined,undefined,bundle);const connection=readDeviceConnection(state);
  const stored=new Set<string>(),calls:string[]=[];let renew=false;
  const setup=createAuthSetup(store,async(s,p)=>stored.has(s+':'+p),async(s,p)=>{calls.push('enroll:'+s+':'+p);stored.add(s+':'+p);},source=>{
   const base=adapterFor(source),session=source==='alaska'?base:extensionSession(source,store,{stateRoot:state});
@@ -52,7 +57,7 @@ test('unknown source and local extension prerequisites stop before enrollment or
  assert.equal(statuses,0);assert.equal(logins,0);
 });
 test('setup refuses another alias binding before Keychain or login',async t=>{
- const {root,store}=fixture(t),state=path.join(root,'extension');await install(state);const connection=readDeviceConnection(state);
+ const {root,bundle,store}=fixture(t),state=path.join(root,'extension');await install(state,undefined,undefined,bundle);const connection=readDeviceConnection(state);
  store.create('delta','first');store.create('delta','second');
  const first=store.require('delta','first'),second=store.require('delta','second');
  establishExtensionBinding(first,'delta','first',connection.extensionId,'synthetic-first',{passwordAttempted:true});
