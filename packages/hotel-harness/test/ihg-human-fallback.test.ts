@@ -7,8 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { HotelHostError,type HotelHost,type createHotelHost } from '../../browser-extension/src/hotel/host.js';
-import { assembleIhgPriceResult } from '../../browser-extension/src/hotel/providers/ihg/search.js';
-import { emptyIhgPriceResult,fallbackIhgPriceRewards,type IhgPriceRequest } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import { emptyIhgPriceResult,fallbackIhgPriceRewards,ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPriceResult } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { ihgWorkerExtensionMarker } from '../../browser-extension/src/hotel/ihg-worker-marker.js';
 import { hotelProtocolVersion } from '../../browser-extension/src/hotel/protocol-version.js';
 import { extensionId,type Connection } from '../../browser-extension/src/install.js';
@@ -72,7 +71,8 @@ async function fixture(entry:string,scenario:string,reason:string){
     calls.push('price');requests.push(structuredClone(request));
     if(humanDone&&['mismatch-again','recovered-mismatch'].includes(scenario))return emptyIhgPriceResult(request,'identity-mismatch','initial-account');
     if(!humanDone||['missing-again','recovered-missing'].includes(scenario))return emptyIhgPriceResult(request,'signed-out','initial-account');
-    return assembleIhgPriceResult(request,{initialProof:expected,finalProof:expected,destination:{selected:'Synthetic City',resultParameter:'Synthetic City'},capture:{startDate:query.checkIn,endDate:query.checkOut,catalogHotelCodes:['TEST1'],offersHotelCodes:['TEST1'],selectedHotelCode:'TEST1'},candidateHotels:1,observedAt:Date.now(),hotel:{code:'TEST1',name:'Synthetic Hotel',address:'1 Test Street',brand:'Holiday Inn',availability:'OPEN',distanceKm:null,rating:null,roomLink:'https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=TEST1',quotes:[{roomCode:'KING',roomName:'King',description:'Room only',rateCode:'FLEX',rateName:'Flexible',refundable:true,memberRate:false,cancellation:null,cancellationDeadline:null,averageNightlyBase:100,averageNightlyWithFees:100,averageNightlyWithTaxes:110,stayTotalWithTaxes:330,charges:[]}],rewards:fallbackIhgPriceRewards(request)}});
+    const rewards=fallbackIhgPriceRewards(request),result:IhgPriceResult={kind:'hotel-ihg-prices-v1',status:'complete',phase:'completed',proof:expected,query:request.query,observedAt:Date.now(),resolvedDestination:'Synthetic City',candidateHotels:1,scannedHotels:1,scanLimit:1,hotels:[{code:'TEST1',name:'Synthetic Hotel',address:'1 Test Street',brand:'Holiday Inn',availability:'OPEN',distanceKm:null,rating:null,roomLink:'https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=TEST1',quotes:[{roomCode:'KING',roomName:'King',description:'Room only',rateCode:'FLEX',rateName:'Flexible',refundable:true,memberRate:false,cancellation:null,cancellationDeadline:null,averageNightlyBase:100,averageNightlyWithFees:100,averageNightlyWithTaxes:110,stayTotalWithTaxes:330,charges:[]}],rewards}],paymentCoverage:{cash:{status:'available',detail:null},points:{status:'not-requested',detail:null},cash_points:{status:'not-requested',detail:null}},accountStage:null,rewardSummary:rewards.summary};
+    assert.equal(ihgPriceResultMatchesRequest(result,request),true);return result;
    },
    async close(){calls.push('close');if(manual&&scenario==='cleanup')throw new HotelHostError('cleanup-failed');if(manual&&scenario==='close-context')change();if(manual&&scenario==='cancel-close')controller.abort();},
   };return host;

@@ -1,71 +1,11 @@
-import { validProof, type AccountProof } from '../../../account-protocol.js';
-import { emptyIhgPriceResult, fallbackIhgPriceRewards, ihgPriceResultMatchesRequest, ihgPricedHotelValidationStage, validIhgPricedHotel, validIhgPriceRequest, validIhgPriceRewards, type IhgPriceRequest, type IhgPriceResult, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
+import { type AccountProof } from '../../../account-protocol.js';
+import { emptyIhgPriceResult, fallbackIhgPriceRewards, ihgPriceResultMatchesRequest, ihgPricedHotelValidationStage, validIhgPricedHotel, validIhgPriceRequest, validIhgPriceRewards, type IhgPriceRequest, type IhgPriceResult, type IhgRewardSummary } from './protocol.js';
 import { ihgDestinationRedirectPage, ihgPublicRoutePhases, validIhgPublicRouteResult, ihgCatalogPage, ihgCatalogConfigWaitMs, validIhgCatalogPageResult, ihgOffersPage, validIhgOffersPageResult, type IhgOffersPageResult } from './search-page.js';
 import { hotelAccountProof } from '../../proof.js';
 import { ihgSiteInactiveIdentity } from './account-page.js';
 import { IhgTabAdapter } from './tab-adapter.js';
 import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type HotelActivationPin } from '../../runtime.js';
-/** Closed evidence boundary and silent ordinary-Chrome IHG search flow. */
-export interface IhgPriceEvidence {
-    initialProof: AccountProof;
-    finalProof: AccountProof;
-    destination: {
-        selected: string;
-        resultParameter: string;
-    };
-    capture: {
-        startDate: string;
-        endDate: string;
-        catalogHotelCodes: string[];
-        offersHotelCodes: string[];
-        selectedHotelCode: string;
-    };
-    candidateHotels: number;
-    hotel: IhgPricedHotel;
-    observedAt: number;
-}
 const object = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
-const exact = (value: Record<string, any>, keys: string[]) => JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
-const text = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
-const codes = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 5000 && value.every(code => typeof code === 'string' && /^[A-Z0-9]{5}$/.test(code)) && new Set(value).size === value.length;
-export function validIhgPriceEvidence(value: unknown, request: IhgPriceRequest): value is IhgPriceEvidence {
-    if (!object(value) || !exact(value, ['initialProof', 'finalProof', 'destination', 'capture', 'candidateHotels', 'hotel', 'observedAt']) || !validProof(value.initialProof) || !validProof(value.finalProof) || !object(value.destination) || !exact(value.destination, ['selected', 'resultParameter']) || !text(value.destination.selected, 160) || !text(value.destination.resultParameter, 160) || !object(value.capture) || !exact(value.capture, ['startDate', 'endDate', 'catalogHotelCodes', 'offersHotelCodes', 'selectedHotelCode']) || typeof value.capture.startDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.capture.startDate) || typeof value.capture.endDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value.capture.endDate) || !codes(value.capture.catalogHotelCodes) || !codes(value.capture.offersHotelCodes) || typeof value.capture.selectedHotelCode !== 'string' || !/^[A-Z0-9]{5}$/.test(value.capture.selectedHotelCode) || !Number.isSafeInteger(value.candidateHotels) || Number(value.candidateHotels) < 1 || Number(value.candidateHotels) > 5000 || !Number.isSafeInteger(value.observedAt) || Number(value.observedAt) <= 0 || !object(value.hotel))
-        return false;
-    // The bounded milestone projects one selected property even when the results
-    // catalog contains more candidates, so the projection length is not the
-    // catalog count. Correlation is enforced by selectedHotelCode below.
-    return value.capture.catalogHotelCodes.length <= value.candidateHotels && validIhgPricedHotel(value.hotel, request);
-}
-function failure(request: IhgPriceRequest, status: IhgPriceResult['status'], phase: IhgPriceResult['phase']): IhgPriceResult {
-    return emptyIhgPriceResult(request, status, phase);
-}
-export function assembleIhgPriceResult(request: IhgPriceRequest, evidence: unknown): IhgPriceResult {
-    if (!validIhgPriceEvidence(evidence, request))
-        return failure(request, 'site-changed', 'property');
-    if (JSON.stringify(evidence.initialProof) !== JSON.stringify(request.expected))
-        return failure(request, 'identity-mismatch', 'initial-account');
-    if (JSON.stringify(evidence.finalProof) !== JSON.stringify(request.expected))
-        return failure(request, 'identity-mismatch', 'final-account');
-    if (evidence.destination.selected !== evidence.destination.resultParameter)
-        return failure(request, 'query-unverified', 'destination-proof');
-    if (evidence.capture.startDate !== request.query.checkIn || evidence.capture.endDate !== request.query.checkOut)
-        return failure(request, 'query-unverified', 'results');
-    if (evidence.capture.selectedHotelCode !== evidence.hotel.code || !evidence.capture.offersHotelCodes.includes(evidence.hotel.code))
-        return failure(request, 'query-unverified', 'property');
-    const hotelName = evidence.hotel.name.toLowerCase().startsWith(evidence.hotel.brand.toLowerCase()) ? evidence.hotel.name : `${evidence.hotel.brand} ${evidence.hotel.name}`;
-    if (request.name && !hotelName.toLowerCase().includes(request.name.toLowerCase()) || request.brand && !evidence.hotel.brand.toLowerCase().includes(request.brand.toLowerCase()))
-        return failure(request, 'query-unverified', 'property');
-    // Reward payments stay unverified here: only the harness's arithmetic validation
-    // can make them available.
-    const requested = (payment: 'cash' | 'points' | 'cash_points') => request.query.payments.includes(payment), summary = evidence.hotel.rewards.summary, cashOk = requested('cash') && evidence.hotel.quotes.length > 0, cashOnly = request.query.payments.length === 1 && requested('cash');
-    const reward = ihgRewardDetail(summary);
-    const result: IhgPriceResult = { kind: 'hotel-ihg-prices-v1', status: cashOnly ? 'complete' : 'partial', phase: 'completed', proof: request.expected, query: request.query, observedAt: evidence.observedAt, resolvedDestination: evidence.destination.selected, hotels: [evidence.hotel], candidateHotels: evidence.candidateHotels, scannedHotels: 1, scanLimit: 1, paymentCoverage: {
-            cash: { status: requested('cash') ? (cashOk ? 'available' : 'unverified') : 'not-requested', detail: requested('cash') && !cashOk ? 'IHG returned no verified room-only cash quote for this property.' : null },
-            points: { status: requested('points') ? 'unverified' : 'not-requested', detail: requested('points') ? reward : null },
-            cash_points: { status: requested('cash_points') ? 'unverified' : 'not-requested', detail: requested('cash_points') ? (summary.mixedDropped ? 'IHG Points & Cash options exceeded the reward budget and were omitted. ' : '') + reward : null },
-        }, accountStage: null, rewardSummary: summary };
-    return ihgPriceResultMatchesRequest(result, request) ? result : failure(request, 'site-changed', 'property');
-}
 // A fixed, provider-text-free explanation of the reward capture state.
 export function ihgRewardDetail(summary: IhgRewardSummary): string {
     if (summary.status === 'captured')
@@ -108,29 +48,6 @@ function resultsUrlMatches(href: string, request: IhgPriceRequest, destination: 
     const day = (key: string, date: string) => { const values = url.searchParams.getAll(key); return values.length === 1 && /^(?:0?[1-9]|[12]\d|3[01])$/.test(values[0]!) && Number(values[0]) === Number(date.slice(8)); };
     return url.origin === 'https://www.ihg.com' && !url.username && !url.password && !url.hash && url.pathname === '/hotels/us/en/find-hotels/hotel-search' && url.search.length <= 4096 &&
         one('qDest', destination) && day('qCiD', request.query.checkIn) && day('qCoD', request.query.checkOut) && one('qCiMy', month(request.query.checkIn)) && one('qCoMy', month(request.query.checkOut)) && one('qAdlt', String(request.query.adults)) && one('qRms', '1') && one('qChld', '0') && one('qRtP', '6CBARC');
-}
-function resultsUrlEvidence(href: string): {
-    destination: string;
-    checkIn: string;
-    checkOut: string;
-} | undefined {
-    try {
-        const url = new URL(href), date = (monthKey: string, dayKey: string) => {
-            const monthYear = url.searchParams.get(monthKey), day = url.searchParams.get(dayKey);
-            if (!monthYear || !/^\d{6}$/.test(monthYear) || !day || !/^\d{1,2}$/.test(day))
-                return;
-            const zeroBased = Number(monthYear.slice(0, 2));
-            if (!Number.isInteger(zeroBased) || zeroBased < 0 || zeroBased > 11)
-                return;
-            const month = String(zeroBased + 1).padStart(2, '0'), year = monthYear.slice(2), padded = day.padStart(2, '0');
-            return `${year}-${month}-${padded}`;
-        };
-        const destination = url.searchParams.get('qDest'), checkIn = date('qCiMy', 'qCiD'), checkOut = date('qCoMy', 'qCoD');
-        return destination && checkIn && checkOut ? { destination, checkIn, checkOut } : undefined;
-    }
-    catch {
-        return;
-    }
 }
 /** Silent one-property IHG search in one owned inactive everyday-Chrome tab. */
 export async function performIhgPriceSearch(request: IhgPriceRequest, api: HotelBrowserApi, signal: AbortSignal): Promise<{
@@ -371,8 +288,30 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
                         else {
                             // The final proof is returned only while a stale anchor stays untouched.
                             await tabs.confirmIhgStaleAnchor();
-                            const observed = resultsUrlEvidence(offerPin.href);
-                            result = observed ? assembleIhgPriceResult(request, { initialProof: initial.proof, finalProof: final.proof, destination: { selected: resolvedDestination, resultParameter: observed.destination }, capture: { startDate: observed.checkIn, endDate: observed.checkOut, catalogHotelCodes: [projected.code], offersHotelCodes: [offerRow.result.hotel!.code], selectedHotelCode: projected.code }, candidateHotels: catalogRow.result.candidateCount, hotel: offerRow.result.hotel!, observedAt: Date.now() }) : failed(request, 'query-unverified', 'results');
+                            const hotel = offerRow.result.hotel!, observedAt = Date.now();
+                            if (catalogRow.result.candidateCount < 1 || !validIhgPricedHotel(hotel, request) || !Number.isSafeInteger(observedAt) || observedAt <= 0)
+                                result = emptyIhgPriceResult(request, 'site-changed', 'property');
+                            else if (JSON.stringify(initial.proof) !== JSON.stringify(request.expected))
+                                result = emptyIhgPriceResult(request, 'identity-mismatch', 'initial-account');
+                            else if (JSON.stringify(final.proof) !== JSON.stringify(request.expected))
+                                result = emptyIhgPriceResult(request, 'identity-mismatch', 'final-account');
+                            else {
+                                const hotelName = hotel.name.toLowerCase().startsWith(hotel.brand.toLowerCase()) ? hotel.name : `${hotel.brand} ${hotel.name}`;
+                                if (request.name && !hotelName.toLowerCase().includes(request.name.toLowerCase()) || request.brand && !hotel.brand.toLowerCase().includes(request.brand.toLowerCase()))
+                                    result = emptyIhgPriceResult(request, 'query-unverified', 'property');
+                                else {
+                                    // Reward payments stay unverified here: only the harness's arithmetic validation
+                                    // can make them available.
+                                    const requested = (payment: 'cash' | 'points' | 'cash_points') => request.query.payments.includes(payment), summary = hotel.rewards.summary, cashOk = requested('cash') && hotel.quotes.length > 0, cashOnly = request.query.payments.length === 1 && requested('cash');
+                                    const reward = ihgRewardDetail(summary);
+                                    const completed: IhgPriceResult = { kind: 'hotel-ihg-prices-v1', status: cashOnly ? 'complete' : 'partial', phase: 'completed', proof: request.expected, query: request.query, observedAt, resolvedDestination, hotels: [hotel], candidateHotels: catalogRow.result.candidateCount, scannedHotels: 1, scanLimit: 1, paymentCoverage: {
+                                            cash: { status: requested('cash') ? (cashOk ? 'available' : 'unverified') : 'not-requested', detail: requested('cash') && !cashOk ? 'IHG returned no verified room-only cash quote for this property.' : null },
+                                            points: { status: requested('points') ? 'unverified' : 'not-requested', detail: requested('points') ? reward : null },
+                                            cash_points: { status: requested('cash_points') ? 'unverified' : 'not-requested', detail: requested('cash_points') ? (summary.mixedDropped ? 'IHG Points & Cash options exceeded the reward budget and were omitted. ' : '') + reward : null },
+                                        }, accountStage: null, rewardSummary: summary };
+                                    result = ihgPriceResultMatchesRequest(completed, request) ? completed : emptyIhgPriceResult(request, 'site-changed', 'property');
+                                }
+                            }
                         }
                     }
                 }

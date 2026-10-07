@@ -20,7 +20,7 @@ const property:IhgPropertyProjection={code:'MIABV',name:'Holiday Inn Miami',addr
 const hotel:IhgPricedHotel={...property,quotes:[{roomCode:'KNG',roomName:'King Room',description:'',rateCode:'FLEX',rateName:'Flexible Rate',refundable:true,memberRate:false,cancellation:'Cancel before the stated deadline.',cancellationDeadline:'2026-11-22T18:00:00',averageNightlyBase:100,averageNightlyWithFees:110,averageNightlyWithTaxes:120,stayTotalWithTaxes:360,charges:[]}],rewards:fallbackIhgPriceRewards(request)};
 
 type ScriptCall={world:'MAIN'|'ISOLATED';func:Function;documentIds?:string[];frameIds?:number[];args:any[]};
-function fixture({accountReply=undefined as undefined|((loginOpened:boolean)=>unknown),permission=true,signedOut=false,restoreSession=false,pendingAccount=false,cleanupFails=false,candidateCount=1,rewriteResults=false,scriptFailure=false,routeMissing=false,routeDocumentMismatch=false,routeMalformed=false,routeStatus=null as null|'destination-ambiguous'|'access-denied'|'rate-limited'|'network-error'|'site-changed'|'query-unverified',routePhase='destination-selection' as IhgPublicRoutePhase,catalogStatus=null as null|'destination-ambiguous'|'access-denied'|'rate-limited'|'network-error'|'site-changed'|'query-unverified',catalogFailurePhase='property-projection' as IhgCatalogPagePhase,propertyUnavailable=false,offersUnavailable=false,offersFailurePhase=null as null|'offers-response-href'|'offers-response-5xx',routeRejects=[] as ('same'|'replace'|'move')[],offersResult=undefined as unknown}={}){
+function fixture({accountReply=undefined as undefined|((loginOpened:boolean)=>unknown),permission=true,signedOut=false,restoreSession=false,pendingAccount=false,cleanupFails=false,candidateCount=1,catalogProperty=property,rewriteResults=false,scriptFailure=false,routeMissing=false,routeDocumentMismatch=false,routeMalformed=false,routeStatus=null as null|'destination-ambiguous'|'access-denied'|'rate-limited'|'network-error'|'site-changed'|'query-unverified',routePhase='destination-selection' as IhgPublicRoutePhase,catalogStatus=null as null|'destination-ambiguous'|'access-denied'|'rate-limited'|'network-error'|'site-changed'|'query-unverified',catalogFailurePhase='property-projection' as IhgCatalogPagePhase,propertyUnavailable=false,offersUnavailable=false,offersFailurePhase=null as null|'offers-response-href'|'offers-response-5xx',routeRejects=[] as ('same'|'replace'|'move')[],offersResult=undefined as unknown}={}){
  // `routeRejects`: successive route injections rejected by Chrome, after optionally
  // replacing the document at the same href ('replace') or moving it ('move').
  const rejections=[...routeRejects];let routeCalls=0;
@@ -60,7 +60,7 @@ function fixture({accountReply=undefined as undefined|((loginOpened:boolean)=>un
     }
    }
    if(options.func===ihgDestinationRedirectPage)return routeMissing?[]:[{documentId:routeDocumentMismatch?'other-document':documentId,result:routeMalformed?{status:'ready',phase:'destination-response-json',resolvedDestination:null,redirectUrl:null}:routeStatus?{status:routeStatus,phase:routePhase,resolvedDestination:null,redirectUrl:null}:{status:'ready',phase:'ready',resolvedDestination:'Miami, Florida, United States',redirectUrl:resultUrl}}];
-   if(options.func===ihgCatalogPage){if(scriptFailure)throw Error('PRIVATE script rejection');propertyReads++;const status=catalogStatus??(propertyUnavailable?'unavailable':'ready'),result=status==='ready'?{status,phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,candidateCount,property}:{status,phase:catalogFailurePhase,resolvedDestination:null,resultsHref:null,candidateCount:0,property:null};return [{documentId,result}];}
+   if(options.func===ihgCatalogPage){if(scriptFailure)throw Error('PRIVATE script rejection');propertyReads++;const status=catalogStatus??(propertyUnavailable?'unavailable':'ready'),result=status==='ready'?{status,phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,candidateCount,property:catalogProperty}:{status,phase:catalogFailurePhase,resolvedDestination:null,resultsHref:null,candidateCount:0,property:null};return [{documentId,result}];}
    if(options.func===ihgOffersPage)return [{documentId,result:offersResult!==undefined?structuredClone(offersResult):offersFailurePhase?{status:'site-changed',phase:offersFailurePhase,hotel:null,rewardSummary:null}:offersUnavailable?{status:'unavailable',phase:'offers-projection',hotel:null,rewardSummary:null}:{status:'ready',phase:'offers-projection',hotel,rewardSummary:hotel.rewards.summary}}];
    throw Error('unexpected page function '+options.func.name);
   }},
@@ -380,4 +380,47 @@ test('an invalid reward-only hotel and a reward-explained unavailability return 
  // Without a reward explanation, unavailability keeps its v18 path (no final account navigation).
  const plain=fixture({offersUnavailable:true}),answer=await performIhgPriceSearch(request,plain.api,new AbortController().signal);
  assert.equal(answer.result.status,'pricing-unavailable');assert.equal(answer.result.rewardSummary,null);assert.equal(plain.updates.filter(update=>update.url==='https://www.ihg.com/hotels/us/en/reservation').length,1);
+});
+
+
+test('completion preserves the full wire result for cash, reward and mixed payment subsets',async()=>{
+ const originalNow=Date.now,observedAt=1800000000000;Date.now=()=>observedAt;
+ try{
+  const cases:[IhgPriceRequest['query']['payments'], 'cash'|'captured'|'absent'|'no-cash'|'dropped'][]=[
+   [['cash'],'cash'],[['cash','points'],'absent'],[['cash','cash_points'],'captured'],[['cash','points','cash_points'],'captured'],
+   [['points'],'captured'],[['cash_points'],'captured'],[['points','cash_points'],'captured'],[['cash','points'],'no-cash'],[['points','cash_points'],'dropped'],
+  ];
+  for(const [payments,mode] of cases){
+   const q:IhgPriceRequest={...request,query:{...request.query,payments}},summary=mode==='absent'?rewardSummary({status:'absent',rewardPlans:'none',rewardOffers:'none',correlated:'none',pointsOnly:'none',pointsCash:'none',options:'none'}):rewardSummary({mixedDropped:mode==='dropped'});
+   const rewards=mode==='cash'?fallbackIhgPriceRewards(q):{summary,offers:mode==='absent'?[]:[{...rewardOffer,pointsCash:payments.includes('cash_points')&&mode!=='dropped'?rewardOffer.pointsCash:null}],fees:[]};
+   const offered:IhgPricedHotel={...hotel,quotes:payments.includes('cash')&&mode!=='no-cash'?hotel.quotes:[],rewards};
+   const f=fixture({candidateCount:7,offersResult:{status:'ready',phase:'offers-definitions',hotel:offered,rewardSummary:rewards.summary}}),answer=await performIhgPriceSearch(q,f.api,new AbortController().signal);
+   const rewardDetail=mode==='absent'?'IHG Reward Night data was not captured (absent).':'IHG Reward Night data was captured; points are shown only after validation.';
+   assert.deepEqual(answer,{cleanupComplete:true,result:{kind:'hotel-ihg-prices-v1',status:mode==='cash'?'complete':'partial',phase:'completed',proof:expected,query:q.query,observedAt,resolvedDestination:'Miami, Florida, United States',hotels:[offered],candidateHotels:7,scannedHotels:1,scanLimit:1,paymentCoverage:{
+    cash:{status:payments.includes('cash')?(mode==='no-cash'?'unverified':'available'):'not-requested',detail:mode==='no-cash'?'IHG returned no verified room-only cash quote for this property.':null},
+    points:{status:payments.includes('points')?'unverified':'not-requested',detail:payments.includes('points')?rewardDetail:null},
+    cash_points:{status:payments.includes('cash_points')?'unverified':'not-requested',detail:payments.includes('cash_points')?(mode==='dropped'?'IHG Points & Cash options exceeded the reward budget and were omitted. ':'')+rewardDetail:null},
+   },accountStage:null,rewardSummary:rewards.summary}},payments.join()+':'+mode);
+   assert.equal(ihgPriceResultMatchesRequest(answer.result,q),true);assert.equal(accountReads(f),2);assert.equal(searchCalls(f),3);
+   assert.deepEqual(f.updates.map(update=>update.url),['https://www.ihg.com/hotels/us/en/reservation',resultUrl,'https://www.ihg.com/hotels/us/en/reservation']);
+  }
+ }finally{Date.now=originalNow;}
+});
+
+test('catalog filters match brand plus name without rewriting the returned property name',async()=>{
+ for(const [name,brand,propertyName,success] of [[null,null,'Holiday Inn Miami',true],['hOlIdAy InN mIaMi','hOlIdAy','Holiday Inn Miami',true],['Holiday Inn Miami',null,'Miami',true],['Other',null,'Miami',false],[null,'Other','Miami',false]] as const){
+  const q={...request,name,brand},projected={...property,name:propertyName},offered={...hotel,name:propertyName};
+  const f=fixture({catalogProperty:projected,offersResult:{status:'ready',phase:'offers-projection',hotel:offered,rewardSummary:offered.rewards.summary}}),answer=await performIhgPriceSearch(q,f.api,new AbortController().signal);
+  assert.equal(answer.result.status,success?'complete':'site-changed');assert.equal(answer.result.phase,success?'completed':'property-projection');
+  assert.equal(answer.result.hotels[0]?.name,success?propertyName:undefined);assert.equal(f.scripts.some(call=>call.func===ihgOffersPage),success);assert.equal(ihgPriceResultMatchesRequest(answer.result,q),true);
+ }
+});
+
+test('catalog counts and serialized proof order keep their completion failure precedence',async()=>{
+ const reversed={...request,expected:{identityDigest:expected.identityDigest,salt:expected.salt}};
+ for(const [q,candidateCount,status,phase,reads] of [[request,1,'complete','completed',2],[request,0,'site-changed','property',2],[request,1.5,'site-changed','property-projection',1],[reversed,1,'identity-mismatch','initial-account',2],[reversed,0,'site-changed','property',2]] as const){
+  const f=fixture({candidateCount}),answer=await performIhgPriceSearch(q,f.api,new AbortController().signal);
+  assert.equal(answer.result.status,status);assert.equal(answer.result.phase,phase);assert.equal(accountReads(f),reads);assert.equal(ihgPriceResultMatchesRequest(answer.result,q),true);
+  assert.equal(JSON.stringify(answer.result.proof),JSON.stringify(q.expected));assert.equal(answer.cleanupComplete,true);
+ }
 });

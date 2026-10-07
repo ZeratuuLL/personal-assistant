@@ -1,38 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assembleIhgPriceResult,validIhgPriceEvidence,type IhgPriceEvidence} from '../src/hotel/providers/ihg/search.js';
-import {emptyIhgPriceResult,fallbackIhgPriceRewards,ihgPriceCashLimit,ihgPriceResponseLimit,ihgPriceRewardLimit,ihgPriceVersion,ihgPriceResultMatchesRequest,validIhgPriceRequest,validIhgPriceRewards,validIhgPricedHotel,type IhgPriceRequest,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
+import {emptyIhgPriceResult,fallbackIhgPriceRewards,ihgPriceCashLimit,ihgPriceResponseLimit,ihgPriceRewardLimit,ihgPriceVersion,ihgPriceResultMatchesRequest,validIhgPriceRequest,validIhgPriceRewards,validIhgPricedHotel,type IhgPriceRequest,type IhgPriceResult,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
 
 const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected,query:{destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',adults:2,currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:'Holiday Inn'};
 const absent:IhgRewardSummary={status:'absent',rewardPlans:'none',rewardOffers:'none',correlated:'none',pointsOnly:'none',pointsCash:'none',options:'none',reasons:[],mixedDropped:false};
 const hotel={rewards:{summary:absent,offers:[],fees:[]},code:'TEST1',name:'Holiday Inn Synthetic',address:'1 Test Street',brand:'Holiday Inn',availability:'OPEN',distanceKm:1.2,rating:4.5,roomLink:'https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=TEST1',quotes:[{roomCode:'KING',roomName:'1 King Standard',description:'Room only',rateCode:'FLEX',rateName:'Best Flexible',refundable:true,memberRate:true,cancellation:'Cancel before arrival.',cancellationDeadline:'2099-11-22T18:00:00',averageNightlyBase:100,averageNightlyWithFees:110,averageNightlyWithTaxes:120,stayTotalWithTaxes:360,charges:[{name:'Destination fee',kind:'FEE' as const,stayAmount:30,includedInBase:false,rules:[{name:'Destination fee',description:'USD 10 per night',frequency:'PER_NIGHT',unit:'PER_ROOM',computation:'FLAT',values:['10'],currency:'USD' as const,paidAtHotel:true}]}]}]};
-const evidence:IhgPriceEvidence={initialProof:{...expected},finalProof:{...expected},destination:{selected:'Synthetic City, Test Region',resultParameter:'Synthetic City, Test Region'},capture:{startDate:request.query.checkIn,endDate:request.query.checkOut,catalogHotelCodes:['TEST1','TEST2'],offersHotelCodes:['TEST1'],selectedHotelCode:'TEST1'},candidateHotels:2,hotel,observedAt:Date.now()};
+const native:IhgPriceResult={kind:'hotel-ihg-prices-v1',status:'partial',phase:'completed',proof:expected,query:request.query,observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',hotels:[hotel],candidateHotels:2,scannedHotels:1,scanLimit:1,paymentCoverage:{cash:{status:'available',detail:null},points:{status:'unverified',detail:'IHG Reward Night data was not captured (absent).'},cash_points:{status:'not-requested',detail:null}},accountStage:null,rewardSummary:absent};
+assert.equal(ihgPriceResultMatchesRequest(native,request),true);
 
 test('closed IHG request and normalized result accept any closed payment subset, scan one, exact proofs and bounded fields',()=>{
  assert.equal(validIhgPriceRequest(request),true);
  for(const payments of [['cash'],['points'],['cash_points'],['points','cash_points'],['cash','points','cash_points']])assert.equal(validIhgPriceRequest({...request,query:{...request.query,payments}}),true,payments.join());
  for(const bad of [{...request,scanLimit:2},{...request,extra:true},{...request,query:{...request.query,payments:[]}},{...request,query:{...request.query,payments:['points','points']}},{...request,query:{...request.query,payments:['miles']}},{...request,query:{...request.query,adults:5}},{...request,query:{...request.query,currency:'EUR'}}])assert.equal(validIhgPriceRequest(bad),false,JSON.stringify(bad));
- const result=assembleIhgPriceResult(request,evidence);assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.hotels.length,1);assert.equal(result.paymentCoverage.cash.status,'available');assert.equal(result.paymentCoverage.points.status,'unverified');assert.match(result.paymentCoverage.points.detail??'',/not captured \(absent\)/);assert.deepEqual(result.rewardSummary,absent);assert.equal(ihgPriceResultMatchesRequest(result,request),true);
+ const result=structuredClone(native);assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.hotels.length,1);assert.equal(result.paymentCoverage.cash.status,'available');assert.equal(result.paymentCoverage.points.status,'unverified');assert.match(result.paymentCoverage.points.detail??'',/not captured \(absent\)/);assert.deepEqual(result.rewardSummary,absent);assert.equal(ihgPriceResultMatchesRequest(result,request),true);
  for(const mutate of [(v:any)=>v.hotels[0].quotes[0].stayTotalWithTaxes=361,(v:any)=>v.hotels[0].quotes[0].charges[0].secret='PRIVATE',(v:any)=>v.hotels[0].roomLink='https://other.example/',(v:any)=>v.paymentCoverage.points.status='available',(v:any)=>v.proof.identityDigest='c'.repeat(64),(v:any)=>v.scanLimit=2]){const copy=structuredClone(result);mutate(copy);assert.equal(ihgPriceResultMatchesRequest(copy,request),false);}
 });
 
-test('evidence assembler fails closed on account, destination, dates or paired-property drift',()=>{
- assert.equal(validIhgPriceEvidence(evidence,request),true);
- const cases:[(value:any)=>void,string,string][]=[
-  [value=>value.initialProof.identityDigest='c'.repeat(64),'identity-mismatch','initial-account'],
-  [value=>value.finalProof.identityDigest='c'.repeat(64),'identity-mismatch','final-account'],
-  [value=>value.destination.resultParameter='Other City','query-unverified','destination-proof'],
-  [value=>value.capture.startDate='2099-11-24','query-unverified','results'],
-  [value=>value.capture.offersHotelCodes=['TEST2'],'query-unverified','property'],
- ];
- for(const [mutate,status,phase] of cases){const copy=structuredClone(evidence);mutate(copy);const result=assembleIhgPriceResult(request,copy);assert.equal(result.status,status);assert.equal(result.phase,phase);assert.equal(result.hotels.length,0);assert.equal(ihgPriceResultMatchesRequest(result,request),true);}
-});
-
-test('malformed evidence and failure shapes cannot publish price data',()=>{
- for(const mutate of [(value:any)=>value.secret='PRIVATE',(value:any)=>value.capture.catalogHotelCodes.push('TEST1'),(value:any)=>value.candidateHotels=1,(value:any)=>value.hotel.quotes[0].averageNightlyWithTaxes=Infinity]){const copy=structuredClone(evidence);mutate(copy);assert.equal(validIhgPriceEvidence(copy,request),false);const result=assembleIhgPriceResult(request,copy);assert.equal(result.status,'site-changed');assert.equal(result.hotels.length,0);assert.equal(ihgPriceResultMatchesRequest(result,request),true);}
- const largerCatalog=structuredClone(evidence);largerCatalog.capture.catalogHotelCodes=['TEST1'];largerCatalog.candidateHotels=3;
- assert.equal(validIhgPriceEvidence(largerCatalog,request),true);const projected=assembleIhgPriceResult(request,largerCatalog);assert.equal(projected.candidateHotels,3);assert.equal(projected.scannedHotels,1);assert.equal(ihgPriceResultMatchesRequest(projected,request),true);
+test('malformed wire results cannot publish price data',()=>{
+ for(const mutate of [(value:any)=>value.secret='PRIVATE',(value:any)=>value.candidateHotels=0,(value:any)=>value.hotels[0].quotes[0].averageNightlyWithTaxes=Infinity]){const copy=structuredClone(native);mutate(copy);assert.equal(ihgPriceResultMatchesRequest(copy,request),false);}
+ const largerCatalog={...native,candidateHotels:3};assert.equal(largerCatalog.scannedHotels,1);assert.equal(ihgPriceResultMatchesRequest(largerCatalog,request),true);
  const pending=emptyIhgPriceResult(request);assert.equal(pending.status,'migration-pending');assert.equal(ihgPriceResultMatchesRequest(pending,request),true);
 });
 
@@ -72,14 +59,14 @@ test('reward part validates shape, request consistency and its own budget; arith
 
 test('payment-only results: reward-only hotels are partial, cash is not-requested, rewards are never available',()=>{
  const rewardHotel={...hotel,quotes:[],rewards:{summary:captured,offers:[offer],fees:[]}};
- const pointsEvidence={...evidence,hotel:rewardHotel};const result=assembleIhgPriceResult(mixedRequest,pointsEvidence);
+ const result:IhgPriceResult={...native,query:mixedRequest.query,hotels:[rewardHotel],rewardSummary:captured,paymentCoverage:{cash:{status:'not-requested',detail:null},points:{status:'unverified',detail:'IHG Reward Night data was captured; points are shown only after validation.'},cash_points:{status:'unverified',detail:'IHG Reward Night data was captured; points are shown only after validation.'}}};
  assert.equal(result.status,'partial');assert.equal(result.paymentCoverage.cash.status,'not-requested');assert.equal(result.paymentCoverage.points.status,'unverified');assert.equal(ihgPriceResultMatchesRequest(result,mixedRequest),true);
  for(const mutate of [(v:any)=>v.paymentCoverage.points.status='available',(v:any)=>v.paymentCoverage.cash_points.status='available',(v:any)=>v.status='complete',(v:any)=>v.rewardSummary=absent,(v:any)=>v.hotels[0].quotes=hotel.quotes]){const copy=structuredClone(result);mutate(copy);assert.equal(ihgPriceResultMatchesRequest(copy,mixedRequest),false);}
  // A hotel with neither cash quotes nor captured rewards is not a priced hotel.
  assert.equal(validIhgPricedHotel({...rewardHotel,rewards:{summary:absent,offers:[],fees:[]}},mixedRequest),false);
  // Cash requested but absent beside captured rewards: cash is unverified, never available.
  const both:IhgPriceRequest={...request,query:{...request.query,payments:['cash','points']}};
- const noCash=assembleIhgPriceResult(both,{...evidence,hotel:{...rewardHotel,rewards:{summary:captured,offers:[{...offer,pointsCash:null}],fees:[]}}});
+ const noCash:IhgPriceResult={...result,query:both.query,hotels:[{...rewardHotel,rewards:{summary:captured,offers:[{...offer,pointsCash:null}],fees:[]}}],paymentCoverage:{cash:{status:'unverified',detail:'IHG returned no verified room-only cash quote for this property.'},points:result.paymentCoverage.points,cash_points:{status:'not-requested',detail:null}}};
  assert.equal(noCash.status,'partial');assert.equal(noCash.paymentCoverage.cash.status,'unverified');assert.equal(ihgPriceResultMatchesRequest(noCash,both),true);
 });
 
@@ -101,7 +88,7 @@ test('a cash-heavy result valid under v18 192 KiB stays valid beside the full re
  const rewards={summary:captured,offers:Array.from({length:8},(_,index)=>({...offer,rateCode:'R'+index,pointsCash:{...offer.pointsCash,options}})),fees:[]};
  assert.ok(new TextEncoder().encode(JSON.stringify(rewards)).byteLength<=ihgPriceRewardLimit);
  const all:IhgPriceRequest={...request,query:{...request.query,payments:['cash','points','cash_points']}};
- const result=assembleIhgPriceResult(all,{...evidence,hotel:{...cashHotel,rewards}});assert.equal(result.status,'partial');assert.deepEqual(result.hotels[0]?.quotes,heavy);assert.equal(ihgPriceResultMatchesRequest(result,all),true);
+ const result:IhgPriceResult={...native,query:all.query,hotels:[{...cashHotel,rewards}],rewardSummary:captured,paymentCoverage:{cash:native.paymentCoverage.cash,points:{status:'unverified',detail:null},cash_points:{status:'unverified',detail:null}}};assert.equal(result.status,'partial');assert.deepEqual(result.hotels[0]?.quotes,heavy);assert.equal(ihgPriceResultMatchesRequest(result,all),true);
  // Under v18 the whole 250+ KiB result would have exceeded the old 192 KiB cap.
  assert.ok(new TextEncoder().encode(JSON.stringify(result)).byteLength>192*1024);
  // A cash part over 192 KiB is still refused exactly as in v18, whatever the rewards.
@@ -113,8 +100,7 @@ test('a cash-heavy result valid under v18 192 KiB stays valid beside the full re
 
 test('name correlation matches the normalized brand plus property name',()=>{
  const brandedRequest={...request,name:'Holiday Inn',brand:null};
- const brandedEvidence=structuredClone(evidence);brandedEvidence.hotel.name='Synthetic';
- const result=assembleIhgPriceResult(brandedRequest,brandedEvidence);
+ const result:IhgPriceResult={...native,hotels:[{...hotel,name:'Synthetic'}]};
  assert.equal(result.status,'partial');assert.equal(result.hotels[0]?.name,'Synthetic');assert.equal(ihgPriceResultMatchesRequest(result,brandedRequest),true);
 });
 
