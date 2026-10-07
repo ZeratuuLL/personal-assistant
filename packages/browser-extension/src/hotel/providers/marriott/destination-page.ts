@@ -8,10 +8,10 @@ export function marriottDestinationPage(destination: string, pinnedHref: string,
 export async function marriottDestinationPage(destination: string, pinnedHref: string, operationDeadline: number, mode: 'submit' | 'public-select', optionLabel = ''): Promise<any> {
     let choices: string[] = [], resolvedLabel: string | null = null, searchText = destination;
     let stage: MarriottDestinationDiagnosticStage = 'pre-fill-pin';
-    const result = (outcome: MarriottNativeSearchPageResult['outcome'] | 'selection-verified' | 'selection-unverified' | 'submission-acknowledged', evidence: MarriottDestinationEvidence | null = null, diagnostic: MarriottDestinationDiagnostic | null = null, selectionReason: MarriottNativeSelectionReason | null = null, selectionEvidence: MarriottNativeSelectionEvidence | null = null): any => mode === 'public-select' ? { outcome, diagnostic, selectionReason, selectionEvidence, optionLabel: resolvedLabel, choices: outcome === 'selection-unverified' || outcome === 'selection-verified' ? choices : [] } : { outcome, diagnostic, selectionReason, selectionEvidence };
-    const unverified = (reason: MarriottNativeSelectionReason, evidence: MarriottNativeSelectionEvidence | null = null) => result('selection-unverified', null, null, reason, evidence);
+    const result = (outcome: MarriottNativeSearchPageResult['outcome'] | 'selection-verified' | 'selection-unverified' | 'submission-acknowledged', diagnostic: MarriottDestinationDiagnostic | null = null, selectionReason: MarriottNativeSelectionReason | null = null, selectionEvidence: MarriottNativeSelectionEvidence | null = null): any => mode === 'public-select' ? { outcome, diagnostic, selectionReason, selectionEvidence, optionLabel: resolvedLabel, choices: outcome === 'selection-unverified' || outcome === 'selection-verified' ? choices : [] } : { outcome, diagnostic, selectionReason, selectionEvidence };
+    const unverified = (reason: MarriottNativeSelectionReason, evidence: MarriottNativeSelectionEvidence | null = null) => result('selection-unverified', null, reason, evidence);
     const postClick = (reason: MarriottNativeSelectionEvidence['reason'], acceptedDestination: string | null = null) => unverified('post-click', { reason, acceptedDestination });
-    const changed = (reason: MarriottDestinationDiagnosticReason) => result('site-changed', null, { stage, reason });
+    const changed = (reason: MarriottDestinationDiagnosticReason) => result('site-changed', { stage, reason });
     class DestinationFailure extends Error {
         constructor(readonly reason: MarriottDestinationDiagnosticReason) { super('destination-unavailable'); }
     }
@@ -216,12 +216,12 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
             return 'input-aria-disabled';
         return null;
     }
-    const destinationInputName = (element: HTMLInputElement, allowChooser = false) => attr(element, 'name') === 'input-text-Destination' || allowChooser && attr(element, 'name') === 'input-text-Destination ';
-    function selectInput(current: ReturnType<typeof scan>, allowChooser = false) {
+    const destinationInputName = (element: HTMLInputElement) => attr(element, 'name') === 'input-text-Destination';
+    function selectInput(current: ReturnType<typeof scan>) {
         const inputs: HTMLInputElement[] = [];
         let unavailable: MarriottDestinationDiagnosticReason = 'input-missing', invalid: MarriottDestinationDiagnosticReason | null = null;
         for (const element of current.elements) {
-            if (!(element instanceof HTMLInputElement) || !destinationInputName(element, allowChooser))
+            if (!(element instanceof HTMLInputElement) || !destinationInputName(element))
                 continue;
             if ((attr(element, 'type') ?? 'text').toLowerCase() !== 'text') {
                 invalid = 'input-changed';
@@ -248,17 +248,6 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
         if (inputs.length === 1)
             return { input: inputs[0], reason: null, terminal: false };
         return { input: undefined, reason: invalid ?? unavailable, terminal: invalid !== null };
-    }
-    function readonlyOpener(current: ReturnType<typeof scan>): HTMLInputElement | undefined {
-        const candidates: HTMLInputElement[] = [];
-        for (const element of current.elements) {
-            if (!(element instanceof HTMLInputElement) || attr(element, 'name') !== 'input-text-Destination' || (attr(element, 'type') ?? 'text').toLowerCase() !== 'text' || !element.hasAttribute('readonly'))
-                continue;
-            if (element.matches(':disabled') || attr(element, 'aria-disabled') === 'true' || !visible(element) || current.contextReason(element) !== null)
-                continue;
-            candidates.push(element);
-        }
-        return candidates.length === 1 ? candidates[0] : undefined;
     }
     const enabled = (element: Element) => !element.matches(':disabled') && !element.hasAttribute('readonly') && attr(element, 'aria-disabled') !== 'true';
     type CandidateDescriptor = Omit<MarriottDestinationEvidence['candidates'][number], 'relation' | 'appeared'>;
@@ -311,7 +300,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
         }
         return keys;
     }
-    function inspect(current: ReturnType<typeof scan>, input: HTMLInputElement, before: Set<string> | null, allowChooser = false): MarriottDestinationEvidence {
+    function inspect(current: ReturnType<typeof scan>, input: HTMLInputElement, before: Set<string> | null): MarriottDestinationEvidence {
         const evidence: MarriottDestinationEvidence = { relationships: [], options: [], scopeStatus: 'unresolved', catalogCount: 0, formControls: [], candidates: [] };
         const owners: {
             element: Element;
@@ -460,7 +449,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
                     evidence.scopeStatus = 'excluded';
                     break;
                 }
-                if (submits.length !== 1 || selectInput({ ...current, elements }, allowChooser).input !== input) {
+                if (submits.length !== 1 || selectInput({ ...current, elements }).input !== input) {
                     evidence.scopeStatus = 'ambiguous';
                     break;
                 }
@@ -567,7 +556,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
             }
         }
         stage = 'input-readiness';
-        let input: HTMLInputElement | undefined, openerClicked = false;
+        let input: HTMLInputElement | undefined;
         const inputDeadline = Math.min(operationDeadline, Date.now() + 8000);
         while (!input) {
             guard = pinReason();
@@ -576,14 +565,12 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
             const first = scan();
             if (first.refusal)
                 return result(first.refusal);
-            const selected = selectInput(first, openerClicked);
+            const selected = selectInput(first);
             if (selected.reason === 'input-ambiguous')
                 return changed(selected.reason);
             input = selected.input;
             if (!input) {
                 if (Date.now() >= inputDeadline) {
-                    if (openerClicked)
-                        stage = 'opener-click';
                     return changed(selected.reason!);
                 }
                 await new Promise<void>(resolve => setTimeout(resolve, Math.min(250, inputDeadline - Date.now())));
@@ -591,7 +578,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
         }
         stage = 'catalog-read';
         const initial = scan(), before = baseline(initial);
-        inspect(initial, input, null, openerClicked);
+        inspect(initial, input, null);
         stage = 'fill';
         const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
         if (!setter)
@@ -613,7 +600,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
             const current = scan();
             if (current.refusal)
                 return result(current.refusal);
-            const selected = selectInput(current, openerClicked);
+            const selected = selectInput(current);
             if (input.isConnected) {
                 if (selected.input !== input)
                     return changed(selected.reason ?? 'input-changed');
@@ -638,7 +625,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
             const current = scan();
             if (current.refusal)
                 return result(current.refusal);
-            const selected = selectInput(current, openerClicked);
+            const selected = selectInput(current);
             if (selected.input !== input)
                 return changed(selected.reason ?? 'input-changed');
         }
@@ -660,7 +647,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
             if (current.refusal)
                 return result(current.refusal);
             if (!input.isConnected) {
-                const selected = selectInput(current, openerClicked);
+                const selected = selectInput(current);
                 if (selected.input)
                     input = selected.input;
                 else {
@@ -676,12 +663,12 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
                 return changed(exclusion);
             if (!visible(input))
                 return changed('input-hidden');
-            if ((attr(input, 'type') ?? 'text').toLowerCase() !== 'text' || !destinationInputName(input, openerClicked))
+            if ((attr(input, 'type') ?? 'text').toLowerCase() !== 'text' || !destinationInputName(input))
                 return changed('input-changed');
             const unavailable = unavailableInputReason(input);
             if (unavailable)
                 return changed(unavailable);
-            const evidence = inspect(current, input, before, openerClicked);
+            const evidence = inspect(current, input, before);
             if (mode === 'public-select') {
                 if (evidence.catalogCount > 1) {
                     choices = [];
@@ -700,10 +687,10 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
                 const fresh = scan();
                 if (fresh.refusal)
                     return result(fresh.refusal);
-                const selectedInput = selectInput(fresh, openerClicked);
+                const selectedInput = selectInput(fresh);
                 if (selectedInput.input !== input)
                     return changed(selectedInput.reason ?? 'input-changed');
-                const freshEvidence = inspect(fresh, input, before, openerClicked);
+                const freshEvidence = inspect(fresh, input, before);
                 const place = (value: string) => value.normalize('NFKC').replace(/(?:,|\s)\s*(?:United States|USA|US)\s*$/i, ', USA').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
                 const options = freshEvidence.options.filter(row => place(row.label) === place(destination));
                 if (mode === 'public-select') {
@@ -755,7 +742,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
                     const after = scan();
                     if (after.refusal)
                         return result(after.refusal);
-                    const accepted = selectInput(after, openerClicked);
+                    const accepted = selectInput(after);
                     if (!accepted.input) {
                         if (accepted.terminal || Date.now() >= verificationDeadline)
                             return postClick('input-unavailable');
@@ -769,7 +756,7 @@ export async function marriottDestinationPage(destination: string, pinnedHref: s
                     if (!getter)
                         return changed('setter-unavailable');
                     const value = getter.call(accepted.input) as string;
-                    const afterEvidence = inspect(after, accepted.input, null, openerClicked);
+                    const afterEvidence = inspect(after, accepted.input, null);
                     const dismissalRequired = normalize(searchText) === normalizedLabel;
                     if (dismissalRequired && (afterEvidence.catalogCount > 1 || afterEvidence.relationships.some(row => ['excluded', 'malformed', 'mismatched'].includes(row.status))))
                         return postClick('catalog-invalid');
