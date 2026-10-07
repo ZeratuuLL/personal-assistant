@@ -82,6 +82,18 @@ test('atomic publication includes caller-owned extension assets',async()=>{
   assert.equal((await install(stateRoot,undefined,undefined,bundle,assets)).changed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+test('Flights reload assets remain caller-owned and are absent from other installation flavors',async()=>{
+ const {root,bundle}=fixture();try{
+  const assets=new Map([['reload.html','<script src="reload.js"></script>'],['reload.js','// flight reload']]);
+  const flights=await install(path.join(root,'flights'),undefined,undefined,bundle,assets);
+  const hotels=await install(path.join(root,'hotels'),undefined,undefined,bundle,new Map([['connect.html','hotel connection']]));
+  for(const [name,text] of assets){
+   assert.equal(fs.readFileSync(path.join(flights.extension,name),'utf8'),text);
+   assert.equal(fs.existsSync(path.join(hotels.extension,name)),false);
+  }
+  assert.equal((await install(path.join(root,'flights'),undefined,undefined,bundle,assets)).changed,false);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
 test('setup recovers an interrupted extension swap and rejects built-in asset collisions',async()=>{
  const {root,bundle}=fixture();try{
   const stateRoot=path.join(root,'state'),first=await install(stateRoot,undefined,undefined,bundle);

@@ -8,6 +8,7 @@ fs.mkdirSync(output, {recursive:true});
 await build({entryPoints:[path.join(directory,'src/worker.ts')], outfile:path.join(output,'worker.js'), bundle:true,
   platform:'browser', format:'iife', target:'chrome120', define:{PA_FIREFOX:'false'}, logLevel:'silent'});
 fs.copyFileSync(path.join(directory,'manifest.json'), path.join(output,'manifest.json'));
+for(const name of ['reload.html','reload.js'])fs.copyFileSync(path.join(directory,'assets',name),path.join(output,name));
 console.log('Browser extension built from repository source.');
 
 const firefoxOutput=path.resolve(directory,'../../dist/firefox-extension');

@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {createHost} from './host.js';
 import {binding, legacyBinding, requestContext, commandPolicy, resourceSummary, sessionProbe, type ResourceSummary, type SessionProbe} from './protocol.js';
 import {BridgeError, bridgeError} from './errors.js';
-import {defaultStateRoot, install, readConnection} from './install.js';
+import {defaultStateRoot, install, readConnection, repositoryRoot} from './install.js';
 export function parseArgs(args: string[]) {
   if (args.length === 0 || (args.length === 1 && args[0] === '--help')) return {kind:'help'} as const;
   const [kind,...rest] = args;
@@ -66,7 +66,16 @@ export async function main(args: string[]): Promise<number> {
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(),'browser-extension-')); fs.chmodSync(scratch,0o700);
     log = path.join(scratch,'diagnostic.json'); note('start');
     if (command.kind === 'setup') {
-      const result = await install(command.root,command.source || undefined,command.profile || undefined);
+      const bundle = path.join(repositoryRoot(),'dist/browser-extension');
+      let assets: Map<string,string>;
+      try {
+        assets = new Map(['reload.html','reload.js'].map(name=>{
+          const text=fs.readFileSync(path.join(bundle,name),'utf8');
+          if(!text||text.length>65536)throw new BridgeError('BRIDGE_BUILD_REQUIRED');
+          return [name,text];
+        }));
+      } catch { throw new BridgeError('BRIDGE_BUILD_REQUIRED'); }
+      const result = await install(command.root,command.source || undefined,command.profile || undefined,bundle,assets);
       note(result.created ? 'prepared' : result.changed ? 'updated' : 'unchanged');
       console.log(`Browser extension: ${result.created?'prepared':result.changed?'updated; Chrome Reload required':'already prepared; connection identity preserved'}.`);
       console.log('Extension folder: '+result.extension+'\nInstallation instructions: '+result.instructions);
