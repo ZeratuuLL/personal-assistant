@@ -9,7 +9,7 @@ import {validMarriottRoomRatesPageResult,type MarriottRoomRatesMode} from '../sr
 // rate rows here are invented test text, not Marriott labels.
 const href='https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW';
 const query={checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},hotel='JW Marriott Miami';
-const source=serializeHotelPage(new URL('../src/hotel/providers/marriott/room-rates-page.ts',import.meta.url),'marriottRoomRatesPage');
+const source=serializeHotelPage(new URL('../src/hotel/providers/marriott/room-rates-page.ts',import.meta.url),'marriottRoomPage');
 assert.doesNotMatch(source,/__name|kernel\./);
 const card=(room:string,extra='',button='<button type="button" data-testid="rate-button">View Rates</button>')=>`<li><div class="room-card"><h3>${room}</h3><div class="actions">${button}</div><p>${room} text</p>${extra}</div></li>`;
 const header=(o:{taxId?:string;points?:boolean;taxes?:boolean}={})=>`<h1>${hotel}</h1>
@@ -21,7 +21,7 @@ function page(body:string){
  const dom=new JSDOM(`<main>${body}</main>`,{url:href,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  Object.defineProperty(w.document,'readyState',{get:()=>'complete',configurable:true});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
  const fn=vm.runInContext('('+source+')',dom.getInternalVMContext());
- const call=async(mode:MarriottRoomRatesMode,o:{q?:typeof query;ms?:number}={})=>{const value=JSON.parse(JSON.stringify(await fn(href,o.q??query,hotel,mode,mode==='expand'?Date.now()+(o.ms??1200):0)));assert.ok(validMarriottRoomRatesPageResult(value,mode),JSON.stringify(value));return value;};
+ const call=async(mode:MarriottRoomRatesMode,o:{q?:typeof query;ms?:number}={})=>{const value=JSON.parse(JSON.stringify(await fn(href,o.q??query,hotel,{kind:'cash',mode,deadline:mode==='expand'?Date.now()+(o.ms??1200):0})));assert.ok(validMarriottRoomRatesPageResult(value,mode),JSON.stringify(value));return value;};
  const clicks:string[]=[];
  // Each room button records its click and then runs the fixture's page reaction.
  const onExpand=(react:(button:Element)=>void)=>{for(const b of w.document.querySelectorAll('[data-testid=rate-button]'))b.addEventListener('click',()=>{clicks.push(b.closest('.room-card')?.querySelector('h3')?.textContent??'?');react(b);});};
@@ -153,4 +153,19 @@ test('page results are closed per mode',()=>{
  assert.equal(validMarriottRoomRatesPageResult({outcome:'rows',change:'changed',room:null,rows:Array(120).fill('a'.repeat(50)),omitted:0},'expand'),false);
  assert.equal(validMarriottRoomRatesPageResult({outcome:'rows',change:'changed',room:null,rows:['a'],omitted:0,cashTotal:1},'expand'),false);
  assert.equal(validMarriottRoomRatesPageResult({outcome:'room-replaced'},'expand'),true);
+});
+
+// The shared kernel must retain cash's narrower header and control policy.
+test('cash inspection accepts matching one/three-adult headers and rejects points-only headers',async()=>{
+ for(const adults of [1,3]){
+  const p=page(header().replace('1 Room, 2 Guests',`1 Room, ${adults} Guests`)+rooms());
+  assert.deepEqual(await p.call('inspect',{q:{...query,adults}}),{outcome:'ready',taxes:true});
+  p.w.close();
+ }
+ const expanded=page(header().replace('Stay Dates <span>(3 NIGHTS)Mon, Nov 23Thu, Nov 26</span>','CHECK IN Mon, Nov 23</button><button type="button">CHECK OUT Thu, Nov 26')+rooms());
+ assert.deepEqual(await expanded.call('inspect'),{outcome:'header-mismatch'});
+ expanded.w.close();
+ const points=page(header({points:true})+rooms());
+ assert.deepEqual(await points.call('inspect'),{outcome:'points-mode-active'});
+ points.w.close();
 });

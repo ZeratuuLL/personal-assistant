@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {performMarriottRateLanding} from '../src/hotel/providers/marriott/room-search.js';
 import {marriottRateLinkPage,marriottRateLinkHref,validMarriottRateLinkPageResult} from '../src/hotel/providers/marriott/rate-link-page.js';
-import {marriottRoomRatesPage} from '../src/hotel/providers/marriott/room-rates-page.js';
+import {marriottRoomPage} from '../src/hotel/providers/marriott/room-rates-page.js';
 import {buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
 import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/query.js';
 import {emptyMarriottPublicPrices,marriottPublicPricesMatch,marriottRateLandingPath,validMarriottPublicPriceRequest,validMarriottRatesPart,type MarriottPublicPriceRequest,type MarriottPublicPricePage} from '../src/hotel/providers/marriott/protocol.js';
@@ -99,9 +99,9 @@ test('the verified nightly price anchor is the card rate link when View Rates is
 function step(options:{read?:any;navigate?:Error;landing?:(HotelActivationPin|null|Error)[];room?:(mode:string,deadline:number)=>unknown}={}){
  const calls:string[]=[],navigations:string[]=[],captures:{pin:HotelActivationPin;rateLanding:unknown}[]=[];let navigated=false;const landing=[...(options.landing??[{documentId:'landing-doc',href:otherLandingHref}])];
  const api:any={scripting:{executeScript:async(o:any)=>{
-  if(o.func===marriottRoomRatesPage){
+  if(o.func===marriottRoomPage){
    const pin=landing[0] as HotelActivationPin;assert.deepEqual(o.target.documentIds,[pin.documentId]);assert.deepEqual(o.args.slice(0,3),[pin.href,{checkIn:query.checkIn,checkOut:query.checkOut,adults:2},'JW Marriott Miami']);
-   calls.push('room:'+o.args[3]);return [{documentId:pin.documentId,result:options.room?options.room(o.args[3],o.args[4]):{outcome:'header-mismatch'}}];
+   calls.push('room:'+o.args[3].mode);return [{documentId:pin.documentId,result:options.room?options.room(o.args[3].mode,o.args[3].deadline):{outcome:'header-mismatch'}}];
   }
   assert.equal(o.func,marriottRateLinkPage);assert.deepEqual(o.target.documentIds,[cash.documentId]);assert.deepEqual(o.args,[cash.href,'JW Marriott Miami',237]);calls.push('link');
   return [{documentId:cash.documentId,result:options.read??{outcome:'found',href:rateHref}}];
@@ -293,7 +293,7 @@ test('room stability resets after a loading read and never combines matching pay
   const changed=step({landing:[roomPin],room:roomScript({taxes:true})});
   if(change==='reply'){
    const execute=changed.api.scripting.executeScript;
-   changed.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);return options.func===marriottRoomRatesPage?rows.map((row:any)=>({...row,documentId:'other-room'})):rows;};
+   changed.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);return options.func===marriottRoomPage?rows.map((row:any)=>({...row,documentId:'other-room'})):rows;};
   }else{
    const pin=changed.tabs.marriottDestinationDocument;
    changed.tabs.marriottDestinationDocument=async(...args:any[])=>{const value=await pin(...args);return args[1]?.documentId===roomPin.documentId&&changed.calls.includes('room:inspect')?{...value,documentId:'other-room'}:value;};

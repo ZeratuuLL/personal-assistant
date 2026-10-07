@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { serializeHotelPage } from './fixtures/hotel-page.js';
 import {JSDOM} from 'jsdom';
-import {marriottRoomPointsPage,validMarriottRoomPointsPageResult,type MarriottRoomPointsMode} from '../src/hotel/providers/marriott/room-points-page.js';
+import {validMarriottRoomPointsPageResult,type MarriottRoomPointsMode} from '../src/hotel/providers/marriott/room-points-page.js';
+import {marriottRoomPage} from '../src/hotel/providers/marriott/room-rates-page.js';
 import {performMarriottRoomPoints} from '../src/hotel/providers/marriott/room-search.js';
 import { HotelFlowError, MarriottDestinationFlowError, type HotelActivationPin } from '../src/hotel/runtime.js';
 import {validMarriottRoomPointsPart} from '../src/hotel/providers/marriott/protocol.js';
@@ -12,7 +13,7 @@ import {validMarriottRoomPointsPart} from '../src/hotel/providers/marriott/proto
 // reward rows here are invented test text, not Marriott labels.
 const href='https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW';
 const query={checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},hotel='JW Marriott Miami',cashName='Guest room, 2 Double';
-const source=serializeHotelPage(new URL('../src/hotel/providers/marriott/room-points-page.ts',import.meta.url),'marriottRoomPointsPage');
+const source=serializeHotelPage(new URL('../src/hotel/providers/marriott/room-rates-page.ts',import.meta.url),'marriottRoomPage');
 assert.doesNotMatch(source,/__name|kernel\./);
 const card=(room:string|null,label='View Rates',extra='')=>`<li><div class="room-card">${room?`<h3>${room}</h3>`:''}<div class="actions"><button type="button" data-testid="rate-button">${label}</button></div><p>${room??'Unnamed'} text</p>${extra}</div></li>`;
 const update='<button type="button" data-testid="shop-FindBtn">Update Search</button>';
@@ -25,7 +26,7 @@ function page(body:string){
  const dom=new JSDOM(`<main>${body}</main>`,{url:href,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  Object.defineProperty(w.document,'readyState',{get:()=>'complete'});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
  const fn=vm.runInContext('('+source+')',dom.getInternalVMContext());
- const call=async(mode:MarriottRoomPointsMode,o:{preferred?:string|null;cashRows?:string[]|null;ms?:number}={})=>{const value=JSON.parse(JSON.stringify(await fn(href,query,hotel,mode,o.preferred??null,o.cashRows??null,mode==='read'?Date.now()+(o.ms??1200):0)));assert.ok(validMarriottRoomPointsPageResult(value,mode),JSON.stringify(value));return value;};
+ const call=async(mode:MarriottRoomPointsMode,o:{preferred?:string|null;cashRows?:string[]|null;ms?:number;q?:typeof query}={})=>{const value=JSON.parse(JSON.stringify(await fn(href,o.q??query,hotel,{kind:'points',mode,preferred:o.preferred??null,cashRows:o.cashRows??null,deadline:mode==='read'?Date.now()+(o.ms??1200):0})));assert.ok(validMarriottRoomPointsPageResult(value,mode),JSON.stringify(value));return value;};
  const clicks:string[]=[];
  w.document.addEventListener('click',e=>{const t=e.target as Element;clicks.push(t.closest('.room-card')?.querySelector('h3')?.textContent??t.getAttribute('name')??t.textContent??'?');},true);
  return {w,d:w.document,call,clicks,box:()=>w.document.getElementById('points') as HTMLInputElement};
@@ -288,12 +289,12 @@ function flow(o:{after?:(n:number,state:FlowState)=>HotelActivationPin|Error|nul
  const state:FlowState={checked:false,submitted:false,form:false},calls:string[]=[],captures:HotelActivationPin[]=[];let observed=0,pinErrorSent=false;
  const pageScript=o.page??sitePage;
  const api:any={scripting:{executeScript:async(x:any)=>{
-  assert.equal(x.func,marriottRoomPointsPage);const pin={documentId:x.target.documentIds[0],href:x.args[0]};calls.push(x.args[3]+'@'+pin.documentId);
-  assert.deepEqual(x.args.slice(1,3),[query,hotel]);assert.deepEqual(x.args.slice(4,6),[cashName,[cashName,'Cash row']]);
-  if(x.args[3]==='open-search'&&o.editThrows){state.form=true;throw Error('lost acknowledgement');}
-  if(x.args[3]==='select-points'&&o.selectThrows){state.checked=true;throw Error('lost acknowledgement');}
-  if(x.args[3]==='submit-points'&&o.submitThrows){state.submitted=true;throw Error('lost acknowledgement');}
-  return [{documentId:pin.documentId,result:pageScript(pin,x.args[3],state)}];
+  assert.equal(x.func,marriottRoomPage);const pin={documentId:x.target.documentIds[0],href:x.args[0]};calls.push(x.args[3].mode+'@'+pin.documentId);
+  assert.deepEqual(x.args.slice(1,3),[query,hotel]);assert.equal(x.args[3].kind,'points');assert.deepEqual([x.args[3].preferred,x.args[3].cashRows],[cashName,[cashName,'Cash row']]);
+  if(x.args[3].mode==='open-search'&&o.editThrows){state.form=true;throw Error('lost acknowledgement');}
+  if(x.args[3].mode==='select-points'&&o.selectThrows){state.checked=true;throw Error('lost acknowledgement');}
+  if(x.args[3].mode==='submit-points'&&o.submitThrows){state.submitted=true;throw Error('lost acknowledgement');}
+  return [{documentId:pin.documentId,result:pageScript(pin,x.args[3].mode,state)}];
  }}};
  const tabs:any={marriottDestinationDocument:async(_id:number,expected?:HotelActivationPin)=>{
   if(expected){if(state.checked&&observed>0&&o.inspectPinError&&!pinErrorSent){pinErrorSent=true;throw o.inspectPinError;}return expected;}
@@ -419,12 +420,12 @@ test('flow: an inspect pin racing site navigation is observed without a second c
 test('flow: the page stops polling 1500ms inside the unchanged read budget; a read timeout or too little time is finite',async()=>{
  // Default 30s end: observe 8000, host budget 9500, page deadline now + 6500.
  const f=flow(),execute=f.api.scripting.executeScript,reads:{at:number;deadline:number}[]=[];
- f.api.scripting.executeScript=async(x:any)=>{if(x.args[3]==='read')reads.push({at:Date.now(),deadline:x.args[6]});return execute(x);};
+ f.api.scripting.executeScript=async(x:any)=>{if(x.args[3].mode==='read')reads.push({at:Date.now(),deadline:x.args[3].deadline});return execute(x);};
  assert.equal((await f.run()).reason,'points-unparsed');assert.equal(reads.length,1);
  const lead=reads[0]!.deadline-reads[0]!.at;assert.ok(lead<=6500&&lead>=6300,String(lead));
  // A read that outlasts its host budget is expand-unverified with no room, never a bare timeout.
  const slow=flow(),slowExecute=slow.api.scripting.executeScript;
- slow.api.scripting.executeScript=async(x:any)=>{if(x.args[3]==='read'){slow.calls.push('read@timeout');throw new HotelFlowError('timeout');}return slowExecute(x);};
+ slow.api.scripting.executeScript=async(x:any)=>{if(x.args[3].mode==='read'){slow.calls.push('read@timeout');throw new HotelFlowError('timeout');}return slowExecute(x);};
  assert.deepEqual(await slow.run(),{status:'unverified',reason:'expand-unverified'});assert.equal(slow.calls.filter(call=>call.startsWith('select-points')).length,1);
  // Too little time left for a meaningful read (observe <= 2500ms) never starts it.
  const tight=flow(),out=await tight.run(Date.now()+4200);
@@ -496,5 +497,15 @@ test('flow: matching inspection payload on a changed document cannot authorize p
   }
   assert.equal((await f.run()).reason,'context-changed');
   assert.deepEqual(f.calls,['inspect@room-doc']);
+ }
+});
+
+// Points does not depend on a cash tax control, even with its expanded header.
+test('points inspection accepts matching one/three-adult expanded headers without taxes',async()=>{
+ for(const adults of [1,3]){
+  const p=page(header({points:true,form:true,guests:`1 Room, ${adults} Guests`,dates:'<button type="button">CHECK IN Mon, Nov 23</button><button type="button">CHECK OUT Thu, Nov 26</button>'})+'<ul>'+card(cashName)+'</ul>');
+  assert.equal(p.d.getElementById('Showwithtaxesandfees'),null);
+  assert.deepEqual(await p.call('inspect',{q:{...query,adults}}),{outcome:'ready',points:true,form:true});
+  assert.deepEqual(p.clicks,[]);p.w.close();
  }
 });

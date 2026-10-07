@@ -1,8 +1,8 @@
 import { HotelFlowError, hotelBounded, hotelPause, type HotelActivationPin, type HotelBrowserApi, type HotelScript, MarriottDestinationFlowError } from '../../runtime.js';
 import { MarriottTabAdapter } from './tab-adapter.js';
-import { marriottRoomExpandMs, marriottRoomRatesPage, validMarriottRoomRatesPageResult, type MarriottRoomRatesMode, type MarriottRoomRatesPageResult, type MarriottRoomRatesQuery } from './room-rates-page.js';
+import { marriottRoomExpandMs, marriottRoomPage, validMarriottRoomRatesPageResult, type MarriottRoomRatesMode, type MarriottRoomRatesPageResult, type MarriottRoomRatesQuery } from './room-rates-page.js';
 import { type MarriottRatesPart, type MarriottRoomEvidence, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, marriottRateLandingPath, unverifiedMarriottRates } from './protocol.js';
-import { marriottRoomPointsPage, validMarriottRoomPointsPageResult, type MarriottRoomPointsMode, type MarriottRoomPointsPageResult } from './room-points-page.js';
+import { validMarriottRoomPointsPageResult, type MarriottRoomPointsMode, type MarriottRoomPointsPageResult } from './room-points-page.js';
 import { marriottPublicPriceUrlsEquivalent } from './query.js';
 import { marriottRateLinkPage, validMarriottRateLinkPageResult } from './rate-link-page.js';
 type StopReason = Exclude<MarriottRatesPart['reason'], 'rates-unparsed'>;
@@ -17,7 +17,7 @@ export type MarriottRoomStep = {
 // capture keeps its different replacement/readiness policy in the tab adapter.
 async function runPinnedRoomPage<T>({ tabs, api, id, pin, end, signal, budget }: {
     tabs: MarriottTabAdapter; api: HotelBrowserApi; id: number; pin: HotelActivationPin; end: number; signal: AbortSignal; budget: number;
-}, script: Pick<HotelScript<T>, 'func' | 'args'>, valid: (value: unknown) => value is T): Promise<T | { outcome: 'context-changed' }> {
+}, script: Pick<HotelScript<unknown>, 'func' | 'args'>, valid: (value: unknown) => value is T): Promise<T | { outcome: 'context-changed' }> {
     const pinned = async () => {
         const current = await waitForMarriottRoomDocument(tabs, id, pin, end, signal);
         return current.documentId === pin.documentId && current.href === pin.href;
@@ -58,7 +58,7 @@ export async function performMarriottRoomRates(tabs: MarriottTabAdapter, api: Ho
     let stage: 'ready' | 'taxes' | 'expand' = 'ready';
     const run = (mode: MarriottRoomRatesMode, budget: number, deadline = 0): Promise<MarriottRoomRatesPageResult> =>
         runPinnedRoomPage({ tabs, api, id, pin: landing, end, signal, budget },
-            { func: marriottRoomRatesPage, args: [landing.href, query, hotel, mode, deadline] },
+            { func: marriottRoomPage, args: [landing.href, query, hotel, { kind: 'cash', mode, deadline }] },
             (value): value is MarriottRoomRatesPageResult => validMarriottRoomRatesPageResult(value, mode));
     const settled = async (ms: number, accept: (taxes: boolean) => boolean): Promise<MarriottRoomRatesPageResult | null> => {
         const { last, stable } = await stableRoomRead(Math.min(end, Date.now() + ms), signal,
@@ -148,7 +148,7 @@ export async function performMarriottRoomPoints(tabs: MarriottTabAdapter, api: H
     const failure = (outcome: string, fallback: MarriottRoomPointsPart['reason']) => stop(named[outcome] ?? fallback);
     const run = (pin: HotelActivationPin, mode: MarriottRoomPointsMode, budget: number, deadline = 0): Promise<MarriottRoomPointsPageResult> =>
         runPinnedRoomPage({ tabs, api, id, pin, end, signal, budget },
-            { func: marriottRoomPointsPage, args: [pin.href, query, hotel, mode, cash.name, cash.rows, deadline] },
+            { func: marriottRoomPage, args: [pin.href, query, hotel, { kind: 'points', mode, preferred: cash.name, cashRows: cash.rows, deadline }] },
             (value): value is MarriottRoomPointsPageResult => validMarriottRoomPointsPageResult(value, mode));
     const budget = () => Math.min(2500, end - Date.now());
     let stage: 'ready' | 'edit' | 'form' | 'select' | 'confirm' | 'submit' | 'mode' | 'read' = 'ready';
