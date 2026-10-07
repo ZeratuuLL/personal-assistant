@@ -243,6 +243,56 @@ test('offers mismatch, refusal and canary in a selected field fail closed with o
  for(const kind of ['date','code','denied','selected-canary'] as const){const href=resultsHref(),f=page('<main></main>',href);let calls=0;Object.defineProperty(f.w,'fetch',{value:async()=>{calls++;const payload=offersPayload();if(kind==='date')payload.endDate='2099-11-27';if(kind==='code')payload.hotels[0]!.hotelMnemonic='OTHER';if(kind==='selected-canary')payload.hotels[0]!.productDefinitions[0]!.inventoryTypeName='api_key='+keyCanary;return kind==='denied'?response(429,{}):response(200,payload);}});try{const result=JSON.parse(JSON.stringify(await f.fn(offersSource)(href,href,query,resolved,property)));assert.equal(result.status,kind==='denied'?'rate-limited':kind==='selected-canary'?'site-changed':'query-unverified');assert.equal(result.hotel,null);assert.equal(calls,1);assert.doesNotMatch(JSON.stringify(result),new RegExp(keyCanary));}finally{f.w.close();}}
 });
 
+test('cash parser excludes cheaper breakfast and package plans',async()=>{
+ const href=resultsHref(),f=page('<main></main>',href),payload=offersPayload(),hotel=payload.hotels[0]!;
+ for(const plan of [{code:'BREAKFAST',name:'Breakfast Included'},{code:'PACKAGE',name:'Special',isPackage:true}]){
+  hotel.ratePlanDefinitions.push({...plan,isLoyaltyIdRequired:false});
+  const offer=structuredClone(hotel.rateDetails.offers[0]!);
+  offer.ratePlanCode=plan.code;
+  offer.totalRate={average:{baseAmount:'1',basePlusExcludedFeesAmount:'1',amountAfterTax:'1'},amountAfterTax:'3',feeTaxSubTotals:[]};
+  hotel.rateDetails.offers.push(offer);
+ }
+ Object.defineProperty(f.w,'fetch',{value:async()=>response(200,payload)});
+ try{
+  const result=JSON.parse(JSON.stringify(await f.fn(offersSource)(href,href,query,resolved,property)));
+  assert.ok(validIhgOffersPageResult(result,query,resolved,property));assert.equal(result.status,'ready');
+  assert.ok(result.hotel);assert.deepEqual(result.hotel.quotes.map(quote=>quote.rateCode),['FLEX']);
+ }finally{f.w.close();}
+});
+
+test('cash parser refuses occupancy, period, confidential plan and fee-group inconsistencies',async()=>{
+ for(const kind of ['occupancy','period','confidential','fee-group'] as const){
+  const href=resultsHref(),f=page('<main></main>',href),payload=offersPayload(),hotel=payload.hotels[0]!,offer=hotel.rateDetails.offers[0]!;
+  if(kind==='occupancy')offer.productUses[0]!.guestCounts[0]!.count=1;
+  if(kind==='period')offer.totalRate.amountAfterTax='1';
+  if(kind==='confidential')Object.assign(hotel.ratePlanDefinitions[0]!,{areAmountsConfidential:true});
+  if(kind==='fee-group')offer.totalRate.feeTaxSubTotals[0]!.feeTaxGroups[0]!.amount='400';
+  Object.defineProperty(f.w,'fetch',{value:async()=>response(200,payload)});
+  try{
+   const result=JSON.parse(JSON.stringify(await f.fn(offersSource)(href,href,query,resolved,property)));
+   assert.ok(validIhgOffersPageResult(result,query,resolved,property),kind);
+   assert.equal(result.hotel?.quotes.length??0,0,kind);
+  }finally{f.w.close();}
+ }
+});
+
+test('cash parser derives absent fee-inclusive average only from usable subtotals',async()=>{
+ for(const missingSubtotals of [false,true]){
+  const href=resultsHref(),f=page('<main></main>',href),payload=offersPayload(),total=payload.hotels[0]!.rateDetails.offers[0]!.totalRate;
+  delete (total.average as Partial<typeof total.average>).basePlusExcludedFeesAmount;
+  // Three nights: 300 base plus 60 tax reproduces the 360 stay total.
+  Object.assign(total,{feeTaxSubTotals:[{otaCodeType:'TAX',isIncludedInRate:false,amount:'60'}]});
+  if(missingSubtotals)delete (total as Partial<typeof total>).feeTaxSubTotals;
+  Object.defineProperty(f.w,'fetch',{value:async()=>response(200,payload)});
+  try{
+   const result=JSON.parse(JSON.stringify(await f.fn(offersSource)(href,href,query,resolved,property)));
+   assert.ok(validIhgOffersPageResult(result,query,resolved,property));
+   if(missingSubtotals)assert.equal(result.hotel?.quotes.length??0,0);
+   else{assert.equal(result.status,'ready');const quote=result.hotel?.quotes[0];assert.ok(quote);assert.equal(quote.averageNightlyWithFees,100);assert.equal(quote.stayTotalWithTaxes,360);}
+  }finally{f.w.close();}
+ }
+});
+
 test('offers response failures expose only their closed response stage',async()=>{
  for(const kind of ['4xx','5xx','length','body','size','html','json'] as const){
   const href=resultsHref(),f=page('<main></main>',href);

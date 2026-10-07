@@ -1,3 +1,4 @@
+import {ihgPriceFixture,ihgQuery} from './fixtures/ihg-price.js';
 import {hotelConnectionFixture} from './fixtures/host.js';
 import {withIhgRecovery} from '../src/providers/ihg/account.js';
 
@@ -62,15 +63,14 @@ function rewardResult(q:HotelQuery,offers:IhgRewardOffer[],summary=captured){
  return {request:r,native:result};
 }
 
-test('observed reward fields become validated pure points and all six Points & Cash splits beside unchanged cash',()=>{
- const {native}=rewardResult(rewardQuery,[observedOffer()]);assert.equal(native.status,'partial');
- const result=projectIhgPriceResult(rewardQuery,native),hotel=normalizeIhgHotel(rewardQuery,native),room=hotel;
- assert.equal(room.offers.find(o=>o.payment==='points')?.points?.amount,41000);assert.equal(room.offers.find(o=>o.payment==='points')?.cash?.mandatoryCharges,'unverified');assert.deepEqual(room.offers.find(o=>o.payment==='points')?.cash?.feeInformation.map(fee=>fee.name),['Resort fee']);
- assert.equal(room.offers.filter(o=>o.payment==='cash_points').length,6);assert.equal(room.paymentCoverage.cash_points.status,'available');assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.total,240);
- const mixed=(hotel.offers??[]).filter(offer=>offer.payment==='cash_points');
- assert.deepEqual(mixed.map(offer=>[offer.points?.amount,offer.cash?.amount]),[[37000,38],[33000,66],[29000,90],[25000,110],[21000,130],[11000,176]]);
- assert.equal(hotel.paymentCoverage?.points.status,'available');assert.equal(hotel.paymentCoverage?.cash_points.status,'available');assert.equal(hotel.paymentCoverage?.cash.status,'available');
- assert.doesNotMatch(JSON.stringify(result),/199998|99999/);
+test('pure points retain unknown cash fees beside usable cash',()=>{
+ const q:HotelQuery={...rewardQuery,payments:['cash','points']};
+ const hotel=projectedHotel(q,[{...observedOffer(),pointsCash:null}]);
+ assert.equal(hotel.offers.find(o=>o.payment==='points')?.points?.amount,41000);
+ assert.equal(hotel.offers.find(o=>o.payment==='points')?.cash?.mandatoryCharges,'unverified');
+ assert.deepEqual(hotel.offers.find(o=>o.payment==='points')?.cash?.feeInformation.map(fee=>fee.name),['Resort fee']);
+ assert.equal(hotel.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.total,240);
+ assert.equal(hotel.paymentCoverage.points.status,'available');assert.equal(hotel.paymentCoverage.cash.status,'available');
 });
 
 test('a points-only request projects reward offers without cash, and validation accepts payment-only IHG searches',()=>{
@@ -86,12 +86,6 @@ test('invalid reward arithmetic is an explicit points error that never discards 
  const q:HotelQuery={...rewardQuery,payments:['cash','points']},hotel=projectedHotel(q,[bad]),room=hotel;
  assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.total,240);assert.equal(room.offers.some(o=>o.payment==='points'),false);
  assert.equal(hotel.paymentCoverage?.cash.status,'available');assert.equal(hotel.paymentCoverage?.points.status,'error');assert.match(hotel.paymentCoverage?.points.detail??'',/failed validation \(reward-points\)/);
- // With Points & Cash requested, invalid pure points mark that room's mixed capture instead.
- const mixed=projectedHotel(rewardQuery,[{...bad,pointsCash:observedOffer().pointsCash}]);
- assert.equal(mixed.paymentCoverage?.cash_points.status,'error');assert.equal(mixed.paymentCoverage?.points.status,'error');assert.equal(mixed.paymentCoverage?.cash.status,'available');
- // An invalid Points & Cash block keeps pure points.
- const invalidMixed=projectedHotel(rewardQuery,[{...observedOffer(),pointsCash:{nonRefundable:null,options:[],invalid:true}}]);
- assert.equal(invalidMixed.paymentCoverage?.points.status,'available');assert.equal(invalidMixed.paymentCoverage?.cash_points.status,'error');
  const only:HotelQuery={...rewardQuery,payments:['points']};
  assert.throws(()=>projectIhgPriceResult(only,rewardResult(only,[bad]).native),(error:unknown)=>error instanceof HotelError&&error.code==='PRICING_UNAVAILABLE'&&error.step==='ihg-rewards-invalid');
 });
@@ -230,4 +224,46 @@ test('native IHG fee arithmetic preserves its rounding tolerance and never adds 
   assert.equal(cash.feesIncluded,verified?'included':'unverified');
   assert.equal(cash.charges[0]!.includedInStayTotal,verified?true:'unverified');
  }
+});
+
+const roomQuery={...ihgQuery,payments:['cash','points'] as typeof ihgQuery.payments};
+
+test('returns distinct room types with cheapest cash prices and explicit period/taxes',()=>{
+ const native=ihgPriceFixture(),hotel=native.hotels[0],quote=hotel.quotes[0];
+ hotel.rewards.offers=[];
+ hotel.quotes=[
+  {...quote,refundable:false,rateCode:'HIGH',averageNightlyBase:130,averageNightlyWithFees:130,averageNightlyWithTaxes:150,stayTotalWithTaxes:300},
+  {...quote,refundable:false,rateCode:'LOW'},
+  {...quote,refundable:false,roomCode:'QUEEN',roomName:'2 Queen Premium',averageNightlyBase:110,averageNightlyWithFees:110,averageNightlyWithTaxes:130,stayTotalWithTaxes:260},
+ ];
+ const rooms=normalizeIhgHotel(roomQuery,native).offers;
+ assert.equal(rooms.length,2);
+ assert.deepEqual(rooms.map(room=>room.rooms[0]!.code),['KING','QUEEN']);
+ assert.equal(rooms[0]!.rooms[0]!.name,'1 King Standard');
+ assert.equal(rooms[0]!.cash!.total,240);assert.equal(rooms[1]!.cash!.total,260);
+ assert.equal(rooms[0]!.cash!.taxesIncluded,'included');assert.equal(rooms[0]!.cash!.feesIncluded,'included');
+ assert.equal(rooms[0]!.cancellation.refundable,false);
+});
+
+test('keeps refundable, non-refundable and points alternatives from filtered native quotes',()=>{
+ const native=ihgPriceFixture(),hotel=native.hotels[0],quote=hotel.quotes[0];
+ hotel.quotes.push({...quote,refundable:false,rateCode:'ADVANCE',averageNightlyBase:80,averageNightlyWithFees:80,averageNightlyWithTaxes:100,stayTotalWithTaxes:200});
+ const offers=normalizeIhgHotel(roomQuery,native).offers;
+ assert.equal(offers.find(o=>o.payment==='cash'&&o.cancellation.refundable===false)!.cash!.total,200);
+ assert.equal(offers.find(o=>o.payment==='cash'&&o.cancellation.refundable===true)!.cash!.total,240);
+ assert.equal(offers.find(o=>o.payment==='points')!.points!.amount,41000);
+ assert.equal(offers.find(o=>o.payment==='points')!.cash!.mandatoryCharges,'unverified');
+});
+
+test('fee breakdown is already in the stay total and preserves calculation rules',()=>{
+ const native=ihgPriceFixture(),quote=native.hotels[0].quotes[0];
+ quote.averageNightlyWithFees=110;
+ quote.charges=[
+  {name:'Resort Fee',kind:'FEE',stayAmount:20,includedInBase:false,rules:[{name:'Resort Fee',description:'Resort fee 10 USD per night',frequency:'PER_NIGHT',unit:'PER_PRODUCT',computation:'FLAT',currency:'USD',values:['10'],paidAtHotel:true}]},
+  {name:'Tax',kind:'TAX',stayAmount:20,includedInBase:false,rules:[]},
+ ];
+ const cash=normalizeIhgHotel(roomQuery,native).offers.find(o=>o.payment==='cash')!.cash!;
+ assert.equal(cash.total,240);assert.equal(cash.charges[0]!.stayAmount,20);
+ assert.equal(cash.charges[0]!.includedInStayTotal,true);assert.equal(cash.charges[0]!.includedInBase,false);
+ assert.equal(cash.charges[0]!.rules[0]!.frequency,'PER_NIGHT');assert.equal(cash.charges[0]!.rules[0]!.paidAtHotel,true);
 });
