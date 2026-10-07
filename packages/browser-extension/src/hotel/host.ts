@@ -1,4 +1,4 @@
-import { hotelOperations, hotelFrameLimit, hotelPayloadLimit, type HotelOperationKind, type HotelOperationRequest } from './operations.js';
+import { hotelOperations, hotelFrameLimit, hotelPayloadLimit, type AcceptedHotelOperation, type HotelOperationKind, type HotelOperationRequest } from './operations.js';
 import { hotelVersionProbes, hotelVersionReplyMatches, type HotelVersionProbe } from './version-probes.js';
 import { validInstallationId, installationAckMatches, installationReplyMatches } from './installation-protocol.js';
 import { type MarriottPublicPriceRequest, type MarriottPublicPriceResult } from './providers/marriott/protocol.js';
@@ -309,12 +309,8 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         await close();
         throw new HotelHostError('busy');
     }
-    const dispatchCommand = (kind: HotelOperationKind, request: HotelOperationRequest, signal: AbortSignal, timeout?: number, onProgress?: ((event: HotelProgress) => void) | ((event: HotelRecoveryProgress) => void)) => new Promise<BrowserResult>((resolve, reject) => {
-        const accepted = hotelOperations[kind].accept(request);
-        if (!accepted) {
-            reject(new HotelHostError('invalid-response'));
-            return;
-        }
+    const dispatchCommand = (accepted: AcceptedHotelOperation, signal: AbortSignal, timeout?: number, onProgress?: ((event: HotelProgress) => void) | ((event: HotelRecoveryProgress) => void)) => new Promise<BrowserResult>((resolve, reject) => {
+        const { kind, request } = accepted;
         if (terminalReason) {
             reject(new HotelHostError(terminalReason));
             return;
@@ -493,20 +489,30 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             probe.finish(policy.sendFailure);
         }
     });
-    const run = async (...args: Parameters<typeof dispatchCommand>): Promise<BrowserResult> => {
-        const [kind, original, signal] = args, runStarted = Date.now();
+    const run = async (kind: HotelOperationKind, original: HotelOperationRequest, signal: AbortSignal, timeout?: number, onProgress?: Parameters<typeof dispatchCommand>[3]): Promise<BrowserResult> => {
+        const probeFirst = kind === 'marriott-account-proof' || kind === 'marriott-public-prices' || kind === 'ihg-prices';
+        let runStarted = probeFirst ? 0 : Date.now();
         // Snapshot before any await. A caller cannot change the account, query,
         // credentials or requested budget while a capability probe is pending.
         let request = original;
-        const credential = original && typeof original === 'object' && 'credential' in original ? original.credential : undefined;
+        const credential = !probeFirst && original && typeof original === 'object' && 'credential' in original ? original.credential : undefined;
         try {
             // Validate input before either probe can produce transport activity.
             request = snapshot(kind, original);
-            args[1] = request;
-            const command = hotelOperations[kind].accept(request)!;
+            let command = hotelOperations[kind].accept(request);
+            if (!command) throw new HotelHostError('invalid-response');
+            if (probeFirst) {
+                const started = Date.now(), selected = browser;
+                await ensureCapability(command.probe!, signal);
+                if (browser !== selected) throw new HotelHostError('connection-required');
+                // Only proof charges this first version probe to the caller's timeout.
+                // Price methods keep their independent negotiation allowance.
+                if (command.kind === 'marriott-account-proof') timeout = Math.floor((timeout ?? command.timeout) - (Date.now() - started));
+                runStarted = Date.now();
+            }
             const selected = browser;
             if (options.expectedInstallationId !== undefined) await installation(signal, options.expectedInstallationId);
-            let accountTimeout = args[3];
+            let accountTimeout = timeout;
             if (command.probe === 'ihgAccount') await ensureCapability(command.probe, signal);
             // Account and recovery share the socket-cached probe but charge its
             // elapsed time to different budgets. The descriptor selects by source.
@@ -521,20 +527,28 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
             if (browser !== selected)
                 throw new HotelHostError('connection-required');
-            if (kind === 'account' && accountTimeout !== args[3])
-                return dispatchCommand(kind, request, signal, accountTimeout, args[4]);
+            if (command.kind === 'recovery' && command.timeout !== command.request.automaticTimeoutMs) {
+                // The probe changed the request budget: validate it and refresh the
+                // dispatch timeout while keeping the matching scope credential-free.
+                command = hotelOperations.recovery.accept(command.request);
+                if (!command) throw new HotelHostError('invalid-response');
+            }
+            if (kind === 'account' && accountTimeout !== timeout)
+                return dispatchCommand(command, signal, accountTimeout, onProgress);
             // Marriott proof: the command budget comes from the caller's timeout still
             // left right before dispatch, minus a transport margin, clamped to the
             // protocol maximum. Too little time is refused without dispatching, and the
             // host timer is exactly that remaining time.
             if (command.kind === 'marriott-account-proof') {
-                const left = Math.floor((args[3] ?? command.timeout) - (Date.now() - runStarted));
+                const left = Math.floor((timeout ?? command.timeout) - (Date.now() - runStarted));
                 if (left - marriottAccountProofMarginMs < marriottAccountProofBudgetMs.min)
                     throw new HotelHostError('timeout');
                 const proofCommand: MarriottAccountProofCommand = { ...command.request, budgetMs: Math.min(marriottAccountProofBudgetMs.max, left - marriottAccountProofMarginMs) };
-                return dispatchCommand(kind, proofCommand, signal, left);
+                const derived = hotelOperations['marriott-account-proof'].accept(proofCommand);
+                if (!derived) throw new HotelHostError('invalid-response');
+                return dispatchCommand(derived, signal, left);
             }
-            return dispatchCommand(...args);
+            return dispatchCommand(command, signal, timeout, onProgress);
         }
         finally {
             if (kind === 'recovery') {
@@ -544,15 +558,6 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
         }
     };
-    const runProbed = async (kind: 'marriott-account-proof' | 'marriott-public-prices' | 'ihg-prices', original: HotelOperationRequest, signal: AbortSignal, timeout?: number) => {
-        const request = snapshot(kind, original), command = hotelOperations[kind].accept(request)!;
-        const started = Date.now(), selected = browser;
-        await ensureCapability(command.probe!, signal);
-        if (browser !== selected) throw new HotelHostError('connection-required');
-        // Only proof's caller timeout includes this version probe. Other price
-        // methods preserve their existing independent negotiation allowance.
-        return run(kind, request, signal, kind === 'marriott-account-proof' ? Math.floor((timeout ?? command.timeout) - (Date.now() - started)) : timeout);
-    };
     // A distinct per-operation probe rejects pre-0.1.31 bundles before tab creation.
     return { close, installation,
         prepareHiltonRecovery: signal => ensureCapability('hiltonRecovery', signal),
@@ -560,7 +565,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         marriottAccountProof: async (request, signal, timeout) => {
             if (!validMarriottAccountProofRequest(request))
                 throw new HotelHostError('invalid-response');
-            return runProbed('marriott-account-proof', request, signal, timeout) as Promise<MarriottAccountProofResult>;
+            return run('marriott-account-proof', request, signal, timeout) as Promise<MarriottAccountProofResult>;
         },
         wait: (signal, timeout = 35000) => new Promise<void>((resolve, reject) => {
             if (terminalReason) {
@@ -589,7 +594,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             return run('recovery', request, signal, undefined, onVerification) as Promise<HotelRecoveryResult>;
         },
         search: (request, signal, timeout) => run('prices', request, signal, timeout) as Promise<HiltonPriceResult>,
-        marriottPublicPrices: (request, signal, timeout) => runProbed('marriott-public-prices', request, signal, timeout) as Promise<MarriottPublicPriceResult>,
-        ihgPrices: (request, signal, timeout) => runProbed('ihg-prices', request, signal, timeout) as Promise<IhgPriceResult>,
+        marriottPublicPrices: (request, signal, timeout) => run('marriott-public-prices', request, signal, timeout) as Promise<MarriottPublicPriceResult>,
+        ihgPrices: (request, signal, timeout) => run('ihg-prices', request, signal, timeout) as Promise<IhgPriceResult>,
     };
 }

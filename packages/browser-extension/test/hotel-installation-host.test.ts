@@ -200,9 +200,9 @@ test('only IHG non-success account outcomes may acknowledge a retained human tab
  });
 });
 
-test('invalid runtime inputs are rejected before probes, including null and primitives',async t=>{
+test('invalid runtime inputs are rejected before cloning or probes, including uncloneable extra fields',async t=>{
  const {host,connect}=await fixture();t.after(()=>host.close());const socket=connect();
- for(const value of [null,undefined,1,'request',true,[]])for(const method of [host.run,host.recover,host.search,host.ihgPrices!,host.marriottPublicPrices,host.marriottAccountProof!]){
+ for(const value of [null,undefined,1,'request',true,[],{...request,unexpected(){}}])for(const method of [host.run,host.recover,host.search,host.ihgPrices!,host.marriottPublicPrices,host.marriottAccountProof!]){
   await denied(method(value as never,signal()),'invalid-response');
   assert.equal(socket.sent.length,0);
  }
