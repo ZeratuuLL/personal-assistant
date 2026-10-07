@@ -37,7 +37,7 @@ test('final native minor-unit amount, itemized charges and cancellation normaliz
  assert.deepEqual(offer.cash?.feeInformation,[{name:'Destination service charge',values:['2'],currency:'USD'},{name:'Parking',description:'Not returned by Hilton native pricing; availability, cost and inclusion unknown',values:[]}]);
  assert.equal(offer.cancellation.refundable,true);assert.match(offer.cancellation.description??'',/selected stay guarantee/);assert.equal(offer.cancellation.deadline,undefined);
  assert.equal(offer.scope.unit,'all_rooms_stay');assert.deepEqual(offer.scope.occupancy,query.occupancy);
- assert.deepEqual(offer.rooms,[{code:'KING',name:'King room',quantity:1}]);assert.equal(offer.sourceLink,hotel.roomLink);assert.equal(offer.capturedAt,hotel.roomsCapturedAt);
+ assert.deepEqual(offer.rooms,[{code:'KING',name:'King room',quantity:1}]);assert.equal(offer.rateCode,'FLEX');assert.equal(offer.rateName,'Room-only flexible');assert.equal(offer.id,JSON.stringify(['SYNTHHX','cash-refundable',[['KING','FLEX',2,[]]],'USD',34567,0]));assert.equal(offer.sourceLink,hotel.roomLink);assert.equal(offer.capturedAt,hotel.roomsCapturedAt);
  assert.match(renderOffer(offer),/USD 345.67 total with taxes\/fees/);assert.match(renderOffer(offer),/Service charges: USD 2.00 per stay; already included in total/);
  assert.match(renderOffer(offer),/Hotel fee information: Destination service charge; values: 2 USD/);assert.doesNotMatch(renderOffer(offer),/Destination service charge: USD 2.00 per stay/);
  assert.deepEqual(native,before);assert.notEqual(offer.scope.occupancy,query.occupancy);validateOffer(offer,query);
@@ -132,6 +132,7 @@ test('pure points retain actual native cash liability and apply only explicit Hi
 test('Hilton Points & Money preserves both amounts and selected cancellation without IHG purchase semantics',()=>{
  const native=quote('cash_points'),offer=normalize(native,{budgets:{cash:{max:100},points:{program:'Hilton Honors',max:65000}}});
  assert.equal(offer.eligibility,'eligible');assert.equal(offer.cash?.total,87.5);assert.equal(offer.points?.amount,60000);
+ assert.equal(offer.productLabel,'Points & Money (1 room Points & Money; one allocation checked, others untested)');assert.equal(offer.id,JSON.stringify(['SYNTHHX','cash_points',[['KING','REWARD',2,[]]],'USD',8750,60000]));
  assert.equal(offer.mixed?.mechanism,'Hilton Points & Money');assert.equal(offer.mixed?.splitCoverage,'one-of-multiple');
  assert.equal(offer.mixed?.cashPurchaseRefundable,undefined);assert.equal(offer.mixed?.pointsPurchased,undefined);assert.equal(offer.mixed?.depositId,undefined);assert.equal(offer.mixed?.purchaseConsent,undefined);
  assert.match(offer.mixed?.cashRefundRules??'',/unverified/);assert.match(offer.mixed?.pointsRefundRules??'',/unverified/);

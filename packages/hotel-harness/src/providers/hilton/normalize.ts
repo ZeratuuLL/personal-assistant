@@ -11,10 +11,7 @@ const strategies: HiltonNativePriceStrategy[] = ['cash-refundable', 'cash-nonref
 const fail = (step = 'hilton-native-offer'): never => { throw new HotelError('SITE_CHANGED', step); };
 const text = (value: unknown, max = 512): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
 const paymentFor = (strategy: HiltonNativePriceStrategy): PaymentKind => strategy.startsWith('cash-') ? 'cash' : strategy as 'points' | 'cash_points';
-function allocationDescription(quote: HiltonNativePriceQuote): string {
-    const allocations = quote.mixed!.roomAllocations, pam = allocations.filter(a => a === 'points-and-money').length, cash = allocations.length - pam;
-    return `${pam} room${pam === 1 ? '' : 's'} Points & Money${cash ? ` plus ${cash} room${cash === 1 ? '' : 's'} cash` : ''}`;
-}
+const allocationDescription = '1 room Points & Money';
 function validateResult(query: HotelQuery, result: HiltonNativePriceResult, hotelCode?: string): void {
     if (query.source !== 'hilton' || !validHiltonNativePriceResult(result))
         fail('hilton-native-result');
@@ -56,20 +53,10 @@ export function normalizeHiltonNativeOffers(query: HotelQuery, hotel: HotelOptio
             fail('hilton-native-hotel');
         if (!query.payments.includes(quote.payment))
             continue;
-        const rooms: HotelOffer['rooms'] = [];
-        for (const room of quote.rooms) {
-            const existing = rooms.find(value => value.code === room.roomTypeCode);
-            if (existing) {
-                if (existing.name !== room.roomTypeName)
-                    fail();
-                existing.quantity++;
-            }
-            else
-                rooms.push({ code: room.roomTypeCode, name: room.roomTypeName, quantity: 1 });
-        }
-        const rateCode = [...new Set(quote.rooms.map(room => room.ratePlanCode))].join(' + '), rateName = [...new Set(quote.rooms.map(room => room.ratePlanName))].join(' + ');
-        const offer: HotelOffer = { id: JSON.stringify([hotel.code, quote.strategy, quote.rooms.map(room => [room.roomTypeCode, room.ratePlanCode, room.adults, room.childAges]), quote.cash.currency, quote.cash.totalMinor, quote.points]),
-            payment: quote.payment, rateCode, rateName, productLabel: quote.payment === 'cash_points' ? `Points & Money (${allocationDescription(quote)}; one allocation checked, others untested)` : rateName, rooms,
+        const room = quote.rooms[0]!, rooms: HotelOffer['rooms'] = [{ code: room.roomTypeCode, name: room.roomTypeName, quantity: 1 }];
+        const rateCode = room.ratePlanCode, rateName = room.ratePlanName;
+        const offer: HotelOffer = { id: JSON.stringify([hotel.code, quote.strategy, [[room.roomTypeCode, room.ratePlanCode, room.adults, room.childAges]], quote.cash.currency, quote.cash.totalMinor, quote.points]),
+            payment: quote.payment, rateCode, rateName, productLabel: quote.payment === 'cash_points' ? `Points & Money (${allocationDescription}; one allocation checked, others untested)` : rateName, rooms,
             scope: { unit: 'all_rooms_stay', checkIn: quote.checkIn, checkOut: quote.checkOut, occupancy: structuredClone(query.occupancy) },
             cancellation: { refundable: quote.cancellation.refundable ?? undefined, description: quote.cancellation.descriptions.length ? quote.cancellation.descriptions.join('\n') : undefined },
             sourceLink: hotel.roomLink, capturedAt: hotel.roomsCapturedAt!, cash: nativeCash(quote), eligibility: 'eligible' };
@@ -101,7 +88,7 @@ export function hiltonNativePaymentCoverage(query: HotelQuery, result: HiltonNat
         const status = quoted ? 'available' : failed ? 'error' : rows.every(row => row.status === 'unsupported') ? 'unsupported' : 'unverified';
         const contractReason = rows.find(row => row.reason)?.reason;
         const partial = rows.some(row => row.status !== 'quoted');
-        const detail = [payment === 'cash_points' && quoted ? `One native Points & Money allocation was quoted (${allocationDescription(result.quotes.find(q => q.payment === 'cash_points')!)}); other allocations and splits were not checked.` : 'Bounded native check: one quote per strategy from up to three fit room types for one room, or the first fit type per room otherwise.',
+        const detail = [payment === 'cash_points' && quoted ? `One native Points & Money allocation was quoted (${allocationDescription}); other allocations and splits were not checked.` : 'Bounded native check: one quote per strategy from up to three fit room types for one room, or the first fit type per room otherwise.',
             rows.map(row => `${row.strategy}: ${row.status === 'quoted' && !result.quotes.some(quote => quote.strategy === row.strategy) ? 'unverified' : row.status === 'unavailable' ? 'none in examined room types' : row.status}${row.validationReason ? ` (${row.validationReason})` : ''}`).join('; '),
             contractReason ? `The ${payment === 'points' ? 'points' : 'mixed-payment'} totals request could not be verified (${contractReason}); earlier verified quotes were retained.` : undefined,
             failed ? `Native read ended with ${result.status}; coverage is incomplete.` : partial ? 'Other rate availability remains unverified.' : undefined].filter(Boolean).join(' ');

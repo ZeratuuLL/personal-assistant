@@ -419,3 +419,17 @@ test('one-room correction refuses unlinked codes, nonzero confidential-award cas
   assert.equal(result.quotes.length,0,edit.toString());assert.ok(requests.filter(r=>r.url.searchParams.get('originalOpName')==='getShopPaymentOptions').length<=2);
  }
 });
+
+
+test('mixed cash-only rows retain provenance, overflow and rejection priority without a payment retry',async()=>{
+ for(const [count,returned,totalPoints,badMetadata,reason,evidence] of [[1,'C0',0,false,'payment-amounts',false],[1,'C0',9,false,'points-total',false],[1,'OTHER',9,false,'room-selection',true],[128,'C127',0,false,'payment-amounts',false],[128,'C127',9,true,'room-metadata',false],[129,'C128',9,true,'room-selection',false]] as const){
+  const {result,requests}=await invoke({input:{...input,payments:['cash_points']},mutate(body,r){
+   if(r.url.searchParams.get('originalOpName')==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0].roomOnlyRates=Array.from({length:count},(_,i)=>({roomTypeCode:'K1',ratePlanCode:'C'+i,ratePlan:plan('C'+i)}));
+   if(r.url.searchParams.get('originalOpName')==='getShopPaymentOptions'){
+    const t=body.data.hotel.shopPaymentOptions.totals,row=t.roomRates[0];Object.assign(row,{ratePlanCode:returned,ratePlan:plan(returned),amountBeforeTax:100,totalCostPoints:0,pamEligibleRoomRate:null});
+    if(badMetadata)row.roomType.roomTypeCode='WRONG';Object.assign(t,{totalAmountAfterTax:100,totalAmountAfterTaxInMinorUnits:10000,totalCostPoints:totalPoints});
+   }
+  }});
+  assert.equal(requests.length,3);assert.deepEqual(result.quotes,[]);assert.equal(result.coverage[0]!.validationReason,reason);assert.equal(!!result.coverage[0]!.validationEvidence,evidence);
+ }
+});
