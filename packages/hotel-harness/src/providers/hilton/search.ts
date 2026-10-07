@@ -15,7 +15,7 @@ import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
 import type { HotelProvider } from '../provider.js';
 import { hiltonAccount } from './account.js';
 import { hiltonResult,validateHiltonEvidence } from './normalize.js';
-import { assertHotelSessionContext,hiltonCredentialRecoveryUnsupported,hotelHumanFallbackError,hotelManualSession,hotelSessionPreflight } from './session.js';
+import { assertHotelSessionContext,hiltonCredentialRecoveryUnsupported,hotelSessionPreflight,runHiltonManualSession } from './session.js';
 
 // This context can be produced only by a validated native missing-session result.
 // It never leaves this service or appears in an exception, diagnostic or cache.
@@ -84,15 +84,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   catch(error){
    const unavailable=credentialStoreUnavailable(error);
    if(unavailable){
-    try{await sessions.locked('hilton',query.profile,async directory=>{
-     const current=()=>readBoundHotelConnection(directory,'hilton',query.profile);
-     assertHotelSessionContext(query.profile,first.bound,signal,current);
-     let host:HotelHost|undefined;
-     try{
-      host=await (dependencies.hostFactory??createHotelHost)(first.bound.connection);await host.wait(signal);
-      await hotelManualSession(host,query.profile,first.bound,signal,current,unavailable,dependencies.onHumanLogin);
-     }finally{await host?.close();assertHotelSessionContext(query.profile,first.bound,signal,current);}
-    });}catch(failure){throw hotelHumanFallbackError(failure);}
+    await runHiltonManualSession(query.profile,first.bound,signal,unavailable,{sessions,hostFactory:dependencies.hostFactory,onHumanLogin:dependencies.onHumanLogin});
    }else{
    // Keep only the finite validated entry stage when recovery failed before
    // producing its own diagnostic. The private binding/connection stays local.

@@ -64,7 +64,7 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
   if(number===2){assert.equal(fs.existsSync(exited),true,'helper must exit before manual host');assert.equal(calls.filter(v=>v==='close').length,1);}
   const unexpected=async()=>{throw Error('Unexpected provider operation');};
   const host:HotelHost={marriottPublicPrices:unexpected,recover:unexpected,
-   async wait(signal){assert.equal(signal,controller.signal);calls.push('wait');},
+   async wait(signal){assert.equal(signal,controller.signal);calls.push('wait');if(number===2&&scenario==='wait')throw new HotelHostError('timeout');},
    async search(request,signal){assert.equal(signal,controller.signal);calls.push('search');requests.push(structuredClone(request));return price(request,humanDone&&scenario!=='missing-again');},
   async run(request,signal,_timeout,onProgress){
     assert.equal(signal,controller.signal);account.push(structuredClone(request));calls.push(request.action);
@@ -86,8 +86,8 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
    async close(){
     calls.push('close');
     if(number===2){
-     if(scenario==='close-context')change();if(scenario==='cancel-close')controller.abort();
-     if(scenario==='close'||scenario==='timeout-close'||scenario==='host-timeout-close')throw new HotelHostError('cleanup-failed');
+     if(scenario==='close-context'||scenario==='close-context-error')change();if(scenario==='cancel-close')controller.abort();
+     if(scenario==='close'||scenario==='timeout-close'||scenario==='host-timeout-close'||scenario==='close-context-error')throw new HotelHostError('cleanup-failed');
      if(entry==='search'&&humanDone&&requests[0]){
       const req=requests[0],key=createHash('sha256').update(JSON.stringify([5,JSON.stringify(binding),req])).digest('hex');
       const dir=path.join(directory,'.hotel-cache','hilton-native');fs.mkdirSync(dir,{recursive:true,mode:0o700});
@@ -121,13 +121,14 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
   output=entry==='search'?await searchHiltonOrdinary(query,criteria,{sessions,hostFactory,recover,onHumanLogin:message=>messages.push(message)}):await connectHotelBrowser('hilton',profile,entry as 'setup'|'check',{sessions,hostFactory,recover,signal:controller.signal,onHumanLogin:message=>messages.push(message)});
  }catch(e){error=e;}finally{releaseBusy();await busy;}
  const errors:Record<string,HotelError['code']>={before:'HOTEL_HUMAN_CONTEXT_CHANGED',connection:'HOTEL_HUMAN_CONTEXT_CHANGED',deleted:'HOTEL_HUMAN_CONTEXT_CHANGED',during:'HOTEL_HUMAN_CONTEXT_CHANGED','close-context':'HOTEL_HUMAN_CONTEXT_CHANGED','cancel-before':'LOGIN_CANCELLED','cancel-during':'LOGIN_CANCELLED','cancel-close':'LOGIN_CANCELLED',busy:'PROFILE_BUSY',identity:'IDENTITY_MISMATCH',proof:'UNEXPECTED_RESPONSE',timeout:'HOTEL_HUMAN_LOGIN_TIMEOUT','host-timeout':'HOTEL_HUMAN_LOGIN_TIMEOUT','host-timeout-close':'HOTEL_CLEANUP_FAILED',cleanup:'HOTEL_CLEANUP_FAILED',close:'HOTEL_CLEANUP_FAILED','timeout-close':'HOTEL_CLEANUP_FAILED','missing-again':'RECOVERY_FAILED',generic:'CREDENTIAL_ACCESS_DENIED',trust:'CREDENTIAL_ACCESS_DENIED',stale:'CREDENTIAL_WORKER_UPDATE_REQUIRED','accessor-invalid':'CREDENTIAL_SETUP_REQUIRED',rejected:'CREDENTIAL_REJECTED',network:'NETWORK_ERROR','helper-cancel':'LOGIN_CANCELLED',malformed:'UNEXPECTED_RESPONSE'};
+ errors.wait='LOGIN_TIMEOUT';errors['close-context-error']='HOTEL_CLEANUP_FAILED';
  const expected=errors[scenario];
  if(expected){assert.ok(error instanceof HotelError);assert.equal(error.code,expected);if(expected==='HOTEL_HUMAN_CONTEXT_CHANGED')assert.match(error.message,/No saved password was submitted/);if(expected==='HOTEL_CLEANUP_FAILED')assert.doesNotMatch(error.message,/tab was closed/);}
  else{assert.equal(error,undefined);if(entry==='search'){assert.equal((output as {cached:boolean}).cached,false);assert.deepEqual(requests[0],requests[1]);}}
  assert.equal(helperAttempts,1);
  const untyped=['generic','trust','stale','accessor-invalid','rejected','network','helper-cancel','malformed'].includes(scenario);
  assert.deepEqual(markers,[untyped?undefined:reason]);
- const noManual=untyped||['before','connection','deleted','cancel-before','busy'].includes(scenario);
+ const noManual=untyped||['before','connection','deleted','cancel-before','busy','wait'].includes(scenario);
  assert.equal(account.filter(v=>v.action==='manual').length,noManual?0:1);
  assert.equal(messages.length,noManual||scenario==='silent'?0:1);
  if(messages.length)assert.match(messages[0]!,reason==='not-enrolled'?/No saved Hilton credentials/:reason==='vault-locked'?/store is locked/:/store denied access/);
@@ -135,7 +136,8 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
  else assert.deepEqual(account.map(v=>v.action),noManual?['check','check']:['check','check','manual']);
  const helperCalls=fs.existsSync(log)?fs.readFileSync(log,'utf8').trim().split('\n').map(v=>JSON.parse(v)):[];
  assert.deepEqual(helperCalls,['generic','trust','stale'].includes(scenario)?[]:[['recover','hilton',profile]]);
- if(!['before','during','close-context','deleted'].includes(scenario))assert.equal(fs.readFileSync(path.join(bridge,'account.json'),'utf8'),before);
+ if(scenario==='wait')assert.deepEqual(calls.slice(-3),['host','wait','close']);
+ if(!['before','during','close-context','close-context-error','deleted'].includes(scenario))assert.equal(fs.readFileSync(path.join(bridge,'account.json'),'utf8'),before);
  for(const value of [binding.salt,binding.identityDigest,connection.token])assert.equal(JSON.stringify({output,error,messages}).includes(value),false);
  process.stdout.write('PASS\n');
 }
@@ -145,7 +147,7 @@ if(process.env.HOTEL_SYNTHETIC_HOME){
  const cases:[string,string,string][]=[];
  for(const entry of ['search','setup','check']){
   for(const reason of ['not-enrolled','vault-locked','access-denied'])cases.push([entry,'success',reason]);
-  for(const scenario of ['before','during','close-context','cancel-before','timeout','timeout-close','host-timeout','host-timeout-close','proof','generic','trust','stale'])cases.push([entry,scenario,'access-denied']);
+  for(const scenario of ['before','during','close-context','close-context-error','cancel-before','wait','timeout','timeout-close','host-timeout','host-timeout-close','proof','generic','trust','stale'])cases.push([entry,scenario,'access-denied']);
  }
  for(const scenario of ['silent','connection','deleted','cancel-during','cancel-close','busy','identity','cleanup','close','missing-again','accessor-invalid','rejected','network','helper-cancel','malformed'])cases.push(['search',scenario,'vault-locked']);
  for(const [entry,scenario,reason] of cases)test(`${entry}: ${scenario} / ${reason}`,{timeout:30000},async t=>{

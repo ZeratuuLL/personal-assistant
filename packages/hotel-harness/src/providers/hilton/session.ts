@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import { HotelHostError,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
+import { createHotelHost,HotelHostError,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
 import { resultMatchesRequest,type HotelAccountRequest,type HotelAccountResult,type HotelAccountStage } from '../../../../browser-extension/src/hotel/protocol.js';
 import type { CredentialStoreUnavailableReason } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
-import type { readBoundHotelConnection } from '../../browser-connection.js';
+import { readBoundHotelConnection } from '../../browser-connection.js';
+import type { Sessions } from '../../session.js';
 
 type BoundContext=ReturnType<typeof readBoundHotelConnection>;
 export function hiltonCredentialRecoveryUnsupported(stage:HotelAccountStage|undefined):boolean{
@@ -55,4 +56,16 @@ export async function hotelManualSession(host:Pick<HotelHost,'run'>,profile:stri
 // human may have typed in Chrome. Keep context values out of the exception.
 export function hotelHumanFallbackError(error:unknown):unknown{
  return error instanceof HotelError&&error.code==='PROFILE_MISMATCH'?new HotelError('HOTEL_HUMAN_CONTEXT_CHANGED'):error;
+}
+
+export async function runHiltonManualSession(profile:string,bound:BoundContext,signal:AbortSignal,reason:CredentialStoreUnavailableReason,dependencies:{sessions:Sessions;hostFactory?:typeof createHotelHost;onHumanLogin?:(message:string)=>void}):Promise<void>{
+ try{await dependencies.sessions.locked('hilton',profile,async directory=>{
+  const current=()=>readBoundHotelConnection(directory,'hilton',profile);
+  assertHotelSessionContext(profile,bound,signal,current);
+  let host:HotelHost|undefined;
+  try{
+   host=await (dependencies.hostFactory??createHotelHost)(bound.connection);await host.wait(signal);
+   await hotelManualSession(host,profile,bound,signal,current,reason,dependencies.onHumanLogin);
+  }finally{await host?.close();assertHotelSessionContext(profile,bound,signal,current);}
+ });}catch(error){throw hotelHumanFallbackError(error);}
 }

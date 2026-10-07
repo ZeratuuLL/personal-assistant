@@ -6,7 +6,7 @@ import { hasHotelConnection,hotelBrowserError as mapError,setupHotelBrowser } fr
 import { credentialStoreUnavailable } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
 import { assertHotelBrowserSource as assertSource,establishHotelBrowserBinding,clearHiltonRecoverySuppression,hotelConnectionRoot,readBoundHotelConnection,readHotelBrowserBinding,readHotelBrowserSettings as readSettings,type HotelBrowserBinding } from '../../browser-connection.js';
-import { assertHotelSessionContext,hiltonCredentialRecoveryUnsupported,hotelHumanFallbackError,hotelManualSession,hotelSessionPreflight } from '../../providers/hilton/session.js';
+import { assertHotelSessionContext,hiltonCredentialRecoveryUnsupported,hotelSessionPreflight,runHiltonManualSession } from '../../providers/hilton/session.js';
 import { recoverHotel } from '../../recovery.js';
 import { Sessions,validate } from '../../session.js';
 import type { HotelSource } from '../../sources.js';
@@ -79,15 +79,7 @@ export async function connectHotelBrowser(source:HotelSource,profile:string,acti
    try{await (options.recover??(()=>recoverHotel(source,profile)))();}
    catch(error){
     const unavailable=credentialStoreUnavailable(error);if(!unavailable)throw error;
-    try{await sessions.locked(source,profile,async directory=>{
-     const current=()=>readBoundHotelConnection(directory,source,profile);
-     assertHotelSessionContext(profile,missing,signal,current);
-     let host:HotelHost|undefined;
-     try{
-      host=await (options.hostFactory??createHotelHost)(missing.connection);await host.wait(signal);
-      await hotelManualSession(host,profile,missing,signal,current,unavailable,options.onHumanLogin);
-     }finally{await host?.close();assertHotelSessionContext(profile,missing,signal,current);}
-    });}catch(failure){throw hotelHumanFallbackError(failure);}
+    await runHiltonManualSession(profile,missing,signal,unavailable,{sessions,hostFactory:options.hostFactory,onHumanLogin:options.onHumanLogin});
     return;
    }
    await connect(missing);
