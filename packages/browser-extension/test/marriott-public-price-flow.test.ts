@@ -56,17 +56,11 @@ test('r4 diagnostic field is required and strictly finite; invalid replacement h
 });
 
 const directRequest:MarriottPublicPriceRequest={...request,action:'search-public-prices-direct-v1'};
-test('one hung direct document read is capped by the remaining eight-second observation budget',async t=>{
- t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let reads=0;const started=Date.now();
- const pending=settleMarriottDirectResult({marriottDestinationDocument:async()=>{reads++;return new Promise(()=>{});}},2,q,started+60000,new AbortController().signal);void pending.catch(()=>{});
- let rejected=false;void pending.catch(()=>{rejected=true;});t.mock.timers.tick(7999);await new Promise(resolve=>setImmediate(resolve));assert.equal(rejected,false);
- t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(reads,1);assert.equal(Date.now()-started,8000);
-});
-
-test('direct-r2 hung read reports read-timeout and bounded duration, and late callbacks cannot overwrite it',async t=>{
+test('a hung direct read expires at eight seconds and late callbacks cannot overwrite its timeout reason',async t=>{
  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});let observation:MarriottDirectSettlingDiagnostic|undefined,late:((state:'document-loading')=>void)|undefined,reads=0;
- const pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{reads++;late=observe;return new Promise(()=>{});}},2,q,Date.now()+60000,new AbortController().signal,value=>{observation=value;});void pending.catch(()=>{});
- t.mock.timers.tick(8000);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');
+ const started=Date.now(),pending=settleMarriottDirectResult({marriottDestinationDocument:async(_id,_expected,{observe}={})=>{reads++;late=observe;return new Promise(()=>{});}},2,q,started+60000,new AbortController().signal,value=>{observation=value;});
+ let rejected=false;void pending.catch(()=>{rejected=true;});t.mock.timers.tick(7999);await new Promise(resolve=>setImmediate(resolve));assert.equal(rejected,false);
+ t.mock.timers.tick(1);await assert.rejects(pending,e=>e instanceof HotelFlowError&&e.reason==='timeout');assert.equal(Date.now()-started,8000);
  assert.deepEqual(observation,{lastState:'read-timeout'});late?.('document-loading');assert.equal(observation?.lastState,'read-timeout');assert.equal(reads,1);
 });
 

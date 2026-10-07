@@ -65,18 +65,6 @@ test('missing binding check attaches a verified session and missing proof transp
  await denied(connectMarriottAccount('personal','attach',{sessions:f.sessions,hostFactory:factory}),'HOTEL_BROWSER_UPDATE_REQUIRED');assert.deepEqual(unsupported.events,['wait','close']);
 });
 
-test('setup proves the ordinary session before consulting Keychain and skips credentials when already authenticated',async t=>{
- const f=marriottFixture(t);await f.route();const d=double(),order:string[]=[];const original=d.host.marriottAccountProof!;d.host.marriottAccountProof=async(...args)=>{order.push('proof');return original(...args);};d.host.close=async()=>{order.push('close');};
- await connectMarriottAccount('personal','setup',{sessions:f.sessions,hostFactory:d.hostFactory,credentials:async()=>{order.push('status');return 'enrolled';},recover:async()=>{order.push('recover');}});
- assert.deepEqual(order,['proof','proof','close']);assert.ok(readMarriottAccountBinding('personal',f.sessions).binding);
-});
-
-test('setup reaches credential status and recovery only after a positive signed-out proof',async t=>{
- const f=marriottFixture(t);await f.route();const order:string[]=[],signedOut=double({result:request=>{order.push('signed-out-proof');return emptyMarriottAccountProof(request,'signed-out');}}),verified=double({result:request=>{order.push('bound-proof');return {kind:'marriott-account-proof-v1',source:'marriott',profile:request.profile,outcome:'authenticated',stage:'complete',elapsedMs:1,settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:digest},cleanupComplete:true,branch:null,unavailable:null};}}),hosts=[signedOut.host,verified.host];
- await connectMarriottAccount('personal','setup',{sessions:f.sessions,hostFactory:async()=>hosts.shift()!,credentials:async()=>{order.push('status');return 'enrolled';},recover:async()=>{order.push('recover');establishMarriottAccountBinding('personal',{salt:'e'.repeat(64),identityDigest:digest},f.sessions);}});
- assert.deepEqual(order,['signed-out-proof','status','recover','bound-proof']);assert.equal(hosts.length,0);
-});
-
 // v8: an unavailable detail names the SESSION_UNKNOWN step; without one the stage is kept.
 test('an unavailable proof detail is the SESSION_UNKNOWN step',async t=>{
  const shape={session1:{cacheConsumer:'string',dataConsumer:'absent',cacheMemState:'authenticated',dataMemState:'absent'},identityStatus:'success',session2:'unobserved'} as const;

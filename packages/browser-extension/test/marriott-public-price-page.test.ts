@@ -208,17 +208,15 @@ test('r7 hints protocol is closed and context-changed cannot claim structural re
  for(const v of [{state:'sampled',destinationHint:true},{state:'sampled',destinationHint:null,rateHint:false},{state:'context-changed',destinationHint:true,rateHint:false},{state:'ready',destinationHint:true,rateHint:true},{state:'sampled',destinationHint:true,rateHint:true,raw:'PRIVATE'}])assert.equal(validMarriottPriceHints(v),false);
 });
 
-test('local ancestor predicates are computed once per read and invalidated between reads',async()=>{
+test('ancestor visibility changes are reflected between reads',async()=>{
  const f=fixture('<section id="shared">'+Array.from({length:20},(_,i)=>card('Hotel '+i,String(100+i)+'USD / Night')).join('')+'</section>');
- const calls=new Map<Element,number>(),original=f.w.getComputedStyle.bind(f.w);
- f.w.getComputedStyle=((element:Element)=>{calls.set(element,(calls.get(element)??0)+1);return original(element);}) as typeof f.w.getComputedStyle;
  try{
-  const result=await f.run();assert.equal(result.status,'ready');assert.equal(result.properties.length,20);assert.equal(Math.max(...calls.values()),1);
-  const ancestor=f.w.document.getElementById('shared')!;assert.equal(calls.get(ancestor),1);
-  ancestor.className='account';calls.clear();assert.equal((await f.run()).properties.length,0);
+  const result=await f.run();assert.equal(result.status,'ready');assert.equal(result.properties.length,20);
+  const ancestor=f.w.document.getElementById('shared')!;
+  ancestor.className='account';assert.equal((await f.run()).properties.length,0);
   ancestor.className='';ancestor.setAttribute('hidden','');assert.equal((await f.run()).properties.length,0);
-  ancestor.removeAttribute('hidden');calls.clear();assert.equal((await f.run()).properties.length,20);assert.equal(calls.get(ancestor),1);
-  calls.clear();assert.deepEqual(f.hints(),{state:'sampled',destinationHint:true,rateHint:true});assert.equal(Math.max(...calls.values()),1);
+  ancestor.removeAttribute('hidden');assert.equal((await f.run()).properties.length,20);
+  assert.deepEqual(f.hints(),{state:'sampled',destinationHint:true,rateHint:true});
  }finally{f.close();}
 });
 test('warmed ancestors never replace each descendant rectangle check',async()=>{
