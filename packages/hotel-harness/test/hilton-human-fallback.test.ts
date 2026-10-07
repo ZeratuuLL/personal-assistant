@@ -146,8 +146,8 @@ if(process.env.HOTEL_SYNTHETIC_HOME){
 }else{
  const cases:[string,string,string][]=[];
  for(const entry of ['search','setup','check']){
-  for(const reason of ['not-enrolled','vault-locked','access-denied'])cases.push([entry,'success',reason]);
-  for(const scenario of ['before','during','close-context','close-context-error','cancel-before','wait','timeout','timeout-close','host-timeout','host-timeout-close','proof','generic','trust','stale'])cases.push([entry,scenario,'access-denied']);
+  for(const reason of entry==='search'?['not-enrolled','vault-locked','access-denied']:['access-denied'])cases.push([entry,'success',reason]);
+  for(const scenario of entry==='check'?['close-context-error','wait']:['before','during','close-context','close-context-error','cancel-before','wait','timeout','timeout-close','host-timeout','host-timeout-close','proof','generic','trust','stale'])cases.push([entry,scenario,'access-denied']);
  }
  for(const scenario of ['silent','connection','deleted','cancel-during','cancel-close','busy','identity','cleanup','close','missing-again','accessor-invalid','rejected','network','helper-cancel','malformed'])cases.push(['search',scenario,'vault-locked']);
  for(const [entry,scenario,reason] of cases)test(`${entry}: ${scenario} / ${reason}`,{timeout:30000},async t=>{

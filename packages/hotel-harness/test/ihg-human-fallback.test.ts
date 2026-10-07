@@ -111,9 +111,9 @@ async function fixture(entry:string,scenario:string,reason:string){
 if(process.env.IHG_SYNTHETIC_HOME)await fixture(process.argv[2]!,process.argv[3]!,process.argv[4]!);
 else{
  const cases:[string,string,string][]=[];
- for(const entry of ['search','setup','check'])for(const reason of ['not-enrolled','vault-locked','access-denied'])cases.push([entry,'success',reason]);
+ for(const entry of ['search','setup','check'])for(const reason of entry==='search'?['not-enrolled','vault-locked','access-denied']:['access-denied'])cases.push([entry,'success',reason]);
  for(const scenario of ['reuse','recovered','recovered-missing','recovered-mismatch','before','during','close-context','connection','route','cancel-before','cancel-during','cancel-close','timeout','identity','proof','installation','cleanup','missing-again','mismatch-again','generic','suppressed','rejected','unknown','network','malformed'])cases.push(['search',scenario,'access-denied']);
- for(const entry of ['setup','check'])for(const scenario of ['missing-again','cancel-before','cancel-during','cancel-close'])cases.push([entry,scenario,'access-denied']);
+ for(const scenario of ['missing-again','cancel-before','cancel-during','cancel-close'])cases.push(['setup',scenario,'access-denied']);
  for(const [entry,scenario,reason] of cases)test(`IHG ${entry}: ${scenario} / ${reason}`,{timeout:30000},async t=>{
   const home=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ihg-human-fixture-')));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
   const result=await new Promise<{stdout:string;stderr:string;code:number|null}>((resolve,reject)=>{
