@@ -45,14 +45,14 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         throw new HotelHostError('invalid-response');
     let browser: WebSocket | undefined, closed = false, closing: Promise<void> | undefined;
     let terminalReason: 'busy' | undefined;
-    let installationProbe: {
+    type InstallationProbe = {
         id: string;
         socket: WebSocket;
         acknowledged: boolean;
         awaitingPong: boolean;
         pong: () => void;
         finish: (reason?: HotelHostError['reason'], installationId?: string) => void;
-    } | undefined;
+    };
     // The live socket that answered the Hilton v12 probe; cleared on disconnect.
     let hiltonRecoveryReadySocket: WebSocket | undefined;
     type BrowserResult = MarriottAccountProofResult | MarriottPublicPriceResult | IhgPriceResult | HotelAccountResult | HiltonPriceResult | HotelRecoveryResult;
@@ -71,27 +71,29 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         { kind: 'recovery'; progress?: (event: HotelRecoveryProgress) => void; verificationSeen: boolean } |
         { kind: Exclude<HotelOperationKind, 'account' | 'recovery'> }
     );
-    let pending: Pending | undefined;
-    let capabilityProbe: {
+    type CapabilityProbe = {
         operation: HotelVersionProbe;
         id: string;
         socket: WebSocket;
         awaitingPong: boolean;
         finish: (reason?: HotelHostError['reason']) => void;
-    } | undefined;
-    const transportBusy = () => !!(pending || installationProbe || capabilityProbe);
+    };
+    type TransportSlot = { kind: 'operation'; value: Pending } | { kind: 'installation'; value: InstallationProbe } | { kind: 'capability'; value: CapabilityProbe };
+    let slot: TransportSlot | undefined;
+    const transportBusy = () => slot !== undefined;
     const waiters = new Set<{
         resolve: () => void;
         reject: (error: HotelHostError) => void;
     }>();
     const fail = (reason: HotelHostError['reason'], finishPending = true) => {
         const error = new HotelHostError(reason);
-        if (finishPending)
-            pending?.finish(error);
-        installationProbe?.finish(reason);
-        if (capabilityProbe) {
-            const policy = hotelVersionProbes[capabilityProbe.operation];
-            capabilityProbe.finish(policy.disconnect === 'preserve' || reason === 'cancelled' || reason === 'busy' ? reason : 'update-required');
+        const current = slot;
+        if (current?.kind === 'operation') {
+            if (finishPending) current.value.finish(error);
+        } else if (current?.kind === 'installation') current.value.finish(reason);
+        else if (current?.kind === 'capability') {
+            const policy = hotelVersionProbes[current.value.operation];
+            current.value.finish(policy.disconnect === 'preserve' || reason === 'cancelled' || reason === 'busy' ? reason : 'update-required');
         }
         for (const waiter of [...waiters])
             waiter.reject(error);
@@ -119,7 +121,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                 hiltonRecoveryReadySocket = undefined;
             if (browser === ws) {
                 browser = undefined;
-                fail(pending ? 'cleanup-failed' : terminalReason ?? 'connection-required');
+                fail(slot?.kind === 'operation' ? 'cleanup-failed' : terminalReason ?? 'connection-required');
             }
         });
         ws.on('message', raw => {
@@ -179,7 +181,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
             if (browser !== ws)
                 return;
-            if (pending && frameBytes > pending.frameLimit) {
+            if (slot?.kind === 'operation' && frameBytes > slot.value.frameLimit) {
                 fail('invalid-response');
                 ws.terminate();
                 return;
@@ -189,19 +191,19 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                 return;
             }
             if (exactKeys(value, ['type']) && value.type === 'pong') {
-                if (installationProbe?.socket === ws && installationProbe.awaitingPong)
-                    installationProbe.pong();
-                else if (capabilityProbe?.socket === ws && capabilityProbe.awaitingPong)
-                    capabilityProbe.finish('update-required');
+                if (slot?.kind === 'installation' && slot.value.socket === ws && slot.value.awaitingPong)
+                    slot.value.pong();
+                else if (slot?.kind === 'capability' && slot.value.socket === ws && slot.value.awaitingPong)
+                    slot.value.finish('update-required');
                 return;
             }
-            if (installationProbe?.socket === ws && value && typeof value === 'object' &&
+            if (slot?.kind === 'installation' && slot.value.socket === ws && value && typeof value === 'object' &&
                 ((value as {
                     id?: unknown;
-                }).id === installationProbe.id || ['hotel-installation', 'hotel-installation-ack'].includes(String((value as {
+                }).id === slot.value.id || ['hotel-installation', 'hotel-installation-ack'].includes(String((value as {
                     type?: unknown;
                 }).type)))) {
-                const probe = installationProbe;
+                const probe = slot.value;
                 if (installationAckMatches(value, probe.id)) {
                     probe.acknowledged = true;
                     return;
@@ -212,17 +214,17 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                     probe.finish('update-required');
                 return;
             }
-            if (capabilityProbe?.socket === ws && value && typeof value === 'object' &&
+            if (slot?.kind === 'capability' && slot.value.socket === ws && value && typeof value === 'object' &&
                 ((value as {
                     id?: unknown;
-                }).id === capabilityProbe.id || (value as {
+                }).id === slot.value.id || (value as {
                     type?: unknown;
-                }).type === hotelVersionProbes[capabilityProbe.operation].type)) {
-                const probe = capabilityProbe;
+                }).type === hotelVersionProbes[slot.value.operation].type)) {
+                const probe = slot.value;
                 probe.finish(hotelVersionReplyMatches(value, probe.operation, probe.id) ? undefined : 'update-required');
                 return;
             }
-            const current = pending;
+            const current = slot?.kind === 'operation' ? slot.value : undefined;
             if (!current)
                 return;
             if (!value || typeof value !== 'object' || (value as {
@@ -275,7 +277,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         });
     });
     const cancel = (reason: 'cancelled' | 'timeout' | 'busy') => {
-        const current = pending;
+        const current = slot?.kind === 'operation' ? slot.value : undefined;
         if (!current || current.cancelReason)
             return;
         current.cancelReason = reason;
@@ -289,8 +291,8 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
     const close = () => closing ??= (async () => {
         if (closed)
             return;
-        if (pending) {
-            const done = pending.done;
+        if (slot?.kind === 'operation') {
+            const done = slot.value.done;
             cancel('cancelled');
             await done;
         }
@@ -333,9 +335,9 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         const abort = () => cancel('cancelled');
         let timer = setTimeout(() => cancel('timeout'), timeout ?? accepted.timeout);
         const current: Pending = { id, done, matches: accepted.matches, frameLimit: accepted.frameLimit, renewDeadline: ms => { clearTimeout(timer); timer = setTimeout(() => cancel('timeout'), ms); }, scope: { source: request.source, profile: request.profile }, ...(kind === 'recovery' ? { kind, progress: onProgress as ((event: HotelRecoveryProgress) => void) | undefined, verificationSeen: false } : kind === 'account' ? { kind, action: (request as HotelAccountRequest).action, progress: onProgress as ((event: HotelProgress) => void) | undefined } : { kind }), finish: (error, result) => {
-                if (pending !== current)
+                if (slot?.kind !== 'operation' || slot.value !== current)
                     return;
-                pending = undefined;
+                slot = undefined;
                 clearTimeout(timer);
                 clearTimeout(current.cancelTimer);
                 signal.removeEventListener('abort', abort);
@@ -345,7 +347,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                 else
                     resolve(result!);
             } };
-        pending = current;
+        slot = { kind: 'operation', value: current };
         signal.addEventListener('abort', abort, { once: true });
         try {
             browser.send(JSON.stringify({ type: 'hotel-command', id, request }), error => { if (error)
@@ -385,7 +387,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         let livenessTimer: ReturnType<typeof setTimeout> | undefined;
         const abort = () => probe.finish('cancelled');
         const timer = setTimeout(() => {
-            if (installationProbe !== probe)
+            if (slot?.kind !== 'installation' || slot.value !== probe)
                 return;
             probe.awaitingPong = true;
             livenessTimer = setTimeout(() => probe.finish('timeout'), options.probeLivenessTimeoutMs ?? 1000);
@@ -398,9 +400,9 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
         }, options.probeTimeoutMs ?? 3000);
         const probe = { id, socket, finish: (reason?: HotelHostError['reason'], installationId?: string) => {
-                if (installationProbe !== probe)
+                if (slot?.kind !== 'installation' || slot.value !== probe)
                     return;
-                installationProbe = undefined;
+                slot = undefined;
                 clearTimeout(timer);
                 clearTimeout(livenessTimer);
                 signal.removeEventListener('abort', abort);
@@ -414,7 +416,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                     resolve(installationId);
             }, acknowledged: false, awaitingPong: false, pong: () => { if (!probe.acknowledged)
                 probe.finish('update-required'); } };
-        installationProbe = probe;
+        slot = { kind: 'installation', value: probe };
         signal.addEventListener('abort', abort, { once: true });
         try {
             socket.send(JSON.stringify({ type: 'hotel-installation', id }), error => { if (error)
@@ -447,7 +449,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         let livenessTimer: ReturnType<typeof setTimeout> | undefined;
         const abort = () => probe.finish('cancelled');
         const timer = setTimeout(() => {
-            if (capabilityProbe !== probe)
+            if (slot?.kind !== 'capability' || slot.value !== probe)
                 return;
             if (!policy.liveness) {
                 probe.finish('update-required');
@@ -464,9 +466,9 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
         }, policy.liveness ? (options.probeTimeoutMs ?? 3000) : 3000);
         const probe = { operation, id, socket, awaitingPong: false, finish: (reason?: HotelHostError['reason']) => {
-                if (capabilityProbe !== probe)
+                if (slot?.kind !== 'capability' || slot.value !== probe)
                     return;
-                capabilityProbe = undefined;
+                slot = undefined;
                 clearTimeout(timer);
                 clearTimeout(livenessTimer);
                 signal.removeEventListener('abort', abort);
@@ -479,7 +481,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                     hiltonRecoveryReadySocket = socket;
                 resolve();
             } };
-        capabilityProbe = probe;
+        slot = { kind: 'capability', value: probe };
         signal.addEventListener('abort', abort, { once: true });
         try {
             socket.send(JSON.stringify({ type: policy.type, id }), error => { if (error)

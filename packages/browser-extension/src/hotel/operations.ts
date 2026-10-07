@@ -41,7 +41,7 @@ export const hotelOperations = {
     prices: operation({ kind: 'prices', valid: validHiltonPriceRequest, scope: copy, matches: priceResultMatchesRequest,
         timeout: () => 255000, frameLimit: hotelFrameLimit, probe: noProbe }),
     'ihg-prices': operation({ kind: 'ihg-prices', valid: validIhgPriceRequest, scope: copy, matches: ihgPriceResultMatchesRequest,
-        timeout: () => 165000, frameLimit: ihgPriceResponseLimit + 4096, probe: () => 'ihgPrices' }),
+        timeout: () => 165000, frameLimit: Math.min(hotelFrameLimit, ihgPriceResponseLimit + 4096), probe: () => 'ihgPrices' }),
     'marriott-public-prices': operation({ kind: 'marriott-public-prices', valid: validMarriottPublicPriceRequest, scope: copy, matches: marriottPublicPricesMatch,
         timeout: request => request.roomPoints ? 130000 : request.rates ? 100000 : 75000, frameLimit: marriottPublicPriceLimit, probe: () => 'marriottPublicPrices' }),
     'marriott-account-proof': operation({ kind: 'marriott-account-proof',

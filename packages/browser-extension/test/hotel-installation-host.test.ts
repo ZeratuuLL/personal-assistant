@@ -69,6 +69,25 @@ test('expected installation is checked before every command and after reconnecti
  socket.terminate();socket=connect();const answer=host.run(request,signal());void answer.catch(()=>{});answerInstallation(socket,'e'.repeat(64));await denied(answer,'connection-required');assert.equal(socket.sent.length,0);
 });
 
+test('each active transport kind excludes every contender and releases only after its own completion',async t=>{
+ for(const active of ['operation','installation','capability'] as const)await t.test(active,async child=>{
+  const {host,connect}=await fixture();child.after(()=>host.close());const socket=connect();
+  const ready=host.prepareHiltonRecovery!(signal());await acceptHilton(socket);await ready;
+  const start={operation:(s:AbortSignal)=>host.run(structuredClone(request),s),installation:(s:AbortSignal)=>host.installation!(s),capability:(s:AbortSignal)=>host.prepareIhgAccount!(s)};
+  const controller=new AbortController(),answer=start[active](controller.signal);void answer.catch(()=>{});
+  const first=socket.sent.shift();assert.ok(first);
+  if(active==='operation'){
+   controller.abort();assert.deepEqual(socket.sent.shift(),{type:'hotel-cancel',id:first.id});
+  }
+  for(const contender of Object.values(start))await denied(contender(signal()),'busy');
+  assert.equal(socket.sent.length,0);
+  if(active==='operation'){reply(socket,first);await denied(answer,'cancelled');}
+  else{socket.receive({...first,version:active==='installation'?2:ihgAccountVersion,...(active==='installation'?{installationId}:{})});await answer;}
+  const next=host.installation!(signal());controller.abort();assert.equal(socket.sent.length,1);
+  answerInstallation(socket);assert.equal(await next,installationId);assert.equal(socket.sent.length,0);
+ });
+});
+
 test('installation nonce, schema, ID and version mismatches cannot authorize a command',async t=>{
  for(const change of [{id:'f'.repeat(32)},{version:3},{installationId:'bad'},{extra:true}])await t.test(JSON.stringify(change),async child=>{
   const {host,connect}=await fixture({expectedInstallationId:installationId});child.after(()=>host.close());const socket=connect();const answer=host.run(request,signal());void answer.catch(()=>{});
