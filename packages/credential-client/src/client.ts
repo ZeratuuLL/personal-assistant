@@ -15,10 +15,11 @@ export const accessorExecutable = path.join(accessorBundle,'Contents','MacOS','P
 export type AccessorOperation = 'enroll'|'migrate'|'status'|'recover';
 export type AccessorResult = 'enrolled'|'not-enrolled'|'authenticated'|'vault-locked'|'access-denied'|'invalid-input'|'unsupported'|'profile-busy'|'verification-required'|'credential-rejected'|'unknown-page'|'network-error'|'accessor-invalid'|'migration-required'|'migration-incomplete'|'interaction-required'|'conflict'|'cleanup-pending'|'invalid-payload'|'accessor-update-required'|'authorization-incomplete'|'cancelled'|'failed';
 const results = new Set<AccessorResult>(['enrolled','not-enrolled','authenticated','vault-locked','access-denied','invalid-input','unsupported','profile-busy','verification-required','credential-rejected','unknown-page','network-error','accessor-invalid','migration-required','migration-incomplete','interaction-required','conflict','cleanup-pending','invalid-payload','accessor-update-required','authorization-incomplete','cancelled','failed']);
-export function parseAccessorResult(output:string, exit:number|null):AccessorResult {
-  if (!/^[a-z-]+\n$/.test(output) || !results.has(output.trim() as AccessorResult)) throw new CredentialClientError('UNEXPECTED_RESPONSE');
+const unexpectedResponse=()=>new CredentialClientError('UNEXPECTED_RESPONSE');
+export function parseAccessorResult(output:string, exit:number|null,unexpected:()=>Error=unexpectedResponse):AccessorResult {
+  if (!/^[a-z-]+\n$/.test(output) || !results.has(output.trim() as AccessorResult)) throw unexpected();
   const result=output.trim() as AccessorResult;
-  if ((result==='authenticated'||result==='enrolled') && exit!==0) throw new CredentialClientError('UNEXPECTED_RESPONSE');
+  if ((result==='authenticated'||result==='enrolled') && exit!==0) throw unexpected();
   return result;
 }
 export class AccessorOutput {
@@ -26,10 +27,10 @@ export class AccessorOutput {
   private output='';
   private received=0;
   private verificationSeen=false;
-  constructor(private readonly allowVerification=false,private readonly onVerification?:()=>void){}
+  constructor(private readonly allowVerification=false,private readonly onVerification?:()=>void,private readonly unexpected:()=>Error=unexpectedResponse){}
   push(chunk:Buffer):void {
     this.received+=chunk.length;
-    if(this.received>256)throw new CredentialClientError('UNEXPECTED_RESPONSE');
+    if(this.received>256)throw this.unexpected();
     this.buffer+=chunk.toString('utf8');
     while(this.buffer.includes('\n')) {
       const end=this.buffer.indexOf('\n');
@@ -37,12 +38,12 @@ export class AccessorOutput {
       if(line==='verification-ready' && this.allowVerification && !this.verificationSeen && !this.output) {
         this.verificationSeen=true;this.onVerification?.();
       }else if(results.has(line as AccessorResult) && !this.output)this.output=line+'\n';
-      else throw new CredentialClientError('UNEXPECTED_RESPONSE');
+      else throw this.unexpected();
     }
   }
   finish(exit:number|null):AccessorResult {
-    if(this.buffer)throw new CredentialClientError('UNEXPECTED_RESPONSE');
-    return parseAccessorResult(this.output,exit);
+    if(this.buffer)throw this.unexpected();
+    return parseAccessorResult(this.output,exit,this.unexpected);
   }
 }
 // hyattAccount is the internal first-login mode; omitted means bound recovery.
@@ -97,7 +98,19 @@ export async function callCredentialAccessor(operation:AccessorOperation, source
   if(directory!==expected)throw new CredentialClientError('INVALID_INPUT');
   if(installReason)throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED',installReason);
   if(operation==='recover'&&source==='hyatt'&&workerInstallReason(source,options))throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED');
-  validateAccessorInstall(options);
+  return runAccessor(operation,args,{installOptions:options,onVerification,onRecoveryResult:expected=>{
+    const outcome=readRecoveryOutcome(directory,expected);
+    if(outcome)onEvidence?.(outcome.events);
+  }});
+}
+
+export async function runAccessor(operation:AccessorOperation,args:string[],options:{
+  installOptions?:AccessorInvocationOptions;
+  signal?:AbortSignal;
+  onVerification?:()=>void;
+  onRecoveryResult?:(expected:{helperPid:number;startedAfter:number;result:AccessorResult})=>void;
+}={}):Promise<AccessorResult> {
+  validateAccessorInstall(options.installOptions??{});
   return new Promise((resolve,reject)=>{
     const startedAfter=Date.now();
     const child=spawn(accessorExecutable,args,{
@@ -108,26 +121,26 @@ export async function callCredentialAccessor(operation:AccessorOperation, source
     let killTimer:ReturnType<typeof setTimeout>|undefined;
     const interrupt=()=>{child.kill('SIGTERM');killTimer??=setTimeout(()=>child.kill('SIGKILL'),15_000);};
     process.once('SIGINT',interrupt);process.once('SIGTERM',interrupt);
+    options.signal?.addEventListener('abort',interrupt,{once:true});
     let timer=(operation==='enroll'||operation==='migrate')?undefined:setTimeout(()=>{invalid=true;interrupt();},110_000);
     const protocol=new AccessorOutput(operation==='recover',()=>{
       clearTimeout(timer);timer=undefined;
-      onVerification?.();
+      options.onVerification?.();
     });
     child.stdout.on('data',(chunk:Buffer)=>{
       if(invalid)return;
       try{protocol.push(chunk);}catch{invalid=true;interrupt();}
     });
-    const cleanup=()=>{clearTimeout(timer);clearTimeout(killTimer);process.off('SIGINT',interrupt);process.off('SIGTERM',interrupt);};
+    const cleanup=()=>{clearTimeout(timer);clearTimeout(killTimer);process.off('SIGINT',interrupt);process.off('SIGTERM',interrupt);options.signal?.removeEventListener('abort',interrupt);};
     child.once('error',()=>{cleanup();reject(new CredentialClientError('UNEXPECTED_RESPONSE'));});
     child.once('close',code=>{
       cleanup();
       if(invalid){reject(new CredentialClientError('UNEXPECTED_RESPONSE'));return;}
       try{
         const result=protocol.finish(code);
-        if(operation==='recover' && child.pid) {
-          const outcome=readRecoveryOutcome(directory,{helperPid:child.pid,startedAfter,result});
-          if(outcome)onEvidence?.(outcome.events);
-        }
+        // Receipt policy runs synchronously here so callback failures retain the
+        // same result/error ordering as output validation and process cleanup.
+        if(operation==='recover' && child.pid)options.onRecoveryResult?.({helperPid:child.pid,startedAfter,result});
         resolve(result);
       }catch{reject(new CredentialClientError('UNEXPECTED_RESPONSE'));}
     });

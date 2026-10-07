@@ -43,6 +43,12 @@ test('old IHG binding constrains account proof without opening or copying its br
  const file=path.join(f.directory,'.account-binding.json');write(file,old);const original=fs.readFileSync(file,'utf8');
  const host=double();await connect(f,'attach',host);assert.deepEqual(host.requests[0],{source:'ihg',profile,action:'manual',expected:{salt,identityDigest:digest}});
  assert.equal(fs.existsSync(path.join(f.directory,old.browserSubdir)),false);assert.equal(fs.readFileSync(file,'utf8'),original);
+ for(const patch of [{source:'hilton'},{profile:'other'},{browserSubdir:'../browser'},{salt:'bad'},{identityDigest:'bad'},{establishedAt:0},{version:2},{extra:true}]){
+  write(file,{...old,...patch});const invalid=double();
+  await assert.rejects(connect(f,'attach',invalid),{code:'HOTEL_BROWSER_STATE_INVALID'});assert.deepEqual(invalid.pins,[]);
+ }
+ fs.writeFileSync(file,'{',{mode:0o600});
+ await assert.rejects(connect(f,'attach',double()),{code:'HOTEL_BROWSER_STATE_INVALID'});
 });
 test('unattached checks and wrong-account proofs never create bindings',async t=>{
  const f=await fixture(t);await f.setup();const host=double();await assert.rejects(connect(f,'check',host),{code:'HOTEL_ACCOUNT_CONNECT_REQUIRED'});assert.deepEqual(host.events,[]);

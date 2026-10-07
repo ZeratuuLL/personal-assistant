@@ -7,7 +7,6 @@ import { type AccountProof } from '../../../../browser-extension/src/account-pro
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
 import { resultMatchesRequest,type HotelAccountRequest,type HotelProgress } from '../../../../browser-extension/src/hotel/protocol.js';
 import { privateRead } from '../../../../browser-extension/src/install.js';
-import { validAccountBinding } from '../../../../flight-harness/src/account-binding.js';
 import { hotelBrowserError,readHotelConnection } from '../../browser-connection.js';
 import { credentialStoreUnavailable } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
@@ -18,13 +17,22 @@ import { IhgRetrievalError } from './errors.js';
 const hex=(value:unknown):value is string=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const invalid=():never=>{throw new HotelError('HOTEL_BROWSER_STATE_INVALID');};
 
+function validLegacyExpectation(value:unknown,profile:string):value is AccountProof {
+ if(!value||typeof value!=='object'||Array.isArray(value))return false;
+ const v=value as Record<string,unknown>;
+ return JSON.stringify(Object.keys(v).sort())===JSON.stringify(['browserSubdir','establishedAt','identityDigest','profile','salt','source','version'])&&
+  v.version===1&&v.source==='ihg'&&v.profile===profile&&hex(v.salt)&&hex(v.identityDigest)&&
+  typeof v.browserSubdir==='string'&&/^\.account-session-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(v.browserSubdir)&&
+  typeof v.establishedAt==='number'&&Number.isSafeInteger(v.establishedAt)&&v.establishedAt>0;
+}
+
 // The old file supplies an expected identity only. No browser path is opened or
 // copied, and its saved session is never treated as current authentication.
 function readLegacyExpectation(directory:string,profile:string):AccountProof|undefined {
  const file=path.join(directory,'.account-binding.json');if(!fs.lstatSync(file,{throwIfNoEntry:false}))return;
  try{
   const value:unknown=JSON.parse(privateRead(file,4096));
-  if(!validAccountBinding(value,'ihg',profile))return invalid();
+  if(!validLegacyExpectation(value,profile))return invalid();
   return {salt:value.salt,identityDigest:value.identityDigest};
  }catch{return invalid();}
 }
