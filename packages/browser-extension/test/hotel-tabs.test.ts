@@ -394,7 +394,7 @@ test('missing SDK uses one pinned native request without focus; a separate check
 
 test('search without its SDK passes only its finite application selector to the pinned native reader',async()=>{
  for(const stage of ['sdk-missing','sdk-missing-app-shell'] as const){
-  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');await owned.navigate(root,'search-entry');
+  const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');await f.api.tabs.update(root,{url:'https://www.hilton.com/en/locations/usa/florida/miami/'});
   f.hooks.sdk={state:'pending',stage};f.hooks.config='search';
   assert.deepEqual(await owned.inspect(root),{state:'authenticated',identity:'12345678'});
   assert.deepEqual(f.counts(),{nativeReads:1,configReads:1,focus:0});assert.deepEqual(f.nativeArguments,[['search']]);
@@ -404,7 +404,7 @@ test('search without its SDK passes only its finite application selector to the 
 });
 
 test('search with a valid SDK retains its existing account reader without native classification or focus',async()=>{
- const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');await owned.navigate(root,'search-entry');
+ const f=nativeFixture(),owned=f.own();await owned.initialize();const root=await owned.open('home');await f.api.tabs.update(root,{url:'https://www.hilton.com/en/locations/usa/florida/miami/'});
  f.hooks.config='search';f.hooks.sdk={state:'authenticated',identity:'12345678'};
  assert.deepEqual(await owned.inspect(root),f.hooks.sdk);assert.deepEqual(f.counts(),{nativeReads:0,configReads:0,focus:0});
  assert.deepEqual(f.nativeArguments,[]);assert.equal(await owned.close(),true);assert.deepEqual([...f.tabs.keys()],[1]);

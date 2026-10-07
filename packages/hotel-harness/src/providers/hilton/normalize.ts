@@ -102,7 +102,6 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
             roomLink: hiltonBookingURL(h.code, raw.query), scanned: true, roomsCapturedAt: new Date(raw.observedAt).toISOString(), roomsCached: cached,
             roomsCoverage: 'One quoted native room selection per attempted rate strategy (one room: up to three fit room types tried in provider order; several rooms: the first fit type per room); returned selections cover the requested rooms and nights. Other room types, rates, mixed-payment room allocations and splits were not exhaustively checked.' };
         hotel.offers = normalizeHiltonNativeOffers(query, hotel, h.prices, criteria);
-        hotel.paymentCoverage = hiltonNativePaymentCoverage(query, h.prices);
         if (!h.prices.quotes.length && !['complete', 'unavailable'].includes(h.prices.status))
             hotel.roomsError = h.prices.status + ' at ' + h.prices.phase;
         return hotel;

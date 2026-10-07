@@ -14,9 +14,6 @@ export interface HiltonLoginShapeEvidence {
     submit: HiltonLoginSubmit;
     settled: boolean;
 }
-// Transitional source alias for the existing tests and callers; both names run
-// the same closed classifier and expose no page values.
-export type HiltonStableLoginEvidence = HiltonLoginShapeEvidence;
 // A closed, value-free classifier used only after the ordinary account reader
 // sees Hilton's login application without its JS SDK. Never return field values,
 // arbitrary text/title, or URL components.
@@ -111,7 +108,6 @@ export function hiltonLoginShape(): HiltonLoginShapeEvidence {
         return result('password-only', submit, reactSubmitReady);
     return result('ambiguous', submit);
 }
-export const hiltonStableLoginEvidence = hiltonLoginShape;
 // Serialized into a pinned MAIN-world document, with no module closure. Hilton's
 // observed AuthClient.getGuestInfo() returns its own guestInfoPromise data field.
 // Read that current promise directly: never invoke guest/fetch/refresh helpers,

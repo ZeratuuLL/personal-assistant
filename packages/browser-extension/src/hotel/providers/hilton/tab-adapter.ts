@@ -42,7 +42,6 @@ export class HiltonTabAdapter {
     check(): void { this.lifecycle.check(); }
     initialize() { return this.lifecycle.initialize(); }
     show(id: number) { return this.lifecycle.show(id); }
-    private closeOwned(id: number) { return this.lifecycle.closeOwned(id); }
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
     private readonly loginRows: HiltonLoginObservationRow[] = [];
@@ -61,7 +60,7 @@ export class HiltonTabAdapter {
         return id;
     }
     confirmation(id: number, nonce: string): Promise<void> { return this.lifecycle.confirmation(id, nonce); }
-    async navigate(id: number, kind: 'home' | 'login' | 'search-entry'): Promise<void> {
+    async navigate(id: number, kind: 'home' | 'login'): Promise<void> {
         this.check();
         if (!this.lifecycle.owns(id))
             throw new HotelFlowError('site-changed');
@@ -77,11 +76,9 @@ export class HiltonTabAdapter {
             if (!tab.pendingUrl && current?.origin === 'https://www.hilton.com' && current.pathname === '/en/hilton-honors/login/')
                 return;
         }
-        await hotelBounded(this.api.tabs.update(id, { url: kind === 'home' ? hiltonHomeURL : kind === 'login' ? hiltonLoginURL : 'https://www.hilton.com/en/locations/usa/florida/miami/' }), 5000, this.signal);
+        await hotelBounded(this.api.tabs.update(id, { url: kind === 'home' ? hiltonHomeURL : hiltonLoginURL }), 5000, this.signal);
     }
     private observeHiltonLogin(documentId: string, evidence: HiltonLoginShapeEvidence): void {
-        if (this.entrySource !== 'hilton')
-            return;
         const now = Date.now(), first = this.loginRows.length === 0, replacement = this.loginDocument !== undefined && this.loginDocument !== documentId;
         if (this.loginDocument === undefined || replacement) {
             this.loginEpoch++;
@@ -313,28 +310,6 @@ export class HiltonTabAdapter {
                 this.humanNativeChecks++;
         }
         return response.result;
-    }
-    // Observation-only document pinning; no generic script/navigation primitive.
-    async searchDocument(id: number, expected?: string): Promise<string> {
-        this.check();
-        if (!this.lifecycle.owns(id))
-            throw new HotelFlowError('site-changed');
-        const tab = await hotelBounded(this.api.tabs.get(id), 2000, this.signal);
-        this.check();
-        let url: URL;
-        try {
-            url = new URL(tab.url ?? '');
-        }
-        catch {
-            throw new HotelFlowError('site-changed');
-        }
-        if (tab.pendingUrl || url.origin !== 'https://www.hilton.com' || !['/en/locations/usa/florida/miami/', '/en/search/'].includes(url.pathname))
-            throw new HotelFlowError('site-changed');
-        const found = await this.lifecycle.inject({ target: { tabId: id, ...(expected ? { documentIds: [expected] } : {}) }, injectImmediately: true, world: 'ISOLATED', func: hiltonDocument, args: [] }, 2500);
-        this.check();
-        if (found.length !== 1 || !found[0]?.documentId || found[0].result !== 'ready' || expected && found[0].documentId !== expected)
-            throw new HotelFlowError('site-changed');
-        return found[0].documentId;
     }
     // Fixed recovery pin: only owned top-level Hilton documents, with a stricter
     // login-path requirement whenever credentials or the login observer are used.
