@@ -37,8 +37,6 @@ export interface HotelOption {
     brand: string;
     currency: string;
     availability: string;
-    baseAmount?: number;
-    amountAfterTax?: number;
     distanceKm?: number;
     rating?: number;
     offers: HotelOffer[];
@@ -87,7 +85,6 @@ export interface HotelResult extends HotelPriceEvidence {
     accountProvenance: AccountProvenance;
     rateAudience: 'unverified';
 }
-export type SessionState = 'authenticated' | 'signed-out' | 'unknown';
 export type Occupancy = {
     adults: number;
     childAges: number[];

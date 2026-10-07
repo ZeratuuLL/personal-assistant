@@ -16,8 +16,6 @@ export interface AccountOptions {
 export interface SearchContext {
     signal?: AbortSignal;
     refresh?: boolean;
-    headed?: boolean;
-    background?: boolean;
 }
 export interface HotelProvider {
     source: HotelSource;

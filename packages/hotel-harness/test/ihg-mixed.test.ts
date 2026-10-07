@@ -1,5 +1,5 @@
 import {ihgPriceFixture,ihgQuery} from './fixtures/ihg-price.js';
-import { assertProviderQuerySupported } from '../src/search.js';
+import { hotelProvider } from '../src/providers/index.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
@@ -96,10 +96,10 @@ test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG r
  const q={...query,payments:['cash'] as HotelQuery['payments']},hotel=property(value,q);
  assert.equal(hotel.offers.some(o=>o.payment==='cash_points'),false);assert.equal(hotel.paymentCoverage.cash_points.status,'not-requested');
  assert.equal(hotel.offers!.length,1);assert.equal(hotel.paymentCoverage?.cash_points.status,'not-requested');
- const onlyMixed={...query,payments:['cash_points'] as HotelQuery['payments']};assert.doesNotThrow(()=>assertProviderQuerySupported(onlyMixed));
+ const onlyMixed={...query,payments:['cash_points'] as HotelQuery['payments']};assert.doesNotThrow(()=>hotelProvider('ihg').assertQuerySupported(onlyMixed));
  assert.deepEqual(parsePayments(),['cash','points']);
  const mixed=property(fixture(),onlyMixed);assert.equal(mixed.offers!.length,6);assert.ok(mixed.offers!.every(offer=>offer.payment==='cash_points'));
- assert.throws(()=>assertProviderQuerySupported({...onlyMixed,occupancy:[...query.occupancy,...query.occupancy]}),{code:'OCCUPANCY_UNSUPPORTED'});
+ assert.throws(()=>hotelProvider('ihg').assertQuerySupported({...onlyMixed,occupancy:[...query.occupancy,...query.occupancy]}),{code:'OCCUPANCY_UNSUPPORTED'});
 });
 test('mixed cash budgets remain unverified while exact program points budgets select actual splits',()=>{
  const hotel=property(),only={...query,payments:['cash_points'] as HotelQuery['payments']};

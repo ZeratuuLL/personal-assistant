@@ -27,12 +27,10 @@ const explanations = {
   HOTEL_CLEANUP_FAILED:'The hotel browser did not confirm closure of all tabs owned by this operation. No successful connection was saved; unrelated tabs and browser login data were preserved.',
 
   PRICING_UNAVAILABLE:'The provider returned no verified public prices for this request. The parser or supported price contract may be incomplete; this is not proof of no hotel availability. No results are claimed.',
-  PROVIDER_UNAVAILABLE:'This hotel provider is declared but its search and login adapter is not installed in this checkout.',
   LOGIN_NOT_READY:'The hotel site did not finish loading enough to confirm sign-in, so no saved password was entered. Repeat the request.',
   LOGIN_UNCONFIRMED:'The hotel provider login could not be completed automatically. Run hotel auth login for this source/profile, then repeat the request. The saved password was not retried.',
   LOGIN_FORM_UNRECOGNIZED:'The hotel provider login controls were not recognized, so no password was submitted. Run hotel auth login for this source/profile, then repeat the request.',
   VERIFICATION_REQUIRED:'The hotel provider requires human verification. Run hotel auth login for this source/profile, complete the site verification, then repeat this request.',
-  PROFILE_MIGRATION_REQUIRED:'Legacy hotel browser data is preserved but is no longer imported. Connect the Hotels extension in your everyday Chrome profile instead.',
   PROFILE_ALREADY_EXISTS:'The destination already has browser state. It was not replaced or merged.',
   CREDENTIAL_NOT_ENROLLED:'No saved credentials are enrolled for this source/profile. Run hotel auth setup with the same source and profile to save them in Keychain.',
   CREDENTIAL_SETUP_REQUIRED:'Shared Keychain support needs setup. Run npm run setup:credentials, then hotel auth setup for this source/profile.',
@@ -66,16 +64,11 @@ const explanations = {
   NETWORK_ERROR: 'The hotel provider page could not be reached.',
   SIGNED_OUT: 'The selected hotel account was signed out during verification. No results are claimed. Repeat the original command to recheck the session and safely permitted saved-credential recovery.',
   SESSION_UNKNOWN: 'The provider account state could not be read reliably. No password retry was made. Inspect the diagnostic to identify the failed account check.',
-  LOGIN_INPUT_UNAVAILABLE: 'Manual login needs a retained interactive terminal (TTY). Run hotel auth login there, then send Enter to that same process after website sign-in. Input was unavailable or closed; no login success is claimed.',
   HOTEL_HUMAN_LOGIN_TIMEOUT:'Hilton login was not verified before the timeout. The owned login tab was closed. Repeat the original command when ready to finish sign-in.',
   HOTEL_HUMAN_CONTEXT_CHANGED:'The hotel account or browser connection changed. No saved password was submitted; the original request was stopped.',
   LOGIN_TIMEOUT: 'Login was not verified within the requested timeout. Browser state was preserved.',
   BROWSER_CLOSED: 'The login browser closed before sign-in could be verified. Saved browser state was preserved. No login success is claimed; auth check can attempt credential recovery and is not a completion signal for this cancelled login.',
   BROWSER_ERROR: 'The browser operation failed. Check that Google Chrome is installed and the profile is not open elsewhere.',
-  BACKGROUND_BROWSER_ERROR: 'The background Chrome operation failed. No visible fallback was opened; inspect the private diagnostic for the failed step.',
-  BACKGROUND_SETUP_REQUIRED: 'This profile has no verified empty saved-window session. Use auth prepare --clear-saved-tabs for this source/profile after approving saved-tab cleanup. Login data will be preserved.',
-  BACKGROUND_SESSION_DIRTY: 'The previous operation did not leave this browser session ready for background reuse. Browser-session cleanup is needed; this does not establish that hotel authentication expired. Saved login data was preserved.',
-  SAVED_TABS_PRESENT: 'Sign-in was verified, but other saved tabs remain in the dedicated profile. Background search needs them closed. Run auth login --clear-saved-tabs only after approving removal of those saved tabs; browser login data is preserved.',
 } as const;
 export class HotelError extends Error {
   constructor(readonly code: keyof typeof explanations,readonly step?:string) { super(explanations[code]); }

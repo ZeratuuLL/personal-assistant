@@ -11,7 +11,6 @@ export function validateHotelResult(value: unknown, query: HotelQuery): asserts 
     validateCommonResult(value, query);
     hotelProvider(query.source).validateEvidence(value, query);
 }
-export function assertProviderQuerySupported(query: HotelQuery): void { hotelProvider(query.source).assertQuerySupported(query); }
 export function filterHotels(result: HotelResult, filters: {
     name?: string;
     brand?: string;
@@ -76,7 +75,7 @@ export async function searchHotels(query: HotelQuery, options: SearchCriteria & 
     const provider = hotelProvider(query.source);
     provider.assertQuerySupported(query);
     const { signal, headed, background, refresh, ...criteria } = options;
-    const result = await provider.search(query, criteria, { signal, headed, background, refresh });
+    const result = await provider.search(query, criteria, { signal, refresh });
     validateHotelResult(result, query);
     return result;
 }

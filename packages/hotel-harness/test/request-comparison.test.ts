@@ -2,7 +2,7 @@ import {Sessions} from '../src/session.js';
 import {validHiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {validIhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {validMarriottPublicQuery} from '../../browser-extension/src/hotel/providers/marriott/query.js';
-import { assertProviderQuerySupported } from '../src/search.js';
+import { hotelProvider } from '../src/providers/index.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { compareHotels,comparisonJSON,comparisonPaymentPlan,renderComparison,type HotelComparisonRequest } from '../src/comparison.js';
@@ -23,7 +23,7 @@ test('canonical occupancy has one array truth and explicit per-room legacy trans
 });
 test('old IHG single-room path rejects multi-room and children before all browser/account operations',async()=>{
  for(const occupancy of [[{adults:2,childAges:[]},{adults:2,childAges:[]}],[{adults:1,childAges:[7]}],[{adults:5,childAges:[]}]]){
-  assert.throws(()=>assertProviderQuerySupported({...query,occupancy}),{code:'OCCUPANCY_UNSUPPORTED'});
+  assert.throws(()=>hotelProvider(query.source).assertQuerySupported({...query,occupancy}),{code:'OCCUPANCY_UNSUPPORTED'});
   // This nonexistent synthetic profile cannot reach Keychain or browser work: the
   // occupancy guard must reject earlier than account initialization or binding.
   await assert.rejects(searchHotels({...query,occupancy}),{code:'INVALID_OCCUPANCY'});
@@ -125,7 +125,7 @@ test('comparison renders only a closed Hilton failure phase',async()=>{
 
 test('Hilton accepts one-room mixed requests and rejects children before host work',async()=>{
  const hilton:HotelQuery={...query,source:'hilton',occupancy:[{adults:2,childAges:[]}],payments:['cash_points'],currency:'EUR'};
- assert.doesNotThrow(()=>assertProviderQuerySupported(hilton));
+ assert.doesNotThrow(()=>hotelProvider(hilton.source).assertQuerySupported(hilton));
  await assert.rejects(searchHotels({...hilton,occupancy:[{adults:1,childAges:[7]}]}),{code:'INVALID_OCCUPANCY'});
 });
 

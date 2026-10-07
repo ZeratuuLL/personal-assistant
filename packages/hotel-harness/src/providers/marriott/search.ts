@@ -99,7 +99,6 @@ export const marriottProvider:HotelProvider={
  source:'marriott',label:'Marriott',capabilities:hotelCapabilities.marriott,
  assertQuerySupported:assertMarriottPublicQuery,
  search(query,criteria,context){
-  if(context.headed!==undefined||context.background!==undefined)throw new HotelError('HOTEL_ORDINARY_BROWSER_REQUIRED');
   return searchMarriottOrdinary(query,criteria,{signal:context.signal});
  },
  validateEvidence:validateMarriottEvidence,

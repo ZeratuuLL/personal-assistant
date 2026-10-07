@@ -18,15 +18,10 @@ export function validateHotelProfile(source: string | undefined, profile: string
 export interface HotelCapabilities {
     payments: readonly PaymentKind[];
     currency: 'USD' | 'requested';
-    rooms: 1;
-    adults: readonly [
-        1,
-        3
-    ];
     maxScan?: number;
 }
 export const hotelCapabilities: Record<HotelSource, HotelCapabilities> = {
-    ihg: { payments: ['cash', 'points', 'cash_points'], currency: 'USD', rooms: 1, adults: [1, 3], maxScan: 1 },
-    hilton: { payments: ['cash', 'points', 'cash_points'], currency: 'requested', rooms: 1, adults: [1, 3] },
-    marriott: { payments: ['cash', 'points'], currency: 'USD', rooms: 1, adults: [1, 3] }
+    ihg: { payments: ['cash', 'points', 'cash_points'], currency: 'USD', maxScan: 1 },
+    hilton: { payments: ['cash', 'points', 'cash_points'], currency: 'requested' },
+    marriott: { payments: ['cash', 'points'], currency: 'USD' }
 };
