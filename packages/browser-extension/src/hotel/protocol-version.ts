@@ -1,1 +1,1 @@
-export const hotelProtocolVersion=18;
+export {hotelProtocolVersion} from './compatibility.mjs';

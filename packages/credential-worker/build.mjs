@@ -1,13 +1,10 @@
+import {hotelProtocolVersion,ihgWorkerExtensionMarker,hotelHiltonRecovery,hotelIhgRecovery,hotelMarriottRecovery} from '../browser-extension/src/hotel/compatibility.mjs';
 import {build} from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const output=path.join(root,'dist','credential-worker');
-const versionSource=fs.readFileSync(path.join(root,'packages/browser-extension/src/hotel/protocol-version.ts'),'utf8');
-const versionMatch=versionSource.match(/^export const hotelProtocolVersion=(\d+);\s*$/);
-if(!versionMatch)throw new Error('Invalid hotel protocol version source');
-const hotelProtocol=Number(versionMatch[1]);
 // Rebuild this generated directory so removed dependencies cannot linger.
 fs.rmSync(output,{recursive:true,force:true});
 fs.mkdirSync(output,{recursive:true});
@@ -17,8 +14,7 @@ fs.writeFileSync(path.join(output,'package.json'),JSON.stringify({type:'module',
 // `hotelIhgAccount` is the IHG account protocol this worker embeds; it must equal
 // `ihgWorkerExtensionMarker` (checked by a test). Additive: the accessor never
 // reads it, and `hotelIhgRecovery` is unchanged.
-const ihgExtension='ihg-account-15';
-fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol,hotelHiltonRecovery:'ordinary-extension-v14',hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:ihgExtension,hotelMarriottRecovery:'ordinary-extension-v6',accessorProtocol:{minimum:3,maximum:3}}));
+fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,hotelIhgAccount:ihgWorkerExtensionMarker,hotelMarriottRecovery,accessorProtocol:{minimum:3,maximum:3}}));
 const dependency=path.join(root,'node_modules','playwright-core');
 fs.cpSync(dependency,path.join(output,'node_modules','playwright-core'),{recursive:true});
 fs.cpSync(path.join(root,'node_modules','ws'),path.join(output,'node_modules','ws'),{recursive:true});

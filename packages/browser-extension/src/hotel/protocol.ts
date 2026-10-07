@@ -26,7 +26,7 @@ export {hotelProtocolVersion};
 // it never proves a session or makes a registered identity SDK-only.
 // v15: a stable fallback-only header beside a registered SDK identity is SDK-only
 // signed-out (`ihg-sdk-site-inactive`), like a strict Sign In; never authenticated.
-export const ihgAccountVersion=15;
+export {ihgAccountVersion} from './compatibility.mjs';
 // Keep the wire-compatible pricing handshake stable for installed credential workers.
 export const hotelCapabilities=['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11'] as const;
 export type HotelBrowserSource='hilton'|'ihg';

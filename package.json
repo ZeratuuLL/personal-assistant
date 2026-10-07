@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('packages/browser-extension/src/hotel/compatibility.mjs','dist/packages/browser-extension/src/hotel/compatibility.mjs')\"",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
     "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts",

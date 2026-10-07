@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
 import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
@@ -211,4 +211,30 @@ console.log('PASS');
 `));
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'PASS\n');
  assert.deepEqual(fake.calls(),[]);
+});
+
+test('generated worker manifest is accepted by the client and stale contracts fail before spawn',async t=>{
+ const built=spawnSync(process.execPath,['packages/credential-worker/build.mjs'],{encoding:'utf8',timeout:60000});
+ assert.equal(built.error,undefined);assert.equal(built.status,0,built.stderr);
+ const manifest=JSON.parse(fs.readFileSync(path.resolve('dist/credential-worker/manifest.json'),'utf8'));
+ assert.deepEqual(manifest,{sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol:18,hotelHiltonRecovery:'ordinary-extension-v14',hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:'ihg-account-15',hotelMarriottRecovery:'ordinary-extension-v6',accessorProtocol:{minimum:3,maximum:3}});
+ const fake=fixture(t,Array.from({length:3},()=>({output:'authenticated\n',exit:0})));
+ const result=await fake.run(invokeScript(`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const file=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
+fs.mkdirSync(path.dirname(file),{recursive:true});
+const manifest=${JSON.stringify(manifest)};
+for(const source of ['hilton','ihg','marriott']){
+ fs.writeFileSync(file,JSON.stringify(manifest));
+ assert.equal(await callCredentialAccessor('recover',source,${JSON.stringify(profile)},directory(source)),'authenticated');
+ for(const patch of [{hotelProtocol:0},{recovery:[]},{[source==='hilton'?'hotelHiltonRecovery':source==='ihg'?'hotelIhgRecovery':'hotelMarriottRecovery']:'stale'},...(source==='ihg'?[{hotelIhgAccount:'stale'}]:[])]){
+  fs.writeFileSync(file,JSON.stringify({...manifest,...patch}));
+  await assert.rejects(callCredentialAccessor('recover',source,${JSON.stringify(profile)},directory(source)),{code:'KEYCHAIN_WORKER_UPDATE_REQUIRED',workerInstallReason:'hotelIhgAccount' in patch?'ihg-account-stale':'missing-capability'});
+ }
+}
+console.log('PASS');
+`));
+ assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'PASS\n');
+ assert.deepEqual(fake.calls().map(call=>call.argv),['hilton','ihg','marriott'].map(source=>['recover',source,profile]));
 });

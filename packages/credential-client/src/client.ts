@@ -1,6 +1,6 @@
 import {readRecoveryOutcome, type RecoveryEvent} from '../../credential-worker/src/outcome.js';
 import {hyattBootstrapArguments,type HyattAccountMode} from '../../credential-worker/src/recovery-route.js';
-import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
+import {hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,hotelMarriottRecovery} from '../../browser-extension/src/hotel/compatibility.mjs';
 import {hyattWorkerExtensionMarker} from '../../browser-extension/src/hotel/hyatt-worker-marker.js';
 import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
 import {spawn} from 'node:child_process';
@@ -78,7 +78,7 @@ function workerInstallReason(source:string,options:AccessorInvocationOptions):Wo
     if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return 'missing-capability';
     const manifest=JSON.parse(fs.readFileSync(manifestFile,'utf8'));
     const supported=manifest.hotelProtocol===hotelProtocolVersion&&Array.isArray(manifest.recovery)&&manifest.recovery.includes(source)&&
-      (source==='hilton'?manifest.hotelHiltonRecovery==='ordinary-extension-v14':source==='ihg'?manifest.hotelIhgRecovery==='ordinary-extension-v2':source==='hyatt'?hyattWorkerCurrent(manifest)&&(options.hyattAccount==='bootstrap'?manifest.hotelHyattRecovery===hyattBootstrapWorker:hyattBoundWorkers.has(manifest.hotelHyattRecovery)):manifest.hotelMarriottRecovery==='ordinary-extension-v6');
+      (source==='hilton'?manifest.hotelHiltonRecovery===hotelHiltonRecovery:source==='ihg'?manifest.hotelIhgRecovery===hotelIhgRecovery:source==='hyatt'?hyattWorkerCurrent(manifest)&&(options.hyattAccount==='bootstrap'?manifest.hotelHyattRecovery===hyattBootstrapWorker:hyattBoundWorkers.has(manifest.hotelHyattRecovery)):manifest.hotelMarriottRecovery===hotelMarriottRecovery);
     if(!supported)return 'missing-capability';
     if(source==='ihg'&&manifest.hotelIhgAccount!==ihgWorkerExtensionMarker)return 'ihg-account-stale';
     if(stat.uid!==process.getuid?.())return 'untrusted-manifest';
