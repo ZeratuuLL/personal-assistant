@@ -45,11 +45,11 @@ for(const submission of [true,'unknown'] as const)test('no second password after
  assert.equal(r.ok,false);if(r.ok)throw Error('expected failure');assert.equal(r.reason,'password-replay-blocked');
  assert.deepEqual(f.events,['firefox:search:session','chrome:search:session','firefox:recover:after-password']);
 });
-test('false without a validated v2 receipt cannot migrate replay',async()=>{
+test('false without a validated v2 receipt cannot authorize replay',async()=>{
  const f=pair([needs],[needs],[recovery({evidence:'unverified'})],[authenticated()]),r=await coordinateRoutes('delta',f.candidates,options());
  assert.equal(r.ok,false);if(r.ok)throw Error('expected failure');assert.equal(r.reason,'invalid-evidence');assert.equal(f.events.length,3);
 });
-test('false with unknown cleanup cannot migrate replay',async()=>{
+test('false with unknown cleanup cannot authorize replay',async()=>{
  const f=pair([needs],[needs],[recovery({cleanup:'unknown'})],[authenticated()]),r=await coordinateRoutes('delta',f.candidates,options());
  assert.equal(r.ok,false);if(r.ok)throw Error('expected failure');assert.equal(r.reason,'unverified-cleanup');assert.equal(f.events.length,3);
 });
@@ -146,7 +146,7 @@ test('Firefox is final human route only after positive Chrome setup unavailabili
  const r=await coordinateRoutes('delta',f.candidates,options());assert.equal(r.ok,true);
  assert.deepEqual(f.events,['firefox:search:session','chrome:search:session','firefox:recover:allow','firefox:search:resumed']);
 });
-test('soft Chrome failure cannot migrate Firefox pre-password human handoff',async()=>{
+test('soft Chrome failure cannot authorize Firefox pre-password human handoff',async()=>{
  const f=pair([needs],[providerFailure],[recovery()]);
  const r=await coordinateRoutes('delta',f.candidates,options());assert.equal(r.ok,false);
  assert.deepEqual(f.events,['firefox:search:session','chrome:search:session','firefox:recover:after-password']);

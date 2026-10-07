@@ -61,7 +61,7 @@ export function routedSession(source:AccountSource,store:Pick<ProfileStore,'requ
       if(initial.status!=='authenticated'){
        const failure=accountRouteFailure(initial);
        // A known signed-out/wrong account can enter deliberate manual login.
-       // A trusted proof conflict or unknown page failure cannot migrate it.
+       // A trusted proof conflict or unknown page failure cannot authorize it.
        if(!manual||failure.failure.eligibility!=='credentials')throw failure;
       }
       if(manual){

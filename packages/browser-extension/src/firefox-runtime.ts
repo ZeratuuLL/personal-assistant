@@ -308,7 +308,7 @@ const HEADLESS = /(?:^|\s)(?:--arg=)?-headless(?:\s|$)/;
 function commandMode(command: string): FirefoxRuntimeMode { return HEADLESS.test(command) ? 'headless' : 'headed'; }
 
 interface OwnedRuntime { launcher?: {pid: number; command: string}; firefox?: {pid: number; command: string}; helpers: {pid:number; command:string}[]; }
-function accessorExecutable(command:string,firefox:string):boolean {
+function helperExecutable(command:string,firefox:string):boolean {
   const directory=path.dirname(firefox);
   return ['plugin-container.app/Contents/MacOS/plugin-container','gpu-helper.app/Contents/MacOS/Firefox GPU Helper','plugin-container']
     .some(relative=>startsWithToken(command,path.join(directory,relative)));
@@ -321,7 +321,7 @@ function scanOwned(profile: string, webext: string, firefox: string, proc: Proce
   try { procs = proc.list(); } catch { throw new BridgeError('BROWSER_CONNECTION_REQUIRED'); } // cannot observe -> fail closed
   const launchers = procs.filter(p => isLauncher(p.command, webext, profile));
   const firefoxes = procs.filter(p => isFirefox(p.command, firefox, profile));
-  const helpers = procs.filter(p=>refsToken(p.command,'-profile '+profile) && accessorExecutable(p.command,firefox) && (
+  const helpers = procs.filter(p=>refsToken(p.command,'-profile '+profile) && helperExecutable(p.command,firefox) && (
     firefoxes.some(parent=>p.ppid===parent.pid && refsToken(p.command,'-parentPid '+parent.pid)) ||
     previousHelpers.some(prior=>prior.pid===p.pid && prior.command===p.command)
   ));

@@ -12,7 +12,7 @@ async function attempt(value:unknown,result:AccessorResult='failed'){
  };
  return recoverRoutedCredentials('delta','fixture',route,context(),invoke);
 }
-test('only matching valid v2 receipts migrate the next credential route',async()=>{
+test('only matching valid v2 receipts authorize the next credential route',async()=>{
  const good=await attempt(receipt());assert.equal(good.evidence,'validated-v2');assert.equal(good.passwordSubmission,false);assert.equal(good.eligibility,'next-route');
  const r=receipt();
  for(const value of [undefined,{version:1,helperPid:r.helperPid,startedAt:r.startedAt,result:r.result,events:r.events},
