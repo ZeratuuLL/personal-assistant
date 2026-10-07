@@ -2,7 +2,6 @@ import { validProof, type AccountProof } from '../../../account-protocol.js';
 import { exactKeys } from '../../../protocol.js';
 import { type HotelAccountRequest } from '../../protocol.js';
 import { type HotelBrowserApi, type HotelTab } from '../../runtime.js';
-import { type IhgOwnershipClass } from './protocol.js';
 export const ihgHumanOwnershipKey = 'hotelIhgHumanOwnershipV1';
 export const ihgOwnershipSessionKey = 'hotelIhgOwnershipSessionV1';
 export interface IhgHumanOwnership {
@@ -309,71 +308,5 @@ export function trackIhgHumanTabCreated(api: HotelBrowserApi, tab: HotelTab): Pr
             }
         if (changed)
             await storage(api).local.set({ [ihgHumanOwnershipKey]: all });
-    });
-}
-// Read-only classification of the ownership record as recovery (no stale-anchor
-// opt-in) would see it. It only reads local/session storage and probes recorded
-// IDs with tabs.get for existence: no storage write, no tab create, close,
-// update or navigation, and no ownership retention. Only the exact "no such tab"
-// error counts as absent; any other lookup failure is `probe-error`. Both stores
-// are re-read after the probes; any change is `changed-during-read`.
-export function inspectIhgOwnership(api: HotelBrowserApi, request: {
-    source: 'ihg';
-    profile: string;
-    expected: AccountProof;
-}): Promise<IhgOwnershipClass> {
-    return serial(async () => {
-        if (!api.storage?.local || !api.storage.session)
-            return 'storage-unavailable';
-        const local = api.storage.local, session = api.storage.session;
-        const snapshot = async () => JSON.stringify([(await local.get(ihgHumanOwnershipKey))[ihgHumanOwnershipKey] ?? null, (await session.get(ihgOwnershipSessionKey))[ihgOwnershipSessionKey] ?? null]);
-        const before = await snapshot();
-        const settled = async (value: IhgOwnershipClass): Promise<IhgOwnershipClass> => await snapshot() === before ? value : 'changed-during-read';
-        let all: Record<string, IhgHumanOwnership>;
-        try {
-            all = await records(api);
-        }
-        catch {
-            return settled('record-invalid');
-        }
-        const record = all[request.profile];
-        if (!record)
-            return settled('none');
-        if (record.source !== request.source || record.profile !== request.profile || record.expected === null || record.expected.salt !== request.expected.salt || record.expected.identityDigest !== request.expected.identityDigest)
-            return settled('context-mismatch');
-        let current: string | undefined;
-        try {
-            current = await generation(api);
-        }
-        catch {
-            return settled('generation-invalid');
-        }
-        const anchor = record.version === 2 && record.kind === 'session-anchor', fresh = record.generation === current;
-        if (record.overflow)
-            return settled(fresh ? 'overflow-current' : 'overflow-stale');
-        const exists = async (tabId: number): Promise<boolean | 'error'> => {
-            try {
-                await api.tabs.get(tabId);
-                return true;
-            }
-            catch (error) {
-                return noTab(error, tabId) ? false : 'error';
-            }
-        };
-        if (fresh) {
-            if (!anchor)
-                return settled('current-v1');
-            const root = await exists(record.root);
-            return settled(root === 'error' ? 'probe-error' : root ? 'current-v2-root-live' : 'current-v2-root-absent');
-        }
-        let live = false;
-        for (const tabId of record.owned) {
-            const present = await exists(tabId);
-            if (present === 'error')
-                return settled('probe-error');
-            if (present)
-                live = true;
-        }
-        return settled(anchor ? (live ? 'stale-v2-live' : 'stale-v2-absent') : (live ? 'stale-v1-live' : 'stale-v1-absent'));
     });
 }

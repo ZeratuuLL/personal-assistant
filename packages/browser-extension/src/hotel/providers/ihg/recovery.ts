@@ -4,7 +4,6 @@ import { hotelAccountProof } from '../../proof.js';
 import { ihgRecoveryPage, type IhgRecoveryPageState, ihgSiteInactiveIdentity } from './account-page.js';
 import { clearRecoveryCredential, recoveryHumanTimeoutMs, validIhgRecoveryRequest, type HotelHumanCompletion, type HotelPasswordSubmission, type IhgRecoveryRequest, type HotelRecoveryResult, type HotelRecoveryProgress, type HotelRecoveryPhase } from '../../recovery-protocol.js';
 import { type AccountProof, type HotelAccountStage } from '../../protocol.js';
-import { validIhgOwnershipRequest, ihgPreflightOutcomes, type IhgOwnershipRequest, type IhgOwnershipResult, type IhgPreflightOutcome } from './protocol.js';
 export const ihgRecoveryBudget = { initial: 28000, loginDocument: 18000, form: 12000, submission: 4000, settlement: 12000, response: 30000, proof: 18000, cleanup: 8000 } as const;
 type RecoveryTabs = Pick<IhgTabAdapter, 'initialize' | 'openIhgAccount' | 'navigate' | 'inspect' | 'ihgRecoveryPin' | 'ihgUpdateRevision' | 'waitForIhgUpdate' | 'ensureIhgSessionAnchor' | 'confirmIhgStaleAnchor' | 'confirmIhgStaleAnchorAfterClose' | 'show' | 'close'>;
 export interface IhgRecoveryDependencies {
@@ -24,8 +23,7 @@ type Verified = (end: number, human?: boolean) => Promise<{
     answer: HotelRecoveryResult | null;
     state: Awaited<ReturnType<RecoveryTabs['inspect']>>;
 }>;
-// Shared by recovery and its credential-free preflight, so the preflight runs the
-// exact opening path: one fresh owned tab beside any stale-generation anchor,
+// Open one fresh owned tab beside any stale-generation anchor,
 // whose old record, generation and tabs are never adopted, closed or rewritten.
 async function openRecoveryAccount(tabs: RecoveryTabs, scope: AccountScope, bounded: Bounded): Promise<number> {
     await bounded(tabs.initialize(), 10000);
@@ -380,74 +378,4 @@ export async function performIhgRecovery(request: IhgRecoveryRequest, api: Hotel
     else
         result = { status: 'authenticated', proof: result.proof, passwordSubmission, human };
     return { result: cleanupComplete ? result : { status: 'cleanup-failed', phase: 'cleanup' }, cleanupComplete };
-}
-export const ihgRecoveryPreflightBudget = { work: 52000, cleanup: 8000 } as const;
-// Credential-free preflight of recovery's own opening path: the shared opening
-// helper, the shared initial account read with the selected identity verified,
-// and the stale-anchor continuity check before and after cleanup. It has no
-// credential, never navigates to or clicks login, never shows a tab and writes
-// no marker. The proof is discarded; only a fixed outcome leaves.
-export async function performIhgRecoveryPreflight(request: IhgOwnershipRequest, api: HotelBrowserApi, signal: AbortSignal, dependencies: IhgRecoveryDependencies = defaults): Promise<{
-    result: IhgOwnershipResult;
-    cleanupComplete: boolean;
-}> {
-    if (!validIhgOwnershipRequest(request) || request.target !== 'recovery-preflight')
-        return { result: { status: 'site-changed' }, cleanupComplete: true };
-    const { now, pause } = dependencies, controller = new AbortController(), abort = () => controller.abort();
-    signal.addEventListener('abort', abort, { once: true });
-    if (signal.aborted)
-        abort();
-    const workEnd = now() + ihgRecoveryPreflightBudget.work;
-    let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, Math.max(1, workEnd - now()));
-    const tabs = dependencies.tabs(api, controller.signal);
-    let tab: number | undefined, stage: HotelAccountStage | undefined;
-    const check = (end = workEnd) => {
-        if (signal.aborted || controller.signal.aborted)
-            throw new HotelFlowError(timedOut ? 'timeout' : 'cancelled');
-        if (now() >= end)
-            throw new HotelFlowError('timeout');
-    };
-    const bounded = <T>(operation: Promise<T>, ms: number, end = workEnd) => hotelBounded(operation, Math.max(1, Math.min(ms, end - now())), controller.signal);
-    const scope: AccountScope = { source: 'ihg', profile: request.profile, action: 'check', expected: { ...request.expected } };
-    const verified = accountVerifier(tabs, request.expected, () => tab!, bounded, check, value => { stage = value; });
-    let outcome: IhgPreflightOutcome = 'site-changed';
-    try {
-        tab = await openRecoveryAccount(tabs, scope, bounded);
-        const initial = await initialRecoveryAccount(verified, now, pause, controller.signal, Math.min(workEnd, now() + ihgRecoveryBudget.initial));
-        if (initial.kind === 'signed-out')
-            outcome = 'signed-out';
-        else if (initial.kind === 'exhausted')
-            outcome = 'timeout';
-        else {
-            const value = initial.kind === 'answer' ? initial.answer : initial.result;
-            // A verified selected account is accepted only with an unchanged stale anchor.
-            if (value.status === 'authenticated') {
-                await bounded(tabs.confirmIhgStaleAnchor(), 5000);
-                outcome = 'authenticated';
-                stage = undefined;
-            }
-            else
-                outcome = (ihgPreflightOutcomes as readonly string[]).includes(value.status) ? value.status as IhgPreflightOutcome : 'site-changed';
-        }
-    }
-    catch (error) {
-        if (error instanceof HotelFlowError && error.stage)
-            stage = error.stage;
-        outcome = signal.aborted ? 'cancelled' : timedOut || now() >= workEnd ? 'timeout' : error instanceof HotelFlowError && (ihgPreflightOutcomes as readonly string[]).includes(error.reason) ? error.reason as IhgPreflightOutcome : 'network-error';
-    }
-    finally {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', abort);
-    }
-    controller.abort();
-    const cleanupEnd = now() + ihgRecoveryPreflightBudget.cleanup;
-    const cleanupComplete = await tabs.close(ihgRecoveryPreflightBudget.cleanup).catch(() => false);
-    if (cleanupComplete && outcome === 'authenticated' && !await tabs.confirmIhgStaleAnchorAfterClose(Math.max(0, cleanupEnd - now())).catch(() => false)) {
-        outcome = 'site-changed';
-        stage = 'ihg-anchor-stale-changed';
-    }
-    if (!cleanupComplete)
-        return { result: { status: 'preflight', outcome: 'cleanup-failed' }, cleanupComplete };
-    return { result: { status: 'preflight', outcome, ...(outcome !== 'authenticated' && stage ? { stage } : {}) }, cleanupComplete };
 }

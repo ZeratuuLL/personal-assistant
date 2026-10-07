@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ihgHumanOwnershipKey,ihgOwnershipSessionKey,trackIhgHumanTabCreated} from '../src/hotel/providers/ihg/ownership.js';
 import {performHotelAccount} from '../src/hotel/flow.js';
-import {performIhgRecoveryPreflight} from '../src/hotel/providers/ihg/recovery.js';
 import {ihgAccountPage,ihgAccountDocument,ihgHomeURL,type IhgAccountInspection} from '../src/hotel/providers/ihg/account-page.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import { createHotelTabs } from './fixtures/hotel-tabs.js';
@@ -458,45 +457,6 @@ test('a stale anchor changed during the existence probe fails closed on both the
   const record=(s.f.local[ihgHumanOwnershipKey] as any).synthetic;assert.equal(record.documentId,'changed-document',scenario);assert.equal(record.nonce,(s.saved[ihgHumanOwnershipKey] as any).synthetic.nonce);
   assert.equal(s.f.session[ihgOwnershipSessionKey],undefined);assert.equal(s.f.updates.length,s.updates,scenario);assert.equal(s.f.injections.length,s.injections,scenario);
  }
-});
-
-// Credential-free recovery preflight: recovery's own opening helper beside the
-// stale anchor, the selected identity verified, no login and no proof returned.
-const preflight=(f:Awaited<ReturnType<typeof fixture>>)=>performIhgRecoveryPreflight({source:'ihg',profile:'synthetic',action:'inspect-ownership',expected:f.expected,target:'recovery-preflight'},f.api,new AbortController().signal);
-test('IHG recovery preflight verifies the selected account in a fresh tab and leaves the stale anchor untouched',async()=>{
- const s=await staleAnchor(),answer=await preflight(s.f);
- assert.deepEqual(answer,{result:{status:'preflight',outcome:'authenticated'},cleanupComplete:true});
- untouched(s);assert.deepEqual([...s.f.tabs.keys()],[1,2]);assert.equal(s.f.counts().loginClicks,0);
- assert.doesNotMatch(JSON.stringify(answer),/aaaa|synthetic-ihg-uid/);
-});
-test('IHG recovery preflight reports mismatch and signed-out without login, proof or writes',async()=>{
- for(const [read,outcome] of [[()=>({state:'authenticated',identity:'other-PRIVATE_UID'}),'identity-mismatch'],[()=>({state:'signed-out'}),'signed-out']] as const){
-  const s=await staleAnchor();s.f.hooks.read=read as never;const answer=await preflight(s.f);
-  assert.deepEqual(answer,{result:{status:'preflight',outcome,...(outcome==='signed-out'?{stage:'ihg-sdk-unauthorized'}:{})},cleanupComplete:true},outcome);untouched(s);assert.deepEqual([...s.f.tabs.keys()],[1,2]);assert.equal(s.f.counts().loginClicks,0);
-  assert.doesNotMatch(JSON.stringify(answer),/PRIVATE/);
- }
-});
-test('IHG recovery preflight reports an SDK-only bound identity as signed-out and a different one as mismatch',async()=>{
- for(const [identity,expected] of [['synthetic-ihg-uid',{status:'preflight',outcome:'signed-out',stage:'ihg-sdk-site-inactive'}],['other-PRIVATE_UID',{status:'preflight',outcome:'identity-mismatch',stage:'ihg-sdk-site-inactive'}]] as const){
-  const s=await staleAnchor();s.f.hooks.read=()=>({state:'signed-out',stage:'ihg-sdk-site-inactive',identity});const answer=await preflight(s.f);
-  assert.deepEqual(answer,{result:expected,cleanupComplete:true},identity);untouched(s);assert.equal(s.f.counts().loginClicks,0);assert.doesNotMatch(JSON.stringify(answer),/PRIVATE|synthetic-ihg-uid/);
- }
-});
-test('IHG recovery preflight never reports authenticated when the stale anchor changes before acceptance or during cleanup',async()=>{
- {const s=await staleAnchor();s.f.hooks.afterRead=()=>{(s.f.local[ihgHumanOwnershipKey] as any).synthetic.documentId='changed-document';};
-  assert.deepEqual(await preflight(s.f),{result:{status:'preflight',outcome:'site-changed',stage:'ihg-anchor-stale-changed'},cleanupComplete:true});
-  untouched(s,{local:false});assert.deepEqual([...s.f.tabs.keys()],[1,2]);}
- {const s=await staleAnchor(),remove=s.f.api.tabs.remove;s.f.api.tabs.remove=async id=>{s.f.session[ihgOwnershipSessionKey]='e'.repeat(64);return remove(id);};
-  assert.deepEqual(await preflight(s.f),{result:{status:'preflight',outcome:'site-changed',stage:'ihg-anchor-stale-changed'},cleanupComplete:true});
-  untouched(s,{generation:false});assert.deepEqual([...s.f.tabs.keys()],[1,2]);}
-});
-test('IHG recovery preflight still refuses a stale handoff record without opening a tab',async()=>{
- const f=await fixture();f.hooks.read=()=>({state:'signed-out'});f.hooks.notify=()=>f.controller.abort();
- await f.run({...f.check,action:'manual'} as HotelAccountRequest);const saved=structuredClone(f.local);delete f.session[ihgOwnershipSessionKey];const created=f.tabs.size;
- const answer=await preflight(f);
- // The ownership refusal keeps its stage unless cleanup of the retained context fails first.
- assert.equal(answer.result.status,'preflight');assert.ok(['site-changed','cleanup-failed'].includes((answer.result as {outcome:string}).outcome));
- assert.deepEqual(f.local,saved);assert.equal(f.tabs.size,created);assert.equal(f.tabs.has(2),true);
 });
 
 test('a stale anchor whose every recorded tab is gone is cleared and a fresh anchor starts normally',async()=>{

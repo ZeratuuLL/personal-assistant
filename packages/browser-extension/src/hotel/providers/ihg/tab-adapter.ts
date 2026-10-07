@@ -483,16 +483,14 @@ export class IhgTabAdapter {
         }
     }
     // One pinned `ihgAccountPage(href,'login')` injection: it clicks at most the one
-    // observed native Sign In control. With `expected`, only that document is used.
-    // `beforeDispatch` runs immediately before the injection is dispatched.
-    private async ihgLoginOnce(id: number, expected?: HotelActivationPin, beforeDispatch?: () => void): Promise<{
+    // observed native Sign In control.
+    private async ihgLoginOnce(id: number): Promise<{
         pin: HotelActivationPin;
         result: IhgAccountPageResult;
     }> {
-        const pin = await this.ihgAccountPin(id, expected);
-        if (!pin || expected && (pin.documentId !== expected.documentId || pin.href !== expected.href))
+        const pin = await this.ihgAccountPin(id);
+        if (!pin)
             throw new HotelFlowError('site-changed', 'document-changing');
-        beforeDispatch?.();
         const reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: ihgAccountPage, args: [pin.href, 'login'] }, 3500);
         this.check();
         const row = reads.length === 1 ? reads[0] : undefined;
@@ -510,13 +508,5 @@ export class IhgTabAdapter {
             return;
         const inspection = result as IhgAccountInspection;
         throw new HotelFlowError(inspection.state === 'access-denied' ? 'access-denied' : 'site-changed', 'stage' in inspection ? inspection.stage : undefined);
-    }
-    // Developer IHG site-session activation: the same single native Sign In
-    // injection on the caller's pinned document, returning the validated reply.
-    async ihgSignIn(id: number, pin: HotelActivationPin, beforeDispatch: () => void): Promise<IhgAccountPageResult> {
-        this.check();
-        if (!this.lifecycle.owns(id))
-            throw new HotelFlowError('site-changed');
-        return (await this.ihgLoginOnce(id, pin, beforeDispatch)).result;
     }
 }

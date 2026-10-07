@@ -24,7 +24,6 @@ function serialized(file:string,name:string){
 
 const routeSource=serialized('providers/ihg/search-page.ts','ihgDestinationRedirectPage');
 const catalogSource=serialized('providers/ihg/search-page.ts','ihgCatalogPage');
-const propertySource=serialized('providers/ihg/search-page.ts','ihgPropertyPage');
 const offersSource=serialized('providers/ihg/search-page.ts','ihgOffersPage');
 function response(status:number,value:unknown,headers:Record<string,string>={}){const text=JSON.stringify(value);return {status,ok:status>=200&&status<300,headers:{get:(name:string)=>headers[name.toLowerCase()]??(name.toLowerCase()==='content-length'?String(text.length):name.toLowerCase()==='content-type'?'application/json':null)},text:async()=>text};}
 function page(html:string,url:string){const dom=new JSDOM(html,{url,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;Object.defineProperty(w,'TextEncoder',{value:TextEncoder});Object.defineProperty(w,'APIGEE_ENDPOINT',{value:'https://apis.ihg.com/',configurable:true});Object.defineProperty(w,'APIGEE_APIKEY_VALUE',{value:keyCanary,configurable:true});Object.defineProperty(w,'IHG_Page',{value:{Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}},configurable:true});return {dom,w,fn:(source:string)=>vm.runInContext('('+source+')',dom.getInternalVMContext())};}
@@ -222,21 +221,6 @@ test('the configuration wait bound is a closed input',async()=>{
  for(const waitMs of [-1,10001,1.5,Number.NaN,undefined as unknown as number]){
   const {result,calls}=await configRun(()=>{},waitMs);assert.deepEqual(result,failedCatalog('catalog-input-query'),String(waitMs));assert.equal(calls.length,0);
  }
-});
-
-test('ISOLATED property projection requires the exact stay and emits one bounded public card',()=>{
- const href=resultsHref(),room=roomHref(),f=page(`<main><article data-hotel-card><h2>Holiday Inn Miami</h2><address>1 Test Street, Miami</address><span data-hotel-brand>Holiday Inn</span><a href="${room}">Select rooms</a></article><form><input type="password"><a href="${roomHref('PRIV1')}">Private account hotel</a></form></main>`,href);
- try{const result=JSON.parse(JSON.stringify(f.fn(propertySource)(href,query,resolved,null,null)));assert.ok(validIhgPropertyPageResult(result,query,resolved,null,null));assert.equal(result.status,'ready');assert.equal(result.candidateCount,1);assert.deepEqual(result.property,{code:'MIABC',name:'Holiday Inn Miami',address:'1 Test Street, Miami',brand:'Holiday Inn',availability:'AVAILABLE',distanceKm:null,rating:null,roomLink:room});assert.doesNotMatch(JSON.stringify(result),/Private|password/);
-  const wrong={...query,checkOut:'2099-11-27'};const mismatch=JSON.parse(JSON.stringify(f.fn(propertySource)(href,wrong,resolved,null,null)));assert.equal(mismatch.status,'query-unverified');assert.equal(mismatch.property,null);
- }finally{f.w.close();}
-});
-
-test('property projection selects the requested name and brand and strips unknown room-link parameters',()=>{
- const href=resultsHref(),other=roomHref('OTHER'),target=new URL(roomHref('MIABC'));target.searchParams.set('tracking','PRIVATE_CANARY');
- const f=page(`<main><article data-hotel-card><h2>Crowne Plaza Miami</h2><span data-hotel-brand>Crowne Plaza</span><a href="${other}">Select rooms</a></article><article data-hotel-card><h2>Holiday Inn Miami</h2><span data-hotel-brand>Holiday Inn</span><a href="${target.href}">Select rooms</a></article></main>`,href);
- try{const result=JSON.parse(JSON.stringify(f.fn(propertySource)(href,query,resolved,'Holiday Inn','Holiday')));assert.ok(validIhgPropertyPageResult(result,query,resolved,'Holiday Inn','Holiday'));assert.equal(result.candidateCount,2);assert.equal(result.property!.code,'MIABC');assert.equal(new URL(result.property!.roomLink).searchParams.has('tracking'),false);assert.doesNotMatch(JSON.stringify(result),/PRIVATE_CANARY/);
-  const missing=JSON.parse(JSON.stringify(f.fn(propertySource)(href,query,resolved,'InterContinental',null)));assert.equal(missing.status,'unavailable');assert.equal(missing.candidateCount,2);
- }finally{f.w.close();}
 });
 
 function offersPayload(){const use={inventoryTypeCode:'KING',isMainProduct:true,quantity:1,period:{start:query.checkIn,end:query.checkOut},guestCounts:[{guestType:'ADULT',count:2}],rates:{pricingFrequency:'PER_NIGHT',pricingMethod:'PER_PRODUCT'}};return {startDate:query.checkIn,endDate:query.checkOut,private:keyCanary,hotels:[{hotelMnemonic:'MIABC',propertyCurrency:'USD',productDefinitions:[{inventoryTypeCode:'KING',inventoryTypeName:'1 King Standard',description:'Room only',productCode:'SR',isAvailable:true,isDisplayable:true}],ratePlanDefinitions:[{code:'FLEX',name:'Best Flexible',isLoyaltyIdRequired:true}],rateDetails:{feeTaxDefinitions:[{id:3,name:'Destination fee',formattedDescription:'USD 10 per night',chargeFrequency:'PER_NIGHT',chargeUnit:'PER_ROOM',computationType:'FLAT',currency:'USD',values:[{value:'10'}],otaCodeType:'FEE',isPaidAtHotel:true}],offers:[{ratePlanCode:'FLEX',availableStatus:'AVAILABLE',productUses:[use],policies:{isRefundable:true,cancellationNoShow:{description:'Cancel before arrival.',deadline:{dateTime:'2099-11-22T18:00:00'}}},totalRate:{average:{baseAmount:'100',basePlusExcludedFeesAmount:'110',amountAfterTax:'120'},amountAfterTax:'360',feeTaxSubTotals:[{otaCodeType:'FEE',isIncludedInRate:false,amount:'30',feeTaxGroups:[{amount:'30',feeTaxDefIds:[3]}]}]}}]}}]};}
