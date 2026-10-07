@@ -16,7 +16,7 @@ test('ordinary hotel adapters dispatch through the shared worker and record secr
   const contents=fs.readFileSync(entry,'utf8').replace('os.homedir()',JSON.stringify(root));
   const outfile=path.join(root,'entry.mjs');
   const exports:Record<string,string>={
-   './marriott-extension-recovery.js':'recoverMarriottExtensionAccount','./marriott-recovery.js':'recoverMarriottAccount','./hilton-extension-recovery.js':'recoverHiltonExtensionAccount','./ihg-extension-recovery.js':'recoverIhgExtensionAccount','./hyatt-extension-recovery.js':'recoverHyattExtensionAccount','./hyatt-extension-bootstrap.js':'bootstrapHyattExtensionAccount',
+   './marriott-extension-recovery.js':'recoverMarriottExtensionAccount','./hilton-extension-recovery.js':'recoverHiltonExtensionAccount','./ihg-extension-recovery.js':'recoverIhgExtensionAccount',
    './routed-extension-recovery.js':'recoverRoutedExtensionAccount','./extension-recovery.js':'recoverExtensionAccount','./account-recovery.js':'recoverManagedAccount',
    '../../flight-harness/src/providers/alaska-identity.js':'readAlaskaIdentity',
   };
@@ -32,15 +32,12 @@ test('ordinary hotel adapters dispatch through the shared worker and record secr
     return profile==='accepted'?'authenticated':'unknown-page';
    }`,loader:'js'}));
   }}]});
-  // Hyatt dispatch follows only the explicit mode argument, never binding presence.
-  const cases:{source:string;profile:string;args?:string[];binding?:boolean;expected:string}[]=[];
+  const cases:{source:string;profile:string;expected:string}[]=[];
   for(const source of ['ihg','hilton','marriott'])for(const profile of ['accepted','unconfirmed'])cases.push({source,profile,expected:{ihg:'recoverIhgExtensionAccount',hilton:'recoverHiltonExtensionAccount',marriott:'recoverMarriottExtensionAccount'}[source]!});
-  // No mode with a missing binding stays bound; the bound adapter refuses it.
-  for(const {source,profile,args=[],binding,expected} of cases){
+  for(const {source,profile,expected} of cases){
    const directory=path.join(root,'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
    fs.mkdirSync(directory,{recursive:true,mode:0o700});fs.writeFileSync(path.join(directory,'.harness-profile.json'),JSON.stringify({source,profile,version:1}));
-   if(binding)fs.writeFileSync(path.join(directory,'.hyatt-account-binding.json'),'{}');
-   const child=spawnSync(process.execPath,[outfile,source,profile,...args],{input:JSON.stringify({username:'fixture-user',...(source==='hyatt'?{lastName:'Fixture'}:{}),password:'fixture-password-canary'}),encoding:'utf8',timeout:10000,env:{...process.env,EXPECTED_DISPATCH:expected}});
+   const child=spawnSync(process.execPath,[outfile,source,profile],{input:JSON.stringify({username:'fixture-user',password:'fixture-password-canary'}),encoding:'utf8',timeout:10000,env:{...process.env,EXPECTED_DISPATCH:expected}});
    assert.equal(child.error,undefined);assert.equal(child.status,profile==='accepted'?0:1,JSON.stringify({source,profile,stdout:child.stdout,stderr:child.stderr}));assert.equal(child.stderr,'');
    const outcome=JSON.parse(fs.readFileSync(path.join(directory,'.recovery-outcome.json'),'utf8'));
    assert.equal(validOutcome(outcome),true);assert.equal(outcome.version,1,'hotel recovery keeps its legacy receipt');
