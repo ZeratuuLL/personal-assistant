@@ -129,7 +129,10 @@ export function rankEligibleOffers(offers: HotelOffer[], query: HotelQuery): Hot
         .sort((a, b) => objectiveAmount(a, query) - objectiveAmount(b, query));
 }
 export function projectOffers(offers: HotelOffer[], query: HotelQuery, roomLimit: number): HotelOffer[] {
-    let eligible = rankEligibleOffers(offers, query);
+    return projectRankedOffers(rankEligibleOffers(offers, query), roomLimit);
+}
+// Internal display selection receives the already ranked eligible offers.
+export function projectRankedOffers(eligible: HotelOffer[], roomLimit: number): HotelOffer[] {
     // Keep each provider-quoted room selection intact. Rates for the same selection
     // remain independent alternatives; the projection neither joins nor splits them.
     const selection = (offer: HotelOffer) => JSON.stringify(offer.rooms.map(room => [room.code, room.quantity] as const).sort(([a], [b]) => a.localeCompare(b)));

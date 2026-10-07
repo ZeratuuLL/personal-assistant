@@ -1,8 +1,8 @@
-import { hotelDisplayOrder, hotelName } from './hotel-display.js';
+import { hotelDisplayOrder, hotelName, projectedHotels } from './hotel-display.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
-import { budgetUnverifiedLine, projectOffers, rankEligibleOffers, renderOffers } from './offers.js';
+import { budgetUnverifiedLine, renderOffers } from './offers.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, SearchCriteria } from './types.js';
 export { validateQuery } from './request.js';
@@ -26,17 +26,8 @@ export function hotelJSON(result: HotelResult, filters: {
     limit?: number;
     roomLimit?: number;
 } = {}) {
-    const hotels = filterHotels(result, { ...filters, limit: filters.limit ?? 3 }).map(hotel => projectHotel(hotel, result.query, filters.roomLimit ?? 3));
+    const hotels = projectedHotels(result, filters);
     return { ...result, totalHotelsReturned: result.hotels.length, hotels, partialFailures: result.hotels.filter(hotel => hotel.roomsError).map(hotel => ({ code: hotel.code, name: hotel.name, error: hotel.roomsError, paymentCoverage: hotel.paymentCoverage })) };
-}
-function projectHotel(hotel: HotelOption, query: HotelQuery, roomLimit: number): HotelOption & {
-    totalRoomTypesReturned: number;
-    totalOffersReturned: number;
-    offers: NonNullable<HotelOption['offers']>;
-} {
-    const rest = hotel;
-    const eligible = rankEligibleOffers(hotel.offers, query);
-    return { ...rest, totalRoomTypesReturned: new Set(hotel.offers.flatMap(offer => offer.rooms.map(room => room.code))).size, totalOffersReturned: eligible.length, offers: projectOffers(eligible, query, roomLimit) };
 }
 export function renderHotels(result: HotelResult, filters: {
     name?: string;
@@ -44,7 +35,7 @@ export function renderHotels(result: HotelResult, filters: {
     limit?: number;
     roomLimit?: number;
 }): string {
-    const rows = filterHotels(result, { ...filters, limit: filters.limit ?? 3 });
+    const rows = projectedHotels(result, filters);
     const lines = [
         `${hotelProvider(result.query.source).label} | ${result.resolvedDestination ?? result.query.destination} | ${result.query.checkIn} → ${result.query.checkOut} | ${occupancyLabel(result.query.occupancy)}`,
         `${result.cached ? 'Cached' : 'Live'} hotel list ${result.capturedAt} | ${rows.length} shown of ${result.hotels.length} returned`, result.coverage
@@ -53,7 +44,7 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotel.roomsCached ? 'Cached' : 'Live'} quotes ${hotel.roomsCapturedAt}`);
-        lines.push(...renderOffers(projectHotel(hotel, result.query, filters.roomLimit ?? 3).offers, '  '));
+        lines.push(...renderOffers(hotel.offers, '  '));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)

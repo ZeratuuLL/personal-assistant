@@ -5,7 +5,7 @@ import { budgetUnverifiedLine,renderOffers } from './offers.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
 import { hotelProvider } from './providers/index.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
-import { filterHotels,hotelJSON,searchHotels } from './search.js';
+import { hotelJSON,searchHotels } from './search.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
@@ -80,14 +80,13 @@ export function renderComparison(result:HotelComparisonResult):string {
   if(found.resolvedDestination)lines.push(`Matched location: ${found.resolvedDestination}`);
   lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
   const projected=hotelJSON(found,result.request.criteria);
-  const hotels=filterHotels(found,result.request.criteria??{});
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotel.roomsCached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
    lines.push(...renderOffers(hotel.offers,'    '));
    if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }
-  if(!hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
+  if(!projected.hotels.length)lines.push('No verified offers meet the criteria within the priced set.');
   if(scan.budgetUnverifiedOffers)lines.push(budgetUnverifiedLine(scan.budgetUnverifiedOffers));
   for(const hotel of found.hotels.filter(hotel=>hotel.roomsError))lines.push(`Partial failure: ${hotel.name}: ${hotel.roomsError}`);
  }

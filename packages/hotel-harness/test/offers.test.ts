@@ -183,3 +183,15 @@ test('rendering keeps provider coverage and fee inclusion separate from unknown 
  assert.throws(()=>validateHotelResult(result,{...result.query,source:'marriott'}),{code:'SITE_CHANGED'});
 });
 }
+
+test('display projection preserves brand-name presort when price, distance and raw hotel name tie',()=>{
+ const q:HotelQuery={...query,payments:['cash']};
+ const properties=['Zulu','Alpha'].map(brand=>({...hotel(),code:brand,brand,distanceKm:undefined}));
+ const result=resultWithOffers(q,properties),before=structuredClone(result);
+ assert.deepEqual(rankHotels(properties,q).map(property=>property.code),['Zulu','Alpha'],'ordinary ranking retains input order for exact ties');
+ assert.deepEqual(hotelJSON(result).hotels.map(property=>property.code),['Alpha','Zulu']);
+ for(const text of [renderHotels(result,{}),renderComparison(comparisonWithResult(result,{}))]){
+  assert.ok(text.indexOf('Alpha Example hotel')<text.indexOf('Zulu Example hotel'));
+ }
+ assert.deepEqual(result,before);
+});
