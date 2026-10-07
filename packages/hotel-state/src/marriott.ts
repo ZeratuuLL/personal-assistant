@@ -45,6 +45,17 @@ export interface MarriottState {
     binding?: MarriottAccountBinding;
     route: MarriottPublicRoute;
 }
+interface BootstrapMarker {
+    version: 1;
+    source: 'marriott';
+    profile: string;
+    transport: MarriottPublicRoute['transport'];
+    extensionId: string;
+    salt: string;
+    stateFingerprint: string;
+    reason: 'password-effect-unknown';
+    createdAt: number;
+}
 // These methods address bootstrap suppression; accountSuppressed reads the
 // separate bound-account marker. Neither kind silently releases the other.
 export interface MarriottStateAccess {
@@ -61,6 +72,15 @@ export interface MarriottStateAccess {
 // acquire no locks, and perform no browser or recovery work.
 export function createMarriottState(error: StateErrorFactory = stateError) {
     function invalid(): never { throw error('HOTEL_BROWSER_STATE_INVALID'); }
+    function removeMarker(file: string): true {
+        try {
+            fs.unlinkSync(file);
+            return true;
+        }
+        catch {
+            invalid();
+        }
+    }
     function bindingFile(directory: string): string { return path.join(directory, marriottAccountBindingName); }
     function suppressionFile(directory: string): string { return path.join(directory, marriottRecoverySuppressionName); }
     function validTransportShape(value: unknown): value is MarriottAccountTransport {
@@ -162,13 +182,7 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
             return false;
         if (!marriottRecoverySuppressed(directory, profile, binding))
             return false;
-        try {
-            fs.unlinkSync(file);
-            return true;
-        }
-        catch {
-            invalid();
-        }
+        return removeMarker(file);
     }
     function readMarriottPublicRoute(directory: string, profile: string): MarriottPublicRoute {
         if (!profilePattern.test(profile))
@@ -200,10 +214,10 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
         return binding ? { connection, route, binding } : { connection, route };
     }
     function writeMarriottRoute(directory: string, route: MarriottPublicRoute): void { writePrivate(path.join(directory, marriottPublicRouteName), route, invalid); }
-    function suppressed(directory: string, state: MarriottState): boolean {
+    function readBootstrapMarker(directory: string, state: MarriottState): BootstrapMarker | undefined {
         const file = bootstrapSuppressionFile(directory);
         if (!fs.lstatSync(file, { throwIfNoEntry: false }))
-            return false;
+            return undefined;
         let value: unknown;
         try {
             value = JSON.parse(privateRead(file, 4096));
@@ -217,7 +231,10 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
         const current = fingerprint(state, record.salt as string), bootstrap = state.binding ? fingerprint({ ...state, binding: undefined }, record.salt as string) : current;
         if (record.stateFingerprint !== current && record.stateFingerprint !== bootstrap)
             invalid();
-        return true;
+        return record as unknown as BootstrapMarker;
+    }
+    function suppressed(directory: string, state: MarriottState): boolean {
+        return readBootstrapMarker(directory, state) !== undefined;
     }
     function accountSuppressed(directory: string, state: MarriottState): boolean {
         if (!fs.lstatSync(accountSuppressionFile(directory), { throwIfNoEntry: false }))
@@ -244,37 +261,26 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
         else if (current.binding && (current.binding.salt !== salt || current.binding.transport.extensionId !== state.connection.extensionId))
             invalid();
         const file = bootstrapSuppressionFile(directory);
-        if (!fs.lstatSync(file, { throwIfNoEntry: false }) || !suppressed(directory, markerState))
+        if (!fs.lstatSync(file, { throwIfNoEntry: false }))
             return false;
-        let value: unknown;
-        try {
-            value = JSON.parse(privateRead(file, 4096));
-        }
-        catch {
-            return invalid();
-        }
-        if ((value as {
-            salt?: unknown;
-        }).salt !== salt)
+        const marker = readBootstrapMarker(directory, markerState);
+        if (!marker)
+            return false;
+        if (marker.salt !== salt)
             invalid();
-        try {
-            fs.unlinkSync(file);
-            return true;
-        }
-        catch {
-            return invalid();
-        }
+        return removeMarker(file);
     }
-    function clearVerified(directory: string, profile: string): boolean { const current = readState(directory, profile); if (!current.binding)
-        return false; const file = bootstrapSuppressionFile(directory); if (!fs.lstatSync(file, { throwIfNoEntry: false }))
-        return false; if (!suppressed(directory, current))
-        invalid(); try {
-        fs.unlinkSync(file);
-        return true;
+    function clearVerified(directory: string, profile: string): boolean {
+        const current = readState(directory, profile);
+        if (!current.binding)
+            return false;
+        const file = bootstrapSuppressionFile(directory);
+        if (!fs.lstatSync(file, { throwIfNoEntry: false }))
+            return false;
+        if (!readBootstrapMarker(directory, current))
+            invalid();
+        return removeMarker(file);
     }
-    catch {
-        return invalid();
-    } }
     function reauthorize(directory: string, state: MarriottState): boolean {
         const current = readState(directory, state.route.profile);
         if (JSON.stringify(current) !== JSON.stringify(state))
@@ -282,15 +288,9 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
         const file = bootstrapSuppressionFile(directory);
         if (!fs.lstatSync(file, { throwIfNoEntry: false }))
             return false;
-        if (!suppressed(directory, current))
+        if (!readBootstrapMarker(directory, current))
             invalid();
-        try {
-            fs.unlinkSync(file);
-            return true;
-        }
-        catch {
-            return invalid();
-        }
+        return removeMarker(file);
     }
     function establish(directory: string, profile: string, state: MarriottState, proof: AccountProof): void {
         if (state.binding || !validProof(proof) || proof.salt.length !== 64)

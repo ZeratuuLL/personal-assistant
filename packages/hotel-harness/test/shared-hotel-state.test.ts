@@ -116,6 +116,37 @@ test('Marriott clear rereads context and preserves uncertain-submit suppression 
     assert.equal(harnessMarriott.suppressed(f.marriott, state), true);
     assert.equal(workerMarriott.clear(f.marriott, state, proof.salt), true);
 });
+test('Marriott bootstrap release preserves absence, disappearance and unlink-failure behavior for each authority', async t => {
+    for (const authority of ['attempt', 'verified', 'reauthorize'] as const)
+        for (const fault of ['absent', 'disappeared', 'unlink-failed'] as const)
+            await t.test(`${authority}: ${fault}`, child => {
+                const f = fixture();
+                child.after(f.close);
+                const state = harnessMarriott.read(f.marriott, 'personal'), file = path.join(f.marriott, '.marriott-bootstrap-suppression.json');
+                const marker = { version: 1, source: 'marriott', profile: 'personal', transport: { source: 'hilton', profile: 'transport' }, extensionId: f.connection.extensionId, salt: proof.salt, stateFingerprint: digest(['marriott', 'personal', 'hilton', 'transport', f.connection.extensionId, proof.salt, proof.salt, proof.identityDigest].join('\0')), reason: 'password-effect-unknown', createdAt: 6 };
+                if (fault !== 'absent') f.write(file, marker);
+                if (fault === 'disappeared') {
+                    const lstat = fs.lstatSync;
+                    let probes = 0;
+                    child.mock.method(fs, 'lstatSync', (...args: Parameters<typeof fs.lstatSync>) => {
+                        if (String(args[0]) === file && ++probes === 2) fs.unlinkSync(file);
+                        return Reflect.apply(lstat, fs, args);
+                    });
+                }
+                if (fault === 'unlink-failed') {
+                    const unlink = fs.unlinkSync;
+                    child.mock.method(fs, 'unlinkSync', (...args: Parameters<typeof fs.unlinkSync>) => {
+                        if (String(args[0]) === file) throw Error('synthetic unlink failure');
+                        return Reflect.apply(unlink, fs, args);
+                    });
+                }
+                const clear = () => authority === 'attempt' ? harnessMarriott.clear(f.marriott, state, proof.salt) : authority === 'verified' ? harnessMarriott.clearVerified(f.marriott, 'personal') : harnessMarriott.reauthorize(f.marriott, state);
+                if (fault === 'absent' || fault === 'disappeared' && authority === 'attempt') assert.equal(clear(), false);
+                else assert.throws(clear, { code: 'HOTEL_BROWSER_STATE_INVALID' });
+                if (fault === 'unlink-failed') assert.equal(fs.readFileSync(file, 'utf8'), JSON.stringify(marker) + '\n');
+                else assert.equal(fs.existsSync(file), false);
+            });
+});
 for (const source of ['hilton', 'ihg', 'marriott'] as const)
     for (const fault of ['symlink', 'public permissions'] as const) {
         test(`${source} shared binding readers refuse ${fault} in both runtimes`, t => {
