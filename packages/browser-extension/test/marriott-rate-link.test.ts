@@ -5,7 +5,8 @@ import {buildSync} from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {performMarriottRateLanding} from '../src/hotel/providers/marriott/room-search.js';
-import {marriottRateLinkPage,marriottRateLinkHref,validMarriottRateLinkPageResult} from '../src/hotel/providers/marriott/rate-link-page.js';
+import {marriottRateLinkHref,validMarriottRateLinkPageResult} from '../src/hotel/providers/marriott/rate-link-page.js';
+import {marriottPublicPricePage} from '../src/hotel/providers/marriott/results-page.js';
 import {marriottRoomPage} from '../src/hotel/providers/marriott/room-rates-page.js';
 import {buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
 import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/query.js';
@@ -22,13 +23,13 @@ function serialize(path:string,name:string){
  const bundle=buildSync({entryPoints:[fileURLToPath(new URL(path,import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',keepNames:false,globalName:'kernel',logLevel:'silent'}),outer=vm.createContext({});
  vm.runInContext(bundle.outputFiles[0]!.text,outer);const source=vm.runInContext(`kernel.${name}.toString()`,outer) as string;assert.doesNotMatch(source,/__name|kernel\./);return source;
 }
-const linkSource=serialize('../src/hotel/providers/marriott/rate-link-page.ts','marriottRateLinkPage');
+const linkSource=serialize('../src/hotel/providers/marriott/results-page.ts','marriottPublicPricePage');
 const card=(name:string,links=`<a href="${rateHref.replace('MIAJW',name.replace(/\W/g,''))}">237 USD / Night</a><a href="${rateHref.replace('MIAJW',name.replace(/\W/g,''))}">View Rates</a>`,extra='')=>`<article ${extra}><div><button>${name}</button></div><div>${links}</div></article>`;
 function linkPage(body:string,url=cashHref){
  const dom=new JSDOM(body,{url,runScripts:'outside-only',pretendToBeVisual:true}),w=dom.window;
  Object.defineProperty(w.document,'readyState',{get:()=>'complete'});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});
  const fn=vm.runInContext('('+linkSource+')',dom.getInternalVMContext());
- return {w,read:(pinned=cashHref,name='JW Marriott Miami',amount=237)=>plain(fn(pinned,name,amount))};
+ return {w,read:(pinned=cashHref,name='JW Marriott Miami',amount=237)=>plain(fn(pinned,{mode:'rate-link',name,amount}))};
 }
 
 test('the serialized reader returns only the exact verified hotel card own View Rates link',()=>{
@@ -103,7 +104,7 @@ function step(options:{read?:any;navigate?:Error;landing?:(HotelActivationPin|nu
    const pin=landing[0] as HotelActivationPin;assert.deepEqual(o.target.documentIds,[pin.documentId]);assert.deepEqual(o.args.slice(0,3),[pin.href,{checkIn:query.checkIn,checkOut:query.checkOut,adults:2},'JW Marriott Miami']);
    calls.push('room:'+o.args[3].mode);return [{documentId:pin.documentId,result:options.room?options.room(o.args[3].mode,o.args[3].deadline):{outcome:'header-mismatch'}}];
   }
-  assert.equal(o.func,marriottRateLinkPage);assert.deepEqual(o.target.documentIds,[cash.documentId]);assert.deepEqual(o.args,[cash.href,'JW Marriott Miami',237]);calls.push('link');
+  assert.equal(o.func,marriottPublicPricePage);assert.deepEqual(o.target.documentIds,[cash.documentId]);assert.deepEqual(o.args,[cash.href,{mode:'rate-link',name:'JW Marriott Miami',amount:237}]);calls.push('link');
   return [{documentId:cash.documentId,result:options.read??{outcome:'found',href:rateHref}}];
  }}};
  const tabs:any={
@@ -121,6 +122,12 @@ test('rate-link reader recognizes a cash hotel name supplied by title',()=>{
  const p=linkPage(card('JW Marriott Miami'));
  try{const name=p.w.document.querySelector('button')!;name.setAttribute('aria-label',' ');name.setAttribute('title','JW Marriott Miami');name.textContent='';assert.equal(p.read().outcome,'found');}
  finally{p.w.close();}
+});
+test('rate-link accessible labels retain their raw 256-character bound',()=>{
+ for(const length of [160,256,257]){
+  const label='237 USD / Night'.padStart(length,' '),p=linkPage(card('JW Marriott Miami',`<a href="${rateHref}" aria-label="${label}">237 USD / Night</a>`));
+  try{assert.deepEqual(p.read(),length<=256?{outcome:'found',href:rateHref}:{outcome:'not-found'});}finally{p.w.close();}
+ }
 });
 test('one exact site-link navigation reaches a settled landing that is captured read-only, never exposing the link',async()=>{
  const s=step(),part=await run(s);

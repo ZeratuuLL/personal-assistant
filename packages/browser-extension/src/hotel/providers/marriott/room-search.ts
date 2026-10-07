@@ -4,7 +4,8 @@ import { marriottRoomExpandMs, marriottRoomPage, validMarriottRoomRatesPageResul
 import { type MarriottRatesPart, type MarriottRoomEvidence, unverifiedMarriottRoomPoints, type MarriottRoomPointsPart, marriottRateLandingPath, unverifiedMarriottRates } from './protocol.js';
 import { validMarriottRoomPointsPageResult, type MarriottRoomPointsMode, type MarriottRoomPointsPageResult } from './room-points-page.js';
 import { marriottPublicPriceUrlsEquivalent } from './query.js';
-import { marriottRateLinkPage, validMarriottRateLinkPageResult } from './rate-link-page.js';
+import { validMarriottRateLinkPageResult } from './rate-link-page.js';
+import { marriottPublicPricePage } from './results-page.js';
 type StopReason = Exclude<MarriottRatesPart['reason'], 'rates-unparsed'>;
 export type MarriottRoomStep = {
     reason: StopReason;
@@ -359,7 +360,7 @@ export async function performMarriottRateLanding(tabs: MarriottTabAdapter, api: 
             const budget = Math.min(3000, end - Date.now());
             if (budget <= 0)
                 return unverifiedMarriottRates('context-changed');
-            const rows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [cash.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottRateLinkPage, args: [cash.href, name, amount] }), budget, signal);
+            const rows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [cash.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPublicPricePage, args: [cash.href, { mode: 'rate-link', name, amount }] }), budget, signal);
             const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : undefined, value: unknown = row?.result;
             if (row?.documentId !== cash.documentId || !validMarriottRateLinkPageResult(value))
                 return unverifiedMarriottRates('context-changed');

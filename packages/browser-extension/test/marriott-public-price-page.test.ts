@@ -26,6 +26,14 @@ test('r10 initial navigation responseStatus is bounded optional metadata and fai
 test('r10 metadata read stays inside URL/query guards and is absent from hints and later snapshots',async()=>{
  for(const kind of ['hints','later','query','origin']){const f=fixture(card(),header,kind==='query'?href().replace('roomCount=1','roomCount=2'):kind==='origin'?href().replace('www.marriott.com','foreign.invalid'):href());let reads=0;Object.defineProperty(f.w.performance,'getEntriesByType',{value:()=>{reads++;throw Error('Should not read metadata');}});try{if(kind==='hints')f.hints();else{const value=await f.run(40,Date.now(),f.w.location.href,kind!=='later');assert.equal(value.status,kind==='later'?'ready':kind==='query'?'query-unverified':'site-changed');if(kind==='later')assert.equal(Object.hasOwn(value,'initialResponseStatus'),false);}assert.equal(reads,0);}finally{f.close();}}
 });
+test('four-argument listing calls retain snapshot defaults and normalize rate labels before their bound',async()=>{
+ const f=fixture(card().replace('>401USD / Night</a>',` aria-label="${'401USD / Night'.padStart(257,' ')}">401USD / Night</a>`));
+ Object.defineProperty(f.w.Date,'now',{value:()=>123456});Object.defineProperty(f.w.performance,'getEntriesByType',{value:()=>[{responseStatus:200}]});
+ try{
+  const fn=f.w.eval('('+serialized+')');assert.ok(typeof fn==='function');const value=JSON.parse(JSON.stringify(fn(href(),q,label,40)));
+  assert.deepEqual(value,await f.run());assert.equal(value.status,'ready');assert.equal(value.initialResponseStatus,200);assert.equal(value.properties[0]!.amount,401);
+ }finally{f.close();}
+});
 test('one requested URL preserves every untouched encoded segment and changes only observed managed values',async()=>{
  const old={...q,checkIn:'2026-09-16',checkOut:'2026-09-17',adults:1},raw=href(old)+'&placeId=opaque%2b%2F%3d&unknown=a+b%20c&empty=&odd%2Ename=x%26y#discard';
  const actual=buildMarriottRequestedUrl(raw,label,q)!;assert.ok(matchesMarriottRequestedUrl(actual,label,q));assert.ok(actual.endsWith('&placeId=opaque%2b%2F%3d&unknown=a+b%20c&empty=&odd%2Ename=x%26y'));assert.doesNotMatch(actual,/#/);assert.equal(new URL(actual).searchParams.get('fromToDate_submit'),'11/26/2026');
