@@ -1,6 +1,6 @@
 import { MarriottTabAdapter } from './tab-adapter.js';
 import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type HotelTab } from '../../runtime.js';
-import { marriottRecoveryPage, marriottRecoveryShape, type MarriottRecoveryPageState } from './account-page.js';
+import { marriottRecoveryPage, type MarriottRecoveryPageState } from './account-page.js';
 import { clearRecoveryCredential, recoveryHumanTimeoutMs, validMarriottRecoveryOperation, validMarriottFormShape, type MarriottResponseReason, type MarriottRecoveryOperation, type HotelRecoveryResult, type HotelRecoveryProgress, type MarriottFormShape, type MarriottFormStage } from '../../recovery-protocol.js';
 const loginUrl = 'https://www.marriott.com/sign-in.mi', cleanupMs = 8000;
 // v7: the post-click window in which the pinned login document may read unknown.
@@ -78,7 +78,7 @@ export async function performMarriottRecovery(request: MarriottRecoveryOperation
     // a margin before the flow's own end; the page refuses to write or click after
     // it, and this side stops waiting shortly after it.
     const submissionMarginMs = 500;
-    const page = async (action: 'inspect' | 'fill-submit' | 'clear', pin: {
+    const page = async (action: 'inspect' | 'fill-submit', pin: {
         href: string;
         documentId: string;
     }, expiry?: number): Promise<MarriottRecoveryPageState> => {
@@ -100,7 +100,7 @@ export async function performMarriottRecovery(request: MarriottRecoveryOperation
         documentId: string;
     }): Promise<MarriottFormShape | undefined> => {
         check();
-        const rows = await bounded(api.scripting.executeScript({ target: { tabId: id!, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottRecoveryShape, args: [pin.href] }), 4000), row = rows.length === 1 ? rows[0] : undefined;
+        const rows = await bounded(api.scripting.executeScript({ target: { tabId: id!, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottRecoveryPage, args: [pin.href, 'shape'] }), 4000), row = rows.length === 1 ? rows[0] : undefined;
         return row?.documentId === pin.documentId && validMarriottFormShape(row.result) ? row.result : undefined;
     };
     // `response` is this observation loop, entered after the one credential click or

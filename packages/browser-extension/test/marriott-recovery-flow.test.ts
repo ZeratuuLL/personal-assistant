@@ -1,7 +1,7 @@
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {performMarriottRecovery,marriottResponseSettleMs,marriottDepartureSettleMs} from '../src/hotel/providers/marriott/recovery.js';
-import {marriottRecoveryPage,marriottRecoveryShape} from '../src/hotel/providers/marriott/account-page.js';
+import {marriottRecoveryPage} from '../src/hotel/providers/marriott/account-page.js';
 import {marriottResponseReasons,recoveryResultMatchesRequest,validHotelRecoveryResult,type MarriottFormShape,type MarriottRecoveryOperation} from '../src/hotel/recovery-protocol.js';
 import { type HotelBrowserApi, type HotelTab } from '../src/hotel/runtime.js';
 
@@ -33,7 +33,7 @@ function fixture(config:{inspect?:string;shape?:unknown;fill?:string;after?:Afte
    },query:async()=>[...owned.values()],remove:async(id:number)=>{calls.push('remove');times.remove=Date.now();times.removeGets=gets;owned.delete(id);}},
   scripting:{executeScript:async(options:any)=>{
    assert.equal(options.target.tabId,37);assert.equal(options.world,'ISOLATED');
-   if(options.func===marriottRecoveryShape){assert.deepEqual(options.args,[loginUrl]);calls.push('shape');return [{documentId:'login',result:config.shape??shape('submit-disabled')}];}
+   if(options.func===marriottRecoveryPage&&options.args[1]==='shape'){assert.deepEqual(options.args,[loginUrl,'shape']);calls.push('shape');return [{documentId:'login',result:config.shape??shape('submit-disabled')}];}
    if(options.func===marriottRecoveryPage){
     if(options.args[1]==='fill-submit'){
      assert.ok(config.fill,'fill is reached only when configured');calls.push('fill-submit');filled=true;armed=true;times.fill=Date.now();

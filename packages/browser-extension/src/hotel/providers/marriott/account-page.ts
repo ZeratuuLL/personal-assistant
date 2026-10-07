@@ -297,76 +297,6 @@ export async function marriottAccountPage(href: string, salt: string, budgetMs: 
 // `submit-unavailable`: both fields were filled but the site never enabled the
 // same button within the wait; nothing was clicked and the fields were cleared.
 export type MarriottRecoveryPageState = 'ready' | 'submitted' | 'submit-unavailable' | 'challenge' | 'credential-rejected' | 'access-denied' | 'unknown-page';
-// Read-only, credential-free shape of the pinned sign-in form, serialized alone.
-// Same checks in the same order as `inspect` below; the reason is the first one
-// that fails. Only counts, booleans and fixed reasons leave the page: never an
-// input value, label text, URL or attribute value. Nothing is written, focused,
-// clicked or dispatched.
-export function marriottRecoveryShape(href: string): MarriottFormShape {
-    const shape: MarriottFormShape = { reason: 'untrusted', forms: 'none', usernameText: 'none', usernameEmail: 'none', usernameOther: 'none', passwords: 'none', submits: 'none', signInSubmits: 'none', usernameDisabled: false, passwordDisabled: false, submitDisabled: false, actionSameOrigin: false, targetOwn: false };
-    const count = (value: number) => value === 0 ? 'none' as const : value === 1 ? 'one' as const : 'many' as const;
-    const visible = (element: Element) => element.isConnected && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
-    const normalize = (value: string) => (value ?? '').replace(/\s+/g, ' ').trim();
-    try {
-        const trusted = () => { try {
-            const url = new URL(href);
-            return window === window.top && location.href === href && url.origin === 'https://www.marriott.com' && url.pathname === '/sign-in.mi' && !url.username && !url.password && !url.search && !url.hash;
-        }
-        catch {
-            return false;
-        } };
-        if (!trusted())
-            return shape;
-        const notices = [...document.querySelectorAll('h1,h2,[role="alert"]')].filter(visible).map(element => normalize(element.textContent ?? ''));
-        if (notices.some(value => /^(?:Access Denied|Forbidden|Request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i.test(value) || /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are human)(?:[.!:]|$)/i.test(value) || /(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i.test(value)) ||
-            [...document.querySelectorAll('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]')].some(visible))
-            return { ...shape, reason: 'notice' };
-        const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && [...form.querySelectorAll('input[type="password"]')].some(visible));
-        shape.forms = count(forms.length);
-        if (forms.length !== 1)
-            return { ...shape, reason: forms.length === 0 ? 'forms-none' : 'forms-many' };
-        const form = forms[0]!, inputs = [...form.querySelectorAll<HTMLInputElement>('input')].filter(visible);
-        const texts = inputs.filter(input => input.matches('input[type="text"]')), emails = inputs.filter(input => input.type === 'email');
-        const others = inputs.filter(input => !input.matches('input[type="text"]') && !['email', 'password', 'hidden', 'submit', 'button', 'checkbox', 'radio', 'image', 'reset', 'file'].includes(input.type));
-        const passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible);
-        const submits = [...form.querySelectorAll<HTMLElement>('button[type="submit"],input[type="submit"]')].filter(visible);
-        const signIn = submits.filter(element => /^sign in$/i.test(normalize(element instanceof HTMLInputElement ? element.value : element.textContent ?? '')));
-        Object.assign(shape, { usernameText: count(texts.length), usernameEmail: count(emails.length), usernameOther: count(others.length), passwords: count(passwords.length), submits: count(submits.length), signInSubmits: count(signIn.length) });
-        const sameOrigin = (raw: string | null) => { try {
-            return new URL(raw || location.href, document.baseURI).origin === 'https://www.marriott.com';
-        }
-        catch {
-            return false;
-        } };
-        const ownTarget = (raw: string | null) => !raw || raw === '_self';
-        const username = texts.length === 1 ? texts[0]! : undefined, password = passwords.length === 1 ? passwords[0]! : undefined, button = signIn.length === 1 ? signIn[0]! : undefined;
-        shape.usernameDisabled = !!username && (username.disabled || username.readOnly || username.matches(':disabled'));
-        shape.passwordDisabled = !!password && (password.disabled || password.readOnly || password.matches(':disabled'));
-        shape.submitDisabled = !!button && button.matches(':disabled');
-        shape.actionSameOrigin = sameOrigin(form.getAttribute('action')) && (!button || sameOrigin(button.getAttribute('formaction') || form.getAttribute('action')));
-        shape.targetOwn = ownTarget(form.getAttribute('target')) && (!button || ownTarget(button.getAttribute('formtarget')));
-        if (!username)
-            return { ...shape, reason: 'username-count' };
-        if (!password)
-            return { ...shape, reason: 'password-count' };
-        if (!button)
-            return { ...shape, reason: 'submit-count' };
-        if (!username.isConnected || !password.isConnected || !button.isConnected || username.form !== form || password.form !== form || (button as HTMLButtonElement).form !== form)
-            return { ...shape, reason: 'detached' };
-        if (shape.usernameDisabled || shape.passwordDisabled)
-            return { ...shape, reason: 'field-disabled' };
-        if (shape.submitDisabled)
-            return { ...shape, reason: 'submit-disabled' };
-        if (!shape.actionSameOrigin)
-            return { ...shape, reason: 'action-foreign' };
-        if (!shape.targetOwn)
-            return { ...shape, reason: 'target-foreign' };
-        return { ...shape, reason: 'ready' };
-    }
-    catch {
-        return { ...shape, reason: 'read-failed' };
-    }
-}
 // Serialized into one pinned, owned Marriott sign-in document. Credential
 // values stay inside this invocation. Only fields this invocation wrote are
 // cleared on a non-submit path; inspect and refused fills leave the page's own
@@ -377,41 +307,98 @@ export function marriottRecoveryShape(href: string): MarriottFormShape {
 // `expiry` (fill-submit only) is the caller's absolute submission deadline in
 // epoch ms. It is checked before and after every write, on every poll and
 // immediately before the click, so a late-running script can never click.
-export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit' | 'clear', credential?: {
+export function marriottRecoveryPage(href: string, action: 'shape'): Promise<MarriottFormShape>;
+export function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit', credential?: { username: string; password: string }, expiry?: number): Promise<MarriottRecoveryPageState>;
+export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit' | 'shape', credential?: {
     username: string;
     password: string;
-}, expiry?: number): Promise<MarriottRecoveryPageState> {
+}, expiry?: number): Promise<MarriottRecoveryPageState | MarriottFormShape> {
     let submitted = false;
     const touched: HTMLInputElement[] = [], capturedDocument = document;
     const visible = (element: Element) => element.isConnected && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
     const trusted = () => { try {
         const url = new URL(href);
-        return document === capturedDocument && window === window.top && location.href === href && url.origin === 'https://www.marriott.com' && url.pathname === '/sign-in.mi' && !url.username && !url.password && !url.search && !url.hash;
+        return (action === 'shape' || document === capturedDocument) && window === window.top && location.href === href && url.origin === 'https://www.marriott.com' && url.pathname === '/sign-in.mi' && !url.username && !url.password && !url.search && !url.hash;
     }
     catch {
         return false;
     } };
+    const normalize = (value: string) => (value ?? '').replace(/\s+/g, ' ').trim();
+    const visibleForms = () => [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && [...form.querySelectorAll('input[type="password"]')].some(visible));
+    const notices = () => [...document.querySelectorAll('h1,h2,[role="alert"]')].filter(visible).map(element => normalize(element.textContent ?? ''));
+    // Shape is a second, read-only observation with its distinct diagnostic policy.
+    // It deliberately differs from action readiness for disabled submits and targets.
+    if (action === 'shape') {
+        const shape: MarriottFormShape = { reason: 'untrusted', forms: 'none', usernameText: 'none', usernameEmail: 'none', usernameOther: 'none', passwords: 'none', submits: 'none', signInSubmits: 'none', usernameDisabled: false, passwordDisabled: false, submitDisabled: false, actionSameOrigin: false, targetOwn: false };
+        const count = (value: number) => value === 0 ? 'none' as const : value === 1 ? 'one' as const : 'many' as const;
+        try {
+            if (!trusted())
+                return shape;
+            const messages = notices();
+            if (messages.some(value => /^(?:Access Denied|Forbidden|Request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i.test(value) || /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are human)(?:[.!:]|$)/i.test(value) || /(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i.test(value)) ||
+                [...document.querySelectorAll('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]')].some(visible))
+                return { ...shape, reason: 'notice' };
+            const forms = visibleForms();
+            shape.forms = count(forms.length);
+            if (forms.length !== 1)
+                return { ...shape, reason: forms.length === 0 ? 'forms-none' : 'forms-many' };
+            const form = forms[0]!, inputs = [...form.querySelectorAll<HTMLInputElement>('input')].filter(visible);
+            const texts = inputs.filter(input => input.matches('input[type="text"]')), emails = inputs.filter(input => input.type === 'email');
+            const others = inputs.filter(input => !input.matches('input[type="text"]') && !['email', 'password', 'hidden', 'submit', 'button', 'checkbox', 'radio', 'image', 'reset', 'file'].includes(input.type));
+            const passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible);
+            const submits = [...form.querySelectorAll<HTMLElement>('button[type="submit"],input[type="submit"]')].filter(visible);
+            const signIn = submits.filter(element => /^sign in$/i.test(normalize(element instanceof HTMLInputElement ? element.value : element.textContent ?? '')));
+            Object.assign(shape, { usernameText: count(texts.length), usernameEmail: count(emails.length), usernameOther: count(others.length), passwords: count(passwords.length), submits: count(submits.length), signInSubmits: count(signIn.length) });
+            const sameOrigin = (raw: string | null) => { try {
+                return new URL(raw || location.href, document.baseURI).origin === 'https://www.marriott.com';
+            }
+            catch {
+                return false;
+            } };
+            const ownTarget = (raw: string | null) => !raw || raw === '_self';
+            const username = texts.length === 1 ? texts[0]! : undefined, password = passwords.length === 1 ? passwords[0]! : undefined, button = signIn.length === 1 ? signIn[0]! : undefined;
+            shape.usernameDisabled = !!username && (username.disabled || username.readOnly || username.matches(':disabled'));
+            shape.passwordDisabled = !!password && (password.disabled || password.readOnly || password.matches(':disabled'));
+            shape.submitDisabled = !!button && button.matches(':disabled');
+            shape.actionSameOrigin = sameOrigin(form.getAttribute('action')) && (!button || sameOrigin(button.getAttribute('formaction') || form.getAttribute('action')));
+            shape.targetOwn = ownTarget(form.getAttribute('target')) && (!button || ownTarget(button.getAttribute('formtarget')));
+            if (!username)
+                return { ...shape, reason: 'username-count' };
+            if (!password)
+                return { ...shape, reason: 'password-count' };
+            if (!button)
+                return { ...shape, reason: 'submit-count' };
+            if (!username.isConnected || !password.isConnected || !button.isConnected || username.form !== form || password.form !== form || (button as HTMLButtonElement).form !== form)
+                return { ...shape, reason: 'detached' };
+            if (shape.usernameDisabled || shape.passwordDisabled)
+                return { ...shape, reason: 'field-disabled' };
+            if (shape.submitDisabled)
+                return { ...shape, reason: 'submit-disabled' };
+            if (!shape.actionSameOrigin)
+                return { ...shape, reason: 'action-foreign' };
+            if (!shape.targetOwn)
+                return { ...shape, reason: 'target-foreign' };
+            return { ...shape, reason: 'ready' };
+        }
+        catch {
+            return { ...shape, reason: 'read-failed' };
+        }
+    }
     const set = (input: HTMLInputElement, value: string) => { const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set; if (!setter)
         throw Error(); Reflect.apply(setter, input, [value]); input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); };
     const pageState = (): 'challenge' | 'credential-rejected' | 'access-denied' | null => {
-        const normalize = (value: string) => (value ?? '').replace(/\s+/g, ' ').trim(), notices = [...document.querySelectorAll('h1,h2,[role="alert"]')].filter(visible).map(element => normalize(element.textContent ?? ''));
-        if (notices.some(value => /^(?:Access Denied|Forbidden|Request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i.test(value)))
+        const messages = notices();
+        if (messages.some(value => /^(?:Access Denied|Forbidden|Request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i.test(value)))
             return 'access-denied';
-        if ([...document.querySelectorAll('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]')].some(visible) || notices.some(value => /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are human)(?:[.!:]|$)/i.test(value)))
+        if ([...document.querySelectorAll('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]')].some(visible) || messages.some(value => /^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are human)(?:[.!:]|$)/i.test(value)))
             return 'challenge';
-        if (notices.some(value => /(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i.test(value)))
+        if (messages.some(value => /(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i.test(value)))
             return 'credential-rejected';
         return null;
     };
     try {
         if (!trusted())
             return 'unknown-page';
-        if (action === 'clear') {
-            for (const input of document.querySelectorAll<HTMLInputElement>('input[type="password"]'))
-                if (visible(input) && !input.disabled && !input.readOnly)
-                    set(input, '');
-            return 'ready';
-        }
         const state = pageState();
         if (state)
             return state;
@@ -424,7 +411,7 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
         // Resolved from scratch each time: exactly one visible password form with one
         // visible text username, one password and one exact "Sign In" submit.
         const resolve = (): Controls | null => {
-            const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && [...form.querySelectorAll('input[type="password"]')].some(visible));
+            const forms = visibleForms();
             if (forms.length !== 1)
                 return null;
             const form = forms[0]!, texts = [...form.querySelectorAll<HTMLInputElement>('input[type="text"]')].filter(visible), passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible), buttons = [...form.querySelectorAll<HTMLElement>('button[type="submit"],input[type="submit"]')].filter(element => visible(element) && /^sign in$/i.test((element instanceof HTMLInputElement ? element.value : element.textContent ?? '').replace(/\s+/g, ' ').trim()));
