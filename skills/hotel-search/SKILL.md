@@ -127,13 +127,20 @@ in chat or pass them as shell arguments.
 - `IHG_ORDINARY_ROUTE_REQUIRED` or `MARRIOTT_PUBLIC_ROUTE_REQUIRED`: select the
   existing installation once with
   `npm run hotel -- browser setup --source SOURCE --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE`.
-  This reuses the Chrome installation, not the Hilton account.
+  This records a route to the Chrome installation, not the Hilton account. It
+  neither updates the extension nor verifies the selected provider account.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
-  the extension. `HOTEL_BROWSER_UPDATE_REQUIRED`: reload the extension.
+  the extension. `HOTEL_BROWSER_UPDATE_REQUIRED`: run Hilton `browser setup`
+  for the installed transport profile to update its files, then click Reload on
+  the existing Hotels extension in Chrome (Retry if it has a load error). Keep
+  its installation identity; do not Remove it.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
-- `CREDENTIAL_WORKER_UPDATE_REQUIRED`, missing accessor or a worker/accessor update
-  error: run `npm run setup:credentials`. This is not a request for new credentials.
+- `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
+  `npm run setup:credentials`. Routine setup updates the worker and preserves an
+  existing native accessor. It does not reload Chrome, attach an account or enroll
+  new credentials. `KEYCHAIN_ACCESSOR_UPDATE_REQUIRED` requires deliberate native
+  upgrade maintenance; see [accessor packaging](../../packages/credential-accessor/README.md#packaging).
 - `auth status` reports credential enrollment; `auth enroll` changes it only when
   the user asks; `auth migrate` moves legacy records into the shared credential
   service.
@@ -163,7 +170,7 @@ the original request. A login on its own is not a price result.
   `SESSION_UNKNOWN` mean an unexpected page or response. None of these justifies
   another login, a password attempt or a mode switch.
 - Never repeat a password submission whose effect is unknown. The tool suppresses
-  it until `auth reauthorize`.
+  it until verified resolution or explicit `auth reauthorize`.
 - Do not switch browser modes after a refusal, launch a managed browser, copy
   cookies or browser profiles, change fingerprints or attempt verification
   bypasses.

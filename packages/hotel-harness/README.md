@@ -87,10 +87,12 @@ fall back to the home form only for the recognized static-shell condition.
 Ordinary searches return compact failures and verified price evidence. They do
 not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
-Hotels 0.3.0 uses shared hotel protocol 18 and Marriott price operation 35. The
-flight manifest and protocol are independent. Building produces local artifacts;
-updating an installed extension is a separate setup action that preserves its
-connection and extension ID.
+The flight manifest and protocol are independent. Building produces checkout-local
+artifacts. `hotel browser setup --source hilton --profile NAME` builds and updates
+the installed Hotels folder, preserving its connection and extension ID. Chrome
+Reload (or Retry after a load error) activates those files; account verification
+is a separate operation. IHG and Marriott setup only configure routes to that
+installation, so they do not update its files or loaded code.
 
 Price failures retain stage/reason and bounded evidence. Readiness `waitMs` is
 authorization evidence for the short static-shell window, not disposable telemetry;
@@ -113,11 +115,11 @@ compatibility constraint, not an instruction to use the Hilton account at other
 providers. Moving the connection to a provider-neutral location requires a tested
 migration; never silently rewrite or choose between conflicting bindings.
 
-Use the documented `hotel browser setup`, `auth attach`, `auth check`, and
-credential enrollment commands in the skill. Each provider owns its login entry
-and identity checks. Saved sessions are tried first, credentials second, and
-human interaction last. Only explicit reauthorization may clear a suppressed
-uncertain credential attempt.
+Use the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands)
+for setup, account verification and credential enrollment commands. Each provider
+owns its login entry and identity checks. Saved sessions are tried first,
+credentials second, and human interaction last. A suppressed uncertain credential
+attempt requires verified resolution or explicit reauthorization.
 
 ## Maintained boundaries
 

@@ -68,7 +68,7 @@ export async function setupMarriottPublicRoute(profile: string, transportSource:
         await sessions.locked('marriott', profile, async (directory) => {
             marriottState.writeMarriottRoute(directory, { version: 1, source: 'marriott', profile, transport: { source: 'hilton', profile: transportProfile } });
         });
-        return `Marriott ${profile} uses the existing ordinary Chrome installation ${transportSource}/${transportProfile}. Allow the Hotels extension access to www.marriott.com and keep that Chrome profile running. Public search is ready. To bind the intended signed-in account, run hotel auth attach --source marriott --profile ${profile}.`;
+        return `Marriott ${profile} uses the existing ordinary Chrome installation ${transportSource}/${transportProfile}. Allow the Hotels extension access to www.marriott.com and keep that Chrome profile running. Route configured; extension code and account verification are unchanged. Searches verify the selected Marriott account. To bind the intended signed-in account, run hotel auth attach --source marriott --profile ${profile}.`;
     }
     catch (e) {
         throw hotelBrowserError(e);

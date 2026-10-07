@@ -36,7 +36,36 @@ does not enable an unsupported provider.
 
 Each command prints one allowlisted final status. `recover` may first print the
 constant progress token `verification-ready`. Exit code 0 is reserved for
-`enrolled` and `authenticated`.
+`enrolled` and `authenticated`. These are native accessor exit codes; callers
+such as the hotel CLI translate statuses into their own command results.
+
+| Status | Exit code |
+| --- | --- |
+| `enrolled`, `authenticated` | 0 |
+| `failed` | 1 |
+| `invalid-input` | 2 |
+| `not-enrolled` | 3 |
+| `vault-locked` | 4 |
+| `access-denied` | 5 |
+| `unsupported` | 6 |
+| `profile-busy` | 7 |
+| `verification-required` | 8 |
+| `credential-rejected` | 9 |
+| `unknown-page` | 10 |
+| `network-error` | 11 |
+| `accessor-invalid` | 12 |
+| `cancelled` | 13 |
+| `migration-required` | 14 |
+| `migration-incomplete` | 15 |
+| `interaction-required` | 16 |
+| `conflict` | 17 |
+| `cleanup-pending` | 18 |
+| `invalid-payload` | 19 |
+| `accessor-update-required` | 20 |
+| `authorization-incomplete` | 21 |
+
+Plain `status` reads attributes only. `status --verify-access` reads and validates
+the credential, then discards it without returning its contents.
 
 Ordinary `status`, `recover`, and verification reads disable Keychain UI. They
 never create an unexpected macOS prompt. `enroll` is the explicit credential
@@ -83,11 +112,6 @@ The operation is safe to retry.
 | `invalid-payload` | A stored record is not a valid bounded credential payload |
 | `authorization-incomplete` | A fresh accessor process could not read the new record |
 
-Other statuses retain the existing meanings: `not-enrolled`, `vault-locked`,
-`access-denied`, `unsupported`, `profile-busy`, `verification-required`,
-`credential-rejected`, `unknown-page`, `network-error`, `accessor-invalid`,
-`cancelled`, and `failed`.
-
 ## Packaging
 
 The native accessor remains unchanged during routine worker updates so its
@@ -105,7 +129,9 @@ and sealed resources before any credential recovery.
 ```
 
 Run `npm run setup:credentials` for device setup. It builds the worker, runs the
-real dummy-item Keychain acceptance test, and installs the signed bundles.
+real dummy-item Keychain acceptance test, and initially installs both signed
+bundles. Routine installation updates only the worker, preserving the existing
+native accessor bytes and Keychain identity.
 Account enrollment and provider login remain separate explicit operations.
 
 Lower-level development commands:
@@ -119,6 +145,10 @@ packages/credential-accessor/scripts/build-install.sh \
 
 packages/credential-accessor/scripts/run-native-tests.sh
 ```
+
+A deliberate native upgrade adds `--upgrade-accessor` to the signed `--install`
+command above. It replaces the accessor and may require fresh macOS authorization;
+use it only when a native update is required, not for routine worker changes.
 
 The acceptance script uses a unique `personal-assistant.acceptance.TOKEN` item
 plus unique disposable records shaped like the legacy and shared namespaces. It
