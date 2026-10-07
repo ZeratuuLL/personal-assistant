@@ -7,7 +7,8 @@ import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-export class CredentialClientError extends Error { constructor(readonly code:'INVALID_INPUT'|'KEYCHAIN_SETUP_REQUIRED'|'KEYCHAIN_ACCESSOR_UPDATE_REQUIRED'|'KEYCHAIN_WORKER_UPDATE_REQUIRED'|'KEYCHAIN_ACCESS_DENIED'|'UNEXPECTED_RESPONSE'){super(code);} }
+type WorkerInstallReason='missing-capability'|'ihg-account-stale'|'untrusted-manifest';
+export class CredentialClientError extends Error { constructor(readonly code:'INVALID_INPUT'|'KEYCHAIN_SETUP_REQUIRED'|'KEYCHAIN_ACCESSOR_UPDATE_REQUIRED'|'KEYCHAIN_WORKER_UPDATE_REQUIRED'|'KEYCHAIN_ACCESS_DENIED'|'UNEXPECTED_RESPONSE',readonly workerInstallReason?:WorkerInstallReason){super(code);} }
 
 export const accessorBundle = path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantKeychainAccessor.app');
 export const accessorExecutable = path.join(accessorBundle,'Contents','MacOS','PersonalAssistantKeychainAccessor');
@@ -70,25 +71,32 @@ function validateAccessorInstall(options:AccessorInvocationOptions):void{
   const plist=fs.readFileSync(path.join(accessorBundle,'Contents','Info.plist'),'utf8');
   if(!accessorPlistSupported(plist,options))throw new CredentialClientError('KEYCHAIN_ACCESSOR_UPDATE_REQUIRED');
 }
+function workerInstallReason(source:string,options:AccessorInvocationOptions):WorkerInstallReason|undefined {
+  const manifestFile=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
+  try {
+    const stat=fs.lstatSync(manifestFile);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return 'missing-capability';
+    const manifest=JSON.parse(fs.readFileSync(manifestFile,'utf8'));
+    const supported=manifest.hotelProtocol===hotelProtocolVersion&&Array.isArray(manifest.recovery)&&manifest.recovery.includes(source)&&
+      (source==='hilton'?manifest.hotelHiltonRecovery==='ordinary-extension-v14':source==='ihg'?manifest.hotelIhgRecovery==='ordinary-extension-v2':source==='hyatt'?hyattWorkerCurrent(manifest)&&(options.hyattAccount==='bootstrap'?manifest.hotelHyattRecovery===hyattBootstrapWorker:hyattBoundWorkers.has(manifest.hotelHyattRecovery)):manifest.hotelMarriottRecovery==='ordinary-extension-v6');
+    if(!supported)return 'missing-capability';
+    if(source==='ihg'&&manifest.hotelIhgAccount!==ihgWorkerExtensionMarker)return 'ihg-account-stale';
+    if(stat.uid!==process.getuid?.())return 'untrusted-manifest';
+    return undefined;
+  }catch{return 'missing-capability';}
+}
 export async function callCredentialAccessor(operation:AccessorOperation, source:string, profile:string, directory:string, onVerification?:()=>void, onEvidence?:(events:RecoveryEvent[])=>void, options:AccessorInvocationOptions={}):Promise<AccessorResult> {
   if(!/^[a-z0-9_-]{1,32}$/.test(source)||!/^[a-z0-9_-]{1,32}$/.test(profile))throw new CredentialClientError('INVALID_INPUT');
+  const hotelRecovery=operation==='recover'&&(source==='hilton'||source==='ihg'||source==='marriott');
+  const installReason=hotelRecovery?workerInstallReason(source,options):undefined;
+  // The former hotel preflight preceded option validation. Owner rejection was
+  // client-owned and followed it; retain that precedence with one manifest read.
+  if(installReason&&installReason!=='untrusted-manifest')throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED',installReason);
   const args=accessorArguments(operation,source,profile,options);
   const expected=path.join(os.homedir(),'Library','Application Support','Personal Assistant','browser-profiles',source,profile);
   if(directory!==expected)throw new CredentialClientError('INVALID_INPUT');
-  // Refuse before spawning any missing or stale ordinary-browser recovery worker.
-  if(operation==='recover'&&(source==='hilton'||source==='ihg'||source==='hyatt'||source==='marriott')){
-    const manifestFile=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
-    let supported=false;
-    try{
-      const stat=fs.lstatSync(manifestFile);
-      if(stat.isFile()&&!stat.isSymbolicLink()&&stat.uid===process.getuid?.()&&stat.size<=4096){
-        const manifest=JSON.parse(fs.readFileSync(manifestFile,'utf8'));
-        supported=manifest.hotelProtocol===hotelProtocolVersion&&Array.isArray(manifest.recovery)&&manifest.recovery.includes(source)&&
-          (source==='hilton'?manifest.hotelHiltonRecovery==='ordinary-extension-v14':source==='ihg'?manifest.hotelIhgRecovery==='ordinary-extension-v2'&&manifest.hotelIhgAccount===ihgWorkerExtensionMarker:source==='hyatt'?hyattWorkerCurrent(manifest)&&(options.hyattAccount==='bootstrap'?manifest.hotelHyattRecovery===hyattBootstrapWorker:hyattBoundWorkers.has(manifest.hotelHyattRecovery)):manifest.hotelMarriottRecovery==='ordinary-extension-v6');
-      }
-    }catch{ /* Missing or stale workers must never reach the native accessor. */ }
-    if(!supported)throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED');
-  }
+  if(installReason)throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED',installReason);
+  if(operation==='recover'&&source==='hyatt'&&workerInstallReason(source,options))throw new CredentialClientError('KEYCHAIN_WORKER_UPDATE_REQUIRED');
   validateAccessorInstall(options);
   return new Promise((resolve,reject)=>{
     const startedAfter=Date.now();

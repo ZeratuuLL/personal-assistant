@@ -82,41 +82,6 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-test('old Hilton worker capability blocks the actual credential client before helper invocation',async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'hilton-capability-routing-'));
- try{
-  const outfile=path.join(root,'credentials.mjs'),entry=path.resolve('packages/hotel-harness/src/credentials.ts');
-  const manifest=path.join(root,'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
-  fs.mkdirSync(path.dirname(manifest),{recursive:true});fs.writeFileSync(manifest,JSON.stringify({recovery:['ihg','hilton']}));
-  await build({stdin:{contents:`import {hotelCredentials} from ${JSON.stringify(entry)};
-   try{console.log(await hotelCredentials(process.argv[2],process.argv[3],'synthetic'));}catch(error){console.log(error.code);process.exitCode=1;}`,
-   resolveDir:path.resolve('.'),loader:'ts'},outfile,bundle:true,platform:'node',format:'esm',logLevel:'silent',plugins:[{name:'synthetic-helper',setup(b){
-    b.onLoad({filter:/hotel-harness\/src\/credentials\.ts$/},()=>({contents:fs.readFileSync(entry,'utf8').replace('os.userInfo().homedir',JSON.stringify(root)),resolveDir:path.dirname(entry),loader:'ts'}));
-    b.onResolve({filter:/(?:\/session|credential-client\/src\/client)\.js$/},args=>({path:args.path,namespace:'fixture'}));
-    b.onLoad({filter:/.*/,namespace:'fixture'},args=>({contents:args.path.endsWith('/session.js')?
-     `export function validate(){} export class Sessions {ensure(){return ${JSON.stringify(root)};}}`:
-     `export class CredentialClientError extends Error {} export async function callCredentialAccessor(operation){console.log('SYNTHETIC_HELPER_CALLED');return operation==='recover'?'authenticated':'enrolled';}`,
-     loader:'js'}));
-   }}]});
-  const invoke=(operation:string,source='hilton')=>{
-   const child=spawnSync(process.execPath,[outfile,operation,source],{encoding:'utf8',timeout:10000});assert.equal(child.error,undefined);assert.equal(child.stderr,'');return child;
-  };
-  const old=invoke('recover');assert.equal(old.status,1);assert.equal(old.stdout,'CREDENTIAL_WORKER_UPDATE_REQUIRED\n');
-  for(const operation of ['status','enroll','migrate']){const child=invoke(operation);assert.equal(child.status,0);assert.equal(child.stdout,'SYNTHETIC_HELPER_CALLED\nenrolled\n');}
-  assert.equal(invoke('recover','ihg').stdout,'CREDENTIAL_RECOVERY_UNAVAILABLE\n');
-  assert.equal(invoke('recover','marriott').stdout,'CREDENTIAL_RECOVERY_UNAVAILABLE\n');
-  fs.writeFileSync(manifest,JSON.stringify({recovery:['hilton'],hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery:'ordinary-extension-v1'}));
-  assert.equal(invoke('recover').stdout,'CREDENTIAL_WORKER_UPDATE_REQUIRED\n');
-  fs.writeFileSync(manifest,JSON.stringify({recovery:['ihg','hilton'],hotelProtocol:hotelProtocolVersion-1,hotelHiltonRecovery:'ordinary-extension-v14'}));
-  assert.equal(invoke('recover').stdout,'CREDENTIAL_WORKER_UPDATE_REQUIRED\n');
-  // v13 predates the required Hilton success evidence.
-  fs.writeFileSync(manifest,JSON.stringify({recovery:['ihg','hilton'],hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery:'ordinary-extension-v13'}));
-  assert.equal(invoke('recover').stdout,'CREDENTIAL_WORKER_UPDATE_REQUIRED\n');
-  fs.writeFileSync(manifest,JSON.stringify({recovery:['ihg','hilton'],hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery:'ordinary-extension-v14'}));
-  const updated=invoke('recover');assert.equal(updated.status,0);assert.equal(updated.stdout,'SYNTHETIC_HELPER_CALLED\nauthenticated\n');
- }finally{fs.rmSync(root,{recursive:true,force:true});}
-});
-
 test('shared credential client rejects stale Hilton capability before reading or spawning the helper',async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hilton-direct-client-'));
  try{

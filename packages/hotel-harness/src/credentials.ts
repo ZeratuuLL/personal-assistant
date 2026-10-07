@@ -1,14 +1,8 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import {callCredentialAccessor,CredentialClientError,type AccessorInvocationOptions,type AccessorOperation,type AccessorResult} from '../../credential-client/src/client.js';
 import {Sessions,validate} from './session.js';
 import {isHotelSource, type HotelSource} from './sources.js';
 import {HotelError} from './errors.js';
 import type {RecoveryEvent} from '../../credential-worker/src/outcome.js';
-import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
-
-import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
 
 export type CredentialStoreUnavailableReason='not-enrolled'|'vault-locked'|'access-denied';
 // Only a parsed native-helper result may construct this marker. Public error
@@ -34,40 +28,11 @@ export function helperFailure(result:AccessorResult):never{
   } as const;
   throw new HotelError(code[result as keyof typeof code]??'UNEXPECTED_RESPONSE');
 }
-// `stale`: a Hyatt- or IHG-capable worker built for older extension protocol
-// versions (missing or different `hotelHyattExtension` / `hotelIhgAccount`); it
-// needs a worker update before any Keychain read.
-function hotelRecoveryInstall(source:HotelSource,manifestFile?:string):'installed'|'stale'|'missing'{
-  const file=manifestFile??path.join(os.userInfo().homedir,'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
-  try{const stat=fs.lstatSync(file);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>4096)return 'missing';
-    const manifest=JSON.parse(fs.readFileSync(file,'utf8'));const supported=manifest.hotelProtocol===hotelProtocolVersion&&Array.isArray(manifest.recovery)&&manifest.recovery.includes(source)&&
-      (source!=='hilton'||manifest.hotelHiltonRecovery==='ordinary-extension-v14')&&
-      (source!=='ihg'||manifest.hotelIhgRecovery==='ordinary-extension-v2')&&
-      (source!=='marriott'||manifest.hotelMarriottRecovery==='ordinary-extension-v6');
-    if(!supported)return 'missing';
-    return source==='ihg'&&manifest.hotelIhgAccount!==ihgWorkerExtensionMarker?'stale':'installed';
-  }catch{return 'missing';}
-}
-export function hotelRecoveryInstalled(source:HotelSource,manifestFile?:string):boolean{
-  return hotelRecoveryInstall(source,manifestFile)==='installed';
-}
-export function assertHotelRecoveryInstalled(source:HotelSource,manifestFile?:string):void{
-  const state=hotelRecoveryInstall(source,manifestFile);if(state==='installed')return;
-  if(state==='stale')throw new HotelError('IHG_WORKER_UPDATE_REQUIRED');
-  throw new HotelError(source==='hilton'?'CREDENTIAL_WORKER_UPDATE_REQUIRED':'CREDENTIAL_RECOVERY_UNAVAILABLE');
-}
-export function hotelCredentials(operation:AccessorOperation,source:HotelSource,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void,options?:AccessorInvocationOptions):Promise<AccessorResult>;
-export function hotelCredentials(operation:AccessorOperation,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void):Promise<AccessorResult>;
-export async function hotelCredentials(operation:AccessorOperation,sourceOrProfile:string,profileOrVerification?:string|(()=>void),verificationOrEvidence?:(()=>void)|((events:RecoveryEvent[])=>void),evidence?:(events:RecoveryEvent[])=>void,options:AccessorInvocationOptions={}):Promise<AccessorResult>{
-  const explicit=typeof profileOrVerification==='string';
-  const source=explicit?sourceOrProfile:'ihg', profile=explicit?profileOrVerification:sourceOrProfile;
+export async function hotelCredentials(operation:AccessorOperation,source:HotelSource,profile:string,onVerification?:()=>void,onEvidence?:(events:RecoveryEvent[])=>void,options:AccessorInvocationOptions={}):Promise<AccessorResult>{
   if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
   validate(source,profile);
   if(options.hyattAccount!==undefined)throw new HotelError('INVALID_INPUT');
-  const onVerification=(explicit?verificationOrEvidence:profileOrVerification) as (()=>void)|undefined;
-  const onEvidence=(explicit?evidence:verificationOrEvidence) as ((events:RecoveryEvent[])=>void)|undefined;
   const directory=new Sessions().ensure(source,profile);
-  if(operation==='recover')assertHotelRecoveryInstalled(source);
   try{
     const result=await callCredentialAccessor(operation,source,profile,directory,onVerification,onEvidence,options);
     if(operation==='migrate'){
@@ -79,6 +44,7 @@ export async function hotelCredentials(operation:AccessorOperation,sourceOrProfi
     if((operation==='recover'||operation==='status'&&(source==='marriott'))&&(source==='hilton'||source==='marriott'||source==='ihg')&&(result==='not-enrolled'||result==='vault-locked'||result==='access-denied'))throw new CredentialStoreUnavailable(result);
     return helperFailure(result);
   }catch(error){
+    if(error instanceof CredentialClientError&&error.workerInstallReason==='missing-capability')throw new HotelError(source==='hilton'?'CREDENTIAL_WORKER_UPDATE_REQUIRED':'CREDENTIAL_RECOVERY_UNAVAILABLE');
     if(error instanceof CredentialClientError)throw new HotelError(error.code==='KEYCHAIN_WORKER_UPDATE_REQUIRED'?(source==='ihg'?'IHG_WORKER_UPDATE_REQUIRED':'CREDENTIAL_WORKER_UPDATE_REQUIRED'):error.code==='KEYCHAIN_SETUP_REQUIRED'?'CREDENTIAL_SETUP_REQUIRED':error.code==='KEYCHAIN_ACCESS_DENIED'?'CREDENTIAL_ACCESS_DENIED':error.code);
     throw error;
   }

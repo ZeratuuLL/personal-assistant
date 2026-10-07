@@ -65,11 +65,19 @@ export function marriottRecoverySuccessMessage(events:readonly RecoveryEvent[]):
  return 'Marriott account access restored; the login method was not verified.';
 }
 
-export interface HotelRecoveryOptions {}
-export async function recoverHotel(source:HotelSource,profile:string,options?:HotelRecoveryOptions):Promise<void>;
-export async function recoverHotel(profile:string):Promise<void>;
-export async function recoverHotel(sourceOrProfile:string,selectedProfile?:string,options:HotelRecoveryOptions={}):Promise<void>{
- const source=selectedProfile===undefined?'ihg':sourceOrProfile,profile=selectedProfile??sourceOrProfile;
+function interpretHotelRecoveryEvents(source:HotelSource,events:readonly RecoveryEvent[]):HotelError['code']|undefined {
+ if(events.includes('hotel-cleanup-failed'))return 'HOTEL_CLEANUP_FAILED';
+ if(events.includes('hotel-budget-insufficient'))return 'RECOVERY_BUDGET_INSUFFICIENT';
+ if(events.includes('extension-reload-required'))return 'HOTEL_BROWSER_UPDATE_REQUIRED';
+ if(events.includes('extension-browser-required')||events.includes('extension-connection-required'))return 'HOTEL_BROWSER_CONNECTION_REQUIRED';
+ if(events.includes('extension-permission-required'))return 'HOTEL_BROWSER_PERMISSION_REQUIRED';
+ if(events.includes('extension-busy'))return 'PROFILE_BUSY';
+ if(events.includes('extension-cancelled'))return 'LOGIN_CANCELLED';
+ if(source==='hilton'?hasHiltonSuppressionEvidence(events):events.includes('password-effect-unknown'))return 'CREDENTIAL_RECOVERY_SUPPRESSED';
+ return undefined;
+}
+
+export async function recoverHotel(source:HotelSource,profile:string):Promise<void>{
  if(!isHotelSource(source))throw new HotelError('INVALID_INPUT');
  validate(source,profile);
 
@@ -90,39 +98,9 @@ export async function recoverHotel(sourceOrProfile:string,selectedProfile?:strin
  let mismatch=false,formMissing=false,accessDenied=false,receipt:readonly RecoveryEvent[]=[],extensionFailure:HotelError['code']|undefined,recoveryStep:string|undefined;
  try{await hotelCredentials('recover',source,profile,()=>console.error(`${hotelSourceCatalog[source].label} requires human verification in its login page.`),events=>{
   mismatch=events.includes('account-mismatch');accessDenied=events.includes('hotel-access-denied');formMissing=events.some(event=>event==='hotel-form-unrecognized'||String(event)===`${source}-form-unrecognized`)&&!events.includes('password-form-action');
-  if(source==='hilton'){
-   recoveryStep=hotelRecoveryStep(source,events);receipt=events;
-   if(events.includes('hotel-cleanup-failed'))extensionFailure='HOTEL_CLEANUP_FAILED';
-   else if(events.includes('hotel-budget-insufficient'))extensionFailure='RECOVERY_BUDGET_INSUFFICIENT';
-   else if(events.includes('extension-reload-required'))extensionFailure='HOTEL_BROWSER_UPDATE_REQUIRED';
-   else if(events.includes('extension-browser-required')||events.includes('extension-connection-required'))extensionFailure='HOTEL_BROWSER_CONNECTION_REQUIRED';
-   else if(events.includes('extension-permission-required'))extensionFailure='HOTEL_BROWSER_PERMISSION_REQUIRED';
-   else if(events.includes('extension-busy'))extensionFailure='PROFILE_BUSY';
-   else if(events.includes('extension-cancelled'))extensionFailure='LOGIN_CANCELLED';
-   else if(hasHiltonSuppressionEvidence(events))extensionFailure='CREDENTIAL_RECOVERY_SUPPRESSED';
-  }else if(source==='ihg'){
-   receipt=events;
-   recoveryStep=hotelRecoveryStep(source,events);
-   if(events.includes('hotel-cleanup-failed'))extensionFailure='HOTEL_CLEANUP_FAILED';
-   else if(events.includes('hotel-budget-insufficient'))extensionFailure='RECOVERY_BUDGET_INSUFFICIENT';
-   else if(events.includes('extension-reload-required'))extensionFailure='HOTEL_BROWSER_UPDATE_REQUIRED';
-   else if(events.includes('extension-browser-required')||events.includes('extension-connection-required'))extensionFailure='HOTEL_BROWSER_CONNECTION_REQUIRED';
-   else if(events.includes('extension-permission-required'))extensionFailure='HOTEL_BROWSER_PERMISSION_REQUIRED';
-   else if(events.includes('extension-busy'))extensionFailure='PROFILE_BUSY';
-   else if(events.includes('extension-cancelled'))extensionFailure='LOGIN_CANCELLED';
-   else if(events.includes('password-effect-unknown'))extensionFailure='CREDENTIAL_RECOVERY_SUPPRESSED';
-  }else if(source==='marriott'){
-   if(source==='marriott')receipt=events;
-   recoveryStep=hotelRecoveryStep(source,events);
-   if(events.includes('hotel-cleanup-failed'))extensionFailure='HOTEL_CLEANUP_FAILED';
-   else if(events.includes('hotel-budget-insufficient'))extensionFailure='RECOVERY_BUDGET_INSUFFICIENT';
-   else if(events.includes('extension-reload-required'))extensionFailure='HOTEL_BROWSER_UPDATE_REQUIRED';
-   else if(events.includes('extension-browser-required')||events.includes('extension-connection-required'))extensionFailure='HOTEL_BROWSER_CONNECTION_REQUIRED';
-   else if(events.includes('extension-permission-required'))extensionFailure='HOTEL_BROWSER_PERMISSION_REQUIRED';
-   else if(events.includes('extension-busy'))extensionFailure='PROFILE_BUSY';
-   else if(events.includes('extension-cancelled'))extensionFailure='LOGIN_CANCELLED';
-   else if(events.includes('password-effect-unknown'))extensionFailure='CREDENTIAL_RECOVERY_SUPPRESSED';
-  }
+  receipt=events;
+  recoveryStep=hotelRecoveryStep(source,events);
+  extensionFailure=interpretHotelRecoveryEvents(source,events);
  },undefined);
   if(source==='ihg'){const message=ihgRecoverySuccessMessage(receipt);if(message)console.error(message);}
   if(source==='hilton'){const message=hiltonRecoverySuccessMessage(receipt);if(message)console.error(message);}

@@ -6,6 +6,7 @@ import path from 'node:path';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
+import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const clientModule=new URL('../../credential-client/src/client.ts',import.meta.url).href;
@@ -116,6 +117,7 @@ test('migration rejects malformed or unsuccessful success output',async t=>{
 
 test('verifyAccess rejects non-status operations and non-boolean values before spawning',async t=>{
  const fake=fixture(t,[]);
+ fake.supportRecovery('hilton');
  const result=await fake.run(invokeScript(`
 const cases=[
  ...['migrate','enroll','recover'].flatMap(operation=>[true,false].map(verifyAccess=>({operation,verifyAccess}))),
@@ -132,10 +134,10 @@ console.log(JSON.stringify(results));
  assert.deepEqual(JSON.parse(result.stdout),Array(11).fill('INVALID_INPUT'));assert.deepEqual(fake.calls(),[]);
 });
 
-test('legacy IHG migration overload delegates fresh-process verification to the accessor',async t=>{
+test('explicit IHG migration delegates fresh-process verification to the accessor',async t=>{
  const fake=fixture(t,[enrolled]);
  const result=await fake.run(['--input-type=module','-e',`import {hotelCredentials} from ${JSON.stringify(hotelModule)};
-console.log(await hotelCredentials('migrate',${JSON.stringify(profile)},()=>{},()=>{}));`]);
+console.log(await hotelCredentials('migrate','ihg',${JSON.stringify(profile)},()=>{},()=>{}));`]);
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'enrolled\n');
  assert.deepEqual(fake.calls().map(call=>call.argv),expectedCalls('ihg'));
 });
@@ -169,4 +171,44 @@ console.log(await callCredentialAccessor('recover','marriott',${JSON.stringify(p
 `));
  assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'authenticated\n');
  assert.deepEqual(fake.calls().map(call=>call.argv),[['recover','marriott',profile]]);
+});
+
+test('hotel recovery has one manifest owner with compatibility, option and ownership precedence',async t=>{
+ const fake=fixture(t,[]);
+ const result=await fake.run(invokeScript(`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {hotelCredentials} from ${JSON.stringify(hotelModule)};
+const manifestFile=path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json');
+fs.mkdirSync(path.dirname(manifestFile),{recursive:true});
+const originalRead=fs.readFileSync,originalStat=fs.lstatSync;
+let reads=0,foreign=false;
+fs.readFileSync=function(file,...args){if(file===manifestFile)reads++;return originalRead.call(this,file,...args);};
+fs.lstatSync=function(file,...args){const stat=originalStat.call(this,file,...args);if(file===manifestFile&&foreign)Object.defineProperty(stat,'uid',{value:-1});return stat;};
+const markers={hilton:{hotelHiltonRecovery:'ordinary-extension-v14'},ihg:{hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:${JSON.stringify(ihgWorkerExtensionMarker)}},marriott:{hotelMarriottRecovery:'ordinary-extension-v6'}};
+for(const source of ['hilton','ihg','marriott']){
+ const current={hotelProtocol:${JSON.stringify(hotelProtocolVersion)},recovery:[source],...markers[source]};
+ const missing=source==='hilton'?'CREDENTIAL_WORKER_UPDATE_REQUIRED':'CREDENTIAL_RECOVERY_UNAVAILABLE';
+ const update=source==='ihg'?'IHG_WORKER_UPDATE_REQUIRED':'CREDENTIAL_WORKER_UPDATE_REQUIRED';
+ for(const scenario of ['missing','malformed','wrong-protocol','foreign-missing','foreign-current','current-options',...(source==='ihg'?['stale','foreign-stale']:[])]){
+  foreign=scenario.startsWith('foreign-');
+  let manifest={...current};
+  if(scenario==='wrong-protocol'||scenario==='foreign-missing')manifest.hotelProtocol='stale';
+  if(scenario==='stale'||scenario==='foreign-stale')manifest.hotelIhgAccount='stale';
+  fs.writeFileSync(manifestFile,scenario==='malformed'?'{':JSON.stringify(manifest));
+  if(scenario==='missing')fs.unlinkSync(manifestFile);
+  reads=0;
+  const expected=scenario.includes('stale')?'IHG_WORKER_UPDATE_REQUIRED':scenario==='foreign-current'?update:scenario==='current-options'?'INVALID_INPUT':missing;
+  const options=scenario==='foreign-current'?{}:{verifyAccess:true};
+  await assert.rejects(hotelCredentials('recover',source,${JSON.stringify(profile)},undefined,undefined,options),{code:expected},source+' '+scenario);
+  assert.equal(reads,scenario==='missing'?0:1,source+' '+scenario+' reads');
+ }
+ // Even a foreign owner is checked after the old client option boundary.
+ foreign=true;fs.writeFileSync(manifestFile,JSON.stringify(current));
+ await assert.rejects(hotelCredentials('recover',source,${JSON.stringify(profile)},undefined,undefined,{verifyAccess:true}),{code:'INVALID_INPUT'});
+}
+console.log('PASS');
+`));
+ assert.equal(result.exit,0,result.stderr);assert.equal(result.stderr,'');assert.equal(result.stdout,'PASS\n');
+ assert.deepEqual(fake.calls(),[]);
 });
