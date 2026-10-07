@@ -1,0 +1,15 @@
+{
+  "scripts": {
+    "worker.js": "src/hotel/worker.ts",
+    "bridge-wakeup.js": "src/hotel/bridge-wakeup-page.ts",
+    "bridge-wakeup-worker.js": "src/hotel/bridge-wakeup-worker.ts"
+  },
+  "assets": {
+    "manifest.json": "manifest.hotel.json",
+    "connect.html": "assets/hotel/connect.html",
+    "connect.js": "assets/hotel/connect.js",
+    "sites.html": "assets/hotel/sites.html",
+    "sites.js": "assets/hotel/sites.js",
+    "bridge-wakeup.html": "assets/hotel/bridge-wakeup.html"
+  }
+}

@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -22,12 +21,23 @@ const exec=promisify(execFile);
 export function hasHotelConnection(source:HotelSource,profile:string,sessions=new Sessions()):boolean {
  return !!fs.lstatSync(hotelConnectionRoot(sessions.directory(source,profile)),{throwIfNoEntry:false});
 }
-function writePrivate(file:string,text:string,once=false):void {
- if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())invalid();
- const temp=file+'.'+randomBytes(12).toString('hex');
- try{fs.writeFileSync(temp,text,{flag:'wx',mode:0o600});if(once)fs.linkSync(temp,file);else fs.renameSync(temp,file);}
- catch(error){if(error instanceof HotelError)throw error;invalid();}
- finally{fs.rmSync(temp,{force:true});}
+function hotelBundleAssets():string[] {
+ try {
+  const text=fs.readFileSync(path.join(repositoryRoot(),'packages/browser-extension/hotel-bundle.json'),'utf8');
+  if(text.length>16384)throw new Error('Invalid bundle inventory');
+  const inventory=JSON.parse(text);
+  if(!inventory||Object.keys(inventory).sort().join(',')!=='assets,scripts')throw new Error('Invalid bundle inventory');
+  const names=new Set<string>();
+  for(const group of [inventory.scripts,inventory.assets]){
+   if(!group||typeof group!=='object'||Array.isArray(group))throw new Error('Invalid bundle inventory');
+   for(const [name,source] of Object.entries(group)){
+    if(!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(name)||name==='config.js'||names.has(name)||typeof source!=='string'||!source.split('/').every(part=>/^[a-z0-9][a-z0-9._-]*$/i.test(part)))throw new Error('Invalid bundle inventory');
+    names.add(name);
+   }
+  }
+  if(!Object.hasOwn(inventory.scripts,'worker.js')||!Object.hasOwn(inventory.assets,'manifest.json'))throw new Error('Invalid bundle inventory');
+  return [...names].filter(name=>name!=='worker.js'&&name!=='manifest.json');
+ }catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
 }
 function mapError(error:unknown):HotelError {
  if(error instanceof HotelError)return error;
@@ -56,18 +66,16 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
    catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
   }
   const extraAssets=new Map<string,string>();
-  for(const name of ['connect.html','connect.js','sites.html','sites.js','bridge-wakeup.html','bridge-wakeup.js','bridge-wakeup-worker.js']){
+  for(const name of hotelBundleAssets()){
    let text:string;try{text=fs.readFileSync(path.join(bundle,name),'utf8');}catch{throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');}
    if(!text||text.length>65536)throw new HotelError('HOTEL_BROWSER_BUILD_REQUIRED');extraAssets.set(name,text);
   }
   // The shared installer owns the connection identity; this installation has its own private root.
-  const installed=await install(root,undefined,undefined,bundle,extraAssets);
-  const changed=installed.changed;
+  let instructionsText='';
+  const installed=await install(root,undefined,undefined,bundle,extraAssets,{renderInstructions:({extension})=>instructionsText=`Install Personal Assistant — Hotels in your everyday Chrome profile.\nOpen that profile yourself, then open chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${extension}\nFor an existing installation, click Retry if Chrome reports a load error; otherwise click Reload. Make sure the extension is On. Do not Remove it because removal resets its installation identity.\nAllow access to www.hilton.com when Chrome asks. Keep this Chrome profile running with Hotels enabled.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`});
   const settings:Settings={version:2,source,profile};
   writeHotelBrowserSettings(directory,settings);
-  const instructions=`Install Personal Assistant — Hotels in your everyday Chrome profile.\nOpen that profile yourself, then open chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${installed.extension}\nFor an existing installation, click Retry if Chrome reports a load error; otherwise click Reload. Make sure the extension is On. Do not Remove it because removal resets its installation identity.\nAllow access to www.hilton.com when Chrome asks. Keep this Chrome profile running with Hotels enabled.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`;
-  writePrivate(installed.instructions,instructions);
-  return {...installed,changed,instructionsText:instructions};
+  return {...installed,instructionsText};
  });}catch(error){throw mapError(error);}
 }
 type VisibleBrowserOpen=(url:string)=>Promise<void>;

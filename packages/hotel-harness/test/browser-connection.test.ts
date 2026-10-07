@@ -92,7 +92,17 @@ function binding(f: Fixture, connection: Connection) {return readHotelBrowserBin
 test('setup creates one private connection, reuses its identity and updates only fixture bundle content', testOptions, async t => {
  const f = fixture(t);
  assert.equal(hasHotelConnection(source, profile, f.sessions), false);
+ const rename=fs.renameSync;
+ let instructionWrites=0;
+ t.mock.method(fs,'renameSync',(from:fs.PathLike,to:fs.PathLike)=>{
+  if(to===path.join(f.bridge,'instructions.txt'))instructionWrites++;
+  return rename(from,to);
+ });
  const first = await f.setup();
+ t.mock.restoreAll();
+ assert.equal(instructionWrites,1,'hotel instructions are published once');
+ assert.equal(fs.readFileSync(first.instructions,'utf8'),first.instructionsText);
+ assert.deepEqual(fs.readdirSync(first.extension).sort(),['bridge-wakeup-worker.js','bridge-wakeup.html','bridge-wakeup.js','config.js','connect.html','connect.js','manifest.json','sites.html','sites.js','worker.js'].sort());
  const original = readDeviceConnection(f.bridge);
  for(const name of ['bridge-wakeup.html','bridge-wakeup.js','bridge-wakeup-worker.js']) {
   assert.equal(fs.readFileSync(path.join(first.extension,name),'utf8'),fs.readFileSync(path.join(f.bundle,name),'utf8'));

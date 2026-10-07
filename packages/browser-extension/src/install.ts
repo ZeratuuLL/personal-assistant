@@ -226,7 +226,7 @@ function publishConnection(root: string, state: Connection): boolean {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; return false; }
   } finally { fs.rmSync(temp,{force:true}); }
 }
-export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension'), extraFiles=new Map<string,string>()) {
+export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension'), extraFiles=new Map<string,string>(), options:{renderInstructions?:(context:{extension:string})=>string}={}) {
   if (source !== undefined || profile !== undefined) requestContext(source ?? '',profile ?? '');
   outsideCheckout(root); const bundle=bundleFiles(bundleDir); directory(root,true);
   let created=false,migrated=false;
@@ -256,7 +256,7 @@ export async function install(root: string, source?: string, profile?: string, b
   const {state,changed}=updated;
   const extension=extensionDirectory(root,state.extensionDirectory);
   const instructions=path.join(root,'instructions.txt');
-  atomicWrite(instructions,`Install ${bundle.manifest.name} once in the intended ordinary Chrome profile on this device.\n`+
+  atomicWrite(instructions,options.renderInstructions?options.renderInstructions({extension}):`Install ${bundle.manifest.name} once in the intended ordinary Chrome profile on this device.\n`+
     'Open chrome://extensions, enable Developer mode, choose Load unpacked.\n'+
     'Use Command+Shift+G on macOS to select this folder:\n'+extension+'\n'+
     'One extension serves all requested account aliases. Each command selects its source/profile.\n'+
