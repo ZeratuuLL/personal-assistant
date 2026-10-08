@@ -62,14 +62,15 @@ export function marriottCancellationText(deadline: string): string | null {
 // policy line they carry (observed: "Prepay Non-Refundable Non-Changeable" with a
 // "Free cancellation before … hotel time" line).
 export function marriottRestrictedRateTitle(title: string): boolean { return /prepay|non[- ]?refundable|non[- ]?changeable/i.test(title); }
-function cancellationDeadline(text: string): string | null {
-    const dated = /^Free cancellation before or on (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) ([1-9]|[12]\d|3[01]), (\d{4})$/.exec(text);
+export function marriottCancellationDeadline(text: string): string | null {
+    const dated = /^Free cancellation before or on (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (0?[1-9]|[12]\d|3[01]), (\d{4})$/.exec(text);
     const timed = /^Free cancellation before (0[1-9]|1[0-2]):([0-5]\d) (AM|PM) hotel time on (?:Sun|Mon|Tue|Wed|Thu|Fri|Sat), (0[1-9]|[12]\d|3[01]) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec), (\d{4})$/.exec(text);
     const deadline = dated ? `${dated[3]}-${two(months.indexOf(dated[1]!) + 1)}-${two(Number(dated[2]))}` :
         timed ? `${timed[6]}-${two(months.indexOf(timed[5]!) + 1)}-${timed[4]}T${two(Number(timed[1]) % 12 + (timed[3] === 'PM' ? 12 : 0))}:${timed[2]}` : null;
-    // Real calendar date only (Nov 31 fails), and the text must agree exactly, so the
-    // weekday, zero padding and 12-hour clock are all checked by the round trip.
-    return deadline !== null && marriottCancellationText(deadline) === text ? deadline : null;
+    // Date-only days may have one leading zero. Preserve the displayed policy while
+    // checking its real calendar date; timed weekday, padding and clock stay exact.
+    const comparison = dated ? `Free cancellation before or on ${dated[1]} ${Number(dated[2])}, ${dated[3]}` : text;
+    return deadline !== null && marriottCancellationText(deadline) === comparison ? deadline : null;
 }
 // Both card formats use the same complete segment boundary. Their name/mode
 // gates and price tails remain separate below.
@@ -89,7 +90,7 @@ function roomSegments(rows: string[], name: string, query: Pick<HotelQuery, 'che
 function flexibleHead(head: string[], checkIn: string): { title: string; cancellation: string; deadline: string } | null {
     const title = head[0]!, rest = head.slice(1);
     if (rest[0] === 'Most Popular') rest.shift();
-    const deadline = rest.length === 1 ? cancellationDeadline(rest[0]!) : null;
+    const deadline = rest.length === 1 ? marriottCancellationDeadline(rest[0]!) : null;
     return !title || title.length > 160 || marriottRestrictedRateTitle(title) || deadline === null || deadline.slice(0, 10) > checkIn
         ? null : { title, cancellation: rest[0]!, deadline };
 }

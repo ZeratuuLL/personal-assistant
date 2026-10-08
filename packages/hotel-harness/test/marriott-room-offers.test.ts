@@ -221,3 +221,31 @@ test('reward room offers render stay points, unverified additional cash, the roo
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:150000}}}),'over-budget');
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:160000}}}),'eligible');
 });
+
+// Curated policy spelling observed on Marriott's public reward card; amounts are synthetic.
+test('single-digit dated policies preserve optional padding through cash, points and publication',()=>{
+ const query={...pq,checkIn:'2026-11-09',checkOut:'2026-11-12'};
+ for(const day of ['8','08']){
+  const policy=`Free cancellation before or on Nov ${day}, 2026`,deadline='2026-11-08';
+  const cash=parseMarriottRoomOffers(evidence([...preface,...flexible('Flexible Rate','Member Rate','948').map(s=>s.startsWith('Free cancellation')?policy:s)]),query);
+  const points=parseMarriottRoomPoints(reward([...rewardPreface,...rewardPlan({policy})]),query);
+  for(const parsed of [cash,points]){
+   assert.equal(parsed.status,'parsed');
+   if(parsed.status==='parsed'){assert.equal(parsed.rates[0]!.cancellation,policy);assert.equal(parsed.rates[0]!.deadline,deadline);}
+  }
+  const cancellation={refundable:true,description:policy,deadline};
+  for(const offer of [roomOffer({cancellation},query),rewardOffer({cancellation},query)])validateOffer(offer,query);
+ }
+ for(const day of ['008','00','012','31','10']){
+  const policy=`Free cancellation before or on Nov ${day}, 2026`;
+  assert.equal(parseMarriottRoomOffers(evidence([...preface,...flexible('Flexible Rate','Member Rate','948').map(s=>s.startsWith('Free cancellation')?policy:s)]),query).status,'unparsed');
+  assert.equal(parseMarriottRoomPoints(reward([...rewardPreface,...rewardPlan({policy})]),query).status,'unparsed');
+ }
+ const policy='Free cancellation before or on Nov 08, 2026';
+ for(const cancellation of [
+  {refundable:true,description:policy,deadline:'2026-11-07'},
+  {refundable:true,description:policy,deadline:'2026-11-08T00:00'},
+  {refundable:true,description:policy.replace('08','8'),deadline:'2026-11-8'},
+  {refundable:true,description:[policy] as never,deadline:'2026-11-08'}
+ ])for(const offer of [roomOffer({cancellation},query),rewardOffer({cancellation},query)])rejected(offer,query);
+});

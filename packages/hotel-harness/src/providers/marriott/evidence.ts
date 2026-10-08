@@ -3,7 +3,7 @@ import { HotelError } from '../../errors.js';
 import { validatePriceEvidence } from '../../result.js';
 import { loyaltyPrograms } from '../../sources.js';
 import type { HotelAccountProvenance, HotelOffer, HotelPriceEvidence, HotelQuery, HotelResult } from '../../types.js';
-import { marriottCancellationText, marriottRestrictedRateTitle, marriottRoomCode } from './room-offers.js';
+import { marriottCancellationDeadline, marriottRestrictedRateTitle, marriottRoomCode } from './room-offers.js';
 // Shared room identity and cancellation contract. Price/payment evidence below
 // is still validated independently at publication, including account attestation.
 function validRoomEnvelope(offer: HotelOffer, query: HotelQuery): boolean {
@@ -14,7 +14,7 @@ function validRoomEnvelope(offer: HotelOffer, query: HotelQuery): boolean {
         typeof booked.name === 'string' && !!booked.name && booked.name.length <= 160 && booked.code === marriottRoomCode(booked.name) &&
         typeof offer.rateName === 'string' && !!offer.rateName && offer.rateName.length <= 160 && !marriottRestrictedRateTitle(offer.rateName) &&
         exactKeys(cancel, ['refundable', 'description', 'deadline']) && cancel.refundable === true && typeof cancel.deadline === 'string' &&
-        cancel.deadline.slice(0, 10) <= query.checkIn && marriottCancellationText(cancel.deadline) === cancel.description;
+        cancel.deadline.slice(0, 10) <= query.checkIn && typeof cancel.description === 'string' && marriottCancellationDeadline(cancel.description) === cancel.deadline;
 }
 export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
