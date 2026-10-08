@@ -6,15 +6,15 @@ import type { HotelAccountProvenance, HotelOffer, HotelPriceEvidence, HotelQuery
 import { marriottCancellationDeadline, marriottRestrictedRateTitle, marriottRoomCode } from './room-offers.js';
 // Shared room identity and cancellation contract. Price/payment evidence below
 // is still validated independently at publication, including account attestation.
-function validRoomEnvelope(offer: HotelOffer, query: HotelQuery): boolean {
+function validRoomEnvelope(offer: HotelOffer, query: HotelQuery, cancellationRequired:boolean): boolean {
     const room = query.occupancy[0], booked = offer.rooms?.[0], cancel = offer.cancellation;
     return query.source === 'marriott' && query.currency === 'USD' && query.occupancy.length === 1 && !!room &&
         Number.isInteger(room.adults) && room.adults >= 1 && room.adults <= 3 && room.childAges.length === 0 &&
         Array.isArray(offer.rooms) && offer.rooms.length === 1 && exactKeys(booked, ['code', 'name', 'quantity']) && booked.quantity === 1 &&
         typeof booked.name === 'string' && !!booked.name && booked.name.length <= 160 && booked.code === marriottRoomCode(booked.name) &&
         typeof offer.rateName === 'string' && !!offer.rateName && offer.rateName.length <= 160 && !marriottRestrictedRateTitle(offer.rateName) &&
-        exactKeys(cancel, ['refundable', 'description', 'deadline']) && cancel.refundable === true && typeof cancel.deadline === 'string' &&
-        cancel.deadline.slice(0, 10) <= query.checkIn && typeof cancel.description === 'string' && marriottCancellationDeadline(cancel.description) === cancel.deadline;
+        ((!cancellationRequired && exactKeys(cancel, [])) || exactKeys(cancel, ['refundable', 'description', 'deadline']) && cancel.refundable === true && typeof cancel.deadline === 'string' &&
+        cancel.deadline.slice(0, 10) <= query.checkIn && typeof cancel.description === 'string' && marriottCancellationDeadline(cancel.description) === cancel.deadline);
 }
 export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
@@ -23,11 +23,11 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
     const roomPrice = offer?.marriottRoomPrice;
     if (roomPrice !== undefined) {
         // One Marriott room, 1-3 adults, USD: the displayed stay total under the provider's
-        // own all-fees statement, with its dated or hotel-local timed free-cancellation line.
+        // own all-fees statement; cancellation is either explicitly unknown or a validated free-cancellation line.
         // Nothing else.
         const cash = offer.cash;
         const cents = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100000 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
-        if (!validRoomEnvelope(offer, query) ||
+        if (!validRoomEnvelope(offer, query, false) ||
             !exactKeys(roomPrice, ['source', 'surface', 'totalLabel', 'feeStatement', 'audienceLabel']) ||
                 roomPrice.source !== 'marriott' ||
                 roomPrice.surface !== 'room-rate-list' ||
@@ -60,7 +60,7 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
         // One Marriott room, 1-3 adults: the displayed "Points / Stay" of one reward room with its
         // dated or hotel-local timed free-cancellation line. No cash part at all: additional cash
         // taxes and fees stay unverified and are never taken from a cash rate.
-        if (!validRoomEnvelope(offer, query) ||
+        if (!validRoomEnvelope(offer, query, true) ||
             !exactKeys(roomPoints, ['source', 'surface', 'unitLabel', 'audienceLabel', 'roomMatch']) ||
                 roomPoints.source !== 'marriott' ||
                 roomPoints.surface !== 'room-rate-list' ||

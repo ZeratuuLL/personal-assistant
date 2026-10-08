@@ -208,7 +208,7 @@ export function renderOffer(offer: HotelOffer, indent = '', includeMixedRules = 
         reportedNightly.push('Cancellation policy: ' + offer.cancellation.description);
     if (offer.marriottRoomPrice) {
         reportedNightly.push('Displayed Marriott "Total Per Room" for the full stay; the provider states "' + offer.marriottRoomPrice.feeStatement + '". No tax or fee breakdown was shown.');
-        reportedNightly.push(offer.cancellation.deadline && hotelLocalTimedDeadline(offer.cancellation.deadline) ? 'Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated.' : 'Cancellation deadline is a date only as displayed; time of day and time zone are not stated.');
+        reportedNightly.push(!offer.cancellation.deadline ? 'Cancellation terms were not captured for this rate; refundability and deadline unverified.' : hotelLocalTimedDeadline(offer.cancellation.deadline) ? 'Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated.' : 'Cancellation deadline is a date only as displayed; time of day and time zone are not stated.');
         reportedNightly.push(offer.marriottRoomPrice.audienceLabel + ' as displayed; rate audience and eligibility unverified.');
     }
     if (offer.marriottRoomPoints) {

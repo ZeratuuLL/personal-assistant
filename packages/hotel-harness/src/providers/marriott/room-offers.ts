@@ -8,19 +8,18 @@ import type { HotelQuery } from '../../types.js';
 //   each end in: "Taxes and all fees included", <audience>, <nightly>, "USD Avg / Night",
 //   "<total> Total Per Room", "Select".
 // Only Member/Non-Member segments whose head is the title, an optional "Most Popular"
-// badge and exactly one free-cancellation line (a date, or a hotel-local time on a date)
-// become rates. Prepay, non-refundable, package and any other head are skipped and
-// counted, never reinterpreted. The displayed stay total
+// badge and either one valid free-cancellation line or no policy rows become rates.
+// A missing policy means cancellation is unverified. Restricted titles, Package Rate
+// audiences and unrecognized extra head rows are skipped and counted, never reinterpreted.
+// These checks do not establish that every package is excluded. The displayed stay total
 // is the price; the nightly figure only guards segment alignment and is never used.
 export type MarriottRoomParseFailure = 'room-unnamed' | 'rows-incomplete' | 'preface-mismatch' | 'segment-shape' | 'no-flexible-rate';
 export type MarriottRoomAudience = 'Member Rate' | 'Non-Member Rate';
-export interface MarriottRoomRate {
+export type MarriottRoomRate = {
     title: string;
     audience: MarriottRoomAudience;
     total: number;
-    cancellation: string;
-    deadline: string;
-}
+} & ({ cancellation: string; deadline: string } | { cancellation: null; deadline: null });
 export type MarriottRoomParse = {
     status: 'parsed';
     room: string;
@@ -94,6 +93,14 @@ function flexibleHead(head: string[], checkIn: string): { title: string; cancell
     return !title || title.length > 160 || marriottRestrictedRateTitle(title) || deadline === null || deadline.slice(0, 10) > checkIn
         ? null : { title, cancellation: rest[0]!, deadline };
 }
+function cashHead(head:string[],checkIn:string):Pick<MarriottRoomRate,'title'> & ({cancellation:string;deadline:string}|{cancellation:null;deadline:null}) | null {
+    const flexible=flexibleHead(head,checkIn);
+    if(flexible)return flexible;
+    const title=head[0],rest=head.slice(1);
+    if(rest[0]==='Most Popular')rest.shift();
+    return !title||title==='Most Popular'||/^Free cancellation\b/i.test(title)||title.length>160||marriottRestrictedRateTitle(title)||rest.length
+        ? null : {title,cancellation:null,deadline:null};
+}
 export function parseMarriottRoomOffers(room: MarriottRoomEvidence, query: Pick<HotelQuery, 'checkIn' | 'checkOut'>): MarriottRoomParse {
     let skipped = 0;
     const fail = (reason: MarriottRoomParseFailure): MarriottRoomParse => ({ status: 'unparsed', reason, skipped });
@@ -118,7 +125,7 @@ export function parseMarriottRoomOffers(room: MarriottRoomEvidence, query: Pick<
         // truncated: 854 → 284 for 3 nights), so it may differ by under a dollar per night.
         if (Math.abs(perNight * nights - total) >= 100 * nights)
             return fail('segment-shape');
-        const head = flexibleHead(segment.slice(0, -6), query.checkIn);
+        const head = cashHead(segment.slice(0, -6), query.checkIn);
         if (audience === 'Package Rate' || !head) { skipped++; continue; }
         rates.push({ ...head, audience: audience as MarriottRoomAudience, total: total / 100 });
     }

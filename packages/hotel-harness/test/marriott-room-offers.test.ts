@@ -249,3 +249,27 @@ test('single-digit dated policies preserve optional padding through cash, points
   {refundable:true,description:[policy] as never,deadline:'2026-11-08'}
  ])for(const offer of [roomOffer({cancellation},query),rewardOffer({cancellation},query)])rejected(offer,query);
 });
+
+test('cash accepts only a title and optional badge when cancellation was not displayed',()=>{
+ const tail=(audience:string)=>['Taxes and all fees included',audience,'630','USD Avg / Night','1,892 Total Per Room','Select'];
+ for(const audience of ['Member Rate','Non-Member Rate'])for(const badge of [[],['Most Popular']]){
+  const parsed=parseMarriottRoomOffers(evidence([...preface,'Flexible Rate',...badge,...tail(audience)]),q);
+  assert.equal(parsed.status,'parsed');
+  if(parsed.status==='parsed')assert.deepEqual(parsed.rates,[{title:'Flexible Rate',audience,total:1892,cancellation:null,deadline:null}]);
+ }
+ for(const head of [['Most Popular'],[''],['Free cancellation before or on Nov 21, 2026'],['Free cancellation before or on Nov 31, 2026'],['Prepay Non-Refundable'],['Flexible Rate','Includes breakfast'],['Flexible Rate','Unknown row'],['Flexible Rate','Free cancellation before or on Nov 31, 2026']]){
+  assert.equal(parseMarriottRoomOffers(evidence([...preface,...head,...tail('Member Rate')]),q).status,'unparsed',head.join('|'));
+ }
+ assert.equal(parseMarriottRoomOffers(evidence([...preface,'Flexible Rate',...tail('Package Rate')]),q).status,'unparsed');
+ assert.equal(parseMarriottRoomPoints(reward([...rewardPreface,...rewardPlan({policy:null})]),pq).status,'unparsed');
+});
+
+test('only cash room evidence permits exactly empty cancellation and renders its uncertainty',()=>{
+ const cash=roomOffer({cancellation:{}});validateOffer(cash,q);
+ const text=renderOffer(cash);
+ assert.match(text,/cancellation unverified/);assert.match(text,/Cancellation terms were not captured for this rate; refundability and deadline unverified/);
+ assert.doesNotMatch(text,/cancel by|Cancellation policy:|date only|Cancellation cutoff/);
+ for(const cancellation of [null,[],{refundable:true},{deadline:'2026-11-21'},{description:'Free cancellation before or on Nov 21, 2026'},{unknown:true},{refundable:true,deadline:'2026-11-21'}])rejected(roomOffer({cancellation:cancellation as HotelOffer['cancellation']}));
+ rejected(roomOffer({cancellation:{},rateName:'Prepay Non-Refundable'}));
+ rejected(rewardOffer({cancellation:{}}),pq);
+});

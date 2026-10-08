@@ -170,9 +170,9 @@ test('the observed room card becomes two flexible stay-total offers ahead of the
   [{refundable:true,description:'Free cancellation before or on Nov 21, 2026',deadline:'2026-11-21'},new Date(roomAt).toISOString(),[{code:marriottRoomCode(observedRoomName),name:observedRoomName,quantity:1}],'over-budget'],
   [{refundable:true,description:'Free cancellation before or on Nov 21, 2026',deadline:'2026-11-21'},new Date(roomAt).toISOString(),[{code:marriottRoomCode(observedRoomName),name:observedRoomName,quantity:1}],'eligible']]);
  assert.equal(new Set(offers.map(offer=>offer.id)).size,3);assert.equal(offers[2]!.eligibility,'budget-unverified');
- assert.match(result.coverage,/Room rates for JW Marriott Miami \(Guest room, 2 Double\): 2 flexible stay total\(s\) read from the room page with taxes and fees shown; 4 other displayed rate plan\(s\) not normalized; other room types not read\./);
+ assert.match(result.coverage,/Room rates for JW Marriott Miami \(Guest room, 2 Double\): 2 stay total\(s\) read from the room page with taxes and fees shown; 2 with displayed free-cancellation terms; 0 with cancellation unverified; for the rates with terms, cancellation deadlines are dates as displayed \(time of day and time zone not stated\); 4 other displayed rate plan\(s\) not normalized; other room types not read\./);
  assert.match(result.coverage,/Room stay totals for JW Marriott Miami plus public nightly-from cash/);
- assert.match(hotel.roomsCoverage!,/^Room Guest room, 2 Double: 2 flexible rate\(s\) with displayed stay totals; the provider states taxes and all fees are included \(no breakdown shown\)/);
+ assert.match(hotel.roomsCoverage!,/^Room Guest room, 2 Double: 2 rate\(s\) with displayed stay totals; the provider states taxes and all fees are included \(no breakdown shown\)/);
  assert.match(hotel.roomsCoverage!,/time of day and time zone not stated/);assert.match(hotel.roomsCoverage!,/nightly-from headline is a separate per-night card figure, not a stay total/);
  assert.doesNotMatch(hotel.roomsCoverage!,/cancellation, taxes and fees unverified/);
  assert.match(hotel.paymentCoverage!.cash.detail!,/Room stay totals with taxes and all fees included as displayed for one room type/);
@@ -368,4 +368,24 @@ test('replacement-r3 public coverage and failures disclose the new document with
  for(const invalid of [{...ready,page:{...ready.page!,documentRead:'original'}},{...ready,page:{...ready.page!,readiness:{...ready.page!.readiness,wait:'expired',waitMs:1000,passes:2,destinationHint:false,rateHint:false}}},{...ready,page:{...ready.page!,initialResponseStatus:undefined}},{...ready,kind:'marriott-public-prices-v1',resolvedDestination:'Miami, FL, USA'}]){
   f.hooks.response=()=>invalid as MarriottPublicPriceResult;await denied(f.search(),'UNEXPECTED_RESPONSE');
  }
+});
+
+test('cash stay totals survive absent cancellation without invented terms or rounded-nightly pricing',()=>{
+ const query={...q,payments:['cash'] as HotelQuery['payments']},out=response({...cashRequest});
+ const head=[observedRoomName,'Hide Rates'],tail=['Taxes and all fees included','Member Rate','630','USD Avg / Night','1,892 Total Per Room','Select'];
+ const room={name:observedRoomName,taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:[...head,'Flexible Rate','Most Popular',...tail],omitted:0,observedAt:out.page!.observedAt};
+ const raw={...out,rates:{status:'unverified' as const,reason:'rates-unparsed' as const,landing:{pathClass:'reservation' as const},room}};
+ for(const [max,eligibility] of [[1892,'eligible'],[1891,'over-budget']] as const){
+  const result=normalizeMarriottPublicPrices(raw,query,{budgets:{cash:{max}}});validatePriceEvidence(result,query);
+  const offer=result.hotels[0]!.offers.find(offer=>offer.marriottRoomPrice)!;
+  assert.equal(offer.cash!.amount,1892);assert.equal(offer.cash!.total,1892);assert.notEqual(offer.cash!.total,630*3);
+  assert.deepEqual(offer.cancellation,{});assert.equal(offer.eligibility,eligibility);
+  assert.match(result.coverage,/0 with displayed free-cancellation terms; 1 with cancellation unverified/);
+  assert.doesNotMatch(result.hotels[0]!.roomsCoverage!,/deadlines are dates|cutoffs are hotel local/);
+  assert.doesNotMatch(renderOffer(offer),/cancel by|date only|Cancellation policy:/);
+ }
+ const mixed=normalizeMarriottPublicPrices({...raw,rates:{...raw.rates,room:{...room,rows:[...room.rows,'Known Rate','Free cancellation before or on Nov 21, 2026',...tail]}}},query);
+ validatePriceEvidence(mixed,query);
+ assert.match(mixed.coverage,/1 with displayed free-cancellation terms; 1 with cancellation unverified/);
+ assert.match(mixed.hotels[0]!.roomsCoverage!,/for the rates with terms, cancellation deadlines are dates as displayed/);
 });
