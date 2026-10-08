@@ -2,7 +2,7 @@ import {profiles} from '../profile.js';
 import {accountMatches,readAccountBinding} from '../account-binding.js';
 import {readAlaskaIdentity} from './alaska-identity.js';
 import type {LoginOptions} from './airline-session.js';
-import { recoverCredentials } from '../credential-helper.js';
+import { recoverCredentials } from '../credential-accessor.js';
 import { airlineSession, verifyAirlineSession } from './airline-session.js';
 import { diagnosticStep } from '../diagnostics.js';
 import { parseAlaskaReturns, parseAlaskaResponse } from "./alaska-response.js";

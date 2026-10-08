@@ -2,7 +2,7 @@ import {accountBrowser,readAccountConnection,readAccountBinding,accountHostOptio
 import {accountRecoveryAllowed} from '../recoverability.js';
 import {profiles,type ProfileStore} from '../profile.js';
 import {extensionBindingProvenance} from '../extension-binding.js';
-import {recoverCredentials} from '../credential-helper.js';
+import {recoverCredentials} from '../credential-accessor.js';
 import {diagnosticStep} from '../diagnostics.js';
 import {FlightError,SignedOutError,IdentityRequiredError,type ErrorCode} from '../errors.js';
 import {BridgeError} from '../../../browser-extension/src/errors.js';

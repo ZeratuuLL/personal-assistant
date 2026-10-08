@@ -1,5 +1,5 @@
 import {setupAuthentication} from './auth-setup.js';
-import { enrollCredentials, authorizeCredentials } from './credential-helper.js';
+import { enrollCredentials, migrateCredentials } from './credential-accessor.js';
 import { withDiagnostics, diagnosticStep, reportFailure, startDiagnosticLog, completeDiagnosticLog, type FailureContext } from "./diagnostics.js";
 import { serveBridge, bridgeRequest } from "./bridge/runtime.js";
 import { migrateProfile } from "./profile-migration.js";
@@ -68,12 +68,12 @@ async function execute(argv: string[], searchFlights:typeof core.searchFlights, 
         console.log("Credentials enrolled in macOS Keychain. Provider login has not yet been verified.");
         break;
       }
-      case "auth-authorize": {
+      case "auth-migrate": {
         const logPath = startDiagnosticLog(context);
-        if (logPath) console.log("Authorization diagnostics: " + logPath);
-        console.log("Requesting macOS authorization for the updated credential helper. If the OS offers Always Allow, choose it to permit future background access. Any OS verification stays in the macOS dialog.");
-        await authorizeCredentials(command.source, command.profile);
-        console.log("Background helper access to the enrolled Keychain credential is verified. Provider login has not been checked.");
+        if (logPath) console.log("Credential migration diagnostics: " + logPath);
+        console.log("Migrating this credential to the shared Personal Assistant Keychain Accessor. If macOS asks, choose Always Allow for future background access.");
+        await migrateCredentials(command.source, command.profile);
+        console.log("The shared Keychain credential is migrated and fresh-process access is verified. Provider login has not been checked.");
         break;
       }
       case "auth-check": await core.checkAuthentication(command.source, command.profile); console.log(`${command.source} profile '${command.profile}' is authenticated.`); break;

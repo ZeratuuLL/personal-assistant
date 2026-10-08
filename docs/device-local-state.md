@@ -1,5 +1,7 @@
 # Saved state on this device
 
+Audience: agents and developers maintaining device-local connections and recovery.
+
 Saved connections belong to the OS user, independently of this repository's
 branches and worktrees. Ordinary tools use device storage by default. Repository
 setup installs dependencies and builds the tools before preparing/migrating the
@@ -98,3 +100,40 @@ rebuildable checkout-local files.
 Use updated code after promotion. Old code will no longer find its checkout-local
 Slack settings. Do not create a second login there. Archives preserve original
 bytes but cannot make an old refresh token valid after provider rotation.
+
+IHG and Marriott account aliases keep an explicit device-local route to the
+selected Hotels extension installation. The connection currently lives under a
+Hilton transport profile; routing reuses that installation, not its account.
+Searches hold the transport lock and independently verify the selected provider's
+account before and after retrieval. Do not copy browser or account data between
+profiles. See the [hotel guide](../packages/hotel-harness/README.md).
+
+## Hotel state contract
+
+Audience: developers maintaining hotel persistence. The hotel
+[component guide](../packages/hotel-harness/README.md) owns execution architecture.
+`packages/hotel-state/src/{ihg,hilton,marriott}.ts` each own their provider's
+JSON codecs, binding checks and suppression persistence. `private-file.ts` owns
+atomic private writes. This is source shared by harness and credential worker,
+not a separately installed service. It reuses the browser install private-file
+reader and protocol validators; it imports neither harness nor credential worker.
+
+Harness `src/providers/{ihg,marriott}/state.ts` and `src/browser-connection.ts`
+supply profile paths and public error mappings. Credential recovery uses the same codecs with worker
+errors. The callers retain their existing target/transport locks, lock order,
+fresh reads and authorization decisions; the codecs do not acquire those locks.
+
+Hilton transport state remains in `.hotel-browser-bridge/`: `connection.json`,
+`hotel.json`, `account.json` and `recovery-suppression.json`. IHG keeps
+`.ihg-ordinary-route.json`, `.ihg-ordinary-account.json` and
+`.ihg-recovery-suppression.json`; Marriott keeps `.marriott-public-route.json`,
+`.marriott-account-binding.json`, `.marriott-recovery-suppression.json` and
+`.marriott-bootstrap-suppression.json` under
+the selected provider profile. Existing JSON versions, salt/digest and connection
+fingerprint calculations are preserved. Files are private and writes are atomic;
+conflicting or malformed state remains an error, never a timestamp-based choice.
+
+Bootstrap suppression and bound-account suppression remain distinct. Clearing
+suppression requires the existing verified resolution or explicit reauthorization,
+including rereading the current marker before removal. Routine code builds neither
+migrate these files nor rebuild or re-sign the native credential accessor.

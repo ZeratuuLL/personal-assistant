@@ -46,7 +46,7 @@ Interactive Keychain approval succeeded while later background access was still
 denied. Rebuilding the helper also disrupted its trusted identity. Preserve a
 stable signed helper across routine worker updates, and verify background access
 from a separate noninteractive process before reporting success.
-See [credential helper design](../packages/credential-helper/README.md).
+See [credential helper design](../packages/credential-accessor/README.md).
 
 The same rule applies to nested development CLIs: an outer sandbox can hide a
 valid host login without invalidating the account or saved session. Start with the

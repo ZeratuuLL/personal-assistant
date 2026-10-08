@@ -12,7 +12,7 @@ import {withBrowser,navigate} from '../src/browser.js';
 import {ProfileStore} from '../src/profile.js';
 import {airlineSession,verifyAirlineSession} from '../src/providers/airline-session.js';
 import {adapterFor,type SourceAdapter} from '../src/providers/registry.js';
-import {recoverCredentials} from '../src/credential-helper.js';
+import {recoverCredentials} from '../src/credential-accessor.js';
 
 // Local HTTP/browser fixture, not live airline or native Keychain acceptance.
 test('one CLI search crosses signed-out browser, automatic helper recovery and reopened live fetch',

@@ -1,7 +1,7 @@
 import {profiles,type ProfileStore} from '../profile.js';
 import {readAccountConnection,readAccountProofs,accountHostOptions,type AccountConnection} from '../browser-transport.js';
 import {coordinateRoutes,routePolicy,type Route,type AccountSource,type FixedRouteCandidate} from '../provider-routes.js';
-import {recoverRoutedCredentials} from '../credential-helper.js';
+import {recoverRoutedCredentials} from '../credential-accessor.js';
 import {createAccountHost} from '../../../credential-worker/src/extension-host.js';
 import {validAccountCheck} from '../../../browser-extension/src/account-protocol.js';
 import {accountRouteFailure,classifyRouteError} from '../route-errors.js';

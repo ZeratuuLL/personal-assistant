@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {SearchCache,cachedSearch} from './cache.js';
 import {coordinateRoutes,type AccountSource,type CoordinatorReason,type Route,type FixedRouteCandidate} from './provider-routes.js';
-import {recoverRoutedCredentials} from './credential-helper.js';
+import {recoverRoutedCredentials} from './credential-accessor.js';
 import {classifyRouteError,RouteSearchError} from './route-errors.js';
 import {FlightError,type ErrorCode} from './errors.js';
 import {diagnosticRouteAttempts,startDiagnosticLog} from './diagnostics.js';

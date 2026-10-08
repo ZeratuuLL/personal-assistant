@@ -21,14 +21,14 @@ test('setup gates installation on valid identity and real Keychain acceptance',a
   await setupCredentials({root:'/fixture',node:'/fixture/node',run:async(label:string,file:string,args:string[])=>{argsByStep.push(args);},readIdentity:()=>identity});
   const install=argsByStep.at(-1)!;
   assert.ok(install.includes('--install'));
-  assert.equal(install.includes('--upgrade-helper'),false,'Routine setup must never upgrade the native helper silently');
+  assert.equal(install.includes('--upgrade-accessor'),false,'Routine setup must never upgrade the native accessor silently');
   assert.equal(install.some(x=>x.includes('password')),false);
 });
 
 test('native authorization is explicit maintenance with source/profile and no password flags',()=>{
-  assert.equal(parseArgs(['auth','authorize','--source','alaska','--profile','fixture']).kind,'auth-authorize');
-  assert.throws(()=>parseArgs(['auth','authorize','--profile','fixture']));
-  assert.throws(()=>parseArgs(['auth','authorize','--source','alaska','--profile','fixture','--password','fixture']));
+  assert.equal(parseArgs(['auth','migrate','--source','alaska','--profile','fixture']).kind,'auth-migrate');
+  assert.throws(()=>parseArgs(['auth','migrate','--profile','fixture']));
+  assert.throws(()=>parseArgs(['auth','migrate','--source','alaska','--profile','fixture','--password','fixture']));
 });
 
 test('all independent installation steps finish before connection preparation',async()=>{
@@ -39,8 +39,8 @@ test('all independent installation steps finish before connection preparation',a
   });
   assert.deepEqual(calls,[
     'Install JavaScript dependencies','Install Python environment with uv','Build browser extension',
-    'Configure local signing identity','Build airline worker','Verify Keychain access across worker updates',
-    'Install credential helper and worker',
+    'Configure local signing identity','Build credential worker','Verify Keychain access across worker updates',
+    'Install Keychain Accessor and credential worker',
   ]);
 });
 

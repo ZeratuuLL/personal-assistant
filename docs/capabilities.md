@@ -11,6 +11,18 @@ Supported airlines:
 - Delta Air Lines
 - United Airlines
 
+## Hotel search
+
+Compare hotel cash and points offers for your destination, dates and guests,
+reusing saved accounts and reporting available fees and cancellation terms.
+
+- IHG
+- Hilton
+- Marriott
+
+Current scope: one room, up to three adults. See the
+[hotel skill](../skills/hotel-search/SKILL.md).
+
 ## Route planning
 
 Compare driving and public transit routes, estimate travel and arrival times,

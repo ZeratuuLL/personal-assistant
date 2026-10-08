@@ -4,18 +4,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('packages/browser-extension/src/hotel/compatibility.mjs','dist/packages/browser-extension/src/hotel/compatibility.mjs')\"",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
-    "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts",
+    "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts",
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
     "setup:credentials": "node scripts/setup.mjs --credentials",
     "browser": "tsx packages/browser-extension/src/cli.ts",
+    "build:hotel-browser-extension": "node packages/browser-extension/build-hotel.mjs",
     "build:browser-extension": "node packages/browser-extension/build.mjs",
     "test:united-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/united-search-browser.test.ts",
     "test:delta-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-dom-search-browser.test.ts",
     "test:google": "uv run --frozen python -m unittest discover -s packages/google_workspace -p \"test_*.py\"",
+    "hotel": "tsx packages/hotel-harness/src/cli.ts",
     "test:notion": "uv run --frozen python -m unittest discover -s packages/notion -p \"test_*.py\""
   },
   "dependencies": {
@@ -23,9 +25,11 @@
     "ws": "^8.21.3"
   },
   "devDependencies": {
+    "@types/jsdom": "21.1.7",
     "@types/node": "^24.3.0",
     "@types/ws": "^8.18.1",
     "esbuild": "^0.28.2",
+    "jsdom": "26.1.0",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2"
   }

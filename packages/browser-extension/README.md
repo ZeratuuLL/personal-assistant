@@ -108,12 +108,15 @@ retry. The local host permits 75 seconds after connection for this operation.
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
 reports whether extension code changed and Chrome Reload is required. Ordinary
-repeated commands need no Reload. The packaged local update page supports remote
-maintenance activation; this was verified live for 0.5.0 → 0.6.0 without a desktop
-click or new permissions. It is not an automatic step in setup. Maintenance must
-claim the existing connection port, use the fixed own-extension reload page with
-the packaged version, and verify the current capability handshake. Do not delete
-connection state to repair an error or create a different profile silently.
+repeated commands need no Reload. Flights setup includes its own update page:
+open `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION` using
+the installed extension ID and the version in its updated disk manifest. The page
+reloads only when the requested disk version matches and closes only its own tab;
+an already-current version closes the page without restarting the worker. This
+page belongs to Flights, not Hotels. If it cannot activate the update, reload the
+matching extension in `chrome://extensions`. The next connection verifies its
+capability handshake. Do not delete connection state to repair an error or create
+a different profile silently.
 
 ## Another device and private storage
 
@@ -279,3 +282,10 @@ before authentication. See the flight skill for inputs and
 [development practices](../../docs/development.md#principles)
 for E2E acceptance requirements. Packaged tests, anonymous DOM reads and fresh
 consumer acceptance passed; live bound-account acceptance is still pending.
+
+
+## Hotels
+
+The separately named Hotels extension serves authenticated IHG, Hilton and Marriott
+searches in ordinary Chrome. See the [hotel component guide](../hotel-harness/README.md)
+for supported requests, setup, account recovery and maintenance boundaries.

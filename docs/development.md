@@ -72,6 +72,19 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    the fallback boundary but is not task completion; after human login, repeat the
    same fresh task.
 
+## Execution and investigation
+
+Start with simple Codex/Claude brainstorming and several concrete attempts through
+the ordinary flow before deeper investigation or new diagnostic tooling. State
+the failure, the question being tested, and what the investigation established.
+
+The coordinator owns planning, review requests, implementation assignments,
+integration and independent validation. Implement simple changes directly. For
+complex features, delegate implementation with an agreed technical approach, file
+scope, dependencies and acceptance criteria. Parallelize independent work and
+reviews while keeping shared files under one writer; verify the combined result
+and use a fresh end-to-end consumer rather than relying on worker reports alone.
+
 ## Information ownership
 
 Each rule, public contract, durable decision, and current fact has one authoritative
