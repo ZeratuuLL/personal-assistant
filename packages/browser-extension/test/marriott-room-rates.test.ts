@@ -169,3 +169,25 @@ test('cash inspection accepts matching one/three-adult headers and rejects point
  assert.deepEqual(await points.call('inspect'),{outcome:'points-mode-active'});
  points.w.close();
 });
+
+test('single-digit stay dates accept one leading zero while exact stay checks remain enforced',async()=>{
+ const q={checkIn:'2026-11-02',checkOut:'2026-11-05',adults:2};
+ const dates=(a:string,b:string)=>`<button type="button">Stay Dates (3 NIGHTS)Mon, Nov ${a}Thu, Nov ${b}</button>`;
+ const padded=dates('02','05'),plain=dates('2','5');
+ const cases:[string,typeof q,boolean][]=[
+  [plain,q,true],[padded,q,true],[dates('2','05'),q,true],
+  [dates('03','05'),q,false],[padded.replace('Nov','Dec'),q,false],
+  [padded.replace('3 NIGHTS','4 NIGHTS'),q,false],[padded,{...q,adults:3},false],
+  [dates('002','05'),q,false],[dates('02','005'),q,false],
+  [dates('09','012'),{...q,checkIn:'2026-11-09',checkOut:'2026-11-12'},false],
+ ];
+ for(const [markup,request,accepted] of cases){
+  const body=header().replace(/<button type="button">Stay Dates[\s\S]*?<\/button>/,markup);
+  const p=page(body);
+  try{
+   const result=await p.call('inspect',{q:request});
+   assert.equal(result.outcome,accepted?'ready':'header-mismatch',markup);
+   assert.deepEqual(p.clicks,[]);
+  }finally{p.w.close();}
+ }
+});

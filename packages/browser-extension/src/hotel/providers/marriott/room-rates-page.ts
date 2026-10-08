@@ -80,7 +80,7 @@ export async function marriottRoomPage(href: string, query: MarriottRoomRatesQue
     const checkedOf = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.get;
     const day = (v: string) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v); if (!m)
         return null; const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))); return Number.isNaN(d.getTime()) ? null : d; };
-    const label = (d: Date) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]! + ',\\s*' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]! + '\\s+' + d.getUTCDate();
+    const label = (d: Date) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]! + ',\\s*' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]! + '\\s+' + (d.getUTCDate() < 10 ? '0?' : '') + d.getUTCDate();
     // Every observation rebuilds its DOM sets and caches; modes retain their own
     // header, control and action policies. No helper survives a page mutation.
     const publicView = (all: Element[]) => {
