@@ -394,6 +394,13 @@ test('optional mixed failure is cached with exact payment scope and useful compo
  const cachedHost=hostDouble(),cached=await search(f,cachedHost,{},allPayments);assert.equal(cached.cached,true);assert.deepEqual(cachedHost.events,[]);assert.deepEqual(cached.paymentCoverage,output.paymentCoverage);
  const cashHost=hostDouble();assert.equal((await search(f,cashHost)).cached,false);assert.equal(cashHost.requests.length,1,'different requested payments cannot reuse partial scope');
 });
+test('structural availability reasons reach the CLI error step and create no cache',options,async t=>{
+ for(const [phase,reason] of [['shop-availability','shop-avail-missing'],['shop-availability','shop-avail-type'],['shop-availability','currency-missing'],['shop-availability','currency-mismatch'],['shop-availability','room-types-missing'],['shop-availability','room-types-type'],['room-rates','room-types-count'],['room-rates','room-type-mismatch'],['room-rates','room-rates-type']] as const){
+  const f=fixture(t),host=hostDouble({search(request){const raw=refusal(request,'site-changed');raw.nativeFailure={status:'query-unverified',phase,reason};return raw;}});
+  await assert.rejects(search(f,host),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step===`hilton-pricing-query-unverified-${phase}-${reason}`);
+  assert.deepEqual(f.cacheFiles(),[]);
+ }
+});
 test('mixed-only contract failure keeps its finite reason in the normal actionable error and creates no cache',options,async t=>{
  const f=fixture(t),host=hostDouble({search(request){const raw=refusal(request,'site-changed');raw.nativeFailure={status:'query-unverified',phase:'mixed-totals',reason:'graphql-errors'};return raw;}});
  await assert.rejects(search(f,host,{}, {...query,payments:['cash_points']}),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='hilton-pricing-query-unverified-mixed-totals-graphql-errors');

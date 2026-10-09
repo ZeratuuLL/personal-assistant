@@ -1,4 +1,4 @@
-import { validIhgPriceQuery, type IhgPriceQuery, ihgPriceResponseLimit, ihgRewardsRequested, validIhgPricedHotel, validIhgRewardSummary, type IhgPriceRequest, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
+import { ihgOffersPagePhases, validIhgPriceQuery, type IhgPriceQuery, ihgPriceResponseLimit, ihgRewardsRequested, validIhgPricedHotel, validIhgRewardSummary, type IhgPriceRequest, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
 export interface IhgPropertyProjection {
     code: string;
     name: string;
@@ -677,7 +677,9 @@ export async function ihgDestinationRedirectPage(pinnedHref: string, query: IhgP
     }
 }
 export type IhgOffersPageStatus = 'ready' | 'unavailable' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified';
-export type IhgOffersPagePhase = 'offers-input-query' | 'offers-input-document' | 'offers-input-property' | 'offers-correlation' | 'offers-config' | 'offers-fetch' | 'offers-response-document' | 'offers-response-href' | 'offers-response-4xx' | 'offers-response-5xx' | 'offers-response-status' | 'offers-response-length' | 'offers-response-body' | 'offers-response-size-lt4m' | 'offers-response-size-ge4m' | 'offers-response-html' | 'offers-response-json' | 'offers-shape' | 'offers-projection' | 'offers-definitions' | 'offers-room' | 'offers-occupancy' | 'offers-policy' | 'offers-money' | 'offers-charges';
+export type IhgOffersPagePhase = typeof ihgOffersPagePhases[number];
+// Each projection gate reports one status: a currency defect is unverified, a definitions defect is a site change.
+const ihgProjectionGateStatus = (phase: unknown): string | null => phase === 'offers-projection-currency-absent' || phase === 'offers-projection-currency-unsupported' ? 'query-unverified' : typeof phase === 'string' && phase.startsWith('offers-projection-') ? 'site-changed' : null;
 // v19 `rewardSummary` repeats the hotel's reward summary when ready, and may
 // explain an `unavailable` reward request; otherwise it is null.
 export interface IhgOffersPageResult {
@@ -687,7 +689,7 @@ export interface IhgOffersPageResult {
     rewardSummary: IhgRewardSummary | null;
 }
 export function validIhgOffersPageResult(value: unknown, query: IhgPriceQuery, resolvedDestination: string, property: IhgPropertyProjection): value is IhgOffersPageResult {
-    if (!validIhgPriceQuery(query) || !object(property) || typeof property.code !== 'string' || !/^[A-Z0-9]{5}$/.test(property.code) || typeof property.roomLink !== 'string' || property.roomLink.length > 4096 || !object(value) || Object.keys(value).sort().join(',') !== 'hotel,phase,rewardSummary,status' || !['ready', 'unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified'].includes(String(value.status)) || !['offers-input-query', 'offers-input-document', 'offers-input-property', 'offers-correlation', 'offers-config', 'offers-fetch', 'offers-response-document', 'offers-response-href', 'offers-response-4xx', 'offers-response-5xx', 'offers-response-status', 'offers-response-length', 'offers-response-body', 'offers-response-size-lt4m', 'offers-response-size-ge4m', 'offers-response-html', 'offers-response-json', 'offers-shape', 'offers-projection', 'offers-definitions', 'offers-room', 'offers-occupancy', 'offers-policy', 'offers-money', 'offers-charges'].includes(String(value.phase)))
+    if (!validIhgPriceQuery(query) || !object(property) || typeof property.code !== 'string' || !/^[A-Z0-9]{5}$/.test(property.code) || typeof property.roomLink !== 'string' || property.roomLink.length > 4096 || !object(value) || Object.keys(value).sort().join(',') !== 'hotel,phase,rewardSummary,status' || !['ready', 'unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified'].includes(String(value.status)) || !(ihgOffersPagePhases as readonly string[]).includes(String(value.phase)) || (ihgProjectionGateStatus(value.phase) ?? value.status) !== value.status)
         return false;
     if (value.status !== 'ready')
         return value.hotel === null && (value.rewardSummary === null || value.status === 'unavailable' && ihgRewardsRequested(query) && validIhgRewardSummary(value.rewardSummary) && ['absent', 'uncorrelated', 'budget', 'error'].includes(value.rewardSummary.status));
@@ -841,10 +843,36 @@ export async function ihgOffersPage(pinnedHref: string, resultsHref: string, que
             return fail('query-unverified');
         const hotel = matches[0]!;
         progress = 'offers-projection';
-        if (data(hotel, 'propertyCurrency') !== 'USD')
+        const currency = data(hotel, 'propertyCurrency');
+        if (currency === undefined || currency === null) {
+            progress = 'offers-projection-currency-absent';
             return fail('query-unverified');
-        const products = list(data(hotel, 'productDefinitions'), 100), plans = list(data(hotel, 'ratePlanDefinitions'), 100), rateDetails = data(hotel, 'rateDetails'), offers = list(data(rateDetails, 'offers'), 200), definitions = list(data(rateDetails, 'feeTaxDefinitions'), 200) ?? [];
-        if (!products || !plans || !offers)
+        }
+        if (currency !== 'USD') {
+            progress = 'offers-projection-currency-unsupported';
+            return fail('query-unverified');
+        }
+        // Names the first structural defect of a required list, never its contents.
+        const gate = (value: unknown, max: number, absent: IhgOffersPagePhase, type: IhgOffersPagePhase, limit: IhgOffersPagePhase): unknown[] | null => {
+            if (value === undefined || value === null)
+                progress = absent;
+            else if (!Array.isArray(value))
+                progress = type;
+            else if (value.length > max)
+                progress = limit;
+            else
+                return value;
+            return null;
+        };
+        const rateDetails = data(hotel, 'rateDetails'), definitions = list(data(rateDetails, 'feeTaxDefinitions'), 200) ?? [];
+        const products = gate(data(hotel, 'productDefinitions'), 100, 'offers-projection-products-absent', 'offers-projection-products-type', 'offers-projection-products-limit');
+        if (!products)
+            return fail('site-changed');
+        const plans = gate(data(hotel, 'ratePlanDefinitions'), 100, 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit');
+        if (!plans)
+            return fail('site-changed');
+        const offers = gate(data(rateDetails, 'offers'), 200, 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit');
+        if (!offers)
             return fail('site-changed');
         progress = 'offers-definitions';
         const productMap = new Map<string, unknown>(), planMap = new Map<string, unknown>();
