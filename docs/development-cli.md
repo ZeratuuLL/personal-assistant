@@ -6,18 +6,32 @@ Run from the intended checkout. Recheck `codex exec --help`,
 
 ## Branch or worktree
 
-Choose one, replacing `topic-name` with a new branch name:
+Simple, low-risk work may use a branch directly. Replace `topic-name` with a new
+branch name:
 
 ```bash
 git switch -c topic-name
 ```
 
 ```bash
-git worktree add -b topic-name ../assistant-topic
-cd ../assistant-topic
+integration_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-worktree.XXXXXX")
+git worktree add -b topic-name "$integration_dir"
+cd "$integration_dir"
 ```
 
-## Claude Code main working session
+For hard work, the orchestrator uses the second form to create the feature branch
+and its disposable integration worktree. Record that path. For each DAG node,
+create a subtask branch and worktree from the feature branch after its dependencies
+have landed, then give the assigned worker that exact path and scope. After the
+node passes its acceptance checks, merge the subtask branch directly into the
+feature branch without a pull request and remove the subtask worktree and branch.
+After every node is integrated, run feature-level tests and independent review,
+then open one pull request from the feature branch to `main`. Merge it only after
+required checks and approvals pass, then remove the feature worktree and branch.
+If the task is abandoned, cancel it, stop workers, and remove the isolated work
+without merging it into `main`.
+
+## Claude Code orchestrator session
 
 Start a Claude Code session that coordinates this repository on Opus/medium:
 
@@ -26,18 +40,17 @@ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 \
   claude --model opus --effort medium
 ```
 
-Use the rolling `opus` alias rather than pinning a release such as
-`claude-opus-5-5`; likewise, the task commands below use the rolling `fable`
-alias. Normal alias resolution to its current model is expected, not an unexpected
-model substitution. Follow the [development policy](development.md#principles) by
-delegating substantive Claude work to the `fable-task-handler` agent in the
-foreground and accepting it only after its saved transcript is checked. Disabling
-background tasks also disables background shell commands for this session, keeping
-one writer at a time on the shared checkout. Enter Plan mode before delegating a
-planning or review round. Do not launch a nested `claude` process from this session.
+Use the rolling `opus` and `sonnet` aliases rather than pinning release names.
+Normal alias resolution to the current model is expected, not an unexpected model
+substitution. Follow the [development policy](development.md#principles): the main
+session orchestrates hard work and delegates implementation and final review to
+fresh workers. Disable background tasks when multiple agents share a checkout so
+that the orchestrator controls scheduling and file ownership. Enter Plan mode for
+a two-model replanning or independent review round. Do not launch a nested
+`claude` process from a Claude Code session.
 
-Record the main session ID from `/status`, then locate only that session's handler
-transcript and inspect its response model:
+Record the main session ID from `/status`, then locate only that session's worker
+transcripts and inspect their response models:
 
 ```bash
 claude_session_id=replace-with-recorded-session-id
@@ -45,17 +58,15 @@ claude_session_dir=$(find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" \
   -type d -path "*/$claude_session_id" -print -quit)
 test -n "$claude_session_dir" || { echo "Claude session not found" >&2; exit 1; }
 for meta in "$claude_session_dir"/subagents/*.meta.json; do
-  jq -e '.agentType == "fable-task-handler"' "$meta" >/dev/null || continue
   transcript=${meta%.meta.json}.jsonl
   jq -c 'select(.type == "assistant") | {model: .message.model}' "$transcript"
 done
 ```
 
-The transcript reports the model, while the validated agent definition supplies
-the requested `xhigh` effort; do not claim the effort was observed at runtime. If
-the main session completes the substantive work itself or no handler transcript
-shows Fable, ask the supervising Codex process or human to repeat the run with a
-standalone command below.
+The transcript reports the model; do not claim an effort level that was not
+observed or recorded. For hard work, treat substantive implementation performed by
+the orchestrator or self-review by the implementer as a workflow failure and
+reassign the node or review to a fresh worker.
 
 ## Planning and review sessions
 
@@ -70,34 +81,37 @@ dev_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/assistant-dev.XXXXXX")
 
 Write `brief.md` in that directory before running a session:
 
-- **Complex planning/investigation:** state the objective, constraints, and
-  relevant code; request planning only, with no implementation. The main session
-  keeps current working documents under ignored `.dev/` and passes the relevant
-  text, identified by its content digest, with the other agent's critique in
-  `feedback.md`. Repeat the discussion until both align.
+- **Complex planning/investigation:** state the objective, constraints, relevant
+  code, current DAG, failed nodes, and evidence; request planning only, with no
+  implementation. The orchestrator keeps current working documents under ignored
+  `.dev/` and passes the relevant text, identified by its content digest, with the
+  other agent's critique in `feedback.md`. Repeat the discussion until both align.
 - **Review before submission:** identify the actual diff, base/head, reference
   spec or plan when applicable, and verification results. Request findings and
-  an explicit verdict, without implementation. Use the other provider in a
-  session that did not implement the changes; resolve findings in the main session.
+  an explicit verdict, without implementation. Use a fresh worker that did not
+  implement the changes, preferably from another provider or model family; assign
+  fixes as new DAG nodes rather than implementing them in the orchestrator.
 
-Start both for complex planning, or just the other provider for review. Give each
+Start both for complex replanning, or one independent worker for review. Give each
 new review its own run directory; reuse that review's session for follow-ups. The
 standalone Claude commands in this section are for Codex or a human shell. From a
-Claude Code main working session, enter Plan mode and delegate its side of the
-discussion to the `fable-task-handler` instead of starting a nested Claude process.
+Claude Code orchestrator session, enter Plan mode and delegate its side of the
+discussion to a fresh Sonnet or Opus worker instead of starting a nested Claude
+process.
 
 ```bash
 codex exec --sandbox read-only --model gpt-6-astra \
   -c 'model_reasoning_effort="medium"' --json - \
   < "$dev_run_dir/brief.md" > "$dev_run_dir/codex-1.jsonl"
 
-claude -p --model fable --effort xhigh --permission-mode plan \
+claude -p --model opus --effort high --permission-mode plan \
   --output-format stream-json --verbose \
   < "$dev_run_dir/brief.md" > "$dev_run_dir/claude-1.jsonl"
 ```
 
 Claude uses native Plan mode. `codex exec` has no Plan-mode flag: its fallback is
-the read-only sandbox plus the planning-only brief. Execution stays in the main session.
+the read-only sandbox plus the planning-only brief. Implementation is assigned to
+workers in the temporary worktree after the plan and DAG are current.
 
 Save the returned IDs, including after a failed run:
 
@@ -119,7 +133,7 @@ codex exec --sandbox read-only --model gpt-6-astra \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/codex-2.jsonl"
 
 claude -p --resume "$(cat "$dev_run_dir/claude.id")" \
-  --model fable --effort xhigh --permission-mode plan \
+  --model opus --effort high --permission-mode plan \
   --output-format stream-json --verbose \
   < "$dev_run_dir/feedback.md" > "$dev_run_dir/claude-2.jsonl"
 ```
@@ -236,14 +250,14 @@ edits. Also add the existing private run directory so prompts, reviewer packets,
 session notes, and raw outputs stay outside the checkout. If the task must invoke a
 reviewer, allow the commands needed to create a restricted subdirectory there and
 start that reviewer; do not fall back to ignored `.dev/` for private session data.
-The standalone command is preferred. From an Opus main working session, pass the
-unchanged realistic request to a fresh, non-fork, foreground `fable-task-handler`
+The standalone command is preferred. From an Opus orchestrator session, pass the
+unchanged realistic request to a fresh, non-fork, foreground Sonnet or Opus worker
 and apply the same acceptance checks; do not add implementation hints to make it
 delegate successfully.
 
 ```bash
 repo_root=$(git rev-parse --show-toplevel)
-claude -p --model fable --effort xhigh --permission-mode acceptEdits \
+claude -p --model sonnet --effort high --permission-mode acceptEdits \
   --add-dir "$repo_root" --add-dir "$dev_run_dir" \
   --output-format stream-json --verbose \
   < "$dev_run_dir/task.md" > "$dev_run_dir/claude-e2e-1.jsonl"

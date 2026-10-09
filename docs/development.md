@@ -43,24 +43,44 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    simplify implementation. Storage, authentication, retrieval, delivery, and
    acceptance are separate claims.
 
-4. **Plan, execute, and review according to risk.** Complex features,
-   architectural changes, migrations, and substantial debugging require Codex
-   Astra/medium and Claude Code Fable/xhigh to align on one current plan before
-   implementation. Alignment requires explicit agreement on the identified plan;
-   an unavailable provider or a discussion round limit does not count as agreement.
-   When Claude Code is the main working session, run Opus/medium as the coordinator
-   with background tasks disabled and delegate the Claude work required here and
-   in principle 5 to the tracked Fable/xhigh task handler. Enter Plan mode before
-   delegating planning or review. Accept the result only when the saved subagent
-   transcript shows that Fable performed the delegated work; otherwise ask the
-   supervising Codex process or human to repeat it with the standalone Fable
-   command. Implementation stays in the main working session: one task handler may
-   edit the shared checkout while its Opus parent coordinates and reviews the diff,
-   but parallel editing handlers are not allowed. Material design changes reopen
-   the affected agreement. Before submission, a reviewer session from the other
-   provider inspects the actual diff and returns an explicit verdict. The verdict
-   covers only the recorded head; re-review affected fixes and later changes.
-   Automated review supplements rather than silently replacing this requirement.
+4. **Match orchestration to task complexity.** Execute simple, low-risk tasks
+   directly; do not add a formal plan or separate review merely for ceremony. For
+   harder work, the main agent is an orchestrator, task assigner, and quick
+   integration gate rather than an implementer or its own final reviewer. Before
+   implementation, express the work as an explicit directed acyclic graph (DAG)
+   whose nodes identify dependencies, assigned worker, inputs, outputs, file scope,
+   and acceptance checks. Create a feature branch in a disposable integration
+   worktree. Create a separate subtask branch and worktree for each implementation
+   node, based on the feature branch after its dependencies have landed, and give
+   every worker its exact checkout and assignment. Independent nodes may run
+   concurrently. After a node passes its acceptance checks, merge its subtask
+   branch directly into the feature branch in dependency order; these internal
+   merges do not require pull requests.
+
+   Select worker model and effort according to ambiguity, risk, and the result of
+   earlier attempts. Consider Claude Code Sonnet or Opus first for implementation;
+   Codex Sol is also an appropriate worker, especially when a complementary
+   provider or retry is useful. Prefer Sonnet or Sol at a proportionate effort for
+   bounded work and Opus or a stronger effort for difficult reasoning. A failed
+   attempt is evidence: diagnose it, sharpen the assignment or DAG, and, when the
+   task still appears feasible, retry with a stronger model or effort. After
+   repeated execution failures or evidence that the decomposition is wrong, pause
+   execution and have two models discuss and explicitly agree on an updated plan
+   before reassigning nodes. Do not count unavailable models, fixed retry limits,
+   or unexamined repeated attempts as agreement or progress.
+
+   Assign review of the integrated diff to a fresh subagent that did not implement
+   it, preferably from another provider or model family. The orchestrator may triage
+   findings and perform quick between-node checks, but it does not substitute its
+   own review for that independent verdict. A verdict covers only the recorded
+   head; re-review affected fixes and later changes. After all nodes are integrated,
+   run the feature-level tests and independent review, then open a pull request from
+   the feature branch to `main` and merge it only after its required checks and
+   approvals pass. Remove merged subtask branches and worktrees as their nodes
+   finish; remove the feature worktree and branch after the pull request merges. On
+   recognized failure, cancel the task, stop workers, and remove or retain the
+   isolated work only as needed for diagnosis; never merge a failed result into
+   `main`.
 
 5. **Use a fresh end-to-end task before a PR.** Give a fresh agent with no inherited
    conversation only a realistic user task: no implementation context or tool
@@ -74,16 +94,17 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
 
 ## Execution and investigation
 
-Start with simple Codex/Claude brainstorming and several concrete attempts through
-the ordinary flow before deeper investigation or new diagnostic tooling. State
-the failure, the question being tested, and what the investigation established.
+Start simple investigations with concrete attempts through the ordinary flow
+before adding diagnostic tooling. State the failure, the question being tested,
+and what the investigation established.
 
-The coordinator owns planning, review requests, implementation assignments,
-integration and independent validation. Implement simple changes directly. For
-complex features, delegate implementation with an agreed technical approach, file
-scope, dependencies and acceptance criteria. Parallelize independent work and
-reviews while keeping shared files under one writer; verify the combined result
-and use a fresh end-to-end consumer rather than relying on worker reports alone.
+The orchestrator owns the DAG, worktree and branch lifecycle, assignments, model
+and effort selection, retries, integration, review requests, and independent
+validation. It delegates complex implementation nodes with an agreed technical
+approach, file scope, dependencies, and acceptance criteria. Parallelize only
+independent work and keep each file under one writer at a time. Verify integrated
+behavior and use a fresh end-to-end consumer rather than relying on worker reports
+alone.
 
 ## Information ownership
 
