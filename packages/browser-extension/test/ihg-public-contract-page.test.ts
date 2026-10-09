@@ -258,7 +258,7 @@ test('offers projection reports a distinct value-free phase for each currency ga
 const projectionLists=[
  {name:'products',cap:100,phases:['absent','type','limit'].map(kind=>'offers-projection-products-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.productDefinitions;else hotel.productDefinitions=value;}},
  {name:'rate-plans',cap:100,phases:['absent','type','limit'].map(kind=>'offers-projection-rate-plans-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.ratePlanDefinitions;else hotel.ratePlanDefinitions=value;}},
- {name:'offers',cap:200,phases:['absent','type','limit'].map(kind=>'offers-projection-offers-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.rateDetails.offers;else hotel.rateDetails.offers=value;}},
+ {name:'offers',cap:1000,phases:['absent','type','limit'].map(kind=>'offers-projection-offers-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.rateDetails.offers;else hotel.rateDetails.offers=value;}},
 ];
 test('offers projection reports a distinct value-free phase for each definitions and offers list gate',async()=>{
  for(const list of projectionLists){

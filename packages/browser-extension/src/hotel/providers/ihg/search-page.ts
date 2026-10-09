@@ -871,7 +871,11 @@ export async function ihgOffersPage(pinnedHref: string, resultsHref: string, que
         const plans = gate(data(hotel, 'ratePlanDefinitions'), 100, 'offers-projection-rate-plans-absent', 'offers-projection-rate-plans-type', 'offers-projection-rate-plans-limit');
         if (!plans)
             return fail('site-changed');
-        const offers = gate(data(rateDetails, 'offers'), 200, 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit');
+        // The response body is already capped at 2 MiB and each pass retains at most
+        // 20 projected offers. A 1,000-row input bound accommodates the observed
+        // provider fan-out while keeping both linear passes and all retained output
+        // within the existing processing and transport budgets.
+        const offers = gate(data(rateDetails, 'offers'), 1000, 'offers-projection-offers-absent', 'offers-projection-offers-type', 'offers-projection-offers-limit');
         if (!offers)
             return fail('site-changed');
         progress = 'offers-definitions';
