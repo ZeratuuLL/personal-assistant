@@ -167,6 +167,14 @@ test('a fatal mixed-only response carries only its finite reason and performs no
  for(const reason of ['PRIVATE_UNRECOGNIZED',undefined])assert.equal(priceResultMatchesRequest({...result,nativeFailure:{...result.nativeFailure,reason}},req),false);
  assert.equal(priceResultMatchesRequest({...result,nativeFailure:{...result.nativeFailure,status:'access-denied'}},req),false);
 });
+test('a structural availability reason survives the host result and is rejected outside its phase',async()=>{
+ for(const [phase,reason] of [['shop-availability','currency-missing'],['shop-availability','room-types-type'],['room-rates','room-types-count'],['room-rates','room-rates-type']] as const){
+  const f=fixture({catalogCount:3,nativeStatus:'query-unverified',nativeMutate(result){result.phase=phase;result.reason=reason;}}),{result}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
+  assert.equal(result.status,'site-changed');assert.equal(result.hotels.length,0);assert.deepEqual(result.nativeFailure,{status:'query-unverified',phase,reason});assert.equal(priceResultMatchesRequest(result,request),true);
+  const wrong=[{phase:'payment-totals',reason},{phase:'mixed-totals',reason},...phase==='room-rates'&&['room-types-count','room-rates-type'].includes(reason)?[{phase:'shop-availability',reason}]:[]];
+  for(const nativeFailure of wrong)assert.equal(priceResultMatchesRequest({...result,nativeFailure:{status:'query-unverified',...nativeFailure}},request),false,phase+reason+nativeFailure.phase);
+ }
+});
 test('oversized later property discards earlier prices and stops scanning',async()=>{
  const f=fixture({catalogCount:3,nativeMutate(result,index){if(index===2){result.status='oversized';result.phase='mixed-totals';result.quotes=[];result.coverage=[];}}});
  const {result}=await performHiltonPriceSearch({...request,scanLimit:3},f.api,new AbortController().signal);

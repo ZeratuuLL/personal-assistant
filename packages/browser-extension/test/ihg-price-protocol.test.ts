@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emptyIhgPriceResult,fallbackIhgPriceRewards,ihgPriceCashLimit,ihgPriceResponseLimit,ihgPriceRewardLimit,ihgPriceVersion,ihgPriceResultMatchesRequest,validIhgPriceRequest,validIhgPriceRewards,validIhgPricedHotel,type IhgPriceRequest,type IhgPriceResult,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
+import {emptyIhgPriceResult,fallbackIhgPriceRewards,ihgOffersPagePhases,ihgPricePhases,ihgPriceCashLimit,ihgPriceResponseLimit,ihgPriceRewardLimit,ihgPriceVersion,ihgPriceResultMatchesRequest,validIhgPriceRequest,validIhgPriceRewards,validIhgPricedHotel,type IhgPriceRequest,type IhgPriceResult,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
 
 const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected,query:{destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',adults:2,currency:'USD',payments:['cash','points']},scanLimit:1,name:null,brand:'Holiday Inn'};
@@ -8,6 +8,16 @@ const absent:IhgRewardSummary={status:'absent',rewardPlans:'none',rewardOffers:'
 const hotel={rewards:{summary:absent,offers:[],fees:[]},code:'TEST1',name:'Holiday Inn Synthetic',address:'1 Test Street',brand:'Holiday Inn',availability:'OPEN',distanceKm:1.2,rating:4.5,roomLink:'https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=TEST1',quotes:[{roomCode:'KING',roomName:'1 King Standard',description:'Room only',rateCode:'FLEX',rateName:'Best Flexible',refundable:true,memberRate:true,cancellation:'Cancel before arrival.',cancellationDeadline:'2099-11-22T18:00:00',averageNightlyBase:100,averageNightlyWithFees:110,averageNightlyWithTaxes:120,stayTotalWithTaxes:360,charges:[{name:'Destination fee',kind:'FEE' as const,stayAmount:30,includedInBase:false,rules:[{name:'Destination fee',description:'USD 10 per night',frequency:'PER_NIGHT',unit:'PER_ROOM',computation:'FLAT',values:['10'],currency:'USD' as const,paidAtHotel:true}]}]}]};
 const native:IhgPriceResult={kind:'hotel-ihg-prices-v1',status:'partial',phase:'completed',proof:expected,query:request.query,observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',hotels:[hotel],candidateHotels:2,scannedHotels:1,scanLimit:1,paymentCoverage:{cash:{status:'available',detail:null},points:{status:'unverified',detail:'IHG Reward Night data was not captured (absent).'},cash_points:{status:'not-requested',detail:null}},accountStage:null,rewardSummary:absent};
 assert.equal(ihgPriceResultMatchesRequest(native,request),true);
+
+test('IHG price results allowlist each separated offers projection phase and reject unknown ones',()=>{
+ const gates=['currency-absent','currency-unsupported',...['products','rate-plans','offers'].flatMap(list=>['absent','type','limit'].map(kind=>list+'-'+kind))].map(gate=>'offers-projection-'+gate);
+ for(const phase of ihgOffersPagePhases)assert.ok((ihgPricePhases as readonly string[]).includes(phase),phase);
+ for(const phase of gates){
+  assert.ok((ihgOffersPagePhases as readonly string[]).includes(phase),phase);
+  for(const status of ['site-changed','query-unverified'] as const)assert.equal(ihgPriceResultMatchesRequest(emptyIhgPriceResult(request,status,phase as any),request),true,phase+status);
+ }
+ for(const phase of ['offers-projection-products','offers-projection-currency','offers-projection-offers-missing','offers-projection-',"offers-projection-USD",'api_key=PRIVATE'])assert.equal(ihgPriceResultMatchesRequest(emptyIhgPriceResult(request,'site-changed',phase as any),request),false,phase);
+});
 
 test('closed IHG request and normalized result accept any closed payment subset, scan one, exact proofs and bounded fields',()=>{
  assert.equal(validIhgPriceRequest(request),true);
@@ -31,7 +41,7 @@ const offer={roomCode:'KING',roomName:'1 King Standard',description:'Room only',
 const mixedRequest:IhgPriceRequest={...request,query:{...request.query,payments:['points','cash_points']}};
 
 test('v19 constants keep the cash budget and add a separate reward budget under the 320 KiB total',()=>{
- assert.equal(ihgPriceVersion,24);assert.equal(ihgPriceCashLimit,192*1024);assert.equal(ihgPriceRewardLimit,96*1024);assert.equal(ihgPriceResponseLimit,320*1024);
+ assert.equal(ihgPriceVersion,25);assert.equal(ihgPriceCashLimit,192*1024);assert.equal(ihgPriceRewardLimit,96*1024);assert.equal(ihgPriceResponseLimit,320*1024);
  assert.ok(ihgPriceCashLimit+ihgPriceRewardLimit+32*1024===ihgPriceResponseLimit,'32 KiB remain for the envelope and the summary copy');
 });
 

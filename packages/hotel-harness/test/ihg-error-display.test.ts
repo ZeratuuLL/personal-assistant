@@ -14,6 +14,17 @@ test('IHG finite error display accepts protocol combinations without guessing pr
   }
  }
 });
+test('IHG display names each separated offers projection gate without response values',()=>{
+ const gates=['currency-absent','currency-unsupported',...['products','rate-plans','offers'].flatMap(list=>['absent','type','limit'].map(kind=>list+'-'+kind))].map(gate=>'offers-projection-'+gate);
+ assert.equal(gates.length,11);
+ for(const phase of gates){
+  assert.ok((ihgPricePhases as readonly string[]).includes(phase),phase);
+  assert.deepEqual(ihgErrorDisplay('ihg-'+phase),['Stage: '+phase]);
+  assert.deepEqual(ihgErrorDisplay('ihg-'+phase+'-rewards-captured'),['Stage: '+phase,'Rewards: captured']);
+ }
+ assert.deepEqual(ihgErrorDisplay('ihg-offers-projection'),['Stage: offers-projection']);
+ for(const step of ['ihg-offers-projection-products','ihg-offers-projection-currency','ihg-offers-projection-offers-absent-secret','ihg-offers-projection-USD','ihg-offers-projection-offers-limit-201'])assert.deepEqual(ihgErrorDisplay(step),[],step);
+});
 test('IHG display distinguishes host timeouts and rejects arbitrary step text',()=>{
  assert.deepEqual(ihgErrorDisplay('ihg-host-timeout'),['Browser connection: request timed out; search stage unavailable.']);
  assert.deepEqual(ihgErrorDisplay('ihg-host-cancelled'),['Browser connection: request cancelled; search stage unavailable.']);

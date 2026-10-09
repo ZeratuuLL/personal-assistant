@@ -105,7 +105,16 @@ export interface HiltonNativePriceInput {
 export type HiltonNativePricePhase = 'validation' | 'configuration' | 'session' | 'shop-availability' | 'room-rates' | 'payment-totals' | 'mixed-totals' | 'completed';
 export type HiltonNativePriceStatus = 'complete' | 'partial' | 'unavailable' | 'unsupported' | 'invalid-input' | 'config-unsupported' | 'session-required' | 'account-changed' | 'access-denied' | 'rate-limited' | 'challenge' | 'site-changed' | 'timeout' | 'network-error' | 'query-unverified' | 'oversized';
 export const hiltonNativePriceReasons = ['response-metadata', 'malformed-json', 'malformed-envelope', 'graphql-errors', 'property-echo'] as const;
-export type HiltonNativePriceReason = typeof hiltonNativePriceReasons[number];
+// Structural reasons for an availability response that parsed but lacks the verified shape.
+// They are value-free, end the search, and never describe a payment-coverage entry.
+export const hiltonNativeShopReasons = ['shop-avail-missing', 'shop-avail-type', 'currency-missing', 'currency-mismatch', 'room-types-missing', 'room-types-type'] as const;
+export const hiltonNativeRoomReasons = ['room-types-count', 'room-type-mismatch', 'room-rates-type'] as const;
+export type HiltonNativePriceReason = typeof hiltonNativePriceReasons[number] | typeof hiltonNativeShopReasons[number] | typeof hiltonNativeRoomReasons[number];
+// Transport reasons fit any request phase; structural reasons only the phase that read that shape.
+const fatalReasonFits = (phase: unknown, reason: unknown): boolean => {
+    const among = (list: readonly string[]) => list.includes(reason as string);
+    return among(hiltonNativePriceReasons) || phase === 'shop-availability' && among(hiltonNativeShopReasons) || phase === 'room-rates' && (among(hiltonNativeShopReasons) || among(hiltonNativeRoomReasons));
+};
 export const hiltonNativeValidationReasons = ['totals-shape', 'room-count', 'currency', 'cash-total', 'cash-reconciliation', 'points-total', 'add-ons', 'room-selection', 'room-metadata', 'occupancy', 'confidential-cash', 'retail-rate', 'cancellation', 'payment-amounts', 'policy-text', 'fee-details', 'room-name', 'base-award-unverified'] as const;
 export type HiltonNativeValidationReason = typeof hiltonNativeValidationReasons[number];
 export type HiltonNativeRedemptionKind = 'missing' | 'null' | 'empty' | 'string' | 'other';
@@ -253,7 +262,7 @@ export function validHiltonNativePriceResult(value: unknown, expected?: HiltonNa
         return false;
     if (value.status === 'complete' && value.quotes.length === 0)
         return false;
-    if (Object.hasOwn(value, 'reason') && (value.status !== 'query-unverified' || !['shop-availability', 'room-rates', 'payment-totals', 'mixed-totals'].includes(value.phase) || !hiltonNativePriceReasons.includes(value.reason as HiltonNativePriceReason)))
+    if (Object.hasOwn(value, 'reason') && (value.status !== 'query-unverified' || !['shop-availability', 'room-rates', 'payment-totals', 'mixed-totals'].includes(value.phase) || !fatalReasonFits(value.phase, value.reason)))
         return false;
     const seen = new Set<string>();
     for (const entry of value.coverage) {
@@ -261,7 +270,7 @@ export function validHiltonNativePriceResult(value: unknown, expected?: HiltonNa
             return false;
         if (Object.hasOwn(entry, 'reason') && Object.hasOwn(entry, 'validationReason'))
             return false;
-        if (Object.hasOwn(entry, 'reason') && (!['points', 'cash_points'].includes(entry.strategy) || entry.status !== 'unverified' || !['partial', 'timeout'].includes(value.status) || value.quotes.length === 0 || !hiltonNativePriceReasons.includes(entry.reason as HiltonNativePriceReason)))
+        if (Object.hasOwn(entry, 'reason') && (!['points', 'cash_points'].includes(entry.strategy) || entry.status !== 'unverified' || !['partial', 'timeout'].includes(value.status) || value.quotes.length === 0 || !(hiltonNativePriceReasons as readonly string[]).includes(String(entry.reason))))
             return false;
         if (Object.hasOwn(entry, 'validationReason') && (entry.status !== 'unverified' || !['partial', 'timeout'].includes(value.status) || !hiltonNativeValidationReasons.includes(entry.validationReason as HiltonNativeValidationReason) || entry.validationReason === 'base-award-unverified' && entry.strategy !== 'cash_points'))
             return false;

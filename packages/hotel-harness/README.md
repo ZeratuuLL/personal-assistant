@@ -94,7 +94,10 @@ Reload (or Retry after a load error) activates those files; account verification
 is a separate operation. IHG and Marriott setup only configure routes to that
 installation, so they do not update its files or loaded code.
 
-Price failures retain stage/reason and bounded evidence. Readiness `waitMs` is
+Price failures retain stage/reason and bounded evidence. Hilton availability-shape
+and IHG offers-projection rejections name the first structural defect (missing,
+wrong type, or over-cap) through finite reasons or phases that carry no response
+value. Readiness `waitMs` is
 authorization evidence for the short static-shell window, not disposable telemetry;
 passes, window, destination/rate hints and initial response status also remain.
 Room inspection waits for the exact pinned document to be complete, including
