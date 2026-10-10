@@ -15,28 +15,29 @@ import { ihgOrdinaryAccountName,ihgOrdinaryRouteName,readBoundIhgOrdinaryConnect
 import { normalizeIhgHotel,projectIhgPriceResult } from '../src/providers/ihg/normalize.js';
 import { searchIhgOrdinary,validateIhgOrdinarySearch } from '../src/providers/ihg/search.js';
 import { hotelJSON,renderHotels } from '../src/search.js';
+import { scanBudgetUnverified,scanTruncated } from '../src/distance-scan.js';
 import { Sessions } from '../src/session.js';
 import type { HotelQuery } from '../src/types.js';
 import { authenticatedFixture,resultFixture } from './fixtures/result.js';
 
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
-const request:IhgPriceRequest={source:'ihg',profile:query.profile,action:'search-prices-v1',expected,query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,adults:2,currency:'USD',payments:['cash','points']},maxDistanceKm:48.28032,name:null,brand:null};
+const request:IhgPriceRequest={source:'ihg',profile:query.profile,action:'search-prices-v2',expected,query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,adults:2,currency:'USD',payments:['cash','points']},maxDistanceKm:48.28032,name:null,brand:null};
 const absent:IhgRewardSummary={status:'absent',rewardPlans:'none',rewardOffers:'none',correlated:'none',pointsOnly:'none',pointsCash:'none',options:'none',reasons:[],mixedDropped:false};
 const pricedHotel:IhgPricedHotel={rewards:{summary:absent,offers:[],fees:[]},code:'TEST1',name:'Holiday Inn Synthetic',address:'1 Test Street',brand:'Holiday Inn',availability:'OPEN',distanceKm:1.2,rating:4.5,roomLink:'https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=TEST1',quotes:[
  {roomCode:'KING',roomName:'1 King Standard',description:'Room only',rateCode:'FLEX',rateName:'Best Flexible',refundable:true,memberRate:true,cancellation:'Cancel before arrival.',cancellationDeadline:'2099-11-22T18:00:00',averageNightlyBase:100,averageNightlyWithFees:110,averageNightlyWithTaxes:120,stayTotalWithTaxes:360,charges:[{name:'Destination fee',kind:'FEE',stayAmount:30,includedInBase:false,rules:[{name:'Destination fee',description:'USD 10 per night',frequency:'PER_NIGHT',unit:'PER_ROOM',computation:'FLAT',values:['10'],currency:'USD',paidAtHotel:true}]},{name:'Taxes',kind:'TAX',stayAmount:30,includedInBase:false,rules:[]}]},
  {roomCode:'KING',roomName:'1 King Standard',description:'Room only',rateCode:'ADVANCE',rateName:'Advance Saver',refundable:false,memberRate:false,cancellation:'Non-refundable.',cancellationDeadline:null,averageNightlyBase:90,averageNightlyWithFees:100,averageNightlyWithTaxes:110,stayTotalWithTaxes:330,charges:[{name:'Taxes',kind:'TAX',stayAmount:60,includedInBase:false,rules:[]}]},
  ]};
-const native:IhgPriceResult={kind:'hotel-ihg-prices-v1',status:'partial',phase:'completed',proof:expected,query:request.query,observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',hotels:[pricedHotel],maxDistanceKm:request.maxDistanceKm,scanCoverage:{catalogHotels:2,matchingHotels:2,withinDistanceHotels:2,distanceUnknownHotels:0,selectedHotels:2,truncated:false,maxDistanceKm:request.maxDistanceKm,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius',scannedHotels:1,pricedHotels:1,failedHotels:0,scanUnattemptedHotels:1,stopReason:'time-budget',failures:[]},paymentCoverage:{cash:{status:'available',detail:'1 selected hotel was not attempted because the scan stopped for time-budget.'},points:{status:'unverified',detail:'IHG Reward Night data was not captured (absent).'},cash_points:{status:'not-requested',detail:null}},accountStage:null};
+const native:IhgPriceResult={kind:'hotel-ihg-prices-v1',status:'partial',phase:'completed',proof:expected,query:request.query,observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',hotels:[pricedHotel],maxDistanceKm:request.maxDistanceKm,scanCoverage:{catalog:{hotels:2,matching:2,withinDistance:2,distanceUnknown:0,extent:'requested-radius'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'time-budget'},maxDistanceKm:request.maxDistanceKm},paymentCoverage:{cash:{status:'available',detail:'1 selected hotel was not attempted because the scan stopped for time-budget.'},points:{status:'unverified',detail:'IHG Reward Night data was not captured (absent).'},cash_points:{status:'not-requested',detail:null}},accountStage:null};
 assert.equal(ihgPriceResultMatchesRequest(native,request),true);
 
 test('the harness projection preserves verified cash totals, fees and refundability while leaving rewards unverified',()=>{
  const result=projectIhgPriceResult(query,native,{budgets:{cash:{max:400}}});
- assert.equal(Object.hasOwn(result,'accountContext'),false);assert.equal(result.resolvedDestination,'Synthetic City, Test Region');assert.equal(result.hotels.length,1);assert.equal(Object.hasOwn(result.scan,'scanLimit'),false);assert.equal(result.scan?.candidateHotels,2);assert.equal(result.scan?.truncated,true);
+ assert.equal(Object.hasOwn(result,'accountContext'),false);assert.equal(result.resolvedDestination,'Synthetic City, Test Region');assert.equal(result.hotels.length,1);assert.equal(Object.hasOwn(result.scan,'scanLimit'),false);assert.equal(result.scan.catalog.hotels,2);assert.equal(scanTruncated(result.scan,'ihg'),true);
  const hotel=result.hotels[0]!,room=normalizeIhgHotel(query,native);assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.total,360);assert.equal(room.offers.find(o=>o.payment==='cash'&&!o.cancellation.refundable)?.cash?.total,330);assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.charges[0]?.stayAmount,30);assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.feesIncluded,'included');assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cancellation.refundable,true);assert.equal(room.offers.find(o=>o.payment==='cash'&&!o.cancellation.refundable)?.cancellation.refundable,false);
  assert.deepEqual(hotel.offers!.map(offer=>[offer.rateCode,offer.cash?.total,offer.cancellation.refundable]),[['FLEX',360,true],['ADVANCE',330,false]]);assert.equal(hotel.paymentCoverage?.cash.status,'available');assert.equal(hotel.paymentCoverage?.points.status,'unverified');assert.equal(result.paymentCoverage?.points.status,'unverified');
  assert.match(hotel.paymentCoverage?.points.detail??'',/no usable Reward Night data for this search \(absent\)/);
- assert.match(result.coverage,/Every observed matching property inside the boundary was selected/);
+ assert.equal(result.notes.some(note=>note.code==='ihg-cash-totals'),true);
  const rendered=renderHotels(authenticatedFixture(result),{});assert.match(rendered,/Every observed matching property inside the boundary was selected/);assert.match(rendered,/no verified price 0/);
  for(const value of [expected.salt,expected.identityDigest])assert.equal(JSON.stringify(result).includes(value),false);
 });
@@ -60,7 +61,7 @@ function rewardResult(q:HotelQuery,offers:IhgRewardOffer[],summary=captured){
  // Two nights: base 200 + fee 20 + tax 20 reproduces the 240 stay total.
  const quotes=q.payments.includes('cash')?[{...flexQuote,cancellationDeadline:'2026-11-22T18:00:00',averageNightlyWithTaxes:120,stayTotalWithTaxes:240,charges:flexQuote.charges.map(charge=>({...charge,stayAmount:20}))}]:[];
  const fees=[{name:'Resort fee',description:'Reward applicability has not been verified',frequency:'PER_NIGHT',unit:null,computation:null,values:['25'],currency:'USD' as const,paidAtHotel:null}];
- const result:IhgPriceResult={...native,query:r.query,hotels:[{...pricedHotel,quotes,rewards:{summary,offers,fees:summary.status==='captured'?fees:[]}}],scanCoverage:{...native.scanCoverage!,catalogHotels:1,matchingHotels:1,withinDistanceHotels:1,selectedHotels:1,scannedHotels:1,scanUnattemptedHotels:0,stopReason:'completed'},paymentCoverage:{cash:{status:q.payments.includes('cash')?'available':'not-requested',detail:null},points:{status:q.payments.includes('points')?'unverified':'not-requested',detail:null},cash_points:{status:q.payments.includes('cash_points')?'unverified':'not-requested',detail:null}}};
+ const result:IhgPriceResult={...native,query:r.query,hotels:[{...pricedHotel,quotes,rewards:{summary,offers,fees:summary.status==='captured'?fees:[]}}],scanCoverage:{catalog:{...native.scanCoverage!.catalog,hotels:1,matching:1,withinDistance:1},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:native.scanCoverage!.maxDistanceKm},paymentCoverage:{cash:{status:q.payments.includes('cash')?'available':'not-requested',detail:null},points:{status:q.payments.includes('points')?'unverified':'not-requested',detail:null},cash_points:{status:q.payments.includes('cash_points')?'unverified':'not-requested',detail:null}}};
  assert.equal(ihgPriceResultMatchesRequest(result,r),true);
  return {request:r,native:result};
 }
@@ -89,7 +90,7 @@ test('invalid reward arithmetic is an explicit points error that never discards 
  assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.total,240);assert.equal(room.offers.some(o=>o.payment==='points'),false);
  assert.equal(hotel.paymentCoverage?.cash.status,'available');assert.equal(hotel.paymentCoverage?.points.status,'error');assert.match(hotel.paymentCoverage?.points.detail??'',/failed validation \(reward-points\)/);
  const only:HotelQuery={...rewardQuery,payments:['points']};
- const failed=projectIhgPriceResult(only,rewardResult(only,[bad]).native);assert.deepEqual(failed.hotels,[]);assert.equal(failed.scan.failedHotels,1);assert.match(failed.coverage,/selected properties produced no verified price/);
+ const failed=projectIhgPriceResult(only,rewardResult(only,[bad]).native);assert.deepEqual(failed.hotels,[]);assert.equal(failed.scan.attempts.failed,1);
 });
 
 test('cash fee inclusion is downgraded when base plus not-included charges does not reproduce the stay total',()=>{
@@ -98,7 +99,7 @@ test('cash fee inclusion is downgraded when base plus not-included charges does 
  assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.amount,360);assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.total,undefined);assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.taxesIncluded,'included');assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.feesIncluded,'unverified');assert.equal(room.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.charges[0]?.includedInStayTotal,'unverified');
  const proven=normalizeIhgHotel(query,native);
  assert.equal(proven.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.feesIncluded,'included');assert.ok(proven.offers.find(o=>o.payment==='cash'&&o.cancellation.refundable)?.cash?.charges.every(charge=>charge.includedInStayTotal===true));
- assert.match(projectIhgPriceResult(query,unprovenResult).coverage??'',/Parking fees are not separately verified/);
+ assert.match(projectIhgPriceResult(query,unprovenResult).notes.find(note=>note.code==='ihg-cash-totals')?.detail??'',/parking fees are not separately verified/i);
 });
 
 test('refundable cash with observed cancellation terms beats a cheaper refundable quote without terms',()=>{
@@ -158,34 +159,31 @@ test('multi-property projection normalizes and ranks every returned hotel and ag
   const total=330+index*3,code=`H${String(index).padStart(4,'0')}`,quote={...pricedHotel.quotes[1]!,averageNightlyWithTaxes:total/3,stayTotalWithTaxes:total,charges:[{...pricedHotel.quotes[1]!.charges[0]!,stayAmount:60+index*3}]};
   return {...pricedHotel,code,name:`Holiday Inn Synthetic ${index}`,distanceKm:27-index,roomLink:`https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=${code}`,quotes:[quote]};
  };
- const hotels=Array.from({length:27},(_,index)=>hotel(index)),all:IhgPriceResult={...native,maxDistanceKm:r.maxDistanceKm,hotels,scanCoverage:{catalogHotels:27,matchingHotels:27,withinDistanceHotels:27,distanceUnknownHotels:0,selectedHotels:27,truncated:false,maxDistanceKm:r.maxDistanceKm,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius',scannedHotels:27,pricedHotels:27,failedHotels:0,scanUnattemptedHotels:0,stopReason:'completed',failures:[]},paymentCoverage:{...native.paymentCoverage,cash:{status:'available',detail:null}}};
+ const hotels=Array.from({length:27},(_,index)=>hotel(index)),all:IhgPriceResult={...native,maxDistanceKm:r.maxDistanceKm,hotels,scanCoverage:{catalog:{hotels:27,matching:27,withinDistance:27,distanceUnknown:0,extent:'requested-radius'},attempts:{attempted:27,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:r.maxDistanceKm},paymentCoverage:{...native.paymentCoverage,cash:{status:'available',detail:null}}};
  assert.equal(ihgPriceResultMatchesRequest(all,r),true);
- const projected=projectIhgPriceResult(query,all);assert.equal(projected.hotels.length,27);assert.equal(projected.hotels[0]?.code,'H0000');assert.equal(projected.hotels.at(-1)?.code,'H0026');assert.equal(Object.hasOwn(projected.scan,'scanLimit'),false);assert.equal(projected.scan.truncated,false);
+ const projected=projectIhgPriceResult(query,all);assert.equal(projected.hotels.length,27);assert.equal(projected.hotels[0]?.code,'H0000');assert.equal(projected.hotels.at(-1)?.code,'H0026');assert.equal(Object.hasOwn(projected.scan,'scanLimit'),false);assert.equal(scanTruncated(projected.scan,'ihg'),false);
  const unverified=hotel(0),verified=hotel(1);unverified.distanceKm=0;verified.distanceKm=10;unverified.quotes[0]!.charges[0]!.stayAmount=1;
- const ranked=projectIhgPriceResult(query,{...all,hotels:[unverified,verified],scanCoverage:{...all.scanCoverage!,catalogHotels:2,matchingHotels:2,withinDistanceHotels:2,selectedHotels:2,scannedHotels:2,pricedHotels:2}});
+ const ranked=projectIhgPriceResult(query,{...all,hotels:[unverified,verified],scanCoverage:{...all.scanCoverage!,catalog:{...all.scanCoverage!.catalog,hotels:2,matching:2,withinDistance:2},attempts:{attempted:2,noVerifiedPrice:0,failed:0,stopReason:'completed'}}});
  assert.deepEqual(ranked.hotels.map(value=>value.code),['H0001','H0000']);assert.equal(ranked.hotels[1]!.offers[0]!.cash!.total,undefined);
- const partial:IhgPriceResult={...all,hotels:hotels.slice(0,2),scanCoverage:{...all.scanCoverage!,catalogHotels:3,matchingHotels:3,withinDistanceHotels:3,selectedHotels:3,scannedHotels:3,pricedHotels:2,failedHotels:1,failures:[{reason:'network-error',count:1}]}};
+ const partial:IhgPriceResult={...all,hotels:hotels.slice(0,2),scanCoverage:{...all.scanCoverage!,catalog:{...all.scanCoverage!.catalog,hotels:3,matching:3,withinDistance:3},attempts:{attempted:3,noVerifiedPrice:0,failed:1,stopReason:'completed'}}};
  assert.equal(ihgPriceResultMatchesRequest(partial,r),true);
- const evidence=projectIhgPriceResult(query,partial);assert.equal(evidence.hotels.length,2);assert.equal(evidence.scan.failedHotels,1);assert.equal(evidence.paymentCoverage.cash.failureCount,1);assert.match(evidence.paymentCoverage.cash.detail??'',/Partial coverage: 1 hotel pricing attempt/);
- const unavailable:IhgPriceResult={...partial,scanCoverage:{...partial.scanCoverage!,catalogHotels:4,matchingHotels:4,withinDistanceHotels:4,selectedHotels:4,scannedHotels:4,pricedHotels:2,failedHotels:2,failures:[{reason:'pricing-unavailable',count:1},{reason:'network-error',count:1}]}};
+ const evidence=projectIhgPriceResult(query,partial);assert.equal(evidence.hotels.length,2);assert.equal(evidence.scan.attempts.failed,1);assert.equal(evidence.paymentCoverage.cash.failureCount,1);assert.match(evidence.paymentCoverage.cash.detail??'',/Partial coverage: 1 hotel pricing attempt/);
+ const unavailable:IhgPriceResult={...partial,scanCoverage:{...partial.scanCoverage!,catalog:{...partial.scanCoverage!.catalog,hotels:4,matching:4,withinDistance:4},attempts:{attempted:4,noVerifiedPrice:1,failed:1,stopReason:'completed'}}};
  assert.equal(ihgPriceResultMatchesRequest(unavailable,r),true);const split=projectIhgPriceResult(query,unavailable);
- assert.equal(split.scan.noVerifiedPriceHotels,1);assert.equal(split.scan.failedHotels,1);assert.equal(split.paymentCoverage.cash.failureCount,1);assert.match(split.coverage,/1 returned no verified price; 1 failed/);
+ assert.equal(split.scan.attempts.noVerifiedPrice,1);assert.equal(split.scan.attempts.failed,1);assert.equal(split.paymentCoverage.cash.failureCount,1);
  assert.match(split.paymentCoverage.points.detail??'',/no usable Reward Night data/);assert.match(split.paymentCoverage.points.detail??'',/Reward Night data was not captured/);
  const rendered=renderHotels(authenticatedFixture(evidence),{});for(const phrase of ['Catalog 3','matching 3','within boundary 3','distance unknown 0','selected 3','attempted 3','priced 2','no verified price 0','failed 1','unattempted 0','provider straight-line distance','IHG only','Catalog request used the requested radius','Provider 120-row catalog cap not reached','Every observed matching property inside the boundary was selected'])assert.ok(rendered.includes(phrase),phrase);
- const providerDefined=projectIhgPriceResult(query,{...partial,scanCoverage:{...partial.scanCoverage!,extent:'provider-defined',truncated:true}});
- assert.equal(providerDefined.scan.distanceCatalogExtent,'provider-defined');assert.equal(providerDefined.scan.truncated,true);assert.match(providerDefined.coverage,/opaque destination extent/);assert.match(renderHotels(authenticatedFixture(providerDefined),{}),/other in-boundary properties may be omitted/);
+ const providerDefined=projectIhgPriceResult(query,{...partial,scanCoverage:{...partial.scanCoverage!,catalog:{...partial.scanCoverage!.catalog,extent:'provider-defined'}}});
+ assert.equal(providerDefined.scan.catalog.extent,'provider-defined');assert.equal(scanTruncated(providerDefined.scan,'ihg'),true);assert.match(renderHotels(authenticatedFixture(providerDefined),{}),/other in-boundary properties may be omitted/);
  const comparison=await compareHotels({targets:[{source:'ihg',profile:query.profile},{source:'hilton',profile:'synthetic'}],destination:query.destination,occupancy:query.occupancy,currency:query.currency,payments:query.payments,stays:{checkIn:query.checkIn,checkOut:query.checkOut},criteria:{maxDistanceKm:10}},{},async q=>q.source==='ihg'?authenticatedFixture(evidence):resultFixture(q));
  assert.match(renderComparison(comparison),/10 km applies independently to ihg, hilton provider-reported straight-line distance/);assert.match(renderComparison(comparison),/Catalog 3; matching 3; within boundary 3/);
- const budgetLimited:IhgPriceResult={...partial,scanCoverage:{...partial.scanCoverage!,failures:[{reason:'result-budget',count:1}]}};
- assert.equal(ihgPriceResultMatchesRequest(budgetLimited,r),true);
- const budgetEvidence=projectIhgPriceResult(query,budgetLimited);assert.match(budgetEvidence.coverage,/1 verified hotel result\(s\) were omitted by the aggregate result budget/);assert.match(budgetEvidence.paymentCoverage.cash.detail??'',/1 verified hotel result\(s\) omitted by the aggregate result budget/);assert.doesNotMatch(budgetEvidence.paymentCoverage.cash.detail??'',/pricing attempt\(s\) failed/);
 });
 
 test('empty IHG projections distinguish no in-boundary property from attempted properties with no verified price',()=>{
- const noBoundary:IhgPriceResult={...native,status:'complete',hotels:[],scanCoverage:{catalogHotels:3,matchingHotels:3,withinDistanceHotels:0,distanceUnknownHotels:3,selectedHotels:0,truncated:false,maxDistanceKm:request.maxDistanceKm,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius',scannedHotels:0,pricedHotels:0,failedHotels:0,scanUnattemptedHotels:0,stopReason:'completed',failures:[]},paymentCoverage:{cash:{status:'unverified',detail:'No in-boundary property was selected.'},points:{status:'unverified',detail:'No in-boundary property was selected.'},cash_points:{status:'not-requested',detail:null}}};
- assert.equal(ihgPriceResultMatchesRequest(noBoundary,request),true);const boundaryEvidence=projectIhgPriceResult(query,noBoundary);assert.deepEqual(boundaryEvidence.hotels,[]);assert.equal(boundaryEvidence.scan.selectedHotels,0);assert.equal(boundaryEvidence.scan.noVerifiedPriceHotels,0);assert.match(boundaryEvidence.coverage,/No observed matching IHG property was inside/);
- const noPrices:IhgPriceResult={...noBoundary,status:'partial',scanCoverage:{...noBoundary.scanCoverage!,withinDistanceHotels:2,distanceUnknownHotels:1,selectedHotels:2,scannedHotels:2,failedHotels:2,failures:[{reason:'pricing-unavailable',count:2}]}};
- assert.equal(ihgPriceResultMatchesRequest(noPrices,request),true);const priceEvidence=projectIhgPriceResult(query,noPrices);assert.deepEqual(priceEvidence.hotels,[]);assert.equal(priceEvidence.scan.selectedHotels,2);assert.equal(priceEvidence.scan.noVerifiedPriceHotels,2);assert.equal(priceEvidence.scan.failedHotels,0);assert.match(priceEvidence.coverage,/selected properties produced no verified price/);
+ const noBoundary:IhgPriceResult={...native,status:'complete',hotels:[],scanCoverage:{catalog:{hotels:3,matching:3,withinDistance:0,distanceUnknown:3,extent:'requested-radius'},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},paymentCoverage:{cash:{status:'unverified',detail:'No in-boundary property was selected.'},points:{status:'unverified',detail:'No in-boundary property was selected.'},cash_points:{status:'not-requested',detail:null}}};
+ assert.equal(ihgPriceResultMatchesRequest(noBoundary,request),true);const boundaryEvidence=projectIhgPriceResult(query,noBoundary);assert.deepEqual(boundaryEvidence.hotels,[]);assert.equal(boundaryEvidence.scan.catalog.withinDistance,0);assert.equal(boundaryEvidence.scan.attempts.noVerifiedPrice,0);
+ const noPrices:IhgPriceResult={...noBoundary,status:'partial',scanCoverage:{...noBoundary.scanCoverage!,catalog:{...noBoundary.scanCoverage!.catalog,withinDistance:2,distanceUnknown:1},attempts:{attempted:2,noVerifiedPrice:2,failed:0,stopReason:'completed'}}};
+ assert.equal(ihgPriceResultMatchesRequest(noPrices,request),true);const priceEvidence=projectIhgPriceResult(query,noPrices);assert.deepEqual(priceEvidence.hotels,[]);assert.equal(priceEvidence.scan.catalog.withinDistance,2);assert.equal(priceEvidence.scan.attempts.noVerifiedPrice,2);assert.equal(priceEvidence.scan.attempts.failed,0);
 });
 
 test('a changed installation is rejected and the host still closes',async t=>{
@@ -231,7 +229,7 @@ test('invalid reward-only inventory preserves its covered normalization failure 
  const {native,request:r}=rewardResult(rewardQuery,[bad]);
  first(native.hotels,'hotel').quotes=[];native.paymentCoverage.cash={status:'unverified',detail:null};
  assert.ok(ihgPriceResultMatchesRequest(native,r));
- const projected=projectIhgPriceResult(rewardQuery,native);assert.deepEqual(projected.hotels,[]);assert.equal(projected.scan.failedHotels,1);assert.match(projected.paymentCoverage.points.detail??'',/returned hotel\(s\) failed normalization/);
+ const projected=projectIhgPriceResult(rewardQuery,native);assert.deepEqual(projected.hotels,[]);assert.equal(projected.scan.attempts.failed,1);assert.match(projected.paymentCoverage.points.detail??'',/returned hotel\(s\) failed normalization/);
 });
 
 
@@ -239,18 +237,18 @@ test('single search and comparison explain reward budget exclusions without hidi
  const q:HotelQuery={...rewardQuery,payments:['cash','points']};
  const {native}=rewardResult(q,[{...observedOffer(),pointsCash:null}]);
  const result=projectIhgPriceResult(q,native,{budgets:{cash:{max:400},points:{program:'IHG One Rewards',max:50000}}});
- assert.equal(result.scan?.budgetUnverifiedOffers,1);
+ assert.equal(scanBudgetUnverified(result.scan,result.hotels),1);
  const text=renderHotels(authenticatedFixture(result),{});
  const line='1 offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
  assert.ok(text.includes(line));
  assert.match(text,/Cancellation policy: Cancel before arrival\./);
  const projected=hotelJSON(authenticatedFixture(result));
- assert.equal(projected.scan?.budgetUnverifiedOffers,1);
+ assert.equal(scanBudgetUnverified(projected.scan,projected.hotels),0);
  assert.deepEqual(projected.hotels[0]!.offers!.map(offer=>offer.payment),['cash']);
  const comparison=await compareHotels({targets:[{source:'ihg',profile:q.profile}],destination:q.destination,occupancy:q.occupancy,currency:q.currency,payments:q.payments,stays:{checkIn:q.checkIn,checkOut:q.checkOut}},{},async()=>authenticatedFixture(result));
  assert.ok(renderComparison(comparison).includes(line));
  const unconstrained=projectIhgPriceResult(q,native);
- assert.equal(unconstrained.scan?.budgetUnverifiedOffers,0);
+ assert.equal(scanBudgetUnverified(unconstrained.scan,unconstrained.hotels),0);
  assert.doesNotMatch(renderHotels(authenticatedFixture(unconstrained),{}),/offer\(s\) excluded/);
 });
 
@@ -267,7 +265,7 @@ test('native IHG fee arithmetic preserves its rounding tolerance and never adds 
  const {normalizeIhgHotel}=await import('../src/providers/ihg/normalize.js');
  const {ihgPriceFixture,ihgQuery}=await import('./fixtures/ihg-price.js');
  for(const [fee,verified] of [[40,true],[40.04,true],[40.06,false]] as const){
-  const native=ihgPriceFixture();native.hotels[0].quotes[0].charges[0].stayAmount=fee;
+  const native=ihgPriceFixture();native.hotels[0]!.quotes[0]!.charges[0]!.stayAmount=fee;
   const cash=normalizeIhgHotel(ihgQuery,native).offers.find(o=>o.payment==='cash')!.cash!;
   assert.equal(cash.amount,240);assert.equal(cash.total,verified?240:undefined);
   assert.equal(cash.feesIncluded,verified?'included':'unverified');
@@ -278,7 +276,7 @@ test('native IHG fee arithmetic preserves its rounding tolerance and never adds 
 const roomQuery={...ihgQuery,payments:['cash','points'] as typeof ihgQuery.payments};
 
 test('returns distinct room types with cheapest cash prices and explicit period/taxes',()=>{
- const native=ihgPriceFixture(),hotel=native.hotels[0],quote=hotel.quotes[0];
+ const native=ihgPriceFixture(),hotel=native.hotels[0]!,quote=hotel.quotes[0]!;
  hotel.rewards.offers=[];
  hotel.quotes=[
   {...quote,refundable:false,rateCode:'HIGH',averageNightlyBase:130,averageNightlyWithFees:130,averageNightlyWithTaxes:150,stayTotalWithTaxes:300},
@@ -295,7 +293,7 @@ test('returns distinct room types with cheapest cash prices and explicit period/
 });
 
 test('keeps refundable, non-refundable and points alternatives from filtered native quotes',()=>{
- const native=ihgPriceFixture(),hotel=native.hotels[0],quote=hotel.quotes[0];
+ const native=ihgPriceFixture(),hotel=native.hotels[0]!,quote=hotel.quotes[0]!;
  hotel.quotes.push({...quote,refundable:false,rateCode:'ADVANCE',averageNightlyBase:80,averageNightlyWithFees:80,averageNightlyWithTaxes:100,stayTotalWithTaxes:200});
  const offers=normalizeIhgHotel(roomQuery,native).offers;
  assert.equal(offers.find(o=>o.payment==='cash'&&o.cancellation.refundable===false)!.cash!.total,200);
@@ -305,7 +303,7 @@ test('keeps refundable, non-refundable and points alternatives from filtered nat
 });
 
 test('fee breakdown is already in the stay total and preserves calculation rules',()=>{
- const native=ihgPriceFixture(),quote=native.hotels[0].quotes[0];
+ const native=ihgPriceFixture(),quote=native.hotels[0]!.quotes[0]!;
  quote.averageNightlyWithFees=110;
  quote.charges=[
   {name:'Resort Fee',kind:'FEE',stayAmount:20,includedInBase:false,rules:[{name:'Resort Fee',description:'Resort fee 10 USD per night',frequency:'PER_NIGHT',unit:'PER_PRODUCT',computation:'FLAT',currency:'USD',values:['10'],paidAtHotel:true}]},

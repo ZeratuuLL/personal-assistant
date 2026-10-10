@@ -4,7 +4,7 @@ import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, offerEligibility, rankHotels, validateOffer } from '../../offers.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';
 import { validateMixedOption, validateRewardPoints } from './quotes.js';
-import { distanceScanProjection } from '../../distance-scan.js';
+import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
 
 // Only selection state lives between native evidence and canonical offers. There
 // is no second price schema to serialize, validate, or translate back into offers.
@@ -136,9 +136,9 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
         if (payment !== 'cash' && missing && coverage[payment].status === 'unverified') coverage[payment] = { ...coverage[payment], detail: missing };
     }
     if (!offers.length) throw new HotelError('PRICING_UNAVAILABLE', 'ihg-rewards-invalid');
-    return { code: native.code, name: native.name, address: native.address, brand: native.brand, currency: 'USD', availability: native.availability, priceBasis: 'unverified',
+    return { code: native.code, name: native.name, address: native.address, brand: native.brand, currency: 'USD',
         ...(native.distanceKm === null ? {} : { distanceKm: native.distanceKm }), ...(native.rating === null ? {} : { rating: native.rating }), roomLink: native.roomLink,
-        scanned: true, roomsCapturedAt: capturedAt, roomsCached: false, pointsChecked: false, ...(pointsError ? { pointsError } : {}), offers, paymentCoverage: coverage };
+        roomsCapturedAt: capturedAt, offers, paymentCoverage: coverage };
 }
 export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult, criteria: SearchCriteria = {}): HotelPriceEvidence {
     if (!result.scanCoverage) throw new HotelError('SITE_CHANGED', 'ihg-scan-coverage');
@@ -151,31 +151,25 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
         }
     }
     const hotels = rankHotels(normalized, query), nativeScan = result.scanCoverage;
-    const noVerifiedPriceHotels = nativeScan.failures.find(failure => failure.reason === 'pricing-unavailable')?.count ?? 0;
-    const resultBudgetOmissions = nativeScan.failures.find(failure => failure.reason === 'result-budget')?.count ?? 0;
-    const providerFailures = nativeScan.failedHotels - noVerifiedPriceHotels, pricingFailures = providerFailures - resultBudgetOmissions,
-        totalFailures = providerFailures + normalizationFailures.length;
+    const totalFailures = nativeScan.attempts.failed + normalizationFailures.length;
     const paymentCoverage = aggregatePaymentCoverage(query, hotels);
-    const unattemptedHotels = nativeScan.scanUnattemptedHotels;
-    const spatialCoverage = nativeScan.extent === 'requested-radius'
-        ? 'The catalog request used the requested radius.'
-        : 'The provider supplied an opaque destination extent: returned rows were postfiltered to the requested boundary, but in-boundary properties outside that provider-defined extent may be omitted.';
+    const unattemptedHotels = scanUnattempted(nativeScan);
     if (totalFailures || unattemptedHotels) for (const payment of query.payments) {
         const current = paymentCoverage[payment], native = result.paymentCoverage[payment];
         if (totalFailures) current.failureCount = (current.failureCount ?? 0) + totalFailures;
-        const reasons = [...(pricingFailures ? [`${pricingFailures} hotel pricing attempt(s) failed`] : []), ...(resultBudgetOmissions ? [`${resultBudgetOmissions} verified hotel result(s) omitted by the aggregate result budget`] : []), ...(normalizationFailures.length ? [`${normalizationFailures.length} returned hotel(s) failed normalization`] : []), ...(unattemptedHotels ? [`${unattemptedHotels} selected hotel(s) were not attempted because the scan stopped for ${nativeScan.stopReason}`] : [])];
+        const reasons = [...(nativeScan.attempts.failed ? [`${nativeScan.attempts.failed} hotel pricing attempt(s) failed`] : []), ...(normalizationFailures.length ? [`${normalizationFailures.length} returned hotel(s) failed normalization`] : []), ...(unattemptedHotels ? [`${unattemptedHotels} selected hotel(s) were not attempted because the scan stopped for ${nativeScan.attempts.stopReason}`] : [])];
         const details = [current.detail, native.detail].filter((detail, index, rows): detail is string => Boolean(detail) && rows.indexOf(detail) === index);
         current.detail = `Partial coverage: ${reasons.join('; ')}. Available quotes cover only returned successful reads.${details.length ? ` ${details.join(' ')}` : ''}`;
     }
-    const emptyMeaning = nativeScan.selectedHotels === 0 ? ' No observed matching IHG property was inside the requested distance boundary; this does not establish that no hotel is available.' : hotels.length === 0 ? ' The selected properties produced no verified price after the disclosed attempts and failures; this does not establish that rooms are unavailable.' : '';
-    const coverage = `IHG catalog ${nativeScan.catalogHotels}; ${nativeScan.matchingHotels} matched name/brand; ${nativeScan.withinDistanceHotels} within ${nativeScan.maxDistanceKm} km; ${nativeScan.distanceUnknownHotels} excluded because distance was unknown; ${nativeScan.selectedHotels} selected; ${nativeScan.scannedHotels} attempted; ${hotels.length} priced; ${noVerifiedPriceHotels} returned no verified price; ${totalFailures} failed; ${unattemptedHotels} unattempted; scan stopped for ${nativeScan.stopReason}.${emptyMeaning}${resultBudgetOmissions ? ` Of the failed count, ${resultBudgetOmissions} verified hotel result(s) were omitted by the aggregate result budget.` : ''} Distance is provider straight-line distance from the resolved destination and applies only to IHG. Every observed matching property inside the boundary was selected. ${spatialCoverage} The provider's 120-row catalog cap${nativeScan.catalogHotels === 120 ? ' was reached, so additional hotels may be omitted' : ' was not reached'}. Ordinary Chrome IHG cash totals are the provider after-tax stay amount; listed hotel fees are marked included only when the base rate plus the listed charges not in the base reproduces that total, otherwise fee inclusion is unverified. Parking fees are not separately verified. Points and Points & Cash come from the same IHG offers response and are shown only after reward arithmetic validation; hotel fees on reward stays have unverified applicability.`;
+    const scan = distanceScanProjection('ihg', { ...nativeScan, attempts: { ...nativeScan.attempts, failed: totalFailures } });
     return {
         query, capturedAt: new Date(result.observedAt).toISOString(), resolvedDestination: result.resolvedDestination ?? undefined, hotels, cached: false,
-        coverage,
+        notes: [
+            { code: 'ihg-cash-totals', detail: 'Ordinary Chrome IHG cash totals are provider after-tax stay amounts. Listed hotel fees are marked included only when base-rate arithmetic reproduces that total; parking fees are not separately verified.' },
+            { code: 'ihg-reward-evidence', detail: 'Points and Points & Cash come from the same IHG offers response and are shown only after reward arithmetic validation; hotel fees on reward stays have unverified applicability.' },
+        ],
         paymentCoverage,
-        scan: distanceScanProjection('ihg',{ candidateHotels: nativeScan.catalogHotels, scannedHotels: nativeScan.scannedHotels, pricedHotels: hotels.length, eligibleHotels: hotels.filter(value => value.offers.some(offer => offer.eligibility === 'eligible')).length,
-            ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking', budgetUnverifiedOffers: hotels.reduce((sum, value) => sum + value.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0)},
-            {catalogHotels: nativeScan.catalogHotels, matchingHotels: nativeScan.matchingHotels, withinDistanceHotels: nativeScan.withinDistanceHotels, distanceUnknownHotels: nativeScan.distanceUnknownHotels, selectedHotels: nativeScan.selectedHotels, attemptedHotels: nativeScan.scannedHotels, noVerifiedPriceHotels, failedHotels: totalFailures, unattemptedHotels, stopReason: nativeScan.stopReason, maxDistanceKm: nativeScan.maxDistanceKm, distanceCatalogExtent: nativeScan.extent}),
+        scan,
     };
 }
 export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
@@ -183,7 +177,7 @@ export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQu
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
     for (const hotel of evidence.hotels)
         for (const offer of hotel.offers) {
-            if (offer.marriottRoomPrice || offer.marriottRoomPoints || offer.scope.unit !== 'all_rooms_stay')
+            if (offer.providerEvidence || offer.scope.unit !== 'all_rooms_stay')
                 throw new HotelError('SITE_CHANGED', 'normalized-offer');
         }
 }

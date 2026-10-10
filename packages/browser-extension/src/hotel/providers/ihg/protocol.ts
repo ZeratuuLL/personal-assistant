@@ -1,6 +1,6 @@
 import { validProof, type AccountProof } from '../../../account-protocol.js';
 import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
-import { distanceBasis, distanceScanPolicies } from '../../distance-scan.js';
+import { detailedPricedHotels, distanceScanPolicies, validDistanceScanFacts, type AttemptCoverage, type CatalogCoverage } from '../../distance-scan.js';
 // v15: a rejected destination-route injection has fixed phases, with at most one
 // read-only retry after a pinned same-href document replacement.
 // v16 identifies injection, re-pin and retry failures before each awaited step.
@@ -31,13 +31,14 @@ import { distanceBasis, distanceScanPolicies } from '../../distance-scan.js';
 // while retaining the radius-proof and terminal-resilience contracts.
 // v31 uses the ordinary result budget. A hotel read that would exceed it is an
 // attempted result-budget failure; later selected hotels remain unattempted.
-export const ihgPriceVersion = 31;
+// v32 removes derived scan counters from the wire and uses the shared nested
+// catalog/attempt accounting contract.
+export const ihgPriceVersion = 32;
 export const ihgPriceResponseLimit = 256 * 1024;
 export const ihgPriceCashLimit = 192 * 1024;
 export const ihgPriceRewardLimit = 96 * 1024;
 export const ihgMaxDistanceKm:number = distanceScanPolicies.ihg.maxDistanceKm;
 export const ihgDistanceAgreementToleranceKm = 0.2;
-export const ihgDistanceBasis = distanceBasis;
 export const ihgCatalogExtents = distanceScanPolicies.ihg.extents;
 export type IhgCatalogExtent = typeof ihgCatalogExtents[number];
 // The offers page reports one of these value-free phases. The `offers-projection-*` entries name the
@@ -60,7 +61,7 @@ export interface IhgPriceQuery {
 export interface IhgPriceRequest {
     source: 'ihg';
     profile: string;
-    action: 'search-prices-v1';
+    action: 'search-prices-v2';
     expected: AccountProof;
     query: IhgPriceQuery;
     maxDistanceKm: number;
@@ -189,32 +190,16 @@ export interface IhgPriceResult {
     paymentCoverage: IhgPriceCoverage;
     accountStage: HotelAccountStage | null;
 }
-export interface IhgCatalogCoverage {
+export interface IhgCatalogCoverage extends Omit<CatalogCoverage, 'extent'> {
     // Rows returned by the provider, not a total beyond its 120-row response cap.
-    catalogHotels: number;
-    matchingHotels: number;
-    withinDistanceHotels: number;
-    distanceUnknownHotels: number;
-    selectedHotels: number;
-    // True when the provider returned exactly its 120-row catalog cap or when an
-    // opaque destination context leaves the provider's spatial extent unknowable.
-    truncated: boolean;
-    maxDistanceKm: number;
-    basis: typeof ihgDistanceBasis;
     extent: IhgCatalogExtent;
 }
-export const ihgAttemptFailureReasons = ['pricing-unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'timeout', 'cancelled', 'result-budget'] as const;
-export type IhgAttemptFailureReason = typeof ihgAttemptFailureReasons[number];
 export const ihgScanStopReasons = ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] as const;
 export type IhgScanStopReason = typeof ihgScanStopReasons[number];
-export interface IhgPriceScanCoverage extends IhgCatalogCoverage {
-    scannedHotels: number;
-    pricedHotels: number;
-    failedHotels: number;
-    // Selected hotels not reached because the flow terminated before every attempt.
-    scanUnattemptedHotels: number;
-    stopReason: IhgScanStopReason;
-    failures: { reason: IhgAttemptFailureReason; count: number }[];
+export interface IhgPriceScanCoverage {
+    catalog: IhgCatalogCoverage;
+    attempts: Omit<AttemptCoverage, 'stopReason'> & { stopReason: IhgScanStopReason };
+    maxDistanceKm: number;
 }
 const object = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exact = (value: Record<string, any>, keys: string[]) => JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...keys].sort());
@@ -232,7 +217,7 @@ export function validIhgPriceQuery(value: unknown): value is IhgPriceQuery {
 }
 export const ihgRewardsRequested = (query: IhgPriceQuery) => query.payments.includes('points') || query.payments.includes('cash_points');
 export function validIhgPriceRequest(value: unknown): value is IhgPriceRequest {
-    return object(value) && exact(value, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) && value.source === 'ihg' && value.action === 'search-prices-v1' && typeof value.profile === 'string' && /^[a-z0-9_-]{1,32}$/.test(value.profile) && validProof(value.expected) && validIhgPriceQuery(value.query) && typeof value.maxDistanceKm === 'number' && Number.isFinite(value.maxDistanceKm) && value.maxDistanceKm > 0 && value.maxDistanceKm <= ihgMaxDistanceKm && (value.name === null || closedText(value.name, 128)) && (value.brand === null || closedText(value.brand, 128));
+    return object(value) && exact(value, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) && value.source === 'ihg' && value.action === 'search-prices-v2' && typeof value.profile === 'string' && /^[a-z0-9_-]{1,32}$/.test(value.profile) && validProof(value.expected) && validIhgPriceQuery(value.query) && typeof value.maxDistanceKm === 'number' && Number.isFinite(value.maxDistanceKm) && value.maxDistanceKm > 0 && value.maxDistanceKm <= ihgMaxDistanceKm && (value.name === null || closedText(value.name, 128)) && (value.brand === null || closedText(value.brand, 128));
 }
 function validRule(value: unknown): boolean {
     return object(value) && exact(value, ['name', 'description', 'frequency', 'unit', 'computation', 'values', 'currency', 'paidAtHotel']) && closedText(value.name, 160) && (value.description === null || closedText(value.description, 2048, true)) && (value.frequency === null || closedText(value.frequency, 80, true)) && (value.unit === null || closedText(value.unit, 80, true)) && (value.computation === null || closedText(value.computation, 80, true)) && Array.isArray(value.values) && value.values.length <= 20 && value.values.every((entry: unknown) => closedText(entry, 80, true)) && (value.currency === null || value.currency === 'USD') && (value.paidAtHotel === null || typeof value.paidAtHotel === 'boolean');
@@ -375,29 +360,15 @@ function validCoverage(value: unknown, request: IhgPriceRequest, status: IhgPric
     return Object.values(value).every(row => row.status === 'not-requested' || row.status === 'unverified' || row.status === 'error');
 }
 export function validIhgCatalogCoverage(value: unknown, request: IhgPriceRequest): value is IhgCatalogCoverage {
-    if (!object(value) || !exact(value, ['catalogHotels', 'matchingHotels', 'withinDistanceHotels', 'distanceUnknownHotels', 'selectedHotels', 'truncated', 'maxDistanceKm', 'basis', 'extent']) || ![value.catalogHotels, value.matchingHotels, value.withinDistanceHotels, value.distanceUnknownHotels, value.selectedHotels].every(count) || typeof value.truncated !== 'boolean' || value.maxDistanceKm !== request.maxDistanceKm || value.basis !== ihgDistanceBasis || !ihgCatalogExtents.includes(value.extent))
+    if (!object(value) || !exact(value, ['hotels', 'matching', 'withinDistance', 'distanceUnknown', 'extent']) || ![value.hotels, value.matching, value.withinDistance, value.distanceUnknown].every(count) || !ihgCatalogExtents.includes(value.extent))
         return false;
-    return value.catalogHotels <= 120 && value.matchingHotels <= value.catalogHotels && value.distanceUnknownHotels <= value.matchingHotels && value.withinDistanceHotels <= value.matchingHotels - value.distanceUnknownHotels && value.selectedHotels === value.withinDistanceHotels && value.truncated === (value.catalogHotels === 120 || value.extent === 'provider-defined');
+    return value.hotels <= 120 && value.matching <= value.hotels && value.distanceUnknown <= value.matching && value.withinDistance <= value.matching - value.distanceUnknown && request.maxDistanceKm > 0;
 }
 export function validIhgPriceScanCoverage(value: unknown, request: IhgPriceRequest, hotels: IhgPricedHotel[]): value is IhgPriceScanCoverage {
-    const catalogKeys = ['catalogHotels', 'matchingHotels', 'withinDistanceHotels', 'distanceUnknownHotels', 'selectedHotels', 'truncated', 'maxDistanceKm', 'basis', 'extent'];
-    if (!object(value) || !exact(value, [...catalogKeys, 'scannedHotels', 'pricedHotels', 'failedHotels', 'scanUnattemptedHotels', 'stopReason', 'failures']) || !validIhgCatalogCoverage(Object.fromEntries(catalogKeys.map(key => [key, value[key]])), request) || ![value.scannedHotels, value.pricedHotels, value.failedHotels, value.scanUnattemptedHotels].every(count) || !(ihgScanStopReasons as readonly unknown[]).includes(value.stopReason) || !Array.isArray(value.failures) || value.failures.length > ihgAttemptFailureReasons.length)
+    if (!object(value) || !exact(value, ['catalog', 'attempts', 'maxDistanceKm']) || !validIhgCatalogCoverage(value.catalog, request) || !object(value.attempts) || !exact(value.attempts, ['attempted', 'noVerifiedPrice', 'failed', 'stopReason']) || !(ihgScanStopReasons as readonly unknown[]).includes(value.attempts.stopReason) || value.maxDistanceKm !== request.maxDistanceKm)
         return false;
-    if (value.scannedHotels + value.scanUnattemptedHotels !== value.selectedHotels || value.pricedHotels + value.failedHotels !== value.scannedHotels || value.pricedHotels !== hotels.length)
-        return false;
-    if ((value.scanUnattemptedHotels === 0) !== (value.stopReason === 'completed'))
-        return false;
-    let total = 0, previous = -1;
-    for (const failure of value.failures) {
-        if (!object(failure) || !exact(failure, ['reason', 'count']) || !count(failure.count) || failure.count < 1)
-            return false;
-        const index = ihgAttemptFailureReasons.indexOf(failure.reason as IhgAttemptFailureReason);
-        if (index <= previous)
-            return false;
-        previous = index;
-        total += failure.count;
-    }
-    return total === value.failedHotels;
+    const scan = value as unknown as IhgPriceScanCoverage;
+    return validDistanceScanFacts(scan, distanceScanPolicies.ihg) && detailedPricedHotels(scan) === hotels.length;
 }
 export function ihgPriceResultMatchesRequest(value: unknown, request: IhgPriceRequest): value is IhgPriceResult {
     if (!validIhgPriceRequest(request) || !object(value) || !exact(value, ['kind', 'status', 'phase', 'proof', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'maxDistanceKm', 'scanCoverage', 'paymentCoverage', 'accountStage']) || value.kind !== 'hotel-ihg-prices-v1' || !ihgPriceStatuses.includes(value.status) || !ihgPricePhases.includes(value.phase) || !validProof(value.proof) || JSON.stringify(value.proof) !== JSON.stringify(request.expected) || JSON.stringify(value.query) !== JSON.stringify(request.query) || !Number.isSafeInteger(value.observedAt) || value.observedAt <= 0 || value.maxDistanceKm !== request.maxDistanceKm || !(value.accountStage === null || hotelAccountStages.includes(value.accountStage)) || !Array.isArray(value.hotels) || value.hotels.length > 120 || !value.hotels.every((hotel: unknown) => validIhgPricedHotel(hotel, request)))
@@ -411,15 +382,15 @@ export function ihgPriceResultMatchesRequest(value: unknown, request: IhgPriceRe
     }
     if (!validCoverage(value.paymentCoverage, request, value.status, hotels) || !(value.scanCoverage === null || validIhgPriceScanCoverage(value.scanCoverage, request, hotels)) || bytes(value) > ihgPriceResponseLimit)
         return false;
-    if (value.scanCoverage?.scanUnattemptedHotels && (value.status === 'complete' || request.query.payments.some(payment => value.paymentCoverage[payment].detail === null)))
+    if (value.scanCoverage && value.scanCoverage.attempts.attempted < value.scanCoverage.catalog.withinDistance && (value.status === 'complete' || request.query.payments.some(payment => value.paymentCoverage[payment].detail === null)))
         return false;
     const success = value.status === 'complete' || value.status === 'partial';
     if (success) {
         if (value.phase !== 'completed' || !closedText(value.resolvedDestination, 160) || value.scanCoverage === null || value.accountStage !== null)
             return false;
         if (value.status === 'complete')
-            return value.scanCoverage.scanUnattemptedHotels === 0 && (hotels.length > 0 || value.scanCoverage.selectedHotels === 0);
-        return value.scanCoverage.selectedHotels > 0;
+            return value.scanCoverage.attempts.attempted === value.scanCoverage.catalog.withinDistance && (hotels.length > 0 || value.scanCoverage.catalog.withinDistance === 0);
+        return value.scanCoverage.catalog.withinDistance > 0;
     }
     // v23: an account check may also explain a timeout (its last pending stage) or a
     // terminal access-denied/challenge/network-error/site-changed (its current stage).
@@ -429,7 +400,7 @@ export function ihgPriceResultMatchesRequest(value: unknown, request: IhgPriceRe
         if (value.accountStage !== null || !closedText(value.resolvedDestination, 160))
             return false;
         if (value.status === 'pricing-unavailable')
-            return hotels.length === 0 && value.scanCoverage.pricedHotels === 0;
+            return hotels.length === 0 && detailedPricedHotels(value.scanCoverage) === 0;
         return ['access-denied', 'rate-limited', 'cancelled', 'timeout', 'network-error', 'site-changed', 'query-unverified'].includes(value.status) && value.phase !== 'completed';
     }
     if (hotels.length > 0)
