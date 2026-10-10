@@ -17,6 +17,19 @@ const manual:HotelAccountRequest={...check,action:'manual'};
 type Result={type:'hotel-result';id:string;source:string;profile:string;result:HotelAccountResult;cleanupComplete:boolean};
 type Progress={type:'hotel-progress';id:string;event:string};
 
+test('Hotels package inventories the bounded self-reload page',()=>{
+ const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
+ assert.equal(inventory.assets['reload.html'],'assets/reload.html');
+ assert.equal(inventory.assets['reload.js'],'assets/reload.js');
+ const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
+ assert.equal(manifest.name,'Personal Assistant — Hotels');
+ assert.equal(manifest.version,'0.3.1');
+ const script=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
+ assert.match(script,/chrome\.runtime\.reload\(\)/);
+ assert.match(script,/JSON\.parse\(text\)\.version !== target/);
+ assert.doesNotMatch(script,/token|config\.js/);
+});
+
 test('packaged hotel extension binds with explicit consent, detects human completion, and acknowledges owned-tab cleanup',
  {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:180000},async()=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'hotel-extension-fixture-'));
@@ -40,7 +53,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  const bundle=new URL('../../../dist/hotel-browser-extension/',import.meta.url);
  const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
  const files=[...Object.keys(inventory.scripts),...Object.keys(inventory.assets)];
- assert.deepEqual(files.sort(),['worker.js','bridge-wakeup.js','bridge-wakeup-worker.js','manifest.json','connect.html','connect.js','sites.html','sites.js','bridge-wakeup.html'].sort());
+ assert.deepEqual(files.sort(),['worker.js','bridge-wakeup.js','bridge-wakeup-worker.js','manifest.json','connect.html','connect.js','sites.html','sites.js','bridge-wakeup.html','reload.html','reload.js'].sort());
  for(const file of files)if(file!=='manifest.json')fs.copyFileSync(new URL(file,bundle),path.join(extension,file));
  fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({...JSON.parse(fs.readFileSync(new URL('manifest.json',bundle),'utf8')),key}));
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');

@@ -101,7 +101,7 @@ export const hiltonAccount = {
  async setupConnection(profile:string,options:import('../provider.js').ConnectionOptions):Promise<string>{
   if(options.transportSource!==undefined||options.transportProfile!==undefined)throw new HotelError('INVALID_INPUT');
   const result=await setupHotelBrowser('hilton',profile,options);
-  return result.instructionsText+(result.changed?'Extension files are ready; load them or Reload an existing installation.':'Extension files are unchanged.');
+  return result.instructionsText+(result.changed?`Extension files are ready. For an existing enabled installation, run hotel browser activate; first-time installation still uses Load unpacked.\nUpdate page: ${result.activationURL}`:'Extension files are unchanged.');
  },
  async connect(profile:string,action:'setup'|'attach'|'check'|'manual',options:import('../provider.js').AccountOptions):Promise<string>{
   await connectHotelBrowser('hilton',profile,action,options);

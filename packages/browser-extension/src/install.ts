@@ -148,6 +148,7 @@ function bundleFiles(bundleDir: string): {worker: string; manifest: Record<strin
     const worker=fs.readFileSync(path.join(bundleDir,'worker.js'),'utf8');
     const manifest=JSON.parse(fs.readFileSync(path.join(bundleDir,'manifest.json'),'utf8'));
     if (manifest.manifest_version !== 3 || typeof manifest.name !== 'string' || !manifest.name.trim() ||
+        typeof manifest.version !== 'string' || !/^\d+(?:\.\d+){0,3}$/.test(manifest.version) ||
         !worker || worker.length > 2*1024*1024) throw Error();
     return {worker,manifest};
   } catch { throw new BridgeError('BRIDGE_BUILD_REQUIRED'); }
@@ -226,7 +227,7 @@ function publishConnection(root: string, state: Connection): boolean {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; return false; }
   } finally { fs.rmSync(temp,{force:true}); }
 }
-export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension'), extraFiles=new Map<string,string>(), options:{renderInstructions?:(context:{extension:string})=>string}={}) {
+export async function install(root: string, source?: string, profile?: string, bundleDir = path.join(repositoryRoot(),'dist/browser-extension'), extraFiles=new Map<string,string>(), options:{renderInstructions?:(context:{extension:string;extensionId:string;version:string})=>string}={}) {
   if (source !== undefined || profile !== undefined) requestContext(source ?? '',profile ?? '');
   outsideCheckout(root); const bundle=bundleFiles(bundleDir); directory(root,true);
   let created=false,migrated=false;
@@ -256,7 +257,8 @@ export async function install(root: string, source?: string, profile?: string, b
   const {state,changed}=updated;
   const extension=extensionDirectory(root,state.extensionDirectory);
   const instructions=path.join(root,'instructions.txt');
-  atomicWrite(instructions,options.renderInstructions?options.renderInstructions({extension}):`Install ${bundle.manifest.name} once in the intended ordinary Chrome profile on this device.\n`+
+  const manifestVersion=bundle.manifest.version as string;
+  atomicWrite(instructions,options.renderInstructions?options.renderInstructions({extension,extensionId:state.extensionId,version:manifestVersion}):`Install ${bundle.manifest.name} once in the intended ordinary Chrome profile on this device.\n`+
     'Open chrome://extensions, enable Developer mode, choose Load unpacked.\n'+
     'Use Command+Shift+G on macOS to select this folder:\n'+extension+'\n'+
     'One extension serves all requested account aliases. Each command selects its source/profile.\n'+

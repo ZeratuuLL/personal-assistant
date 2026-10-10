@@ -82,7 +82,7 @@ test('atomic publication includes caller-owned extension assets',async()=>{
   assert.equal((await install(stateRoot,undefined,undefined,bundle,assets)).changed,false);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
-test('Flights reload assets remain caller-owned and are absent from other installation flavors',async()=>{
+test('reload assets remain caller-owned and are absent when an installation flavor does not supply them',async()=>{
  const {root,bundle}=fixture();try{
   const assets=new Map([['reload.html','<script src="reload.js"></script>'],['reload.js','// flight reload']]);
   const flights=await install(path.join(root,'flights'),undefined,undefined,bundle,assets);

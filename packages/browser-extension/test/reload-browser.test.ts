@@ -6,11 +6,10 @@ import path from 'node:path';
 import {generateKeyPairSync} from 'node:crypto';
 import {chromium,type BrowserContext} from 'playwright-core';
 
-test('packaged reload activates changed disk code and closes only its own tab',
- {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:60000},async()=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'extension-reload-test-'));
+async function exercisePackagedReload(bundleName:'browser-extension'|'hotel-browser-extension') {
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),bundleName+'-reload-test-'));
  const extension=path.join(root,'extension');fs.mkdirSync(extension);
- const bundle=new URL('../../../dist/browser-extension/',import.meta.url);
+ const bundle=new URL(`../../../dist/${bundleName}/`,import.meta.url);
  const manifest={...JSON.parse(fs.readFileSync(new URL('manifest.json',bundle),'utf8')),
   key:generateKeyPairSync('rsa',{modulusLength:2048}).publicKey.export({type:'spki',format:'der'}).toString('base64'),version:'0.1.0'};
  fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify(manifest));
@@ -56,4 +55,7 @@ test('packaged reload activates changed disk code and closes only its own tab',
   assert.ok(context.serviceWorkers().includes(current));
   assert.deepEqual(context.pages(),originalPages);assert.deepEqual(context.pages().map(p=>p.url()),originalUrls);
  }finally{await context?.close();fs.rmSync(root,{recursive:true,force:true});}
-});
+}
+
+for(const bundleName of ['browser-extension','hotel-browser-extension'] as const)test(`packaged ${bundleName} reload activates changed disk code and closes only its own tab`,
+ {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:60000},()=>exercisePackagedReload(bundleName));
