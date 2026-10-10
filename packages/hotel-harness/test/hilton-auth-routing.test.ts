@@ -33,6 +33,7 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
      export function hasHotelConnection(){return false;}
      export function connectHotelBrowser(source,profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-'+action);}
      export function setupHotelBrowser(){throw Error('Unexpected browser setup');}
+     export function activateHotelBrowser(){throw Error('Unexpected browser activation');}
      export function openHotelBrowser(source){if(source==='marriott')throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-marriott-manual');throw Error('Unexpected browser open');}
      export function reauthorizeHotelRecovery(){throw Error('Unexpected recovery reauthorization');}
      export function readBoundHotelConnection(){throw Error('Unexpected connection read');}
