@@ -213,7 +213,9 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
     let phase: HiltonNativePricePhase = 'validation', requestCount = 0, cacheOrigin: HiltonNativePriceResult['cacheOrigin'] = null;
     let quotes: HiltonNativePriceQuote[] = [];
     const coverage: HiltonNativePriceResult['coverage'] = [];
+    // Only transport reasons may demote a payment strategy; structural reasons end the search.
     const reasons: HiltonNativePriceReason[] = ['response-metadata', 'malformed-json', 'malformed-envelope', 'graphql-errors', 'property-echo'];
+    const structuralReasons: HiltonNativePriceReason[] = ['shop-avail-missing', 'shop-avail-type', 'currency-missing', 'currency-mismatch', 'room-types-missing', 'room-types-type', 'room-types-count', 'room-type-mismatch', 'room-rates-type'];
     const finish = (status: HiltonNativePriceStatus, reason?: HiltonNativePriceReason): HiltonNativePriceResult => {
         const result: HiltonNativePriceResult = { status, phase, requestCount, cacheOrigin, quotes, coverage, ...reason ? { reason } : {} };
         if (JSON.stringify(result).length > 65536) {
@@ -496,6 +498,31 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
                 clearTimeout(timer);
                 controller.abort();
             }
+        };
+        // Checks the availability envelope in a fixed order and names only the structural defect.
+        const shopShape = (value: unknown, deferMissingCurrency = false): {
+            shop: Record<string, any> & { roomTypes: unknown[] };
+            currencyVerified: boolean;
+        } => {
+            if (value === undefined || value === null)
+                return fail('query-unverified', 'shop-avail-missing');
+            const shop = obj(value);
+            if (!shop)
+                return fail('query-unverified', 'shop-avail-type');
+            const currencyMissing = shop.currencyCode === undefined || shop.currencyCode === null;
+            if (!currencyMissing && shop.currencyCode !== input.currency)
+                return fail('query-unverified', 'currency-mismatch');
+            // getShopAvail has been observed omitting currencyCode while still returning
+            // room candidates. Such candidates may be used only to reach a later
+            // getRoomRates/payment response that independently echoes the requested
+            // currency. An empty or unusable list cannot become an availability claim.
+            if (currencyMissing && (!deferMissingCurrency || !Array.isArray(shop.roomTypes) || shop.roomTypes.length === 0))
+                return fail('query-unverified', 'currency-missing');
+            if (shop.roomTypes === undefined || shop.roomTypes === null)
+                return fail('query-unverified', 'room-types-missing');
+            if (!Array.isArray(shop.roomTypes))
+                return fail('query-unverified', 'room-types-type');
+            return { shop: shop as Record<string, any> & { roomTypes: unknown[] }, currencyVerified: !currencyMissing };
         };
         const specialRates = (award: boolean) => ({ hhonors: award });
         type Selection = {
@@ -800,10 +827,8 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
                 if (memo)
                     memo.shop = availability;
             }
-            const available = obj(availability.shopAvail);
-            if (!available || available.currencyCode !== input.currency || !Array.isArray(available!.roomTypes))
-                fail('query-unverified');
-            if (available!.roomTypes.length === 0)
+            const availabilityShape = shopShape(availability.shopAvail, true), available = availabilityShape.shop;
+            if (available.roomTypes.length === 0)
                 return { exhausted: true };
             const fit: Record<string, any>[] = [];
             for (const v of available!.roomTypes) {
@@ -811,8 +836,11 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
                 if (r && code(r.roomTypeCode) && publicText(r.roomTypeName, 180) && int(r.roomOccupancy, occupancy.adults) && !fit.some(f => f.roomTypeCode === r.roomTypeCode))
                     fit.push(r);
             }
-            if (!fit.length)
+            if (!fit.length) {
+                if (!availabilityShape.currencyVerified)
+                    fail('query-unverified', 'currency-missing');
                 return { exhausted: true };
+            }
             const attempts = Math.min(roomTypeAttempts, fit.length);
             let chosen: Record<string, any> | undefined, rate: Record<string, any> | undefined, r: Record<string, any> | undefined;
             for (let attempt = 0; attempt < attempts && !rate; attempt++) {
@@ -823,13 +851,15 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
                     hotel = await request(roomQuery, 'getRoomRates', { ...base, selectedRoomTypeCode: chosen.roomTypeCode, ratePlanDescEnhance: true });
                     memo?.rates.set(chosen.roomTypeCode, hotel);
                 }
-                const avail = obj(hotel.shopAvail);
-                if (!avail || avail.currencyCode !== input.currency || !Array.isArray(avail!.roomTypes) || avail!.roomTypes.length !== 1 || obj(avail!.roomTypes[0])?.roomTypeCode !== chosen.roomTypeCode)
-                    fail('query-unverified');
-                r = obj(avail!.roomTypes[0])!;
+                const avail = shopShape(hotel.shopAvail).shop;
+                if (avail.roomTypes.length !== 1)
+                    fail('query-unverified', 'room-types-count');
+                if (obj(avail.roomTypes[0])?.roomTypeCode !== chosen.roomTypeCode)
+                    fail('query-unverified', 'room-type-mismatch');
+                r = obj(avail.roomTypes[0])!;
                 const rates = award ? r.redemptionRoomRates : r.roomOnlyRates;
                 if (!Array.isArray(rates))
-                    fail('query-unverified');
+                    fail('query-unverified', 'room-rates-type');
                 let candidates: Record<string, any>[] = [];
                 for (const value of rates) {
                     const rate = obj(value);
@@ -949,6 +979,6 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
             });
         }
         const reason = obj(error)?.nativePriceReason;
-        return finish(safeStatus, safeStatus === 'query-unverified' && reasons.includes(reason) ? reason : undefined);
+        return finish(safeStatus, safeStatus === 'query-unverified' && (reasons.includes(reason) || structuralReasons.includes(reason)) ? reason : undefined);
     }
 }

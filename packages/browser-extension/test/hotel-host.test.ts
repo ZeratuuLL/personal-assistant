@@ -143,8 +143,8 @@ test('invalid tokens and malformed hello messages cannot authenticate or consume
  await waiting.promise;
 });
 
-test('unsupported version, capabilities and extra hello fields require an extension update', testOptions, async t => {
- for (const changes of [{version: hotelProtocolVersion + 1}, {version:3,capabilities:['hotel-account-v2','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
+test('stale and newer versions, unsupported capabilities and extra hello fields require an extension update', testOptions, async t => {
+ for (const changes of [{version: hotelProtocolVersion - 1}, {version: hotelProtocolVersion + 1}, {version:3,capabilities:['hotel-account-v2','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
   await t.test(JSON.stringify(changes), async child => {
    const {host, open, connect} = await fixture(child);
    const waiting = rejected(host.wait(signal(), 2000), 'update-required');
@@ -160,7 +160,7 @@ test('unsupported version, capabilities and extra hello fields require an extens
 });
 
 test('token-authenticated duplicate peers cancel cleanup and leave the host unusable', testOptions, async t => {
- for(const changes of [{}, {version:hotelProtocolVersion+1}, {capabilities:[]}])await t.test(JSON.stringify(changes),async child=>{
+ for(const changes of [{}, {version:hotelProtocolVersion-1}, {version:hotelProtocolVersion+1}, {capabilities:[]}])await t.test(JSON.stringify(changes),async child=>{
   const {host,open,connect}=await fixture(child);
   const client=await connect(),operation=await command(host,client),answer=observed(operation.answer);
   const cancellation=message(client),duplicate=await open();
@@ -578,7 +578,7 @@ const nativeSearchRequest={source:'marriott',profile:'synthetic',action:'dev-mar
 const publicPriceRequest:MarriottPublicPriceRequest={source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40};
 const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
 test('IHG price capability is independently negotiated before one finite command',testOptions,async t=>{
- const {host,connect}=await fixture(t),client=await connect();assert.equal(ihgPriceVersion,24);
+ const {host,connect}=await fixture(t),client=await connect();assert.equal(ihgPriceVersion,25);
  const incoming=message(client),answer=host.ihgPrices!(ihgPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming;assert.equal(probe.type,'hotel-ihg-price-version');
  const next=message(client);send(client,{...probe,version:ihgPriceVersion});const command=await next;assert.deepEqual(command.request,ihgPriceRequest);
  const outcome=emptyIhgPriceResult(ihgPriceRequest,'permission-required','initialization');send(client,{type:'hotel-result',id:command.id,source:'ihg',profile:'synthetic',result:outcome,cleanupComplete:true});assert.deepEqual(await answer,outcome);

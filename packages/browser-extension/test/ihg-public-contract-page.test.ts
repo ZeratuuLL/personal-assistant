@@ -243,6 +243,52 @@ test('offers mismatch, refusal and canary in a selected field fail closed with o
  for(const kind of ['date','code','denied','selected-canary'] as const){const href=resultsHref(),f=page('<main></main>',href);let calls=0;Object.defineProperty(f.w,'fetch',{value:async()=>{calls++;const payload=offersPayload();if(kind==='date')payload.endDate='2099-11-27';if(kind==='code')payload.hotels[0]!.hotelMnemonic='OTHER';if(kind==='selected-canary')payload.hotels[0]!.productDefinitions[0]!.inventoryTypeName='api_key='+keyCanary;return kind==='denied'?response(429,{}):response(200,payload);}});try{const result=JSON.parse(JSON.stringify(await f.fn(offersSource)(href,href,query,resolved,property)));assert.equal(result.status,kind==='denied'?'rate-limited':kind==='selected-canary'?'site-changed':'query-unverified');assert.equal(result.hotel,null);assert.equal(calls,1);assert.doesNotMatch(JSON.stringify(result),new RegExp(keyCanary));}finally{f.w.close();}}
 });
 
+async function projectionRun(mutate:(hotel:any)=>void){
+ const href=resultsHref(),f=page('<main></main>',href),payload=offersPayload();mutate(payload.hotels[0]);
+ Object.defineProperty(f.w,'fetch',{value:async()=>response(200,payload)});
+ try{const result=JSON.parse(JSON.stringify(await f.fn(offersSource)(href,href,query,resolved,property)));assert.ok(validIhgOffersPageResult(result,query,resolved,property),JSON.stringify(result));return result;}finally{f.w.close();}
+}
+const projectionFailure=(status:string,phase:string)=>({status,phase,hotel:null,rewardSummary:null});
+test('offers projection reports a distinct value-free phase for each currency gate',async()=>{
+ for(const [value,phase] of [[undefined,'offers-projection-currency-absent'],[null,'offers-projection-currency-absent'],['EUR','offers-projection-currency-unsupported'],['usd','offers-projection-currency-unsupported'],[840,'offers-projection-currency-unsupported'],[{},'offers-projection-currency-unsupported'],['PRIVATE_SYNTHETIC_CURRENCY','offers-projection-currency-unsupported']] as const){
+  const result=await projectionRun(hotel=>{if(value===undefined)delete hotel.propertyCurrency;else hotel.propertyCurrency=value;});
+  assert.deepEqual(result,projectionFailure('query-unverified',phase),String(value));assert.ok(!JSON.stringify(result).includes('PRIVATE_SYNTHETIC'));
+ }
+});
+const projectionLists=[
+ {name:'products',cap:100,phases:['absent','type','limit'].map(kind=>'offers-projection-products-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.productDefinitions;else hotel.productDefinitions=value;}},
+ {name:'rate-plans',cap:100,phases:['absent','type','limit'].map(kind=>'offers-projection-rate-plans-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.ratePlanDefinitions;else hotel.ratePlanDefinitions=value;}},
+ {name:'offers',cap:1000,phases:['absent','type','limit'].map(kind=>'offers-projection-offers-'+kind),set:(hotel:any,value:unknown)=>{if(value===undefined)delete hotel.rateDetails.offers;else hotel.rateDetails.offers=value;}},
+];
+test('offers projection reports a distinct value-free phase for each definitions and offers list gate',async()=>{
+ for(const list of projectionLists){
+  for(const value of [undefined,null])assert.deepEqual(await projectionRun(hotel=>list.set(hotel,value)),projectionFailure('site-changed',list.phases[0]!),list.name+String(value));
+  for(const value of [{},'rows',7,true])assert.deepEqual(await projectionRun(hotel=>list.set(hotel,value)),projectionFailure('site-changed',list.phases[1]!),list.name+String(value));
+  assert.deepEqual(await projectionRun(hotel=>list.set(hotel,Array.from({length:list.cap+1},()=>({})))),projectionFailure('site-changed',list.phases[2]!),list.name+' cap+1');
+ }
+ assert.deepEqual(await projectionRun(hotel=>{delete hotel.rateDetails;}),projectionFailure('site-changed','offers-projection-offers-absent'));
+ assert.deepEqual(await projectionRun(hotel=>{hotel.rateDetails='rows';}),projectionFailure('site-changed','offers-projection-offers-absent'));
+});
+test('offers projection accepts each list exactly at its cap with unchanged cash parsing',async()=>{
+ const baseline=await projectionRun(()=>{});assert.equal(baseline.status,'ready');
+ assert.ok(baseline.hotel);
+ for(const list of projectionLists){
+  const result=await projectionRun(hotel=>list.set(hotel,[...(list.name==='products'?hotel.productDefinitions:list.name==='rate-plans'?hotel.ratePlanDefinitions:hotel.rateDetails.offers),...Array.from({length:list.cap-1},()=>({}))]));
+  assert.equal(result.status,'ready',list.name);assert.ok(result.hotel);assert.deepEqual(result.hotel.quotes,baseline.hotel.quotes,list.name);
+ }
+});
+test('offers projection gates run in a fixed order: currency, products, rate plans, offers',async()=>{
+ assert.deepEqual(await projectionRun(hotel=>{delete hotel.propertyCurrency;delete hotel.productDefinitions;}),projectionFailure('query-unverified','offers-projection-currency-absent'));
+ assert.deepEqual(await projectionRun(hotel=>{delete hotel.productDefinitions;delete hotel.ratePlanDefinitions;delete hotel.rateDetails.offers;}),projectionFailure('site-changed','offers-projection-products-absent'));
+ assert.deepEqual(await projectionRun(hotel=>{delete hotel.ratePlanDefinitions;delete hotel.rateDetails.offers;}),projectionFailure('site-changed','offers-projection-rate-plans-absent'));
+});
+test('offers page validator allows each projection phase only with its own status',()=>{
+ const currency=['offers-projection-currency-absent','offers-projection-currency-unsupported'],lists=projectionLists.flatMap(list=>list.phases);
+ for(const phase of currency){assert.equal(validIhgOffersPageResult(projectionFailure('query-unverified',phase),query,resolved,property),true,phase);for(const status of ['site-changed','unavailable','ready','access-denied'])assert.equal(validIhgOffersPageResult(projectionFailure(status,phase),query,resolved,property),false,phase+status);}
+ for(const phase of lists){assert.equal(validIhgOffersPageResult(projectionFailure('site-changed',phase),query,resolved,property),true,phase);for(const status of ['query-unverified','unavailable','ready','access-denied'])assert.equal(validIhgOffersPageResult(projectionFailure(status,phase),query,resolved,property),false,phase+status);}
+ for(const phase of ['offers-projection-products','offers-projection-offers-missing','offers-projection-','offers-projection-currency','offers-projection-products-absent\n','api_key='+keyCanary])assert.equal(validIhgOffersPageResult(projectionFailure('site-changed',phase),query,resolved,property),false,phase);
+});
+
 test('cash parser excludes cheaper breakfast and package plans',async()=>{
  const href=resultsHref(),f=page('<main></main>',href),payload=offersPayload(),hotel=payload.hotels[0]!;
  for(const plan of [{code:'BREAKFAST',name:'Breakfast Included'},{code:'PACKAGE',name:'Special',isPackage:true}]){

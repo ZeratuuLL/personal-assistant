@@ -154,7 +154,11 @@ test('ordinary IHG failures preserve pricing, timeout, and cancellation meaning'
  // Catalog destination ambiguity keeps the destination error; other catalog phases stay site-changed.
  for(const [status,phase,code] of [['pricing-unavailable','offers','PRICING_UNAVAILABLE'],['timeout','offers','HOTEL_SEARCH_TIMEOUT'],['cancelled','offers','HOTEL_SEARCH_CANCELLED'],
   ['query-unverified','catalog-destination-match','DESTINATION_AMBIGUOUS'],['query-unverified','catalog-destination-shape','DESTINATION_AMBIGUOUS'],['query-unverified','destination-clarify','DESTINATION_AMBIGUOUS'],
-  ['site-changed','catalog-input-config','SITE_CHANGED'],['site-changed','catalog-config-timeout-page','SITE_CHANGED'],['site-changed','catalog-config-accessor','SITE_CHANGED'],['site-changed','catalog-destination-response-status','SITE_CHANGED']] as const){
+  ['site-changed','catalog-input-config','SITE_CHANGED'],['site-changed','catalog-config-timeout-page','SITE_CHANGED'],['site-changed','catalog-config-accessor','SITE_CHANGED'],['site-changed','catalog-destination-response-status','SITE_CHANGED'],
+  ['query-unverified','offers-projection-currency-absent','SITE_CHANGED'],['query-unverified','offers-projection-currency-unsupported','SITE_CHANGED'],
+  ['site-changed','offers-projection-products-absent','SITE_CHANGED'],['site-changed','offers-projection-products-type','SITE_CHANGED'],['site-changed','offers-projection-products-limit','SITE_CHANGED'],
+  ['site-changed','offers-projection-rate-plans-absent','SITE_CHANGED'],['site-changed','offers-projection-rate-plans-type','SITE_CHANGED'],['site-changed','offers-projection-rate-plans-limit','SITE_CHANGED'],
+  ['site-changed','offers-projection-offers-absent','SITE_CHANGED'],['site-changed','offers-projection-offers-type','SITE_CHANGED'],['site-changed','offers-projection-offers-limit','SITE_CHANGED']] as const){
   const failed=emptyIhgPriceResult(request,status,phase);
   await assert.rejects(searchIhgOrdinary(query,{scanLimit:1},{sessions,hostFactory:async()=>({async wait(){},async installation(){return 'd'.repeat(64);},async ihgPrices(){return failed;},async close(){}})}),error=>error instanceof HotelError&&error.code===code&&error.step===`ihg-${phase}`);
  }

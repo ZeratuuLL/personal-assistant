@@ -241,6 +241,20 @@ test('closed offers response phases reach the ordinary result without response d
  }
 });
 
+test('separated offers projection phases reach the ordinary result with their own status',async()=>{
+ const lists=['products','rate-plans','offers'].flatMap(name=>['absent','type','limit'].map(kind=>'offers-projection-'+name+'-'+kind));
+ for(const phase of lists){
+  const answer=await performIhgPriceSearch(request,fixture({offersFailurePhase:phase as any}).api,new AbortController().signal);
+  assert.equal(answer.result.status,'site-changed',phase);assert.equal(answer.result.phase,phase);assert.deepEqual(answer.result.hotels,[]);
+  assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true,phase);
+ }
+ for(const phase of ['offers-projection-currency-absent','offers-projection-currency-unsupported'] as const){
+  const answer=await performIhgPriceSearch(request,fixture({offersResult:{status:'query-unverified',phase,hotel:null,rewardSummary:null}}).api,new AbortController().signal);
+  assert.equal(answer.result.status,'query-unverified',phase);assert.equal(answer.result.phase,phase);assert.deepEqual(answer.result.hotels,[]);
+  assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true,phase);
+ }
+});
+
 test('external cancellation during initial account is cancelled without account stage',async()=>{
  const f=fixture({pendingAccount:true}),controller=new AbortController();
  const pending=performIhgPriceSearch(request,f.api,controller.signal);setTimeout(()=>controller.abort(),10);

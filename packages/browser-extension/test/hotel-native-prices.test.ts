@@ -433,3 +433,93 @@ test('mixed cash-only rows retain provenance, overflow and rejection priority wi
   assert.equal(requests.length,3);assert.deepEqual(result.quotes,[]);assert.equal(result.coverage[0]!.validationReason,reason);assert.equal(!!result.coverage[0]!.validationEvidence,evidence);
  }
 });
+
+// Availability-envelope gates: each structural defect has its own finite reason, checked in a fixed order.
+const cashInput:HiltonNativePriceInput={...input,payments:['cash']};
+const original=(r:Request)=>r.url.searchParams.get('originalOpName');
+const shopGates:[string,string,(shop:any,body:any)=>void][]=[
+ ['shop-avail-missing','absent',(_s,b)=>{delete b.data.hotel.shopAvail;}],
+ ['shop-avail-missing','null',(_s,b)=>{b.data.hotel.shopAvail=null;}],
+ ['shop-avail-type','array',(_s,b)=>{b.data.hotel.shopAvail=[];}],
+ ['shop-avail-type','string',(_s,b)=>{b.data.hotel.shopAvail=privateValue;}],
+ ['currency-mismatch','other currency',s=>{s.currencyCode='EUR';}],
+ ['currency-mismatch','non-string',s=>{s.currencyCode=840;}],
+ ['currency-mismatch','private text',s=>{s.currencyCode=privateValue;}],
+ ['room-types-missing','absent',s=>{delete s.roomTypes;}],
+ ['room-types-missing','null',s=>{s.roomTypes=null;}],
+ ['room-types-type','object',s=>{s.roomTypes={};}],
+ ['room-types-type','string',s=>{s.roomTypes=privateValue;}],
+];
+test('availability response gates report distinct finite reasons without response values',async()=>{
+ for(const [reason,label,mutate] of shopGates){
+  const {result,requests}=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')mutate(body.data.hotel.shopAvail,body);}});
+  assert.equal(result.status,'query-unverified',label);assert.equal(result.phase,'shop-availability',label);assert.equal(result.reason,reason,label);assert.equal(requests.length,1,label);
+  assert.deepEqual(result.quotes,[],label);assert.ok(result.coverage.every(c=>c.status==='unverified'&&c.reason===undefined),label);
+ }
+});
+test('availability gates keep their order when several defects coexist',async()=>{
+ for(const [expected,mutate] of [
+  ['shop-avail-missing',(b:any)=>{b.data.hotel.shopAvail=undefined;}],
+  ['currency-missing',(b:any)=>{b.data.hotel.shopAvail={roomTypes:'x'};}],
+  ['currency-mismatch',(b:any)=>{b.data.hotel.shopAvail={currencyCode:'EUR',roomTypes:'x'};}],
+  ['room-types-missing',(b:any)=>{b.data.hotel.shopAvail={currencyCode:'USD'};}],
+ ] as const){
+  const {result}=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')mutate(body);}});
+  assert.equal(result.reason,expected);
+ }
+});
+test('an empty roomTypes array stays verified unavailable but a null currency does not',async()=>{
+ const empty=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')body.data.hotel.shopAvail.roomTypes=[];}});
+ assert.equal(empty.result.status,'unavailable');assert.equal(empty.result.phase,'completed');assert.equal(empty.result.reason,undefined);assert.ok(empty.result.coverage.every(c=>c.status==='unavailable'));
+ for(const currencyCode of [null,undefined]){
+  const {result}=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){body.data.hotel.shopAvail.roomTypes=[];if(currencyCode===undefined)delete body.data.hotel.shopAvail.currencyCode;else body.data.hotel.shopAvail.currencyCode=currencyCode;}}});
+  assert.equal(result.status,'query-unverified');assert.equal(result.phase,'shop-availability');assert.equal(result.reason,'currency-missing');assert.ok(result.coverage.every(c=>c.status!=='unavailable'));
+ }
+});
+test('availability may defer an omitted currency only until a later correlated currency proof',async()=>{
+ const quoted=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')delete body.data.hotel.shopAvail.currencyCode;}});
+ assert.equal(quoted.result.status,'complete');assert.equal(quoted.result.phase,'completed');assert.equal(quoted.result.quotes.length,2);
+ assert.ok(quoted.result.quotes.every(quote=>quote.cash.currency==='USD'));
+ const unusable=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){delete body.data.hotel.shopAvail.currencyCode;body.data.hotel.shopAvail.roomTypes=[{...room,roomOccupancy:0}];}}});
+ assert.equal(unusable.result.status,'query-unverified');assert.equal(unusable.result.phase,'shop-availability');assert.equal(unusable.result.reason,'currency-missing');assert.equal(unusable.requests.length,1);
+ const mismatched=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')delete body.data.hotel.shopAvail.currencyCode;if(original(r)==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.currencyCode='EUR';}});
+ assert.equal(mismatched.result.status,'partial');assert.equal(mismatched.result.quotes.length,0);assert.ok(mismatched.result.coverage.every(entry=>entry.status==='unverified'&&entry.validationReason==='currency'));
+});
+test('room-rate response gates report distinct finite reasons for cash and points',async()=>{
+ const gates:[string,string,(body:any)=>void][]=[
+  ['shop-avail-missing','absent',b=>{delete b.data.hotel.shopAvail;}],
+  ['shop-avail-type','array',b=>{b.data.hotel.shopAvail=[];}],
+  ['currency-missing','null',b=>{b.data.hotel.shopAvail.currencyCode=null;}],
+  ['currency-mismatch','other',b=>{b.data.hotel.shopAvail.currencyCode='EUR';}],
+  ['room-types-missing','absent',b=>{delete b.data.hotel.shopAvail.roomTypes;}],
+  ['room-types-type','object',b=>{b.data.hotel.shopAvail.roomTypes={};}],
+  ['room-types-count','empty',b=>{b.data.hotel.shopAvail.roomTypes=[];}],
+  ['room-types-count','two',b=>{b.data.hotel.shopAvail.roomTypes.push(copy(b.data.hotel.shopAvail.roomTypes[0]));}],
+  ['room-type-mismatch','other code',b=>{b.data.hotel.shopAvail.roomTypes[0].roomTypeCode='Q2';}],
+  ['room-type-mismatch','not an object',b=>{b.data.hotel.shopAvail.roomTypes=[privateValue];}],
+ ];
+ for(const payments of [['cash'],['points']] as HiltonNativePriceInput['payments'][])for(const [reason,label,mutate] of gates){
+  const {result}=await invoke({input:{...input,payments},mutate(body,r){if(original(r)==='getRoomRates')mutate(body);}});
+  assert.equal(result.status,'query-unverified',label);assert.equal(result.phase,'room-rates',label);assert.equal(result.reason,reason,label);assert.deepEqual(result.quotes,[],label);
+ }
+ for(const [payments,field] of [[['cash'],'roomOnlyRates'],[['points'],'redemptionRoomRates']] as const)for(const value of [undefined,null,{},privateValue]){
+  const {result}=await invoke({input:{...input,payments:[...payments]},mutate(body,r){if(original(r)==='getRoomRates')body.data.hotel.shopAvail.roomTypes[0][field]=value;}});
+  assert.equal(result.status,'query-unverified');assert.equal(result.phase,'room-rates');assert.equal(result.reason,'room-rates-type');
+ }
+});
+test('only the allowlisted structural reasons validate, and only in the phase that reads them',()=>{
+ const fatal=(phase:string,reason?:string):any=>({status:'query-unverified',phase,...reason===undefined?{}:{reason},requestCount:1,cacheOrigin:'existing',quotes:[],coverage:[]});
+ const shop=['shop-avail-missing','shop-avail-type','currency-missing','currency-mismatch','room-types-missing','room-types-type'],room=['room-types-count','room-type-mismatch','room-rates-type'];
+ for(const reason of shop){assert.equal(validHiltonNativePriceResult(fatal('shop-availability',reason)),true,reason);assert.equal(validHiltonNativePriceResult(fatal('room-rates',reason)),true,reason);for(const phase of ['payment-totals','mixed-totals','session','configuration','validation','completed'])assert.equal(validHiltonNativePriceResult(fatal(phase,reason)),false,reason+phase);}
+ for(const reason of room){assert.equal(validHiltonNativePriceResult(fatal('room-rates',reason)),true,reason);for(const phase of ['shop-availability','payment-totals','mixed-totals'])assert.equal(validHiltonNativePriceResult(fatal(phase,reason)),false,reason+phase);}
+ for(const reason of [privateValue,'room-types','Shop-Avail-Missing','',null,7])assert.equal(validHiltonNativePriceResult(fatal('shop-availability',reason as any)),false);
+ assert.equal(validHiltonNativePriceResult({...fatal('shop-availability','currency-missing'),status:'site-changed'}),false);
+ assert.equal(validHiltonNativePriceResult({...fatal('shop-availability','currency-missing'),quotes:[{}]}),false);
+});
+test('structural reasons never validate as payment coverage metadata',async()=>{
+ const {result}=await invoke({response(r){if(isMixed(r))return contractFailures[6].response();}});
+ assert.equal(validHiltonNativePriceResult(result,input),true);
+ for(const reason of ['shop-avail-missing','shop-avail-type','currency-missing','currency-mismatch','room-types-missing','room-types-type','room-types-count','room-type-mismatch','room-rates-type']){
+  const bad=copy(result);bad.coverage.at(-1)!.reason=reason as any;assert.equal(validHiltonNativePriceResult(bad,input),false,reason);
+ }
+});

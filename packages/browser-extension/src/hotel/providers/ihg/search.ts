@@ -1,5 +1,5 @@
 import { type AccountProof } from '../../../account-protocol.js';
-import { emptyIhgPriceResult, fallbackIhgPriceRewards, ihgPriceResultMatchesRequest, ihgPricedHotelValidationStage, validIhgPricedHotel, validIhgPriceRequest, validIhgPriceRewards, type IhgPriceRequest, type IhgPriceResult, type IhgRewardSummary } from './protocol.js';
+import { emptyIhgPriceResult, fallbackIhgPriceRewards, ihgOffersPagePhases, ihgPriceResultMatchesRequest, ihgPricedHotelValidationStage, validIhgPricedHotel, validIhgPriceRequest, validIhgPriceRewards, type IhgPriceRequest, type IhgPriceResult, type IhgRewardSummary } from './protocol.js';
 import { ihgDestinationRedirectPage, ihgPublicRoutePhases, validIhgPublicRouteResult, ihgCatalogPage, ihgCatalogConfigWaitMs, validIhgCatalogPageResult, ihgOffersPage, validIhgOffersPageResult, type IhgOffersPageResult } from './search-page.js';
 import { hotelAccountProof } from '../../proof.js';
 import { ihgSiteInactiveIdentity } from './account-page.js';
@@ -255,7 +255,7 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
                             const stage = ihgPricedHotelValidationStage(raw.hotel, request);
                             phase = stage === 'valid' ? 'offers-validation-envelope' : stage.startsWith('property-') ? `offers-validation-${stage}` as IhgPriceResult['phase'] : stage === 'room-link' ? 'offers-validation-room-link' : stage === 'quotes' ? 'offers-validation-quotes' : stage === 'quote' ? 'offers-validation-quote' : stage === 'rewards' ? 'offers-validation-rewards' : 'offers-validation-identity';
                         }
-                        else if (typeof reported === 'string' && ['offers-input-query', 'offers-input-document', 'offers-input-property', 'offers-correlation', 'offers-config', 'offers-fetch', 'offers-response-document', 'offers-response-href', 'offers-response-4xx', 'offers-response-5xx', 'offers-response-status', 'offers-response-length', 'offers-response-body', 'offers-response-size-lt4m', 'offers-response-size-ge4m', 'offers-response-html', 'offers-response-json', 'offers-shape', 'offers-projection', 'offers-definitions', 'offers-room', 'offers-occupancy', 'offers-policy', 'offers-money', 'offers-charges'].includes(reported))
+                        else if (typeof reported === 'string' && (ihgOffersPagePhases as readonly string[]).includes(reported))
                             phase = reported as IhgPriceResult['phase'];
                         else
                             phase = 'offers-validation';

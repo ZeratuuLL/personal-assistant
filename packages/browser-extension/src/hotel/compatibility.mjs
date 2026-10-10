@@ -1,5 +1,5 @@
 // Data-only compatibility values shared by runtime and artifact builds.
-export const hotelProtocolVersion=18;
+export const hotelProtocolVersion=19;
 export const ihgAccountVersion=15;
 export const ihgWorkerExtensionMarker=`ihg-account-${ihgAccountVersion}`;
 export const hotelHiltonRecovery='ordinary-extension-v14';

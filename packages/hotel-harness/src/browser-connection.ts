@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { BridgeError } from '../../browser-extension/src/errors.js';
 import { HotelHostError } from '../../browser-extension/src/hotel/host.js';
-import { install,readDeviceConnection,repositoryRoot } from '../../browser-extension/src/install.js';
+import { install,privateRead,readDeviceConnection,repositoryRoot } from '../../browser-extension/src/install.js';
 import { hotelAccountLoginURL } from './account-routes.js';
 import { HotelError } from './errors.js';
 import {createHiltonState,hotelSettingsName as settingsName,type HotelBrowserSettings as Settings} from '../../hotel-state/src/hilton.js';
@@ -16,6 +16,25 @@ export function assertHotelBrowserSource(source:string):asserts source is 'hilto
 const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
 const invalid=invalidHotelBrowserState,readSettings=readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
+
+function activationURL(extensionId:string,version:string):string {
+ if(!/^[a-p]{32}$/.test(extensionId)||!/^\d+\.\d+\.\d+(?:\.\d+)?$/.test(version))throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+ return `chrome-extension://${extensionId}/reload.html?version=${version}`;
+}
+
+export function readHotelActivationURL(source:HotelSource,profile:string,sessions=new Sessions()):string {
+ validate(source,profile);assertSource(source);
+ try{
+  const directory=sessions.directory(source,profile);readSettings(directory,source,profile);
+  const root=hotelConnectionRoot(directory),connection=readDeviceConnection(root);
+  const extension=path.join(root,connection.extensionDirectory);
+  let manifest:Record<string,unknown>;
+  try{manifest=JSON.parse(privateRead(path.join(extension,'manifest.json'))) as Record<string,unknown>;}catch(error){if(error instanceof BridgeError)throw error;throw new HotelError('HOTEL_BROWSER_STATE_INVALID');}
+  if(manifest.name!=='Personal Assistant — Hotels'||manifest.key!==connection.publicKey||typeof manifest.version!=='string')throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+  for(const name of ['reload.html','reload.js'])if(!privateRead(path.join(extension,name),65536))throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
+  return activationURL(connection.extensionId,manifest.version);
+ }catch(error){throw mapError(error);}
+}
 
 const exec=promisify(execFile);
 export function hasHotelConnection(source:HotelSource,profile:string,sessions=new Sessions()):boolean {
@@ -72,10 +91,14 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
   }
   // The shared installer owns the connection identity; this installation has its own private root.
   let instructionsText='';
-  const installed=await install(root,undefined,undefined,bundle,extraAssets,{renderInstructions:({extension})=>instructionsText=`Install Personal Assistant — Hotels in your everyday Chrome profile.\nOpen that profile yourself, then open chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${extension}\nSetup has updated the installed files; Chrome must load them. For an existing installation, click Retry if Chrome reports a load error; otherwise click Reload. Make sure the extension is On. Do not Remove it because removal resets its installation identity.\nAllow access to www.hilton.com when Chrome asks. Keep this Chrome profile running with Hotels enabled.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`});
+  let updatePage='';
+  const installed=await install(root,undefined,undefined,bundle,extraAssets,{renderInstructions:({extension,extensionId,version})=>{
+   updatePage=activationURL(extensionId,version);
+   return instructionsText=`Install Personal Assistant — Hotels in your everyday Chrome profile.\nOpen that profile yourself, then open chrome://extensions, enable Developer mode, choose Load unpacked, and select:\n${extension}\nSetup has updated the installed files. For an existing enabled installation, run: npm run hotel -- browser activate --source ${source} --profile ${profile}\nThat command opens only this self-update page: ${updatePage}\nIf Chrome reports a load error, click Retry; if the update page cannot activate the update, click Reload. Make sure the extension is On. Do not Remove it because removal resets its installation identity.\nAllow access to www.hilton.com when Chrome asks. Keep this Chrome profile running with Hotels enabled.\nThen run: npm run hotel -- auth attach --source ${source} --profile ${profile}\nConfirm the masked Hilton account in the connection page once. Future checks reuse it.\nThis connection belongs only to ${source}/${profile} on this device. Do not copy its private files.\n`;
+  }});
   const settings:Settings={version:2,source,profile};
   writeHotelBrowserSettings(directory,settings);
-  return {...installed,instructionsText};
+  return {...installed,instructionsText,activationURL:updatePage};
  });}catch(error){throw mapError(error);}
 }
 type VisibleBrowserOpen=(url:string)=>Promise<void>;
@@ -87,6 +110,13 @@ export async function openHotelBrowser(source:HotelSource,profile:string,_sessio
  if(process.platform!=='darwin')throw new HotelError('HOTEL_BROWSER_OPEN_UNSUPPORTED','platform');
  const url=hotelAccountLoginURL(source);
  try{await open(url);}catch{throw new HotelError('BROWSER_ERROR','everyday-chrome-open');}
+ return url;
+}
+
+export async function activateHotelBrowser(source:HotelSource,profile:string,sessions=new Sessions(),open:VisibleBrowserOpen=openEverydayChrome):Promise<string>{
+ const url=readHotelActivationURL(source,profile,sessions);
+ if(process.platform!=='darwin')throw new HotelError('HOTEL_BROWSER_OPEN_UNSUPPORTED','platform');
+ try{await open(url);}catch{throw new HotelError('BROWSER_ERROR','hotel-extension-activate');}
  return url;
 }
 
