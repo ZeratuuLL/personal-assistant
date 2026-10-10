@@ -51,12 +51,12 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
  write('connection.json',connection);write('hotel.json',{version:2,source:'hilton',profile});write('account.json',binding);
  const before=fs.readFileSync(path.join(bridge,'account.json'),'utf8');
  const query:HotelQuery={source:'hilton',profile,destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash']};
- const controller=new AbortController(),criteria={signal:controller.signal,name:'Synthetic',scanLimit:1};
+ const controller=new AbortController(),criteria={signal:controller.signal,name:'Synthetic',maxDistanceKm:48.28032};
  const calls:string[]=[],requests:HiltonPriceRequest[]=[],account:HotelAccountRequest[]=[],messages:string[]=[],markers:(string|undefined)[]=[];
  let humanDone=false,helperAttempts=0,created=0,releaseBusy:()=>void=()=>{},busy:Promise<unknown>|undefined;
  const change=()=>write('account.json',{...binding,establishedAt:2});
  const price=(request:HiltonPriceRequest,complete:boolean):HiltonPriceResult=>{
-  const value:HiltonPriceResult={kind:'hotel-prices-v1',status:complete?'complete':'signed-out',phase:complete?'completed':'initial-account',proof:{...request.expected},query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:complete?'Synthetic City':null,hotels:[],catalogCount:0,plannedHotels:0,requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
+  const value:HiltonPriceResult={kind:'hotel-prices-v1',status:complete?'complete':'signed-out',phase:complete?'completed':'initial-account',proof:{...request.expected},query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:complete?'Synthetic City':null,hotels:[],catalogCount:0,matchingHotels:0,distanceUnknownHotels:0,plannedHotels:0,catalogTruncated:false,maxDistanceKm:request.maxDistanceKm,distanceBasis:'provider-straight-line-from-resolved-destination',stopReason:'completed',requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
   assert.equal(priceResultMatchesRequest(value,request),true);return value;
  };
  const hostFactory:typeof createHotelHost=async received=>{

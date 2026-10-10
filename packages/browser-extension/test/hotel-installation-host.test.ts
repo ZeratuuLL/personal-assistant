@@ -8,6 +8,7 @@ import type {HotelHost} from '../src/hotel/host.js';
 import {emptyIhgPriceResult,ihgPriceVersion,type IhgPriceRequest} from '../src/hotel/providers/ihg/protocol.js';
 import {hotelCapabilities,hotelProtocolVersion,ihgAccountVersion,type HotelAccountRequest} from '../src/hotel/protocol.js';
 import {hiltonRecoveryVersion} from '../src/hotel/recovery-protocol.js';
+import {hotelFrameLimit,hotelOperations} from '../src/hotel/operations.js';
 
 // The real host parser/state machine runs against in-memory socket/server doubles.
 // No network listener, installed extension, browser, profile or helper is used.
@@ -120,7 +121,7 @@ test('a late installation reply wins the liveness race, while send failure is a 
  const pingFailure=host.installation!(signal());void pingFailure.catch(()=>{});socket.sent.shift();socket.failNextSend=true;await denied(pingFailure,'connection-required');
 });
 
-const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
+const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
 test('IHG price probe liveness distinguishes stale, timed out, late, send-failed and disconnected transports',async t=>{
  for(const response of ['pong','none','late','send-error','ping-send-error','disconnect'] as const)await t.test(response,async child=>{
   const {host,connect}=await fixture({probeTimeoutMs:5,probeLivenessTimeoutMs:12});child.after(()=>host.close());const socket=connect();
@@ -251,7 +252,7 @@ test('price and public proof inputs are captured before their asynchronous versi
  const {marriottAccountProofVersion,emptyMarriottAccountProof}=await import('../src/hotel/providers/marriott/account-protocol.js');
  const cases=[
   {input:structuredClone(ihgPriceRequest),start:(host:HotelHost,input:any)=>host.ihgPrices!(input,signal()),version:ihgPriceVersion,result:(input:any)=>emptyIhgPriceResult(input,'site-changed')},
-  {input:{source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40},start:(host:HotelHost,input:any)=>host.marriottPublicPrices(input,signal()),version:marriottPublicPriceVersion,result:(input:any)=>emptyMarriottPublicPrices(input,'site-changed')},
+  {input:{source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},maxDistanceKm:48.28032,name:null,brand:null},start:(host:HotelHost,input:any)=>host.marriottPublicPrices(input,signal()),version:marriottPublicPriceVersion,result:(input:any)=>emptyMarriottPublicPrices(input,'site-changed')},
   {input:{source:'marriott',profile:'synthetic',action:'read-marriott-account-proof-v1',salt:proof.salt},start:(host:HotelHost,input:any)=>host.marriottAccountProof!(input,signal()),version:marriottAccountProofVersion,result:(input:any)=>emptyMarriottAccountProof(input,'signed-out')},
  ];
  for(const row of cases)await t.test(row.input.action,async child=>{
@@ -262,13 +263,13 @@ test('price and public proof inputs are captured before their asynchronous versi
  });
 });
 
-test('raw frame ceilings apply before ping handling, with exact per-kind slack and the global ceiling first',async t=>{
+test('ordinary raw-frame ceilings apply before ping handling for idle and every operation kind',async t=>{
  const {hotelVersionProbes}=await import('../src/hotel/version-probes.js');
- const publicRequest={source:'marriott' as const,profile:'synthetic',action:'search-public-prices-v1' as const,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40};
+ const publicRequest={source:'marriott' as const,profile:'synthetic',action:'search-public-prices-v1' as const,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},maxDistanceKm:48.28032,name:null,brand:null};
  const rows=[
-  {name:'idle global',limit:256*1024+8192,start:undefined},
-  {name:'account global',limit:256*1024+8192,start:(host:HotelHost)=>host.run(structuredClone(request),signal())},
-  {name:'IHG global precedes larger operation allowance',limit:256*1024+8192,start:(host:HotelHost)=>host.ihgPrices!(structuredClone(ihgPriceRequest),signal())},
+  {name:'idle global',limit:hotelFrameLimit,start:undefined},
+  {name:'account global',limit:hotelFrameLimit,start:(host:HotelHost)=>host.run(structuredClone(request),signal())},
+  {name:'IHG non-result frame',limit:hotelFrameLimit,start:(host:HotelHost)=>host.ihgPrices!(structuredClone(ihgPriceRequest),signal())},
   {name:'Marriott prices no slack',limit:128*1024,start:(host:HotelHost)=>host.marriottPublicPrices(publicRequest,signal())},
   {name:'Marriott proof 4096 slack',limit:8192+4096,start:(host:HotelHost)=>host.marriottAccountProof!({source:'marriott',profile:'synthetic',action:'read-marriott-account-proof-v1',salt:proof.salt},signal())},
  ];
@@ -286,4 +287,27 @@ test('raw frame ceilings apply before ping handling, with exact per-kind slack a
   socket.emit('message',Buffer.from('{"type":"ping"}'.padEnd(row.limit+1,' ')));
   if(answer)await denied(answer,'invalid-response');assert.equal(socket.terminated,true);assert.equal(socket.sent.length,0);
  });
+});
+
+test('only the matching authenticated IHG price-result envelope receives the aggregate allowance',async()=>{
+ const aggregateLimit=hotelOperations['ihg-prices'].frameLimit;
+ {
+  const {host,open}=await fixture(),socket=open();
+  socket.emit('message',Buffer.from(JSON.stringify(hello).padEnd(hotelFrameLimit+1,' ')));
+  assert.equal(socket.terminated,true,'pre-auth hello retains the ordinary ceiling');await host.close();
+ }
+ {
+  const {host,connect}=await fixture(),socket=connect(),answer=host.ihgPrices!(structuredClone(ihgPriceRequest),signal());
+  await settle();const probe=socket.sent.shift();socket.receive({...probe,version:ihgPriceVersion});await settle();const command=socket.sent.shift();
+  const message={type:'hotel-result',id:command.id,source:'ihg',profile:'synthetic',result:emptyIhgPriceResult(ihgPriceRequest,'permission-required','initialization'),cleanupComplete:true};
+  socket.emit('message',Buffer.from(JSON.stringify(message).padEnd(hotelFrameLimit+1,' ')));
+  assert.equal((await answer as any).status,'permission-required');assert.equal(socket.terminated,false);await host.close();
+ }
+ {
+  const {host,connect}=await fixture(),socket=connect(),answer=host.ihgPrices!(structuredClone(ihgPriceRequest),signal());void answer.catch(()=>{});
+  await settle();const probe=socket.sent.shift();socket.receive({...probe,version:ihgPriceVersion});await settle();const command=socket.sent.shift();
+  const message={type:'hotel-result',id:command.id,source:'ihg',profile:'synthetic',result:emptyIhgPriceResult(ihgPriceRequest,'permission-required','initialization'),cleanupComplete:true};
+  socket.emit('message',Buffer.from(JSON.stringify(message).padEnd(aggregateLimit+1,' ')));
+  await denied(answer,'invalid-response');assert.equal(socket.terminated,true);await host.close();
+ }
 });

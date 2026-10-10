@@ -1,4 +1,4 @@
-export const hotelProtocolVersion:19;
+export const hotelProtocolVersion:21;
 export const ihgAccountVersion:15;
 export const ihgWorkerExtensionMarker:'ihg-account-15';
 export const hotelHiltonRecovery:'ordinary-extension-v14';

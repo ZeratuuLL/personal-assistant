@@ -108,6 +108,9 @@ export interface SearchCriteria {
     name?: string;
     brand?: string;
     scanLimit?: number;
+    /** Normalized once at the CLI boundary and applied independently by every
+     * provider, including each target in a comparison. */
+    maxDistanceKm?: number;
     limit?: number;
     roomLimit?: number;
     budgets?: {
@@ -203,8 +206,23 @@ export interface ScanCoverage {
     scannedHotels: number | null;
     pricedHotels: number;
     eligibleHotels: number;
-    scanLimit: number;
+    scanLimit?: number;
     truncated: boolean;
     ranking: 'cash total within priced set' | 'points within one loyalty program' | 'native payment alternatives; no price ranking';
     budgetUnverifiedOffers: number;
+    catalogHotels?: number;
+    matchingHotels?: number;
+    withinDistanceHotels?: number;
+    distanceUnknownHotels?: number;
+    selectedHotels?: number;
+    attemptedHotels?: number;
+    publicPricedHotels?: number;
+    noVerifiedPriceHotels?: number;
+    failedHotels?: number;
+    unattemptedHotels?: number;
+    stopReason?: 'completed' | 'time-budget' | 'result-budget' | 'provider-failure' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified' | 'cancelled';
+    maxDistanceKm?: number;
+    distanceBasis?: 'provider-straight-line-from-resolved-destination';
+    distanceScope?: 'ihg-only' | 'hilton-only' | 'marriott-only';
+    distanceCatalogExtent?: 'requested-radius' | 'provider-defined' | 'provider-pagination';
 }

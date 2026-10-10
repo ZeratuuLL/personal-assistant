@@ -1,11 +1,42 @@
 import { type AccountProof } from '../../../account-protocol.js';
-import { emptyIhgPriceResult, fallbackIhgPriceRewards, ihgOffersPagePhases, ihgPriceResultMatchesRequest, ihgPricedHotelValidationStage, validIhgPricedHotel, validIhgPriceRequest, validIhgPriceRewards, type IhgPriceRequest, type IhgPriceResult, type IhgRewardSummary } from './protocol.js';
-import { ihgDestinationRedirectPage, ihgPublicRoutePhases, validIhgPublicRouteResult, ihgCatalogPage, ihgCatalogConfigWaitMs, validIhgCatalogPageResult, ihgOffersPage, validIhgOffersPageResult, type IhgOffersPageResult } from './search-page.js';
+import { emptyIhgPriceResult, fallbackIhgPriceRewards, ihgAttemptFailureReasons, ihgOffersPagePhases, ihgPriceResponseLimit, ihgPriceResultMatchesRequest, ihgPricedHotelValidationStage, validIhgPriceRequest, validIhgPriceRewards, type IhgAttemptFailureReason, type IhgPriceCoverage, type IhgPriceRequest, type IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason } from './protocol.js';
+import { ihgDestinationRedirectPage, ihgPublicRoutePhases, validIhgPublicRouteResult, ihgCatalogPage, ihgCatalogConfigWaitMs, validIhgCatalogPageResult, ihgOffersPage, validIhgOffersPageResult, type IhgOffersBatchPageResult, type IhgOffersPageResult } from './search-page.js';
 import { hotelAccountProof } from '../../proof.js';
 import { ihgSiteInactiveIdentity } from './account-page.js';
 import { IhgTabAdapter } from './tab-adapter.js';
 import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi, type HotelActivationPin } from '../../runtime.js';
 const object = (value: unknown): value is Record<string, any> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+// Final navigation (5s), account proof (35s), stale-anchor confirmation (5s),
+// and a small framing margin must remain outside the sequential offers scan.
+const ihgFinalProofReserveMs = 50000;
+/**
+ * Find the largest deterministic result prefix that fits the fixed wire budget.
+ *
+ * Each additional IHG hotel is a non-empty closed object, while the only shrinking
+ * metadata is the decimal omission count. Result size is therefore monotonic. The
+ * initial full-result check preserves the common one-serialization path; an
+ * oversized result needs at most one empty-prefix check plus log2(count) probes.
+ */
+export function fitIhgResultPrefix<T>(count: number, assemble: (kept: number) => T, limit: number, measure: (value: T) => number = serializedBytes): T {
+    let candidate = assemble(count);
+    if (measure(candidate) <= limit || count === 0)
+        return candidate;
+    let low = 1, high = count - 1, best = assemble(0);
+    if (measure(best) > limit)
+        return best;
+    while (low <= high) {
+        const middle = Math.floor((low + high) / 2);
+        candidate = assemble(middle);
+        if (measure(candidate) <= limit) {
+            best = candidate;
+            low = middle + 1;
+        }
+        else
+            high = middle - 1;
+    }
+    return best;
+}
 // A fixed, provider-text-free explanation of the reward capture state.
 export function ihgRewardDetail(summary: IhgRewardSummary): string {
     if (summary.status === 'captured')
@@ -49,7 +80,7 @@ function resultsUrlMatches(href: string, request: IhgPriceRequest, destination: 
     return url.origin === 'https://www.ihg.com' && !url.username && !url.password && !url.hash && url.pathname === '/hotels/us/en/find-hotels/hotel-search' && url.search.length <= 4096 &&
         one('qDest', destination) && day('qCiD', request.query.checkIn) && day('qCoD', request.query.checkOut) && one('qCiMy', month(request.query.checkIn)) && one('qCoMy', month(request.query.checkOut)) && one('qAdlt', String(request.query.adults)) && one('qRms', '1') && one('qChld', '0') && one('qRtP', '6CBARC');
 }
-/** Silent one-property IHG search in one owned inactive everyday-Chrome tab. */
+/** Silent distance-bounded IHG search in one owned inactive everyday-Chrome tab. */
 export async function performIhgPriceSearch(request: IhgPriceRequest, api: HotelBrowserApi, signal: AbortSignal): Promise<{
     result: IhgPriceResult;
     cleanupComplete: boolean;
@@ -61,7 +92,10 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
     if (signal.aborted)
         abort();
     let timedOut = false;
-    const deadline = Date.now() + 150000, timer = setTimeout(() => { timedOut = true; controller.abort(); }, 150000), tabs = new IhgTabAdapter(api, controller.signal);
+    // Every distance-selected hotel can receive one proven one-mnemonic provider
+    // request within the shared bounded operation, one initial proof and one final
+    // proof. The host allows 255s so this 240s flow still owns cleanup and framing.
+    const deadline = Date.now() + 240000, timer = setTimeout(() => { timedOut = true; controller.abort(); }, 240000), tabs = new IhgTabAdapter(api, controller.signal);
     let phase: IhgPriceResult['phase'] = 'initialization', result = emptyIhgPriceResult(request, 'site-changed', phase);
     // v23: the last finite pending stage of the current account check only. It is set
     // from already-read inspections, cleared at entry, on any non-pending state and on
@@ -75,7 +109,10 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
         let silentRestoreAttempted = false, silentRestorePending = false;
         const exit = (check: AccountCheck): AccountCheck => { accountPending = null; return check; };
         while (Date.now() < end) {
-            const state = await tabs.inspect(id);
+            // `inspect` contains several individually bounded continuity reads. Bound
+            // the aggregate call as well, so those nested waits cannot overrun the
+            // account window or consume the final-proof reserve.
+            const state = await hotelBounded(tabs.inspect(id), Math.max(1, end - Date.now()), controller.signal);
             accountPending = state.state === 'pending' ? state.stage : null;
             if (state.state === 'authenticated') {
                 if (which === 'initial-account' && silentRestorePending) {
@@ -213,106 +250,156 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
                 phase = 'results-navigation';
                 const resultsPin = await pin(id, href => resultsUrlMatches(href, request, resolvedDestination), 30000);
                 phase = 'property-projection';
-                const catalogRows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [resultsPin.documentId] }, injectImmediately: true, world: 'MAIN', func: ihgCatalogPage, args: [resultsPin.href, request.query, resolvedDestination, request.name, request.brand, ihgCatalogConfigWaitMs] }), 45000, controller.signal), catalogRow = catalogRows.length === 1 ? catalogRows[0] : undefined;
-                if (catalogRow?.documentId !== resultsPin.documentId || !validIhgCatalogPageResult(catalogRow.result, request.query, resolvedDestination, request.name, request.brand))
+                const catalogRows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [resultsPin.documentId] }, injectImmediately: true, world: 'MAIN', func: ihgCatalogPage, args: [resultsPin.href, request.query, resolvedDestination, request.name, request.brand, ihgCatalogConfigWaitMs, request.maxDistanceKm] }), 45000, controller.signal), catalogRow = catalogRows.length === 1 ? catalogRows[0] : undefined;
+                if (catalogRow?.documentId !== resultsPin.documentId || !validIhgCatalogPageResult(catalogRow.result, request.query, resolvedDestination, request.name, request.brand, request.maxDistanceKm))
                     result = failed(request, 'site-changed', phase);
                 else if (catalogRow.result.status !== 'ready') {
                     phase = catalogRow.result.phase;
                     result = failed(request, catalogRow.result.status === 'query-unverified' || catalogRow.result.status === 'destination-ambiguous' ? 'query-unverified' : catalogRow.result.status === 'unavailable' ? 'pricing-unavailable' : catalogRow.result.status, phase);
                 }
                 else {
-                    const projected = catalogRow.result.property!, offerPin = await tabs.ihgRecoveryPin(id);
-                    if (!offerPin || offerPin.documentId !== resultsPin.documentId || !resultsUrlMatches(offerPin.href, request, resolvedDestination))
-                        throw new HotelFlowError('site-changed');
-                    phase = 'offers';
-                    const offerRows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [offerPin.documentId] }, injectImmediately: true, world: 'MAIN', func: ihgOffersPage, args: [offerPin.href, offerPin.href, request.query, resolvedDestination, projected] }), Math.min(45000, Math.max(1, deadline - Date.now())), controller.signal);
-                    phase = 'offers-execution';
-                    const rawOfferRow = offerRows.length === 1 ? offerRows[0] : undefined;
-                    // Invalid reward data becomes a summary-only error; a hotel left without cash
-                    // is then an unavailable reward request (explained after the final proof).
-                    let offerRow: {
-                        documentId?: string;
-                        result: IhgOffersPageResult;
-                    } | undefined = rawOfferRow && { documentId: rawOfferRow.documentId, result: sanitizeIhgOffersRewards(rawOfferRow.result, request) as IhgOffersPageResult };
-                    if (offerRow && rawOfferRow!.result !== offerRow.result) {
-                        const priced = (offerRow.result as {
-                            hotel?: {
-                                quotes?: unknown[];
-                            };
-                        }).hotel;
-                        if (Array.isArray(priced?.quotes) && priced.quotes.length === 0)
-                            offerRow = { ...offerRow, result: { status: 'unavailable', phase: 'offers-definitions', hotel: null, rewardSummary: fallbackIhgPriceRewards(request).summary } };
-                    }
-                    if (!offerRow)
-                        result = failed(request, 'site-changed', phase);
-                    else if (!validIhgOffersPageResult(offerRow.result, request.query, resolvedDestination, projected)) {
-                        const raw = offerRow.result as unknown as {
-                            status?: unknown;
-                            phase?: unknown;
-                            hotel?: unknown;
-                        } | null, reported = raw?.phase;
-                        if (raw?.status === 'ready') {
-                            const stage = ihgPricedHotelValidationStage(raw.hotel, request);
-                            phase = stage === 'valid' ? 'offers-validation-envelope' : stage.startsWith('property-') ? `offers-validation-${stage}` as IhgPriceResult['phase'] : stage === 'room-link' ? 'offers-validation-room-link' : stage === 'quotes' ? 'offers-validation-quotes' : stage === 'quote' ? 'offers-validation-quote' : stage === 'rewards' ? 'offers-validation-rewards' : 'offers-validation-identity';
+                    const properties = catalogRow.result.properties, catalogCoverage = catalogRow.result.coverage!, priced: IhgPricedHotel[] = [], failureCounts = new Map<IhgAttemptFailureReason, number>();
+                    let attempted = 0, terminalStatus: IhgPriceResult['status'] | null = null, terminalPhase: IhgPriceResult['phase'] = 'offers', lastFailurePhase: IhgPriceResult['phase'] = 'offers', stoppedAfterVerifiedPrefix = false, stopReason: IhgScanStopReason = 'completed';
+                    const record = (reason: IhgAttemptFailureReason, count = 1) => { attempted += count; failureCounts.set(reason, (failureCounts.get(reason) ?? 0) + count); };
+                    const statusReason = (status: Exclude<IhgOffersPageResult['status'], 'ready'>): IhgAttemptFailureReason => status === 'unavailable' ? 'pricing-unavailable' : status;
+                    const reportedPhase = (value: unknown, fallback: IhgPriceResult['phase'] = 'offers-validation'): IhgPriceResult['phase'] => {
+                        const reported = object(value) ? value.phase : undefined;
+                        return typeof reported === 'string' && (ihgOffersPagePhases as readonly string[]).includes(reported) ? reported as IhgPriceResult['phase'] : fallback;
+                    };
+                    // Pin every attempt to the original results document. The live offers
+                    // contract is one public hotel mnemonic per request; all selected hotels
+                    // are still attempted in deterministic catalog order. Cookies stay in the
+                    // browser and no key, headers or raw provider body cross the boundary.
+                    batches: for (let offset = 0; offset < properties.length; offset++) {
+                        if (deadline - Date.now() <= ihgFinalProofReserveMs) {
+                            stopReason = 'time-budget';
+                            break;
                         }
-                        else if (typeof reported === 'string' && (ihgOffersPagePhases as readonly string[]).includes(reported))
-                            phase = reported as IhgPriceResult['phase'];
-                        else
-                            phase = 'offers-validation';
-                        result = failed(request, 'site-changed', phase);
-                    }
-                    else if (offerRow.result.status !== 'ready') {
-                        const status = offerRow.result.status, page = offerRow.result, explained = page.rewardSummary;
-                        const reported: IhgPriceResult['phase'] = rawOfferRow!.result !== offerRow.result ? 'offers-validation-rewards' : page.phase;
-                        phase = reported;
-                        result = failed(request, status === 'query-unverified' ? 'query-unverified' : status === 'unavailable' ? 'pricing-unavailable' : status, phase);
-                        // A reward explanation is returned only after the final selected-account proof.
-                        if (explained && page.status === 'unavailable') {
-                            await tabs.navigate(id, 'home');
-                            const final = await account(id, 'final-account');
-                            if (final.kind === 'failure')
-                                result = final.result;
-                            else {
-                                await tabs.confirmIhgStaleAnchor();
-                                const explainedResult = { ...failed(request, 'pricing-unavailable', reported), rewardSummary: explained };
-                                if (ihgPriceResultMatchesRequest(explainedResult, request))
-                                    result = explainedResult;
+                        const batch = properties.slice(offset, offset + 1), offerPin = await tabs.ihgRecoveryPin(id);
+                        if (!offerPin || offerPin.documentId !== resultsPin.documentId || !resultsUrlMatches(offerPin.href, request, resolvedDestination)) {
+                            terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed';
+                            break;
+                        }
+                        const offersBudget = deadline - Date.now() - ihgFinalProofReserveMs;
+                        if (offersBudget <= 0) {
+                            stopReason = 'time-budget';
+                            break;
+                        }
+                        phase = 'offers';
+                        let offerRows: Awaited<ReturnType<typeof api.scripting.executeScript<IhgOffersBatchPageResult>>>;
+                        try {
+                            offerRows = await hotelBounded(api.scripting.executeScript({ target: { tabId: id, documentIds: [offerPin.documentId] }, injectImmediately: true, world: 'MAIN', func: ihgOffersPage, args: [offerPin.href, catalogRow.result.resultsHref!, request.query, resolvedDestination, batch] }), Math.min(70000, offersBudget), controller.signal);
+                        }
+                        catch (error) {
+                            // The offers-only deadline is deliberately earlier than the
+                            // operation deadline. The dispatched singleton was attempted;
+                            // record its timeout, then stop cleanly so already verified
+                            // hotels can still receive the mandatory final account proof.
+                            if (error instanceof HotelFlowError && error.reason === 'timeout' && !controller.signal.aborted) {
+                                record('timeout', batch.length);
+                                lastFailurePhase = 'offers';
+                                stopReason = 'time-budget';
+                                break batches;
                             }
+                            throw error;
                         }
-                    }
-                    else {
-                        await tabs.navigate(id, 'home');
-                        const final = await account(id, 'final-account');
-                        if (final.kind === 'failure')
-                            result = final.result;
-                        else {
-                            // The final proof is returned only while a stale anchor stays untouched.
-                            await tabs.confirmIhgStaleAnchor();
-                            const hotel = offerRow.result.hotel!, observedAt = Date.now();
-                            if (catalogRow.result.candidateCount < 1 || !validIhgPricedHotel(hotel, request) || !Number.isSafeInteger(observedAt) || observedAt <= 0)
-                                result = emptyIhgPriceResult(request, 'site-changed', 'property');
-                            else if (JSON.stringify(initial.proof) !== JSON.stringify(request.expected))
-                                result = emptyIhgPriceResult(request, 'identity-mismatch', 'initial-account');
-                            else if (JSON.stringify(final.proof) !== JSON.stringify(request.expected))
-                                result = emptyIhgPriceResult(request, 'identity-mismatch', 'final-account');
-                            else {
-                                const hotelName = hotel.name.toLowerCase().startsWith(hotel.brand.toLowerCase()) ? hotel.name : `${hotel.brand} ${hotel.name}`;
-                                if (request.name && !hotelName.toLowerCase().includes(request.name.toLowerCase()) || request.brand && !hotel.brand.toLowerCase().includes(request.brand.toLowerCase()))
-                                    result = emptyIhgPriceResult(request, 'query-unverified', 'property');
-                                else {
-                                    // Reward payments stay unverified here: only the harness's arithmetic validation
-                                    // can make them available.
-                                    const requested = (payment: 'cash' | 'points' | 'cash_points') => request.query.payments.includes(payment), summary = hotel.rewards.summary, cashOk = requested('cash') && hotel.quotes.length > 0, cashOnly = request.query.payments.length === 1 && requested('cash');
-                                    const reward = ihgRewardDetail(summary);
-                                    const completed: IhgPriceResult = { kind: 'hotel-ihg-prices-v1', status: cashOnly ? 'complete' : 'partial', phase: 'completed', proof: request.expected, query: request.query, observedAt, resolvedDestination, hotels: [hotel], candidateHotels: catalogRow.result.candidateCount, scannedHotels: 1, scanLimit: 1, paymentCoverage: {
-                                            cash: { status: requested('cash') ? (cashOk ? 'available' : 'unverified') : 'not-requested', detail: requested('cash') && !cashOk ? 'IHG returned no verified room-only cash quote for this property.' : null },
-                                            points: { status: requested('points') ? 'unverified' : 'not-requested', detail: requested('points') ? reward : null },
-                                            cash_points: { status: requested('cash_points') ? 'unverified' : 'not-requested', detail: requested('cash_points') ? (summary.mixedDropped ? 'IHG Points & Cash options exceeded the reward budget and were omitted. ' : '') + reward : null },
-                                        }, accountStage: null, rewardSummary: summary };
-                                    result = ihgPriceResultMatchesRequest(completed, request) ? completed : emptyIhgPriceResult(request, 'site-changed', 'property');
+                        phase = 'offers-execution';
+                        const row = offerRows.length === 1 ? offerRows[0] : undefined, raw = row?.result as unknown;
+                        if (!row || row.documentId !== offerPin.documentId) {
+                            record('site-changed', batch.length); terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document';
+                            stopReason = 'site-changed';
+                            break;
+                        }
+                        if (!object(raw) || !['ready', 'unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified'].includes(String(raw.status)) || typeof raw.phase !== 'string' || !(ihgOffersPagePhases as readonly string[]).includes(raw.phase) || !Array.isArray(raw.outcomes)) {
+                            record('site-changed', batch.length); lastFailurePhase = 'offers-validation';
+                            continue;
+                        }
+                        if (raw.status !== 'ready') {
+                            const reason = statusReason(raw.status as Exclude<IhgOffersPageResult['status'], 'ready'>);
+                            record(reason, batch.length); lastFailurePhase = reportedPhase(raw);
+                            if (raw.status === 'access-denied' || raw.status === 'rate-limited') {
+                                stopReason = raw.status;
+                                if (priced.length === 0) {
+                                    terminalStatus = raw.status as IhgPriceResult['status']; terminalPhase = lastFailurePhase;
                                 }
+                                else
+                                    stoppedAfterVerifiedPrefix = true;
+                                break batches;
+                            }
+                            if (raw.status === 'site-changed' && raw.phase === 'offers-response-4xx' && priced.length === 0) {
+                                terminalStatus = raw.status as IhgPriceResult['status']; terminalPhase = lastFailurePhase;
+                                stopReason = raw.status as IhgScanStopReason;
+                                break batches;
+                            }
+                            continue;
+                        }
+                        if (raw.outcomes.length !== batch.length) {
+                            record('site-changed', batch.length); lastFailurePhase = 'offers-validation-envelope';
+                            continue;
+                        }
+                        for (let index = 0; index < batch.length; index++) {
+                            const property = batch[index]!, outcome = raw.outcomes[index];
+                            attempted++;
+                            if (!object(outcome) || Object.keys(outcome).sort().join(',') !== 'code,result' || outcome.code !== property.code) {
+                                failureCounts.set('site-changed', (failureCounts.get('site-changed') ?? 0) + 1); lastFailurePhase = 'offers-validation-envelope';
+                                continue;
+                            }
+                            let page = sanitizeIhgOffersRewards(outcome.result, request) as IhgOffersPageResult;
+                            if (page !== outcome.result && object(page) && object(page.hotel) && Array.isArray(page.hotel.quotes) && page.hotel.quotes.length === 0)
+                                page = { status: 'unavailable', phase: 'offers-definitions', hotel: null, rewardSummary: fallbackIhgPriceRewards(request).summary };
+                            if (!validIhgOffersPageResult(page, request.query, resolvedDestination, property)) {
+                                const rawPage = page as unknown as { status?: unknown; hotel?: unknown };
+                                if (rawPage?.status === 'ready') {
+                                    const stage = ihgPricedHotelValidationStage(rawPage.hotel, request);
+                                    lastFailurePhase = stage === 'valid' ? 'offers-validation-envelope' : stage.startsWith('property-') ? `offers-validation-${stage}` as IhgPriceResult['phase'] : stage === 'room-link' ? 'offers-validation-room-link' : stage === 'quotes' ? 'offers-validation-quotes' : stage === 'quote' ? 'offers-validation-quote' : stage === 'rewards' ? 'offers-validation-rewards' : 'offers-validation-identity';
+                                }
+                                else lastFailurePhase = reportedPhase(page);
+                                failureCounts.set('site-changed', (failureCounts.get('site-changed') ?? 0) + 1);
+                            }
+                            else if (page.status === 'ready')
+                                priced.push(page.hotel!);
+                            else {
+                                const reason = statusReason(page.status); failureCounts.set(reason, (failureCounts.get(reason) ?? 0) + 1); lastFailurePhase = page.phase;
                             }
                         }
+                    }
+                    await tabs.navigate(id, 'home');
+                    const final = await account(id, 'final-account');
+                    if (final.kind === 'failure')
+                        result = final.result;
+                    else {
+                        await tabs.confirmIhgStaleAnchor();
+                        const observedAt = Date.now(), requested = (payment: 'cash' | 'points' | 'cash_points') => request.query.payments.includes(payment);
+                        const assemble = (kept: number): IhgPriceResult => {
+                            const returned = priced.slice(0, kept), resultBudgetOmissions = priced.length - kept;
+                            const failures = ihgAttemptFailureReasons.flatMap(reason => {
+                                const count = (failureCounts.get(reason) ?? 0) + (reason === 'result-budget' ? resultBudgetOmissions : 0);
+                                return count > 0 ? [{ reason, count }] : [];
+                            });
+                            const scanUnattemptedHotels = properties.length - attempted;
+                            const scanCoverage: IhgPriceScanCoverage = { ...catalogCoverage, scannedHotels: attempted, pricedHotels: returned.length, failedHotels: attempted - returned.length, scanUnattemptedHotels, stopReason: scanUnattemptedHotels === 0 ? 'completed' : stopReason, failures };
+                            const cashOk = requested('cash') && returned.some(hotel => hotel.quotes.length > 0), captured = returned.find(hotel => hotel.rewards.summary.status === 'captured')?.rewards.summary, reward = captured ? ihgRewardDetail(captured) : 'IHG Reward Night data was not captured for any priced property.';
+                            const partialDetail = scanUnattemptedHotels ? `${scanUnattemptedHotels} selected hotel(s) were not attempted because the scan stopped for ${scanCoverage.stopReason}.` : null;
+                            const paymentCoverage: IhgPriceCoverage = {
+                                cash: { status: requested('cash') ? (cashOk ? 'available' : 'unverified') : 'not-requested', detail: requested('cash') ? partialDetail ?? (!cashOk ? 'IHG returned no verified room-only cash quote for the attempted properties.' : null) : null },
+                                points: { status: requested('points') ? 'unverified' : 'not-requested', detail: requested('points') ? [partialDetail, reward].filter(Boolean).join(' ') : null },
+                                cash_points: { status: requested('cash_points') ? 'unverified' : 'not-requested', detail: requested('cash_points') ? [partialDetail, reward].filter(Boolean).join(' ') : null },
+                            };
+                            const cashOnly = request.query.payments.length === 1 && requested('cash');
+                            const status: IhgPriceResult['status'] = terminalStatus ?? (properties.length === 0 ? 'complete' : returned.length && cashOnly && scanUnattemptedHotels === 0 && !stoppedAfterVerifiedPrefix ? 'complete' : 'partial');
+                            return { kind: 'hotel-ihg-prices-v1', status, phase: terminalStatus ? terminalPhase : 'completed', proof: request.expected, query: request.query, observedAt, resolvedDestination, hotels: [...returned], maxDistanceKm: request.maxDistanceKm, scanCoverage, paymentCoverage, accountStage: null };
+                        };
+                        // Keep whole hotels in deterministic catalog order. If their
+                        // aggregate cannot cross the fixed wire boundary, omit only the
+                        // deterministic tail and disclose each omission explicitly. A
+                        // bounded binary search avoids reserializing the whole shrinking
+                        // aggregate once per hotel at the 120-property ceiling.
+                        const completed = fitIhgResultPrefix(priced.length, assemble, ihgPriceResponseLimit);
+                        if (JSON.stringify(initial.proof) !== JSON.stringify(request.expected))
+                            result = emptyIhgPriceResult(request, 'identity-mismatch', 'initial-account');
+                        else if (JSON.stringify(final.proof) !== JSON.stringify(request.expected))
+                            result = emptyIhgPriceResult(request, 'identity-mismatch', 'final-account');
+                        else result = ihgPriceResultMatchesRequest(completed, request) ? completed : emptyIhgPriceResult(request, 'site-changed', 'property');
                     }
                 }
             }

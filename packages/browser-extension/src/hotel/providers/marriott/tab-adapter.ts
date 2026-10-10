@@ -2,7 +2,7 @@ import { OwnedHotelTabs } from '../../owned-tabs.js';
 import { buildMarriottDirectResultsUrl } from './query.js';
 import { classifyMarriottPriceUrlChange, marriottPublicPriceUrlsEquivalent, type MarriottPriceUrlChange } from './query.js';
 import { buildMarriottRequestedUrl, matchesMarriottRequestedUrl, type MarriottPublicQuery } from './query.js';
-import { marriottPublicPricePage } from './results-page.js';
+import { marriottPaginationNext, marriottPrepareResultsPage, marriottPublicPricePage, type MarriottLazyRenderResult, type MarriottPaginationActionResult } from './results-page.js';
 import { marriottRateLinkHref } from './rate-link-page.js';
 import { marriottPublicStaticShellCandidate, validMarriottPublicSelection, validMarriottPublicPricePage, validMarriottPriceHints, type MarriottPublicSelection, type MarriottPublicPricePage, type MarriottPriceReadDiagnostic, type MarriottPricePageRead, type MarriottPriceInitialRead, type MarriottPriceExecutionPart, type MarriottInjectionObservation } from './protocol.js';
 import { validMarriottNativeSearchPageResult, type MarriottNativeSearchPageResult } from './protocol.js';
@@ -241,7 +241,7 @@ export class MarriottTabAdapter {
         await hotelBounded(this.api.tabs.update(id, { url: href }), Math.min(5000, deadline - Date.now()), this.signal);
         this.check();
     }
-    async marriottPublicPrices(id: number, pin: HotelActivationPin, label: string, q: MarriottPublicQuery, limit: number, deadline: number, observe?: (phase: MarriottPriceReadDiagnostic['phase'], pageRead?: MarriottPricePageRead | null, executionPart?: MarriottPriceExecutionPart | null, initialRead?: MarriottPriceInitialRead | null, documentRead?: 'replacement') => void, allowReplacement = false): Promise<{
+    async marriottPublicPrices(id: number, pin: HotelActivationPin, label: string, q: MarriottPublicQuery, maxDistanceKm: number, name: string | null, brand: string | null, deadline: number, observe?: (phase: MarriottPriceReadDiagnostic['phase'], pageRead?: MarriottPricePageRead | null, executionPart?: MarriottPriceExecutionPart | null, initialRead?: MarriottPriceInitialRead | null, documentRead?: 'replacement') => void, allowReplacement = false, stopAtPage?: number): Promise<{
         page: MarriottPublicPricePage;
         pin: HotelActivationPin;
     }> {
@@ -271,7 +271,7 @@ export class MarriottTabAdapter {
             throw new HotelFlowError('site-changed');
         await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline });
         check(deadline);
-        const initialSnapshotMs = 32000, finalSnapshotMs = 8000, minimumSnapshotMs = 4000, captureEnd = Math.min(Date.now() + 40000, deadline - 8500);
+        const initialSnapshotMs = 32000, finalSnapshotMs = 8000, minimumSnapshotMs = 4000, captureEnd = deadline - 8500;
         const read = async (part: MarriottPriceExecutionPart, readEnd = captureEnd, freshNavigationStatus = part === 'initial-snapshot') => {
             this.check();
             if (part === 'hints' && Date.now() >= readEnd)
@@ -287,7 +287,7 @@ export class MarriottTabAdapter {
             }
             let reads: Awaited<ReturnType<HotelBrowserApi['scripting']['executeScript']>>;
             try {
-                reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPublicPricePage, args: [pin.href, q, label, limit, mode, freshNavigationStatus] }, readBudget);
+                reads = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPublicPricePage, args: [pin.href, q, label, maxDistanceKm, name, brand, mode, freshNavigationStatus] }, readBudget);
             }
             catch (error) {
                 if (error instanceof HotelFlowError)
@@ -308,6 +308,18 @@ export class MarriottTabAdapter {
                 throw new HotelFlowError('site-changed');
             return value!;
         };
+        const prepare = async (until: number) => {
+            while (Date.now() < until) {
+                const revision = this.marriottUpdateRevision(id), rows = await this.lifecycle.inject({ target: { tabId: id, documentIds: [pin.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPrepareResultsPage, args: [pin.href] }, Math.min(2500, until - Date.now()));
+                const value = rows.length === 1 && rows[0]?.documentId === pin.documentId ? rows[0].result as MarriottLazyRenderResult : undefined;
+                if (!value || !['ready', 'pending', 'context-changed'].includes(value.outcome) || !Number.isSafeInteger(value.observed) || value.observed < 0 || !Number.isSafeInteger(value.expected) || value.expected < 0 || value.outcome === 'context-changed')
+                    throw new HotelFlowError('site-changed');
+                if (value.outcome === 'ready') return;
+                await this.waitForMarriottUpdate(id, revision, Math.min(1000, until - Date.now()));
+            }
+            throw new HotelFlowError('timeout');
+        };
+        await prepare(Math.min(captureEnd, Date.now() + 12000));
         let page = await read('initial-snapshot') as MarriottPublicPricePage;
         const metadata = Object.hasOwn(page, 'initialResponseStatus') ? { initialResponseStatus: page.initialResponseStatus } : {};
         const waiting = Date.now(), eligible = page.status === 'query-unverified' && page.destinationProof === 'missing' && ['absent', 'visible-empty'].includes(page.readiness.destination) || page.status === 'pricing-unavailable' && page.ratesParsed && page.candidateCount === 0;
@@ -398,7 +410,42 @@ export class MarriottTabAdapter {
             }
         }
         notify('post-pin', null, projection(page));
-        const final = verified(await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline }));
+        let final = verified(await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline }));
+        if (page.status === 'ready' && page.coverage.stopReason !== 'completed') {
+            const pages = [page];
+            while (Date.now() + 10000 < deadline && pages[pages.length - 1]!.coverage.stopReason !== 'completed' && (stopAtPage === undefined || pages[pages.length - 1]!.pagination.page < stopAtPage)) {
+                const previous = pages[pages.length - 1]!, revision = this.marriottUpdateRevision(id);
+                const actions = await this.lifecycle.inject({ target: { tabId: id, documentIds: [final.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPaginationNext, args: [final.href, previous.pagination.page] }, Math.min(3000, deadline - Date.now()));
+                const action = actions.length === 1 && actions[0]?.documentId === final.documentId ? actions[0].result as MarriottPaginationActionResult : undefined;
+                if (!action || !['issued', 'terminal'].includes(action.outcome) || action.page !== previous.pagination.page)
+                    throw new HotelFlowError('site-changed');
+                if (action.outcome === 'terminal')
+                    break;
+                await this.waitForMarriottUpdate(id, revision, Math.min(8000, deadline - Date.now()));
+                let next: MarriottPublicPricePage | null = null;
+                const until = Math.min(deadline - 8500, Date.now() + 8000);
+                await prepare(until);
+                while (Date.now() < until) {
+                    const candidate = await read('final-snapshot', until, false) as MarriottPublicPricePage;
+                    if (candidate.pagination.page === previous.pagination.page + 1 && candidate.pagination.from === previous.pagination.to + 1 && candidate.pagination.total === previous.pagination.total) { next = candidate; break; }
+                    await hotelBounded(new Promise<void>(resolve => setTimeout(resolve, Math.min(250, until - Date.now()))), Math.max(1, until - Date.now()), this.signal);
+                }
+                if (!next)
+                    break;
+                if (previous.pagination.lastDistanceKm !== null && next.pagination.firstDistanceKm !== null && next.pagination.firstDistanceKm < previous.pagination.lastDistanceKm)
+                    throw new HotelFlowError('site-changed');
+                pages.push(next);
+                final = verified(await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline }));
+            }
+            if (pages.length > 1) {
+                const properties = pages.flatMap(value => value.properties), failures = new Map<string, number>();
+                for (const value of pages) for (const failure of value.failures) failures.set(failure.reason, (failures.get(failure.reason) ?? 0) + failure.count);
+                const last = pages[pages.length - 1]!, stopReason = last.coverage.stopReason === 'completed' ? 'completed' : 'time-budget';
+                page = { ...last, properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as MarriottPublicPricePage['failures'][number]['reason'], count })), candidateCount: pages.reduce((sum, value) => sum + value.candidateCount, 0), propertyCount: pages.reduce((sum, value) => sum + value.propertyCount, 0), coverage: { ...last.coverage, matchingHotels: pages.reduce((sum, value) => sum + value.coverage.matchingHotels, 0), withinDistanceHotels: properties.length, distanceUnknownHotels: pages.reduce((sum, value) => sum + value.coverage.distanceUnknownHotels, 0), selectedHotels: properties.length, publicPricedHotels: properties.filter(property => property.amount !== null).length, attemptedHotels: 0, noVerifiedPriceHotels: 0, failedHotels: 0, unattemptedHotels: properties.length, stopReason } };
+                if (!validMarriottPublicPricePage(page))
+                    throw new HotelFlowError('site-changed');
+            }
+        }
         return { page, pin: final };
     }
     private async marriottInjectionObservation(id: number, pin: HotelActivationPin, label: string, q: MarriottPublicQuery, deadline: number, observeReplacement?: (pin: HotelActivationPin) => void): Promise<MarriottInjectionObservation> {

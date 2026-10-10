@@ -2,11 +2,47 @@ import type { MarriottPublicQuery } from './query.js';
 import type { MarriottDestinationProof, MarriottPublicPricePage, MarriottPublicProperty, MarriottPriceReadiness, MarriottPriceHints } from './protocol.js';
 import type { MarriottRateLinkPageResult } from './rate-link-page.js';
 type MarriottRateLinkMode = { mode: 'rate-link'; name: string; amount: number };
+export interface MarriottPaginationActionResult { outcome: 'issued' | 'terminal' | 'context-changed'; page: number; }
+export interface MarriottLazyRenderResult { outcome: 'ready' | 'pending' | 'context-changed'; observed: number; expected: number; }
+export function marriottPrepareResultsPage(href: string): MarriottLazyRenderResult {
+    try {
+        const expected = new URL(href), current = new URL(location.href);
+        if (expected.origin !== current.origin || expected.pathname !== current.pathname || expected.search !== current.search || !['', '#/0/'].includes(expected.hash) && !/^#\/\d+\/$/.test(expected.hash) || current.hash !== '' && !/^#\/\d+\/$/.test(current.hash))
+            return { outcome: 'context-changed', observed: 0, expected: 0 };
+        const summaries = [...document.querySelectorAll('*')].map(e => (e.textContent ?? '').replace(/\s+/g, ' ').trim()).filter(s => /^\d+ - \d+ of \d+ Results$/.test(s));
+        const match = summaries.length === 1 ? summaries[0]!.match(/^(\d+) - (\d+) of (\d+) Results$/) : null;
+        if (!match)
+            return { outcome: 'pending', observed: document.querySelectorAll('.property-card').length, expected: 0 };
+        const expectedCards = Number(match[2]) - Number(match[1]) + 1, cards = [...document.querySelectorAll('.property-card')];
+        if (cards.length === expectedCards)
+            return { outcome: 'ready', observed: cards.length, expected: expectedCards };
+        (cards[cards.length - 1] ?? document.querySelector('.shop-pagination'))?.scrollIntoView({ block: 'end' });
+        return { outcome: 'pending', observed: cards.length, expected: expectedCards };
+    }
+    catch { return { outcome: 'context-changed', observed: 0, expected: 0 }; }
+}
+// Serialized alone. This issues at most one click on the currently rendered, verified
+// NextPage control. The caller observes the resulting range before any further action.
+export function marriottPaginationNext(href: string, expectedPage: number): MarriottPaginationActionResult {
+    try {
+        if (location.href !== href || !Number.isSafeInteger(expectedPage) || expectedPage < 1)
+            return { outcome: 'context-changed', page: 0 };
+        const visible = (e: Element) => !e.hasAttribute('hidden') && e.getAttribute('aria-hidden') !== 'true' && getComputedStyle(e).display !== 'none' && getComputedStyle(e).visibility !== 'hidden' && e.getClientRects().length > 0;
+        const roots = [...document.querySelectorAll('.shop-pagination')].filter(visible), active = [...document.querySelectorAll('.shop-pagination-item.active.t-label-s')].filter(visible), next = [...document.querySelectorAll('[aria-label="NextPage"]')].filter(visible);
+        if (roots.length !== 1 || active.length !== 1 || next.length !== 1 || Number(active[0]!.getAttribute('aria-label')) !== expectedPage || !roots[0]!.contains(active[0]!) || !roots[0]!.contains(next[0]!))
+            return { outcome: 'context-changed', page: 0 };
+        if (next[0]!.classList.contains('disabled'))
+            return { outcome: 'terminal', page: expectedPage };
+        (next[0] as HTMLElement).click();
+        return { outcome: 'issued', page: expectedPage };
+    }
+    catch { return { outcome: 'context-changed', page: 0 }; }
+}
 // Serialized alone. A rate-link href stays internal to the owned navigation; listing
 // results export no source href, field value or account evidence.
-export function marriottPublicPricePage(href: string, q: MarriottPublicQuery, label: string, limit: number, mode?: 'snapshot' | 'hints', captureResponseStatus?: boolean): MarriottPublicPricePage | MarriottPriceHints;
+export function marriottPublicPricePage(href: string, q: MarriottPublicQuery, label: string, maxDistanceKm: number, name: string | null, brand: string | null, mode?: 'snapshot' | 'hints', captureResponseStatus?: boolean): MarriottPublicPricePage | MarriottPriceHints;
 export function marriottPublicPricePage(href: string, q: MarriottRateLinkMode): MarriottRateLinkPageResult;
-export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | MarriottRateLinkMode, label?: string, limit?: number, mode: 'snapshot' | 'hints' = 'snapshot', captureResponseStatus = true): MarriottPublicPricePage | MarriottPriceHints | MarriottRateLinkPageResult {
+export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | MarriottRateLinkMode, label?: string, maxDistanceKm?: number, name: string | null = null, brand: string | null = null, mode: 'snapshot' | 'hints' = 'snapshot', captureResponseStatus = true): MarriottPublicPricePage | MarriottPriceHints | MarriottRateLinkPageResult {
     const readiness: MarriottPriceReadiness = { destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1 };
     const root = document.documentElement;
     // The serialized reader cannot reference the imported URL helper.
@@ -15,12 +51,12 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
             if (typeof value !== 'string' || value.length === 0 || value.length > 8192 || /[\x00-\x20\x7f]/.test(value))
                 return null;
             const fragment = value.indexOf('#');
-            if (fragment !== -1 && value.slice(fragment) !== '#/0/')
+        if (fragment !== -1 && !/^#\/\d+\/$/.test(value.slice(fragment)))
                 return null;
             try {
                 decodeURIComponent(value);
                 const url = new URL(value);
-                if (url.origin !== 'https://www.marriott.com' || url.pathname !== '/search/findHotels.mi' || url.username || url.password || url.hash !== (fragment === -1 ? '' : '#/0/'))
+                if (url.origin !== 'https://www.marriott.com' || url.pathname !== '/search/findHotels.mi' || url.username || url.password || url.hash !== (fragment === -1 ? '' : value.slice(fragment)))
                     return null;
                 const query = new Map<string, string[]>();
                 let entries = 0;
@@ -172,16 +208,17 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
     };
     const nightly = (s: string): number | null => { const m = s.match(/^((?:[1-9]\d{0,5}|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{2})?)\s*USD\s*\/\s*Night$/i); if (!m)
         return null; const v = Number(m[1]!.replace(/,/g, '')); return v > 0 && v <= 100000 ? v : null; };
-    const collect = (q: MarriottPublicQuery, label: string, limit: number): MarriottPublicPricePage => {
+    const collect = (q: MarriottPublicQuery, label: string, maxDistanceKm: number, nameFilter: string | null, brandFilter: string | null): MarriottPublicPricePage => {
         readiness.destination = 'not-evaluated';
         let destinationProof: MarriottDestinationProof | null = null, initialResponseStatus: number | null = null;
         const metadata = () => captureResponseStatus ? { initialResponseStatus } : {};
-        const observedAt = Date.now(), empty = (status: MarriottPublicPricePage['status']): MarriottPublicPricePage => ({ ...metadata(), status, destinationProof, ratesParsed: false, readiness: { ...readiness }, properties: [], failures: [], candidateCount: 0, propertyCount: 0, truncated: false, observedAt });
+        const emptyCoverage = { catalogHotels: 0, matchingHotels: 0, withinDistanceHotels: 0, distanceUnknownHotels: 0, selectedHotels: 0, attemptedHotels: 0, publicPricedHotels: 0, noVerifiedPriceHotels: 0, failedHotels: 0, unattemptedHotels: 0, stopReason: 'site-changed' as const, maxDistanceKm, basis: 'provider-straight-line-from-resolved-destination' as const, extent: 'provider-pagination' as const };
+        const observedAt = Date.now(), empty = (status: MarriottPublicPricePage['status']): MarriottPublicPricePage => ({ ...metadata(), status, destinationProof, ratesParsed: false, readiness: { ...readiness }, properties: [], failures: [], candidateCount: 0, propertyCount: 0, pagination: { from: 0, to: 0, total: 0, page: 0, terminal: false, firstDistanceKm: null, lastDistanceKm: null }, coverage: { ...emptyCoverage, stopReason: status === 'access-denied' ? 'access-denied' : status === 'rate-limited' ? 'rate-limited' : 'site-changed' }, observedAt });
         const privateText = /[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|\d{7,}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|member|loyalty|bonvoy|confirmation|payment|receipt|recent|history|saved/i;
         const safe = (s: string, max: number) => s.trim().length > 0 && s.length <= max && !privateText.test(s) && !/[<>]|https?:\/\//i.test(s);
         const place = (s: string) => s.normalize('NFKC').replace(/(?:,|\s)\s*(?:United States|USA|US)\s*$/i, ', USA').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
         try {
-            if (!same() || !Number.isInteger(limit) || limit < 1 || limit > 40)
+            if (!same() || typeof maxDistanceKm !== 'number' || !Number.isFinite(maxDistanceKm) || maxDistanceKm <= 0 || maxDistanceKm > 80.4672)
                 return empty('site-changed');
             const url = new URL(href);
             if (url.username || url.password || url.pathname !== '/search/findHotels.mi')
@@ -330,47 +367,72 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
                     continue;
                 }
                 rates.push({ element: e, label: s, href: link.href, amount: v });
-                if (rates.length > 2048)
-                    return empty('site-changed');
             }
+            const sortControls = all.filter(e => e.getAttribute('aria-label') === 'Sort by options: Distance dropdown' && visible(e) && publicContext(e));
+            const summaries = all.map(e => text(e, 80)).filter((s): s is string => s !== null && /^\d+ - \d+ of \d+ Results$/.test(s));
+            const summary = summaries.length === 1 ? summaries[0]!.match(/^(\d+) - (\d+) of (\d+) Results$/) : null;
+            const paginationRoot = all.filter(e => e.classList.contains('shop-pagination') && visible(e) && publicContext(e));
+            const activePages = all.filter(e => e.classList.contains('shop-pagination-item') && e.classList.contains('active') && e.classList.contains('t-label-s') && visible(e) && publicContext(e));
+            const next = all.filter(e => e.getAttribute('aria-label') === 'NextPage' && visible(e) && publicContext(e));
+            if (sortControls.length !== 1 || !summary || paginationRoot.length !== 1 || activePages.length !== 1 || next.length !== 1)
+                return empty('site-changed');
+            const from = Number(summary[1]), to = Number(summary[2]), total = Number(summary[3]), pageNumber = Number(activePages[0]!.getAttribute('aria-label'));
+            const terminal = next[0]!.classList.contains('disabled');
+            if (![from, to, total, pageNumber].every(Number.isSafeInteger) || from < 1 || to < from || total < to || pageNumber < 1 || terminal !== (to === total) || to - from + 1 > 40)
+                return empty('site-changed');
+            const cards = all.filter(e => e.classList.contains('property-card') && visible(e) && publicContext(e));
+            if (cards.length !== to - from + 1)
+                return empty('site-changed');
             const properties: MarriottPublicProperty[] = [], seen = new Set<string>();
-            let truncated = false;
-            for (const rate of rates) {
-                let container = rate.element.parentElement, paired = false, reason = 'ancestor-limit';
-                for (let depth = 0; container && depth < 12; depth++, container = container.parentElement) {
-                    if (!publicContext(container) || sensitiveControls.some(e => container!.contains(e))) {
-                        reason = 'private-context';
-                        break;
-                    }
-                    const eligible = names.filter(n => container!.contains(n.element)), products = rates.filter(r => container!.contains(r.element));
-                    const distinctNames = new Map(eligible.map(n => [normalize(n.label), n.label])), distinctRates = new Set(products.map(r => JSON.stringify([normalize(r.label), r.href])));
-                    if (distinctNames.size > 1) {
-                        reason = 'name-ambiguous';
-                        break;
-                    }
-                    if (distinctRates.size > 1) {
-                        reason = 'rate-ambiguous';
-                        break;
-                    }
-                    if (distinctNames.size === 1 && distinctRates.size === 1) {
-                        const name = [...distinctNames.values()][0]!, key = normalize(name);
-                        if (!seen.has(key)) {
-                            seen.add(key);
-                            if (properties.length < limit)
-                                properties.push({ name, amount: rate.amount, reference: linkReference(rate.href) });
-                            else
-                                truncated = true;
-                        }
-                        paired = true;
-                        break;
-                    }
-                    reason = 'name-missing';
-                }
-                if (!paired)
-                    reject(reason);
+            let distanceUnknown = 0, matching = 0, boundaryCrossed = false, previousDistance = -1, firstDistanceKm: number | null = null, lastDistanceKm: number | null = null;
+            for (const card of cards) {
+                if (sensitiveControls.some(e => card.contains(e)))
+                    return empty('site-changed');
+                const details = [...card.querySelectorAll('.details-container.standard')].filter(e => visible(e) && publicContext(e));
+                if (details.length !== 1)
+                    return empty('site-changed');
+                const raw = details[0]!.getAttribute('data-property') ?? card.getAttribute('data-property'), marsha = details[0]!.getAttribute('data-marsha') ?? card.getAttribute('data-marsha');
+                let property: Record<string, unknown> | null = null;
+                try { property = JSON.parse(raw ?? '') as Record<string, unknown>; } catch { }
+                const propertyKeys = ['lat','long','brand','marshacode','hwsInLanguageMissing','currency','price','hotelName','propMarkerLabel','propMarkerBedLabel'];
+                if (!property || Object.keys(property).sort().join('\0') !== [...propertyKeys].sort().join('\0') || typeof marsha !== 'string' || !/^[A-Z0-9]{3,10}$/.test(marsha) || property.marshacode !== marsha || typeof property.lat !== 'number' || !Number.isFinite(property.lat) || typeof property.long !== 'number' || !Number.isFinite(property.long) || typeof property.hotelName !== 'string' || !safe(property.hotelName, 256) || typeof property.brand !== 'string' || !safe(property.brand, 120))
+                    return empty('site-changed');
+                const availability = [...card.querySelectorAll('a[href]')].filter(e => {
+                    try { const u = new URL(e.getAttribute('href') ?? '', href); return u.origin === 'https://www.marriott.com' && u.pathname === '/search/availabilityCalendar.mi' && u.searchParams.getAll('propertyCode').length === 1; } catch { return false; }
+                });
+                if (availability.length < 1 || availability.some(e => new URL(e.getAttribute('href') ?? '', href).searchParams.get('propertyCode') !== marsha))
+                    return empty('site-changed');
+                const visibleNames = names.filter(candidate => card.contains(candidate.element) && normalize(candidate.label) === normalize(property!.hotelName as string));
+                if (visibleNames.length !== 1 || seen.has(marsha))
+                    return empty('site-changed');
+                seen.add(marsha);
+                const distanceNodes = [...card.querySelectorAll('.distance-section span.distance-value, .reviews-distance-container span.distance-value')].filter(e => visible(e) && publicContext(e));
+                const distanceText = distanceNodes.length === 1 ? text(distanceNodes[0]!, 80) : null, distanceMatch = distanceText?.match(/^([0-9]+(?:\.[0-9]+)?) mi from destination$/);
+                const matches = (nameFilter === null || normalize(property.hotelName).includes(normalize(nameFilter))) && (brandFilter === null || normalize(property.brand).includes(normalize(brandFilter)));
+                if (!distanceMatch) { if (matches) { matching++; distanceUnknown++; } continue; }
+                const distanceKm = Number(distanceMatch[1]) * 1.609344;
+                if (!Number.isFinite(distanceKm) || distanceKm < previousDistance)
+                    return empty('site-changed');
+                previousDistance = distanceKm;
+                firstDistanceKm ??= distanceKm;
+                lastDistanceKm = distanceKm;
+                if (matches)
+                    matching++;
+                if (distanceKm > maxDistanceKm) { boundaryCrossed = true; continue; }
+                if (!matches)
+                    continue;
+                const products = rates.filter(rate => card.contains(rate.element));
+                const distinct = new Map(products.map(rate => [JSON.stringify([rate.amount, linkReference(rate.href)]), rate]));
+                if (distinct.size > 1)
+                    return empty('site-changed');
+                const rate = distinct.size === 1 ? [...distinct.values()][0]! : null;
+                properties.push({ name: property.hotelName, amount: rate?.amount ?? null, reference: rate ? linkReference(rate.href) : null, propertyCode: marsha, distanceKm, sourcePage: pageNumber });
             }
             function linkReference(value: string): string { const u = new URL(value); return u.origin + u.pathname; }
-            const result: MarriottPublicPricePage = { ...metadata(), destinationProof, ratesParsed: true, readiness: { ...readiness }, status: properties.length ? 'ready' : 'pricing-unavailable', properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as any, count })), candidateCount: rates.length, propertyCount: seen.size, truncated, observedAt };
+            properties.sort((a, b) => a.distanceKm - b.distanceKm || a.propertyCode.localeCompare(b.propertyCode));
+            const complete = terminal || boundaryCrossed;
+            const coverage = { catalogHotels: total, matchingHotels: matching, withinDistanceHotels: properties.length, distanceUnknownHotels: distanceUnknown, selectedHotels: properties.length, attemptedHotels: 0, publicPricedHotels: properties.filter(property => property.amount !== null).length, noVerifiedPriceHotels: 0, failedHotels: 0, unattemptedHotels: properties.length, stopReason: (complete ? 'completed' : 'time-budget') as 'completed' | 'time-budget', maxDistanceKm, basis: 'provider-straight-line-from-resolved-destination' as const, extent: 'provider-pagination' as const };
+            const result: MarriottPublicPricePage = { ...metadata(), destinationProof, ratesParsed: true, readiness: { ...readiness }, status: properties.length || complete ? 'ready' : 'pricing-unavailable', properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as any, count })), candidateCount: cards.length, propertyCount: cards.length, pagination: { from, to, total, page: pageNumber, terminal, firstDistanceKm, lastDistanceKm }, coverage, observedAt };
             return new TextEncoder().encode(JSON.stringify(result)).length <= 128 * 1024 ? result : empty('site-changed');
         }
         catch {
@@ -510,7 +572,8 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
         }
         return same() ? { state: 'sampled', destinationHint, rateHint } : changed();
     }
-    const result = collect(q as MarriottPublicQuery, label!, limit!);
+    const result = collect(q as MarriottPublicQuery, label!, maxDistanceKm!, name, brand);
     // A synchronous collection can still trigger a same-document rewrite/getter.
-    return same() ? result : { status: 'site-changed', destinationProof: null, ratesParsed: false, readiness: { ...readiness, destination: 'not-evaluated' }, properties: [], failures: [], candidateCount: 0, propertyCount: 0, truncated: false, observedAt: Date.now() };
+    if (same()) return result;
+    return { ...result, status: 'site-changed', destinationProof: null, ratesParsed: false, readiness: { ...readiness, destination: 'not-evaluated' }, properties: [], failures: [], candidateCount: 0, propertyCount: 0, pagination: { from: 0, to: 0, total: 0, page: 0, terminal: false, firstDistanceKm: null, lastDistanceKm: null }, coverage: { catalogHotels: 0, matchingHotels: 0, withinDistanceHotels: 0, distanceUnknownHotels: 0, selectedHotels: 0, attemptedHotels: 0, publicPricedHotels: 0, noVerifiedPriceHotels: 0, failedHotels: 0, unattemptedHotels: 0, stopReason: 'site-changed', maxDistanceKm: maxDistanceKm!, basis: 'provider-straight-line-from-resolved-destination', extent: 'provider-pagination' }, observedAt: Date.now() };
 }

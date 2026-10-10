@@ -8,7 +8,7 @@ import { compareHotels,comparisonJSON,renderComparison } from './comparison.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
-import { boundedInteger,comparisonTargets,expandStays,parseOccupancy,parsePayments,validateCriteria } from './request.js';
+import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from './request.js';
 import { hotelJSON,renderHotels,searchHotels } from './search.js';
 import { HotelError,Sessions,validate } from './session.js';
 import { hotelSourceCatalog,isHotelSource,type HotelSource } from './sources.js';
@@ -17,14 +17,14 @@ import type { SearchCriteria } from './types.js';
 let selectedSource:HotelSource|undefined;
 async function main(): Promise<void> {
   const {values:parsed, positionals} = parseArgs({allowPositionals: true, options: {
-    rooms:{type:'string'},'room-adults':{type:'string'},'child-ages':{type:'string'},currency:{type:'string'},payments:{type:'string'},'scan-limit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
+    rooms:{type:'string'},'room-adults':{type:'string'},'child-ages':{type:'string'},currency:{type:'string'},payments:{type:'string'},'scan-limit':{type:'string'},'max-distance':{type:'string'},'distance-unit':{type:'string'},'cash-min':{type:'string'},'cash-max':{type:'string'},'points-min':{type:'string'},'points-max':{type:'string'},'points-program':{type:'string'},'arrival-from':{type:'string'},'arrival-through':{type:'string'},nights:{type:'string'},'weekdays-only':{type:'boolean'},
     destination: {type:'string'}, 'check-in':{type:'string'}, 'check-out':{type:'string'}, adults:{type:'string'}, name:{type:'string'}, brand:{type:'string'}, limit:{type:'string'}, 'room-limit':{type:'string'}, refresh:{type:'boolean'}, json:{type:'boolean'},
     'transport-source':{type:'string'},'transport-profile':{type:'string'},'browser-directory':{type:'string'}, from:{type:'string'}, source: {type: 'string',multiple:true}, profile: {type: 'string',multiple:true}, help: {type: 'boolean'}, headed: {type: 'boolean'}, headless: {type:'boolean'}, background: {type:'boolean'}, 'clear-saved-tabs': {type:'boolean'}, 'verify-access':{type:'boolean'},
   }});
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   if (values.help || !positionals.length) {
-    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup|activate --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth attach|setup|login|check|reauthorize|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Session first, then one saved-credential recovery attempt, then human login. Unknown password outcomes remain terminal.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
+    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup|activate --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth attach|setup|login|check|reauthorize|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Session first, then one saved-credential recovery attempt, then human login. Unknown password outcomes remain terminal.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
     return;
   }
   if((values['transport-source']!==undefined||values['transport-profile']!==undefined)&&positionals.join(' ')!=='browser setup')throw new HotelError('INVALID_INPUT');
@@ -42,11 +42,13 @@ async function main(): Promise<void> {
     if(values['browser-directory']!==undefined||values['clear-saved-tabs'])throw new HotelError('INVALID_INPUT');
     if(searchCommand==='search'&&((parsed.source?.length??0)!==1||(parsed.profile?.length??0)!==1))throw new HotelError('INVALID_COMPARISON');
     const targets=comparisonTargets(parsed.source??[],parsed.profile??[]);
+    if(values['scan-limit']!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
+    const maxDistanceKm=parseMaxDistance(values['max-distance'],values['distance-unit']);
     const occupancy=parseOccupancy({rooms:values.rooms,adults:values.adults,roomAdults:values['room-adults'],childAges:values['child-ages']});
     const payments=parsePayments(values.payments),currency=values.currency??'USD';
     const amount=(value:string|undefined):number|undefined=>{if(value===undefined)return;if(!/^\d+(?:\.\d+)?$/.test(value))throw new HotelError('INVALID_BUDGET');return Number(value);};
     const cashMin=amount(values['cash-min']),cashMax=amount(values['cash-max']),pointsMin=amount(values['points-min']),pointsMax=amount(values['points-max']);
-    const criteria:SearchCriteria={name:values.name,brand:values.brand,scanLimit:values['scan-limit']===undefined?undefined:boundedInteger(values['scan-limit'],1,30),limit:boundedInteger(values.limit??'3',1,10),roomLimit:boundedInteger(values['room-limit']??'3',1,10),budgets:{
+    const criteria:SearchCriteria={name:values.name,brand:values.brand,scanLimit:values['scan-limit']===undefined?undefined:boundedInteger(values['scan-limit'],1,30),maxDistanceKm,limit:boundedInteger(values.limit??'3',1,10),roomLimit:boundedInteger(values['room-limit']??'3',1,10),budgets:{
       cash:cashMin!==undefined||cashMax!==undefined?{min:cashMin,max:cashMax}:undefined,
       points:pointsMin!==undefined||pointsMax!==undefined?{program:values['points-program']??'',min:pointsMin,max:pointsMax}:undefined,
     }};

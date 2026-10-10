@@ -1,7 +1,7 @@
 import { MarriottTabAdapter } from './tab-adapter.js';
 import { HotelFlowError, MarriottDestinationFlowError, hotelBounded, hotelPause, type HotelActivationPin, MarriottPriceInjectionFlowError, type HotelBrowserApi } from '../../runtime.js';
 import { matchesMarriottRequestedUrl, type MarriottPublicQuery, publicMarriottPath } from './query.js';
-import { type MarriottDirectSettlingDiagnostic, marriottRoomPageReasons, unverifiedMarriottRoomPoints, emptyMarriottPublicPrices, marriottPricePinReasons, validMarriottPublicPriceRequest, marriottPublicPricesMatch, type MarriottPublicPriceRequest, type MarriottPublicPriceResult, type MarriottPublicPricePage, type MarriottPublicPriceDiagnostic, type MarriottPriceReadDiagnostic } from './protocol.js';
+import { type MarriottDirectSettlingDiagnostic, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, emptyMarriottPublicPrices, marriottPricePinReasons, validMarriottPublicPriceRequest, marriottPublicPricesMatch, type MarriottPublicPriceRequest, type MarriottPublicPriceResult, type MarriottPublicPricePage, type MarriottPublicPriceDiagnostic, type MarriottPriceReadDiagnostic } from './protocol.js';
 import { performMarriottRateLanding, performMarriottRoomPoints } from './room-search.js';
 type MarriottSettlingTabs = Pick<MarriottTabAdapter, 'marriottDestinationDocument'> & Partial<Pick<MarriottTabAdapter, 'marriottUpdateRevision' | 'waitForMarriottUpdate'>>;
 // Post-action observation only. No submit or navigation is replayed here.
@@ -114,6 +114,10 @@ function publicFailure(status: string): MarriottPublicPriceResult['status'] {
 class PublicFailure extends Error {
     constructor(readonly status: MarriottPublicPriceResult['status']) { super(status); }
 }
+export function assertMarriottRecapturedProperty(expected: MarriottPublicPricePage['properties'][number], observed: MarriottPublicPricePage['properties'][number] | undefined): void {
+    if (!observed || observed.sourcePage !== expected.sourcePage || observed.name !== expected.name || observed.amount !== expected.amount)
+        throw new HotelFlowError('site-changed');
+}
 export async function performMarriottPublicPriceSearch(request: MarriottPublicPriceRequest, api: HotelBrowserApi, signal: AbortSignal): Promise<{
     result: MarriottPublicPriceResult;
     cleanupComplete: boolean;
@@ -143,27 +147,58 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
     const diagnostic = (error?: unknown): MarriottPublicPriceDiagnostic => { return { stage, directSettling: stage === 'direct-settle' ? { ...directSettling } : null, priceRead: retainedPriceRead(error), selection: stage === 'select-execution' ? (selection ?? (error instanceof MarriottDestinationFlowError ? error.diagnostic : null)) : null }; };
     // Each optional enrichment stays within its own absolute deadline and cannot
     // replace verified cash evidence. The final five seconds belong to cleanup.
-    const cashBudgetMs = 60000, ratesBudgetMs = 85000, rewardBudgetMs = 115000;
+    const cashBudgetMs = 180000, ratesBudgetMs = 240000, rewardBudgetMs = 300000;
     const deadline = started + cashBudgetMs, ratesDeadline = started + ratesBudgetMs, roomPointsDeadline = started + rewardBudgetMs;
-    const watchdogMs = request.roomPoints ? 120000 : request.rates ? 90000 : cashBudgetMs;
+    const watchdogMs = request.roomPoints ? 305000 : request.rates ? 245000 : cashBudgetMs;
     const timer = setTimeout(abort, watchdogMs), tabs = new MarriottTabAdapter(api, controller.signal);
     let result = emptyMarriottPublicPrices(request, 'site-changed');
     // Either ready branch (direct or home-form): the first verified hotel's own rate link on
     // that branch's proven cash document `cashPin`, then room points only after the cash
     // room step verified its room page. Cash parts are already final and never touched;
     // the absolute deadlines above apply unchanged.
-    const enrich = async (id: number, cashPin: HotelActivationPin, page: MarriottPublicPricePage) => {
+    const enrich = async (page: MarriottPublicPricePage) => {
         if (page.status !== 'ready')
+            return;
+        result.details = page.properties.map(property => ({ propertyCode: property.propertyCode, ...(request.rates ? { rates: unverifiedMarriottRates('cash-not-ready') } : {}), ...(request.roomPoints ? { roomPoints: unverifiedMarriottRoomPoints('cash-not-ready') } : {}) }));
+        if (!request.rates)
             return;
         const reached: {
             pin: HotelActivationPin | null;
         } = { pin: null };
-        if (request.rates)
-            result.rates = await performMarriottRateLanding(tabs, api, id, cashPin, page.properties[0]!.name, page.properties[0]!.amount, request.query, ratesDeadline, controller.signal, reached);
-        if (request.roomPoints) {
-            const rates = result.rates!, cashRoom = rates.room;
-            result.roomPoints = reached.pin && marriottRoomPageReasons.includes(rates.reason as never) ? await performMarriottRoomPoints(tabs, api, id, reached.pin, { checkIn: request.query.checkIn, checkOut: request.query.checkOut, adults: request.query.adults }, page.properties[0]!.name, { name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null }, roomPointsDeadline, controller.signal) : unverifiedMarriottRoomPoints('rates-not-reached');
+        for (let index = 0; index < page.properties.length && Date.now() + 15000 < ratesDeadline; index++) {
+            const property = page.properties[index]!, detail = result.details[index]!;
+            if (property.amount === null)
+                continue;
+            if (new TextEncoder().encode(JSON.stringify(result)).length > 104 * 1024) {
+                page.coverage.stopReason = 'result-budget';
+                break;
+            }
+            const targetId = await tabs.openMarriottResults(request.query);
+            const settled = await settleMarriottDirectResult(tabs, targetId, request.query, ratesDeadline, controller.signal);
+            const capture = await tabs.marriottPublicPrices(targetId, settled, request.query.destination, request.query, request.maxDistanceKm, request.name, request.brand, ratesDeadline, undefined, true, property.sourcePage);
+            const observed = capture.page.properties.find(candidate => candidate.propertyCode === property.propertyCode);
+            assertMarriottRecapturedProperty(property, observed);
+            const targetPin = capture.pin;
+            reached.pin = null;
+            const before = { ...detail };
+            detail.rates = await performMarriottRateLanding(tabs, api, targetId, targetPin, property.name, property.amount, request.query, ratesDeadline, controller.signal, reached);
+            page.coverage.attemptedHotels++;
+            page.coverage.unattemptedHotels--;
+            page.coverage.noVerifiedPriceHotels++;
+            if (request.roomPoints) {
+                const rates = detail.rates, cashRoom = rates.room;
+                detail.roomPoints = reached.pin && marriottRoomPageReasons.includes(rates.reason as never) ? await performMarriottRoomPoints(tabs, api, targetId, reached.pin, { checkIn: request.query.checkIn, checkOut: request.query.checkOut, adults: request.query.adults }, property.name, { name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null }, roomPointsDeadline, controller.signal) : unverifiedMarriottRoomPoints('rates-not-reached');
+            }
+            if (new TextEncoder().encode(JSON.stringify(result)).length > 120 * 1024) {
+                Object.assign(detail, before, { rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? { roomPoints: unverifiedMarriottRoomPoints('result-budget') } : {}) });
+                page.coverage.noVerifiedPriceHotels--;
+                page.coverage.failedHotels++;
+                page.coverage.stopReason = page.coverage.unattemptedHotels > 0 ? 'result-budget' : 'completed';
+                break;
+            }
         }
+        if (page.coverage.unattemptedHotels > 0 && page.coverage.stopReason !== 'result-budget')
+            page.coverage.stopReason = 'time-budget';
     };
     try {
         await tabs.initialize();
@@ -175,11 +210,11 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
             // `cashPin` is the verified document the cash page was read from (a replacement
             // when one was adopted), never the settled queryPin it may have superseded.
             enter('price-read');
-            const { page, pin: cashPin } = await tabs.marriottPublicPrices(id, queryPin, request.query.destination, request.query, request.scanLimit, deadline, observePriceRead, true);
+            const { page } = await tabs.marriottPublicPrices(id, queryPin, request.query.destination, request.query, request.maxDistanceKm, request.name, request.brand, deadline, observePriceRead, true);
             priceRead = null;
             result = { ...emptyMarriottPublicPrices(request, page.status), page };
             // Points only on this proven cash document; every points outcome keeps cash.
-            await enrich(id, cashPin, page);
+            await enrich(page);
             if (page.status === 'query-unverified' || page.status === 'pricing-unavailable')
                 result.diagnostic = diagnostic();
         }
@@ -228,10 +263,10 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
                     queryPin = final.pin;
                 }
                 enter('price-read');
-                const { page, pin: cashPin } = await tabs.marriottPublicPrices(id, queryPin, label, request.query, request.scanLimit, deadline, observePriceRead);
+                const { page } = await tabs.marriottPublicPrices(id, queryPin, label, request.query, request.maxDistanceKm, request.name, request.brand, deadline, observePriceRead);
                 priceRead = null;
                 result = { ...emptyMarriottPublicPrices(request, page.status), resolvedDestination: label, page };
-                await enrich(id, cashPin, page);
+                await enrich(page);
             }
         }
         if (result.status !== 'ready' && result.diagnostic === null)

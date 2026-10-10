@@ -48,9 +48,19 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
 - `--cash-min` / `--cash-max` apply to the full stay for the room in `--currency`
   (default USD). `--points-min` / `--points-max` need `--points-program`, for
   example `'IHG One Rewards'`; program points are not money and not interchangeable.
-- `--name` and `--brand` filter candidates before pricing. `--scan-limit` bounds
-  hotels priced, `--limit` bounds hotels shown (default 3, maximum 10) and
+- `--name` and `--brand` filter candidates before pricing. IHG, Hilton and Marriott
+  attempt every provider-observed matching hotel within their distance boundary;
+  none has a property-count selection limit. `--scan-limit` is rejected for all
+  providers and comparisons. `--limit` bounds hotels shown (default 3, maximum 10) and
   `--room-limit` bounds room types shown (default 3, maximum 10).
+- `--max-distance NUMBER --distance-unit mi|km` sets each provider's
+  provider-reported straight-line boundary from the resolved destination. Both
+  flags are required together. Each provider defaults to exactly 30 provider miles
+  (48.28032 km). In a comparison the boundary applies independently to every target.
+- IHG, Hilton and Marriott reserve the end of their bounded live operation for the mandatory final
+  account proof and owned-tab cleanup. If that reserve is reached, remaining
+  distance-selected hotels are reported as unattempted, the closed scan-stop
+  reason is `time-budget`, and payment coverage is explicitly partial.
 - `--refresh` forces live reads where a cache applies. Exact-date `search` returns
   one provider result; flexible `search` and `compare` return per-provider and
   per-stay outcomes, including partial failures.
@@ -79,13 +89,22 @@ npm run hotel -- compare --source ihg --source hilton --source marriott \
 - Results are captured quotes, not guaranteed checkout prices. Reference links are not booking
   links. No booking, payment or account change is supported.
 - Hotel lists are not exhaustive and price ranking applies only within the priced
-  set. Hilton may reuse matching account-bound quotes for 15 minutes; IHG and
+  set. IHG discloses when the provider's 120-row catalog response cap is reached;
+  that cap is not a tool selection limit. It also states whether the provider
+  catalog request used the requested radius or an opaque provider-defined extent;
+  the latter is postfiltered by distance but may omit other in-boundary properties.
+  Hilton may reuse matching account-bound quotes for 15 minutes; IHG and
   Marriott read live. Report the returned freshness and cache status.
 
 ## Providers
 
-**IHG.** One property per search (`--scan-limit 1` for a direct search;
-comparisons cap IHG at one and say so), one room, 1–3 adults, no children, USD.
+**IHG.** Every observed matching property within 30 provider miles is selected;
+unknown-distance properties are excluded and
+coverage states catalog, matching, within-boundary, unknown-distance, selected,
+attempted, priced, no-verified-price, failed and unattempted counts, plus whether
+the catalog extent was governed by the requested radius. Results with verified stay totals
+rank by the requested cash or points objective, then distance and name; unverified
+totals follow verified totals. One room, 1–3 adults, no children, USD.
 Payments may be any of `cash`, `points` and `cash_points`. Cash totals include the
 provider's returned taxes and mandatory fees. Points and native Points & Cash
 splits come from the same offers response and are shown only after reward
@@ -100,8 +119,18 @@ missing strategy is bounded absence. Refundability comes from the provider's fin
 payment terms. Rate names are as returned; do not infer a standard flexible rate
 from a promotional name. Fee completeness may remain unverified. A stay total
 appears only when the native response confirms the selected room and stay.
+Hilton selects every observed matching property within 30 provider miles, excludes
+unknown-distance properties, and discloses its opaque provider-defined extent and
+150-row provider catalog cap. Properties left untouched by a time or provider stop
+are reported as unattempted coverage. A result omitted only after its native read
+because the aggregate result budget was reached remains an attempted failure.
+Neither case is hidden behind a property-count limit.
 
-**Marriott.** The first verified hotel can return named room rates with full-stay
+**Marriott.** Marriott follows the provider's native distance order across verified
+result pages and selects every observed property inside the requested boundary;
+properties without validated distance are excluded and counted. A bounded live
+operation can leave selected properties unattempted, which is disclosed. Each
+attempted hotel can return named room rates with full-stay
 "Total Per Room" amounts and the provider's statement that taxes and fees are
 included, with no breakdown. Requested points read the site's points mode and can
 return a reward room's "Points / Stay" for the full stay; the output says whether

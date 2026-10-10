@@ -64,18 +64,50 @@ function validatePriceShape(result: HotelPriceEvidence, query: HotelQuery): void
     }
     const scan = result.scan;
     if (!scan ||
+        Object.hasOwn(scan, 'unavailableHotels') ||
         !['cash total within priced set', 'points within one loyalty program', 'native payment alternatives; no price ranking'].includes(scan.ranking) ||
         typeof scan.truncated !== 'boolean')
         fail('hotel-capture-counts');
-    for (const key of ['candidateHotels', 'scannedHotels', 'pricedHotels', 'eligibleHotels', 'scanLimit', 'budgetUnverifiedOffers'] as const) {
+    for (const key of ['candidateHotels', 'scannedHotels', 'pricedHotels', 'eligibleHotels', 'budgetUnverifiedOffers'] as const) {
         const value = scan[key];
         if (value === null && (key === 'candidateHotels' || key === 'scannedHotels'))
             continue;
         if (!Number.isSafeInteger(value) || value! < 0)
             fail('hotel-capture-counts');
     }
-    if (scan.scannedHotels !== null && (scan.scannedHotels < result.hotels.length ||
-        scan.candidateHotels !== null && scan.candidateHotels < scan.scannedHotels) ||
+    const distanceCoverageKeys = ['catalogHotels', 'matchingHotels', 'withinDistanceHotels', 'distanceUnknownHotels', 'selectedHotels', 'attemptedHotels', 'noVerifiedPriceHotels', 'failedHotels', 'unattemptedHotels', 'stopReason', 'maxDistanceKm', 'distanceBasis', 'distanceScope', 'distanceCatalogExtent'] as const;
+    const hasDistanceCoverage = distanceCoverageKeys.some(key => Object.hasOwn(scan, key));
+    if (query.source === 'ihg' || query.source === 'hilton') {
+        if (Object.hasOwn(scan, 'scanLimit') || Object.hasOwn(scan,'publicPricedHotels') || distanceCoverageKeys.some(key => !Object.hasOwn(scan, key)))
+            fail('hotel-capture-counts');
+        const counts = [scan.catalogHotels, scan.matchingHotels, scan.withinDistanceHotels, scan.distanceUnknownHotels, scan.selectedHotels, scan.attemptedHotels, scan.noVerifiedPriceHotels, scan.failedHotels, scan.unattemptedHotels];
+        const cap = query.source === 'ihg' ? 120 : 150;
+        const scope = query.source === 'ihg' ? 'ihg-only' : 'hilton-only';
+        if (counts.some(value => !Number.isSafeInteger(value) || Number(value) < 0) ||
+            scan.distanceBasis !== 'provider-straight-line-from-resolved-destination' || scan.distanceScope !== scope || !['requested-radius', 'provider-defined'].includes(scan.distanceCatalogExtent!) ||
+            typeof scan.maxDistanceKm !== 'number' || !Number.isFinite(scan.maxDistanceKm) || scan.maxDistanceKm <= 0 || scan.maxDistanceKm > 160.9344 ||
+            scan.candidateHotels !== scan.catalogHotels || scan.scannedHotels !== scan.attemptedHotels ||
+            scan.catalogHotels! > cap || scan.matchingHotels! > scan.catalogHotels! || scan.distanceUnknownHotels! > scan.matchingHotels! ||
+            scan.withinDistanceHotels! > scan.matchingHotels! - scan.distanceUnknownHotels! || scan.selectedHotels !== scan.withinDistanceHotels ||
+            scan.attemptedHotels! > scan.selectedHotels! || scan.pricedHotels + scan.noVerifiedPriceHotels! + scan.failedHotels! !== scan.attemptedHotels ||
+            scan.unattemptedHotels !== scan.withinDistanceHotels! - scan.attemptedHotels! || scan.truncated !== (scan.catalogHotels === cap || scan.distanceCatalogExtent === 'provider-defined' || scan.unattemptedHotels! > 0) ||
+            !['completed', 'time-budget', 'result-budget', 'provider-failure', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'].includes(scan.stopReason!) || (scan.unattemptedHotels === 0) !== (scan.stopReason === 'completed') ||
+            scan.unattemptedHotels! > 0 && query.payments.some(payment => !result.paymentCoverage[payment].detail?.startsWith('Partial coverage:')) ||
+            result.hotels.some(hotel => typeof hotel.distanceKm !== 'number' || !Number.isFinite(hotel.distanceKm) || hotel.distanceKm < 0 || hotel.distanceKm > scan.maxDistanceKm!))
+            fail('hotel-capture-counts');
+    }
+    else if(query.source==='marriott'){
+        if(Object.hasOwn(scan,'scanLimit')||distanceCoverageKeys.some(key=>!Object.hasOwn(scan,key))||!Object.hasOwn(scan,'publicPricedHotels'))fail('hotel-capture-counts');
+        const counts=[scan.catalogHotels,scan.matchingHotels,scan.withinDistanceHotels,scan.distanceUnknownHotels,scan.selectedHotels,scan.attemptedHotels,scan.publicPricedHotels,scan.noVerifiedPriceHotels,scan.failedHotels,scan.unattemptedHotels];
+        if(counts.some(value=>!Number.isSafeInteger(value)||Number(value)<0)||scan.distanceBasis!=='provider-straight-line-from-resolved-destination'||scan.distanceScope!=='marriott-only'||scan.distanceCatalogExtent!=='provider-pagination'||typeof scan.maxDistanceKm!=='number'||!Number.isFinite(scan.maxDistanceKm)||scan.maxDistanceKm<=0||scan.maxDistanceKm>80.4672||
+            scan.candidateHotels!==scan.catalogHotels||scan.scannedHotels!==scan.attemptedHotels||scan.matchingHotels!>scan.catalogHotels!||scan.distanceUnknownHotels!>scan.matchingHotels!||scan.withinDistanceHotels!>scan.matchingHotels!-scan.distanceUnknownHotels!||scan.selectedHotels!==scan.withinDistanceHotels||scan.publicPricedHotels!>scan.selectedHotels!||scan.attemptedHotels!>scan.selectedHotels!||scan.noVerifiedPriceHotels!+scan.failedHotels!>scan.attemptedHotels!||scan.unattemptedHotels!==scan.selectedHotels!-scan.attemptedHotels!||(query.payments.includes('cash')?scan.publicPricedHotels!==result.hotels.filter(hotel=>hotel.offers.some(offer=>offer.productLabel==='Public nightly-from cash'&&offer.scope.unit==='per_room_night')).length:result.hotels.length>scan.selectedHotels!)||
+            !['completed','time-budget','result-budget','access-denied','rate-limited','network-error','site-changed','query-unverified','cancelled'].includes(scan.stopReason!)||(scan.unattemptedHotels===0)!==(scan.stopReason==='completed')||scan.truncated!==(scan.stopReason!=='completed'||scan.unattemptedHotels!>0)||scan.unattemptedHotels!>0&&query.payments.some(payment=>!result.paymentCoverage[payment].detail?.startsWith('Partial coverage:'))||result.hotels.some(hotel=>typeof hotel.distanceKm!=='number'||!Number.isFinite(hotel.distanceKm)||hotel.distanceKm<0||hotel.distanceKm>scan.maxDistanceKm!))fail('hotel-capture-counts');
+    }
+    else if (hasDistanceCoverage || Object.hasOwn(scan,'publicPricedHotels') || Object.hasOwn(scan,'scanLimit'))
+        fail('hotel-capture-counts');
+    const representedHotels=hasDistanceCoverage?scan.selectedHotels:scan.scannedHotels;
+    if (representedHotels !== null && representedHotels !== undefined && (representedHotels < result.hotels.length ||
+        scan.candidateHotels !== null && scan.scannedHotels !== null && scan.candidateHotels < scan.scannedHotels) ||
         scan.budgetUnverifiedOffers !== result.hotels.reduce((count, hotel) => count + hotel.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0))
         fail('hotel-capture-counts');
     if (scan.pricedHotels !== result.hotels.filter(h => h.offers.length).length ||

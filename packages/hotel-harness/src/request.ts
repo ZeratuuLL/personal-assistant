@@ -7,6 +7,15 @@ import type { HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection } fr
 
 
 export const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
+export const defaultIhgMaxDistanceKm=48.28032;
+export const defaultMarriottMaxDistanceKm=48.28032;
+export const marriottMaxDistanceKm=80.4672;
+export function parseMaxDistance(value:string|undefined,unit:string|undefined):number|undefined {
+ if((value===undefined)!==(unit===undefined)||unit!==undefined&&!['mi','km'].includes(unit))throw new HotelError('INVALID_SEARCH','max-distance');
+ if(value===undefined)return undefined;
+ const distance=Number(value);if(!value.trim()||!Number.isFinite(distance)||distance<=0)throw new HotelError('INVALID_SEARCH','max-distance');
+ return unit==='mi'?distance*1.609344:distance;
+}
 export function parseOccupancy(input:{rooms?:string;adults?:string;roomAdults?:string;childAges?:string}):Occupancy {
  if(input.adults!==undefined&&input.roomAdults!==undefined)throw new HotelError('INVALID_OCCUPANCY');
  const adults=input.roomAdults===undefined?Array.from({length:boundedInteger(input.rooms??'1',1,1,'INVALID_OCCUPANCY')},()=>boundedInteger(input.adults??'1',1,3,'INVALID_OCCUPANCY')):input.roomAdults.split(',').map(value=>boundedInteger(value,1,3,'INVALID_OCCUPANCY'));
@@ -40,6 +49,7 @@ export function validateCriteria(criteria:SearchCriteria):void {
   if(bound.min===undefined&&bound.max===undefined||[bound.min,bound.max].some(value=>value!==undefined&&(!Number.isFinite(value)||value<0))||bound.min!==undefined&&bound.max!==undefined&&bound.min>bound.max)throw new HotelError('INVALID_BUDGET');
  }
  if(criteria.budgets?.points&&(!criteria.budgets.points.program?.trim()||[criteria.budgets.points.min,criteria.budgets.points.max].some(value=>value!==undefined&&!Number.isSafeInteger(value))))throw new HotelError('INVALID_BUDGET');
+ if(criteria.maxDistanceKm!==undefined&&(!Number.isFinite(criteria.maxDistanceKm)||criteria.maxDistanceKm<=0))throw new HotelError('INVALID_SEARCH','max-distance');
 }
 export function expandStays(selection:StaySelection):{checkIn:string;checkOut:string}[]{
  const exact=selection.checkIn!==undefined||selection.checkOut!==undefined;
