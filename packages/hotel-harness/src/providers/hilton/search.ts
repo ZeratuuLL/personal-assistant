@@ -41,8 +41,8 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   if(recovery&&JSON.stringify(bound)!==JSON.stringify(recovery.bound))throw new HotelError('PROFILE_MISMATCH');
   const {connection,binding}=bound;
   const {source,profile,...q}=query;
-  const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v1',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
-  const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([5,bindingIdentity,request])).digest('hex');// 4: room-type fallback; 5: cash cancellation fallback
+  const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v2',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
+  const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([6,bindingIdentity,request])).digest('hex');// 5: cash cancellation fallback; 6: nested scan wire contract
   const file=path.join(directory,'.hotel-cache','hilton-native',key+'.json');
   let cached:HiltonPriceResult|undefined;
   if(!criteria.refresh&&!recovery){
@@ -105,7 +105,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
 // a new identity proof.
 function authenticatedHiltonResult(query:HotelQuery,raw:HiltonPriceResult,criteria:SearchCriteria,cached=false):HotelResult {
  const evidence=hiltonResult(query,raw,criteria,cached);validatePriceEvidence(evidence,query); validateHiltonEvidence(evidence,query);
- return {...evidence,version:7,accountContext:'identity-verified',rateAudience:'unverified',accountProvenance:{method:cached?'account-bound-historical-capture':'in-operation-identity-proof',source:'hilton',profile:query.profile,capturedAt:evidence.capturedAt}};
+ return {...evidence,version:8,accountContext:'identity-verified',accountProvenance:{method:cached?'account-bound-historical-capture':'in-operation-identity-proof',source:'hilton',profile:query.profile,capturedAt:evidence.capturedAt}};
 }
 
 export function assertHiltonQuerySupported(query:HotelQuery):void {
