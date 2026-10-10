@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { marriottPublicPricesMatch,type MarriottPublicPriceRequest,type MarriottPublicPriceResult,type MarriottRatesPart,type MarriottRoomPointsPart } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import { HotelError } from '../../errors.js';
-import { aggregatePaymentCoverage,hotelLocalTimedDeadline,offerEligibility,validateOffer } from '../../offers.js';
-import { defaultMarriottMaxDistanceKm,marriottMaxDistanceKm,validateCriteria,validateQuery } from '../../request.js';
+import { aggregatePaymentCoverage,hotelLocalTimedDeadline,validateOffer } from '../../offers.js';
+import { defaultMarriottMaxDistanceKm,marriottMaxDistanceKm,retainedCriteria,validateCriteria,validateQuery } from '../../request.js';
 import { loyaltyPrograms } from '../../sources.js';
 import type { HotelOffer,HotelPriceEvidence,HotelQuery,PaymentCoverage,SearchCriteria } from '../../types.js';
 import { parseMarriottRoomOffers,parseMarriottRoomPoints,type MarriottRoomParseFailure,type MarriottRoomPointsParseFailure } from './room-offers.js';
@@ -46,11 +46,11 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
     if (!marriottPublicPricesMatch(response, request) || response.status !== 'ready')
         throw new HotelError('UNEXPECTED_RESPONSE');
     const capturedAt = new Date(response.page!.observedAt).toISOString();
-    const native=response.page!.coverage,partial=native.unattemptedHotels>0;
+    const native=response.page!.coverage,partial=native.attempts.attempted<native.catalog.withinDistance;
     const scope = (unit: HotelOffer['scope']['unit']) => ({ unit, occupancy: structuredClone(query.occupancy), checkIn: query.checkIn, checkOut: query.checkOut });
     const roomEnvelope = (room: { roomCode: string; room: string }, rate: { title: string } & ({ cancellation: string; deadline: string } | { cancellation: null; deadline: null }), sourceLink: string, at: string) => ({
         rateName: rate.title, rooms: [{ code: room.roomCode, name: room.room, quantity: 1 }], scope: scope('all_rooms_stay'),
-        cancellation: rate.cancellation === null ? {} : { refundable: true, description: rate.cancellation, deadline: rate.deadline }, sourceLink, capturedAt: at, eligibility: 'eligible' as const,
+        cancellation: rate.cancellation === null ? {} : { refundable: true, description: rate.cancellation, deadline: rate.deadline }, sourceLink, capturedAt: at,
     });
     const detailByCode=new Map(response.details.map(detail=>[detail.propertyCode,detail]));
     const roomSummaries:string[]=[];let detailedVerified=0;
@@ -67,19 +67,18 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
             roomRead.rates.forEach((rate, i) => offers.push({ id: `${code}:room:${roomRead.roomCode}:${i}`, payment: 'cash', rateCode: `marriott-room-${i}-${rate.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`, productLabel: `Room rate (${rate.audience})`,
                 ...roomEnvelope(roomRead, rate, property.reference!, roomAt),
                 cash: { currency: 'USD', amount: rate.total, total: rate.total, taxesIncluded: 'included', feesIncluded: 'included', mandatoryCharges: 'verified', charges: [], feeInformation: [] },
-                marriottRoomPrice: { source: 'marriott', surface: 'room-rate-list', totalLabel: 'Total Per Room', feeStatement: 'Taxes and all fees included', audienceLabel: rate.audience } }));
+                providerEvidence: { kind:'room-rate-total', totalLabel: 'Total Per Room', feeStatement: 'Taxes and all fees included', audienceLabel: rate.audience } }));
         if (wantsCash && property.amount!==null && property.reference!==null)
-            offers.push({ id: code + ':nightly-from', payment: 'cash', rateCode: 'public-nightly-from', rateName: 'Displayed nightly-from', productLabel: 'Public nightly-from cash', rooms: [], scope: scope('per_room_night'), cancellation: {}, sourceLink: property.reference, capturedAt, cash: { currency: 'USD', amount: property.amount, taxesIncluded: 'unverified', feesIncluded: 'unverified', mandatoryCharges: 'unverified', charges: [], feeInformation: [] }, eligibility: 'eligible' });
+            offers.push({ id: code + ':nightly-from', payment: 'cash', rateCode: 'public-nightly-from', rateName: 'Displayed nightly-from', productLabel: 'Public nightly-from cash', rooms: [], scope: scope('per_room_night'), cancellation: {}, sourceLink: property.reference, capturedAt, cash: { currency: 'USD', amount: property.amount, taxesIncluded: 'unverified', feesIncluded: 'unverified', mandatoryCharges: 'unverified', charges: [], feeInformation: [] } });
         // Reward room points follow the unchanged cash offers: the displayed stay points only.
         const rewardRoom = rewardRead;
         if (rewardRoom)
             rewardRoom.rates.forEach((rate, i) => offers.push({ id: `${code}:room-points:${rewardRoom.roomCode}:${i}`, payment: 'points', rateCode: `marriott-room-points-${i}-${rate.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)}`, productLabel: 'Reward room rate (Member Rate)',
                 ...roomEnvelope(rewardRoom, rate, property.reference!, new Date(roomPoints!.room!.observedAt).toISOString()),
                 points: { program: loyaltyPrograms.marriott, amount: rate.points },
-                marriottRoomPoints: { source: 'marriott', surface: 'room-rate-list', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: rewardRoom.match } }));
+                providerEvidence: { kind:'reward-room-points', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: rewardRoom.match } }));
         for (const offer of offers) {
             validateOffer(offer, query);
-            offer.eligibility = offerEligibility(offer, criteria);
         }
         const unattempted=rates?.reason==='cash-not-ready';
         const rewardDetail=rewardRoom?`Reward room ${rewardRoom.room} (${rewardRoom.match==='cash-room'?'same room as cash':'different room'}), ${rewardRoom.rates.length} points rate(s) for the stay; additional cash taxes/fees unverified`:undefined;
@@ -88,13 +87,12 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
         const roomsCoverage = roomRead ? `Room ${roomRead.room}: ${roomRead.rates.length} rate(s) with displayed stay totals; the provider states taxes and all fees are included (no breakdown shown); ${cashCancellationCoverage(roomRead.rates)}. Other room types` + (roomRead.skipped ? ` and ${roomRead.skipped} other rate plan(s) (prepay, package or other terms)` : '') + ' not normalized. The nightly-from headline is a separate per-night card figure, not a stay total. Reference links are not booking links or reproducible quote guarantees.' :
             rewardRoom ? 'Reference links are not booking links or reproducible quote guarantees.' : unattempted ? 'Selected within the distance boundary; room, cancellation, tax and fee details were not attempted before the finite search budget expired.' : 'Room type, cancellation, taxes and fees unverified. Reference links are not booking links or reproducible quote guarantees.';
         const rewardCoverage = rewardRoom ? ` Reward room ${rewardRoom.room} (${rewardRoom.match === 'cash-room' ? 'same room as the cash rates' : 'a different room from the cash rates'}): ${rewardRoom.rates.length} flexible reward rate(s) with displayed points for the full stay; additional cash taxes/fees for the reward stay unverified (none are taken from the cash rates); ${cancellationCoverage(rewardRoom.rates.map(rate => rate.deadline))}.` + (rewardRoom.skipped ? ` ${rewardRoom.skipped} other segment(s) on the reward card (cash, restricted or package) not normalized as reward rates.` : '') : '';
-        return [{ code, name: property.name, address: '', brand: '', currency: 'USD', availability: offers.length?'public displayed rate':'selected; price not attempted', distanceKm:property.distanceKm, priceBasis: 'unverified' as const, offers, paymentCoverage: hotelPayments, scanned: rates!==undefined, roomsCapturedAt: !roomRead && rewardRoom ? new Date(roomPoints!.room!.observedAt).toISOString() : roomAt, roomsCached: false, roomsCoverage: roomsCoverage + rewardCoverage, ...(property.reference?{roomLink:property.reference}:{}) }];
+        return [{ code, name: property.name, address: '', brand: '', currency: 'USD', distanceKm:property.distanceKm, offers, paymentCoverage: hotelPayments, roomsCapturedAt: !roomRead && rewardRoom ? new Date(roomPoints!.room!.observedAt).toISOString() : roomAt, roomsCoverage: roomsCoverage + rewardCoverage, ...(property.reference?{roomLink:property.reference}:{}) }];
     });
     const payments:PaymentCoverage=hotels.length===1?structuredClone(hotels[0]!.paymentCoverage):aggregatePaymentCoverage(query,hotels);
-    if(wantsPoints&&!partial&&payments.points.status==='unverified')payments.points.detail=action==='search-public-prices-direct-v1'?`reward-room points attempted for ${native.attemptedHotels} of ${native.selectedHotels} selected hotel(s)`:`Room points not read: ${payments.points.detail??'unverified'}`;
-    if(partial)for(const payment of query.payments){const row=payments[payment];row.detail=`Partial coverage: ${native.attemptedHotels} of ${native.selectedHotels} selected hotel(s) received detailed attempts${row.detail?`; ${row.detail}`:''}`;}
-    const budgetUnverifiedOffers = hotels.reduce((n, h) => n + h.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0);
-    const noVerifiedPriceHotels=Math.max(0,native.attemptedHotels-detailedVerified-native.failedHotels);
-    const coverage=`Marriott catalog ${native.catalogHotels}; ${native.matchingHotels} matched; ${native.withinDistanceHotels} within ${native.maxDistanceKm} km; ${native.distanceUnknownHotels} excluded because distance was unknown; ${native.selectedHotels} selected; ${native.attemptedHotels} detailed attempts; ${native.publicPricedHotels} public nightly prices; ${noVerifiedPriceHotels} no verified detailed price; ${native.failedHotels} failed; ${native.unattemptedHotels} unattempted; scan stopped for ${native.stopReason}. Provider-reported straight-line distance from the resolved destination was validated in native Distance order across contiguous result pages. Requested dates and occupancy were reverified on every page.${response.page!.documentRead==='replacement'?' Search evidence came from one verified replacement results document; prior document evidence was discarded.':''} ${roomSummaries.join('; ')}${response.page!.failures.length?' Card failures: '+response.page!.failures.map(f=>`${f.reason} ${f.count}`).join('; ')+'.':''}`;
-    return { query: structuredClone(query), capturedAt, hotels, cached: false, paymentCoverage: payments, coverage, scan: distanceScanProjection('marriott',{ candidateHotels:native.catalogHotels, scannedHotels:native.attemptedHotels, pricedHotels: hotels.filter(h=>h.offers.length>0).length, eligibleHotels: hotels.filter(h => h.offers.some(offer => offer.eligibility === 'eligible')).length, ranking: 'native payment alternatives; no price ranking', budgetUnverifiedOffers },{catalogHotels:native.catalogHotels,matchingHotels:native.matchingHotels,withinDistanceHotels:native.withinDistanceHotels,distanceUnknownHotels:native.distanceUnknownHotels,selectedHotels:native.selectedHotels,attemptedHotels:native.attemptedHotels,publicPricedHotels:native.publicPricedHotels,noVerifiedPriceHotels,failedHotels:native.failedHotels,unattemptedHotels:native.unattemptedHotels,stopReason:native.stopReason,maxDistanceKm:native.maxDistanceKm,distanceCatalogExtent:native.extent}) };
+    if(wantsPoints&&!partial&&payments.points.status==='unverified')payments.points.detail=action==='search-public-prices-direct-v1'?`reward-room points attempted for ${native.attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s)`:`Room points not read: ${payments.points.detail??'unverified'}`;
+    if(partial)for(const payment of query.payments){const row=payments[payment];row.detail=`Partial coverage: ${native.attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s) received detailed attempts${row.detail?`; ${row.detail}`:''}`;}
+    const noVerifiedPriceHotels=Math.max(0,native.attempts.attempted-detailedVerified-native.attempts.failed);
+    const notes=[{code:'marriott-distance-order',detail:`Provider-reported straight-line distance from the resolved destination was validated in native Distance order across contiguous result pages. Requested dates and occupancy were reverified on every page.${response.page!.documentRead==='replacement'?' Search evidence came from one verified replacement results document; prior document evidence was discarded.':''}`},...(roomSummaries.length?[{code:'marriott-room-rates',detail:roomSummaries.join('; ')}]:[]),...(response.page!.failures.length?[{code:'marriott-card-failures',detail:response.page!.failures.map(f=>`${f.reason} ${f.count}`).join('; ')}]:[])];
+    return { query: structuredClone(query), criteria:retainedCriteria(criteria), capturedAt, hotels, cached: false, paymentCoverage: payments, notes, scan: distanceScanProjection('marriott',{catalog:{...native.catalog},attempts:{...native.attempts,noVerifiedPrice:noVerifiedPriceHotels},maxDistanceKm:native.maxDistanceKm,catalogPrices:{...native.catalogPrices}}) };
 }

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import type { IhgPriceResult } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { renderComparison,type HotelComparisonResult } from '../src/comparison.js';
-import { aggregatePaymentCoverage,renderOffers } from '../src/offers.js';
+import { aggregatePaymentCoverage,offerEligibility,renderOffers } from '../src/offers.js';
 import { normalizeIhgHotel } from '../src/providers/ihg/normalize.js';
 import { parsePayments } from '../src/request.js';
 import { hotelJSON,renderHotels } from '../src/search.js';
@@ -103,10 +103,10 @@ test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG r
 });
 test('mixed cash budgets remain unverified while exact program points budgets select actual splits',()=>{
  const hotel=property(),only={...query,payments:['cash_points'] as HotelQuery['payments']};
- const cashBound=property(fixture(),only,{budgets:{cash:{max:1000}}}).offers;assert.ok(cashBound.every(offer=>offer.eligibility==='budget-unverified'));
+ const cashCriteria={budgets:{cash:{max:1000}}};const cashBound=property(fixture(),only,cashCriteria).offers;assert.ok(cashBound.every(offer=>offerEligibility(offer,cashCriteria)==='budget-unverified'));
  const pointsBound=property(fixture(),only,{budgets:{points:{program:'IHG One Rewards',max:25000}}}).offers;
- assert.deepEqual(pointsBound.filter(offer=>offer.eligibility==='eligible').map(offer=>offer.points?.amount),[25000,21000,11000]);
- const wrongProgram=property(fixture(),only,{budgets:{points:{program:'Hilton Honors',max:999999}}}).offers;assert.ok(wrongProgram.every(offer=>offer.eligibility==='budget-unverified'));
+ assert.deepEqual(pointsBound.filter(offer=>offerEligibility(offer,{budgets:{points:{program:'IHG One Rewards',max:25000}}})==='eligible').map(offer=>offer.points?.amount),[25000,21000,11000]);
+ const wrongCriteria={budgets:{points:{program:'Hilton Honors',max:999999}}};const wrongProgram=property(fixture(),only,wrongCriteria).offers;assert.ok(wrongProgram.every(offer=>offerEligibility(offer,wrongCriteria)==='budget-unverified'));
 });
 test('mixed coverage retains partial room failures at hotel and aggregate levels',()=>{
  const value=fixture(),bad=structuredClone(reward(value));

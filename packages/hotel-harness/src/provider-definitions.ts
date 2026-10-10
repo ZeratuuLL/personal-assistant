@@ -1,5 +1,11 @@
 import { distanceScanPolicies, type DistanceScanPolicy } from '../../browser-extension/src/hotel/distance-scan.js';
 import type { PaymentKind } from './types.js';
+import type { HotelOffer } from './types.js';
+import { presentMarriottOfferEvidence,validMarriottOfferEvidence } from './providers/marriott/offer-evidence.js';
+
+export interface OfferEvidencePresentation {hotelLocalDeadline:boolean;pointsSuffix?:string;lines:string[]}
+export interface OfferEvidenceHook {valid(offer:HotelOffer):boolean;present(offer:HotelOffer):OfferEvidencePresentation}
+const noProviderEvidence:OfferEvidenceHook={valid:offer=>offer.providerEvidence===undefined,present:()=>({hotelLocalDeadline:false,lines:[]})};
 
 export interface HotelCapabilities {
     payments: readonly PaymentKind[];
@@ -14,6 +20,7 @@ interface HotelProviderDefinitionShape {
     accountLoginUrl: string;
     capabilities: HotelCapabilities;
     distanceScan: DistanceScanPolicy;
+    offerEvidence: OfferEvidenceHook;
 }
 
 const defineProvider = <const Definition extends HotelProviderDefinitionShape>(definition: Definition): Definition => definition;
@@ -28,6 +35,7 @@ export const hotelProviderDefinitions = {
         accountLoginUrl: 'https://www.ihg.com/rewardsclub/us/en/sign-in',
         capabilities: { payments: ['cash', 'points', 'cash_points'], currency: 'USD', distance: 'provider-straight-line-from-resolved-destination' },
         distanceScan: distanceScanPolicies.ihg,
+        offerEvidence:noProviderEvidence,
     }),
     hilton: defineProvider({
         name: 'Hilton',
@@ -36,6 +44,7 @@ export const hotelProviderDefinitions = {
         accountLoginUrl: 'https://www.hilton.com/en/hilton-honors/login/',
         capabilities: { payments: ['cash', 'points', 'cash_points'], currency: 'requested', distance: 'provider-straight-line-from-resolved-destination' },
         distanceScan: distanceScanPolicies.hilton,
+        offerEvidence:noProviderEvidence,
     }),
     marriott: defineProvider({
         name: 'Marriott',
@@ -44,6 +53,7 @@ export const hotelProviderDefinitions = {
         accountLoginUrl: 'https://www.marriott.com/sign-in.mi',
         capabilities: { payments: ['cash', 'points'], currency: 'USD', distance: 'provider-straight-line-from-resolved-destination' },
         distanceScan: distanceScanPolicies.marriott,
+        offerEvidence:{valid:validMarriottOfferEvidence,present:presentMarriottOfferEvidence},
     }),
 } as const;
 

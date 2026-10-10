@@ -8,17 +8,17 @@ import { coverageFixture,resultFixture } from './fixtures/result.js';
 const query:HotelQuery={source:'ihg',profile:'synthetic',destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points']};
 const cash:NonNullable<HotelOffer['cash']>={currency:'USD',amount:400,total:400,taxesIncluded:'included',feesIncluded:'included',mandatoryCharges:'verified',charges:[],feeInformation:[]};
 function roomOffers(code='KING',name='King',flex=400,advance=350,points:number|undefined=40000):HotelOffer[]{
- const common={rooms:[{code,name,quantity:1}],scope:{unit:'all_rooms_stay' as const,occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},capturedAt:'2099-10-01T00:00:00Z',eligibility:'eligible' as const};
+ const common={rooms:[{code,name,quantity:1}],scope:{unit:'all_rooms_stay' as const,occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},capturedAt:'2099-10-01T00:00:00Z'};
  return [
   {...common,id:code+':flex',payment:'cash',rateCode:'FLEX',rateName:'Room only flexible',productLabel:'Room only flexible',cancellation:{refundable:true},cash:{...cash,amount:flex,total:flex}},
   {...common,id:code+':advance',payment:'cash',rateCode:'ADVANCE',rateName:'Room only advance',productLabel:'Room only advance',cancellation:{refundable:false},cash:{...cash,amount:advance,total:advance}},
   ...(points===undefined?[]:[{...common,id:code+':points',payment:'points' as const,rateCode:'REWARD',rateName:'Reward night',productLabel:'Reward night',cancellation:{},points:{program:'IHG One Rewards',amount:points},cash:{currency:'USD',taxesIncluded:'unverified' as const,feesIncluded:'unverified' as const,mandatoryCharges:'unverified' as const,charges:[],feeInformation:[]}}]),
  ];
 }
-const hotel=(quote=cash):HotelOption=>{const offers=roomOffers();offers[0]!.cash=structuredClone(quote);return {code:'TEST1',name:'Example hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',availability:'OPEN',priceBasis:'unverified',roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.ihg.com/observed',scanned:true,offers,paymentCoverage:coverageFixture()};};
+const hotel=(quote=cash):HotelOption=>{const offers=roomOffers();offers[0]!.cash=structuredClone(quote);return {code:'TEST1',name:'Example hotel',brand:'Holiday Inn',address:'Miami',currency:'USD',roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.ihg.com/observed',offers,paymentCoverage:coverageFixture()};};
 // Generic ranking/rendering tests start at their public canonical input boundary.
 function selectedOffers(q:HotelQuery,property:HotelOption,criteria:SearchCriteria={}):HotelOffer[]{
- return property.offers.filter(offer=>q.payments.includes(offer.payment)).map(offer=>({...offer,eligibility:offerEligibility(offer,criteria)}));
+ return property.offers.filter(offer=>q.payments.includes(offer.payment));
 }
 test('unknown mandatory fees and nightly amounts cannot satisfy all-room stay budgets',()=>{
  for(const offer of [hotel({...cash,total:undefined,feesIncluded:'unverified',mandatoryCharges:'unverified'}).offers[0]!,{...hotel().offers[0]!,scope:{...hotel().offers[0]!.scope,unit:'per_room_night' as const},cash:{...cash,amount:200,total:undefined}}]){
@@ -60,7 +60,7 @@ test('points-only ranks within its loyalty program and presentation cannot leak 
 
 function resultWithOffers(q:HotelQuery,properties:HotelOption[],criteria:SearchCriteria={}):HotelResult {
  for(const property of properties)property.offers=selectedOffers(q,property,criteria);
- return resultFixture(q,properties,'2099-10-01T00:00:00Z');
+ return {...resultFixture(q,properties,'2099-10-01T00:00:00Z'),criteria:structuredClone(criteria)};
 }
 function comparisonWithResult(result:HotelResult,criteria:SearchCriteria={}):HotelComparisonResult {
  const {query:q}=result,stay={checkIn:q.checkIn,checkOut:q.checkOut};
@@ -156,7 +156,7 @@ test('partial points failure stays explicit while confirmed absence can be repor
 {
 const query:HotelQuery={source:'ihg',profile:'fixture',destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash','points']};
 const partial:NonNullable<HotelOffer['cash']>={currency:'USD',amount:180,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]};
-function offer(cash=partial):HotelOffer{return {id:'flex',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:'Flexible',rooms:[{code:'KING',name:'King',quantity:1}],scope:{unit:'unverified',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{refundable:true},capturedAt:'2026-09-12T00:00:00Z',eligibility:'eligible',cash};}
+function offer(cash=partial):HotelOffer{return {id:'flex',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:'Flexible',rooms:[{code:'KING',name:'King',quantity:1}],scope:{unit:'unverified',occupancy:query.occupancy,checkIn:query.checkIn,checkOut:query.checkOut},cancellation:{refundable:true},capturedAt:'2026-09-12T00:00:00Z',cash};}
 test('unknown price components remain unverified; invalid amounts, currency and inclusion evidence fail',()=>{
  validateOffer(offer(),query);
  const text=renderOffer(offer());assert.match(text,/USD 180.00 price unit unverified/);assert.match(text,/final (?:stay )?total unverified/);assert.doesNotMatch(text,/\b0\.00\b|including fees/);
@@ -174,8 +174,8 @@ test('verified generic stay totals require complete tax and fee evidence',()=>{
 test('rendering keeps provider coverage and fee inclusion separate from unknown amounts',()=>{
  const quote={...partial,charges:[{name:'Resort fee',kind:'FEE' as const,includedInStayTotal:'unverified' as const,rules:[]}],feeInformation:[{name:'Resort fee',description:'Resort fee paid at hotel',values:[]}]};
  const q={...query,source:'hilton' as const},capturedAt='2026-09-12T00:00:00Z';
- const result=resultFixture(q,[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',availability:'OPEN',priceBasis:'unverified',roomsCoverage:'Some rates were unavailable. Offers with unknown cancellation were omitted.',paymentCoverage:coverageFixture(),offers:[{id:'flex',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:'Flexible',rooms:[{code:'KING',name:'King',quantity:1}],scope:{unit:'all_rooms_stay',occupancy:q.occupancy,checkIn:q.checkIn,checkOut:q.checkOut},cancellation:{refundable:true},capturedAt,eligibility:'eligible',cash:{currency:'USD',amount:quote.amount,charges:quote.charges,feeInformation:quote.feeInformation,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified'}}]}],capturedAt);
- result.coverage='Listing limited to the first page.';
+ const result=resultFixture(q,[{code:'FL/MIAMI',name:'Example',address:'Miami',brand:'Hilton',currency:'USD',roomsCoverage:'Some rates were unavailable. Offers with unknown cancellation were omitted.',paymentCoverage:coverageFixture(),offers:[{id:'flex',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:'Flexible',rooms:[{code:'KING',name:'King',quantity:1}],scope:{unit:'all_rooms_stay',occupancy:q.occupancy,checkIn:q.checkIn,checkOut:q.checkOut},cancellation:{refundable:true},capturedAt,cash:{currency:'USD',amount:quote.amount,charges:quote.charges,feeInformation:quote.feeInformation,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified'}}]}],capturedAt);
+ result.notes=[{code:'listing-scope',detail:'Listing limited to the first page.'}];
  const text=renderHotels(result,{});
  assert.match(text,/^Hilton \|/);assert.match(text,/Listing limited to the first page/);assert.match(text,/Offers with unknown cancellation were omitted/);assert.match(text,/Resort fee: amount unverified; total inclusion unverified/);assert.match(text,/points unverified/);assert.doesNotMatch(text,/IHG|already included/);
  validateHotelResult(result,result.query);

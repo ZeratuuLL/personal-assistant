@@ -6,7 +6,7 @@ import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine, renderOffers } from './offers.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
-import { distanceScanSummary,isDistanceScanCoverage } from './distance-scan.js';
+import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
 export { validateQuery } from './request.js';
 export type { HotelOption, HotelQuery, HotelResult } from './types.js';
 export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
@@ -20,8 +20,8 @@ export function filterHotels(result: HotelResult, filters: {
 }): HotelOption[] {
     return hotelDisplayOrder(result, filters);
 }
-export function renderScanCoverage(scan:ScanCoverage):string {
-    return isDistanceScanCoverage(scan)?distanceScanSummary(scan):`${scan.candidateHotels??'unknown'} candidates / ${scan.scannedHotels??'unknown'} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`;
+export function renderScanCoverage(scan:ScanCoverage,source:HotelQuery['source']):string {
+    return distanceScanSummary(scan,source);
 }
 // Apply display limits without mutating the complete result or its cache.
 export function hotelJSON(result: HotelResult, filters: {
@@ -42,14 +42,15 @@ export function renderHotels(result: HotelResult, filters: {
     const rows = projectedHotels(result, filters);
     const lines = [
         `${hotelProvider(result.query.source).label} | ${result.resolvedDestination ?? result.query.destination} | ${result.query.checkIn} → ${result.query.checkOut} | ${occupancyLabel(result.query.occupancy)}`,
-        `${result.cached ? 'Cached' : 'Live'} hotel list ${result.capturedAt} | ${rows.length} shown of ${result.hotels.length} returned`, result.coverage
+        `${result.cached ? 'Cached' : 'Live'} hotel list ${result.capturedAt} | ${rows.length} shown of ${result.hotels.length} returned`
     ];
-    lines.push('Scan: '+renderScanCoverage(result.scan));
+    lines.push('Scan: '+distanceScanSummary(result.scan,result.query.source));
+    lines.push(...result.notes.map(note=>`${note.code}: ${note.detail}`));
     lines.push(`Account: ${result.accountProvenance.profile}; ${result.cached ? 'previous capture verified for this account; no fresh identity check' : result.accountProvenance.method === 'same-source-identity-proof' ? 'identity verified before and after retrieval' : 'identity verified during retrieval'}; member-rate eligibility unverified.`);
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
-        lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotel.roomsCached ? 'Cached' : 'Live'} quotes ${hotel.roomsCapturedAt}`);
-        lines.push(...renderOffers(hotel.offers, '  '));
+        lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${result.cached ? 'Cached' : 'Live'} quotes ${hotel.roomsCapturedAt}`);
+        lines.push(...renderOffers(hotel.offers, '  ',result.query.source));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)
@@ -57,13 +58,13 @@ export function renderHotels(result: HotelResult, filters: {
         if (hotel.roomsCoverage)
             lines.push(hotel.roomsCoverage);
         if (hotel.roomLink)
-            lines.push((result.query.source === 'marriott' ? 'Reference: ' : '') + hotel.roomLink);
+            lines.push('Reference: ' + hotel.roomLink);
     }
     const failed = result.hotels.filter(hotel => hotel.roomsError);
     if (failed.length)
         lines.push('Partial failures: ' + failed.map(hotel => `${hotelName(hotel)}: ${hotel.roomsError}`).join('; '));
-    if (result.scan.budgetUnverifiedOffers)
-        lines.push(budgetUnverifiedLine(result.scan.budgetUnverifiedOffers));
+    const budgetUnverified=scanBudgetUnverified(result.scan,result.hotels,result.criteria);
+    if (budgetUnverified) lines.push(budgetUnverifiedLine(budgetUnverified));
     if (!rows.length)
         lines.push('No verified offers meet the requested criteria within this scan; this is not proof of no hotel availability.');
     return lines.join('\n');

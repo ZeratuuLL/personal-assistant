@@ -1,118 +1,33 @@
 import { HotelError } from './errors.js';
 import { validateOffer } from './offers.js';
-import type { HotelPriceEvidence, HotelQuery, HotelResult, PaymentCoverage } from './types.js';
-import { isDistanceScanCoverage,validDistanceCoverage } from './distance-scan.js';
-import { distanceScanPolicies } from './sources.js';
-export function queryIdentity(query: HotelQuery): string {
-    return JSON.stringify([
-        query.source, query.profile, query.destination, query.checkIn, query.checkOut,
-        query.occupancy, query.currency, [...query.payments].sort(),
-    ]);
+import { validDistanceCoverage,scanUnattempted } from './distance-scan.js';
+import { validateCriteria } from './request.js';
+import type { HotelPriceEvidence,HotelQuery,HotelResult,PaymentCoverage,ProviderNote,SearchCriteria } from './types.js';
+
+export function queryIdentity(query:HotelQuery):string{return JSON.stringify([query.source,query.profile,query.destination,query.checkIn,query.checkOut,query.occupancy,query.currency,[...query.payments].sort()]);}
+const fail=(step='hotel-result'):never=>{throw new HotelError('SITE_CHANGED',step);};
+const exact=(value:object,keys:string[])=>Object.keys(value).sort().join(',')===[...keys].sort().join(',');
+function validateCoverage(coverage:PaymentCoverage):void{
+ if(!coverage||!exact(coverage,['cash','points','cash_points']))fail();
+ for(const kind of ['cash','points','cash_points'] as const){const row=coverage[kind];if(!row||Object.keys(row).some(key=>!['status','detail','failureCount'].includes(key))||!['available','checked-unavailable','unsupported','unverified','error','not-requested'].includes(row.status)||row.detail!==undefined&&typeof row.detail!=='string'||row.failureCount!==undefined&&(!Number.isSafeInteger(row.failureCount)||row.failureCount<0))fail();}
 }
-const fail = (step = 'hotel-result'): never => { throw new HotelError('SITE_CHANGED', step); };
-function validateCoverage(coverage: PaymentCoverage): void {
-    if (!coverage || Object.keys(coverage).length !== 3)
-        fail();
-    for (const kind of ['cash', 'points', 'cash_points'] as const) {
-        const row = coverage[kind];
-        if (!row ||
-            !['available', 'checked-unavailable', 'unsupported', 'unverified', 'error', 'not-requested'].includes(row.status) ||
-            row.detail !== undefined && typeof row.detail !== 'string' ||
-            row.failureCount !== undefined && (!Number.isSafeInteger(row.failureCount) ||
-            row.failureCount < 0))
-            fail();
-    }
+function validateNotes(notes:ProviderNote[]):void{if(!Array.isArray(notes)||notes.length>32)fail('hotel-notes');for(const note of notes)if(!note||!exact(note,['code','detail'])||!/^[a-z0-9-]{1,48}$/.test(note.code)||typeof note.detail!=='string'||!note.detail||note.detail.length>2048)fail('hotel-notes');}
+function validateRetainedCriteria(criteria:SearchCriteria):void{
+ if(!criteria||Object.keys(criteria).some(key=>!['name','brand','maxDistanceKm','limit','roomLimit','budgets'].includes(key)))fail('hotel-criteria');
+ if(criteria.name!==undefined&&(typeof criteria.name!=='string'||!criteria.name.trim()||criteria.name.length>128)||criteria.brand!==undefined&&(typeof criteria.brand!=='string'||!criteria.brand.trim()||criteria.brand.length>128))fail('hotel-criteria');
+ const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+ const budgets=criteria.budgets;if(budgets&&(!record(budgets)||Object.keys(budgets).some(key=>!['cash','points'].includes(key))||budgets.cash&&(!record(budgets.cash)||Object.keys(budgets.cash).some(key=>!['min','max'].includes(key)))||budgets.points&&(!record(budgets.points)||Object.keys(budgets.points).some(key=>!['program','min','max'].includes(key)))))fail('hotel-criteria');
+ try{validateCriteria(criteria);}catch{fail('hotel-criteria');}
 }
-export function validatePriceEvidence(result: HotelPriceEvidence, query: HotelQuery): void {
-    if (!result || ['version', 'accountContext', 'accountProvenance', 'rateAudience'].some(key => Object.hasOwn(result, key)))
-        fail('hotel-price-evidence');
-    validatePriceShape(result, query);
+export function validatePriceEvidence(result:HotelPriceEvidence,query:HotelQuery):void{if(!result||['version','accountContext','accountProvenance','rateAudience','coverage'].some(key=>Object.hasOwn(result,key)))fail('hotel-price-evidence');validatePriceShape(result,query);}
+function validatePriceShape(result:HotelPriceEvidence,query:HotelQuery):void{
+ if(!result||Object.keys(result).some(key=>!['query','criteria','resolvedDestination','capturedAt','hotels','notes','cached','scan','paymentCoverage','version','accountContext','accountProvenance'].includes(key))||!result.query||!exact(result.query,['source','profile','destination','checkIn','checkOut','occupancy','currency','payments'])||!Array.isArray(result.query.payments)||queryIdentity(result.query)!==queryIdentity(query)||!Array.isArray(result.hotels)||typeof result.capturedAt!=='string'||!Number.isFinite(Date.parse(result.capturedAt))||typeof result.cached!=='boolean')fail();
+ validateRetainedCriteria(result.criteria);validateNotes(result.notes);validateCoverage(result.paymentCoverage);
+ const seen=new Set<string>();
+ for(const hotel of result.hotels){if(!hotel||typeof hotel.code!=='string'||!hotel.code||seen.has(hotel.code)||typeof hotel.name!=='string'||typeof hotel.brand!=='string'||!/^(?:[A-Z]{3}|unknown)$/.test(hotel.currency)||!Array.isArray(hotel.offers)||Object.hasOwn(hotel,'rooms')||['availability','priceBasis','scanned','roomsCached','pointsChecked','pointsError'].some(key=>Object.hasOwn(hotel,key)))fail();seen.add(hotel.code);validateCoverage(hotel.paymentCoverage);const ids=new Set<string>();for(const offer of hotel.offers){validateOffer(offer,query);if(!query.payments.includes(offer.payment)||ids.has(offer.id))fail();ids.add(offer.id);}}
+ if(!result.scan||!validDistanceCoverage(result.scan,query.source)||result.criteria.maxDistanceKm!==undefined&&result.criteria.maxDistanceKm!==result.scan.maxDistanceKm||scanUnattempted(result.scan)>0&&query.payments.some(payment=>!result.paymentCoverage[payment].detail?.startsWith('Partial coverage:'))||result.hotels.some(hotel=>typeof hotel.distanceKm!=='number'||!Number.isFinite(hotel.distanceKm)||hotel.distanceKm<0||hotel.distanceKm>result.scan.maxDistanceKm))fail('hotel-capture-counts');
+ if(result.hotels.length>result.scan.catalog.withinDistance)fail('hotel-capture-counts');
 }
-function validatePriceShape(result: HotelPriceEvidence, query: HotelQuery): void {
-    if (!result ||
-        Object.keys(result).some(key => !['query', 'resolvedDestination', 'capturedAt', 'hotels', 'coverage', 'cached', 'scan', 'paymentCoverage', 'version', 'accountContext', 'accountProvenance', 'rateAudience'].includes(key)) ||
-        !result.query ||
-        !Array.isArray(result.query.payments) ||
-        queryIdentity(result.query) !== queryIdentity(query) ||
-        !Array.isArray(result.hotels) ||
-        typeof result.capturedAt !== 'string' ||
-        !Number.isFinite(Date.parse(result.capturedAt)) ||
-        typeof result.coverage !== 'string' ||
-        typeof result.cached !== 'boolean')
-        fail();
-    validateCoverage(result.paymentCoverage);
-    const seen = new Set<string>();
-    for (const hotel of result.hotels) {
-        if (!hotel ||
-            typeof hotel.code !== 'string' ||
-            !hotel.code ||
-            seen.has(hotel.code) ||
-            typeof hotel.name !== 'string' ||
-            typeof hotel.brand !== 'string' ||
-            !/^(?:[A-Z]{3}|unknown)$/.test(hotel.currency) ||
-            hotel.priceBasis !== 'unverified' ||
-            !Array.isArray(hotel.offers) ||
-            Object.hasOwn(hotel, 'rooms'))
-            fail();
-        seen.add(hotel.code);
-        validateCoverage(hotel.paymentCoverage);
-        const ids = new Set<string>();
-        for (const offer of hotel.offers) {
-            validateOffer(offer, query);
-            if (!query.payments.includes(offer.payment) || ids.has(offer.id))
-                fail();
-            ids.add(offer.id);
-        }
-    }
-    const scan = result.scan;
-    if (!scan ||
-        Object.hasOwn(scan, 'unavailableHotels') ||
-        !['cash total within priced set', 'points within one loyalty program', 'native payment alternatives; no price ranking'].includes(scan.ranking) ||
-        typeof scan.truncated !== 'boolean')
-        fail('hotel-capture-counts');
-    for (const key of ['candidateHotels', 'scannedHotels', 'pricedHotels', 'eligibleHotels', 'budgetUnverifiedOffers'] as const) {
-        const value = scan[key];
-        if (value === null && (key === 'candidateHotels' || key === 'scannedHotels'))
-            continue;
-        if (!Number.isSafeInteger(value) || value! < 0)
-            fail('hotel-capture-counts');
-    }
-    const hasDistanceCoverage = isDistanceScanCoverage(scan);
-    if (!hasDistanceCoverage) fail('hotel-capture-counts');
-    if (hasDistanceCoverage) {
-        const policy = distanceScanPolicies[query.source];
-        if (!validDistanceCoverage(scan, query.source) ||
-            scan.unattemptedHotels > 0 && query.payments.some(payment => !result.paymentCoverage[payment].detail?.startsWith('Partial coverage:')) ||
-            result.hotels.some(hotel => typeof hotel.distanceKm !== 'number' || !Number.isFinite(hotel.distanceKm) || hotel.distanceKm < 0 || hotel.distanceKm > scan.maxDistanceKm) ||
-            policy.publicCatalogPrices && query.payments.includes('cash') && scan.publicPricedHotels !== result.hotels.filter(hotel => hotel.offers.some(offer => offer.productLabel === 'Public nightly-from cash' && offer.scope.unit === 'per_room_night')).length ||
-            !policy.publicCatalogPrices && Object.hasOwn(scan, 'publicPricedHotels'))
-            fail('hotel-capture-counts');
-    }
-    const representedHotels=hasDistanceCoverage?scan.selectedHotels:scan.scannedHotels;
-    if (representedHotels !== null && representedHotels !== undefined && (representedHotels < result.hotels.length ||
-        scan.candidateHotels !== null && scan.scannedHotels !== null && scan.candidateHotels < scan.scannedHotels) ||
-        scan.budgetUnverifiedOffers !== result.hotels.reduce((count, hotel) => count + hotel.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0))
-        fail('hotel-capture-counts');
-    if (scan.pricedHotels !== result.hotels.filter(h => h.offers.length).length ||
-        scan.eligibleHotels !== result.hotels.filter(h => h.offers.some(o => o.eligibility === 'eligible')).length)
-        fail('hotel-capture-counts');
-}
-export function validateCommonResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
-    const result = value as HotelResult;
-    if (!result || result.version !== 7 || result.accountContext !== 'identity-verified' || result.rateAudience !== 'unverified')
-        fail('hotel-account-attestation');
-    const proof = result.accountProvenance;
-    if (!proof || proof.source !== query.source || proof.profile !== query.profile)
-        fail('hotel-account-attestation');
-    if (proof.method === 'same-source-identity-proof') {
-        if (proof.source !== 'marriott')
-            fail('hotel-account-attestation');
-    }
-    else if (Object.keys(proof).sort().join(',') !== 'capturedAt,method,profile,source' ||
-        query.source === 'marriott' ||
-        proof.capturedAt !== result.capturedAt ||
-        proof.method !== (result.cached ? 'account-bound-historical-capture' : 'in-operation-identity-proof') ||
-        result.cached && query.source !== 'hilton')
-        fail('hotel-account-attestation');
-    validatePriceShape(result, query);
+export function validateCommonResult(value:unknown,query:HotelQuery):asserts value is HotelResult{
+ const result=value as HotelResult;if(!result||result.version!==8||result.accountContext!=='identity-verified'||Object.hasOwn(result,'rateAudience'))fail('hotel-account-attestation');const proof=result.accountProvenance;if(!proof||proof.source!==query.source||proof.profile!==query.profile)fail('hotel-account-attestation');if(proof.method!=='same-source-identity-proof'&&(!exact(proof,['capturedAt','method','profile','source'])||proof.capturedAt!==result.capturedAt||proof.method!==(result.cached?'account-bound-historical-capture':'in-operation-identity-proof')))fail('hotel-account-attestation');validatePriceShape(result,query);
 }

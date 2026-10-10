@@ -20,7 +20,7 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
     if (offer?.nativePrice || offer?.nativeTerms || offer?.publicPrice)
         changed();
-    const roomPrice = offer?.marriottRoomPrice;
+    const roomPrice = offer?.providerEvidence?.kind==='room-rate-total'?offer.providerEvidence:undefined;
     if (roomPrice !== undefined) {
         // One Marriott room, 1-3 adults, USD: the displayed stay total under the provider's
         // own all-fees statement; cancellation is either explicitly unknown or a validated free-cancellation line.
@@ -28,9 +28,8 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
         const cash = offer.cash;
         const cents = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 100000 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6;
         if (!validRoomEnvelope(offer, query, false) ||
-            !exactKeys(roomPrice, ['source', 'surface', 'totalLabel', 'feeStatement', 'audienceLabel']) ||
-                roomPrice.source !== 'marriott' ||
-                roomPrice.surface !== 'room-rate-list' ||
+            !exactKeys(roomPrice, ['kind','totalLabel', 'feeStatement', 'audienceLabel']) ||
+                roomPrice.kind !== 'room-rate-total' ||
                 roomPrice.totalLabel !== 'Total Per Room' ||
                 roomPrice.feeStatement !== 'Taxes and all fees included' ||
                 !['Member Rate', 'Non-Member Rate'].includes(roomPrice.audienceLabel) ||
@@ -55,22 +54,21 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
                 cash.feeInformation.length)
             changed();
     }
-    const roomPoints = offer?.marriottRoomPoints;
+    const roomPoints = offer?.providerEvidence?.kind==='reward-room-points'?offer.providerEvidence:undefined;
     if (roomPoints !== undefined) {
         // One Marriott room, 1-3 adults: the displayed "Points / Stay" of one reward room with its
         // dated or hotel-local timed free-cancellation line. No cash part at all: additional cash
         // taxes and fees stay unverified and are never taken from a cash rate.
         if (!validRoomEnvelope(offer, query, true) ||
-            !exactKeys(roomPoints, ['source', 'surface', 'unitLabel', 'audienceLabel', 'roomMatch']) ||
-                roomPoints.source !== 'marriott' ||
-                roomPoints.surface !== 'room-rate-list' ||
+            !exactKeys(roomPoints, ['kind','unitLabel', 'audienceLabel', 'roomMatch']) ||
+                roomPoints.kind !== 'reward-room-points' ||
                 roomPoints.unitLabel !== 'Points / Stay' ||
                 roomPoints.audienceLabel !== 'Member Rate' ||
                 !['cash-room', 'other-room'].includes(roomPoints.roomMatch) ||
             offer.payment !== 'points' ||
                 offer.cash !== undefined ||
                 offer.mixed ||
-                offer.marriottRoomPrice ||
+                offer.providerEvidence?.kind==='room-rate-total' ||
                 offer.nativePrice ||
                 offer.nativeTerms ||
                 offer.publicPrice ||
@@ -116,15 +114,15 @@ export function validateMarriottEvidence(result: HotelPriceEvidence, query: Hote
             throw new HotelError('SITE_CHANGED', 'hotel-result');
         if (!offers.length) {
             const requestedUnverified=query.payments.every(payment=>hotel.paymentCoverage[payment].status==='unverified');
-            if (hotel.availability!=='selected; price not attempted'||!requestedUnverified||hotel.paymentCoverage.cash_points.status!=='not-requested'||hotel.roomLink!==undefined||!hotel.roomsCoverage?.startsWith('Selected within the distance boundary;'))
+            if(!requestedUnverified||hotel.paymentCoverage.cash_points.status!=='not-requested'||hotel.roomLink!==undefined||!hotel.roomsCoverage?.startsWith('Selected within the distance boundary;'))
                 throw new HotelError('SITE_CHANGED','hotel-result');
             continue;
         }
         // One nightly headline is separate from room cash and reward stays. Every
         // detailed hotel remains limited to one room per payment.
-        const room = offers.filter(offer => offer.marriottRoomPrice !== undefined);
-        const reward = offers.filter(offer => offer.marriottRoomPoints !== undefined);
-        const cards = offers.filter(offer => offer.marriottRoomPrice === undefined && offer.marriottRoomPoints === undefined);
+        const room = offers.filter(offer => offer.providerEvidence?.kind==='room-rate-total');
+        const reward = offers.filter(offer => offer.providerEvidence?.kind==='reward-room-points');
+        const cards = offers.filter(offer => offer.providerEvidence === undefined);
         const invalidGroup = (list: HotelOffer[], payment: 'cash' | 'points') => list.length > 12 ||
             new Set(list.map(offer => JSON.stringify(offer.rooms))).size !== 1 ||
             list.some(offer => offer.payment !== payment ||
@@ -132,17 +130,17 @@ export function validateMarriottEvidence(result: HotelPriceEvidence, query: Hote
         if ((room.length || reward.length) && (
             room.length && invalidGroup(room, 'cash') ||
             reward.length && invalidGroup(reward, 'points') ||
-            room.some(offer => offer.marriottRoomPoints !== undefined)))
+            room.some(offer => offer.providerEvidence?.kind==='reward-room-points')))
             throw new HotelError('SITE_CHANGED', 'hotel-result');
         if (cards.length > 1 || cards.some(offer => offer.payment !== 'cash' || offer.scope.unit !== 'per_room_night'))
             throw new HotelError('SITE_CHANGED', 'hotel-result');
         for (const offer of offers)
             validateMarriottOffer(offer, query);
     }
-    if (result.cached || result.scan.candidateHotels === null || result.scan.scannedHotels === null || 'captures' in result.scan && result.scan.captures !== undefined)
+    if (result.cached || 'captures' in result.scan && result.scan.captures !== undefined)
         throw new HotelError('SITE_CHANGED', 'hotel-capture-counts');
 }
-const resultKeys = new Set(['version', 'accountContext', 'accountProvenance', 'rateAudience', 'query', 'resolvedDestination', 'capturedAt', 'hotels', 'coverage', 'cached', 'scan', 'paymentCoverage']);
+const resultKeys = new Set(['version', 'accountContext', 'accountProvenance', 'query', 'criteria', 'resolvedDestination', 'capturedAt', 'hotels', 'notes', 'cached', 'scan', 'paymentCoverage']);
 function record(value: unknown): value is Record<string, unknown> { return !!value && typeof value === 'object' && !Array.isArray(value); }
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
     return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -160,9 +158,8 @@ function profile(value: unknown): value is string { return typeof value === 'str
 export function validHotelAccountAttestation(result: unknown, query: HotelQuery): boolean {
     if (!record(result) ||
         Object.keys(result).some(key => !resultKeys.has(key)) ||
-        result.version !== 7 ||
+        result.version !== 8 ||
         result.accountContext !== 'identity-verified' ||
-        result.rateAudience !== 'unverified' ||
         result.cached !== false)
         return false;
     if (!query ||
@@ -226,16 +223,15 @@ export function attestHotelResult(raw: HotelPriceEvidence, provenance: HotelAcco
         Object.hasOwn(raw, 'version') ||
         Object.hasOwn(raw, 'accountContext') ||
         Object.hasOwn(raw, 'accountProvenance') ||
-        typeof raw.coverage !== 'string')
+        !Array.isArray(raw.notes))
         throw accountAttestationError();
     validatePriceEvidence(raw, raw.query);
     validateMarriottEvidence(raw, raw.query);
     const result: HotelResult & {
         accountProvenance: HotelAccountProvenance;
-    } = { ...structuredClone(raw), version: 7, accountContext: 'identity-verified', rateAudience: 'unverified', accountProvenance: structuredClone(provenance) };
+    } = { ...structuredClone(raw), version: 8, accountContext: 'identity-verified', accountProvenance: structuredClone(provenance) };
     if (!validHotelAccountAttestation(result, raw.query))
         throw accountAttestationError();
-    result.coverage = result.coverage.replaceAll('Identity and rate audience unverified.', 'Rate audience unverified.').replaceAll('identity and rate audience unverified.', 'rate audience unverified.') +
-        ` Account identity verified for ${provenance.profile} before and after retrieval; member/public rate audience unverified.`;
+    result.notes.push({code:'account-proof',detail:`Account identity verified for ${provenance.profile} before and after retrieval; member/public rate audience unverified.`});
     return result;
 }

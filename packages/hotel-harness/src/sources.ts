@@ -13,3 +13,4 @@ export function validateHotelProfile(source: string | undefined, profile: string
 }
 export const hotelCapabilities: Record<HotelSource, HotelCapabilities> = mapHotelProviderDefinitions(({ capabilities }) => capabilities);
 export const distanceScanPolicies = mapHotelProviderDefinitions(({ distanceScan }) => distanceScan);
+export const offerEvidenceHooks = mapHotelProviderDefinitions(({offerEvidence})=>offerEvidence);

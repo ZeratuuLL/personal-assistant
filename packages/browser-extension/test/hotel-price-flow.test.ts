@@ -4,7 +4,7 @@ import {performHiltonPriceSearch,hiltonPriceURLMatches} from '../src/hotel/provi
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import {nativeRequestBound,validHiltonPriceRequest,priceResultMatchesRequest,type HiltonPriceRequest} from '../src/hotel/providers/hilton/protocol.js';
 const member='1234567890',expected=await hotelAccountProof('a'.repeat(64),member);
-const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'search-prices-v1',expected,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
+const request:HiltonPriceRequest={source:'hilton',profile:'example',action:'search-prices-v2',expected,query:{destination:'Miami, FL, United States',checkIn:'2026-11-23',checkOut:'2026-11-26',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
 function native(code='MIABVHX'){
  return {status:'partial',phase:'completed',requestCount:3,cacheOrigin:'existing',quotes:[{payment:'cash',strategy:'cash-refundable',ctyhocn:code,checkIn:request.query.checkIn,checkOut:request.query.checkOut,occupancy:request.query.occupancy,scope:'all_rooms_stay',rooms:[{roomTypeCode:'K1',roomTypeName:'King room',ratePlanCode:'FLEX',ratePlanName:'Flexible',adults:1,childAges:[]}],cash:{currency:'USD',totalMinor:45678,totalMajor:456.78,currencyExponent:2,taxes:56.78,serviceCharges:0,mandatoryFees:'unverified',serviceChargeDetails:[]},points:0,cancellation:{refundable:true,descriptions:['Cancel before the stated deadline.']}}],coverage:[{strategy:'cash-refundable',status:'quoted'},{strategy:'cash-nonrefundable',status:'unverified'}]};
 }
@@ -50,8 +50,8 @@ test('normal price flow keeps one inactive owned tab and binds final quotes',asy
 test('distance selection prices every observed in-boundary Hilton property without a count ceiling',async()=>{
  const f=fixture({catalogCount:12}),{result,cleanupComplete}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
  assert.equal(cleanupComplete,true);assert.equal(result.status,'partial');
- assert.equal(result.catalogCount,12);assert.equal(result.matchingHotels,12);assert.equal(result.distanceUnknownHotels,0);assert.equal(result.plannedHotels,12);
- assert.equal(result.hotels.length,12);assert.equal(result.stopReason,'completed');assert.equal(Object.hasOwn(request,'scanLimit'),false);
+ assert.equal(result.scan.catalog.hotels,12);assert.equal(result.scan.catalog.matching,12);assert.equal(result.scan.catalog.distanceUnknown,0);assert.equal(result.scan.catalog.withinDistance,12);
+ assert.equal(result.hotels.length,12);assert.equal(result.scan.attempts.stopReason,'completed');assert.equal(Object.hasOwn(request,'scanLimit'),false);
  assert.deepEqual(result.hotels.map(h=>h.distanceKm),Array.from({length:12},(_,index)=>index+1));
 });
 test('initial account mismatch performs no catalog/price requests',async()=>{const f=fixture({initial:'9999999999'}),o=await performHiltonPriceSearch(request,f.api,new AbortController().signal);assert.equal(o.result.status,'identity-mismatch');assert.equal(o.result.hotels.length,0);assert.equal(f.navigation.length,1);assert.deepEqual(f.removed,[2]);});
@@ -141,7 +141,7 @@ test('URL subset matching rejects changed or duplicated requested fields and oth
 test('account stages are fixed failure diagnostics only for account phases',async()=>{
  const f=fixture(),{result}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
  assert.equal(priceResultMatchesRequest({...result,accountStage:'document-changing'},request),false);
- const fail={...result,status:'timeout',hotels:[],catalogCount:0,matchingHotels:0,distanceUnknownHotels:0,plannedHotels:0,catalogTruncated:false,stopReason:'completed',requestCount:0,resolvedDestination:null,phase:'initial-account',accountStage:'document-changing'};
+ const fail={...result,status:'timeout',hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined' as const},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed' as const},maxDistanceKm:request.maxDistanceKm},requestCount:0,resolvedDestination:null,phase:'initial-account',accountStage:'document-changing'};
  assert.equal(priceResultMatchesRequest(fail,request),true);
  assert.equal(priceResultMatchesRequest({...fail,accountStage:'private-value'},request),false);
  assert.equal(priceResultMatchesRequest({...fail,phase:'pricing'},request),false);
@@ -151,7 +151,7 @@ const mixedRequest:HiltonPriceRequest={...request,maxDistanceKm:48.28032,query:{
 const demote=(result:any)=>{result.coverage.push({strategy:'cash_points',status:'unverified',reason:'graphql-errors'});};
 test('demoted mixed request retains quotes, stops later properties and requires final account proof and owned cleanup',async()=>{
  const f=fixture({catalogCount:3,nativeMutate:demote}),{result,cleanupComplete}=await performHiltonPriceSearch(mixedRequest,f.api,new AbortController().signal);
- assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.plannedHotels,3);assert.equal(result.hotels.length,1);assert.equal(result.hotels[0]!.prices.quotes.length,1);
+ assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.scan.catalog.withinDistance,3);assert.equal(result.hotels.length,1);assert.equal(result.hotels[0]!.prices.quotes.length,1);
  assert.equal(result.hotels[0]!.prices.coverage.at(-1)!.reason,'graphql-errors');assert.equal(result.nativeFailure,null);assert.equal(priceResultMatchesRequest(result,mixedRequest),true);
  assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,1);assert.equal(f.navigation.length,4);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);assert.deepEqual(f.removed,[2]);
 });
@@ -196,7 +196,7 @@ test('wire validation binds demoted coverage to requested payments',async()=>{
 test('normalization diagnostics preserve later property scans and final account proof',async()=>{
  const f=fixture({catalogCount:3,nativeMutate(result){result.coverage[1].validationReason='cancellation';}});
  const req={...request,maxDistanceKm:48.28032},{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
- assert.equal(result.status,'partial');assert.equal(result.hotels.length,3);assert.equal(result.plannedHotels,3);assert.equal(result.requestCount,9);assert.equal(priceResultMatchesRequest(result,req),true);
+ assert.equal(result.status,'partial');assert.equal(result.hotels.length,3);assert.equal(result.scan.catalog.withinDistance,3);assert.equal(result.requestCount,9);assert.equal(priceResultMatchesRequest(result,req),true);
  assert.ok(result.hotels.every(h=>h.prices.quotes.length===1&&h.prices.coverage[1]!.validationReason==='cancellation'));
  assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,3);assert.equal(f.navigation.length,6);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);assert.deepEqual(f.removed,[2]);
 });
@@ -204,17 +204,17 @@ test('an unavailable first property does not abort pricing of later properties',
  const f=fixture({catalogCount:2,nativeMutate(result,index){if(index===1){result.status='unavailable';result.quotes=[];for(const entry of result.coverage)entry.status='unavailable';}}});
  const req={...request,maxDistanceKm:48.28032},{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
  assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.hotels.length,2);assert.equal(result.hotels[0]!.prices.status,'unavailable');assert.equal(result.hotels[1]!.prices.status,'partial');
- assert.equal(result.hotels[1]!.prices.quotes.length,1);assert.equal(result.plannedHotels,2);assert.equal(priceResultMatchesRequest(result,req),true);
+ assert.equal(result.hotels[1]!.prices.quotes.length,1);assert.equal(result.scan.catalog.withinDistance,2);assert.equal(priceResultMatchesRequest(result,req),true);
  assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,2);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);
 });
 test('an aggregate result-budget omission remains an attempted Hilton failure',async()=>{
  const large='x'.repeat(500),req={...request,maxDistanceKm:160.9344};
  const f=fixture({catalogCount:40,nativeMutate(result){result.quotes[0].cancellation.descriptions=Array(20).fill(large);}}),{result}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
- assert.equal(result.status,'partial');assert.equal(result.stopReason,'result-budget');assert.equal(result.resultBudgetFailures?.length,1);
+ assert.equal(result.status,'partial');assert.equal(result.scan.attempts.stopReason,'result-budget');assert.equal(result.resultBudgetFailures?.length,1);
  const attempted=result.hotels.length+result.resultBudgetFailures!.length;
- assert.equal(result.requestCount,attempted*3);assert.ok(attempted<result.plannedHotels);assert.equal(priceResultMatchesRequest(result,req),true);
+ assert.equal(result.requestCount,attempted*3);assert.ok(attempted<result.scan.catalog.withinDistance);assert.equal(priceResultMatchesRequest(result,req),true);
  const mislabeled=structuredClone(result);delete mislabeled.resultBudgetFailures;assert.equal(priceResultMatchesRequest(mislabeled,req),false);
- const finalOnly={...structuredClone(result),hotels:[],resultBudgetFailures:[result.resultBudgetFailures![0]!],catalogCount:1,matchingHotels:1,plannedHotels:1,requestCount:3,stopReason:'completed' as const};
+ const finalOnly={...structuredClone(result),hotels:[],resultBudgetFailures:[result.resultBudgetFailures![0]!],scan:{catalog:{hotels:1,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-defined' as const},attempts:{attempted:1,noVerifiedPrice:0,failed:1,stopReason:'completed' as const},maxDistanceKm:req.maxDistanceKm},requestCount:3};
  assert.equal(priceResultMatchesRequest(finalOnly,req),true,'a final attempted omission completes selection accounting');
 });
 test('normalization diagnostics never bypass final account and cleanup failures',async()=>{

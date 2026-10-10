@@ -1,8 +1,9 @@
 import { loyaltyPrograms } from '../../sources.js';
 import type { IhgPriceCashQuote, IhgPriceResult, IhgPriceRule, IhgRewardOffer } from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { HotelError } from '../../errors.js';
-import { aggregatePaymentCoverage, offerEligibility, rankHotels, validateOffer } from '../../offers.js';
+import { aggregatePaymentCoverage, validateOffer } from '../../offers.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';
+import { retainedCriteria } from '../../request.js';
 import { validateMixedOption, validateRewardPoints } from './quotes.js';
 import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
 
@@ -57,7 +58,7 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
     const roomFor = (code: string, name: string): RoomSelection => grouped.get(code) ?? { code, name, mixed: [] };
     const common = (room: RoomSelection, rate: IhgPriceCashQuote | IhgRewardOffer) => ({
         rooms: [{ code: room.code, name: room.name, quantity: 1 }], rateCode: rate.rateCode, rateName: rate.rateName,
-        sourceLink: native.roomLink, capturedAt, eligibility: 'eligible' as const,
+        sourceLink: native.roomLink, capturedAt,
         scope: { unit: fullStay ? 'all_rooms_stay' as const : 'unverified' as const, occupancy: structuredClone(query.occupancy), checkIn: query.checkIn, checkOut: query.checkOut },
         cancellation: { refundable: rate.refundable ?? undefined, description: rate.cancellation ?? undefined, deadline: rate.cancellationDeadline ?? undefined },
     });
@@ -117,7 +118,6 @@ export function normalizeIhgHotel(query: HotelQuery, result: IhgPriceResult, cri
     for (const offer of offers) {
         if (offer.payment === 'cash_points' && !fullStay) throw new HotelError('SITE_CHANGED', 'mixed-scope');
         validateOffer(offer, query);
-        offer.eligibility = offerEligibility(offer, criteria);
     }
     const coverage = {} as PaymentCoverage;
     const summary = native.rewards.summary;
@@ -150,7 +150,7 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
             normalizationFailures.push(error.step ?? 'normalized-hotel');
         }
     }
-    const hotels = rankHotels(normalized, query), nativeScan = result.scanCoverage;
+    const hotels = normalized, nativeScan = result.scanCoverage;
     const totalFailures = nativeScan.attempts.failed + normalizationFailures.length;
     const paymentCoverage = aggregatePaymentCoverage(query, hotels);
     const unattemptedHotels = scanUnattempted(nativeScan);
@@ -163,7 +163,7 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
     }
     const scan = distanceScanProjection('ihg', { ...nativeScan, attempts: { ...nativeScan.attempts, failed: totalFailures } });
     return {
-        query, capturedAt: new Date(result.observedAt).toISOString(), resolvedDestination: result.resolvedDestination ?? undefined, hotels, cached: false,
+        query, criteria:retainedCriteria(criteria), capturedAt: new Date(result.observedAt).toISOString(), resolvedDestination: result.resolvedDestination ?? undefined, hotels, cached: false,
         notes: [
             { code: 'ihg-cash-totals', detail: 'Ordinary Chrome IHG cash totals are provider after-tax stay amounts. Listed hotel fees are marked included only when base-rate arithmetic reproduces that total; parking fees are not separately verified.' },
             { code: 'ihg-reward-evidence', detail: 'Points and Points & Cash come from the same IHG offers response and are shown only after reward arithmetic validation; hotel fees on reward stays have unverified applicability.' },

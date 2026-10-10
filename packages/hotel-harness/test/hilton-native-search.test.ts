@@ -10,6 +10,7 @@ import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResul
 import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
 import { type Connection } from '../../browser-extension/src/install.js';
 import { type HotelBrowserBinding } from '../src/browser-connection.js';
+import {offerEligibility} from '../src/offers.js';
 import { HotelError } from '../src/errors.js';
 import { hiltonPriceFailureStep,searchHiltonOrdinary } from '../src/providers/hilton/search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
@@ -97,7 +98,7 @@ test('a valid cache avoids host creation while reevaluating current budgets and 
  const file=f.cacheFiles()[0]!,before=fs.readFileSync(file,'utf8'),cachedHost=hostDouble();
  const output=await search(f,cachedHost,{limit:1,roomLimit:1,budgets:{cash:{max:300}}});
  assert.deepEqual(cachedHost.events,[]);assert.equal(output.cached,true);
- assert.ok(output.hotels[0]!.offers!.every(offer=>offer.eligibility==='over-budget'));assert.equal(fs.readFileSync(file,'utf8'),before);
+ assert.ok(output.hotels[0]!.offers!.every(offer=>offerEligibility(offer,{budgets:{cash:{max:300}}})==='over-budget'));assert.equal(fs.readFileSync(file,'utf8'),before);
 });
 
 test('changed binding and changed native request each invalidate cache rather than reusing another context',options,async t=>{
@@ -185,8 +186,8 @@ test('forced refresh never silently falls back to an earlier valid cached result
 test('uncertain mandatory fees stay budget-unverified on fresh and cached service results',options,async t=>{
  const f=fixture(t),host=hostDouble({search:request=>successful(request,false)});
  const first=await search(f,host,{budgets:{cash:{max:100}}});assert.equal(first.cached,false);
- assert.ok(first.hotels[0]!.offers!.every(offer=>offer.cash?.total===undefined&&offer.eligibility==='budget-unverified'));assert.deepEqual(first.hotels[0]!.offers!.map(offer=>offer.cash?.amount),[345.67,320]);
- const second=await search(f,host,{budgets:{cash:{min:1000}}});assert.equal(second.cached,true);assert.equal(host.requests.length,1);assert.ok(second.hotels[0]!.offers!.every(offer=>offer.eligibility==='budget-unverified'));
+ assert.ok(first.hotels[0]!.offers!.every(offer=>offer.cash?.total===undefined&&offerEligibility(offer,{budgets:{cash:{max:100}}})==='budget-unverified'));assert.deepEqual(first.hotels[0]!.offers!.map(offer=>offer.cash?.amount),[345.67,320]);
+ const second=await search(f,host,{budgets:{cash:{min:1000}}});assert.equal(second.cached,true);assert.equal(host.requests.length,1);assert.ok(second.hotels[0]!.offers!.every(offer=>offerEligibility(offer,{budgets:{cash:{min:1000}}})==='budget-unverified'));
 });
 
 test('positive signed-out session releases host and profile lock, recovers once and repeats the full request fresh',options,async t=>{
@@ -280,7 +281,7 @@ test('the resumed request preserves its original query and filters across caller
  const f=fixture(t),q=structuredClone(query),criteria={name:'Synthetic',maxDistanceKm:48.28032,budgets:{cash:{max:400}}};let recovered=false;
  const host=hostDouble({search:request=>recovered?successful(request):refusal(request,'signed-out')});
  const result=await search(f,host,criteria,q,async()=>{recovered=true;q.destination='Changed';q.occupancy[0]!.adults=4;criteria.name='Changed';criteria.budgets.cash.max=1;});
- assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.ok(result.hotels[0]!.offers.some(offer=>offer.eligibility==='eligible'));
+ assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.ok(result.hotels[0]!.offers.some(offer=>offerEligibility(offer,result.criteria)==='eligible'));
 });
 
 function authenticatedCheck(request:HotelAccountRequest):HotelAccountResult {
@@ -310,7 +311,7 @@ test('session preflight reuses the held host and lock, skips credentials, and re
   },
  });
  const output=await search(f,host,criteria,q,async()=>{recoveries++;throw new HotelError('CREDENTIAL_ACCESS_DENIED');});
- assert.equal(recoveries,0);assert.equal(closed,2);assert.equal(output.cached,false);assert.equal(output.query.destination,query.destination);assert.ok(output.hotels[0]!.offers.some(offer=>offer.eligibility==='eligible'));
+ assert.equal(recoveries,0);assert.equal(closed,2);assert.equal(output.cached,false);assert.equal(output.query.destination,query.destination);assert.ok(output.hotels[0]!.offers.some(offer=>offerEligibility(offer,output.criteria)==='eligible'));
  assert.deepEqual(host.requests[1],host.requests[0]);assert.equal(host.checks.length,1);assert.deepEqual(host.connections,[f.connection,f.connection]);
  assert.deepEqual(host.events,['host','wait','search','check','close','host','wait','search','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
  for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(output).includes(secret),false);

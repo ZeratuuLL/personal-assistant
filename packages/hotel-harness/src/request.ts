@@ -51,6 +51,14 @@ export function validateCriteria(criteria:SearchCriteria):void {
  if(criteria.budgets?.points&&(!criteria.budgets.points.program?.trim()||[criteria.budgets.points.min,criteria.budgets.points.max].some(value=>value!==undefined&&!Number.isSafeInteger(value))))throw new HotelError('INVALID_BUDGET');
  if(criteria.maxDistanceKm!==undefined&&(!Number.isFinite(criteria.maxDistanceKm)||criteria.maxDistanceKm<=0))throw new HotelError('INVALID_SEARCH','max-distance');
 }
+/** Drop execution-only options such as signals while retaining every search input. */
+export function retainedCriteria(criteria:SearchCriteria):SearchCriteria {
+ validateCriteria(criteria);
+ const retained:SearchCriteria={};
+ for(const key of ['name','brand','maxDistanceKm','limit','roomLimit'] as const)if(criteria[key]!==undefined)(retained as Record<string,unknown>)[key]=criteria[key];
+ if(criteria.budgets!==undefined)retained.budgets=structuredClone(criteria.budgets);
+ return retained;
+}
 export function expandStays(selection:StaySelection):{checkIn:string;checkOut:string}[]{
  const exact=selection.checkIn!==undefined||selection.checkOut!==undefined;
  const flexible=selection.arrivalFrom!==undefined||selection.arrivalThrough!==undefined||selection.nights!==undefined;

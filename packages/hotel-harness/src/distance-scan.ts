@@ -1,26 +1,23 @@
-import { distanceCatalogDescription, distanceScanIsTruncated, distanceScanPolicies, validDistanceScanFacts, type DistanceScanFacts, type DistanceScanSource } from '../../browser-extension/src/hotel/distance-scan.js';
-import type { ScanCoverage } from './types.js';
+import { detailedPricedHotels, distanceCatalogDescription, distanceScanIsTruncated, distanceScanPolicies, selectedHotels, unattemptedHotels, validDistanceScanFacts, type DistanceScanFacts, type DistanceScanSource } from '../../browser-extension/src/hotel/distance-scan.js';
+import {offerEligibility} from './offers.js';
+import type { HotelOption, HotelQuery, ScanCoverage,SearchCriteria } from './types.js';
 
-type ScanProjectionBase = Pick<ScanCoverage, 'candidateHotels' | 'scannedHotels' | 'pricedHotels' | 'eligibleHotels' | 'ranking' | 'budgetUnverifiedOffers'>;
-export function distanceScanProjection(source: DistanceScanSource, base: ScanProjectionBase, facts: Omit<DistanceScanFacts, 'distanceBasis' | 'distanceScope' | 'pricedHotels'>): ScanCoverage {
-    const policy = distanceScanPolicies[source];
-    const complete: DistanceScanFacts = { ...facts, pricedHotels: base.pricedHotels, distanceBasis: 'provider-straight-line-from-resolved-destination', distanceScope: policy.scope };
-    return { ...base, ...complete, truncated: distanceScanIsTruncated(complete, policy) };
+export function distanceScanProjection(source:DistanceScanSource,facts:DistanceScanFacts):ScanCoverage {
+    if(!validDistanceScanFacts(facts,distanceScanPolicies[source])) throw new Error('invalid distance scan projection');
+    return facts;
 }
-
-export function validDistanceCoverage(scan: ScanCoverage, source: DistanceScanSource): boolean {
-    if (!isDistanceScanCoverage(scan)) return false;
-    const policy = distanceScanPolicies[source];
-    return validDistanceScanFacts(scan, policy) && scan.truncated === distanceScanIsTruncated(scan, policy) && scan.candidateHotels === scan.catalogHotels && scan.scannedHotels === scan.attemptedHotels;
+export const validDistanceCoverage=(scan:ScanCoverage,source:DistanceScanSource)=>validDistanceScanFacts(scan,distanceScanPolicies[source]);
+export const isDistanceScanCoverage=(_scan:ScanCoverage):_scan is ScanCoverage=>true;
+export const scanSelected=selectedHotels;
+export const scanUnattempted=unattemptedHotels;
+export const scanDetailedPriced=detailedPricedHotels;
+export const scanPriced=(_scan:ScanCoverage,hotels:HotelOption[])=>hotels.filter(hotel=>hotel.offers.length>0).length;
+export const scanEligible=(_scan:ScanCoverage,hotels:HotelOption[],criteria:SearchCriteria={})=>hotels.filter(hotel=>hotel.offers.some(offer=>offerEligibility(offer,criteria)==='eligible')).length;
+export const scanBudgetUnverified=(_scan:ScanCoverage,hotels:HotelOption[],criteria:SearchCriteria={})=>hotels.reduce((sum,hotel)=>sum+hotel.offers.filter(offer=>offerEligibility(offer,criteria)==='budget-unverified').length,0);
+export function scanRanking(query:HotelQuery):'cash total within priced set'|'points within one loyalty program'|'native payment alternatives; no price ranking'{return query.payments.includes('cash')?'cash total within priced set':query.payments.length===1&&query.payments[0]==='points'?'points within one loyalty program':'native payment alternatives; no price ranking';}
+export function distanceScanSummary(scan:ScanCoverage,source:DistanceScanSource):string {
+    const policy=distanceScanPolicies[source], catalog=scan.catalog, attempts=scan.attempts;
+    const cap=policy.catalogCap===null?'':` Provider ${policy.catalogCap}-row catalog cap${catalog.hotels===policy.catalogCap?' reached; additional hotels may be omitted':' not reached'}.`;
+    return `Catalog ${catalog.hotels}; matching ${catalog.matching}; within boundary ${catalog.withinDistance}; distance unknown ${catalog.distanceUnknown}; selected ${catalog.withinDistance}; attempted ${attempts.attempted}; detailed priced ${detailedPricedHotels(scan)}; no verified price ${attempts.noVerifiedPrice}; failed ${attempts.failed}; unattempted ${unattemptedHotels(scan)}; scan stop ${attempts.stopReason}.${scan.catalogPrices?` Catalog prices ${scan.catalogPrices.priced}.`:''} Boundary ${scan.maxDistanceKm} km; provider straight-line distance from resolved destination; ${policy.label} only. Every observed matching property inside the boundary was selected. ${distanceCatalogDescription(catalog.extent)}${cap}`;
 }
-
-export function isDistanceScanCoverage(scan: ScanCoverage): scan is Extract<ScanCoverage, { distanceBasis: string }> {
-    return Object.hasOwn(scan, 'distanceBasis');
-}
-
-export function distanceScanSummary(scan: Extract<ScanCoverage, { distanceBasis: string }>): string {
-    const policy = Object.values(distanceScanPolicies).find(candidate => candidate.scope === scan.distanceScope);
-    if (!policy) return '';
-    const cap = policy.catalogCap === null ? '' : ` Provider ${policy.catalogCap}-row catalog cap${scan.catalogHotels === policy.catalogCap ? ' reached; additional hotels may be omitted' : ' not reached'}.`;
-    return `Catalog ${scan.catalogHotels}; matching ${scan.matchingHotels}; within boundary ${scan.withinDistanceHotels}; distance unknown ${scan.distanceUnknownHotels}; selected ${scan.selectedHotels}; attempted ${scan.attemptedHotels}; priced ${scan.pricedHotels}; no verified price ${scan.noVerifiedPriceHotels}; failed ${scan.failedHotels}; unattempted ${scan.unattemptedHotels}; scan stop ${scan.stopReason}. Boundary ${scan.maxDistanceKm} km; provider straight-line distance from resolved destination; ${policy.label} only. Every observed matching property inside the boundary was selected. ${distanceCatalogDescription(scan.distanceCatalogExtent)}${cap}`;
-}
+export const scanTruncated=(scan:ScanCoverage,source:DistanceScanSource)=>distanceScanIsTruncated(scan,distanceScanPolicies[source]);

@@ -3,10 +3,11 @@ import { validHiltonNativePriceResult } from '../../../../browser-extension/src/
 import { hiltonBookingURL } from '../../../../browser-extension/src/hotel/providers/hilton/search.js';
 import type { HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from '../../errors.js';
-import { aggregatePaymentCoverage, offerEligibility, validateOffer } from '../../offers.js';
+import { aggregatePaymentCoverage, validateOffer } from '../../offers.js';
 import { validateOccupancy } from '../../request.js';
 import { loyaltyPrograms } from '../../sources.js';
 import type { Charge, FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, PaymentKind, SearchCriteria } from '../../types.js';
+import { retainedCriteria } from '../../request.js';
 import { distanceScanProjection, scanUnattempted } from '../../distance-scan.js';
 const strategies: HiltonNativePriceStrategy[] = ['cash-refundable', 'cash-nonrefundable', 'points', 'cash_points'];
 const fail = (step = 'hilton-native-offer'): never => { throw new HotelError('SITE_CHANGED', step); };
@@ -60,14 +61,13 @@ export function normalizeHiltonNativeOffers(query: HotelQuery, hotel: HotelOptio
             payment: quote.payment, rateCode, rateName, productLabel: quote.payment === 'cash_points' ? `Points & Money (${allocationDescription}; one allocation checked, others untested)` : rateName, rooms,
             scope: { unit: 'all_rooms_stay', checkIn: quote.checkIn, checkOut: quote.checkOut, occupancy: structuredClone(query.occupancy) },
             cancellation: { refundable: quote.cancellation.refundable ?? undefined, description: quote.cancellation.descriptions.length ? quote.cancellation.descriptions.join('\n') : undefined },
-            sourceLink: hotel.roomLink, capturedAt: hotel.roomsCapturedAt!, cash: nativeCash(quote), eligibility: 'eligible' };
+            sourceLink: hotel.roomLink, capturedAt: hotel.roomsCapturedAt!, cash: nativeCash(quote) };
         if (quote.payment !== 'cash')
             offer.points = { program: loyaltyPrograms.hilton, amount: quote.points };
         if (quote.mixed)
             offer.mixed = { mechanism: 'Hilton Points & Money', splitCoverage: 'one-of-multiple', reservationRefundable: quote.cancellation.refundable ?? undefined,
                 cashRefundRules: 'Separate cash-component refund terms unverified.', pointsRefundRules: 'Separate points-component refund terms unverified.' };
         validateOffer(offer, query);
-        offer.eligibility = offerEligibility(offer, criteria);
         offers.push(offer);
     }
     return offers;
@@ -116,7 +116,7 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
     if (unattempted)
         for (const payment of query.payments)
             paymentCoverage[payment].detail = `Partial coverage: ${unattempted} distance-selected hotel${unattempted === 1 ? ' was' : 's were'} not attempted because the scan stopped for ${raw.scan.attempts.stopReason}. ${paymentCoverage[payment].detail ?? ''}`.trim();
-    return { query, resolvedDestination: raw.resolvedDestination ?? undefined, capturedAt: new Date(raw.observedAt).toISOString(), hotels, cached,
+    return { query, criteria:retainedCriteria(criteria), resolvedDestination: raw.resolvedDestination ?? undefined, capturedAt: new Date(raw.observedAt).toISOString(), hotels, cached,
         notes: [
             { code: 'hilton-room-coverage', detail: 'Room choices are not exhaustive; one quoted native room selection was retained per attempted rate strategy.' },
             { code: 'price-volatility', detail: 'Prices may change before booking.' },

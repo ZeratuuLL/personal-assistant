@@ -164,7 +164,7 @@ test('multi-property projection normalizes and ranks every returned hotel and ag
  const projected=projectIhgPriceResult(query,all);assert.equal(projected.hotels.length,27);assert.equal(projected.hotels[0]?.code,'H0000');assert.equal(projected.hotels.at(-1)?.code,'H0026');assert.equal(Object.hasOwn(projected.scan,'scanLimit'),false);assert.equal(scanTruncated(projected.scan,'ihg'),false);
  const unverified=hotel(0),verified=hotel(1);unverified.distanceKm=0;verified.distanceKm=10;unverified.quotes[0]!.charges[0]!.stayAmount=1;
  const ranked=projectIhgPriceResult(query,{...all,hotels:[unverified,verified],scanCoverage:{...all.scanCoverage!,catalog:{...all.scanCoverage!.catalog,hotels:2,matching:2,withinDistance:2},attempts:{attempted:2,noVerifiedPrice:0,failed:0,stopReason:'completed'}}});
- assert.deepEqual(ranked.hotels.map(value=>value.code),['H0001','H0000']);assert.equal(ranked.hotels[1]!.offers[0]!.cash!.total,undefined);
+ assert.deepEqual(ranked.hotels.map(value=>value.code),['H0000','H0001']);assert.deepEqual(hotelJSON(authenticatedFixture(ranked)).hotels.map(value=>value.code),['H0001','H0000']);assert.equal(ranked.hotels[0]!.offers[0]!.cash!.total,undefined);
  const partial:IhgPriceResult={...all,hotels:hotels.slice(0,2),scanCoverage:{...all.scanCoverage!,catalog:{...all.scanCoverage!.catalog,hotels:3,matching:3,withinDistance:3},attempts:{attempted:3,noVerifiedPrice:0,failed:1,stopReason:'completed'}}};
  assert.equal(ihgPriceResultMatchesRequest(partial,r),true);
  const evidence=projectIhgPriceResult(query,partial);assert.equal(evidence.hotels.length,2);assert.equal(evidence.scan.attempts.failed,1);assert.equal(evidence.paymentCoverage.cash.failureCount,1);assert.match(evidence.paymentCoverage.cash.detail??'',/Partial coverage: 1 hotel pricing attempt/);
@@ -237,7 +237,7 @@ test('single search and comparison explain reward budget exclusions without hidi
  const q:HotelQuery={...rewardQuery,payments:['cash','points']};
  const {native}=rewardResult(q,[{...observedOffer(),pointsCash:null}]);
  const result=projectIhgPriceResult(q,native,{budgets:{cash:{max:400},points:{program:'IHG One Rewards',max:50000}}});
- assert.equal(scanBudgetUnverified(result.scan,result.hotels),1);
+ assert.equal(scanBudgetUnverified(result.scan,result.hotels,result.criteria),1);
  const text=renderHotels(authenticatedFixture(result),{});
  const line='1 offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
  assert.ok(text.includes(line));

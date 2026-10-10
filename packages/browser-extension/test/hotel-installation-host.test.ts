@@ -121,7 +121,7 @@ test('a late installation reply wins the liveness race, while send failure is a 
  const pingFailure=host.installation!(signal());void pingFailure.catch(()=>{});socket.sent.shift();socket.failNextSend=true;await denied(pingFailure,'connection-required');
 });
 
-const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
+const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v2',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
 test('IHG price probe liveness distinguishes stale, timed out, late, send-failed and disconnected transports',async t=>{
  for(const response of ['pong','none','late','send-error','ping-send-error','disconnect'] as const)await t.test(response,async child=>{
   const {host,connect}=await fixture({probeTimeoutMs:5,probeLivenessTimeoutMs:12});child.after(()=>host.close());const socket=connect();
