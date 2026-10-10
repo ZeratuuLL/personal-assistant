@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HotelFlowError } from '../src/hotel/runtime.js';
-import {fitIhgResultPrefix,performIhgPriceSearch} from '../src/hotel/providers/ihg/search.js';
+import {performIhgPriceSearch} from '../src/hotel/providers/ihg/search.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import {ihgAccountDocument,ihgAccountPage} from '../src/hotel/providers/ihg/account-page.js';
 import {ihgDestinationRedirectPage,type IhgPublicRoutePhase} from '../src/hotel/providers/ihg/search-page.js';
@@ -495,15 +495,9 @@ test('an oversized aggregate keeps a deterministic verified prefix and discloses
  const large=(projected:IhgPropertyProjection):IhgPricedHotel=>({...hotel,...projected,quotes:Array.from({length:20},(_,index)=>({...hotel.quotes[0]!,rateCode:`R${index}`,description:'!'.repeat(4096),cancellation:'!'.repeat(4096)}))});
  const m=multiFixture(27,projected=>({status:'ready',phase:'offers-projection',hotel:large(projected),rewardSummary:hotel.rewards.summary})),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
  const kept=answer.result.hotels.length,dropped=27-kept;
- assert.equal(answer.result.status,'complete');assert.ok(kept>0&&kept<27);assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.slice(0,kept).map(row=>row.code));assert.equal(m.batches().length,27);
- assert.equal(answer.result.scanCoverage?.scannedHotels,27);assert.equal(answer.result.scanCoverage?.pricedHotels,kept);assert.equal(answer.result.scanCoverage?.failedHotels,dropped);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,0);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'result-budget',count:dropped}]);
+ assert.equal(answer.result.status,'partial');assert.ok(kept>0&&kept<27);assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.slice(0,kept).map(row=>row.code));assert.equal(m.batches().length,kept+1);
+ assert.equal(answer.result.scanCoverage?.scannedHotels,kept+1);assert.equal(answer.result.scanCoverage?.pricedHotels,kept);assert.equal(answer.result.scanCoverage?.failedHotels,1);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,dropped-1);assert.equal(answer.result.scanCoverage?.stopReason,'result-budget');assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'result-budget',count:1}]);
  assert.ok(new TextEncoder().encode(JSON.stringify(answer.result)).byteLength<=ihgPriceResponseLimit);assert.equal(accountReads(m.f),2);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
-});
-
-test('the 120-property result-budget search uses logarithmic whole-result measurements',()=>{
- let builds=0,measures=0;
- const fitted=fitIhgResultPrefix(120,kept=>{builds++;return {kept,payload:Array.from({length:kept},(_,index)=>'x'.repeat(999)+index)};},50000,value=>{measures++;return new TextEncoder().encode(JSON.stringify(value)).byteLength;});
- assert.equal(fitted.kept,49);assert.ok(builds<=9,`expected at most 9 aggregate builds, saw ${builds}`);assert.equal(measures,builds);
 });
 
 test('property-local unavailable, network and parse failures do not suppress later selected hotels',async()=>{

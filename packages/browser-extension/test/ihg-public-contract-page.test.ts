@@ -464,8 +464,8 @@ test('reward cancellation terms keep up to 8192 characters intact and are never 
  assert.equal(over.status,'unavailable');assert.ok(over.rewardSummary);assert.deepEqual(over.rewardSummary.reasons,['text']);assert.doesNotMatch(JSON.stringify(over),/x{100}/);
 });
 
-test('v27 page literals match the unchanged reward and raised aggregate budget constants',()=>{
- assert.match(offersSource,/4\s*\*\s*1024\s*\*\s*1024|4194304/);assert.match(offersSource,/96\s*\*\s*1024|98304/);assert.equal(ihgPriceResponseLimit,4*1024*1024);assert.equal(ihgPriceRewardLimit,96*1024);
+test('page literals retain the provider-response and reward budgets independently of the aggregate result budget',()=>{
+ assert.match(offersSource,/4\s*\*\s*1024\s*\*\s*1024|4194304/);assert.match(offersSource,/96\s*\*\s*1024|98304/);assert.equal(ihgPriceResponseLimit,256*1024);assert.equal(ihgPriceRewardLimit,96*1024);
 });
 
 

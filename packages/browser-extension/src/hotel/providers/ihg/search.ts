@@ -10,33 +10,10 @@ const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.string
 // Final navigation (5s), account proof (35s), stale-anchor confirmation (5s),
 // and a small framing margin must remain outside the sequential offers scan.
 const ihgFinalProofReserveMs = 50000;
-/**
- * Find the largest deterministic result prefix that fits the fixed wire budget.
- *
- * Each additional IHG hotel is a non-empty closed object, while the only shrinking
- * metadata is the decimal omission count. Result size is therefore monotonic. The
- * initial full-result check preserves the common one-serialization path; an
- * oversized result needs at most one empty-prefix check plus log2(count) probes.
- */
-export function fitIhgResultPrefix<T>(count: number, assemble: (kept: number) => T, limit: number, measure: (value: T) => number = serializedBytes): T {
-    let candidate = assemble(count);
-    if (measure(candidate) <= limit || count === 0)
-        return candidate;
-    let low = 1, high = count - 1, best = assemble(0);
-    if (measure(best) > limit)
-        return best;
-    while (low <= high) {
-        const middle = Math.floor((low + high) / 2);
-        candidate = assemble(middle);
-        if (measure(candidate) <= limit) {
-            best = candidate;
-            low = middle + 1;
-        }
-        else
-            high = middle - 1;
-    }
-    return best;
-}
+// Keep room for the fixed result envelope, coverage counters and transport wrapper.
+// Accepted hotels are accumulated in catalog order, so the retained prefix is
+// deterministic without a second pass over already-read provider results.
+const ihgResultMetadataReserve = 8192;
 // A fixed, provider-text-free explanation of the reward capture state.
 export function ihgRewardDetail(summary: IhgRewardSummary): string {
     if (summary.status === 'captured')
@@ -356,8 +333,14 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
                                 else lastFailurePhase = reportedPhase(page);
                                 failureCounts.set('site-changed', (failureCounts.get('site-changed') ?? 0) + 1);
                             }
-                            else if (page.status === 'ready')
+                            else if (page.status === 'ready') {
+                                if (serializedBytes({ hotels: [...priced, page.hotel!] }) > ihgPriceResponseLimit - ihgResultMetadataReserve) {
+                                    failureCounts.set('result-budget', (failureCounts.get('result-budget') ?? 0) + 1);
+                                    stopReason = 'result-budget';
+                                    break batches;
+                                }
                                 priced.push(page.hotel!);
+                            }
                             else {
                                 const reason = statusReason(page.status); failureCounts.set(reason, (failureCounts.get(reason) ?? 0) + 1); lastFailurePhase = page.phase;
                             }
@@ -370,10 +353,10 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
                     else {
                         await tabs.confirmIhgStaleAnchor();
                         const observedAt = Date.now(), requested = (payment: 'cash' | 'points' | 'cash_points') => request.query.payments.includes(payment);
-                        const assemble = (kept: number): IhgPriceResult => {
-                            const returned = priced.slice(0, kept), resultBudgetOmissions = priced.length - kept;
+                        const assemble = (): IhgPriceResult => {
+                            const returned = priced;
                             const failures = ihgAttemptFailureReasons.flatMap(reason => {
-                                const count = (failureCounts.get(reason) ?? 0) + (reason === 'result-budget' ? resultBudgetOmissions : 0);
+                                const count = failureCounts.get(reason) ?? 0;
                                 return count > 0 ? [{ reason, count }] : [];
                             });
                             const scanUnattemptedHotels = properties.length - attempted;
@@ -389,12 +372,7 @@ export async function performIhgPriceSearch(request: IhgPriceRequest, api: Hotel
                             const status: IhgPriceResult['status'] = terminalStatus ?? (properties.length === 0 ? 'complete' : returned.length && cashOnly && scanUnattemptedHotels === 0 && !stoppedAfterVerifiedPrefix ? 'complete' : 'partial');
                             return { kind: 'hotel-ihg-prices-v1', status, phase: terminalStatus ? terminalPhase : 'completed', proof: request.expected, query: request.query, observedAt, resolvedDestination, hotels: [...returned], maxDistanceKm: request.maxDistanceKm, scanCoverage, paymentCoverage, accountStage: null };
                         };
-                        // Keep whole hotels in deterministic catalog order. If their
-                        // aggregate cannot cross the fixed wire boundary, omit only the
-                        // deterministic tail and disclose each omission explicitly. A
-                        // bounded binary search avoids reserializing the whole shrinking
-                        // aggregate once per hotel at the 120-property ceiling.
-                        const completed = fitIhgResultPrefix(priced.length, assemble, ihgPriceResponseLimit);
+                        const completed = assemble();
                         if (JSON.stringify(initial.proof) !== JSON.stringify(request.expected))
                             result = emptyIhgPriceResult(request, 'identity-mismatch', 'initial-account');
                         else if (JSON.stringify(final.proof) !== JSON.stringify(request.expected))

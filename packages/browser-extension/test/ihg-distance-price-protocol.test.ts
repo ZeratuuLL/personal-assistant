@@ -13,14 +13,14 @@ const coverage=(pricedHotels:number,failedHotels:number,scanUnattemptedHotels=0,
 const payments={cash:{status:'available' as const,detail:null},points:{status:'not-requested' as const,detail:null},cash_points:{status:'not-requested' as const,detail:null}};
 const result=(hotels:IhgPricedHotel[],scanCoverage:IhgPriceScanCoverage)=>({kind:'hotel-ihg-prices-v1',status:'complete',phase:'completed',proof:expected,query:request.query,observedAt:1,resolvedDestination:'Synthetic City, Test Region',hotels,maxDistanceKm:25,scanCoverage,paymentCoverage:payments,accountStage:null});
 
-test('v30 request has no count ceiling and closes the distance bound',()=>{
- assert.equal(ihgPriceVersion,30);assert.equal(ihgMaxDistanceKm,160.9344);assert.equal(ihgPriceResponseLimit,4*1024*1024);assert.equal(ihgPriceCashLimit,192*1024);assert.equal(ihgPriceRewardLimit,96*1024);assert.equal(validIhgPriceRequest(request),true);
+test('v31 request has no count ceiling and closes the distance bound',()=>{
+ assert.equal(ihgPriceVersion,31);assert.equal(ihgMaxDistanceKm,160.9344);assert.equal(ihgPriceResponseLimit,256*1024);assert.equal(ihgPriceCashLimit,192*1024);assert.equal(ihgPriceRewardLimit,96*1024);assert.equal(validIhgPriceRequest(request),true);
  for(const maxDistanceKm of [Number.MIN_VALUE,ihgMaxDistanceKm])assert.equal(validIhgPriceRequest({...request,maxDistanceKm}),true);
  for(const bad of [{...request,scanLimit:1},{...request,maxDistanceKm:0},{...request,maxDistanceKm:-1},{...request,maxDistanceKm:Infinity},{...request,maxDistanceKm:ihgMaxDistanceKm+0.0001},(({maxDistanceKm:_,...rest})=>rest)(request),{...request,extra:true}])assert.equal(validIhgPriceRequest(bad),false,JSON.stringify(bad));
 });
 
-test('IHG operation and probe expose a scoped v30 aggregate frame allowance',()=>{
- const accepted=hotelOperations['ihg-prices'].accept(request);assert.ok(accepted);assert.equal(accepted.frameLimit,ihgPriceResponseLimit+4096);assert.equal(hotelFrameLimit,256*1024+8192);assert.equal(hotelPayloadLimit,accepted.frameLimit);assert.equal(hotelVersionProbes.ihgPrices.version,30);
+test('IHG operation and probe use the ordinary shared frame allowance',()=>{
+ const accepted=hotelOperations['ihg-prices'].accept(request);assert.ok(accepted);assert.equal(accepted.frameLimit,hotelFrameLimit);assert.equal(hotelFrameLimit,256*1024+8192);assert.equal(hotelPayloadLimit,hotelFrameLimit);assert.equal(hotelVersionProbes.ihgPrices.version,31);
 });
 
 test('result accepts every independently valid in-bound hotel and truthful catalog/scan coverage',()=>{

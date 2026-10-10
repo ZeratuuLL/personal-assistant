@@ -28,8 +28,10 @@ import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
 // spatial coverage; it is never described as a radius-complete catalog.
 // v30 makes an incomplete offers scan explicit and permits closed empty results
 // while retaining the radius-proof and terminal-resilience contracts.
-export const ihgPriceVersion = 30;
-export const ihgPriceResponseLimit = 4 * 1024 * 1024;
+// v31 uses the ordinary result budget. A hotel read that would exceed it is an
+// attempted result-budget failure; later selected hotels remain unattempted.
+export const ihgPriceVersion = 31;
+export const ihgPriceResponseLimit = 256 * 1024;
 export const ihgPriceCashLimit = 192 * 1024;
 export const ihgPriceRewardLimit = 96 * 1024;
 export const ihgMaxDistanceKm = 160.9344;
@@ -202,7 +204,7 @@ export interface IhgCatalogCoverage {
 }
 export const ihgAttemptFailureReasons = ['pricing-unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'timeout', 'cancelled', 'result-budget'] as const;
 export type IhgAttemptFailureReason = typeof ihgAttemptFailureReasons[number];
-export const ihgScanStopReasons = ['completed', 'time-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] as const;
+export const ihgScanStopReasons = ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] as const;
 export type IhgScanStopReason = typeof ihgScanStopReasons[number];
 export interface IhgPriceScanCoverage extends IhgCatalogCoverage {
     scannedHotels: number;
