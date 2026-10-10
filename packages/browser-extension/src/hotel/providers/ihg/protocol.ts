@@ -1,5 +1,6 @@
 import { validProof, type AccountProof } from '../../../account-protocol.js';
 import { hotelAccountStages, type HotelAccountStage } from '../../protocol.js';
+import { distanceBasis, distanceScanPolicies } from '../../distance-scan.js';
 // v15: a rejected destination-route injection has fixed phases, with at most one
 // read-only retry after a pinned same-href document replacement.
 // v16 identifies injection, re-pin and retry failures before each awaited step.
@@ -34,10 +35,10 @@ export const ihgPriceVersion = 31;
 export const ihgPriceResponseLimit = 256 * 1024;
 export const ihgPriceCashLimit = 192 * 1024;
 export const ihgPriceRewardLimit = 96 * 1024;
-export const ihgMaxDistanceKm = 160.9344;
+export const ihgMaxDistanceKm:number = distanceScanPolicies.ihg.maxDistanceKm;
 export const ihgDistanceAgreementToleranceKm = 0.2;
-export const ihgDistanceBasis = 'provider-straight-line-from-resolved-destination' as const;
-export const ihgCatalogExtents = ['requested-radius', 'provider-defined'] as const;
+export const ihgDistanceBasis = distanceBasis;
+export const ihgCatalogExtents = distanceScanPolicies.ihg.extents;
 export type IhgCatalogExtent = typeof ihgCatalogExtents[number];
 // The offers page reports one of these value-free phases. The `offers-projection-*` entries name the
 // first structural gate that rejected the selected hotel's response, never any response value.

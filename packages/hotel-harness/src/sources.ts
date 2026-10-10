@@ -1,5 +1,6 @@
 import { HotelError } from './errors.js';
 import type { PaymentKind } from './types.js';
+import { distanceScanPolicies } from '../../browser-extension/src/hotel/distance-scan.js';
 // Independent of adapters and browser/session code: safe for the sealed worker.
 export const hotelSourceCatalog = {
     ihg: { name: 'IHG Hotels & Resorts', label: 'IHG' },
@@ -23,5 +24,6 @@ export interface HotelCapabilities {
 export const hotelCapabilities: Record<HotelSource, HotelCapabilities> = {
     ihg: { payments: ['cash', 'points', 'cash_points'], currency: 'USD', distance: 'provider-straight-line-from-resolved-destination' },
     hilton: { payments: ['cash', 'points', 'cash_points'], currency: 'requested', distance: 'provider-straight-line-from-resolved-destination' },
-    marriott: { payments: ['cash', 'points'], currency: 'USD' }
+    marriott: { payments: ['cash', 'points'], currency: 'USD', distance: 'provider-straight-line-from-resolved-destination' }
 };
+export { distanceScanPolicies };

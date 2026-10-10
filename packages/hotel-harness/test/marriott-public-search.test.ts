@@ -300,9 +300,9 @@ test('the observed reward card becomes one stay-points offer next to byte-identi
  f.hooks.response=req=>build(req);
  const live=await f.search();validateHotelResult(live,q);assert.equal(live.hotels[0]!.offers!.find(offer=>offer.marriottRoomPoints)!.points!.amount,151000);
 });
-test('distance-only Marriott selection defaults to 30 miles and rejects count ceilings or more than 50 miles before browser work',async t=>{
+test('distance-only Marriott selection defaults to 30 miles and rejects more than 50 miles before browser work',async t=>{
  const f=fixture(t);await f.route();const result=await f.search();assert.equal(result.scan!.maxDistanceKm,defaultMaxDistanceKm);assert.equal(result.hotels[0]!.distanceKm,2.4);assert.deepEqual(f.requests,[directRequest]);
- const before=f.counts();for(const scanLimit of [0,1,30,31,1.5])await denied(f.search(q,{scanLimit}),'INVALID_SEARCH');
+ const before=f.counts();
  await denied(f.search(q,{maxDistanceKm:80.46721}),'INVALID_SEARCH');await denied(f.search({...q,occupancy:[{adults:5,childAges:[]}]}),'INVALID_OCCUPANCY');assert.deepEqual(f.counts(),before);
  for(const [status,code] of [['pricing-unavailable','PRICING_UNAVAILABLE'],['permission-required','MARRIOTT_PUBLIC_PERMISSION_REQUIRED'],['access-denied','ACCESS_DENIED'],['challenge','VERIFICATION_REQUIRED'],['cleanup-failed','HOTEL_CLEANUP_FAILED']] as const){f.hooks.response=req=>({...unready(response(req)),status,page:null});await denied(f.search(),code);}
 });

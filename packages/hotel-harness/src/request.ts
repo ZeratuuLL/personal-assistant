@@ -1,15 +1,15 @@
 import { HotelError } from './errors.js';
 
 import type { HotelSource } from './sources.js';
-import { validateHotelProfile as validate } from './sources.js';
+import { distanceScanPolicies,validateHotelProfile as validate } from './sources.js';
 import type { HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 
 
 
 export const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
-export const defaultIhgMaxDistanceKm=48.28032;
-export const defaultMarriottMaxDistanceKm=48.28032;
-export const marriottMaxDistanceKm=80.4672;
+export const defaultIhgMaxDistanceKm=distanceScanPolicies.ihg.defaultMaxDistanceKm;
+export const defaultMarriottMaxDistanceKm=distanceScanPolicies.marriott.defaultMaxDistanceKm;
+export const marriottMaxDistanceKm=distanceScanPolicies.marriott.maxDistanceKm;
 export function parseMaxDistance(value:string|undefined,unit:string|undefined):number|undefined {
  if((value===undefined)!==(unit===undefined)||unit!==undefined&&!['mi','km'].includes(unit))throw new HotelError('INVALID_SEARCH','max-distance');
  if(value===undefined)return undefined;
@@ -44,7 +44,7 @@ export function validateQuery(query:HotelQuery):void {
  if(!Array.isArray(query.payments)||!query.payments.length||query.payments.some(kind=>!paymentKinds.includes(kind))||new Set(query.payments).size!==query.payments.length)throw new HotelError('INVALID_PAYMENT');
 }
 export function validateCriteria(criteria:SearchCriteria):void {
- for(const [value,max] of [[criteria.scanLimit??10,30],[criteria.limit??3,10],[criteria.roomLimit??3,10]])if(!Number.isInteger(value)||value!<1||value!>max!)throw new HotelError('INVALID_SEARCH','limits');
+ for(const [value,max] of [[criteria.limit??3,10],[criteria.roomLimit??3,10]])if(!Number.isInteger(value)||value!<1||value!>max!)throw new HotelError('INVALID_SEARCH','limits');
  for(const bound of [criteria.budgets?.cash,criteria.budgets?.points])if(bound){
   if(bound.min===undefined&&bound.max===undefined||[bound.min,bound.max].some(value=>value!==undefined&&(!Number.isFinite(value)||value<0))||bound.min!==undefined&&bound.max!==undefined&&bound.min>bound.max)throw new HotelError('INVALID_BUDGET');
  }

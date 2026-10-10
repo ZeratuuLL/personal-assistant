@@ -7,6 +7,7 @@ import { aggregatePaymentCoverage, offerEligibility, validateOffer } from '../..
 import { validateOccupancy } from '../../request.js';
 import { loyaltyPrograms } from '../../sources.js';
 import type { Charge, FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, PaymentKind, SearchCriteria } from '../../types.js';
+import { distanceScanProjection } from '../../distance-scan.js';
 const strategies: HiltonNativePriceStrategy[] = ['cash-refundable', 'cash-nonrefundable', 'points', 'cash_points'];
 const fail = (step = 'hilton-native-offer'): never => { throw new HotelError('SITE_CHANGED', step); };
 const text = (value: unknown, max = 512): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
@@ -123,10 +124,9 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
     return { query, resolvedDestination: raw.resolvedDestination ?? undefined, capturedAt: new Date(raw.observedAt).toISOString(), hotels, cached,
         coverage: `Hilton catalog ${raw.catalogCount}; ${raw.matchingHotels} matched name/brand; ${raw.plannedHotels} within ${raw.maxDistanceKm} km; ${raw.distanceUnknownHotels} excluded because distance was unknown; ${attempted} attempted; ${priced} priced; ${noVerifiedPrice} returned no verified price; ${failed} failed; ${unattempted} unattempted; scan stopped for ${raw.stopReason}. Every observed matching property inside the boundary was selected. Provider straight-line distances were postfiltered from Hilton's provider-defined destination extent. The provider's 150-row catalog cap${raw.catalogTruncated ? ' was reached, so additional hotels may be omitted' : ' was not reached'}. Room choices are not exhaustive. Prices may change before booking.`,
         paymentCoverage,
-        scan: { candidateHotels: raw.catalogCount, scannedHotels: attempted, pricedHotels: priced, eligibleHotels: hotels.filter(h => h.offers?.some(o => o.eligibility === 'eligible')).length,
-            truncated: true, ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking',
-            catalogHotels: raw.catalogCount, matchingHotels: raw.matchingHotels, withinDistanceHotels: raw.plannedHotels, distanceUnknownHotels: raw.distanceUnknownHotels, selectedHotels: raw.plannedHotels, attemptedHotels: attempted, noVerifiedPriceHotels: noVerifiedPrice, failedHotels: failed, unattemptedHotels: unattempted, stopReason: raw.stopReason, maxDistanceKm: raw.maxDistanceKm, distanceBasis: raw.distanceBasis, distanceScope: 'hilton-only', distanceCatalogExtent: 'provider-defined',
-            budgetUnverifiedOffers: hotels.reduce((sum, h) => sum + (h.offers ?? []).filter(o => o.eligibility === 'budget-unverified').length, 0) } };
+        scan: distanceScanProjection('hilton',{ candidateHotels: raw.catalogCount, scannedHotels: attempted, pricedHotels: priced, eligibleHotels: hotels.filter(h => h.offers?.some(o => o.eligibility === 'eligible')).length,
+            ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking', budgetUnverifiedOffers: hotels.reduce((sum, h) => sum + (h.offers ?? []).filter(o => o.eligibility === 'budget-unverified').length, 0)},
+            {catalogHotels: raw.catalogCount, matchingHotels: raw.matchingHotels, withinDistanceHotels: raw.plannedHotels, distanceUnknownHotels: raw.distanceUnknownHotels, selectedHotels: raw.plannedHotels, attemptedHotels: attempted, noVerifiedPriceHotels: noVerifiedPrice, failedHotels: failed, unattemptedHotels: unattempted, stopReason: raw.stopReason, maxDistanceKm: raw.maxDistanceKm, distanceCatalogExtent: 'provider-defined'}) };
 }
 export function validateHiltonEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {
     if (evidence.scan.candidateHotels === null || evidence.scan.scannedHotels === null || 'captures' in evidence.scan && evidence.scan.captures !== undefined)

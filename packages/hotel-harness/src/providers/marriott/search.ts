@@ -93,7 +93,6 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
 export async function searchMarriottOrdinary(query: HotelQuery, criteria: SearchCriteria = {}, dependencies: NonNullable<Parameters<typeof withVerifiedMarriottAccount>[2]> = {}): Promise<HotelResult> {
     assertMarriottPublicQuery(query);
     validateCriteria(criteria);
-    if(criteria.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
     if((criteria.maxDistanceKm??defaultMarriottMaxDistanceKm)>marriottMaxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
     query = structuredClone(query);
     criteria = structuredClone(criteria);

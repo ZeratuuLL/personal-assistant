@@ -10,7 +10,7 @@ import { recoverHotel } from '../../recovery.js';
 import { validateCriteria,validateQuery } from '../../request.js';
 import { validatePriceEvidence } from '../../result.js';
 import { Sessions } from '../../session.js';
-import { hotelCapabilities } from '../../sources.js';
+import { distanceScanPolicies,hotelCapabilities } from '../../sources.js';
 import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
 import type { HotelProvider } from '../provider.js';
 import { hiltonAccount } from './account.js';
@@ -29,7 +29,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
  criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
  if(query.source!=='hilton')throw new HotelError('INVALID_SEARCH');
  assertHiltonQuerySupported(query);
- if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>160.9344)throw new HotelError('INVALID_SEARCH','max-distance');
+ if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>distanceScanPolicies.hilton.maxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
  const sessions=dependencies.sessions??new Sessions();
  if(!hasHotelConnection('hilton',query.profile,sessions))throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED');
  const controller=new AbortController(),interrupt=()=>controller.abort(),signal=criteria.signal??controller.signal;
@@ -41,7 +41,6 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   if(recovery&&JSON.stringify(bound)!==JSON.stringify(recovery.bound))throw new HotelError('PROFILE_MISMATCH');
   const {connection,binding}=bound;
   const {source,profile,...q}=query;
-  if(criteria.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
   const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v1',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
   const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([5,bindingIdentity,request])).digest('hex');// 4: room-type fallback; 5: cash cancellation fallback
   const file=path.join(directory,'.hotel-cache','hilton-native',key+'.json');

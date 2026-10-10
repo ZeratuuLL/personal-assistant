@@ -7,6 +7,7 @@ import { hotelProvider } from './providers/index.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
 import { hotelJSON,renderScanCoverage,searchHotels } from './search.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
+import { distanceScanPolicies } from './sources.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
@@ -21,7 +22,6 @@ export function comparisonPaymentPlan(source:HotelQuery['source'],requested:Paym
 export async function compareHotels(request:HotelComparisonRequest,options:{headed?:boolean;background?:boolean;refresh?:boolean}={},search:typeof searchHotels=searchHotels):Promise<HotelComparisonResult>{
  comparisonTargets(request.targets.map(target=>target.source),request.targets.map(target=>target.profile));
  validateCriteria(request.criteria??{});
- if(request.criteria?.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
  const plannedStays=expandStays(request.stays);
  const queries=plannedStays.flatMap(stay=>request.targets.map(target=>{const paymentPlan=comparisonPaymentPlan(target.source,request.payments);return {query:{...target,...stay,destination:request.destination,occupancy:structuredClone(request.occupancy),currency:request.currency,payments:paymentPlan.attempted.length?[...paymentPlan.attempted]:[...paymentPlan.requested]} as HotelQuery,paymentPlan};}));
  queries.forEach(entry=>validateQuery(entry.query));
@@ -46,7 +46,8 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
  }
  const paymentSummary=request.targets.map(target=>{const plan=comparisonPaymentPlan(target.source,request.payments);return `${target.source} attempted ${plan.attempted.join(', ')||'none'}${plan.unsupported.length?`; unsupported ${plan.unsupported.join(', ')}`:''}`;}).join('; ');
  const distanceProviders=request.targets.map(target=>target.source);
- const distanceScope=request.criteria?.maxDistanceKm!==undefined?` Distance boundary: ${request.criteria.maxDistanceKm} km applies independently to ${distanceProviders.join(', ')} provider-reported straight-line distance from each resolved destination.`:` ${distanceProviders.join(', ')} use a default 48.28032 km (30 mi) boundary against each provider's own reported straight-line distance.`;
+ const defaults=[...new Set(request.targets.map(target=>distanceScanPolicies[target.source].defaultMaxDistanceKm))];
+ const distanceScope=request.criteria?.maxDistanceKm!==undefined?` Distance boundary: ${request.criteria.maxDistanceKm} km applies independently to ${distanceProviders.join(', ')} provider-reported straight-line distance from each resolved destination.`:defaults.length===1?` ${distanceProviders.join(', ')} use a default ${defaults[0]} km (30 mi) boundary against each provider's own reported straight-line distance.`:` Default distance boundaries apply independently: ${request.targets.map(target=>`${target.source} ${distanceScanPolicies[target.source].defaultMaxDistanceKm} km`).join(', ')}.`;
  return {version:1,capturedAt:new Date().toISOString(),request,plannedStays,attemptedStays:[...attempted.values()],outcomes,coverage:`Planned ${plannedStays.length} exact stay(s) across ${request.targets.length} provider(s); attempted ${outcomes.filter(outcome=>outcome.status==='success'||outcome.status==='error').length} provider/stay operations. ${outcomes.filter(outcome=>outcome.status==='not-run').length} operations were not run after a terminal provider failure; no dates were sampled. Payment coverage: ${paymentSummary}. Prices cover only each provider's priced set; errors do not establish no availability. Points remain in their own loyalty program units.${distanceScope}`};
 }
 export function comparisonJSON(result:HotelComparisonResult){return {...result,outcomes:result.outcomes.map(outcome=>outcome.status==='success'?{...outcome,result:hotelJSON(outcome.result,result.request.criteria)}:outcome)};}

@@ -76,7 +76,7 @@ test('pure points retain unknown cash fees beside usable cash',()=>{
 });
 
 test('a points-only request projects reward offers without cash, and validation accepts payment-only IHG searches',()=>{
- const q:HotelQuery={...rewardQuery,payments:['points']};assert.doesNotThrow(()=>validateIhgOrdinarySearch(q,{}));assert.doesNotThrow(()=>validateIhgOrdinarySearch({...rewardQuery,payments:['cash_points']},{}));assert.throws(()=>validateIhgOrdinarySearch(q,{scanLimit:1}),error=>error instanceof HotelError&&error.step==='scan-limit-unsupported');
+ const q:HotelQuery={...rewardQuery,payments:['points']};assert.doesNotThrow(()=>validateIhgOrdinarySearch(q,{}));assert.doesNotThrow(()=>validateIhgOrdinarySearch({...rewardQuery,payments:['cash_points']},{}));
  const {native}=rewardResult(q,[{...observedOffer(),pointsCash:null}]);assert.equal(native.status,'partial');assert.equal(native.paymentCoverage.cash.status,'not-requested');
  const hotel=normalizeIhgHotel(q,native);
  assert.deepEqual((hotel.offers??[]).map(offer=>[offer.payment,offer.points?.amount]),[['points',41000]]);assert.equal(hotel.paymentCoverage?.cash.status,'not-requested');assert.equal(hotel.paymentCoverage?.points.status,'available');

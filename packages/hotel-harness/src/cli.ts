@@ -48,7 +48,7 @@ async function main(): Promise<void> {
     const payments=parsePayments(values.payments),currency=values.currency??'USD';
     const amount=(value:string|undefined):number|undefined=>{if(value===undefined)return;if(!/^\d+(?:\.\d+)?$/.test(value))throw new HotelError('INVALID_BUDGET');return Number(value);};
     const cashMin=amount(values['cash-min']),cashMax=amount(values['cash-max']),pointsMin=amount(values['points-min']),pointsMax=amount(values['points-max']);
-    const criteria:SearchCriteria={name:values.name,brand:values.brand,scanLimit:values['scan-limit']===undefined?undefined:boundedInteger(values['scan-limit'],1,30),maxDistanceKm,limit:boundedInteger(values.limit??'3',1,10),roomLimit:boundedInteger(values['room-limit']??'3',1,10),budgets:{
+    const criteria:SearchCriteria={name:values.name,brand:values.brand,maxDistanceKm,limit:boundedInteger(values.limit??'3',1,10),roomLimit:boundedInteger(values['room-limit']??'3',1,10),budgets:{
       cash:cashMin!==undefined||cashMax!==undefined?{min:cashMin,max:cashMax}:undefined,
       points:pointsMin!==undefined||pointsMax!==undefined?{program:values['points-program']??'',min:pointsMin,max:pointsMax}:undefined,
     }};

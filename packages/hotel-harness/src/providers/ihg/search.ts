@@ -23,7 +23,6 @@ export interface IhgOrdinaryDependencies {sessions?:Sessions;expectedContext?:Ih
 export function validateIhgOrdinarySearch(query:HotelQuery,criteria:SearchCriteria={}):void {
  validateQuery(query);validateCriteria(criteria);assertIhgQuerySupported(query);
  if(query.source!=='ihg'||query.destination.replace(/\s+/g,' ').trim()!==query.destination)throw new HotelError('INVALID_SEARCH','ihg-query');
- if(criteria.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
  if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>ihgMaxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
 }
 

@@ -4,6 +4,7 @@ import { HotelError } from '../../errors.js';
 import { aggregatePaymentCoverage, offerEligibility, rankHotels, validateOffer } from '../../offers.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelPriceEvidence, HotelQuery, PaymentCoverage, SearchCriteria } from '../../types.js';
 import { validateMixedOption, validateRewardPoints } from './quotes.js';
+import { distanceScanProjection } from '../../distance-scan.js';
 
 // Only selection state lives between native evidence and canonical offers. There
 // is no second price schema to serialize, validate, or translate back into offers.
@@ -172,9 +173,9 @@ export function projectIhgPriceResult(query: HotelQuery, result: IhgPriceResult,
         query, capturedAt: new Date(result.observedAt).toISOString(), resolvedDestination: result.resolvedDestination ?? undefined, hotels, cached: false,
         coverage,
         paymentCoverage,
-        scan: { candidateHotels: nativeScan.catalogHotels, scannedHotels: nativeScan.scannedHotels, pricedHotels: hotels.length, eligibleHotels: hotels.filter(value => value.offers.some(offer => offer.eligibility === 'eligible')).length, truncated: nativeScan.truncated || nativeScan.scanUnattemptedHotels > 0,
-            ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking', budgetUnverifiedOffers: hotels.reduce((sum, value) => sum + value.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0),
-            catalogHotels: nativeScan.catalogHotels, matchingHotels: nativeScan.matchingHotels, withinDistanceHotels: nativeScan.withinDistanceHotels, distanceUnknownHotels: nativeScan.distanceUnknownHotels, selectedHotels: nativeScan.selectedHotels, attemptedHotels: nativeScan.scannedHotels, noVerifiedPriceHotels, failedHotels: totalFailures, unattemptedHotels, stopReason: nativeScan.stopReason, maxDistanceKm: nativeScan.maxDistanceKm, distanceBasis: nativeScan.basis, distanceScope: 'ihg-only', distanceCatalogExtent: nativeScan.extent },
+        scan: distanceScanProjection('ihg',{ candidateHotels: nativeScan.catalogHotels, scannedHotels: nativeScan.scannedHotels, pricedHotels: hotels.length, eligibleHotels: hotels.filter(value => value.offers.some(offer => offer.eligibility === 'eligible')).length,
+            ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking', budgetUnverifiedOffers: hotels.reduce((sum, value) => sum + value.offers.filter(offer => offer.eligibility === 'budget-unverified').length, 0)},
+            {catalogHotels: nativeScan.catalogHotels, matchingHotels: nativeScan.matchingHotels, withinDistanceHotels: nativeScan.withinDistanceHotels, distanceUnknownHotels: nativeScan.distanceUnknownHotels, selectedHotels: nativeScan.selectedHotels, attemptedHotels: nativeScan.scannedHotels, noVerifiedPriceHotels, failedHotels: totalFailures, unattemptedHotels, stopReason: nativeScan.stopReason, maxDistanceKm: nativeScan.maxDistanceKm, distanceCatalogExtent: nativeScan.extent}),
     };
 }
 export function validateIhgEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {

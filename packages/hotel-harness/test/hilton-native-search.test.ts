@@ -47,6 +47,12 @@ function successful(request:HiltonPriceRequest,feesVerified=true):HiltonPriceRes
  assert.equal(priceResultMatchesRequest(result,request),true,'the synthetic successful host result must satisfy the actual protocol');
  return result;
 }
+test('Hilton protocol accepts known-distance matches outside the requested radius',()=>{
+ const request:HiltonPriceRequest={source:'hilton',profile:'synthetic',action:'search-prices-v1',expected:{salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:query.occupancy,currency:query.currency,payments:['cash']},maxDistanceKm:10,name:null,brand:null};
+ const result=successful(request);result.catalogCount=2;result.matchingHotels=2;
+ assert.equal(result.plannedHotels,1,'the other known-distance match is outside the radius');
+ assert.equal(priceResultMatchesRequest(result,request),true);
+});
 function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):HiltonPriceResult {
  const result:HiltonPriceResult={kind:'hotel-prices-v1',status,phase:status==='cleanup-failed'?'cleanup':status==='signed-out'?'initial-account':'pricing',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:null,
   hotels:[],catalogCount:0,matchingHotels:0,distanceUnknownHotels:0,plannedHotels:0,catalogTruncated:false,maxDistanceKm:request.maxDistanceKm,distanceBasis:'provider-straight-line-from-resolved-destination',stopReason:'completed',requestCount:0,bounded:true,nativeFailure:null,accountStage:null};

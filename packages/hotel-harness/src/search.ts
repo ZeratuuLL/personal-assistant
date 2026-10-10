@@ -6,6 +6,7 @@ import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine, renderOffers } from './offers.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
+import { distanceScanSummary,isDistanceScanCoverage } from './distance-scan.js';
 export { validateQuery } from './request.js';
 export type { HotelOption, HotelQuery, HotelResult } from './types.js';
 export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
@@ -20,12 +21,7 @@ export function filterHotels(result: HotelResult, filters: {
     return hotelDisplayOrder(result, filters);
 }
 export function renderScanCoverage(scan:ScanCoverage):string {
-    if(scan.catalogHotels===undefined)return `${scan.candidateHotels??'unknown'} candidates / ${scan.scannedHotels??'unknown'} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`;
-    const provider=scan.distanceScope==='marriott-only'?'Marriott':scan.distanceScope==='hilton-only'?'Hilton':'IHG';
-    const extent=scan.distanceCatalogExtent==='requested-radius'?'Catalog request used the requested radius.':scan.distanceCatalogExtent==='provider-pagination'?'Provider Distance order and contiguous pagination were validated; scanning stopped only after the boundary was crossed on a complete page or terminal pagination was proven.':'Provider supplied an opaque destination extent; returned rows were postfiltered, but other in-boundary properties may be omitted.';
-    const cap=scan.distanceScope==='ihg-only'?120:scan.distanceScope==='hilton-only'?150:null;
-    const capText=cap===null?'':` Provider ${cap}-row catalog cap${scan.catalogHotels===cap?' reached; additional hotels may be omitted':' not reached'}.`;
-    return `Catalog ${scan.catalogHotels}; matching ${scan.matchingHotels}; within boundary ${scan.withinDistanceHotels}; distance unknown ${scan.distanceUnknownHotels}; selected ${scan.selectedHotels}; attempted ${scan.attemptedHotels}; priced ${scan.pricedHotels}; no verified price ${scan.noVerifiedPriceHotels}; failed ${scan.failedHotels}; unattempted ${scan.unattemptedHotels}; scan stop ${scan.stopReason}. Boundary ${scan.maxDistanceKm} km; provider straight-line distance from resolved destination; ${provider} only. Every observed matching property inside the boundary was selected. ${extent}${capText}`;
+    return isDistanceScanCoverage(scan)?distanceScanSummary(scan):`${scan.candidateHotels??'unknown'} candidates / ${scan.scannedHotels??'unknown'} scanned / ${scan.pricedHotels} priced${scan.truncated?' / scan truncated':''}`;
 }
 // Apply display limits without mutating the complete result or its cache.
 export function hotelJSON(result: HotelResult, filters: {
@@ -82,7 +78,6 @@ export async function searchHotels(query: HotelQuery, options: SearchCriteria & 
         refuseManagedHotelBrowser('hotel-search');
     validateQuery(query);
     validateCriteria(options);
-    if(options.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
     const provider = hotelProvider(query.source);
     provider.assertQuerySupported(query);
     const { signal, headed, background, refresh, ...criteria } = options;
