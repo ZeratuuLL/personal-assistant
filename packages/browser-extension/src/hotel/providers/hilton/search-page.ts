@@ -512,11 +512,11 @@ export async function hiltonNativePrices(input: HiltonNativePriceInput): Promise
             const currencyMissing = shop.currencyCode === undefined || shop.currencyCode === null;
             if (!currencyMissing && shop.currencyCode !== input.currency)
                 return fail('query-unverified', 'currency-mismatch');
-            // getShopAvail has been observed omitting currencyCode while still returning
-            // room candidates. Such candidates may be used only to reach a later
-            // getRoomRates/payment response that independently echoes the requested
-            // currency. An empty or unusable list cannot become an availability claim.
-            if (currencyMissing && (!deferMissingCurrency || !Array.isArray(shop.roomTypes) || shop.roomTypes.length === 0))
+            // getShopAvail may omit currencyCode. An exact empty room list contains no
+            // monetary value and can close as unavailable; nonempty candidates may be
+            // used only to reach a later getRoomRates/payment response that independently
+            // echoes the requested currency. Missing or malformed roomTypes proves neither.
+            if (currencyMissing && (!deferMissingCurrency || !Array.isArray(shop.roomTypes)))
                 return fail('query-unverified', 'currency-missing');
             if (shop.roomTypes === undefined || shop.roomTypes === null)
                 return fail('query-unverified', 'room-types-missing');
