@@ -217,7 +217,7 @@ test('generated worker manifest is accepted by the client and stale contracts fa
  const built=spawnSync(process.execPath,['packages/credential-worker/build.mjs'],{encoding:'utf8',timeout:60000});
  assert.equal(built.error,undefined);assert.equal(built.status,0,built.stderr);
  const manifest=JSON.parse(fs.readFileSync(path.resolve('dist/credential-worker/manifest.json'),'utf8'));
- assert.deepEqual(manifest,{sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol:18,hotelHiltonRecovery:'ordinary-extension-v14',hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:'ihg-account-15',hotelMarriottRecovery:'ordinary-extension-v6',accessorProtocol:{minimum:3,maximum:3}});
+ assert.deepEqual(manifest,{sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol:19,hotelHiltonRecovery:'ordinary-extension-v14',hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:'ihg-account-15',hotelMarriottRecovery:'ordinary-extension-v6',accessorProtocol:{minimum:3,maximum:3}});
  const fake=fixture(t,Array.from({length:3},()=>({output:'authenticated\n',exit:0})));
  const result=await fake.run(invokeScript(`
 import assert from 'node:assert/strict';
