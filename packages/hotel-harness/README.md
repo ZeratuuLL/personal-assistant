@@ -89,10 +89,15 @@ not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
 The flight manifest and protocol are independent. Building produces checkout-local
 artifacts. `hotel browser setup --source hilton --profile NAME` builds and updates
-the installed Hotels folder, preserving its connection and extension ID. Chrome
-Reload (or Retry after a load error) activates those files; account verification
-is a separate operation. IHG and Marriott setup only configure routes to that
-installation, so they do not update its files or loaded code.
+the installed Hotels folder, preserving its connection and extension ID. For an
+existing enabled installation, `hotel browser activate --source hilton --profile
+NAME` opens a fixed extension-owned update page that validates the public extension
+ID and target disk-manifest version before reloading itself. It accepts no URL,
+token or configuration input and closes only its own tab when already current.
+Chrome Extensions Reload remains a fallback when the update page cannot run; Retry
+is still required for a load error. Account verification is a separate operation.
+IHG and Marriott setup only configure routes to that installation, so they do not
+update its files or loaded code.
 
 Price failures retain stage/reason and bounded evidence. Hilton availability-shape
 and IHG offers-projection rejections name the first structural defect (missing,

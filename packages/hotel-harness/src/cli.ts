@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import { openHotelBrowser } from './browser-connection.js';
+import { activateHotelBrowser,openHotelBrowser } from './browser-connection.js';
 import { compareHotels,comparisonJSON,renderComparison } from './comparison.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   if (values.help || !positionals.length) {
-    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup --source SOURCE --profile NAME [--transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth attach|setup|login|check|reauthorize|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Session first, then one saved-credential recovery attempt, then human login. Unknown password outcomes remain terminal.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
+    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup|activate --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth attach|setup|login|check|reauthorize|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Session first, then one saved-credential recovery attempt, then human login. Unknown password outcomes remain terminal.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
     return;
   }
   if((values['transport-source']!==undefined||values['transport-profile']!==undefined)&&positionals.join(' ')!=='browser setup')throw new HotelError('INVALID_INPUT');
@@ -74,6 +74,10 @@ async function main(): Promise<void> {
   if(values['browser-directory']!==undefined && command!=='browser setup')throw new HotelError('INVALID_INPUT');
   if(command==='browser setup'){
     console.log(await hotelProvider(source).account.setupConnection(values.profile,{sessions,browserDirectory:values['browser-directory'],transportSource:values['transport-source'],transportProfile:values['transport-profile']}));return;
+  }
+  if(command==='browser activate'){
+    const url=await activateHotelBrowser(source,values.profile,sessions);
+    console.log(`Opened the Hotels self-update page: ${url}\nThe page activates only that installed disk version and closes only its own tab when already current. The next hotel command verifies the extension handshake.`);return;
   }
   if(command==='browser open'){
     const url=await openHotelBrowser(source,values.profile,sessions);

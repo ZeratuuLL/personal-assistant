@@ -6,7 +6,7 @@ import test,{ type TestContext } from 'node:test';
 import { createHotelHost,HotelHostError,type HotelHost } from '../../browser-extension/src/hotel/host.js';
 import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
 import { readDeviceConnection,type Connection } from '../../browser-extension/src/install.js';
-import { hasHotelConnection,hotelConnectionRoot,openHotelBrowser,readHotelBrowserBinding,setupHotelBrowser } from '../src/browser-connection.js';
+import { activateHotelBrowser,hasHotelConnection,hotelConnectionRoot,openHotelBrowser,readHotelActivationURL,readHotelBrowserBinding,setupHotelBrowser } from '../src/browser-connection.js';
 import { HotelError } from '../src/errors.js';
 import { hasHiltonRecoverySuppression,readHotelBrowserSettings,suppressHiltonRecovery } from '../src/browser-connection.js';
 import { connectHotelBrowser } from '../src/providers/hilton/account.js';
@@ -34,6 +34,7 @@ function fixture(t: TestContext) {
   'sites.html':'<script src="sites.js"></script>','sites.js':'// synthetic sites',
   'bridge-wakeup.html':'<script src="bridge-wakeup.js"></script>',
   'bridge-wakeup.js':'// synthetic wakeup page','bridge-wakeup-worker.js':'// synthetic wakeup worker',
+  'reload.html':'<script src="reload.js"></script>','reload.js':'// synthetic safe reload page',
  })) fs.writeFileSync(path.join(bundle, name), contents, {mode: 0o600});
  return {root, sessions, directory, bridge, bundle, bindingFile: path.join(bridge, 'account.json'), settingsFile: path.join(bridge, 'hotel.json'),
   setup: (browserDirectory?: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory: bundle, ...(browserDirectory !== undefined ? {browserDirectory} : {})})};
@@ -102,7 +103,7 @@ test('setup creates one private connection, reuses its identity and updates only
  t.mock.restoreAll();
  assert.equal(instructionWrites,1,'hotel instructions are published once');
  assert.equal(fs.readFileSync(first.instructions,'utf8'),first.instructionsText);
- assert.deepEqual(fs.readdirSync(first.extension).sort(),['bridge-wakeup-worker.js','bridge-wakeup.html','bridge-wakeup.js','config.js','connect.html','connect.js','manifest.json','sites.html','sites.js','worker.js'].sort());
+ assert.deepEqual(fs.readdirSync(first.extension).sort(),['bridge-wakeup-worker.js','bridge-wakeup.html','bridge-wakeup.js','config.js','connect.html','connect.js','manifest.json','reload.html','reload.js','sites.html','sites.js','worker.js'].sort());
  const original = readDeviceConnection(f.bridge);
  for(const name of ['bridge-wakeup.html','bridge-wakeup.js','bridge-wakeup-worker.js']) {
   assert.equal(fs.readFileSync(path.join(first.extension,name),'utf8'),fs.readFileSync(path.join(f.bundle,name),'utf8'));
@@ -120,11 +121,15 @@ test('setup creates one private connection, reuses its identity and updates only
  }
  assert.equal(readJSON(path.join(first.extension, 'manifest.json')).name, 'Personal Assistant — Hotels');
  assert.match(first.instructionsText, /Install Personal Assistant — Hotels/);
- assert.match(first.instructionsText, /click Retry.*otherwise click Reload/);
+ assert.match(first.instructionsText, /browser activate --source hilton --profile personal/);
+ assert.match(first.instructionsText, /If Chrome reports a load error, click Retry.*click Reload/);
  assert.match(first.instructionsText, /Do not Remove it/);
  assert.match(first.instructionsText, /auth attach --source hilton --profile personal/);
  assert.match(first.instructionsText, /www\.hilton\.com/);
+ assert.equal(first.activationURL,`chrome-extension://${original.extensionId}/reload.html?version=0.0.1`);
+ assert.match(first.instructionsText,new RegExp(first.activationURL.replace(/[.?]/g,'\\$&')));
  assert.equal(JSON.stringify(first).includes(original.token), false);
+ assert.equal(first.activationURL.includes(original.token),false);
  const again = await f.setup();
  assert.equal(again.created, false);
  assert.equal(again.changed, false);
@@ -220,6 +225,19 @@ test('browser open uses fixed provider account routes without reading sessions',
  await denied(openHotelBrowser(source, '../invalid', forbidden), 'INVALID_INPUT');
  await denied(openHotelBrowser(source,profile,forbidden,async()=>{throw new Error('synthetic launch failure');}),'BROWSER_ERROR');
  assert.equal(fs.existsSync(f.bridge), false);
+});
+
+test('browser activation opens only the installed Hotels self-update URL without exposing private connection state', testOptions, async t => {
+ const f=await initialized(t),connection=readDeviceConnection(f.bridge);
+ const expected=`chrome-extension://${connection.extensionId}/reload.html?version=0.0.1`;
+ assert.equal(readHotelActivationURL(source,profile,f.sessions),expected);
+ const opened:string[]=[];
+ assert.equal(await activateHotelBrowser(source,profile,f.sessions,async url=>{opened.push(url);}),expected);
+ assert.deepEqual(opened,[expected]);
+ assert.equal(expected.includes(connection.token),false);
+ await denied(activateHotelBrowser('ihg',profile,f.sessions,async()=>{assert.fail('unsupported source must not open Chrome');}),'HOTEL_BROWSER_UNSUPPORTED');
+ fs.writeFileSync(path.join(f.installed.extension,'manifest.json'),JSON.stringify({manifest_version:3,name:'Personal Assistant — Hotels',version:'0.0.2',key:'wrong'}),{mode:0o600});
+ await denied(activateHotelBrowser(source,profile,f.sessions,async()=>{assert.fail('changed installation identity must not open Chrome');}),'HOTEL_BROWSER_STATE_INVALID');
 });
 
 test('hotel source and profile are explicit before any setup or host dispatch', testOptions, async t => {

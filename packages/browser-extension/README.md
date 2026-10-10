@@ -107,13 +107,14 @@ retry. The local host permits 75 seconds after connection for this operation.
 
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
-reports whether extension code changed and Chrome Reload is required. Ordinary
-repeated commands need no Reload. Flights setup includes its own update page:
-open `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION` using
-the installed extension ID and the version in its updated disk manifest. The page
-reloads only when the requested disk version matches and closes only its own tab;
-an already-current version closes the page without restarting the worker. This
-page belongs to Flights, not Hotels. If it cannot activate the update, reload the
+reports whether extension code changed. Ordinary repeated commands need no Reload.
+The Flights and Hotels packages each include their own update page:
+`chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
+installation's public extension ID and the version in its updated disk manifest.
+The page reloads only when the requested disk version matches and closes only its
+own tab; an already-current version closes the page without restarting the worker.
+Hotel setup prints the exact page and `hotel browser activate` opens it without
+accepting a caller-supplied URL. If the page cannot activate the update, reload the
 matching extension in `chrome://extensions`. The next connection verifies its
 capability handshake. Do not delete connection state to repair an error or create
 a different profile silently.

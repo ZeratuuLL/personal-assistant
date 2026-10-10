@@ -123,17 +123,24 @@ in chat or pass them as shell arguments.
 - `HOTEL_BROWSER_SETUP_REQUIRED`: run
   `npm run hotel -- browser setup --source hilton --profile NAME`. It returns an
   extension folder; the user enables Developer mode in Chrome Extensions, chooses
-  Load unpacked, selects that folder and grants site access.
+  Load unpacked, selects that folder and grants site access. First installation
+  needs that one-time Chrome action. For later code updates, setup prints the exact
+  extension-owned update page and the agent runs
+  `npm run hotel -- browser activate --source hilton --profile NAME`; the command
+  accepts no caller-supplied URL and exposes only the public extension ID/version.
 - `IHG_ORDINARY_ROUTE_REQUIRED` or `MARRIOTT_PUBLIC_ROUTE_REQUIRED`: select the
   existing installation once with
   `npm run hotel -- browser setup --source SOURCE --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE`.
   This records a route to the Chrome installation, not the Hilton account. It
   neither updates the extension nor verifies the selected provider account.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
-  the extension. `HOTEL_BROWSER_UPDATE_REQUIRED`: run Hilton `browser setup`
-  for the installed transport profile to update its files, then click Reload on
-  the existing Hotels extension in Chrome (Retry if it has a load error). Keep
-  its installation identity; do not Remove it.
+  the extension. For an enabled installation, run Hilton `browser activate` first;
+  use Chrome Extensions Retry only for a load error. `HOTEL_BROWSER_UPDATE_REQUIRED`:
+  run Hilton `browser setup` for the installed transport profile to update its
+  files, then run Hilton `browser activate` with the same profile. The fixed page
+  reloads only when its disk version matches and closes only its own tab when the
+  version is already current. Use Chrome Extensions Reload only if that page cannot
+  activate the update. Keep its installation identity; do not Remove it.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
 - `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
