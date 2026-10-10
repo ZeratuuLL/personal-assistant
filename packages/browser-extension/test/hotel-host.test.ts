@@ -143,8 +143,8 @@ test('invalid tokens and malformed hello messages cannot authenticate or consume
  await waiting.promise;
 });
 
-test('unsupported version, capabilities and extra hello fields require an extension update', testOptions, async t => {
- for (const changes of [{version: hotelProtocolVersion + 1}, {version:3,capabilities:['hotel-account-v2','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
+test('stale and newer versions, unsupported capabilities and extra hello fields require an extension update', testOptions, async t => {
+ for (const changes of [{version: hotelProtocolVersion - 1}, {version: hotelProtocolVersion + 1}, {version:3,capabilities:['hotel-account-v2','hotel-hilton-search-observation-v1']}, {capabilities: []}, {capabilities: [...hotelCapabilities, 'flight-search']}, {profile: 'untrusted'}]) {
   await t.test(JSON.stringify(changes), async child => {
    const {host, open, connect} = await fixture(child);
    const waiting = rejected(host.wait(signal(), 2000), 'update-required');
@@ -160,7 +160,7 @@ test('unsupported version, capabilities and extra hello fields require an extens
 });
 
 test('token-authenticated duplicate peers cancel cleanup and leave the host unusable', testOptions, async t => {
- for(const changes of [{}, {version:hotelProtocolVersion+1}, {capabilities:[]}])await t.test(JSON.stringify(changes),async child=>{
+ for(const changes of [{}, {version:hotelProtocolVersion-1}, {version:hotelProtocolVersion+1}, {capabilities:[]}])await t.test(JSON.stringify(changes),async child=>{
   const {host,open,connect}=await fixture(child);
   const client=await connect(),operation=await command(host,client),answer=observed(operation.answer);
   const cancellation=message(client),duplicate=await open();
