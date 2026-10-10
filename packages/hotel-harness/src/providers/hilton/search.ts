@@ -10,9 +10,9 @@ import { recoverHotel } from '../../recovery.js';
 import { validateCriteria,validateQuery } from '../../request.js';
 import { validatePriceEvidence } from '../../result.js';
 import { Sessions } from '../../session.js';
-import { distanceScanPolicies,hotelCapabilities } from '../../sources.js';
+import { distanceScanPolicies } from '../../sources.js';
 import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
-import type { HotelProvider } from '../provider.js';
+import type { HotelProviderAdapter } from '../provider.js';
 import { hiltonAccount } from './account.js';
 import { hiltonResult,validateHiltonEvidence } from './normalize.js';
 import { assertHotelSessionContext,hiltonCredentialRecoveryUnsupported,hotelSessionPreflight,runHiltonManualSession } from './session.js';
@@ -112,8 +112,7 @@ export function assertHiltonQuerySupported(query:HotelQuery):void {
  if(query.source!=='hilton')throw new HotelError('INVALID_SEARCH');
  if(query.occupancy.length!==1||query.occupancy.some(room=>room.adults<1||room.adults>3||room.childAges.length))throw new HotelError('OCCUPANCY_UNSUPPORTED');
 }
-export const hiltonProvider:HotelProvider={
- source:'hilton',label:'Hilton',capabilities:hotelCapabilities.hilton,
+export const hiltonProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertHiltonQuerySupported,
  search:(query,criteria,context)=>searchHiltonOrdinary(query,{...criteria,signal:context.signal,refresh:context.refresh}),
  validateEvidence: validateHiltonEvidence,

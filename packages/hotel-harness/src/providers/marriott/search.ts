@@ -1,4 +1,3 @@
-import { hotelCapabilities } from '../../sources.js';
 import { createHotelHost,HotelHostError,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
 import { marriottPublicPricesMatch,marriottPublicStaticShell,type MarriottPublicPriceRequest,type MarriottPublicPriceResult } from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import { hotelBrowserError } from '../../browser-connection.js';
@@ -6,7 +5,7 @@ import { HotelError } from '../../errors.js';
 import { validateCriteria } from '../../request.js';
 import { defaultMarriottMaxDistanceKm,marriottMaxDistanceKm } from '../../request.js';
 import type { HotelPriceEvidence,HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
-import type { HotelProvider } from '../provider.js';
+import type { HotelProviderAdapter } from '../provider.js';
 import { marriottAccount,withVerifiedMarriottAccount } from './account.js';
 import { attestHotelResult,validateMarriottEvidence } from './evidence.js';
 import { assertMarriottPublicQuery,normalizeMarriottPublicPrices } from './normalize.js';
@@ -107,8 +106,7 @@ export async function searchMarriottOrdinary(query: HotelQuery, criteria: Search
     }
 }
 
-export const marriottProvider:HotelProvider={
- source:'marriott',label:'Marriott',capabilities:hotelCapabilities.marriott,
+export const marriottProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertMarriottPublicQuery,
  search(query,criteria,context){
   return searchMarriottOrdinary(query,criteria,{signal:context.signal});

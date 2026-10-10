@@ -30,3 +30,4 @@ export interface HotelProvider {
         reauthorize(profile: string, sessions?: Sessions): Promise<boolean>;
     };
 }
+export type HotelProviderAdapter = Omit<HotelProvider, 'source' | 'label' | 'capabilities'>;

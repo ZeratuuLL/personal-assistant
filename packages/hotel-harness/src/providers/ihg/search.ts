@@ -5,9 +5,8 @@ import { HotelError } from '../../errors.js';
 import { defaultIhgMaxDistanceKm,validateCriteria,validateQuery } from '../../request.js';
 import { validatePriceEvidence } from '../../result.js';
 import { Sessions } from '../../session.js';
-import { hotelCapabilities } from '../../sources.js';
 import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
-import type { HotelProvider } from '../provider.js';
+import type { HotelProviderAdapter } from '../provider.js';
 import { assertIhgOrdinaryContext,ihgAccount,withIhgRecovery} from './account.js';
 import {readBoundIhgOrdinaryConnection,readIhgOrdinaryRoute,type IhgOrdinaryContext } from './state.js';
 import { IhgRetrievalError } from './errors.js';
@@ -52,8 +51,7 @@ export function assertIhgQuerySupported(query:HotelQuery):void {
  if(query.occupancy.length!==1||query.occupancy.some(room=>room.adults<1||room.adults>3||room.childAges.length))throw new HotelError('OCCUPANCY_UNSUPPORTED');
  if(query.currency!=='USD')throw new HotelError('CURRENCY_UNSUPPORTED','ihg-currency-selection-unverified');
 }
-export const ihgProvider:HotelProvider={
- source:'ihg',label:'IHG',capabilities:hotelCapabilities.ihg,
+export const ihgProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertIhgQuerySupported,
  async search(query,criteria,context){
   validateIhgOrdinarySearch(query,criteria);
