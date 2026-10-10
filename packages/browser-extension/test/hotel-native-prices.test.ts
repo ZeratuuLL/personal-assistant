@@ -468,13 +468,15 @@ test('availability gates keep their order when several defects coexist',async()=
   assert.equal(result.reason,expected);
  }
 });
-test('an empty roomTypes array stays verified unavailable but a null currency does not',async()=>{
+test('an exact empty availability list is unavailable even when its unused currency is omitted',async()=>{
  const empty=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')body.data.hotel.shopAvail.roomTypes=[];}});
  assert.equal(empty.result.status,'unavailable');assert.equal(empty.result.phase,'completed');assert.equal(empty.result.reason,undefined);assert.ok(empty.result.coverage.every(c=>c.status==='unavailable'));
  for(const currencyCode of [null,undefined]){
-  const {result}=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){body.data.hotel.shopAvail.roomTypes=[];if(currencyCode===undefined)delete body.data.hotel.shopAvail.currencyCode;else body.data.hotel.shopAvail.currencyCode=currencyCode;}}});
-  assert.equal(result.status,'query-unverified');assert.equal(result.phase,'shop-availability');assert.equal(result.reason,'currency-missing');assert.ok(result.coverage.every(c=>c.status!=='unavailable'));
+  const {result,requests}=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){body.data.hotel.shopAvail.roomTypes=[];if(currencyCode===undefined)delete body.data.hotel.shopAvail.currencyCode;else body.data.hotel.shopAvail.currencyCode=currencyCode;}}});
+  assert.equal(result.status,'unavailable');assert.equal(result.phase,'completed');assert.equal(result.reason,undefined);assert.ok(result.coverage.every(c=>c.status==='unavailable'));assert.equal(requests.length,2);
  }
+ const mismatch=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){body.data.hotel.shopAvail.currencyCode='EUR';body.data.hotel.shopAvail.roomTypes=[];}}});
+ assert.equal(mismatch.result.status,'query-unverified');assert.equal(mismatch.result.phase,'shop-availability');assert.equal(mismatch.result.reason,'currency-mismatch');assert.equal(mismatch.requests.length,1);
 });
 test('availability may defer an omitted currency only until a later correlated currency proof',async()=>{
  const quoted=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')delete body.data.hotel.shopAvail.currencyCode;}});
@@ -482,6 +484,10 @@ test('availability may defer an omitted currency only until a later correlated c
  assert.ok(quoted.result.quotes.every(quote=>quote.cash.currency==='USD'));
  const unusable=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){delete body.data.hotel.shopAvail.currencyCode;body.data.hotel.shopAvail.roomTypes=[{...room,roomOccupancy:0}];}}});
  assert.equal(unusable.result.status,'query-unverified');assert.equal(unusable.result.phase,'shop-availability');assert.equal(unusable.result.reason,'currency-missing');assert.equal(unusable.requests.length,1);
+ for(const roomTypes of [undefined,null,{},privateValue]){
+  const malformed=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail'){delete body.data.hotel.shopAvail.currencyCode;if(roomTypes===undefined)delete body.data.hotel.shopAvail.roomTypes;else body.data.hotel.shopAvail.roomTypes=roomTypes;}}});
+  assert.equal(malformed.result.status,'query-unverified');assert.equal(malformed.result.reason,'currency-missing');assert.equal(malformed.requests.length,1);
+ }
  const mismatched=await invoke({input:cashInput,mutate(body,r){if(original(r)==='getShopAvail')delete body.data.hotel.shopAvail.currencyCode;if(original(r)==='getShopPaymentOptions')body.data.hotel.shopPaymentOptions.totals.currencyCode='EUR';}});
  assert.equal(mismatched.result.status,'partial');assert.equal(mismatched.result.quotes.length,0);assert.ok(mismatched.result.coverage.every(entry=>entry.status==='unverified'&&entry.validationReason==='currency'));
 });

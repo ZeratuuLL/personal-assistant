@@ -193,6 +193,13 @@ test('normalization diagnostics preserve later property scans and final account 
  assert.ok(result.hotels.every(h=>h.prices.quotes.length===1&&h.prices.coverage[1]!.validationReason==='cancellation'));
  assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,3);assert.equal(f.navigation.length,6);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);assert.deepEqual(f.removed,[2]);
 });
+test('an unavailable first property does not abort pricing of later properties',async()=>{
+ const f=fixture({catalogCount:2,nativeMutate(result,index){if(index===1){result.status='unavailable';result.quotes=[];for(const entry of result.coverage)entry.status='unavailable';}}});
+ const req={...request,scanLimit:2},{result,cleanupComplete}=await performHiltonPriceSearch(req,f.api,new AbortController().signal);
+ assert.equal(result.status,'partial');assert.equal(result.phase,'completed');assert.equal(result.hotels.length,2);assert.equal(result.hotels[0]!.prices.status,'unavailable');assert.equal(result.hotels[1]!.prices.status,'partial');
+ assert.equal(result.hotels[1]!.prices.quotes.length,1);assert.equal(result.plannedHotels,2);assert.equal(priceResultMatchesRequest(result,req),true);
+ assert.equal(f.navigation.filter(u=>u.includes('/book/')).length,2);assert.equal(f.navigation.at(-1),f.navigation[0]);assert.equal(cleanupComplete,true);
+});
 test('normalization diagnostics never bypass final account and cleanup failures',async()=>{
  for(const [options,status] of [[{final:'9999999999'},'identity-mismatch'],[{cleanupFails:true},'cleanup-failed']] as const){
   const f=fixture({...options,catalogCount:2,nativeMutate(result){result.coverage[1].validationReason='cancellation';}}),{result}=await performHiltonPriceSearch({...request,scanLimit:2},f.api,new AbortController().signal);
