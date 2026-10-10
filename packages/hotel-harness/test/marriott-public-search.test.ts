@@ -42,13 +42,17 @@ function proofFailure(out:MarriottPublicPriceResult,status:'query-unverified'|'p
  const parsed=status==='pricing-unavailable';
  return {...out,...(out.rates?{rates:{status:'unverified' as const,reason:'cash-not-ready' as const,landing:null}}:{}),...(out.roomPoints?{roomPoints:{status:'unverified' as const,reason:'cash-not-ready' as const}}:{}),status,diagnostic:{stage:'price-read',selection:null,directSettling:null,priceRead:null},page:{...out.page!,status,destinationProof:parsed?'verified':'missing',ratesParsed:parsed,readiness:{destination:parsed?'visible':'absent',destinationHint:parsed,rateHint:false,wait:'expired',waitMs:30000,passes:2,window:'ordinary'},properties:[],failures:parsed?[{reason:'name-ambiguous',count:2}]:[],candidateCount:parsed?3:0,propertyCount:0,truncated:false}};
 }
+function staticShell(req:MarriottPublicPriceRequest=directRequest):MarriottPublicPriceResult {
+ const failed=proofFailure(response(req));
+ return {...failed,page:{...failed.page!,initialResponseStatus:200,readiness:{...failed.page!.readiness,waitMs:8000,window:'short'},failures:[]},diagnostic:{stage:'price-read',selection:null,directSettling:null,priceRead:null}};
+}
 function readObservation(message:string,expected:MarriottPublicPriceResult,t:TestContext,freshTimestamp=false):string {
  const file=message.match(/Public-price diagnostic: (.+?\/observation\.json)(?: |$)/)?.[1];assert.ok(file,message);
  const raw=fs.readFileSync(file,'utf8'),saved=JSON.parse(raw);if(freshTimestamp){assert.ok(saved.page.observedAt<=Date.now()&&saved.page.observedAt>=Date.now()-60000);expected={...expected,page:{...expected.page!,observedAt:saved.page.observedAt}};}assert.deepEqual(saved,expected);assert.ok(marriottPublicPricesMatch(saved,directRequest));assert.equal(raw,JSON.stringify(expected));assert.ok(Buffer.byteLength(raw)<=marriottPublicPriceLimit);assert.equal(fs.statSync(file).mode&0o777,0o600);assert.equal(fs.statSync(path.dirname(file)).mode&0o777,0o700);t.after(()=>fs.rmSync(path.dirname(file),{recursive:true,force:true}));return file;
 }
 function fixture(t:TestContext){
  const {root,sessions,bridge,connection}=marriottFixture(t);
- let calls=0,closed=0,waits=0;const hooks={response},requests:MarriottPublicPriceRequest[]=[];
+ let calls=0,closed=0,waits=0;const controller=new AbortController(),hooks={response},requests:MarriottPublicPriceRequest[]=[];
  const impossible=async()=>{assert.fail('No credential, account, discovery, legacy price or developer operation allowed');};
  const host:HotelHost={wait:async()=>{waits++;},close:async()=>{closed++;},marriottPublicPrices:async req=>{calls++;requests.push(structuredClone(req));return hooks.response(req);},run:impossible,recover:impossible,search:impossible,};
  const accountEvents:string[]=[];
@@ -56,7 +60,7 @@ function fixture(t:TestContext){
   assert.deepEqual(c,connection);let proof=false;
   return {...host,marriottAccountProof:async request=>{if(!proof){proof=true;waits--;accountEvents.push('wait');}accountEvents.push('proof');assert.equal(request.source,'marriott');assert.equal(request.profile,'personal');return {kind:'marriott-account-proof-v1',source:'marriott',profile:request.profile,outcome:'authenticated',stage:'complete',elapsedMs:0,settleObservation:'exact-ready',proof:{salt:request.salt,identityDigest:'b'.repeat(64)},cleanupComplete:true,branch:null,unavailable:null};},close:async()=>{if(proof)accountEvents.push('close');else await host.close();}};
  };
- return {root,sessions,bridge,hooks,hostFactory,requests,accountEvents,counts:()=>({calls,closed,waits}),route:()=>setupMarriottPublicRoute('personal','hilton','transport',sessions),search:async(query=q,criteria={})=>{try{return await searchMarriottOrdinary(query,criteria,{sessions,hostFactory,credentials:impossible,recover:impossible,signal:new AbortController().signal});}catch(error){if(error instanceof HotelError){const file=error.message.match(/Public-price diagnostic: (.+)$/)?.[1];if(file)t.after(()=>fs.rmSync(path.dirname(file),{recursive:true,force:true}));}throw error;}}};
+ return {root,sessions,bridge,hooks,hostFactory,requests,accountEvents,controller,counts:()=>({calls,closed,waits}),route:()=>setupMarriottPublicRoute('personal','hilton','transport',sessions),search:async(query=q,criteria={})=>{try{return await searchMarriottOrdinary(query,criteria,{sessions,hostFactory,credentials:impossible,recover:impossible,signal:controller.signal});}catch(error){if(error instanceof HotelError){const file=error.message.match(/Public-price diagnostic: (.+)$/)?.[1];if(file)t.after(()=>fs.rmSync(path.dirname(file),{recursive:true,force:true}));}throw error;}}};
 }
 const denied=(p:Promise<unknown>,code:HotelError['code'])=>assert.rejects(p,e=>e instanceof HotelError&&e.code===code);
 test('ordinary direct search proves selected account before and after retrieval, and returns nightly offers without invented location resolution',async t=>{
@@ -302,10 +306,43 @@ test('r5 direct service preserves scan limits, pricing failures and unsupported-
  const before=f.counts();for(const scanLimit of [0,31,1.5])await denied(f.search(q,{scanLimit}),'INVALID_SEARCH');await denied(f.search({...q,occupancy:[{adults:5,childAges:[]}]}),'INVALID_OCCUPANCY');assert.deepEqual(f.counts(),before);
  for(const [status,code] of [['pricing-unavailable','PRICING_UNAVAILABLE'],['permission-required','MARRIOTT_PUBLIC_PERMISSION_REQUIRED'],['access-denied','ACCESS_DENIED'],['challenge','VERIFICATION_REQUIRED'],['cleanup-failed','HOTEL_CLEANUP_FAILED']] as const){f.hooks.response=req=>({...unready(response(req)),status,page:null});await denied(f.search(),code);}
 });
+test('an exact direct shell gets one identical immediate retry and a ready retry is used without fallback',async t=>{
+ const f=fixture(t);await f.route();let reads=0;
+ f.hooks.response=req=>++reads===1?staticShell(req):response(req);
+ const result=await f.search();assert.equal(result.hotels[0]!.name,'JW Marriott Miami');
+ assert.deepEqual(f.requests,[directRequest,directRequest]);assert.deepEqual(f.counts(),{calls:2,closed:1,waits:1});
+ assert.deepEqual(f.accountEvents,['wait','proof','proof','close','wait','proof','close']);
+});
+test('a terminal direct retry is reported after exactly two reads and never enters the form fallback',async t=>{
+ const cases:Array<[MarriottPublicPriceResult['status'],HotelError['code']]>=[
+  ['cleanup-failed','HOTEL_CLEANUP_FAILED'],['challenge','VERIFICATION_REQUIRED'],['access-denied','ACCESS_DENIED'],['timeout','HOTEL_SEARCH_TIMEOUT'],['cancelled','HOTEL_SEARCH_CANCELLED'],['site-changed','SITE_CHANGED'],['network-error','NETWORK_ERROR'],
+ ];
+ for(const [status,code] of cases)await t.test(status,async t=>{
+  const f=fixture(t);await f.route();let reads=0;
+  f.hooks.response=req=>++reads===1?staticShell(req):{...unready(response(req)),status,page:null};
+  await assert.rejects(f.search(),error=>error instanceof HotelError&&error.code===code&&error.step===`marriott-public-${status}|direct-retry:${status}`);
+  assert.deepEqual(f.requests,[directRequest,directRequest]);assert.deepEqual(f.counts(),{calls:2,closed:1,waits:1});
+ });
+});
+test('a verified pricing-unavailable retry remains unavailable evidence and does not fall back',async t=>{
+ const f=fixture(t);await f.route();let reads=0;const unavailable=proofFailure(response(directRequest),'pricing-unavailable');
+ f.hooks.response=req=>++reads===1?staticShell(req):unavailable;
+ await assert.rejects(f.search(),error=>error instanceof HotelError&&error.code==='PRICING_UNAVAILABLE'&&error.step==='marriott-public-pricing-unavailable:stage=price-read|direct-retry:pricing-unavailable');
+ assert.deepEqual(f.requests,[directRequest,directRequest]);assert.deepEqual(f.counts(),{calls:2,closed:1,waits:1});
+});
+test('cancellation after the shell prevents retry, while a malformed retry fails closed without fallback',async t=>{
+ await t.test('cancelled before retry',async t=>{
+  const f=fixture(t);await f.route();f.hooks.response=req=>{f.controller.abort();return staticShell(req);};
+  await denied(f.search(),'HOTEL_SEARCH_CANCELLED');assert.deepEqual(f.requests,[directRequest]);assert.deepEqual(f.counts(),{calls:1,closed:1,waits:1});
+ });
+ await t.test('malformed retry',async t=>{
+  const f=fixture(t);await f.route();let reads=0;f.hooks.response=req=>++reads===1?staticShell(req):{...response(req),profile:'wrong'};
+  await denied(f.search(),'UNEXPECTED_RESPONSE');assert.deepEqual(f.requests,[directRequest,directRequest]);assert.deepEqual(f.counts(),{calls:2,closed:1,waits:1});
+ });
+});
 test('ordinary Marriott falls back from a proven direct static shell to the main-site search contract',async t=>{
- const f=fixture(t);await f.route();const failed=proofFailure(response(directRequest));
- failed.page={...failed.page!,initialResponseStatus:200,readiness:{...failed.page!.readiness,waitMs:8000,window:'short'},failures:[]};failed.diagnostic={stage:'price-read',selection:null,directSettling:null,priceRead:null};f.hooks.response=req=>req.action==='search-public-prices-direct-v1'?failed:response(req);
-	 const result=await f.search();assert.equal(result.hotels[0]!.name,'JW Marriott Miami');assert.deepEqual(f.requests,[directRequest,fallbackRequest]);assert.deepEqual(f.counts(),{calls:2,closed:1,waits:1});
+ const f=fixture(t);await f.route();const failed=staticShell();f.hooks.response=req=>req.action==='search-public-prices-direct-v1'?failed:response(req);
+	 const result=await f.search();assert.equal(result.hotels[0]!.name,'JW Marriott Miami');assert.deepEqual(f.requests,[directRequest,directRequest,fallbackRequest]);assert.deepEqual(f.counts(),{calls:3,closed:1,waits:1});
  // v29: the fallback keeps rates and room points. A missing fallback rate link stays a
  // finite unverified outcome: nightly-from cash only, never a room total or points price.
  assert.equal(fallbackRequest.rates,true);assert.equal(fallbackRequest.roomPoints,true);assert.equal(Object.hasOwn(fallbackRequest,'points'),false);
@@ -318,30 +355,28 @@ test('ordinary Marriott falls back from a proven direct static shell to the main
   const out=response(req),cashAt=out.page!.observedAt;
   return {...out,rates:{status:'unverified',reason:'rates-unparsed',landing:{pathClass:'reservation'},room:{name:observedRoomName,taxes:'shown',year:'cash-search',change:'changed',rows:[...observedRoomRows],omitted:0,observedAt:cashAt}},roomPoints:{status:'unverified',reason:'points-unparsed',room:{name:observedRoomName,match:'cash-room',mode:'points-checked',open:'already-open',change:'changed',rows:['Guest room, 2 Double','Reward row'],omitted:0,observedAt:cashAt}}};
  };
- const reached=await f.search();validateHotelResult(reached,q);assert.deepEqual(f.requests.slice(-2),[directRequest,fallbackRequest]);
+ const reached=await f.search();validateHotelResult(reached,q);assert.deepEqual(f.requests.slice(-3),[directRequest,directRequest,fallbackRequest]);
  assert.deepEqual(reached.hotels[0]!.offers!.map(offer=>offer.cash?.total),[948,805,undefined]);assert.ok(reached.hotels[0]!.offers!.every(offer=>offer.payment==='cash'));
  assert.equal(reached.paymentCoverage!.points.status,'unverified');assert.match(reached.paymentCoverage!.points.detail!,/a reward room was read, but its reward rates were not normalized \(the reward room card text was incomplete\)$/);
 });
 test('ordinary Marriott reports a finite main-site failure after a suspended direct shell',async t=>{
- const f=fixture(t);await f.route();const failed=proofFailure(response(directRequest));
- failed.page={...failed.page!,initialResponseStatus:200,readiness:{...failed.page!.readiness,destinationHint:null,rateHint:null,waitMs:20088,window:'short'},failures:[]};failed.diagnostic={stage:'price-read',selection:null,directSettling:null,priceRead:null};f.hooks.response=req=>req.action==='search-public-prices-direct-v1'?failed:{...unready(response(req)),status:'site-changed',resolvedDestination:null,page:null};
-	 await assert.rejects(f.search(),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='marriott-public-static-shell|fallback:site-changed');assert.deepEqual(f.requests,[directRequest,fallbackRequest]);
+ const f=fixture(t);await f.route();const failed=staticShell();
+ f.hooks.response=req=>req.action==='search-public-prices-direct-v1'?failed:{...unready(response(req)),status:'site-changed',resolvedDestination:null,page:null};
+	 await assert.rejects(f.search(),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='marriott-public-static-shell|direct-retry:static-shell|fallback:site-changed'&&!/unavailable/i.test(error.message));assert.deepEqual(f.requests,[directRequest,directRequest,fallbackRequest]);
 });
 test('ordinary Marriott retains the bounded fallback selection reason behind the direct static-shell classification',async t=>{
- const f=fixture(t);await f.route();const failed=proofFailure(response(directRequest));
- failed.page={...failed.page!,initialResponseStatus:200,readiness:{...failed.page!.readiness,waitMs:8000,window:'short'},failures:[]};
+ const f=fixture(t);await f.route();const failed=staticShell();
  const fallback={...unready(response(fallbackRequest)),status:'site-changed' as const,resolvedDestination:null,page:null,diagnostic:{stage:'select-execution' as const,directSettling:null,priceRead:null,selection:{stage:'input-readiness' as const,reason:'input-missing' as const}}};
  f.hooks.response=req=>req.action==='search-public-prices-direct-v1'?failed:fallback;
- await assert.rejects(f.search(),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='marriott-public-static-shell|fallback:select-execution:input-readiness:input-missing');
+ await assert.rejects(f.search(),error=>error instanceof HotelError&&error.code==='SITE_CHANGED'&&error.step==='marriott-public-static-shell|direct-retry:static-shell|fallback:select-execution:input-readiness:input-missing');assert.deepEqual(f.requests,[directRequest,directRequest,fallbackRequest]);
 });
 test('terminal Marriott fallback outcomes outrank an earlier direct static shell',async t=>{
- const f=fixture(t);await f.route();const direct=proofFailure(response(directRequest));
- direct.page={...direct.page!,initialResponseStatus:200,readiness:{...direct.page!.readiness,waitMs:8000,window:'short'},failures:[]};
+ const f=fixture(t);await f.route();const direct=staticShell();
  const mainRequest=fallbackRequest,main=unready(response(mainRequest));
  const cases:Array<[MarriottPublicPriceResult,HotelError['code'],string,string|null]>=[
-  [{...main,status:'cleanup-failed' as const,resolvedDestination:null,page:null,diagnostic:{stage:'cleanup' as const,directSettling:null,priceRead:null,selection:null}},'HOTEL_CLEANUP_FAILED','marriott-public-cleanup-failed:stage=cleanup|direct:static-shell',null],
-  [{...main,status:'challenge' as const,resolvedDestination:null,page:null,diagnostic:{stage:'select-execution' as const,directSettling:null,priceRead:null,selection:null}},'VERIFICATION_REQUIRED','marriott-public-challenge:stage=select-execution|direct:static-shell',null],
-  [{...main,status:'destination-ambiguous' as const,resolvedDestination:null,page:null,choices:['Miami, Florida','Miami Beach, Florida'],diagnostic:{stage:'select-execution' as const,directSettling:null,priceRead:null,selection:null}},'DESTINATION_AMBIGUOUS','marriott-public-destination-ambiguous:stage=select-execution|direct:static-shell','Miami Beach, Florida'],
+  [{...main,status:'cleanup-failed' as const,resolvedDestination:null,page:null,diagnostic:{stage:'cleanup' as const,directSettling:null,priceRead:null,selection:null}},'HOTEL_CLEANUP_FAILED','marriott-public-cleanup-failed:stage=cleanup|direct-retry:static-shell|direct:static-shell',null],
+  [{...main,status:'challenge' as const,resolvedDestination:null,page:null,diagnostic:{stage:'select-execution' as const,directSettling:null,priceRead:null,selection:null}},'VERIFICATION_REQUIRED','marriott-public-challenge:stage=select-execution|direct-retry:static-shell|direct:static-shell',null],
+  [{...main,status:'destination-ambiguous' as const,resolvedDestination:null,page:null,choices:['Miami, Florida','Miami Beach, Florida'],diagnostic:{stage:'select-execution' as const,directSettling:null,priceRead:null,selection:null}},'DESTINATION_AMBIGUOUS','marriott-public-destination-ambiguous:stage=select-execution|direct-retry:static-shell|direct:static-shell','Miami Beach, Florida'],
  ];
  for(const [fallback,code,step,detail] of cases){
   f.hooks.response=req=>req.action==='search-public-prices-direct-v1'?direct:fallback;

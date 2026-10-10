@@ -8,6 +8,7 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery, la
 export function marriottPublicPricePage(href: string, q: MarriottRateLinkMode): MarriottRateLinkPageResult;
 export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | MarriottRateLinkMode, label?: string, limit?: number, mode: 'snapshot' | 'hints' = 'snapshot', captureResponseStatus = true): MarriottPublicPricePage | MarriottPriceHints | MarriottRateLinkPageResult {
     const readiness: MarriottPriceReadiness = { destination: 'not-evaluated', destinationHint: null, rateHint: null, wait: 'not-needed', waitMs: 0, passes: 1 };
+    const root = document.documentElement;
     // The serialized reader cannot reference the imported URL helper.
     function marriottPublicPriceUrlsEquivalent(expected: unknown, current: unknown): boolean {
         const parse = (value: unknown) => {
@@ -52,7 +53,7 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
         }
         return true;
     }
-    const same = () => ['interactive', 'complete'].includes(document.readyState) && marriottPublicPriceUrlsEquivalent(href, location.href);
+    const same = () => document.documentElement === root && ['interactive', 'complete'].includes(document.readyState) && marriottPublicPriceUrlsEquivalent(href, location.href);
     const accountContext = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|register|enroll|member|loyalty|confirmation|payment|receipt|checkout/i;
     const sensitive = (e: Element) => {
         if (!['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(e.tagName))
@@ -61,6 +62,10 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
         return ['password', 'email'].includes(type) || autocomplete.length > 256 || autocomplete.split(/\s+/).some(token => /^(?:cc-.*|current-password|new-password|one-time-code|username|email)$/i.test(token));
     };
     const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+    const legacyDestinationControl = (e: Element): e is HTMLInputElement => e instanceof HTMLInputElement && e.id === 'search-destination' && e.getAttribute('name') === 'destinationAddress.destination' && (e.getAttribute('type') ?? 'text').toLowerCase() === 'text';
+    const currentDestinationControl = (e: Element): e is HTMLInputElement => e instanceof HTMLInputElement && e.getAttribute('name') === 'input-text-Destination' && e.getAttribute('role') === 'textbox' && e.getAttribute('autocomplete') === 'off' && (e.getAttribute('type') ?? 'text').toLowerCase() === 'text' && /^destination-search-:[A-Za-z0-9]+:-input$/.test(e.id);
+    const destinationLandmark = (e: Element) => e.id === 'search-destination' || e.getAttribute('name') === 'input-text-Destination';
+    const destinationControl = (e: Element): e is HTMLInputElement => legacyDestinationControl(e) || currentDestinationControl(e);
     const skipped = new Set(['SCRIPT', 'STYLE', 'TEMPLATE', 'NOSCRIPT', 'IFRAME', 'INPUT', 'SELECT', 'TEXTAREA']);
     const guards = (elements: Element[], cacheAncestors = true) => {
         const sensitiveControls = elements.filter(sensitive), authForms = new Set<Element>();
@@ -223,19 +228,16 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
                 if (/^(?:too many requests|rate limit(?:ed| exceeded)?)[.!]?$/i.test(s))
                     return empty('rate-limited');
             }
-            // Grounded in the actual results-page control, not the homepage autocomplete.
-            const identified = all.filter(e => e.id === 'search-destination');
-            if (identified.length !== 1) {
-                readiness.destination = identified.length ? 'ambiguous' : 'absent';
-                destinationProof = identified.length ? 'ambiguous' : 'missing';
+            // Marriott currently renders the same strict public destination control on
+            // its home and results surfaces. Both observed contracts stay closed here.
+            const landmarks = all.filter(destinationLandmark), identified = landmarks.filter(destinationControl);
+            if (landmarks.length !== 1 || identified.length !== 1) {
+                const ambiguous = landmarks.length > 1 || identified.length > 1;
+                readiness.destination = ambiguous ? 'ambiguous' : landmarks.length ? 'shape-mismatch' : 'absent';
+                destinationProof = ambiguous ? 'ambiguous' : 'missing';
                 return empty('query-unverified');
             }
             const node = identified[0]!;
-            if (!(node instanceof HTMLInputElement) || node.getAttribute('name') !== 'destinationAddress.destination' || (node.getAttribute('type') ?? 'text').toLowerCase() !== 'text') {
-                readiness.destination = 'shape-mismatch';
-                destinationProof = 'missing';
-                return empty('query-unverified');
-            }
             if (!visible(node)) {
                 readiness.destination = 'hidden';
                 destinationProof = 'missing';
@@ -280,8 +282,19 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
                 const wanted = new RegExp('^CHECK ' + kind + '\\s*(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),?\\s*' + month + '\\s+' + day + '$', 'i');
                 return buttons.map(e => text(e, 160)).filter(s => s !== null && wanted.test(s)).length === 1;
             };
-            const guests = buttons.filter(e => e.id === 'rooms_and_guests_section');
-            if (!dateHeader('IN', q.checkIn) || !dateHeader('OUT', q.checkOut) || guests.length !== 1 || !new RegExp('^1 Room, ' + q.adults + ' Guest' + (q.adults === 1 ? '' : 's') + '$', 'i').test(text(guests[0]!, 160) ?? ''))
+            const inputGetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.get;
+            const publicInputs = (name: string) => all.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement && e.getAttribute('name') === name && (e.getAttribute('type') ?? 'text').toLowerCase() === 'text' && e.getAttribute('role') === 'textbox' && e.hasAttribute('readonly') && visible(e) && publicContext(e) && !sensitive(e));
+            const dates = publicInputs('input-text-Dates'), guests = buttons.filter(e => e.id === 'rooms_and_guests_section'), guestInputs = publicInputs('input-text-Rooms & Guests');
+            const parts = (v: string) => ({ year: v.slice(0, 4), month: Number(v.slice(5, 7)), day: String(Number(v.slice(8, 10))) });
+            const start = parts(q.checkIn), end = parts(q.checkOut), months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const expectedDates = start.year !== end.year ? `${months[start.month - 1]} ${start.day}, ${start.year} - ${months[end.month - 1]} ${end.day}, ${end.year}` : start.month !== end.month ? `${months[start.month - 1]} ${start.day} - ${months[end.month - 1]} ${end.day}` : `${months[start.month - 1]} ${start.day} - ${end.day}`;
+            const expectedGuests = '1 Room, ' + q.adults + ' Guest' + (q.adults === 1 ? '' : 's');
+            const currentDates = dates.length === 1 && !!inputGetter && inputGetter.call(dates[0]!) === expectedDates;
+            const currentGuests = guestInputs.length === 1 && !!inputGetter && inputGetter.call(guestInputs[0]!) === expectedGuests;
+            const legacyGuests = guests.length === 1 && new RegExp('^' + expectedGuests + '$', 'i').test(text(guests[0]!, 160) ?? '');
+            const legacyEcho = legacyDestinationControl(destination) && dateHeader('IN', q.checkIn) && dateHeader('OUT', q.checkOut) && legacyGuests;
+            const currentEcho = currentDestinationControl(destination) && currentDates && currentGuests;
+            if (!legacyEcho && !currentEcho)
                 return empty('query-unverified');
             const named = buttons.filter(e => !e.hasAttribute('type')).map(e => ({ element: e, label: text(e, 256) })).filter((x): x is {
                 element: Element;
@@ -481,8 +494,8 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
         let destinationHint = false, rateHint = false;
         const controls = [...document.querySelectorAll('input,select,textarea,button')];
         if (controls.length <= 6000) {
-            const { visible, publicContext } = guards(controls), fields = [...document.querySelectorAll('[id="search-destination"]')];
-            destinationHint = fields.length === 1 && fields[0] instanceof HTMLInputElement && fields[0].getAttribute('name') === 'destinationAddress.destination' && (fields[0].getAttribute('type') ?? 'text').toLowerCase() === 'text' && visible(fields[0]) && publicContext(fields[0]);
+            const { visible, publicContext } = guards(controls), landmarks = controls.filter(destinationLandmark), fields = landmarks.filter(destinationControl);
+            destinationHint = landmarks.length === 1 && fields.length === 1 && visible(fields[0]!) && publicContext(fields[0]!);
             const links = document.querySelectorAll('a[href]');
             for (let i = 0; i < Math.min(links.length, 6000); i++) {
                 try {

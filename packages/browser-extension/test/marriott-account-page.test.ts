@@ -12,16 +12,19 @@ const origin='https://www.marriott.com',href=origin+'/',salt='a'.repeat(64),secr
 const built=buildSync({entryPoints:[fileURLToPath(new URL('../src/hotel/providers/marriott/account-page.ts',import.meta.url))],bundle:true,write:false,platform:'browser',format:'iife',globalName:'proofPage',logLevel:'silent'}),compiled=vm.createContext({});
 vm.runInContext(built.outputFiles[0]!.text,compiled);const serialized=vm.runInContext('proofPage.marriottAccountPage.toString()',compiled) as string;assert.doesNotMatch(serialized,/__name|proofPage\./);
 
-type Reply={status:number;body:unknown;contentType?:string;url?:string;declaredLength?:string|null;chunks?:Uint8Array[];after?:()=>void;hang?:boolean;noBody?:boolean;reject?:boolean};
+type Reply={status:number;body:unknown;contentType?:string;url?:string;declaredLength?:string|null;chunks?:Uint8Array[];after?:()=>void;delayMs?:number;hang?:boolean;noBody?:boolean;reject?:boolean};
 // `clock` (opt-in) freezes the page's Date.now so a reply or the digest can step
 // time past the page budget deterministically; `onDigest` runs before hashing.
-function fixture(replies:Reply[],initialHref=href,options:{clock?:{at:number};onDigest?:()=>void}={}){
+function fixture(replies:Reply[],initialHref=href,options:{clock?:{at:number};onDigest?:()=>void;controlledTimers?:boolean}={}){
  const dom=new JSDOM('<body>PRIVATE PAGE TEXT</body>',{url:initialHref,runScripts:'outside-only'}),w=dom.window,calls:{path:string;options:Record<string,unknown>}[]=[];
  const subtle={digest:async(algorithm:string,data:Uint8Array)=>{options.onDigest?.();return webcrypto.subtle.digest(algorithm,data);}};
  Object.defineProperty(w,'crypto',{value:options.onDigest?{subtle}:webcrypto,configurable:true});
- if(options.clock){const clock=options.clock;w.Date.now=()=>clock.at;}Object.defineProperty(w,'TextEncoder',{value:NodeTextEncoder,configurable:true});Object.defineProperty(w,'TextDecoder',{value:NodeTextDecoder,configurable:true});
+ if(options.clock){const clock=options.clock;w.Date.now=()=>clock.at;}else if(options.controlledTimers)w.Date.now=Date.now;
+ if(options.controlledTimers){Object.defineProperty(w,'setTimeout',{value:setTimeout,configurable:true});Object.defineProperty(w,'clearTimeout',{value:clearTimeout,configurable:true});}
+ Object.defineProperty(w,'TextEncoder',{value:NodeTextEncoder,configurable:true});Object.defineProperty(w,'TextDecoder',{value:NodeTextDecoder,configurable:true});
  Object.defineProperty(w,'fetch',{value:async(path:string,options:Record<string,unknown>)=>{
   calls.push({path,options});const reply=replies.shift();if(!reply)throw Error('unexpected fetch');
+  if(reply.delayMs)await new Promise<void>((resolve,reject)=>{const signal=options.signal as AbortSignal,timer=w.setTimeout(resolve,reply.delayMs);signal.addEventListener('abort',()=>{w.clearTimeout(timer);reject(Error('aborted'));},{once:true});});
   // A hanging response settles only when the page aborts its own request.
   if(reply.hang)return new Promise((_resolve,reject)=>{(options.signal as AbortSignal).addEventListener('abort',()=>reject(Error('aborted')),{once:true});});
   if(reply.reject)throw Error('PRIVATE network failure');
@@ -208,9 +211,27 @@ test('route, salt and same-document stability are pinned around every asynchrono
 test('the page budget is validated and bounds every fixed read as a finite timeout',async()=>{
  const invalid=fixture([]);
  try{for(const budget of [999,60001,1500.5,undefined,'24000'])assert.equal((await invalid.run(href,salt,budget)).state,'context-changed');assert.equal(invalid.calls.length,0);}finally{invalid.close();}
- // A hanging second read is aborted at the remaining page budget, not after 8s.
+ // A hanging second read is aborted at the remaining page budget, not after 20s.
  const hung=fixture([session(true),{status:200,body:{},hang:true}]),started=Date.now();
  try{assert.deepEqual(await hung.run(href,salt,1500),{state:'timeout',candidate:null});assert.ok(Date.now()-started<4000);assert.equal(hung.calls.length,2);}finally{hung.close();}
+});
+
+test('the fixed read allowance accepts a response after 8s but before 20s',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-09-24T00:00:00Z')});
+ const f=fixture([{...session(true),delayMs:9000},member(),session(true)],href,{controlledTimers:true}),pending=f.run(href,salt,30000);
+ try{await Promise.resolve();t.mock.timers.tick(9000);assert.deepEqual(await pending,{state:'ready',candidate:await digestOf(consumer)});assert.equal(f.calls.length,3);}finally{f.close();}
+});
+
+test('the fixed 20s read allowance still aborts a stalled endpoint as unavailable',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-09-24T00:00:00Z')});
+ const f=fixture([{status:200,body:{},hang:true}],href,{controlledTimers:true}),pending=f.run(href,salt,30000);
+ try{await Promise.resolve();t.mock.timers.tick(20000);const result=await pending as any;assert.equal(result.state,'unavailable');assert.deepEqual({read:result.failure.read,failure:result.failure.failure},{read:'session-1',failure:'fetch-timeout'});assert.equal(Date.now(),Date.parse('2026-09-24T00:00:20Z'));}finally{f.close();}
+});
+
+test('the overall page deadline always wins over the fixed read allowance',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-09-24T00:00:00Z')});
+ const f=fixture([{status:200,body:{},hang:true}],href,{controlledTimers:true}),pending=f.run(href,salt,9000);
+ try{await Promise.resolve();t.mock.timers.tick(9000);assert.deepEqual(await pending,{state:'timeout',candidate:null});assert.equal(Date.now(),Date.parse('2026-09-24T00:00:09Z'));}finally{f.close();}
 });
 
 test('a response or digest finishing past the page budget is timeout with no candidate',async()=>{

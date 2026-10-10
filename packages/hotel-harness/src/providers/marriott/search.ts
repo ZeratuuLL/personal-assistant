@@ -24,6 +24,7 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
         // Read the room page's own points mode only when points are requested.
         let request: MarriottPublicPriceRequest = { source: 'marriott', profile: query.profile, action: 'search-public-prices-direct-v1', query: { destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults }, scanLimit: criteria.scanLimit ?? 40, rates: true, ...(query.payments.includes('points') ? { roomPoints: true as const } : {}) };
         let host: HotelHost | undefined, response: MarriottPublicPriceResult, directStaticShell: MarriottPublicPriceResult | undefined;
+        let directRetry: 'ready' | 'static-shell' | MarriottPublicPriceResult['status'] | undefined;
         try {
             host = await (dependencies.hostFactory ?? createHotelHost)(connection);
             await host.wait(signal);
@@ -31,6 +32,14 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
             if (!marriottPublicPricesMatch(response, request))
                 throw new HotelError('UNEXPECTED_RESPONSE');
             if (response.status !== 'ready' && response.page !== null && marriottPublicStaticShell(response.page)) {
+                if (signal.aborted)
+                    throw new HotelError('HOTEL_SEARCH_CANCELLED');
+                response = await host.marriottPublicPrices(request, signal);
+                if (!marriottPublicPricesMatch(response, request))
+                    throw new HotelError('UNEXPECTED_RESPONSE');
+                directRetry = response.status === 'ready' ? 'ready' : response.page !== null && marriottPublicStaticShell(response.page) ? 'static-shell' : response.status;
+            }
+            if (directRetry === 'static-shell') {
                 directStaticShell = response;
                 // The home-form fallback keeps `rates`/`roomPoints`: they run on its own verified cash
                 // document.
@@ -54,7 +63,8 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
             const d = reported.diagnostic, fd = fallback?.diagnostic;
             const fallbackStep = retainDirectShell && fallback ? '|fallback:' + (fd?.stage ?? fallback.status) + (fd?.selection ? `:${fd.selection.stage}:${fd.selection.reason}` : '') : '';
             const directStep = directStaticShell && !retainDirectShell ? '|direct:static-shell' : '';
-            const step = staticShell ? 'marriott-public-static-shell' + fallbackStep : 'marriott-public-' + reported.status + (d ? `:stage=${d.stage}` : '') + directStep;
+            const retryStep = directRetry === undefined ? '' : `|direct-retry:${directRetry}`;
+            const step = staticShell ? 'marriott-public-static-shell' + retryStep + fallbackStep : 'marriott-public-' + reported.status + (d ? `:stage=${d.stage}` : '') + retryStep + directStep;
             const error = new HotelError(code, step), page = reported.page;
             if (reported.choices.length)
                 error.message += ' Offered choices: ' + reported.choices.join(' | ') + '.';

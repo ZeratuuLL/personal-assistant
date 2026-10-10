@@ -23,7 +23,7 @@ test('Hotels package inventories the bounded self-reload page',()=>{
  assert.equal(inventory.assets['reload.js'],'assets/reload.js');
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
  assert.equal(manifest.name,'Personal Assistant — Hotels');
- assert.equal(manifest.version,'0.3.3');
+ assert.equal(manifest.version,'0.3.13');
  const script=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
  assert.match(script,/chrome\.runtime\.reload\(\)/);
  assert.match(script,/JSON\.parse\(text\)\.version !== target/);

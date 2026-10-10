@@ -13,11 +13,13 @@ function serialize(path:string,name:string){const bundle=buildSync({entryPoints:
 const serialized=serialize('../src/hotel/providers/marriott/results-page.ts','marriottPublicPricePage'),selectSerialized=serialize('../src/hotel/providers/marriott/destination-page.ts','marriottDestinationPage');
 const destination='<label for="search-destination">Destination</label><input id="search-destination" name="destinationAddress.destination" type="text" value="Miami, FL, USA">';
 const header=destination+'<button type="button">CHECK INMon, Nov 23</button><button type="button">CHECK OUTThu, Nov 26</button><button type="button" id="rooms_and_guests_section">1 Room, 2 Guests</button>';
+const currentDestination=(value='Miami, FL, USA')=>'<label for="destination-search-:R1laj6:-input">Destination</label><input id="destination-search-:R1laj6:-input" name="input-text-Destination" role="textbox" autocomplete="off" type="text" value="'+value+'">';
+const currentHeader=(query=q)=>currentDestination(query.destination)+'<input id=":R16laj6:" name="input-text-Dates" role="textbox" readonly type="text" value="Nov 23 - 26"><input id=":R4maj6:" name="input-text-Rooms &amp; Guests" role="textbox" readonly type="text" value="1 Room, '+query.adults+' Guest'+(query.adults===1?'':'s')+'">';
 const rate=(amount='401USD / Night',suffix='one')=>`<a href="/search/availabilityCalendar.mi?opaque=${suffix}">${amount}</a>`;
 const card=(name='JW Marriott Miami',amount='401USD / Night',extra='')=>`<article><div><button>${name}</button><button>Go To Details opens in New window</button></div><div><div>${rate(amount)}</div></div>${extra}</article>`;
-function fixture(body=card(),head=header,url=href()){
+function fixture(body=card(),head=header,url=href(),query=q){
  const dom=new JSDOM(head+body,{url,runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window;Object.defineProperty(w.document,'readyState',{configurable:true,get:()=> 'complete'});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
- const fn=vm.runInContext('('+serialized+')',dom.getInternalVMContext());return {w,hints:(pinnedHref=w.location.href)=>{const raw=fn(pinnedHref,q,label,40,'hints');assert.equal(typeof raw.then,'undefined');const value=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPriceHints(value));return value;},run:async(limit=40,_unused=Date.now(),pinnedHref=w.location.href,captureResponseStatus=true)=>{const raw=fn(pinnedHref,q,label,limit,'snapshot',captureResponseStatus);assert.equal(typeof raw.then,'undefined');const v=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPublicPricePage(v));return v;},close:()=>w.close()};
+ const fn=vm.runInContext('('+serialized+')',dom.getInternalVMContext());return {w,hints:(pinnedHref=w.location.href)=>{const raw=fn(pinnedHref,query,label,40,'hints');assert.equal(typeof raw.then,'undefined');const value=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPriceHints(value));return value;},run:async(limit=40,_unused=Date.now(),pinnedHref=w.location.href,captureResponseStatus=true)=>{const raw=fn(pinnedHref,query,label,limit,'snapshot',captureResponseStatus);assert.equal(typeof raw.then,'undefined');const v=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPublicPricePage(v));return v;},close:()=>w.close()};
 }
 test('r10 initial navigation responseStatus is bounded optional metadata and failed metadata never invalidates prices',async()=>{
  for(const status of [100,200,403,599,99,600,200.5,'200',null,undefined,NaN,Infinity]){const f=fixture();let reads=0;Object.defineProperty(f.w.performance,'getEntriesByType',{value:(kind:string)=>{assert.equal(kind,'navigation');reads++;return [{responseStatus:status,get name(){throw Error('No URL read');}}];}});try{const value=await f.run();assert.equal(value.status,'ready');assert.equal(reads,1);assert.equal(value.initialResponseStatus,typeof status==='number'&&Number.isInteger(status)&&status>=100&&status<=599?status:null);assert.equal(value.properties[0]!.amount,401);}finally{f.close();}}
@@ -138,6 +140,21 @@ test('serialized results destination proof is independent of a correct URL and n
   const f=fixture(card(),String(field)+dates);try{const result=(await f.run());assert.equal(result.destinationProof,proof);assert.equal(result.status,proof==='verified'?'ready':'query-unverified');if(proof!=='verified')assert.deepEqual(result.properties,[]);assert.doesNotMatch(JSON.stringify(result),/Beach|example.com|acceptedDestination|fieldValue/);}finally{f.close();}
  }
 });
+test('current public result controls preserve exact destination, date and guest echoes for one and two adults',async()=>{
+ for(const adults of [1,2]){
+  const query={...q,adults},f=fixture(card(),currentHeader(query),href(query),query);try{const result=await f.run();assert.equal(result.status,'ready');assert.equal(result.destinationProof,'verified');assert.deepEqual(f.hints(),{state:'sampled',destinationHint:true,rateHint:true});}finally{f.close();}
+ }
+});
+test('current result controls fail closed on changed shape, ambiguity, private context and echo mismatch',async()=>{
+ const variants=[
+  currentHeader().replace('autocomplete="off"','autocomplete="on"'),
+  currentHeader()+currentDestination(),
+  '<section class="account">'+currentHeader()+'</section>',
+  currentHeader().replace('Nov 23 - 26','Nov 24 - 26'),
+  currentHeader().replace('1 Room, 2 Guests','1 Room, 1 Guest')
+ ];
+ for(const head of variants){const f=fixture(card(),head);try{const result=await f.run();assert.equal(result.status,'query-unverified');assert.deepEqual(result.properties,[]);}finally{f.close();}}
+});
 test('private, hidden, ambiguous and unsafe-label results fields never invoke the native value getter',async()=>{
  for(const field of ['<section class="account">'+destination+'</section>',destination.replace('<input','<input hidden'),destination+destination,destination.replace('Destination</label>','Password</label>')]){
   const f=fixture(card(),field+header.slice(destination.length));const prototype=f.w.HTMLInputElement.prototype,descriptor=Object.getOwnPropertyDescriptor(prototype,'value')!;let reads=0;
@@ -192,11 +209,11 @@ test('r7 hint snapshots never read input values, price text or property names an
   try{assert.deepEqual(f.hints(),{state:'sampled',destinationHint:!['field-hidden','field-unlaid','field-private','absent','wrong-shape'].includes(kind),rateHint:!kind.startsWith('rate-')});assert.equal(valueReads,0);assert.equal(textReads,0);assert.equal(scans,0);}finally{f.close();}
  }
 });
-test('r7 both modes enforce readyState and URL before and after synchronous work',async()=>{
- for(const mode of ['snapshot','hints'])for(const mutation of ['loading-before','loading-after','url-after','presentation-after']){
+test('r7 both modes enforce readyState, document and URL before and after synchronous work',async()=>{
+ for(const mode of ['snapshot','hints'])for(const mutation of ['loading-before','loading-after','document-after','url-after','presentation-after']){
   const f=fixture();let state=mutation==='loading-before'?'loading':'complete',changed=false;
   Object.defineProperty(f.w.document,'readyState',{get:()=>state});const query=f.w.document.querySelectorAll.bind(f.w.document);
-  f.w.document.querySelectorAll=((selector:string)=>{if(!changed){changed=true;if(mutation==='loading-after')state='loading';if(mutation==='url-after')f.w.history.replaceState(null,'','/account');if(mutation==='presentation-after')f.w.history.replaceState(null,'',f.w.location.href+'&view=list#/0/');}return query(selector);}) as typeof query;
+  f.w.document.querySelectorAll=((selector:string)=>{if(!changed){changed=true;if(mutation==='loading-after')state='loading';if(mutation==='document-after')f.w.document.documentElement.replaceWith(f.w.document.createElement('html'));if(mutation==='url-after')f.w.history.replaceState(null,'','/account');if(mutation==='presentation-after')f.w.history.replaceState(null,'',f.w.location.href+'&view=list#/0/');}return query(selector);}) as typeof query;
   try{
    if(mode==='hints')assert.equal(f.hints().state,mutation==='presentation-after'?'sampled':'context-changed');
    else{const value=await f.run();assert.equal(value.status,mutation==='presentation-after'?'ready':'site-changed');if(mutation!=='presentation-after')assert.deepEqual(value.properties,[]);}

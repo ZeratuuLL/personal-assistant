@@ -89,7 +89,7 @@ export function validMarriottAccountPageResult(value: unknown): value is Marriot
 // Raw bodies and the identifier remain in this page; only
 // SHA-256(salt + NUL + consumerID) may cross the extension boundary.
 // Every fetch is also bounded by `budgetMs` from the flow; exhausting that
-// budget is `timeout`, while a fetch's own 8s limit stays `unavailable`.
+// budget is `timeout`, while a fetch's own 20s limit stays `unavailable`.
 export async function marriottAccountPage(href: string, salt: string, budgetMs: number): Promise<MarriottAccountPageResult> {
     const empty = (state: MarriottAccountPageResult['state']): MarriottAccountPageResult => ({ state, candidate: null });
     const allowedHref = (value: string) => { try {
@@ -100,7 +100,7 @@ export async function marriottAccountPage(href: string, salt: string, budgetMs: 
         return false;
     } };
     const pinned = () => allowedHref(href) && location.href === href;
-    const sessionPath = '/mi/phoenix-gateway/session', identityPath = '/mi/phoenix-account-auth/v2/userDetails', maximumBytes = 65536;
+    const sessionPath = '/mi/phoenix-gateway/session', identityPath = '/mi/phoenix-account-auth/v2/userDetails', maximumBytes = 65536, fixedReadTimeoutMs = 20000;
     if (!Number.isSafeInteger(budgetMs) || budgetMs < 1000 || budgetMs > 60000)
         return empty('context-changed');
     // Checked after every response is processed and after the digest, so a result
@@ -125,7 +125,7 @@ export async function marriottAccountPage(href: string, salt: string, budgetMs: 
         const left = pageDeadline - Date.now();
         if (left <= 0)
             return { kind: 'timeout' };
-        const budgetLimited = left < 8000, controller = new AbortController(), timer = setTimeout(() => controller.abort(), Math.min(8000, left));
+        const budgetLimited = left < fixedReadTimeoutMs, controller = new AbortController(), timer = setTimeout(() => controller.abort(), Math.min(fixedReadTimeoutMs, left));
         let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
         try {
             const response = await fetch(path, { credentials: 'include', redirect: 'error', cache: 'no-store', signal: controller.signal });

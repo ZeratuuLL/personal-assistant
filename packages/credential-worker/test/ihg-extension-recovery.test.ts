@@ -20,7 +20,7 @@ async function fixture(t:TestContext){
  t.after(()=>{if(prior===undefined)delete process.env.HOME;else process.env.HOME=prior;fs.rmSync(home,{recursive:true,force:true});});
  const sessions=new Sessions(path.join(home,'Library','Application Support','Personal Assistant','browser-profiles'));
  const bundle=path.join(home,'bundle');fs.mkdirSync(bundle,{mode:0o700});
- for(const [name,text] of Object.entries({'manifest.json':JSON.stringify({manifest_version:3,name:'Hotel fixture',version:'0.0.1'}),'worker.js':'// fixture','connect.html':'fixture','connect.js':'fixture','sites.html':'fixture','sites.js':'fixture','bridge-wakeup.html':'fixture','bridge-wakeup.js':'// fixture','bridge-wakeup-worker.js':'// fixture'}))fs.writeFileSync(path.join(bundle,name),text,{mode:0o600});
+ for(const [name,text] of Object.entries({'manifest.json':JSON.stringify({manifest_version:3,name:'Hotel fixture',version:'0.0.1'}),'worker.js':'// fixture','connect.html':'fixture','connect.js':'fixture','sites.html':'fixture','sites.js':'fixture','bridge-wakeup.html':'fixture','bridge-wakeup.js':'// fixture','bridge-wakeup-worker.js':'// fixture','reload.html':'fixture','reload.js':'// fixture'}))fs.writeFileSync(path.join(bundle,name),text,{mode:0o600});
  await setupHotelBrowser('hilton',profile,{sessions,bundleDirectory:bundle});await setupIhgOrdinaryRoute(profile,'hilton',profile,sessions);
  const directory=sessions.directory('ihg',profile),route=JSON.parse(fs.readFileSync(path.join(directory,'.ihg-ordinary-route.json'),'utf8'));
  write(path.join(directory,ihgOrdinaryAccountName),{version:1,source:'ihg',profile,connectionDigest:route.connectionDigest,installationId,establishedAt:1,salt,identityDigest});
