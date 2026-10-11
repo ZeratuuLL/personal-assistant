@@ -92,3 +92,7 @@ export function validHiltonLoginObservation(value:unknown):value is HiltonLoginO
   previousEpoch=epoch;return true;
  });
 }
+
+// Future connector wire types only. The current provider protocol stays unchanged.
+export type {Request as HotelConnectorCommand, Reply as HotelConnectorReply, OperationOwner as HotelConnectorOwner, Handle as HotelConnectorHandle} from './connector/contract.js';
+export type {CredentialTicket, EndpointPin, PairingOffer, PairingAcceptance, SubmissionReceipt} from './connector/pairing.js';

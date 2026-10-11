@@ -1,0 +1,301 @@
+/** Dormant Hotels 1.0 wire contract. This module does not dispatch, inject, fetch,
+ * pair, install or negotiate the current 0.3 runtime. N1/N3 implement these schemas.
+ */
+import * as s from './schema.js';
+import {authorities, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
+import {pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
+import {readDocuments, type GraphOperation} from './graphql-registry.js';
+import {validateReadDocument, graphResponsePathAllowed} from './graphql-policy.js';
+export const connectorProtocol = {major: 1, minor: 0} as const;
+export const bounds = {
+    commandBytes: 64 * 1024, outboundBytes: 4 * 1024 * 1024, operationBufferedBytes: 8 * 1024 * 1024,
+    fetchDefaultBytes: 2 * 1024 * 1024, ihgOffersMaxBytes: 4 * 1024 * 1024,
+    domDefaultNodes: 12000, domMaxNodes: 24000, domExportBytes: 512 * 1024,
+    operationDefaultMs: 1800000, operationMaxMs: 3600000, humanWaitMs: 900000,
+    ordinarySlots: 8, reservedCredentialSlots: 1, activeSequencesPerSite: 1,
+    selectorLength: 1024, selectors: 16, documentRows: 1000, textLength: 8192,
+    handlesPerOperation: 2048, privateResultsPerOperation: 64, observations: 64,
+    admissionDefaultMs: 45000, admissionMaxMs: 120000, pollDefaultMs: 250, pollMinMs: 100,
+    cleanupDefaultMs: 10000, cleanupMaxMs: 30000,
+} as const;
+export const errorCodes = ['invalid-input', 'invalid-result', 'update-required', 'unauthorized-origin', 'unauthorized-endpoint', 'unauthorized-action', 'unauthorized-projection', 'graphql-rejected', 'ownership-mismatch', 'epoch-unknown', 'stale-handle', 'document-changed', 'node-replaced', 'guard-failed', 'effect-unknown', 'cancelled', 'timeout', 'admission-timeout', 'rate-limited', 'access-denied', 'permission-required', 'network-error', 'redirect-refused', 'incomplete', 'oversized', 'buffer-exhausted', 'cleanup-unconfirmed', 'retained-resource-unresolved', 'pairing-required', 'pin-mismatch', 'receipt-invalid', 'internal-error'] as const;
+export type ErrorCode = typeof errorCodes[number];
+export const errorSchema = s.object({code: s.enumeration(errorCodes)});
+/** No exception message, URL, provider error body or dynamic diagnostic fields. */
+export const ownerSchema = s.object({clientId: s.id, operationId: s.id, epoch: s.id});
+export type OperationOwner = s.Infer<typeof ownerSchema>;
+export const handleKinds = ['tab', 'document', 'node', 'private-result', 'observer', 'retained-resource', 'consent', 'credential-ticket'] as const;
+export type HandleKind = typeof handleKinds[number];
+export const handleSchema = s.object({kind: s.enumeration(handleKinds), id: s.id});
+export type Handle = s.Infer<typeof handleSchema>;
+const handle = <const K extends HandleKind>(kind: K) => s.object({kind: s.literal(kind), id: s.id});
+/** Internal ledger metadata is never accepted as a caller assertion. Opaque ids
+ * require a lookup; reusing identical tab IDs, URLs or markup grants no identity. */
+export interface HandleBinding {handle: Handle; owner: OperationOwner; provider: 'hilton' | 'ihg' | 'marriott'; tab?: string; document?: string; connected: boolean; quarantined: boolean}
+export function ownsHandle(owner: OperationOwner, reference: Handle, binding: HandleBinding, document?: string): boolean {
+    return ownerSchema.check(owner) && handleSchema.check(reference) && binding.owner.clientId === owner.clientId && binding.owner.operationId === owner.operationId && binding.owner.epoch === owner.epoch && binding.handle.kind === reference.kind && binding.handle.id === reference.id && binding.connected && !binding.quarantined && (document === undefined || binding.document === document);
+}
+const tab = handle('tab'), document = handle('document'), node = handle('node'), privateResult = handle('private-result');
+const keys = <T extends Record<string, unknown>>(v: T) => s.enumeration(Object.keys(v) as (keyof T & string)[]);
+const route = keys(routeClasses), authority = keys(authorities), endpoint = keys(endpoints), sdk = keys(sdkOperations), echo = keys(echoControls);
+const selector = publicSelector;
+const guards = s.array(s.union(
+    s.object({kind: s.literal('text-equals'), value: s.publicText(256, 1)}),
+    s.object({kind: s.literal('attribute-equals'), name: s.enumeration(['role', 'aria-expanded', 'aria-disabled', 'data-testid', 'readonly', 'checked']), value: s.publicText(256)}),
+    s.object({kind: s.literal('count-equals'), selector, value: s.integer(0, 32)}),
+), 16);
+const domLimits = {maxNodes: s.optional(s.integer(1, bounds.domMaxNodes)), maxBytes: s.optional(s.integer(1, bounds.domExportBytes)), maxRows: s.optional(s.integer(1, bounds.documentRows))};
+const scopedRead = {document, root: s.optional(node), authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits};
+const effect = {document, node, authority, actionId: s.id, guards};
+const observationRequest = {document, salt: s.digest};
+const privateInput = s.object({pair: keys(privatePairs), result: privateResult, indices: s.array(s.integer(0, 23999), 8)});
+const safeCell = s.union(s.publicText(bounds.textLength), s.number, s.boolean, s.literal(null));
+const publicCell = s.object({path: pathSchema, responsePath: s.optional(pathSchema), value: safeCell});
+const fact = s.object({id: s.enumeration(registeredFactIds), value: s.union(s.enumeration(factValues), s.integer(0, 599))});
+const identity = s.object({id: keys(identityPaths), digest: s.nullable(s.digest), shape: s.enumeration(['absent', 'invalid', 'valid', 'conflict'])});
+const evidence = {complete: s.boolean, limit: s.nullable(s.enumeration(['nodes', 'rows', 'bytes', 'time', 'buffer']))};
+const empty = s.object({});
+const ack = s.object({acknowledged: s.literal(true)});
+const structure = s.object({path: s.array(s.union(s.text(96, 1, /^[A-Za-z_][A-Za-z_0-9-]*$/), s.integer(0, 23999)), 32), responsePath: s.optional(pathSchema), kind: s.enumeration(['absent', 'null', 'string', 'number', 'boolean', 'object', 'array', 'other', 'over-limit']), length: s.optional(s.integer(0, 24000))});
+const observation = s.object({result: privateResult, capturedAt: s.timestamp, salt: s.digest, structure: s.array(structure, 24000), public: s.array(publicCell, 24000), identities: s.array(identity, 8), facts: s.array(fact, 64), ...evidence});
+const domRow = s.object({node: s.optional(node), text: s.optional(s.publicText(bounds.textLength)), attributes: s.optional(s.array(s.object({name: s.enumeration(['role', 'aria-label', 'aria-expanded', 'aria-disabled', 'data-testid', 'data-marsha', 'href', 'readonly', 'checked']), value: s.publicText(8192)}), 8)), echo: s.optional(s.object({id: echo, value: s.publicText(160), untouched: s.literal(true)})), structured: s.optional(s.object({id: keys(structuredAttributes), cells: s.array(publicCell, 16), facts: s.array(fact, 4)}))});
+const domResult = s.bounded(s.object({document, rows: s.array(domRow, bounds.documentRows), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}), bounds.domExportBytes);
+const tabState = s.object({tab, document: s.nullable(document), route: s.nullable(route), ready: s.enumeration(['loading', 'interactive', 'complete', 'unavailable']), owned: s.literal(true)});
+const actionResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document, observation: s.optional(s.object({before: domResult, after: domResult}))});
+const operationState = s.object({state: s.enumeration(['queued', 'active', 'cancelling', 'settling', 'closed']), deadline: s.timestamp, creationStopped: s.boolean});
+export const inputSchemas = {
+    'operation.open': s.object({provider: providerSchema, purpose: s.enumeration(['search', 'authentication', 'binding']), durationMs: s.optional(s.integer(1, bounds.operationMaxMs)), admissionMs: s.optional(s.integer(1, bounds.admissionMaxMs))}),
+    'operation.resume': s.object({resumeProof: s.digest}),
+    'operation.state': empty, 'operation.cancel': empty, 'operation.close': empty,
+    'tab.create': s.object({route, href: s.cleanText(8192, 1), intentId: s.id}),
+    'tab.navigate': s.object({tab, route, href: s.cleanText(8192, 1), actionId: s.id}),
+    'tab.state': s.object({tab}),
+    'tab.wait': s.object({tab, ready: s.enumeration(['interactive', 'complete']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
+    'tab.retain': s.object({tab, purpose: s.literal('ihg-anchor')}),
+    'tab.adopt': s.object({resource: handle('retained-resource'), purpose: s.literal('ihg-anchor')}),
+    'tab.close': s.object({tab}),
+    'document.probe': s.object({document, facts: s.array(s.enumeration(probeFacts), 16, 1), ...domLimits}),
+    'document.extract': s.object({...scopedRead, fields: s.array(s.enumeration(['text', 'attributes', 'node', 'echo']), 4, 1), structured: s.optional(keys(structuredAttributes))}),
+    // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
+    'document.snapshot': s.object(scopedRead),
+    'document.scroll': s.object({document, node, authority, actionId: s.id, block: s.enumeration(['start', 'center', 'end']), guards}),
+    'document.wait': s.object({...scopedRead, state: s.enumeration(['present', 'absent', 'visible', 'enabled']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
+    'sdk.read': s.object({...observationRequest, operation: sdk}),
+    'fetch.read': s.object({...observationRequest, endpoint, input: s.schema<unknown>(() => true), query: s.optional(s.text(49152, 1)), privateInputs: s.optional(s.array(privateInput, 8)), maxBodyBytes: s.optional(s.integer(1, bounds.ihgOffersMaxBytes)), publicPaths: s.optional(s.array(pathSchema, 256))}),
+    'network.observe': s.object({document, endpoint: s.literal('hilton.login-observer'), durationMs: s.optional(s.integer(1, 30000))}),
+    'network.read': s.object({observer: handle('observer')}),
+    'network.stop': s.object({observer: handle('observer')}),
+    'private.prove': s.object({result: privateResult}), // The same captured observation; no new SDK/fetch and no caller paths/salt.
+    'public.click': s.object({...effect, observe: s.optional(s.object({root: node, authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits, waitMs: s.integer(1, 8000)}))}),
+    'public.fill': s.object({...effect, value: s.publicText(160, 1)}),
+    'consent.request': s.object({provider: providerSchema, candidate: privateResult, purpose: s.literal('new-account-binding'), nonce: s.id}),
+    'human.wait': s.object({tab, purpose: s.literal('sign-in'), durationMs: s.optional(s.integer(1, bounds.humanWaitMs))}),
+    // Ordinary traffic can only reference the privately paired, sealed worker delivery.
+    'credentials.submit': s.object({document, ticket: handle('credential-ticket'), actionId: s.id, expiresAt: s.timestamp, recipe: s.enumeration(Object.values(credentialRecipes).map(v => v.id))}),
+} as const;
+export type Method = keyof typeof inputSchemas;
+export const outputSchemas = {
+    'operation.open': s.object({owner: ownerSchema, resumeProof: s.digest, deadline: s.timestamp}),
+    'operation.resume': operationState, 'operation.state': operationState,
+    'operation.cancel': s.object({cancelled: s.literal(true), effects: s.enumeration(['none', 'known', 'unknown']), cleanup: s.enumeration(['complete', 'pending', 'unconfirmed'])}),
+    'operation.close': s.object({closed: s.literal(true), cleanup: s.enumeration(['complete', 'unconfirmed'])}),
+    'tab.create': tabState, 'tab.navigate': tabState, 'tab.state': tabState, 'tab.wait': tabState,
+    'tab.retain': s.object({resource: handle('retained-resource')}), 'tab.adopt': tabState, 'tab.close': s.object({confirmed: s.literal(true)}),
+    'document.probe': s.object({document, facts: s.array(fact, 16), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}),
+    'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
+    'document.wait': s.object({matched: s.boolean, ...evidence}),
+    'sdk.read': observation, 'fetch.read': observation, 'private.prove': observation,
+    'network.observe': s.object({observer: handle('observer'), expiresAt: s.timestamp}),
+    'network.read': s.object({facts: s.array(fact, 32), result: s.nullable(privateResult), ...evidence}), 'network.stop': ack,
+    'public.click': actionResult, 'public.fill': actionResult,
+    'consent.request': s.object({consent: handle('consent'), nonce: s.id, decision: s.enumeration(['confirmed', 'declined'])}),
+    'human.wait': s.object({ended: s.enumeration(['completed', 'closed'])}),
+    'credentials.submit': s.object({actionId: s.id, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), receiptId: s.id}),
+} as const satisfies {[K in Method]: s.Schema<unknown>};
+export type Results<M extends Method> = s.Infer<typeof outputSchemas[M]>;
+export type Params<M extends Method> = s.Infer<typeof inputSchemas[M]>;
+export interface MethodPolicy {capability: string; defaultTimeoutMs: number; maxTimeoutMs: number; maxOutputBytes: number; cancellation: 'stop-read' | 'settle-resources' | 'effect-unknown-after-dispatch'; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'; errors: typeof errorCodes}
+const effectMethods: readonly Method[] = ['tab.navigate', 'document.scroll', 'public.click', 'public.fill', 'credentials.submit'];
+const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'consent.request', 'human.wait', 'network.observe', 'network.stop'];
+const timeouts: Partial<Record<Method, [number, number]>> = {
+    'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],
+    'tab.create': [15000, 30000], 'tab.navigate': [15000, 30000], 'tab.wait': [30000, 60000], 'tab.close': [10000, 30000],
+    'document.wait': [10000, 30000], 'sdk.read': [11500, 15000], 'fetch.read': [20000, 30000],
+    'network.observe': [2500, 5000], 'consent.request': [900000, 900000], 'human.wait': [900000, 900000],
+    'credentials.submit': [15000, 30000], 'public.fill': [5000, 10000], 'public.click': [10000, 15000],
+};
+export const methods = Object.fromEntries((Object.keys(inputSchemas) as Method[]).map(method => [method, {
+    capability: 'hotels.' + method + '.v1', defaultTimeoutMs: timeouts[method]?.[0] ?? 2500, maxTimeoutMs: timeouts[method]?.[1] ?? 10000,
+    maxOutputBytes: ['document.extract', 'document.snapshot', 'public.click'].includes(method) ? bounds.domExportBytes : ['fetch.read', 'sdk.read', 'private.prove'].includes(method) ? bounds.outboundBytes : 16384,
+    cancellation: effectMethods.includes(method) ? 'effect-unknown-after-dispatch' : resourceMethods.includes(method) ? 'settle-resources' : 'stop-read',
+    lane: method === 'credentials.submit' ? 'credential' : 'ordinary',
+    lease: ['credentials.submit', 'consent.request', 'human.wait', 'network.observe', 'network.read', 'network.stop'].includes(method) ? 'exclusive-auth' : 'site-sequence', errors: errorCodes,
+}])) as Record<Method, MethodPolicy>;
+export const extendedCapabilities = ['hotels.dom-24000.v1', 'hotels.ihg-offers-4m.v1'] as const;
+export const connectorCapabilities = [...Object.values(methods).map(v => v.capability), ...extendedCapabilities];
+const capability = s.text(96, 1, /^[a-z][a-z0-9.-]*$/);
+const version = s.text(64, 1, /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/);
+export const clientHelloSchema = s.object({clientId: s.id, logicVersion: version, protocols: s.array(s.object({major: s.integer(1, 65535), minMinor: s.integer(0, 65535), maxMinor: s.integer(0, 65535)}), 8, 1), requiredCapabilities: s.array(capability, 96)});
+export const connectorHelloSchema = s.object({release: version, build: s.digest, protocol: s.object({major: s.integer(1, 65535), minor: s.integer(0, 65535)}), capabilities: s.array(capability, 96), registryVersion: s.literal(1)});
+export type Compatibility = {ok: true; protocol: {major: number; minor: number}} | {ok: false; code: 'invalid-input' | 'update-required'};
+/** Pure negotiation. Consumer logicVersion and connector release/build are independent.
+ * There is deliberately no installation/reload/update callback or fallback here. */
+export function negotiate(client: unknown, connector: unknown): Compatibility {
+    if (!clientHelloSchema.check(client) || !connectorHelloSchema.check(connector) || client.protocols.some(p => p.minMinor > p.maxMinor)) return {ok: false, code: 'invalid-input'};
+    return client.protocols.some(p => p.major === connector.protocol.major && p.minMinor <= connector.protocol.minor && p.maxMinor >= connector.protocol.minor) && client.requiredCapabilities.every(c => connector.capabilities.includes(c)) ? {ok: true, protocol: connector.protocol} : {ok: false, code: 'update-required'};
+}
+export const commandSchema = s.bounded(s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), deadline: s.timestamp, timeoutMs: s.optional(s.integer(1, bounds.humanWaitMs)), params: s.schema<unknown>(() => true)}), bounds.commandBytes);
+export type Command = s.Infer<typeof commandSchema>;
+export const replySchema = s.bounded(s.union(
+    s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), ok: s.literal(true), result: s.schema<unknown>(() => true)}),
+    s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), ok: s.literal(false), error: errorSchema}),
+), bounds.outboundBytes);
+export interface ValidationContext {capabilities: readonly string[]; provider: 'hilton' | 'ihg' | 'marriott'; now: number; operationDeadline: number; owner: OperationOwner; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'}
+export type Validation = {ok: true; deadline: number} | {ok: false; code: ErrorCode};
+/** The operation deadline is fixed at admission, not renewed on socket reconnect,
+ * polling or human progress. Nested cleanup calls receive the same absolute end. */
+export function resolveDeadline(method: Method, now: number, operationDeadline: number, requestDeadline: number, timeoutMs = methods[method].defaultTimeoutMs): number | null {
+    if (![now, operationDeadline, requestDeadline, timeoutMs].every(Number.isSafeInteger) || now < 0 || timeoutMs < 1 || timeoutMs > methods[method].maxTimeoutMs) return null;
+    const end = Math.min(operationDeadline, requestDeadline, now + timeoutMs); return end > now ? end : null;
+}
+export function validateCommand(value: unknown, context: ValidationContext): Validation {
+    const fail = (code: ErrorCode): Validation => ({ok: false, code});
+    if (!commandSchema.check(value) || !inputSchemas[value.method].check(value.params)) return fail('invalid-input');
+    const policy = methods[value.method], p = value.params as Record<string, any>;
+    if (value.owner.clientId !== context.owner.clientId || value.owner.operationId !== context.owner.operationId || value.owner.epoch !== context.owner.epoch) return fail('ownership-mismatch');
+    if (value.timeoutMs !== undefined && value.timeoutMs > policy.maxTimeoutMs) return fail('invalid-input');
+    if (!context.capabilities.includes(policy.capability)) return fail('update-required');
+    if (policy.lane !== context.lane || policy.lease === 'exclusive-auth' && context.lease !== 'exclusive-auth') return fail('unauthorized-action');
+    if ((p.maxNodes > bounds.domDefaultNodes || p.observe?.maxNodes > bounds.domDefaultNodes) && !context.capabilities.includes(extendedCapabilities[0])) return fail('update-required');
+    if (p.provider && p.provider !== context.provider) return fail('ownership-mismatch');
+    if (p.route && (routeClasses[p.route as RouteClass].provider !== context.provider || !routeAllowed(p.route, p.href))) return fail('unauthorized-origin');
+    if (p.purpose === 'ihg-anchor' && context.provider !== 'ihg') return fail('unauthorized-action');
+    if (p.authority) {
+        const rule = authorities[p.authority as AuthorityId];
+        if (rule.provider !== context.provider) return fail('unauthorized-action');
+        const intent = value.method === 'public.click' ? 'click' : value.method === 'public.fill' ? 'fill' : value.method === 'document.scroll' ? 'scroll' : null;
+        if (intent && !(rule.actions as readonly string[]).includes(intent)) return fail('unauthorized-action');
+        if (p.fields && p.fields.some((f: string) => !(rule.reads as readonly string[]).includes(f))) return fail('unauthorized-projection');
+        if (value.method === 'document.snapshot' && !(rule.reads as readonly string[]).includes('text')) return fail('unauthorized-projection');
+    }
+    if (p.structured && structuredAttributes[p.structured as keyof typeof structuredAttributes].authority !== p.authority) return fail('unauthorized-projection');
+    if (p.observe) { const rule = authorities[p.observe.authority as AuthorityId]; if (rule.provider !== context.provider || !(rule.reads as readonly string[]).includes('text')) return fail('unauthorized-projection'); }
+    if (value.method === 'sdk.read' && sdkOperations[p.operation as SdkOperation].provider !== context.provider) return fail('unauthorized-origin');
+    if (value.method === 'fetch.read') {
+        const rule: EndpointClass = endpoints[p.endpoint as EndpointId];
+        if (rule.provider !== context.provider || rule.mode !== 'fetch') return fail('unauthorized-endpoint');
+        if (!rule.input.check(p.input) || p.maxBodyBytes !== undefined && p.maxBodyBytes > rule.maxBodyBytes) return fail('invalid-input');
+        if (p.maxBodyBytes > bounds.fetchDefaultBytes && !context.capabilities.includes(extendedCapabilities[1])) return fail('update-required');
+        if (rule.graph ? !validateReadDocument(p.query ?? readDocuments[rule.graph as GraphOperation], readDocuments[rule.graph as GraphOperation]) : p.query !== undefined) return fail('graphql-rejected');
+        if (p.publicPaths && p.publicPaths.some((path: s.Infer<typeof pathSchema>) => !publicPathAllowed(rule.projection, path))) return fail('unauthorized-projection');
+        if (p.privateInputs?.some((binding: s.Infer<typeof privateInput>) => { const pair = privatePairs[binding.pair]; return !pair || pair.source.kind !== 'captured-result' || pair.sink.endpoint !== p.endpoint || pair.provider !== context.provider; })) return fail('unauthorized-endpoint');
+        if (new Set(p.privateInputs?.map((b: s.Infer<typeof privateInput>) => b.pair) ?? []).size !== (p.privateInputs?.length ?? 0)) return fail('invalid-input');
+    }
+    if (value.method === 'network.observe' && context.provider !== 'hilton') return fail('unauthorized-endpoint');
+    if (value.method === 'credentials.submit' && (credentialRecipes[context.provider].id !== p.recipe || p.expiresAt <= context.now || p.expiresAt > Math.min(context.operationDeadline, value.deadline))) return fail('invalid-input');
+    const timeout = resolveLimits(value).timeoutMs;
+    const deadline = resolveDeadline(value.method, context.now, context.operationDeadline, value.deadline, timeout);
+    return deadline === null ? fail(value.deadline <= context.now || context.operationDeadline <= context.now ? 'timeout' : 'invalid-input') : {ok: true, deadline};
+}
+/** Success validates its method's shape and full frame budget. Export policy is
+ * additionally checked against the originating command/captured ledger below. */
+export function validReply(value: unknown): boolean {
+    return replySchema.check(value) && (!value.ok || outputSchemas[value.method].check(value.result) && s.jsonBytes(value) <= methods[value.method].maxOutputBytes);
+}
+export function bufferedWithinLimit(publicBytes: number, retainedPrivateBytes: number, pendingFrameBytes: number): boolean {
+    return [publicBytes, retainedPrivateBytes, pendingFrameBytes].every(n => Number.isSafeInteger(n) && n >= 0) && publicBytes + retainedPrivateBytes + pendingFrameBytes <= bounds.operationBufferedBytes;
+}
+export function resultEvidenceValid(value: {complete: boolean; limit: string | null}): boolean { return value.complete === (value.limit === null); }
+export function publicObservationValid(value: unknown, projection: Projection, identities: readonly string[], facts: readonly string[]): boolean {
+    return observation.check(value) && resultEvidenceValid(value) && value.structure.every(v => structuralPathAllowed(projection, v.path) && (v.length === undefined || v.kind === 'array')) && value.public.length <= projection.maxEntries && value.public.every(c => publicPathAllowed(projection, c.path) && (typeof c.value !== 'string' || c.value.length <= projection.maxTextLength)) && value.identities.length === identities.length && new Set(value.identities.map(i => i.id)).size === identities.length && value.identities.every(i => identities.includes(i.id) && (i.shape === 'valid' ? i.digest !== null : i.digest === null)) && value.facts.every(f => facts.includes(f.id));
+}
+/** Pure action uncertainty decision; implementations must serialize per tab and
+ * retain action IDs across reconnects. Never repeat a dispatched effect. */
+export function actionDisposition(state: 'new' | 'completed' | 'dispatched' | 'lost', cancelled: boolean): 'execute' | 'return-recorded' | 'cancelled' | 'effect-unknown' {
+    if (state === 'completed') return 'return-recorded';
+    if (state === 'dispatched' || state === 'lost') return 'effect-unknown';
+    return cancelled ? 'cancelled' : 'execute';
+}
+
+export interface ResolvedLimits {timeoutMs: number; maxOutputBytes: number; maxNodes: number; maxRows: number; maxDomBytes: number; maxBodyBytes: number | null; pollMs: number}
+/** Call only after validateCommand; lower caller bounds can never enlarge policy. */
+export function resolveLimits(command: Command): ResolvedLimits {
+    const p = command.params as Record<string, any>, policy = methods[command.method];
+    const rule = command.method === 'fetch.read' ? endpoints[p.endpoint as EndpointId] as EndpointClass : null;
+    const sdkRule = command.method === 'sdk.read' ? sdkOperations[p.operation as SdkOperation] : null;
+    const defaultTimeout = rule?.timeoutMs ?? sdkRule?.timeoutMs ?? policy.defaultTimeoutMs;
+    const maximumTimeout = Math.min(policy.maxTimeoutMs, rule?.maxTimeoutMs ?? sdkRule?.maxTimeoutMs ?? policy.maxTimeoutMs);
+    return {timeoutMs: Math.min(command.timeoutMs ?? defaultTimeout, maximumTimeout, command.method === 'human.wait' ? p.durationMs ?? bounds.humanWaitMs : Infinity), maxOutputBytes: policy.maxOutputBytes, maxNodes: p.maxNodes ?? bounds.domDefaultNodes, maxRows: p.maxRows ?? bounds.documentRows, maxDomBytes: p.maxBytes ?? bounds.domExportBytes, maxBodyBytes: rule ? p.maxBodyBytes ?? rule.defaultBodyBytes : null, pollMs: p.pollMs ?? bounds.pollDefaultMs};
+}
+export type ConnectorProtocolVersion = typeof connectorProtocol;
+
+export interface CapturedObservationPolicy {projection: Projection; identities: readonly string[]; facts: readonly string[]; salt: string; result: Handle; observation?: unknown}
+/** Semantic reply validation belongs at both bridge boundaries. Captured policy
+ * comes from the connector ledger/client's original request, never reply data. */
+export function replyMatchesCommand(value: unknown, command: Command, capture?: CapturedObservationPolicy): boolean {
+    if (!replySchema.check(value) || !validReply(value) || value.requestId !== command.requestId || value.method !== command.method || value.owner.clientId !== command.owner.clientId || value.owner.operationId !== command.owner.operationId || value.owner.epoch !== command.owner.epoch) return false;
+    if (!value.ok) return true;
+    const result = value.result as Record<string, any>, params = command.params as Record<string, any>;
+    if (result.document && params.document && result.document.id !== params.document.id) return false;
+    if (result.actionId && result.actionId !== params.actionId) return false;
+    if (Object.hasOwn(result, 'complete') && !resultEvidenceValid(result as any)) return false;
+    if (value.method === 'consent.request' && result.nonce !== params.nonce) return false;
+    if (value.method === 'operation.open' && (result.owner.clientId !== command.owner.clientId || result.owner.operationId !== command.owner.operationId || result.owner.epoch !== command.owner.epoch || result.deadline > command.deadline)) return false;
+    if (value.method === 'document.probe' && (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.facts.some((f: s.Infer<typeof fact>) => !params.facts.includes(f.id)))) return false;
+    if (['document.extract', 'document.snapshot'].includes(value.method)) {
+        const rule = authorities[params.authority as AuthorityId];
+        if (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.rows.length > (params.maxRows ?? bounds.documentRows) || s.jsonBytes(result) > (params.maxBytes ?? bounds.domExportBytes)) return false;
+        if (result.rows.some((row: s.Infer<typeof domRow>) => row.text !== undefined && !(rule.reads as readonly string[]).includes('text') || row.attributes?.some(a => !rule.attributes.includes(a.name) || !publicValueAllowed(params.authority, [a.name], a.value)) || row.echo && (!(rule.reads as readonly string[]).includes('echo') || echoControls[row.echo.id].authority !== params.authority) || row.structured && (row.structured.id !== params.structured || !row.structured.cells.every(c => c.responsePath === undefined && publicPathAllowed(structuredAttributes[row.structured!.id].projection, c.path) && publicValueAllowed(row.structured!.id, c.path, c.value)) || row.structured.facts.some(f => !(structuredAttributes[row.structured!.id].facts as readonly string[]).includes(f.id))))) return false;
+    }
+    if (result.observation) {
+        if (value.method !== 'public.click' || !params.observe) return false;
+        const readCommand: Command = {...command, method: 'document.extract', params: {...params.observe, document: params.document, fields: ['text', 'node']}};
+        for (const part of [result.observation.before, result.observation.after]) if (!replyMatchesCommand({...value, method: 'document.extract', result: part}, readCommand)) return false;
+    }
+    if (['fetch.read', 'sdk.read', 'private.prove'].includes(value.method) && result.capturedAt > command.deadline) return false;
+    if (value.method === 'fetch.read') {
+        const rule = endpoints[params.endpoint as EndpointId] as EndpointClass;
+        if (result.salt !== params.salt || !publicObservationValid(result, rule.projection, rule.identities, rule.facts)) return false;
+        const graph = rule.graph ? validateReadDocument(params.query ?? readDocuments[rule.graph as GraphOperation], readDocuments[rule.graph as GraphOperation]) : null;
+        if ([...result.public, ...result.structure].some((cell: {path: (string | number)[]; responsePath?: (string | number)[]}) => graph ? cell.path.length > 0 && !graphResponsePathAllowed(graph, cell.path, cell.responsePath) : cell.responsePath !== undefined)) return false;
+        if (result.public.some((cell: s.Infer<typeof publicCell>) => !publicValueAllowed(params.endpoint, cell.path, cell.value))) return false;
+        if (params.publicPaths && result.public.some((c: s.Infer<typeof publicCell>) => !params.publicPaths.some((p: unknown) => JSON.stringify(p) === JSON.stringify(c.path)))) return false;
+    }
+    if (value.method === 'sdk.read') {
+        const rule = sdkOperations[params.operation as SdkOperation];
+        const projection: Projection = {publicPaths: rule.publicPaths, privatePaths: [], maxEntries: 8, maxTextLength: 128};
+        if (result.salt !== params.salt || !publicObservationValid(result, projection, rule.identities, rule.facts) || [...result.public, ...result.structure].some(cell => cell.responsePath !== undefined) || result.public.some((cell: s.Infer<typeof publicCell>) => !publicValueAllowed(params.operation, cell.path, cell.value))) return false;
+    }
+    if (value.method === 'private.prove') {
+        if (!capture || result.result.id !== params.result.id || result.result.id !== capture.result.id || result.salt !== capture.salt || !publicObservationValid(result, capture.projection, capture.identities, capture.facts) || capture.observation === undefined || JSON.stringify(result) !== JSON.stringify(capture.observation)) return false;
+    }
+    if (value.method === 'network.read' && result.facts.some((f: s.Infer<typeof fact>) => !(endpoints['hilton.login-observer'].facts as readonly string[]).includes(f.id))) return false;
+    return true;
+}
+
+/** Typed consumer-facing discriminated unions, separate from the untrusted wire envelope. */
+export type Request<M extends Method = Method> = {[K in M]: Omit<Command, 'method' | 'params'> & {method: K; params: Params<K>}}[M];
+export type Reply<M extends Method = Method> = {[K in M]: {protocol: 1; requestId: string; owner: OperationOwner; method: K} & ({ok: true; result: Results<K>} | {ok: false; error: {code: ErrorCode}})}[M];
+
+/** Intent/retention interfaces only; N2 owns persistence and the state machine.
+ * open proposes a fresh operationId bound to the authenticated clientId; epoch
+ * comes from the connector. Reconnect retains that tuple and its resume proof.
+ */
+export interface TabCreationIntent {intentId: string; owner: OperationOwner; provider: 'hilton' | 'ihg' | 'marriott'; route: RouteClass; stage: 'intent-recorded' | 'staging-created' | 'ledger-recorded' | 'navigated'; tab: Handle | null}
+export interface RetainedResourceBinding {
+    resource: Handle & {kind: 'retained-resource'};
+    installationId: string;
+    epoch: string;
+    provider: 'ihg';
+    purpose: 'ihg-anchor';
+    state: 'retained' | 'claimed' | 'quarantined' | 'close-unconfirmed';
+    continuityProven: boolean;
+    previousLeaseEnded: boolean;
+}
+/** The one explicit cross-operation transfer. A retained reference is not an
+ * ordinary tab handle: N2 consults the durable installation ledger and issues NEW
+ * handles owned by the adopting operation. Never adopt old/unknown epochs or
+ * infer continuity from a missing/delayed startup notification or a page marker. */
+export function retainedResourceAdmissible(binding: RetainedResourceBinding, installationId: string, epoch: string): boolean {
+    return handleSchema.check(binding.resource) && binding.resource.kind === 'retained-resource' && binding.installationId === installationId && binding.epoch === epoch && s.id.check(epoch) && binding.provider === 'ihg' && binding.purpose === 'ihg-anchor' && binding.state === 'retained' && binding.continuityProven && binding.previousLeaseEnded;
+}
