@@ -43,7 +43,7 @@ test('released hotel handshake exposes exactly the supported account and price c
  assert.equal(hotelProtocolVersion,21);
  assert.equal(marriottPublicPriceVersion,37);
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.3.14');
+ assert.equal(manifest.version,'0.3.15');
  assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
 });
 
