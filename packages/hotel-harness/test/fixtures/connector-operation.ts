@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {TestContext} from 'node:test';
+import {connectorCapabilities, connectorProtocol, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {randomHex, type Discovery} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
+import {hiltonState} from '../../../hotel-state/src/hilton.js';
+import {ihgState} from '../../../hotel-state/src/ihg.js';
+import {marriottState} from '../../../hotel-state/src/marriott.js';
+import {HotelError} from '../../src/errors.js';
+import {Sessions} from '../../src/session.js';
+import type {HotelSource} from '../../src/sources.js';
+import {connectorSidecarName, signConnectorDiscovery} from '../../src/connector/client-discovery.js';
+import {LocalHotelOperation, type LocalOperationOptions, type OperationClient} from '../../src/connector/operation.js';
+import {LocalHotelState} from '../../src/connector/state.js';
+import type {AccountDriver, AccountObservation} from '../../src/connector/recovery.js';
+import {hotelConnectionFixture, writePrivateJSON} from './host.js';
+
+export const identity = {salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)};
+export const legacyInstallationId = 'd'.repeat(64);
+export class TrackedSessions extends Sessions {
+    readonly held: string[] = [];
+    readonly acquisitions: string[] = [];
+    override async locked<T>(source: string, profile: string, work: (directory: string) => Promise<T>): Promise<T> {
+        const key = `${source}/${profile}`;
+        if (this.held.includes(key)) throw new HotelError('PROFILE_BUSY');
+        const directory = this.ensure(source, profile);
+        this.held.push(key); this.acquisitions.push(key);
+        try {return await work(directory);} finally {assert.equal(this.held.pop(), key);}
+    }
+}
+export async function localFixture(t: TestContext, source: HotelSource, options: {bound?: boolean; realLocks?: boolean} = {}) {
+    const f = hotelConnectionFixture(t, {sessions: root => options.realLocks ? new Sessions(root) : new TrackedSessions(root)});
+    const profile = source === 'hilton' ? 'transport' : 'personal';
+    const directory = f.sessions.ensure(source, profile);
+    const bound = options.bound !== false;
+    if (source === 'hilton') {
+        if (bound) hiltonState.establishHotelBrowserBinding(directory, {version: 1, source, profile, extensionId: f.connection.extensionId, establishedAt: 1, ...identity});
+    } else if (source === 'ihg') {
+        ihgState.writeIhgRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}, connectionDigest: ihgState.fingerprint(f.connection)});
+        if (bound) ihgState.writeIhgBinding(directory, {version: 1, source, profile, connectionDigest: ihgState.fingerprint(f.connection), installationId: legacyInstallationId, establishedAt: 1, ...identity});
+    } else {
+        marriottState.writeMarriottRoute(directory, {version: 1, source, profile, transport: {source: 'hilton', profile: 'transport'}});
+        if (bound) marriottState.establish(directory, profile, marriottState.read(directory, profile), identity);
+    }
+    const state = new LocalHotelState(source, profile, f.sessions);
+    const discovery: Discovery = {version: 1, generation: randomHex(), installationId: randomHex(), extensionId: f.connection.extensionId, legacyPort: f.connection.port,
+        credentialPort: f.connection.port, ordinaryPorts: Array.from({length: 8}, (_, i) => f.connection.port + i + 1),
+        connector: {release: '1.0.0', build: 'e'.repeat(64), protocol: connectorProtocol, capabilities: connectorCapabilities, registryVersion: 1}};
+    const writeDiscovery = async (value = discovery) => writePrivateJSON(path.join(f.bridge, connectorSidecarName), await signConnectorDiscovery(value, f.connection));
+    await writeDiscovery();
+    const events: string[] = [];
+    const hooks: {acceptedDuration?: number; event?: (event: string, params?: unknown) => Promise<void>; proof?: (op: LocalHotelOperation, salt: string) => Promise<AccountObservation>} = {};
+    const epoch = randomHex();
+    let reference: Results<'operation.open'>;
+    const unlocked = () => {if (f.sessions instanceof TrackedSessions) assert.deepEqual(f.sessions.held, []);};
+    const event = async (name: string, params?: unknown) => {unlocked(); events.push(name); await hooks.event?.(name, params);};
+    const connect: NonNullable<LocalOperationOptions['connect']> = async options => {
+        await event('connect', options);
+        const client: OperationClient = {
+            async open(params) {await event('admission', params); return reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch}, resumeProof: 'f'.repeat(64), deadline: Date.now() + (hooks.acceptedDuration ?? params.durationMs!)};},
+            async call(_reference, method, params) {
+                await event(method, params);
+                const result = method === 'human.wait' ? {ended: 'completed'} : method === 'consent.request' ? {nonce: (params as Params<'consent.request'>).nonce, decision: 'confirmed', consent: {kind: 'consent', id: randomHex()}} :
+                    method === 'tab.retain' ? {resource: {kind: 'retained-resource', id: randomHex()}} :
+                    method === 'tab.adopt' || method === 'tab.create' ? {tab: {kind: 'tab', id: randomHex()}, document: null, route: null, ready: 'loading', owned: true} : {confirmed: true};
+                return result as never;
+            },
+            async resume() {await event('resume'); return {state: 'active', deadline: reference.deadline, creationStopped: false};},
+            async cancel() {await event('cancel'); return {cancelled: true, effects: 'unknown', cleanup: 'complete'};},
+            async finish() {await event('finish'); return {closed: true, cleanup: 'complete'};},
+            async close() {await event('disconnect');},
+        };
+        return client;
+    };
+    const open = (extra: Partial<LocalOperationOptions> = {}) => LocalHotelOperation.open({state, logicVersion: '1.0.0', purpose: bound ? 'authentication' : 'binding', requiredMethods: ['human.wait', 'consent.request', 'tab.retain', 'tab.adopt', 'tab.create', 'tab.close'], connect, ...extra});
+    const authenticated = (op: LocalHotelOperation, salt: string): AccountObservation => ({status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: identity.identityDigest}, capturedAt: Date.now(), candidate: {kind: 'private-result', id: randomHex()}, ...(source === 'ihg' ? {legacyInstallationId} : {})});
+    const driver: AccountDriver = {
+        async prove(op, salt) {await event('proof'); return hooks.proof ? hooks.proof(op, salt) : authenticated(op, salt);},
+        async humanTab() {await event('human-tab'); return {kind: 'tab', id: randomHex()};},
+        async settle() {await event('settle');},
+    };
+    const suppress = async () => state.arm(await state.snapshot(), identity.salt);
+    return {...f, source, profile, directory, state, discovery, writeDiscovery, events, hooks, unlocked, open, driver, authenticated, suppress, connect, epoch};
+}
