@@ -43,6 +43,8 @@ test('payment, budget and source/profile validation is explicit',()=>{
  assert.throws(()=>parsePayments('points,points'),{code:'INVALID_PAYMENT'});
  assert.throws(()=>validateCriteria({budgets:{cash:{min:10,max:9}}}),{code:'INVALID_BUDGET'});
  assert.throws(()=>validateCriteria({budgets:{points:{program:'',max:2000}}}),{code:'INVALID_BUDGET'});
+ for(const criteria of [{limit:null},{roomLimit:null},{budgets:null},{budgets:{cash:null}},{budgets:{cash:{max:10,extra:true}}},{budgets:{points:{program:'IHG One Rewards',max:1.5}}}] as any[])assert.throws(()=>validateCriteria(criteria),HotelError);
+ assert.doesNotThrow(()=>validateCriteria({name:'Airport',brand:'Holiday Inn',maxDistanceKm:10,limit:2,roomLimit:1,budgets:{cash:{min:0,max:200},points:{program:'IHG One Rewards',min:1000,max:20000}}}));
  assert.equal(parseMaxDistance('30','mi'),48.28032);assert.equal(parseMaxDistance('12.5','km'),12.5);assert.equal(parseMaxDistance(undefined,undefined),undefined);
  for(const pair of [[undefined,'mi'],['30',undefined],['0','km'],['-1','km'],['Infinity','km'],['NaN','km'],['1','miles'],['','km']] as const)assert.throws(()=>parseMaxDistance(pair[0],pair[1]),error=>error instanceof HotelError&&error.step==='max-distance');
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['selected']),[{source:'ihg',profile:'selected'},{source:'hilton',profile:'selected'}]);

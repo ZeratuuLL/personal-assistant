@@ -23,6 +23,36 @@ test('attestation rejects invalid proof windows and secret-bearing shapes',()=>{
  const {raw,provenance}=fixture(),good=attestHotelResult(raw,provenance);
  for(const mutate of [(r:any)=>r.version=7,(r:any)=>r.cached=true,(r:any)=>r.accountProvenance.profile='work',(r:any)=>r.accountProvenance.transport.token='secret',(r:any)=>r.accountProvenance.provedBefore='2026-10-02T18:02:00.000Z',(r:any)=>r.hotels[0].offers[0].capturedAt='2026-10-01T00:00:00.000Z']){const copy=structuredClone(good);mutate(copy);assert.equal(validHotelAccountAttestation(copy,query),false);}
 });
+test('common v8 account provenance is closed by provider, cache state and exact shape',()=>{
+ const marriott=resultFixture(query),ihgQuery={...query,source:'ihg' as const},hiltonQuery={...query,source:'hilton' as const};
+ const ihg=resultFixture(ihgQuery),hiltonLive=resultFixture(hiltonQuery),hiltonCached={...resultFixture(hiltonQuery),cached:true,accountProvenance:{method:'account-bound-historical-capture' as const,source:'hilton' as const,profile:query.profile,capturedAt:'2026-10-02T00:00:00.000Z'}};
+ for(const [result,q] of [[marriott,query],[ihg,ihgQuery],[hiltonLive,hiltonQuery],[hiltonCached,hiltonQuery]] as const)assert.doesNotThrow(()=>validateHotelResult(result,q));
+ const invalid=[
+  {...ihg,accountProvenance:{...marriott.accountProvenance,source:'ihg',profile:query.profile}},
+  {...marriott,accountProvenance:{method:'in-operation-identity-proof',source:'marriott',profile:query.profile,capturedAt:marriott.capturedAt}},
+  {...ihg,cached:true,accountProvenance:{method:'account-bound-historical-capture',source:'ihg',profile:query.profile,capturedAt:ihg.capturedAt}},
+  {...hiltonLive,accountProvenance:{...hiltonLive.accountProvenance,privateIdentity:'secret'}},
+  {...hiltonCached,accountProvenance:{...hiltonCached.accountProvenance,capturedAt:'2026-10-02'}},
+  {...marriott,accountProvenance:{...marriott.accountProvenance,transport:{source:'hilton',profile:null}}},
+  {...marriott,accountProvenance:{...marriott.accountProvenance,provedAfter:'2026-10-01T23:59:59.000Z'}}
+ ];
+ for(const [index,result] of invalid.entries())assert.throws(()=>validateHotelResult(result as any,index===0||index===2?ihgQuery:index===3||index===4?hiltonQuery:query),{step:'hotel-account-attestation'});
+});
+test('retained criteria reject nulls, extra keys and malformed nested budgets',()=>{
+ const q={...query,source:'ihg' as const},good=resultFixture(q);
+ const invalid=[
+  {limit:null},
+  {roomLimit:null},
+  {budgets:null},
+  {budgets:{cash:null}},
+  {budgets:{cash:{max:100,privateAmount:1}}},
+  {budgets:{points:{program:'IHG One Rewards',max:1.5}}},
+  {budgets:{points:{program:null,max:1000}}},
+  {budgets:{points:{program:'IHG One Rewards'}}}
+ ];
+ for(const criteria of invalid)assert.throws(()=>validateHotelResult({...good,criteria} as any,q),{step:'hotel-criteria'});
+ assert.doesNotThrow(()=>validateHotelResult({...good,criteria:{name:'Airport',brand:'Holiday Inn',maxDistanceKm:48.28032,limit:2,roomLimit:1,budgets:{cash:{min:0,max:200},points:{program:'IHG One Rewards',min:1000,max:20000}}}},q));
+});
 test('common v8 boundary rejects derived legacy scan fields and free-form coverage',()=>{
  for(const source of ['ihg','hilton','marriott'] as const){const q={...query,source,profile:'synthetic'},good=resultFixture(q);assert.doesNotThrow(()=>validateHotelResult(good,q));const {version,accountContext,accountProvenance,...evidence}=good;assert.doesNotThrow(()=>validatePriceEvidence(evidence,q));for(const patch of [{coverage:'legacy'},{scan:{...good.scan,selectedHotels:0}},{scan:{...good.scan,attempts:{...good.scan.attempts,attempted:1}}}])assert.throws(()=>validateHotelResult({...good,...patch} as any,q));}
  const withHotel=resultFixture(query,[fixture().raw.hotels[0]!]);const legacy=structuredClone(withHotel) as any;legacy.hotels[0].offers[0].eligibility='eligible';assert.throws(()=>validatePriceEvidence(legacy,query));
