@@ -10,6 +10,7 @@ export type Observation = Results<'fetch.read'>;
 export interface CapturedRead {
     /** Private connector-internal data. Never use as a wire result. */
     value: unknown;
+    href?: string; // Private same-Document URL observation; never projected.
     before?: unknown;
     after?: unknown;
     facts: Observation['facts'];
@@ -114,7 +115,14 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
     for (const leaf of observed.leaves) {
         if (!publicPathAllowed(policy.projection, leaf.path) || leaf.value === undefined) continue;
         if (policy.publicPaths && !policy.publicPaths.some(path => JSON.stringify(path) === JSON.stringify(leaf.path))) continue;
+        if (policy.source === 'ihg.redirect' && leaf.path.join('.') === 'redirectURL') continue; // Read through url.observe only.
         if (policy.source === 'ihg.offers' && !amountsPublic(capture.value, leaf.path)) continue;
+        // Ruling 1: canonicalize registered IHG public text only, before privacy
+        // validation. Raw and normalized lengths are independently bounded.
+        if (policy.source.startsWith('ihg.') && policy.source !== 'ihg.redirect' && typeof leaf.value === 'string') {
+            if (leaf.value.length > policy.projection.maxTextLength) { observation.complete = false; observation.limit ??= 'bytes'; continue; }
+            leaf.value = leaf.value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+        }
         if (!publicValue(leaf.value, privateValues) || typeof leaf.value === 'string' && leaf.value.length > policy.projection.maxTextLength || !publicValueAllowed(policy.source, leaf.path, leaf.value)) {
             observation.complete = false; observation.limit ??= 'bytes'; continue;
         }

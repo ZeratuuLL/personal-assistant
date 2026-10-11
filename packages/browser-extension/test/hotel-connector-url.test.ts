@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parseObservedUrl, equivalentObservedUrls, transformMarriottStay} from '../src/hotel/connector/url-policy.js';
+import {routeAllowed} from '../src/hotel/connector/security-registry.js';
+import {primitiveFixture, searchURL, searchForm, salt, nodeFrom, actionId} from './fixtures/hotel-primitives.js';
+import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
+
+const query = {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2};
+const href = 'https://www.marriott.com/search/findHotels.mi?' + new URLSearchParams({'destinationAddress.destination': query.destination, ...marriottManagedValues(query)});
+const opaque = '&opaque=a&opaque=b&encoded=hello+there&empty=&odd.name=%74oken%3Dprivate-canary';
+
+test('4a observed URL authority preserves opaque duplicate segments but never widens constructed requests', () => {
+    const value = parseObservedUrl('marriott.search', href + opaque)!;
+    assert.ok(value); assert.equal(routeAllowed('marriott.search', href + opaque), false);
+    assert.deepEqual(value.segments.filter(v => !v.public).map(v => v.raw), opaque.slice(1).split('&'));
+    assert.doesNotMatch(JSON.stringify(value.public), /opaque|encoded|empty|odd.name|private-canary/);
+    for (const suffix of ['&fromDate=x', '&%66romDate=x', '&view=list&view=list', '&view=grid', '#/1/', '#', '#fragment', '&bad=%FF', '&bad=%']) assert.equal(parseObservedUrl('marriott.search', href + suffix), null, suffix);
+    for (const target of [href.replace('www.marriott.com', 'evil.example'), href.replace('www.marriott.com', 'user:password@www.marriott.com'), href.replace('findHotels', 'other'), href + '&x=' + 'a'.repeat(8192)]) assert.equal(parseObservedUrl('marriott.search', target), null);
+    assert.ok(parseObservedUrl('marriott.search', 'https://www.marriott.com/search/findHotels.mi?' + Array.from({length: 128}, () => 'x=a').join('&')));
+    assert.equal(parseObservedUrl('marriott.search', 'https://www.marriott.com/search/findHotels.mi?' + Array.from({length: 129}, () => 'x=a').join('&')), null);
+});
+
+test('4a managed stay transformation changes only registered values and retains all opaque bytes in original order', () => {
+    const original = href + opaque;
+    const changed = transformMarriottStay(parseObservedUrl('marriott.search', original)!, {...query, checkIn: '2026-12-02', checkOut: '2026-12-04', adults: 3})!;
+    assert.ok(changed); assert.ok(changed.href.endsWith(opaque));
+    assert.equal(new URL(changed.href).searchParams.get('fromDate'), '12/02/2026');
+    assert.equal(new URL(changed.href).searchParams.get('numAdultsPerRoom'), '3');
+    assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', original)!, {...query, destination: 'Boston'}), null);
+    assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', original.replace('roomCount=1', 'roomCount=2'))!, query), null);
+    assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', original)!, {...query, checkOut: query.checkIn}), null);
+});
+
+test('4a equivalence recipes preserve ordered opaque multivalues and accept only reviewed presentations', () => {
+    const original = href + opaque;
+    const reversed = original.split('?')[0] + '?' + original.split('?')[1]!.split('&').filter(v => !v.startsWith('opaque=')).reverse().concat(['opaque=a', 'opaque=b']).join('&');
+    assert.equal(equivalentObservedUrls(original, reversed + '&deviceType=desktop-web&view=list#/0/', 'marriott.search'), true);
+    assert.equal(equivalentObservedUrls(original, original.replace('hello+there', 'hello%20there'), 'marriott.search'), true);
+    for (const bad of [original.replace('opaque=a&opaque=b', 'opaque=b&opaque=a'), original.replace('private-canary', 'changed'), original + '&other=a', original + '#/1/', original.replace('numAdultsPerRoom=2', 'numAdultsPerRoom=1')]) assert.equal(equivalentObservedUrls(original, bad, 'marriott.search'), false);
+    const ihg = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&x=a&x=b';
+    assert.equal(equivalentObservedUrls(ihg, ihg + '&setPMCookies=true', 'ihg.search'), true);
+    assert.equal(equivalentObservedUrls(ihg + '&setPMCookies=true', ihg, 'ihg.search'), false);
+    for (const bad of ['false', 'TRUE', 'true&setPMCookies=true']) assert.equal(equivalentObservedUrls(ihg, ihg + '&setPMCookies=' + bad, 'ihg.search'), false);
+});
+
+test('4a private URL handles bind source document and operation, expose no opaque data, and confer no fetch authority', async t => {
+    const f = primitiveFixture({href: href + opaque}); t.after(f.close); const document = await f.pin();
+    const result = await f.execute('url.observe', {document, source: 'current-document'});
+    assert.equal(result.url.kind, 'private-url'); assert.equal(result.complete, true);
+    assert.doesNotMatch(JSON.stringify(result), /opaque|private-canary|odd.name|hello/);
+    const transformed = await f.execute('url.transform', {document, url: result.url, recipe: 'marriott.requested-stay', input: {...query, adults: 3}});
+    assert.equal(transformed.public.find((v: any) => v.key === 'numAdultsPerRoom').value, '3');
+    assert.equal((await f.execute('url.compare', {document, url: result.url, recipe: 'marriott.results-presentation'})).relation, 'equal');
+    f.win.history.replaceState(null, '', href + opaque + '&view=list#/0/');
+    assert.equal((await f.execute('url.compare', {document, url: result.url, recipe: 'marriott.results-presentation'})).relation, 'equivalent');
+    await assert.rejects(f.execute('fetch.read', {document, endpoint: 'marriott.session', input: {url: result.url}, salt}), (e: any) => e.code === 'invalid-input');
+    const other = await f.primitive.documentForTab(f.addTab(), f.context);
+    await assert.rejects(f.execute('url.compare', {document: other, url: result.url, recipe: 'marriott.results-presentation'}), (e: any) => e.code === 'ownership-mismatch');
+    f.replaceDocument();
+    await assert.rejects(f.execute('url.observe', {document, source: 'current-document'}), (e: any) => e.code === 'document-changed');
+});
+
+test('4a same-Document rebase preserves write taint and original-node action rejection', async t => {
+    const f = primitiveFixture({href: searchURL, html: searchForm}); t.after(f.close); const document = await f.pin();
+    const read = () => f.execute('document.extract', {document, authority: 'marriott.destination', selectors: ['input'], fields: ['node']});
+    const node = nodeFrom(await read());
+    await f.execute('public.fill', {document, authority: 'marriott.destination', node, actionId: actionId(), guards: [], value: 'Boston'});
+    f.win.history.replaceState(null, '', searchURL + '&view=list#/0/');
+    assert.deepEqual(await f.pin(), document);
+    assert.equal((await f.execute('document.extract', {document, authority: 'marriott.query-echo', selectors: ['input[name="destination"]'], fields: ['echo']})).rows.length, 0);
+    f.win.document.querySelector('input')!.outerHTML = '<input type="text" id="destination" name="destination" value="Miami">';
+    await assert.rejects(f.execute('public.fill', {document, authority: 'marriott.destination', node, actionId: actionId(), guards: [], value: 'Boston'}), (e: any) => e.code === 'node-replaced');
+});
+
+test('4a transforms and captured redirect handles refuse replaced Chrome documents even at identical URLs', async t => {
+    const f = primitiveFixture({href}); t.after(f.close); const document = await f.pin();
+    const observed = await f.execute('url.observe', {document, source: 'current-document'});
+    f.replaceDocument();
+    await assert.rejects(f.execute('url.transform', {document, url: observed.url, recipe: 'marriott.requested-stay', input: query}), (e: any) => e.code === 'document-changed');
+    const ihg = primitiveFixture({provider: 'ihg', href: 'https://www.ihg.com/hotels/us/en/reservation', html: ''}); t.after(ihg.close); const idoc = await ihg.pin();
+    ihg.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}}");
+    ihg.win.fetch = async () => new Response(JSON.stringify({redirectURL: 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&private=token'}), {headers: {'content-type': 'application/json'}});
+    const input = {path:'hotelsearchresults',destination:'Miami',localeCode:'en',regionCode:'us',brandCode:'6c',checkInDate:'23',checkInMonthYear:'102026',checkOutDate:'25',checkOutMonthYear:'102026',numberOfAdults:'2',numberOfChildren:'0',numberOfRooms:'1',rateCode:'6CBARC',qRtP:'6CBARC',corporateNumber:'',_pmid:'',radius:'30',brands:'',sortOrder:''};
+    const capture = await ihg.execute('fetch.read', {document: idoc, endpoint: 'ihg.redirect', input, salt});
+    assert.equal(capture.complete, true); assert.equal(capture.public.length, 0);
+    const url = await ihg.execute('url.observe', {document: idoc, source: 'ihg.redirect', result: capture.result});
+    assert.deepEqual(url.public, [{key:'qDest',value:'Miami'}]);
+    ihg.replaceDocument();
+    await assert.rejects(ihg.execute('url.observe', {document: idoc, source: 'ihg.redirect', result: capture.result}), (e: any) => e.code === 'document-changed');
+});
+
+test('4a async captures accept reviewed same-Document presentation and bound final private href before serialization', async t => {
+    const f = primitiveFixture({provider: 'ihg', href:'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami', html:''}); t.after(f.close); const document = await f.pin();
+    f.win.eval(`window.gigya={accounts:{getAccountInfo({callback}){ document.documentElement.replaceWith(document.documentElement.cloneNode(true));history.replaceState(null,'',location.href+'&setPMCookies=true');callback({UID:'private-uid',isRegistered:true,errorCode:0});}}}`);
+    const capture = await f.execute('sdk.read', {document, operation:'ihg.account', salt});
+    assert.equal(capture.complete, true); assert.equal(capture.identities[0].shape, 'valid');
+    f.win.eval(`window.gigya.accounts.getAccountInfo=({callback})=>{history.replaceState(null,'',location.href+'&bad='+ 'a'.repeat(8192));callback({UID:'private-uid',isRegistered:true,errorCode:0});}`);
+    await assert.rejects(f.execute('sdk.read', {document, operation:'ihg.account', salt}), (e: any) => e.code === 'oversized');
+});
+
+test('Ruling 1 text canonicalisation is confined to registered IHG public leaves and cannot erase incomplete cancellation evidence', async t => {
+    const {projectCapture} = await import('../src/hotel/connector/primitives/projection.js');
+    const {endpoints} = await import('../src/hotel/connector/security-registry.js');
+    const rule = endpoints['ihg.offers'];
+    for (const [raw, expected] of [['Ｆｒｅｅ\r\n cancellation\t before noon', 'Free cancellation before noon'], ['password=private-canary', null], ['bearer PRIVATE', null], ['x'.repeat(8193), null], ['ﬃ'.repeat(3000), null]] as const) {
+        const result = await projectCapture({value: {hotels:[{rateDetails:{offers:[{policies:{cancellationNoShow:{description:raw}}}]}}]}, facts:[], complete:true, limit:null, capturedAt:Date.now(), bytes:raw.length}, {source:'ihg.offers',projection:rule.projection,identities:rule.identities,facts:rule.facts}, salt, {kind:'private-result',id:actionId()});
+        const text = result.observation.public.find(v => v.path.at(-1) === 'description');
+        assert.equal(text?.value ?? null, expected);
+        assert.equal(result.observation.complete, expected !== null);
+    }
+});
+
+
+test('4a public reply validation and DOM text cannot launder private URL material', async t => {
+    const {replyMatchesCommand} = await import('../src/hotel/connector/contract.js');
+    const f = primitiveFixture({href: searchURL + '&opaque=sensitiveurlcanary'}); t.after(f.close); const document = await f.pin();
+    const command = f.command('url.observe', {document, source:'current-document'});
+    const result = await f.primitive.execute(command, f.context) as any;
+    const reply = (publicCells: unknown[]) => ({protocol:1,owner:f.context.owner,requestId:command.requestId,method:'url.observe',ok:true,result:{...result,public:publicCells}});
+    for (const cell of [{key:'destinationAddress.destination',value:'token=privatecanary'}, {key:'view',value:'grid'}, {key:'unregistered',value:'x'}]) assert.equal(replyMatchesCommand(reply([cell]), command), false);
+    const extract = f.command('document.extract',{document,authority:'marriott.catalog',selectors:['.property-card'],fields:['attributes']});
+    assert.equal(replyMatchesCommand({protocol:1,owner:f.context.owner,requestId:extract.requestId,method:extract.method,ok:true,result:{document,rows:[{attributes:[{name:'aria-label',value:f.win.location.href}]}],visitedNodes:1,complete:true,limit:null}},extract),false);
+    const sdk = f.command('sdk.read',{document,operation:'hilton.configuration',salt});
+    assert.equal(replyMatchesCommand({protocol:1,owner:f.context.owner,requestId:sdk.requestId,method:sdk.method,ok:true,result:{result:{kind:'private-result',id:actionId()},capturedAt:Date.now(),salt,structure:[],public:[{path:['APP_VER'],value:f.win.location.href}],identities:[],facts:[],complete:true,limit:null}},sdk),false);
+    f.win.document.querySelector('.price')!.textContent = f.win.location.href;
+    const snapshot = await f.execute('document.snapshot', {document,authority:'marriott.catalog',selectors:['.property-card']});
+    assert.doesNotMatch(JSON.stringify(snapshot), /sensitiveurlcanary|opaque|https?:/);
+    f.win.history.replaceState(null,'',searchURL + '&opaque=changed');
+    assert.equal((await f.execute('url.compare',{document,url:result.url,recipe:'marriott.results-presentation'})).relation,'different');
+    await assert.rejects(f.execute('document.snapshot',{document,authority:'marriott.catalog',selectors:['.property-card']}),(e:any)=>e.code==='document-changed');
+});

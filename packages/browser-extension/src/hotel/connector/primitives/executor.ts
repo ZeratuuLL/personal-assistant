@@ -4,8 +4,9 @@ import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, route
 import {origins, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
+import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformMarriottStay, urlComparisonRecipes, type ObservedUrl} from '../url-policy.js';
 import {jsonBytes} from '../schema.js';
-import {PrimitiveError, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
+import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
 import {hotelDocumentPrimitive, type DocumentRequest} from './document-page.js';
 import {captureHotelRead, type CaptureRequest} from './capture-page.js';
@@ -16,11 +17,12 @@ import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
 import {ConnectorError} from '../transport/wire.js';
 
-const primitiveMethods = ['document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+const primitiveMethods = ['url.observe', 'url.transform', 'url.compare', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string}
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; bytes: number}
-interface OperationState {owner: OperationOwner; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
+interface PrivateUrl {document: string; value: ObservedUrl; source: string; node?: Handle}
+interface OperationState {owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
 interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt: number; key: string; bytes: number}
 
 /** N3 implementation of N1's executor interface. N10 composes this with N2 tab
@@ -42,7 +44,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         let state = this.operations.get(key);
         if (!state) {
             if (this.operations.size >= 128) throw new PrimitiveError('buffer-exhausted');
-            state = {owner: {...context.owner}, captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, capturesSerial: Promise.resolve()}; this.operations.set(key, state);
+            state = {owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, capturesSerial: Promise.resolve()}; this.operations.set(key, state);
         }
         return state;
     }
@@ -67,18 +69,20 @@ export class HotelPrimitives implements PrimitiveExecutor {
             checkDeadline(context.deadline, context.signal);
             const tabState = await bounded(this.api.tabs.get(tabId), context.deadline, context.signal);
             const href = tabState.url;
-            if (!href || tabState.pendingUrl || !Object.keys(routeClasses).some(route => routeClasses[route as keyof typeof routeClasses].provider === context.provider && routeAllowed(route as keyof typeof routeClasses, href))) throw new PrimitiveError('unauthorized-origin');
+            if (!href || tabState.pendingUrl || !observedRoute(href, context.provider)) throw new PrimitiveError('unauthorized-origin');
             const probe = await bounded(this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED',
                 func: (expected: string) => window === window.top && location.href === expected, args: [href]}), context.deadline, context.signal);
             if (probe.length !== 1 || probe[0]?.result !== true || !probe[0].documentId) throw new PrimitiveError('document-changed');
             const chromeDocument = probe[0].documentId;
             const previous = [...this.documents.values()].find(d => ownerKey(d.owner) === ownerKey(context.owner) && d.tab.id === tab.id && d.chromeDocument === chromeDocument);
-            if (previous) { if (previous.href !== href) throw new PrimitiveError('document-changed'); return previous.handle; }
+            if (previous) { await this.rebase(previous, href, context); return previous.handle; }
             const handle = opaqueHandle('document');
             const binding: DocumentBinding = {handle, owner: {...context.owner}, provider: context.provider, tab, tabId, chromeDocument, href};
             const reply = await this.page(binding, context, {operation: 'pin', params: {}});
             if (!reply.ok) throw new PrimitiveError(reply.code);
-            this.bind(context, handle, tab, handle.id); this.documents.set(handle.id, binding);
+            const op = this.operation(context);
+            context.retainPrivateBytes(op.privateBytes + 32768);
+            this.bind(context, handle, tab, handle.id); op.privateBytes += 32768; this.documents.set(handle.id, binding);
             return handle;
         });
     }
@@ -97,6 +101,20 @@ export class HotelPrimitives implements PrimitiveExecutor {
         checkDeadline(context.deadline, context.signal);
         const id = await this.tabs.resolve(context.owner, binding.tab, new LifecycleDeadline(context.deadline, context.signal));
         if (id !== binding.tabId) throw new PrimitiveError('stale-handle');
+    }
+    private async rebase(binding: DocumentBinding, href: string, context: ExecutionContext): Promise<void> {
+        if (binding.href === href) return;
+        const route = observedRoute(binding.href, binding.provider);
+        if (!route || !equivalentObservedUrls(binding.href, href, route)) throw new PrimitiveError('document-changed');
+        const reply = await this.page(binding, context, {operation: 'rebase', href, params: {previousHref: binding.href}});
+        if (!reply.ok) throw new PrimitiveError(reply.code);
+        binding.href = href;
+    }
+    private async refresh(binding: DocumentBinding, context: ExecutionContext): Promise<void> {
+        await this.current(binding, context);
+        const tab = await bounded(this.api.tabs.get(binding.tabId), context.deadline, context.signal);
+        if (!tab.url || tab.pendingUrl) throw new PrimitiveError('document-changed');
+        await this.rebase(binding, tab.url, context);
     }
     private async inject<T>(binding: DocumentBinding, context: ExecutionContext, world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], waitForCapture = false): Promise<T> {
         await this.current(binding, context);
@@ -135,8 +153,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 const execution = this.capturedSerial(op, context, () => this.serial(binding.tabId, async () => {
                     checkDeadline(context.deadline, context.signal);
                     if (op.unknown) throw new PrimitiveError('effect-unknown');
+                    if (command.method !== 'url.compare') await this.refresh(binding, context);
                     const rule = p.authority ? authorities[p.authority as AuthorityId] : undefined;
-                    if (rule && !rule.routes.some(route => routeAllowed(route as keyof typeof routeClasses, binding.href))) throw new PrimitiveError('unauthorized-origin');
+                    if (rule && !rule.routes.some(route => parseObservedUrl(route as keyof typeof routeClasses, binding.href))) throw new PrimitiveError('unauthorized-origin');
+                    if (command.method.startsWith('url.')) return this.url(command, context, binding, op);
                     if (command.method === 'fetch.read' || command.method === 'sdk.read') return this.capture(command, context, binding, op);
                     if (command.method.startsWith('network.')) return this.network(command, context, binding, observer);
                     const limits = resolveLimits(command);
@@ -242,6 +262,50 @@ export class HotelPrimitives implements PrimitiveExecutor {
             return rule.sink.paths.map(sink => ({sink, value: sink.endsWith('rateCategoryTokens') ? values : values[0]}));
         });
     }
+    private async url(command: Command, context: ExecutionContext, binding: DocumentBinding, op: OperationState): Promise<unknown> {
+        const p = command.params as Record<string, any>;
+        let entry: PrivateUrl | undefined;
+        if (p.url) {
+            entry = op.urls.get(p.url.id);
+            if (!entry || entry.document !== binding.handle.id) throw new PrimitiveError('ownership-mismatch');
+        }
+        const currentHref = await this.inject(binding, context, 'ISOLATED', () => {
+            if (window !== top || location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return null;
+            return location.href;
+        }, []);
+        if (currentHref === null) throw new PrimitiveError('oversized');
+        if (command.method === 'url.compare') {
+            const recipe = urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes];
+            if (!(recipe.routes as readonly string[]).includes(entry!.value.route)) throw new PrimitiveError('unauthorized-action');
+            return {document: binding.handle, relation: entry!.value.href === currentHref ? 'equal' : equivalentObservedUrls(entry!.value.href, currentHref, entry!.value.route) ? 'equivalent' : 'different'};
+        }
+        if (currentHref !== binding.href) throw new PrimitiveError('document-changed');
+        let value: ObservedUrl | null = null, source: string = p.source ?? p.recipe;
+        if (command.method === 'url.transform') {
+            if (entry!.source !== 'current-document' || !equivalentObservedUrls(entry!.value.href, binding.href, entry!.value.route)) throw new PrimitiveError('guard-failed');
+            value = transformMarriottStay(entry!.value, p.input);
+        } else if (p.source === 'current-document') {
+            const same = await this.inject(binding, context, 'ISOLATED', (href: string) => window === top && location.href === href, [binding.href]);
+            if (!same) throw new PrimitiveError('document-changed');
+            const route = observedRoute(binding.href, binding.provider);
+            value = route ? parseObservedUrl(route, binding.href) : null;
+        } else if (p.source === 'ihg.redirect') {
+            const capture = op.captures.get(p.result.id);
+            if (!capture || capture.document !== binding.handle.id || capture.source !== 'ihg.redirect') throw new PrimitiveError('ownership-mismatch');
+            const href = atPath(capture.raw.value, ['redirectURL']);
+            value = typeof href === 'string' ? parseObservedUrl('ihg.search', href) : null;
+        } else throw new PrimitiveError('unauthorized-action');
+        if (!value) throw new PrimitiveError('guard-failed');
+        const retained = {document: binding.handle.id, value, source};
+        const bytes = jsonBytes(retained);
+        context.retainPrivateBytes(op.privateBytes + bytes);
+        const handle = opaqueHandle('private-url');
+        try { this.bind(context, handle, binding.tab, binding.handle.id); }
+        catch (error) { context.retainPrivateBytes(op.privateBytes); throw error; }
+        op.urls.set(handle.id, retained); op.privateBytes += bytes;
+        const projection = value.public.filter(v => publicValue(v.value));
+        return {document: binding.handle, url: handle, route: value.route, public: projection, complete: projection.length === value.public.length, limit: projection.length === value.public.length ? null : 'bytes'};
+    }
     private async capture(command: Command, context: ExecutionContext, binding: DocumentBinding, op: OperationState): Promise<Observation> {
         const p = command.params as Record<string, any>, limits = resolveLimits(command);
         if (op.captures.size >= bounds.privateResultsPerOperation) throw new PrimitiveError('buffer-exhausted');
@@ -264,6 +328,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const response = await this.inject(binding, context, 'MAIN', captureHotelRead, [request], true);
             if (!response.ok) throw new PrimitiveError(response.code);
             const capture = response.capture;
+            if (!capture.href) throw new PrimitiveError('document-changed');
+            await this.rebase(binding, capture.href, context);
             if (capture.facts.some(f => f.id === 'http.status' && f.value === 429)) await context.report429();
             const rawBytes = jsonBytes(capture);
             context.retainPrivateBytes(op.privateBytes + rawBytes);

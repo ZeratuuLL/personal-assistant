@@ -2,8 +2,9 @@
  * pair, install or negotiate the current 0.3 runtime. N1/N3 implement these schemas.
  */
 import * as s from './schema.js';
+import {urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes} from './url-policy.js';
 import {authorities, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
-import {pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
+import {publicEvidenceValue, pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
 import {validateReadDocument, graphResponsePathAllowed} from './graphql-policy.js';
 export const connectorProtocol = {major: 1, minor: 0} as const;
@@ -24,7 +25,7 @@ export const errorSchema = s.object({code: s.enumeration(errorCodes)});
 /** No exception message, URL, provider error body or dynamic diagnostic fields. */
 export const ownerSchema = s.object({clientId: s.id, operationId: s.id, epoch: s.id});
 export type OperationOwner = s.Infer<typeof ownerSchema>;
-export const handleKinds = ['tab', 'document', 'node', 'private-result', 'observer', 'retained-resource', 'consent', 'credential-ticket'] as const;
+export const handleKinds = ['tab', 'document', 'node', 'private-url', 'private-result', 'observer', 'retained-resource', 'consent', 'credential-ticket'] as const;
 export type HandleKind = typeof handleKinds[number];
 export const handleSchema = s.object({kind: s.enumeration(handleKinds), id: s.id});
 export type Handle = s.Infer<typeof handleSchema>;
@@ -35,6 +36,7 @@ export interface HandleBinding {handle: Handle; owner: OperationOwner; provider:
 export function ownsHandle(owner: OperationOwner, reference: Handle, binding: HandleBinding, document?: string): boolean {
     return ownerSchema.check(owner) && handleSchema.check(reference) && binding.owner.clientId === owner.clientId && binding.owner.operationId === owner.operationId && binding.owner.epoch === owner.epoch && binding.handle.kind === reference.kind && binding.handle.id === reference.id && binding.connected && !binding.quarantined && (document === undefined || binding.document === document);
 }
+const privateUrl = handle('private-url');
 const tab = handle('tab'), document = handle('document'), node = handle('node'), privateResult = handle('private-result');
 const keys = <T extends Record<string, unknown>>(v: T) => s.enumeration(Object.keys(v) as (keyof T & string)[]);
 const route = keys(routeClasses), authority = keys(authorities), endpoint = keys(endpoints), sdk = keys(sdkOperations), echo = keys(echoControls);
@@ -49,7 +51,8 @@ const scopedRead = {document, root: s.optional(node), authority, selectors: s.ar
 const effect = {document, node, authority, actionId: s.id, guards};
 const observationRequest = {document, salt: s.digest};
 const privateInput = s.object({pair: keys(privatePairs), result: privateResult, indices: s.array(s.integer(0, 23999), 8)});
-const safeCell = s.union(s.publicText(bounds.textLength), s.number, s.boolean, s.literal(null));
+const safeEvidenceText = (max: number) => s.schema<string>(v => typeof v === 'string' && publicEvidenceValue(v, max));
+const safeCell = s.union(safeEvidenceText(bounds.textLength), s.number, s.boolean, s.literal(null));
 const publicCell = s.object({path: pathSchema, responsePath: s.optional(pathSchema), value: safeCell});
 const fact = s.object({id: s.enumeration(registeredFactIds), value: s.union(s.enumeration(factValues), s.integer(0, 599))});
 const identity = s.object({id: keys(identityPaths), digest: s.nullable(s.digest), shape: s.enumeration(['absent', 'invalid', 'valid', 'conflict'])});
@@ -58,7 +61,8 @@ const empty = s.object({});
 const ack = s.object({acknowledged: s.literal(true)});
 const structure = s.object({path: s.array(s.union(s.text(96, 1, /^[A-Za-z_][A-Za-z_0-9-]*$/), s.integer(0, 23999)), 32), responsePath: s.optional(pathSchema), kind: s.enumeration(['absent', 'null', 'string', 'number', 'boolean', 'object', 'array', 'other', 'over-limit']), length: s.optional(s.integer(0, 24000))});
 const observation = s.object({result: privateResult, capturedAt: s.timestamp, salt: s.digest, structure: s.array(structure, 24000), public: s.array(publicCell, 24000), identities: s.array(identity, 8), facts: s.array(fact, 64), ...evidence});
-const domRow = s.object({node: s.optional(node), text: s.optional(s.publicText(bounds.textLength)), attributes: s.optional(s.array(s.object({name: s.enumeration(['role', 'aria-label', 'aria-expanded', 'aria-disabled', 'data-testid', 'data-marsha', 'href', 'readonly', 'checked']), value: s.publicText(8192)}), 8)), echo: s.optional(s.object({id: echo, value: s.publicText(160), untouched: s.literal(true)})), structured: s.optional(s.object({id: keys(structuredAttributes), cells: s.array(publicCell, 16), facts: s.array(fact, 4)}))});
+const urlResult = s.object({document, url: privateUrl, route, public: s.array(s.object({key: s.publicText(96, 1), value: s.schema<string>(v => typeof v === 'string' && publicEvidenceValue(v, 512))}), 128), ...evidence});
+const domRow = s.object({node: s.optional(node), text: s.optional(s.publicText(bounds.textLength)), attributes: s.optional(s.array(s.object({name: s.enumeration(['role', 'aria-label', 'aria-expanded', 'aria-disabled', 'data-testid', 'data-marsha', 'href', 'readonly', 'checked']), value: safeEvidenceText(8192)}), 8)), echo: s.optional(s.object({id: echo, value: s.publicText(160), untouched: s.literal(true)})), structured: s.optional(s.object({id: keys(structuredAttributes), cells: s.array(publicCell, 16), facts: s.array(fact, 4)}))});
 const domResult = s.bounded(s.object({document, rows: s.array(domRow, bounds.documentRows), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}), bounds.domExportBytes);
 const tabState = s.object({tab, document: s.nullable(document), route: s.nullable(route), ready: s.enumeration(['loading', 'interactive', 'complete', 'unavailable']), owned: s.literal(true)});
 const actionResult = s.object({actionId: s.id, effect: s.enumeration(['performed', 'not-performed']), document, observation: s.optional(s.object({before: domResult, after: domResult}))});
@@ -74,6 +78,10 @@ export const inputSchemas = {
     'tab.retain': s.object({tab, purpose: s.literal('ihg-anchor')}),
     'tab.adopt': s.object({resource: handle('retained-resource'), purpose: s.literal('ihg-anchor')}),
     'tab.close': s.object({tab}),
+    'url.observe': s.union(s.object({document, source: s.literal('current-document')}), s.object({document, source: s.literal('ihg.redirect'), result: privateResult}), s.object({document, source: s.literal('marriott.rate-link'), node})),
+    'url.transform': s.object({document, url: privateUrl, recipe: keys(urlTransformRecipes), input: urlStay}),
+    'url.compare': s.object({document, url: privateUrl, recipe: keys(urlComparisonRecipes)}),
+    'url.navigate': s.object({document, url: privateUrl, tab, recipe: keys(urlNavigationRecipes), actionId: s.id}),
     'document.probe': s.object({document, facts: s.array(s.enumeration(probeFacts), 16, 1), ...domLimits}),
     'document.extract': s.object({...scopedRead, fields: s.array(s.enumeration(['text', 'attributes', 'node', 'echo']), 4, 1), structured: s.optional(keys(structuredAttributes))}),
     // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
@@ -101,6 +109,9 @@ export const outputSchemas = {
     'operation.close': s.object({closed: s.literal(true), cleanup: s.enumeration(['complete', 'unconfirmed'])}),
     'tab.create': tabState, 'tab.navigate': tabState, 'tab.state': tabState, 'tab.wait': tabState,
     'tab.retain': s.object({resource: handle('retained-resource')}), 'tab.adopt': tabState, 'tab.close': s.object({confirmed: s.literal(true)}),
+    'url.observe': urlResult, 'url.transform': urlResult,
+    'url.compare': s.object({document, relation: s.enumeration(['equal', 'equivalent', 'different'])}),
+    'url.navigate': actionResult,
     'document.probe': s.object({document, facts: s.array(fact, 16), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}),
     'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
     'document.wait': s.object({matched: s.boolean, ...evidence}),
@@ -115,7 +126,7 @@ export const outputSchemas = {
 export type Results<M extends Method> = s.Infer<typeof outputSchemas[M]>;
 export type Params<M extends Method> = s.Infer<typeof inputSchemas[M]>;
 export interface MethodPolicy {capability: string; defaultTimeoutMs: number; maxTimeoutMs: number; maxOutputBytes: number; cancellation: 'stop-read' | 'settle-resources' | 'effect-unknown-after-dispatch'; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'; errors: typeof errorCodes}
-const effectMethods: readonly Method[] = ['tab.navigate', 'document.scroll', 'public.click', 'public.fill', 'credentials.submit'];
+const effectMethods: readonly Method[] = ['tab.navigate', 'url.navigate', 'document.scroll', 'public.click', 'public.fill', 'credentials.submit'];
 const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'consent.request', 'human.wait', 'network.observe', 'network.stop'];
 const timeouts: Partial<Record<Method, [number, number]>> = {
     'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],
@@ -167,6 +178,10 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (!context.capabilities.includes(policy.capability)) return fail('update-required');
     if (policy.lane !== context.lane || policy.lease === 'exclusive-auth' && context.lease !== 'exclusive-auth') return fail('unauthorized-action');
     if ((p.maxNodes > bounds.domDefaultNodes || p.observe?.maxNodes > bounds.domDefaultNodes) && !context.capabilities.includes(extendedCapabilities[0])) return fail('update-required');
+    if (value.method.startsWith('url.')) {
+        const recipe = value.method === 'url.transform' ? urlTransformRecipes[p.recipe as keyof typeof urlTransformRecipes] : value.method === 'url.compare' ? urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes] : value.method === 'url.navigate' ? urlNavigationRecipes[p.recipe as keyof typeof urlNavigationRecipes] : null;
+        if (recipe && recipe.provider !== context.provider || p.source === 'ihg.redirect' && context.provider !== 'ihg' || p.source === 'marriott.rate-link' && context.provider !== 'marriott') return fail('unauthorized-action');
+    }
     if (p.provider && p.provider !== context.provider) return fail('ownership-mismatch');
     if (p.route && (routeClasses[p.route as RouteClass].provider !== context.provider || !routeAllowed(p.route, p.href))) return fail('unauthorized-origin');
     if (p.purpose === 'ihg-anchor' && context.provider !== 'ihg') return fail('unauthorized-action');
@@ -241,11 +256,18 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     if (Object.hasOwn(result, 'complete') && !resultEvidenceValid(result as any)) return false;
     if (value.method === 'consent.request' && result.nonce !== params.nonce) return false;
     if (value.method === 'operation.open' && (result.owner.clientId !== command.owner.clientId || result.owner.operationId !== command.owner.operationId || result.owner.epoch !== command.owner.epoch || result.deadline > command.deadline)) return false;
+    if (value.method === 'url.observe' || value.method === 'url.transform') {
+        const rule = routeClasses[result.route as RouteClass];
+        const extra = result.route === 'marriott.search' ? ['deviceType', 'view'] : ['ihg.search', 'ihg.rooms'].includes(result.route) ? ['setPMCookies'] : [];
+        if (result.public.some((v: any) => v.key === 'deviceType' && v.value !== 'desktop-web' || v.key === 'view' && v.value !== 'list' || v.key === 'setPMCookies' && v.value !== 'true')) return false;
+        if (new Set(result.public.map((v: any) => v.key)).size !== result.public.length || result.public.some((v: any) => !(rule.query as readonly string[]).includes(v.key) && !extra.includes(v.key))) return false;
+        if (params.source === 'ihg.redirect' && result.route !== 'ihg.search' || params.source === 'marriott.rate-link' && result.route !== 'marriott.availability-calendar' || value.method === 'url.transform' && result.route !== 'marriott.search') return false;
+    }
     if (value.method === 'document.probe' && (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.facts.some((f: s.Infer<typeof fact>) => !params.facts.includes(f.id)))) return false;
     if (['document.extract', 'document.snapshot'].includes(value.method)) {
         const rule = authorities[params.authority as AuthorityId];
         if (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.rows.length > (params.maxRows ?? bounds.documentRows) || s.jsonBytes(result) > (params.maxBytes ?? bounds.domExportBytes)) return false;
-        if (result.rows.some((row: s.Infer<typeof domRow>) => row.text !== undefined && !(rule.reads as readonly string[]).includes('text') || row.attributes?.some(a => !rule.attributes.includes(a.name) || !publicValueAllowed(params.authority, [a.name], a.value)) || row.echo && (!(rule.reads as readonly string[]).includes('echo') || echoControls[row.echo.id].authority !== params.authority) || row.structured && (row.structured.id !== params.structured || !row.structured.cells.every(c => c.responsePath === undefined && publicPathAllowed(structuredAttributes[row.structured!.id].projection, c.path) && publicValueAllowed(row.structured!.id, c.path, c.value)) || row.structured.facts.some(f => !(structuredAttributes[row.structured!.id].facts as readonly string[]).includes(f.id))))) return false;
+        if (result.rows.some((row: s.Infer<typeof domRow>) => row.text !== undefined && !publicEvidenceValue(row.text) || row.echo && !publicEvidenceValue(row.echo.value) || row.text !== undefined && !(rule.reads as readonly string[]).includes('text') || row.attributes?.some(a => !rule.attributes.includes(a.name) || !publicValueAllowed(params.authority, [a.name], a.value)) || row.echo && (!(rule.reads as readonly string[]).includes('echo') || echoControls[row.echo.id].authority !== params.authority) || row.structured && (row.structured.id !== params.structured || !row.structured.cells.every(c => c.responsePath === undefined && publicPathAllowed(structuredAttributes[row.structured!.id].projection, c.path) && publicValueAllowed(row.structured!.id, c.path, c.value)) || row.structured.facts.some(f => !(structuredAttributes[row.structured!.id].facts as readonly string[]).includes(f.id))))) return false;
     }
     if (result.observation) {
         if (value.method !== 'public.click' || !params.observe) return false;

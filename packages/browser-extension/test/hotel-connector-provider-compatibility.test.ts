@@ -18,8 +18,7 @@ const cards = () => legacy.property('TPARW', 'Courtyard Clearwater', '12.5', 105
 const html = (range = '<span>1 - 3 of 3 Results</span>') => legacy.header + legacy.pageChrome.replace('<span>1 - 3 of 3 Results</span>', range) + cards();
 const rejectCode = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (e: any) => e.code === code);
 
-// This suite is deliberately a partial compatibility gate: the stop-rule case
-// below proves a remaining authority gap. It does not certify all provider ports.
+// Provider fixtures are replayed through serialized connector primitives.
 test('N3b Hilton catalog documents retain old and reviewed dual-unit alias evidence', async t => {
     const source = readFileSync(new URL('../src/hotel/providers/hilton/search-page.ts', import.meta.url), 'utf8');
     const ast = ts.createSourceFile('provider.ts', source, ts.ScriptTarget.Latest, true);
@@ -133,7 +132,7 @@ test('N3b Marriott new structures retain private exclusions, query disagreement 
     assert.equal(routeAllowed('marriott.rooms', 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAAA#/0/'), false);
 });
 
-test('N3b STOP: valid legacy Marriott arbitrary multivalue URLs remain outside reviewed route authority', async t => {
+test('N3b clause 4a: valid legacy Marriott opaque multivalue evidence stays browser private', async t => {
     // Exact direct-r10 corpus is valid page evidence, not only a helper URL.
     const href = legacy.href + '&opaque=a&opaque=b&encoded=hello+there';
     const f = primitiveFixture({href, html: html()}); t.after(f.close);
@@ -143,5 +142,8 @@ test('N3b STOP: valid legacy Marriott arbitrary multivalue URLs remain outside r
     assert.equal(result.status, 'ready'); assert.equal(result.properties.length, 3);
     assert.equal(marriottPublicPriceUrlsEquivalent(href, href + '&view=list#/0/'), true);
     assert.equal(routeAllowed('marriott.search', href), false);
-    await rejectCode(f.pin(), 'unauthorized-origin');
+    const document = await f.pin();
+    const observed = await f.execute('url.observe', {document, source: 'current-document'});
+    assert.doesNotMatch(JSON.stringify(observed), /opaque|encoded|hello/);
+    assert.equal((await f.execute('document.extract', {document, authority: 'marriott.catalog', selectors: ['.property-card'], fields: ['text']})).rows.length, 3);
 });

@@ -25,6 +25,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         }
         return undefined;
     };
+    const originalDocument = document;
     const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
     const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code});
     if (!pinned()) return fail('unauthorized-origin');
@@ -256,10 +257,11 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             }
             if (request.source === 'marriott.identity') { const status = own(value, 'status'); fact('identity.status', status === undefined ? 'absent' : typeof status === 'string' && status.toLowerCase() === 'success' ? 'success' : 'other'); }
         }
-        if (!pinned() || !verifyPrivateSources()) return fail('document-changed');
+        if (window !== window.top || document !== originalDocument || location.origin !== request.origin || !verifyPrivateSources()) return fail('document-changed');
         if (Date.now() >= request.deadline) return fail('timeout');
+        if (location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return fail('oversized');
         fact('document.same', 'true');
-        return {ok: true, capture: {value, before, after, facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
+        return {ok: true, capture: {value, href: location.href, before, after, facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
     } catch (error) {
         // Only our fixed sentinel messages are interpreted; never serialize errors.
         if (Date.now() >= request.deadline) return fail('timeout');

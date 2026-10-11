@@ -3,7 +3,7 @@ import type {AuthorityId} from '../security-registry.js';
 import type {ErrorCode, Handle, Results} from '../contract.js';
 
 export interface DocumentRequest {
-    operation: 'pin' | 'release' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
+    operation: 'pin' | 'rebase' | 'release' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
     owner: string; document: Handle & {kind: 'document'}; href: string; origin: string; deadline: number;
     authority?: AuthorityId; rule?: AuthorityClass; observeRule?: AuthorityClass; allowRoomReacquisition?: boolean;
     params: Record<string, any>;
@@ -36,7 +36,13 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             return {ok: true, result: {ready: document.readyState}, handles: []};
         }
         const state = store.get(key);
-        if (!state || state.document !== document || state.href !== location.href) return fail('document-changed');
+        if (!state || state.document !== document) return fail('document-changed');
+        if (request.operation === 'rebase') {
+            if (state.href !== request.params.previousHref) return fail('document-changed');
+            state.href = location.href; // Preserve nodes, writes, echo taint and action IDs.
+            return {ok: true, result: {}, handles: []};
+        }
+        if (state.href !== location.href) return fail('document-changed');
         const p = request.params, rule = request.rule, authority = request.authority;
         const effect = ['public.click', 'public.fill', 'document.scroll'].includes(request.operation);
         const fingerprint = JSON.stringify([request.operation, p, authority]);
@@ -53,7 +59,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const walker = document.createTreeWalker(document, 0xffffffff);
         let next: Node | null;
         while ((next = walker.nextNode())) { touch(next); if (next.nodeType === 1) elements.push(next as Element); }
-        const clean = (v: string, max = 8192) => v.length <= max && !/[\x00-\x1f\x7f<>]|\bbearer\s|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\b(?:token|secret|password|passcode|credential)\b|\b(?:member|account|consumer|guest|loyalty)[\s_-]*(?:id|number|no\.?)[\s:=#]+\S+|\b[A-Za-z0-9_-]{40,}\b/i.test(v) && !/[A-Za-z0-9.+_-]@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(v);
+        const clean = (v: string, max = 8192) => v.length <= max && !/https?:\/\/|\/(?:search|reservation|hotels)\/[^\s]*\?/i.test(v) && !/[\x00-\x1f\x7f<>]|\bbearer\s|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\b(?:token|secret|password|passcode|credential)\b|\b(?:member|account|consumer|guest|loyalty)[\s_-]*(?:id|number|no\.?)[\s:=#]+\S+|\b[A-Za-z0-9_-]{40,}\b/i.test(v) && !/[A-Za-z0-9.+_-]@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(v);
         const norm = (text: string) => text.replace(/\s+/g, ' ').trim();
         const ancestors = (el: Element): Element[] => {
             const result: Element[] = [];
@@ -277,7 +283,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 const clone = inertDocument.createElement(source.tagName.toLowerCase());
                 for (const name of ['id', 'class', 'name', 'type', ...rule.attributes]) {
                     const value = source.getAttribute(name);
-                    if (value !== null && clean(value, 8192) && (name !== 'href' || (() => { try { return new URL(value, document.baseURI).origin === request.origin; } catch { return false; } })())) clone.setAttribute(name, value);
+                    if (name !== 'href' && value !== null && clean(value, 8192) && (name !== 'href' || (() => { try { return new URL(value, document.baseURI).origin === request.origin; } catch { return false; } })())) clone.setAttribute(name, value);
                 }
                 if (clones.length) clones[clones.length - 1]!.appendChild(clone);
                 clones.push(clone);
@@ -380,6 +386,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             if (fields.includes('attributes')) {
                 row.attributes = [];
                 for (const name of rule.attributes) {
+                    if (name === 'href') continue;
                     let value = name === 'checked' && el.tagName === 'INPUT' ? String(nativeChecked(el)) : el.getAttribute(name);
                     if (value === null || !clean(value)) continue;
                     if (name === 'href') { const u = new URL(value, document.baseURI); if (u.origin !== request.origin || u.pathname !== '/search/availabilityCalendar.mi' || u.username || u.password || u.hash) continue; value = u.href; }
