@@ -228,3 +228,13 @@ test('G1 large rejected replay inputs exhaust the bounded operation budget befor
         assert.equal(exhausted, true); assert.equal(executed, 0);
     } finally {sessions.stop();}
 });
+
+test('G4 suspended rate-limit timers recheck actual dispatch time instead of releasing a burst', async () => {
+    const scheduler = await ConnectorScheduler.create(memoryStore(), 25), releases: number[] = [];
+    try {
+        const requests = (['hilton', 'ihg', 'marriott'] as const).map(site => scheduler.beforeRequest(site, Date.now() + 3000, signal()).then(() => {releases.push(Date.now());}));
+        const end = Date.now() + 90; while (Date.now() < end) { /* Simulated suspended event loop. */ }
+        await Promise.all(requests); assert.equal(releases.length, 3);
+        assert.ok(releases[1]! - releases[0]! >= 25); assert.ok(releases[2]! - releases[1]! >= 25);
+    } finally {scheduler.stop();}
+});

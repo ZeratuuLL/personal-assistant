@@ -80,7 +80,7 @@ export async function createConnectorHost(options: {discovery: Discovery; token:
                 const request = pending.get(value.requestId);
                 if (!request) return; // Late/cancelled replies never match another request.
                 if (!replyMatchesCommand(value, request.command, request.capture)) {
-                    request.finish(undefined, new ConnectorError('invalid-result')); socket.terminate(); return;
+                    request.finish(undefined, new ConnectorError(methods[request.command.method].cancellation === 'effect-unknown-after-dispatch' ? 'effect-unknown' : 'invalid-result')); socket.terminate(); return;
                 }
                 request.finish(value as Reply);
             })().catch(() => socket.terminate());

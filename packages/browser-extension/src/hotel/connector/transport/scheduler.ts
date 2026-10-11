@@ -108,22 +108,22 @@ export class ConnectorScheduler {
         this.cooldown.set(site, Math.max(this.cooldown.get(site) ?? 0, Date.now() + Math.ceil(duration))); await this.persist(); this.drain();
     }
     async beforeRequest(site: Site, deadline: number, signal: AbortSignal): Promise<void> {
-        if (this.stopped || signal.aborted) throw new ConnectorError('cancelled');
-        if (this.failure) throw new ConnectorError('epoch-unknown');
-        const until = this.cooldown.get(site) ?? 0;
-        if (until > Date.now()) {
+        // Reserve at the actual grant, never at a predicted timer wake. After a
+        // suspended event loop, expired reservations must not become a burst.
+        await delay(0, signal);
+        while (true) {
+            if (this.stopped || signal.aborted) throw new ConnectorError('cancelled');
+            if (this.failure) throw new ConnectorError('epoch-unknown');
+            const now = Date.now(), until = this.cooldown.get(site) ?? 0;
             if (until >= deadline) throw new ConnectorError('rate-limited');
-            await delay(until - Date.now(), signal);
-            return this.beforeRequest(site, deadline, signal);
+            const at = Math.max(now, this.nextRequestAt, until);
+            if (at >= deadline) throw new ConnectorError('timeout');
+            if (at > now) { await delay(at - now, signal); continue; }
+            // This check and reservation have no intervening await. A site's
+            // cooldown never reserves or advances the connector-wide clock.
+            this.nextRequestAt = now + this.requestIntervalMs;
+            return;
         }
-        const at = Math.max(Date.now(), this.nextRequestAt);
-        if (at >= deadline) throw new ConnectorError('timeout');
-        this.nextRequestAt = at + this.requestIntervalMs;
-        await delay(at - Date.now(), signal);
-        if (this.stopped || signal.aborted) throw new ConnectorError('cancelled');
-        if (Date.now() >= deadline) throw new ConnectorError('timeout');
-        // Throttling may have arrived while this request was waiting.
-        if ((this.cooldown.get(site) ?? 0) > Date.now()) return this.beforeRequest(site, deadline, signal);
     }
     stop(): void {
         this.stopped = true; clearTimeout(this.cooldownTimer);

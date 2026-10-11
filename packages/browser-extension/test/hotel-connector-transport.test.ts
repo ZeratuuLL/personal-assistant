@@ -176,3 +176,24 @@ test('G4 socket loss during an action reports effect-unknown and reconnect retur
         assert.deepEqual(await client.call(op, 'tab.navigate', params), state); assert.equal(effects, 1); await client.finish(op);
     } finally {action.resolve(state); await client?.close(); await f.close();}
 });
+
+test('G3/G4 wrong-operation replies cannot cross boundaries or erase action uncertainty', async () => {
+    const f = await fixture(), h = hello(), host = await createConnectorHost({discovery: f.discovery, token: fixtureToken, slot: 0, hello: h});
+    try {
+        for (const method of ['operation.state', 'tab.navigate'] as const) {
+            const socket = new WebSocket(`ws://127.0.0.1:${f.discovery.ordinaryPorts[0]}${socketPath}`, {origin: `chrome-extension://${f.connection.extensionId}`}); socket.on('error', () => {});
+            await once(socket, 'open');
+            const challenge: Challenge = {type: 'connector-challenge', nonce: randomHex(32), epoch: randomHex(), generation: f.discovery.generation, slot: 0, hello: f.discovery.connector};
+            let message = once(socket, 'message'); socket.send(JSON.stringify(challenge));
+            const client = JSON.parse((await message)[0].toString()) as ClientProof;
+            socket.send(JSON.stringify({type: 'connector-proof', proof: await prove(fixtureToken, 'connector', transcript(f.discovery, challenge, client))}));
+            await host.ready(Date.now() + 3000);
+            const owner = {clientId: h.clientId, operationId: randomHex(), epoch: challenge.epoch};
+            const c = command(owner, method, method === 'tab.navigate' ? {tab: {kind: 'tab', id: randomHex()}, route: 'marriott.home', href: 'https://www.marriott.com/', actionId: randomHex()} : {});
+            message = once(socket, 'message'); const result = assert.rejects(host.request(c), {code: method === 'tab.navigate' ? 'effect-unknown' : 'invalid-result'});
+            await message; const closed = once(socket, 'close');
+            socket.send(JSON.stringify({protocol: 1, requestId: c.requestId, owner: {...owner, operationId: randomHex()}, method, ok: false, error: {code: 'internal-error'}}));
+            await result; await closed;
+        }
+    } finally {await host.close(); await f.close();}
+});
