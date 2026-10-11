@@ -1,0 +1,159 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {LocalHotelOperation} from '../src/connector/operation.js';
+import {LocalHotelState} from '../src/connector/state.js';
+import {Sessions} from '../src/session.js';
+import {ConnectorError} from '../src/connector/client.js';
+import {connectorSidecarName} from '../src/connector/client-discovery.js';
+import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
+import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
+import {writePrivateJSON} from './fixtures/host.js';
+
+for (const version of ['1.0.0', '2.4.1']) test(`G1 N4 CLI logic ${version} uses the same connector without modifying installation or state`, async t => {
+    const f = await localFixture(t, 'hilton');
+    const files = ['connection.json', 'hotel.json', 'account.json', connectorSidecarName].map(name => path.join(f.bridge, name));
+    const before = files.map(file => fs.readFileSync(file, 'utf8'));
+    const op = await f.open({logicVersion: version});
+    await op.close();
+    assert.deepEqual(files.map(file => fs.readFileSync(file, 'utf8')), before);
+    assert.equal(op.hello.logicVersion, version);
+    assert.deepEqual(fs.readdirSync(path.join(f.bridge, 'extension')), []);
+});
+for (const incompatibility of ['protocol', 'capability']) test(`G1 N4 incompatible ${incompatibility} stops before admission without installation`, async t => {
+    const f = await localFixture(t, 'hilton');
+    const connector = incompatibility === 'protocol' ? {...f.discovery.connector, protocol: {major: 2, minor: 0}} :
+        {...f.discovery.connector, capabilities: f.discovery.connector.capabilities.filter(value => value !== 'hotels.human.wait.v1')};
+    await f.writeDiscovery({...f.discovery, connector});
+    const before = fs.readFileSync(path.join(f.bridge, connectorSidecarName), 'utf8');
+    await assert.rejects(f.open(), {code: 'update-required'});
+    assert.deepEqual(f.events, []);
+    assert.equal(fs.readFileSync(path.join(f.bridge, connectorSidecarName), 'utf8'), before);
+});
+for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`G4/G6 ${source} transactions acquire target then transport and release before admission, human wait and accessor`, async t => {
+    const f = await localFixture(t, source), op = await f.open();
+    try {
+        await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+        await op.outsideLocks(async () => {f.unlocked(); f.events.push('accessor');});
+        const locks = (f.sessions as TrackedSessions).acquisitions;
+        if (source === 'hilton') assert.ok(locks.every(key => key === 'hilton/transport'));
+        else for (let i = 0; i < locks.length; i += 2) assert.deepEqual(locks.slice(i, i + 2), [`${source}/personal`, 'hilton/transport']);
+        assert.ok(f.events.includes('admission')); assert.ok(f.events.includes('human.wait')); assert.ok(f.events.includes('accessor'));
+    } finally {await op.close();}
+});
+test('G4 real profile locks are available to another transaction during browser admission and human waits', async t => {
+    const f = await localFixture(t, 'marriott', {realLocks: true});
+    f.hooks.event = async event => {
+        if (['connect', 'admission', 'human.wait'].includes(event)) await f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hilton', 'transport', async () => {}));
+    };
+    const op = await f.open();
+    try {
+        await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+        await op.outsideLocks(async () => f.sessions.locked('marriott', 'personal', async () => f.sessions.locked('hilton', 'transport', async () => {})));
+    } finally {await op.close();}
+});
+for (const boundary of ['connect', 'admission', 'human.wait', 'accessor']) test(`G4/G6 state drift during ${boundary} is revalidated before continuation`, async t => {
+    const f = await localFixture(t, 'marriott');
+    const mutate = () => {const file = path.join(f.bridge, 'connection.json'), value = JSON.parse(fs.readFileSync(file, 'utf8')); value.token = '9'.repeat(64); fs.writeFileSync(file, JSON.stringify(value));};
+    f.hooks.event = async event => {if (event === boundary) mutate();};
+    if (boundary === 'connect' || boundary === 'admission') await assert.rejects(f.open(), {code: 'PROFILE_MISMATCH'});
+    else {
+        const op = await f.open();
+        try {
+            await assert.rejects(boundary === 'human.wait' ? op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}) : op.outsideLocks(async () => mutate()), {code: 'PROFILE_MISMATCH'});
+        } finally {await op.close(true);}
+    }
+});
+test('G4 operation deadline includes admission and reconnect cannot renew it', async t => {
+    const f = await localFixture(t, 'hilton'), op = await f.open({durationMs: 15000});
+    try {
+        const before = op.reference;
+        await op.reconnect();
+        assert.deepEqual(op.reference, before);
+        assert.equal(f.events.filter(event => event === 'admission').length, 1);
+        assert.equal(f.events.filter(event => event === 'resume').length, 1);
+    } finally {await op.close();}
+});
+test('G4 shorter admitted deadline bounds accessor work, signals cancellation and never publishes a late result', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = await localFixture(t, 'hilton'); f.hooks.acceptedDuration = 100;
+    const op = await f.open({durationMs: 60000}); let signal: AbortSignal | undefined;
+    try {
+        assert.equal(op.deadline, op.reference.deadline);
+        await assert.rejects(op.outsideLocks(async (current, deadline) => {
+            signal = current; assert.equal(deadline, op.reference.deadline);
+            return new Promise(() => {});
+        }), {code: 'timeout'});
+        assert.equal(signal?.aborted, true);
+        await assert.rejects(op.outsideLocks(async () => assert.fail('no late continuation')), {code: 'timeout'});
+    } finally {await op.close(true);}
+});
+test('G4 cancellation during admission cancels a late owner without redispatch', async t => {
+    const f = await localFixture(t, 'hilton'), controller = new AbortController();
+    let release!: () => void;
+    const admitted = new Promise<void>(resolve => {release = resolve;});
+    f.hooks.event = async event => {if (event === 'admission') {controller.abort(); await admitted;}};
+    await assert.rejects(f.open({signal: controller.signal}), {code: 'cancelled'});
+    release(); await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(f.events.filter(event => event === 'admission').length, 1);
+    assert.ok(f.events.includes('cancel'));
+});
+test('G4 human progress and explicit reconnect share one absolute fifteen-minute window', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = await localFixture(t, 'hilton'), op = await f.open();
+    const durations: number[] = [];
+    f.hooks.event = async (event, params) => {if (event === 'human.wait') durations.push((params as {durationMs: number}).durationMs);};
+    try {
+        await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+        t.mock.timers.tick(899000);
+        await op.reconnect();
+        await op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)});
+        assert.deepEqual(durations, [900000, 1000]);
+        t.mock.timers.tick(1001);
+        await assert.rejects(op.waitForHuman({kind: 'tab', id: 'a'.repeat(32)}), {code: 'timeout'});
+        assert.equal(durations.length, 2);
+    } finally {await op.close();}
+});
+test('G4 unresolved retained IHG references prohibit replacement creation and cannot cross epochs', async t => {
+    const f = await localFixture(t, 'ihg'), op = await f.open();
+    try {
+        const ref = await op.retain({kind: 'tab', id: 'a'.repeat(32)});
+        await assert.rejects(op.adopt({...ref, epoch: '0'.repeat(32)}), {code: 'retained-resource-unresolved'});
+        await assert.rejects(op.call('tab.create', {route: 'ihg-home', href: 'https://www.ihg.com/', intentId: 'a'.repeat(32)} as never), {code: 'retained-resource-unresolved'});
+        f.hooks.event = async event => {if (event === 'tab.adopt') throw new ConnectorError('retained-resource-unresolved');};
+        await assert.rejects(op.adopt(ref), {code: 'retained-resource-unresolved'});
+        assert.equal(f.events.includes('tab.create'), false);
+    } finally {await op.close();}
+});
+test('N4 refuses checkout and symlinked-checkout private state before creating profiles', async t => {
+    const f = await localFixture(t, 'hilton');
+    const checkout = path.join(f.root, 'checkout'); fs.mkdirSync(checkout); fs.mkdirSync(path.join(checkout, '.git'));
+    const link = path.join(f.root, 'link'); fs.symlinkSync(checkout, link);
+    for (const directory of [checkout, link]) assert.throws(() => new LocalHotelState('hilton', 'personal', new Sessions(path.join(directory, 'private'))), {code: 'PROFILE_MISMATCH'});
+    assert.deepEqual(fs.readdirSync(checkout), ['.git']);
+});
+test('G1/G4 N4 uses the real N1 typed client for two logic versions and explicit same-owner resume', async () => {
+    const f = await transportFixture();
+    const sessions = new TrackedSessions(path.join(f.root, 'profiles'));
+    const directory = sessions.ensure('hilton', 'transport'), root = path.join(directory, '.hotel-browser-bridge');
+    fs.mkdirSync(root, {mode: 0o700}); fs.mkdirSync(path.join(root, 'extension'), {mode: 0o700});
+    for (const file of ['connection.json', connectorSidecarName]) fs.copyFileSync(path.join(f.root, file), path.join(root, file));
+    writePrivateJSON(path.join(root, 'hotel.json'), {version: 2, source: 'hilton', profile: 'transport'});
+    const original = fs.readFileSync(path.join(root, 'connection.json'), 'utf8');
+    try {
+        f.transport.wake();
+        for (const logicVersion of ['1.0.0', '2.4.1']) {
+            const op = await LocalHotelOperation.open({state: new LocalHotelState('hilton', 'transport', sessions), logicVersion, purpose: 'search', requiredMethods: [], admissionMs: 6000});
+            try {
+                const ref = op.reference;
+                assert.equal((await op.call('operation.state', {})).state, 'active');
+                await op.reconnect();
+                assert.deepEqual(op.reference, ref);
+                assert.equal((await op.call('operation.state', {})).state, 'active');
+            } finally {await op.close();}
+        }
+        assert.equal(fs.readFileSync(path.join(root, 'connection.json'), 'utf8'), original);
+        assert.deepEqual(fs.readdirSync(path.join(root, 'extension')), []);
+    } finally {await f.close();}
+});

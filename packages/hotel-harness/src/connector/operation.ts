@@ -1,0 +1,211 @@
+import {isDeepStrictEqual} from 'node:util';
+import {bounds, clientHelloSchema, handleSchema, methods, negotiate, type CapturedObservationPolicy, type Handle, type Method, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {randomHex, type ClientHello} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
+import {immutableAccountSnapshot} from '../verified-account-work.js';
+import {HotelError} from '../errors.js';
+import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
+import {readConnectorDiscovery} from './client-discovery.js';
+import {LocalHotelState, type LocalStateSnapshot} from './state.js';
+
+export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'resume' | 'cancel' | 'finish' | 'close'>;
+export interface LocalOperationOptions {
+    state: LocalHotelState;
+    logicVersion: string;
+    purpose: Params<'operation.open'>['purpose'];
+    requiredMethods: readonly Method[];
+    capabilities?: readonly string[];
+    durationMs?: number;
+    admissionMs?: number;
+    signal?: AbortSignal;
+    /** Fixture/integration seam, with the exact N1 client interface. */
+    connect?: (options: Parameters<typeof HotelConnectorClient.connect>[0]) => Promise<OperationClient>;
+}
+export interface RetainedReference {
+    installationId: string;
+    epoch: string;
+    provider: 'ihg';
+    purpose: 'ihg-anchor';
+    resource: Handle & {kind: 'retained-resource'};
+}
+
+/** One local request. No automatic reconnect, replay, recovery or installation.
+ * The reference is private and the absolute budget includes browser admission. */
+export class LocalHotelOperation {
+    private readonly requestedDeadline: number;
+    readonly signal: AbortSignal;
+    readonly hello: ClientHello;
+    private controller = new AbortController();
+    private client!: OperationClient;
+    private referenceValue!: OperationReference;
+    private remoteDeadline!: number;
+    private opening?: Promise<OperationReference>;
+    private current!: LocalStateSnapshot;
+    private discovery!: Awaited<ReturnType<typeof readConnectorDiscovery>>['discovery'];
+    private humanEnd?: number;
+    private terminal = false;
+    private stoppedBy?: 'cancelled' | 'timeout';
+    private retainedUnresolved = false;
+    private abortListener: () => void;
+    private constructor(private readonly options: LocalOperationOptions) {
+        const duration = options.durationMs ?? bounds.operationDefaultMs;
+        if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
+        if (options.admissionMs !== undefined && (!Number.isSafeInteger(options.admissionMs) || options.admissionMs < 1 || options.admissionMs > bounds.admissionMaxMs)) throw new ConnectorError('invalid-input');
+        if (!['search', 'authentication', 'binding'].includes(options.purpose) || options.requiredMethods.some(method => !Object.hasOwn(methods, method))) throw new ConnectorError('invalid-input');
+        this.requestedDeadline = Date.now() + duration;
+        this.signal = this.controller.signal;
+        this.abortListener = () => this.controller.abort();
+        options.signal?.addEventListener('abort', this.abortListener, {once: true});
+        if (options.signal?.aborted) this.controller.abort();
+        this.hello = immutableAccountSnapshot({clientId: randomHex(), logicVersion: options.logicVersion, protocols: [{major: 1, minMinor: 0, maxMinor: 0}],
+            requiredCapabilities: [...new Set([...['operation.open', 'operation.resume', 'operation.state', 'operation.cancel', 'operation.close', ...options.requiredMethods].map(method => methods[method as Method].capability), ...options.capabilities ?? []])]});
+        if (!clientHelloSchema.check(this.hello)) throw new ConnectorError('invalid-input');
+    }
+    static async open(options: LocalOperationOptions): Promise<LocalHotelOperation> {
+        const op = new LocalHotelOperation(options);
+        try {
+            op.check();
+            op.current = await options.state.snapshot();
+            const read = await readConnectorDiscovery(op.current.connectionRoot);
+            if (!isDeepStrictEqual(read.connection, op.current.connection)) throw new HotelError('PROFILE_MISMATCH');
+            op.discovery = immutableAccountSnapshot(read.discovery);
+            const compatible = negotiate(op.hello, read.discovery.connector);
+            if (!compatible.ok) throw new ConnectorError(compatible.code);
+            op.check();
+            const admissionMs = Math.min(options.admissionMs ?? bounds.admissionDefaultMs, op.remaining());
+            // No file lock survives snapshot(), including while all slots/site
+            // leases are occupied or while Chrome is absent.
+            op.client = await (options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs, signal: op.signal});
+            await op.revalidate();
+            const opening = op.opening = op.client.open({provider: options.state.source, purpose: options.purpose, durationMs: op.remaining(), admissionMs: Math.min(admissionMs, op.remaining())});
+            // An abandoned admission may finish later. Cancel its exact owner;
+            // never open another operation or silently release an uncertain lease.
+            const reference = await op.bounded(() => opening);
+            op.remoteDeadline = reference.deadline;
+            op.referenceValue = immutableAccountSnapshot({...reference, deadline: Math.min(reference.deadline, op.deadline)});
+            if (op.referenceValue.owner.clientId !== op.hello.clientId) throw new ConnectorError('invalid-result');
+            await op.revalidate();
+            return op;
+        } catch (error) {
+            op.terminal = true;
+            if (op.referenceValue) {
+                await op.client.cancel(op.referenceValue).catch(() => undefined);
+                await op.client.close();
+            } else if (op.opening) {
+                // Keep the authenticated listener alive until bounded N1
+                // admission returns its owner. Closing early loses the only
+                // receipt that permits cancellation of a late admitted lease.
+                void op.opening.then(ref => op.client.cancel(ref)).finally(() => op.client.close()).catch(() => undefined);
+            } else await op.client?.close();
+            options.signal?.removeEventListener('abort', op.abortListener);
+            throw error;
+        }
+    }
+    get reference(): OperationReference { return immutableAccountSnapshot(this.referenceValue); }
+    get deadline(): number { return Math.min(this.requestedDeadline, this.referenceValue?.deadline ?? Infinity); }
+    get snapshot(): LocalStateSnapshot { return immutableAccountSnapshot(this.current); }
+    get installationId(): string { return this.discovery.installationId; }
+    get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
+    get suppressed(): boolean { return Object.keys(this.current.markers).length > 0; }
+    remaining(): number { this.check(); return Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity) - Date.now(); }
+    check(): void {
+        if (this.stoppedBy) throw new ConnectorError(this.stoppedBy);
+        if (this.signal.aborted) throw new ConnectorError('cancelled');
+        if (Date.now() >= Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity)) throw new ConnectorError('timeout');
+        if (this.terminal) throw new ConnectorError('effect-unknown');
+    }
+    async revalidate(): Promise<void> {
+        this.check();
+        await this.options.state.revalidate(this.current);
+        const read = await readConnectorDiscovery(this.current.connectionRoot);
+        if (!isDeepStrictEqual(read.connection, this.current.connection) || !isDeepStrictEqual(read.discovery, this.discovery)) throw new HotelError('PROFILE_MISMATCH');
+        this.check();
+    }
+    private async bounded<T>(work: () => Promise<T>, end = this.deadline): Promise<T> {
+        this.check();
+        let timer: ReturnType<typeof setTimeout> | undefined, abort: () => void = () => {};
+        try {
+            return await Promise.race([work(), new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => {this.terminal = true; this.stoppedBy = 'timeout'; reject(new ConnectorError('timeout')); this.controller.abort();}, Math.max(0, Math.min(end, this.deadline) - Date.now()));
+                abort = () => {this.terminal = true; this.stoppedBy ??= 'cancelled'; reject(new ConnectorError(this.stoppedBy));};
+                this.signal.addEventListener('abort', abort, {once: true});
+                if (this.signal.aborted) abort();
+            })]);
+        } finally {clearTimeout(timer); this.signal.removeEventListener('abort', abort);}
+    }
+    /** N5 accessor and N6–N8 engine seam. State is revalidated on both sides,
+     * including failure; late completion can never publish a state mutation. */
+    async outsideLocks<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>): Promise<T> {
+        await this.revalidate();
+        try {return await this.bounded(() => work(this.signal, this.deadline));}
+        finally {await this.revalidate();}
+    }
+    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy} = {}): Promise<Results<M>> {
+        if (!this.hello.requiredCapabilities.includes(methods[method].capability)) throw new ConnectorError('update-required');
+        if (method === 'credentials.submit') throw new ConnectorError('unauthorized-action'); // N5 reserved lane only.
+        if (method === 'human.wait') throw new ConnectorError('unauthorized-action'); // fixed window below
+        if (method.startsWith('operation.') && method !== 'operation.state') throw new ConnectorError('unauthorized-action');
+        if (method === 'tab.create' && this.retainedUnresolved) throw new ConnectorError('retained-resource-unresolved');
+        if (method === 'consent.request') {
+            if (this.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
+            this.humanEnd ??= Math.min(this.deadline, Date.now() + bounds.humanWaitMs);
+            const end = this.humanEnd;
+            if (end <= Date.now()) throw new ConnectorError('timeout');
+            return this.outsideLocks(() => this.bounded(() => this.client.call(this.referenceValue, method, params, {...options, timeoutMs: Math.min(options.timeoutMs ?? bounds.humanWaitMs, end - Date.now())}), end));
+        }
+        return this.outsideLocks(() => this.client.call(this.referenceValue, method, params, options));
+    }
+    async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
+        if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
+        if (!this.hello.requiredCapabilities.includes(methods['human.wait'].capability)) throw new ConnectorError('update-required');
+        this.humanEnd ??= Math.min(this.deadline, Date.now() + bounds.humanWaitMs);
+        const end = this.humanEnd;
+        if (end <= Date.now()) throw new ConnectorError('timeout');
+        const result = await this.outsideLocks(() => this.bounded(() => this.client.call(this.referenceValue, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - Date.now()}, {timeoutMs: end - Date.now()}), end));
+        if (result.ended !== 'completed') throw new ConnectorError('cancelled');
+    }
+    async retain(tab: Params<'tab.retain'>['tab']): Promise<RetainedReference> {
+        const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
+        return immutableAccountSnapshot({installationId: this.installationId, epoch: this.referenceValue.owner.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource});
+    }
+    async adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>> {
+        // Mark before even validating: an unresolved anchor never permits a new
+        // tab. Only connector-ledger adoption can settle it; local metadata is no authority.
+        this.retainedUnresolved = true;
+        if (this.options.state.source !== 'ihg' || reference.provider !== 'ihg' || reference.purpose !== 'ihg-anchor' || reference.installationId !== this.installationId || reference.epoch !== this.referenceValue.owner.epoch || !handleSchema.check(reference.resource) || reference.resource.kind !== 'retained-resource') throw new ConnectorError('retained-resource-unresolved');
+        const result = await this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'});
+        this.retainedUnresolved = false;
+        return result;
+    }
+    async armSuppression(salt: string): Promise<void> {
+        if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
+        await this.revalidate();
+        this.current = await this.options.state.arm(this.current, salt);
+        this.check();
+    }
+    async commitVerified(proof: Parameters<LocalHotelState['verified']>[1], legacyInstallationId: string, confirmed: boolean): Promise<void> {
+        await this.revalidate();
+        this.current = await this.options.state.verified(this.current, proof, legacyInstallationId, confirmed, () => this.check());
+        this.check();
+    }
+    /** Explicit listener replacement retains owner, deadline and human window.
+     * It never replays a provider action or resets suppression. */
+    async reconnect(): Promise<void> {
+        await this.revalidate();
+        await this.client.close();
+        this.client = await (this.options.connect ?? HotelConnectorClient.connect)({enabled: true, root: this.current.connectionRoot, hello: this.hello, admissionMs: Math.min(bounds.admissionDefaultMs, this.remaining()), signal: this.signal});
+        const state = await this.outsideLocks(() => this.client.resume(this.referenceValue));
+        if (state.deadline !== this.remoteDeadline || state.state !== 'active') throw new ConnectorError('effect-unknown');
+    }
+    async close(cancel = false): Promise<void> {
+        // Cleanup uses N1's fixed original reference; never renew the deadline.
+        // Cancellation remains possible even when local state has drifted.
+        try {
+            const result = cancel || this.signal.aborted || this.terminal ? await this.client.cancel(this.referenceValue) : await this.client.finish(this.referenceValue);
+            if (result.cleanup !== 'complete') throw new ConnectorError('cleanup-unconfirmed');
+        } finally {
+            this.terminal = true;
+            this.options.signal?.removeEventListener('abort', this.abortListener);
+            await this.client.close();
+        }
+    }
+}
