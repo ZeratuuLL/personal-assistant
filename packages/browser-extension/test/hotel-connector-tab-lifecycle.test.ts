@@ -1,0 +1,478 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { bounds, outputSchemas } from '../src/hotel/connector/contract.js';
+import { LifecycleDeadline } from '../src/hotel/tab-lifecycle-deadline.js';
+import { ownedTabLedgerKey, type TabLedgerState } from '../src/hotel/owned-tab-ledger.js';
+import { lifecycleFixture, fixtureId, createParams, within } from './fixtures/hotel-lifecycle.js';
+
+test('N2 staging, intent and ledger precede provider navigation without page markers', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const stages: string[] = [];
+    f.setHook((point, value) => {
+        if (point === 'local.set.after') {
+            const item = (value as Record<string, TabLedgerState>)[ownedTabLedgerKey]?.operations[0]?.intents[0];
+            if (item) stages.push(item.stage);
+        }
+        if (point === 'create.before') assert.equal(f.saved.operations[0]!.intents[0]!.stage, 'intent-recorded');
+        if (point === 'update.before') assert.equal(f.saved.operations[0]!.intents[0]!.stage, 'ledger-recorded');
+    });
+    const result = await f.lifecycle.create(owner, createParams(), within());
+    assert.ok(outputSchemas['tab.create'].check(result));
+    assert.deepEqual(stages, ['intent-recorded', 'staging-created', 'ledger-recorded', 'navigated']);
+    assert.match(f.calls.find(c => c.name === 'create')!.url!, /^chrome-extension:\/\/synthetic\/staging.html#[a-f0-9]{32}$/);
+    assert.equal(f.tabs.get(10)!.active, false);
+    assert.equal(result.document, null);
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    assert.equal(f.tabs.size, 0);
+});
+
+test('N2 staging asset is packaged, inert and not web-accessible', async () => {
+    const inventory = JSON.parse(await fs.readFile('packages/browser-extension/hotel-bundle.json', 'utf8'));
+    const html = await fs.readFile('packages/browser-extension/' + inventory.assets['staging.html'], 'utf8');
+    assert.match(html, /default-src 'none'/);
+    assert.doesNotMatch(html, /<script|<form|http-equiv="refresh"/i);
+    const manifest = JSON.parse(await fs.readFile('packages/browser-extension/manifest.hotel.json', 'utf8'));
+    assert.ok(!(manifest.web_accessible_resources ?? []).some((v: {resources: string[]}) => v.resources.includes('staging.html') || v.resources.includes('*')));
+});
+
+test('N2 delayed startup beyond three seconds after onInstalled never sweeps or adopts reused IDs', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const first = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, first.tab, within());
+    await f.lifecycle.end(owner, within());
+    const old = f.saved, url = f.tabs.get(10)!.url;
+    f.tabs.set(10, {id: 10, windowId: 1, url}); // a different human tab reuses the old ID and URL
+    f.calls.length = 0;
+    await f.reload(true);
+    f.lifecycle.ledger.installed('update');
+    t.mock.timers.tick(10000);
+    const beforeStartup = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(beforeStartup, resource, within()), {code: 'retained-resource-unresolved'});
+    await assert.rejects(f.lifecycle.create(beforeStartup, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+    assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
+    assert.notEqual(f.saved.epoch, old.epoch);
+    await f.lifecycle.ledger.startup();
+    assert.equal(f.tabs.size, 1);
+    assert.deepEqual(f.calls, [], 'not even a tab probe against an unknown/old epoch');
+});
+
+test('N2 missing startup, installed-only and old epochs quarantine records without dropping them', async () => {
+    for (const installed of [false, true]) {
+        const f = lifecycleFixture(), owner = await f.operation();
+        await f.lifecycle.create(owner, createParams(), within());
+        f.calls.length = 0;
+        await f.reload(true);
+        if (installed) f.lifecycle.ledger.installed('update');
+        assert.equal(await f.lifecycle.end(owner, within()), false);
+        assert.equal(f.saved.operations[0]!.intents.length, 1);
+        assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
+        assert.deepEqual(f.calls, []);
+    }
+});
+
+test('N2 positive session continuity allows worker reload cleanup; cross-operation handles fail', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const tab = await f.lifecycle.create(owner, createParams(), within());
+    await f.reload();
+    assert.equal(f.lifecycle.ledger.epoch, owner.epoch);
+    await f.lifecycle.register(owner, 'marriott', within());
+    const other = await f.operation(2);
+    await assert.rejects(f.lifecycle.resolve(other, tab.tab, within()), {code: 'ownership-mismatch'});
+    assert.equal(await f.lifecycle.resolve(owner, tab.tab, within()), 10);
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    assert.equal(f.tabs.size, 0);
+});
+
+test('N2 removed-event tombstones protect reused IDs even within a running worker', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const tab = await f.lifecycle.create(owner, createParams(), within());
+    for (const listener of f.removed) listener(10);
+    f.tabs.set(10, {id: 10, windowId: 1, url: createParams().href});
+    f.calls.length = 0;
+    await assert.rejects(f.lifecycle.resolve(owner, tab.tab, within()), {code: 'stale-handle'});
+    await f.lifecycle.close(owner, tab.tab, within());
+    assert.equal(f.tabs.size, 1);
+    assert.deepEqual(f.calls, []);
+});
+
+const crashPoints = [
+    'before-intent', 'after-intent', 'before-create', 'after-create',
+    'before-staging-ledger', 'after-staging-ledger', 'before-ledger', 'after-ledger',
+    'before-navigation', 'after-navigation', 'before-navigated-ledger', 'after-navigated-ledger',
+] as const;
+for (const crashPoint of crashPoints) test('N2 creation crash: ' + crashPoint, async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    let crashed = false;
+    f.setHook((point, value) => {
+        if (crashed) throw Error('synthetic worker stopped');
+        const item = point.startsWith('local.set') ? (value as Record<string, TabLedgerState>)[ownedTabLedgerKey]?.operations[0]?.intents[0] : undefined;
+        const stageName = item && ({'intent-recorded': 'intent', 'staging-created': 'staging-ledger', 'ledger-recorded': 'ledger', navigated: 'navigated-ledger'} as const)[item.stage];
+        const label = stageName ? (point.endsWith('before') ? 'before-' : 'after-') + stageName :
+            point === 'create.before' ? 'before-create' : point === 'create.after' ? 'after-create' : point === 'update.before' ? 'before-navigation' : point === 'update.after' ? 'after-navigation' : '';
+        if (label === crashPoint) { crashed = true; throw Error('synthetic worker stopped'); }
+    });
+    await assert.rejects(f.lifecycle.create(owner, createParams(), within()));
+    assert.equal(crashed, true);
+    f.setHook(() => {});
+    await f.reload();
+    const creates = f.calls.filter(c => c.name === 'create').length;
+    if (f.saved.operations[0]!.intents.length) await assert.rejects(f.lifecycle.create(owner, createParams(), within()), {code: 'cleanup-unconfirmed'});
+    assert.equal(f.calls.filter(c => c.name === 'create').length, creates, 'never re-dispatch ambiguous creation');
+    const complete = await f.lifecycle.end(owner, within());
+    assert.equal(complete, !['after-intent', 'before-create'].includes(crashPoint), 'unmaterialized intents remain unresolved');
+    assert.equal(f.tabs.size, 0, 'all recoverable staging/provider tabs close');
+});
+
+test('N2 an ambiguous or missing staging match is quarantined from cleanup authority', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    f.setHook(point => { if (point === 'create.after') throw Error('lost create reply'); });
+    await assert.rejects(f.lifecycle.create(owner, createParams(), within()));
+    f.setHook(() => {});
+    const original = f.tabs.get(10)!;
+    f.tabs.set(20, {...original, id: 20});
+    f.calls.length = 0;
+    assert.equal(await f.lifecycle.end(owner, within()), false);
+    assert.equal(f.tabs.size, 2);
+    assert.ok(!f.calls.some(c => c.name === 'remove'));
+    f.tabs.delete(10);
+    assert.equal(await f.lifecycle.end(owner, within()), false, 'ambiguity cannot turn into ownership after one duplicate disappears');
+    assert.ok(f.tabs.has(20));
+});
+
+test('N2 failed closure blocks another property, another intent, and creation after worker reload', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const first = await f.lifecycle.create(owner, createParams(), within());
+    f.setHook(point => { if (point === 'remove.before') throw Error('synthetic refusal'); });
+    await assert.rejects(f.lifecycle.close(owner, first.tab, within()), {code: 'cleanup-unconfirmed'});
+    await assert.rejects(f.lifecycle.create(owner, createParams(2), within()), {code: 'cleanup-unconfirmed'});
+    f.setHook(() => {});
+    await f.reload();
+    await assert.rejects(f.lifecycle.create(owner, createParams(3), within()), {code: 'cleanup-unconfirmed'});
+    await f.lifecycle.close(owner, first.tab, within());
+    await assert.rejects(f.lifecycle.create(owner, createParams(4), within()), {code: 'cleanup-unconfirmed'});
+    assert.equal(f.calls.filter(c => c.name === 'create').length, 1);
+});
+
+for (const nested of ['get', 'remove.before', 'local.set.before'] as const) test('N2 total cleanup deadline includes nested ' + nested + ' and no late continuation', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const tab = await f.lifecycle.create(owner, createParams(), within());
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    f.setHook(point => point === nested ? delayed : undefined);
+    const start = Date.now();
+    await assert.rejects(f.lifecycle.close(owner, tab.tab, within(35)));
+    assert.ok(Date.now() - start < 500, 'nested call uses remaining time, not a fresh 2s/5s');
+    const count = f.calls.length;
+    release();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(f.calls.length, count, 'no further Chrome call after deadline');
+    f.setHook(() => {});
+    await assert.rejects(f.lifecycle.create(owner, createParams(2), within()));
+});
+
+test('N2 cleanup query and serial queue share the deadline; expired queued creation dispatches nothing', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    f.setHook(point => { if (point === 'create.before') throw Error('lost create'); });
+    await assert.rejects(f.lifecycle.create(owner, createParams(), within()));
+    let release!: () => void;
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    f.setHook(point => point === 'query' ? delayed : undefined);
+    const ending = f.lifecycle.end(owner, within(40));
+    await assert.rejects(f.lifecycle.create(owner, createParams(2), within(10)), {code: 'timeout'});
+    assert.equal(await ending, false);
+    release();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok(!f.calls.some(c => c.name === 'create'));
+});
+
+test('N2 ledger corruption, failed reads and failed session writes fail closed without tab effects', async () => {
+    for (const scenario of ['corrupt', 'read', 'session-write']) {
+        const f = lifecycleFixture(); await f.lifecycle.ledger.ready;
+        if (scenario === 'corrupt') f.local[ownedTabLedgerKey] = {version: 1, operations: []};
+        else f.setHook(point => { if (point === (scenario === 'read' ? 'local.get' : 'session.set.before')) throw Error('storage failed'); });
+        await assert.rejects(f.reload(true), {code: 'epoch-unknown'});
+        assert.deepEqual(f.calls, []);
+    }
+});
+
+test('N2 retained IHG anchor transfers only after lease end with fresh owned handles', async () => {
+    const f = lifecycleFixture(), firstOwner = await f.operation(1, 'ihg');
+    const first = await f.lifecycle.create(firstOwner, createParams(1, 'ihg'), within());
+    const retained = await f.lifecycle.retain(firstOwner, first.tab, within());
+    const waitingOwner = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(waitingOwner, retained.resource, within()), {code: 'retained-resource-unresolved'});
+    assert.equal(await f.lifecycle.end(firstOwner, within()), true);
+    assert.equal(f.tabs.size, 1);
+    await f.reload();
+    const nextOwner = await f.operation(3, 'ihg');
+    const adopted = await f.lifecycle.adopt(nextOwner, retained.resource, within());
+    assert.notEqual(adopted.tab.id, first.tab.id);
+    await assert.rejects(f.lifecycle.resolve(firstOwner, first.tab, within()), {code: 'stale-handle'});
+    assert.equal(await f.lifecycle.resolve(nextOwner, adopted.tab, within()), 10);
+    assert.equal(await f.lifecycle.end(nextOwner, within()), true);
+    assert.equal(f.tabs.size, 0);
+    assert.equal(f.saved.anchor, null);
+});
+
+test('N2 stale IHG anchor absence, foreign navigation and close ambiguity never authorize a second anchor', async () => {
+    for (const situation of ['absent', 'foreign', 'close-error']) {
+        const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+        const tab = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+        const {resource} = await f.lifecycle.retain(owner, tab.tab, within());
+        await f.lifecycle.end(owner, within());
+        if (situation === 'absent') f.tabs.delete(10);
+        if (situation === 'foreign') f.tabs.get(10)!.pendingUrl = 'https://example.org/';
+        if (situation === 'close-error') {
+            f.setHook(point => { if (point === 'remove.before') throw Error('ambiguous'); });
+            await assert.rejects(f.lifecycle.close(owner, tab.tab, within()), {code: 'cleanup-unconfirmed'});
+        }
+        const other = await f.operation(2, 'ihg');
+        await assert.rejects(f.lifecycle.adopt(other, resource, within()), {code: 'retained-resource-unresolved'});
+        await assert.rejects(f.lifecycle.create(other, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+        assert.equal(f.calls.filter(c => c.name === 'create').length, 1);
+    }
+});
+
+test('N2 unknown legacy IHG anchors remain untouched and occupy the retained slot', async () => {
+    for (const record of [{synthetic: {root: 10, generation: 'old'}}, 'invalid']) {
+        const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+        f.local.hotelIhgHumanOwnershipV1 = record;
+        await assert.rejects(f.lifecycle.create(owner, createParams(1, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+        assert.deepEqual(f.local.hotelIhgHumanOwnershipV1, record);
+        assert.deepEqual(f.calls, []);
+    }
+});
+
+test('N2 sign-in presentation has one durable 15-minute end without renewal on reconnect', async t => {
+    t.mock.timers.enable({apis: ['Date'], now: Date.now()});
+    const f = lifecycleFixture(), owner = await f.operation(1, 'hilton');
+    const tab = await f.lifecycle.create(owner, createParams(1, 'hilton'), within());
+    const params = {tab: tab.tab, purpose: 'sign-in' as const};
+    const end = await f.lifecycle.presentSignIn(owner, params, within(2 * bounds.humanWaitMs));
+    assert.equal(end, Date.now() + bounds.humanWaitMs);
+    t.mock.timers.tick(10000);
+    await f.reload();
+    assert.equal(await f.lifecycle.presentSignIn(owner, params, within(2 * bounds.humanWaitMs)), end);
+    t.mock.timers.tick(bounds.humanWaitMs);
+    const count = f.calls.length;
+    await assert.rejects(f.lifecycle.presentSignIn(owner, params, within(2 * bounds.humanWaitMs)), {code: 'timeout'});
+    assert.ok(f.calls.slice(count).every(c => c.name === 'get'));
+});
+
+test('N2 price pages cannot be presented as a human sign-in wait', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const tab = await f.lifecycle.create(owner, createParams(), within());
+    await assert.rejects(f.lifecycle.presentSignIn(owner, {tab: tab.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
+    assert.equal(f.tabs.get(10)!.active, false);
+});
+
+test('N2 cancellation after staging preserves cleanup and prevents late provider navigation', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const controller = new AbortController();
+    f.setHook(point => { if (point === 'create.after') controller.abort(); });
+    await assert.rejects(f.lifecycle.create(owner, createParams(), new LifecycleDeadline(Date.now() + 2000, controller.signal)), {code: 'cancelled'});
+    f.setHook(() => {});
+    assert.ok(!f.calls.some(c => c.name === 'update'));
+    assert.equal(await f.lifecycle.end(owner, new LifecycleDeadline(Date.now() + 2000, controller.signal)), true);
+});
+
+test('N2 expired and queued-out close latch creation stop before dispatch and across worker recovery', async () => {
+    for (const queued of [false, true]) {
+        const f = lifecycleFixture(), owner = await f.operation();
+        const tab = await f.lifecycle.create(owner, createParams(), within());
+        let release = () => {};
+        let blocked: Promise<unknown> = Promise.resolve();
+        if (queued) {
+            const wait = new Promise<void>(resolve => { release = resolve; });
+            f.setHook(point => point === 'get' ? wait : undefined);
+            blocked = f.lifecycle.state(owner, tab.tab, within(1000));
+        }
+        await assert.rejects(f.lifecycle.close(owner, tab.tab, queued ? within(15) : new LifecycleDeadline(Date.now() - 1)), {code: 'timeout'});
+        release(); await blocked;
+        f.setHook(() => {});
+        assert.equal(await f.lifecycle.creationStopped(owner, within()), true);
+        await assert.rejects(f.lifecycle.create(owner, createParams(2), within()), {code: 'cleanup-unconfirmed'});
+        await f.reload();
+        await assert.rejects(f.lifecycle.create(owner, createParams(3), within()), {code: 'cleanup-unconfirmed'});
+        assert.equal(f.calls.filter(c => c.name === 'create').length, 1);
+    }
+});
+
+test('N2 completed leases compact while unresolved and quarantined records remain', async () => {
+    const f = lifecycleFixture();
+    for (let i = 1; i <= 300; i++) {
+        const owner = await f.operation(i);
+        assert.equal(await f.lifecycle.end(owner, within()), true);
+    }
+    assert.ok(f.saved.operations.length < 256);
+    const owner = await f.operation(301);
+    await f.lifecycle.create(owner, createParams(), within());
+    await f.reload(true);
+    await f.operation(302);
+    assert.ok(f.saved.operations.some(o => o.owner.operationId === owner.operationId && o.intents[0]?.quarantined));
+});
+
+test('N2 descendant created during removal shares cleanup deadline and cannot escape the result', async () => {
+    for (const fails of [false, true]) {
+        const f = lifecycleFixture(), owner = await f.operation();
+        await f.lifecycle.create(owner, createParams(), within());
+        f.setHook((point, value) => {
+            if (point === 'remove.before' && value === 10) {
+                const child = {id: 11, openerTabId: 10, windowId: 1, url: 'about:blank'};
+                f.tabs.set(11, child);
+                for (const listener of f.created) listener(child);
+            }
+            if (fails && point === 'remove.before' && value === 11) return new Promise<void>(() => {});
+        });
+        const start = Date.now();
+        assert.equal(await f.lifecycle.end(owner, within(fails ? 70 : 2000)), !fails);
+        if (fails) assert.ok(Date.now() - start < 1000);
+        if (!fails) assert.equal(f.tabs.size, 0);
+        else assert.equal(f.tabs.size, 1);
+    }
+});
+
+test('N2 orphan IHG anchor descendant blocks adoption and a replacement anchor', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const first = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, first.tab, within());
+    await f.lifecycle.end(owner, within());
+    f.setHook(point => { if (point === 'remove.before') throw Error('refused popup close'); });
+    const child = {id: 11, openerTabId: 10, windowId: 1, url: 'about:blank'};
+    f.tabs.set(11, child); for (const fn of f.created) fn(child);
+    const other = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(other, resource, within()), {code: 'retained-resource-unresolved'});
+    await assert.rejects(f.lifecycle.create(other, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+});
+
+test('N2 acknowledged removals retry within the same deadline; provider and pending foreign URLs stay untouched', async () => {
+    const f = lifecycleFixture(), owner = await f.operation();
+    const tab = await f.lifecycle.create(owner, createParams(), within());
+    const remove = f.api.tabs.remove; let attempts = 0;
+    f.api.tabs.remove = async id => { if (++attempts === 2) await remove(id); };
+    await f.lifecycle.close(owner, tab.tab, within(200));
+    assert.equal(attempts, 2);
+    const next = await f.lifecycle.create(owner, createParams(2), within());
+    f.tabs.get(11)!.pendingUrl = 'https://example.org/foreign';
+    await assert.rejects(f.lifecycle.close(owner, next.tab, within()), {code: 'cleanup-unconfirmed'});
+    assert.equal(f.tabs.size, 1);
+    assert.equal(f.saved.operations[0]!.intents[1]!.quarantined, true);
+});
+
+test('N2 browser exceptions remain fixed codes on all lifecycle entry points', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const tab = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    f.setHook(point => { if (point === 'get') throw Error('private browser exception must not escape'); });
+    for (const request of [() => f.lifecycle.state(owner, tab.tab, within()), () => f.lifecycle.resolve(owner, tab.tab, within()),
+        () => f.lifecycle.retain(owner, tab.tab, within()), () => f.lifecycle.presentSignIn(owner, {tab: tab.tab, purpose: 'sign-in'}, within())]) {
+        await assert.rejects(request(), error => error instanceof Error && ['internal-error', 'stale-handle'].includes(error.message));
+    }
+});
+
+test('N2 back-to-back popup descendants retain active sign-in lineage and all close at operation end', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    for (const [id, openerTabId] of [[11, 10], [12, 11]]) {
+        const child = {id, openerTabId, windowId: 1, url: 'about:blank'};
+        f.tabs.set(id!, child); for (const listener of f.created) listener(child);
+    }
+    // This queues behind both event journals; active sign-in popups stay open.
+    await f.lifecycle.creationStopped(owner, within());
+    assert.equal(f.tabs.size, 3);
+    assert.equal(f.saved.operations[0]!.intents.length, 3);
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    assert.equal(f.tabs.size, 0);
+});
+
+test('N2 end tightens a descendant cleanup already in flight and prevents late removal', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    let release!: () => void, entered!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    f.setHook((point, value) => { if (point === 'get' && value === 11) { entered(); return blocked; } });
+    const child = {id: 11, openerTabId: 10, windowId: 1, url: 'about:blank'};
+    f.tabs.set(11, child); for (const listener of f.created) listener(child);
+    await started;
+    assert.equal(await f.lifecycle.end(owner, within(40)), false);
+    const count = f.calls.length;
+    release(); await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(f.calls.length, count);
+    assert.ok(!f.calls.some(c => c.name === 'remove' && c.id === 11));
+});
+
+for (const during of ['read', 'transfer-write']) test('N2 descendant during anchor adoption ' + during + ' blocks transfer authority and replacement creation', async () => {
+    const f = lifecycleFixture(), firstOwner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(firstOwner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(firstOwner, root.tab, within());
+    await f.lifecycle.end(firstOwner, within());
+    const nextOwner = await f.operation(2, 'ihg');
+    let emitted = false;
+    f.setHook((point, value) => {
+        const transfer = point === 'local.set.after' && (value as Record<string, TabLedgerState>)[ownedTabLedgerKey]?.anchor?.owner.operationId === nextOwner.operationId;
+        if (!emitted && (during === 'read' ? point === 'get' && value === 10 : transfer)) {
+            emitted = true;
+            const child = {id: 99, openerTabId: 10, windowId: 1, url: 'about:blank'};
+            f.tabs.set(99, child); for (const listener of f.created) listener(child);
+        }
+        if (point === 'remove.before' && value === 99) throw Error('ambiguous popup close');
+    });
+    await assert.rejects(f.lifecycle.adopt(nextOwner, resource, within()), {code: 'retained-resource-unresolved'});
+    await assert.rejects(f.lifecycle.create(nextOwner, createParams(2, 'ihg'), within()));
+    assert.equal(emitted, true);
+    assert.equal(f.calls.filter(c => c.name === 'create').length, 1);
+});
+
+test('N2 an expired descendant journal survives cleanup retry until its tab is settled', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    const child = {id: 99, openerTabId: 10, windowId: 1, url: 'about:blank'};
+    f.tabs.set(99, child); for (const listener of f.created) listener(child);
+    assert.equal(await f.lifecycle.end(owner, new LifecycleDeadline(Date.now() - 1)), false);
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    assert.deepEqual([...f.tabs.keys()], [10]);
+    const next = await f.operation(2, 'ihg');
+    await f.lifecycle.adopt(next, resource, within());
+});
+
+test('N2 worker recovery discovers an unjournaled anchor popup without adopting or replacing the anchor', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    // No onCreated callback survived this synthetic worker death.
+    f.tabs.set(99, {id: 99, openerTabId: 10, windowId: 1, url: 'about:blank'});
+    await f.reload();
+    const next = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'});
+    await assert.rejects(f.lifecycle.create(next, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+    assert.equal(f.saved.operations[0]!.intents.length, 2);
+    assert.deepEqual([...f.tabs.keys()], [10, 99]);
+});
+
+for (const duringQuery of [false, true]) test('N2 a reused retained root grants no authority over human descendants: ' + (duringQuery ? 'query race' : 'prior removal'), async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    const replace = () => {
+        for (const listener of f.removed) listener(10);
+        f.tabs.set(10, {id: 10, windowId: 1, url: createParams(1, 'ihg').href});
+        f.tabs.set(99, {id: 99, openerTabId: 10, windowId: 1, url: 'https://www.ihg.com/hotels/us/en/reservation'});
+    };
+    if (duringQuery) f.setHook(point => { if (point === 'query') replace(); });
+    else replace();
+    const next = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'});
+    f.setHook(() => {});
+    await f.lifecycle.end(owner, within());
+    assert.deepEqual([...f.tabs.keys()], [10, 99]);
+    assert.equal(f.saved.operations[0]!.intents.length, 1);
+    assert.ok(!f.calls.some(c => c.name === 'remove'));
+});

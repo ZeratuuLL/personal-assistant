@@ -21,6 +21,7 @@ export class MarriottTabAdapter {
     initialize() { return this.lifecycle.initialize(); }
     show(id: number) { return this.lifecycle.show(id); }
     close(timeoutMs = 10000) { return this.lifecycle.close(timeoutMs); }
+    closeOwnedConfirmed(id: number) { return this.lifecycle.closeOwnedConfirmed(id); }
     open(kind: 'home') { return this.openMarriottHome(); }
     marriottUpdateRevision(id: number) { return this.lifecycle.revision(id); }
     waitForMarriottUpdate(id: number, after: number, ms: number) { return this.lifecycle.waitForUpdate(id, after, ms); }

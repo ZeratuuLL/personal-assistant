@@ -1,0 +1,423 @@
+import type { HotelBrowserApi, HotelTab } from './runtime.js';
+import { HotelTabLedger, sameTabOwner, type DurableTabIntent, type TabLedgerState, type TabOperation } from './owned-tab-ledger.js';
+import { bounds, inputSchemas, ownerSchema, retainedResourceAdmissible, type Handle, type OperationOwner, type Params, type Results } from './connector/contract.js';
+import { origins, type Provider } from './connector/policy-schema.js';
+import { routeAllowed, routeClasses } from './connector/security-registry.js';
+import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
+import { record } from './connector/schema.js';
+
+const stopped = (op: TabOperation) => op.stopped || op.ended || op.intents.some(i => !i.closed && (i.quarantined || i.closing || i.stage !== 'navigated'));
+export const stagingPath = 'staging.html';
+
+/** N2's browser lifecycle, shared by all logical operations in ONE worker.
+ * N1 calls register after admission, end after the lease ends, and startup from
+ * runtime.onStartup. N3 resolves opaque handles here; raw tab IDs never go on wire.
+ * No current 0.3 runtime, socket, provider engine or document parser is imported.
+ */
+export class HotelTabLifecycle {
+    readonly ledger: HotelTabLedger;
+    private readonly removed = new Set<number>();
+    private readonly closeClaims = new Map<string, Set<string>>();
+    private readonly eventWork = new Map<Promise<boolean>, {owner: OperationOwner; deadline: LifecycleDeadline}>();
+    private readonly pendingLineage = new Map<number, {owner: OperationOwner; intent: DurableTabIntent}>();
+    private readonly cleanupEnds = new Map<string, number>();
+    private readonly onRemoved = (id: number) => { this.removed.add(id); };
+    private readonly onCreated = (tab: HotelTab) => {
+        if (!Number.isSafeInteger(tab.id) || !Number.isSafeInteger(tab.openerTabId) || this.removed.has(tab.openerTabId!)) return;
+        const parent = this.pendingLineage.get(tab.openerTabId!) ?? this.ledger.parent(tab.openerTabId!);
+        if (!parent || parent.owner.epoch !== this.ledger.epoch || this.pendingLineage.has(tab.id!)) return;
+        const deadline = new LifecycleDeadline(Math.min(Date.now() + bounds.cleanupDefaultMs, this.cleanupEnds.get(this.ownerKey(parent.owner)) ?? Infinity));
+        const release = this.claimClose(parent.owner);
+        const item: DurableTabIntent = {...parent.intent, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()},
+            tabId: tab.id!, stagingToken: lifecycleId(), stage: 'navigated', closed: false, closing: false, humanUntil: null, openerIntentId: parent.intent.intentId};
+        // Chrome can deliver a grandchild before the parent's first storage write.
+        // Capture the proven lineage synchronously; epoch changes revoke it.
+        this.pendingLineage.set(tab.id!, {owner: parent.owner, intent: item});
+        const work = this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, parent.owner);
+            if (state.operations.some(o => o.intents.some(i => !i.closed && !i.quarantined && i.tabId === tab.id))) { release(); return true; }
+            // A browser-created popup cannot have a pre-create intent; capture the
+            // current owned opener at the event and journal it. Active sign-in may
+            // complete in that popup. Ended idle anchors cannot accumulate popups.
+            op.intents.push(item);
+            await save();
+            if (op.ended || this.cleanupEnds.has(this.ownerKey(op.owner))) await this.closeItem(state, op, item, deadline, save, check);
+            release();
+            return true;
+        }).catch(() => false);
+        this.eventWork.set(work, {owner: parent.owner, deadline});
+        void work.then(complete => {
+            this.eventWork.delete(work);
+            // A timed-out journal is still ownership evidence in this worker.
+            // Retrying end must settle it, not forget it and clear the stop latch.
+            if (complete) this.pendingLineage.delete(tab.id!);
+        });
+    };
+    constructor(readonly api: HotelBrowserApi, installationId: string) {
+        this.ledger = new HotelTabLedger(api, installationId);
+        api.tabs.onRemoved?.addListener(this.onRemoved);
+        api.tabs.onCreated.addListener(this.onCreated);
+    }
+    dispose(): void { this.api.tabs.onRemoved?.removeListener(this.onRemoved); this.api.tabs.onCreated.removeListener(this.onCreated); }
+    private transaction<T>(deadline: LifecycleDeadline, run: (state: TabLedgerState, save: () => Promise<void>, check: () => void) => Promise<T>): Promise<T> {
+        return this.ledger.transact(deadline, run).catch(error => {
+            throw error instanceof TabLifecycleError ? error : new TabLifecycleError('internal-error');
+        });
+    }
+    private ownerKey(owner: OperationOwner): string { return [owner.clientId, owner.operationId, owner.epoch].join(':'); }
+    private claimClose(owner: OperationOwner): () => void {
+        const key = this.ownerKey(owner), claim = lifecycleId(), claims = this.closeClaims.get(key) ?? new Set<string>();
+        claims.add(claim); this.closeClaims.set(key, claims);
+        return () => { claims.delete(claim); if (!claims.size) this.closeClaims.delete(key); };
+    }
+    private stopped(op: TabOperation): boolean { return stopped(op) || this.closeClaims.has(this.ownerKey(op.owner)); }
+    private operation(state: TabLedgerState, owner: OperationOwner): TabOperation {
+        if (!ownerSchema.check(owner)) throw new TabLifecycleError('invalid-input');
+        if (owner.epoch !== this.ledger.epoch || owner.epoch !== state.epoch) throw new TabLifecycleError('epoch-unknown');
+        const op = state.operations.find(o => sameTabOwner(o.owner, owner));
+        if (!op) throw new TabLifecycleError('ownership-mismatch');
+        return op;
+    }
+    private intent(op: TabOperation, handle: Handle): DurableTabIntent {
+        if (handle.kind !== 'tab') throw new TabLifecycleError('ownership-mismatch');
+        const item = op.intents.find(i => i.tab?.id === handle.id);
+        if (!item) throw new TabLifecycleError('ownership-mismatch');
+        if (item.quarantined) throw new TabLifecycleError('epoch-unknown');
+        if (item.closed || item.tabId === null || this.removed.has(item.tabId)) throw new TabLifecycleError('stale-handle');
+        return item;
+    }
+    private staging(item: DurableTabIntent): string { return this.api.runtime.getURL(stagingPath) + '#' + item.stagingToken; }
+    private async legacyAnchorAbsent(deadline: LifecycleDeadline): Promise<void> {
+        // The 0.3 record has no connector epoch proof. Preserve it byte-for-byte;
+        // even malformed legacy state occupies the slot until separate migration.
+        try {
+            const key = 'hotelIhgHumanOwnershipV1';
+            const value = (await deadline.call(() => this.api.storage!.local.get(key)))[key];
+            if (value !== undefined && (!record(value) || Object.keys(value).length !== 0)) throw new TabLifecycleError('retained-resource-unresolved');
+        } catch { throw new TabLifecycleError('retained-resource-unresolved'); }
+    }
+    private safeTab(tab: HotelTab, item: DurableTabIntent): boolean {
+        const allowed = (href: string | undefined) => {
+            if (href === this.staging(item)) return true;
+            if (href === 'about:blank' && item.openerIntentId !== null) return true;
+            try { const url = new URL(href!); return url.origin === origins[item.provider] && !url.username && !url.password; }
+            catch { return false; }
+        };
+        return tab.id === item.tabId && (allowed(tab.url) || tab.url === undefined && tab.pendingUrl === this.staging(item)) && (tab.pendingUrl === undefined || allowed(tab.pendingUrl));
+    }
+    async register(owner: OperationOwner, provider: Provider, deadline: LifecycleDeadline): Promise<void> {
+        await deadline.call(() => this.ledger.ready);
+        await this.transaction(deadline, async (state, save) => {
+            if (!ownerSchema.check(owner) || !Object.hasOwn(origins, provider)) throw new TabLifecycleError('invalid-input');
+            if (owner.epoch !== state.epoch) throw new TabLifecycleError('epoch-unknown');
+            const prior = state.operations.find(o => sameTabOwner(o.owner, owner));
+            if (prior) {
+                if (prior.provider !== provider || prior.ended) throw new TabLifecycleError('ownership-mismatch');
+                return;
+            }
+            // register is an in-worker admission hook, not an ordinary wire method.
+            // N1 rejects reopening ended operation IDs. Keep unresolved/quarantined
+            // records and the retained owner; compact only completely settled leases.
+            state.operations = state.operations.filter(o => !o.ended || o.intents.some(i => !i.closed) || state.anchor && sameTabOwner(state.anchor.owner, o.owner));
+            state.operations.push({owner: {...owner}, provider, stopped: false, ended: false, intents: []});
+            await save();
+        });
+    }
+    creationStopped(owner: OperationOwner, deadline: LifecycleDeadline): Promise<boolean> {
+        return this.transaction(deadline, async state => this.stopped(this.operation(state, owner)));
+    }
+    private async read(item: DurableTabIntent, deadline: LifecycleDeadline): Promise<HotelTab> {
+        if (item.tabId === null || item.quarantined) throw new TabLifecycleError('epoch-unknown');
+        if (this.removed.has(item.tabId)) throw new TabLifecycleError('stale-handle');
+        const tab = await deadline.call(() => this.api.tabs.get(item.tabId!));
+        if (this.removed.has(item.tabId)) throw new TabLifecycleError('stale-handle');
+        if (!this.safeTab(tab, item)) throw new TabLifecycleError('ownership-mismatch');
+        return tab;
+    }
+    private publicState(item: DurableTabIntent, tab: HotelTab): Results<'tab.state'> {
+        // N3 owns document identity; a tab URL or identical markup is never a document proof.
+        return {tab: {...item.tab!, kind: 'tab'}, document: null,
+            route: tab.url && routeAllowed(item.route, tab.url) ? item.route : null,
+            ready: tab.status === 'complete' ? 'complete' : 'loading', owned: true};
+    }
+    async create(owner: OperationOwner, params: Params<'tab.create'>, deadline: LifecycleDeadline): Promise<Results<'tab.create'>> {
+        if (!inputSchemas['tab.create'].check(params)) throw new TabLifecycleError('invalid-input');
+        return this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, owner);
+            if (routeClasses[params.route].provider !== op.provider || !routeAllowed(params.route, params.href)) throw new TabLifecycleError('unauthorized-origin');
+            if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
+            const prior = op.intents.find(i => i.intentId === params.intentId);
+            // Intent IDs are single use, even after confirmed close. Never recreate on reconnect.
+            if (prior) throw new TabLifecycleError('effect-unknown');
+            if (op.provider === 'ihg' && state.anchor && (!sameTabOwner(state.anchor.owner, owner) || state.anchor.state === 'quarantined' || state.anchor.state === 'close-unconfirmed')) throw new TabLifecycleError('retained-resource-unresolved');
+            if (op.provider === 'ihg' && state.operations.some(o => o.provider === 'ihg' && !sameTabOwner(o.owner, owner) && o.ended && o.intents.some(i => !i.closed))) throw new TabLifecycleError('retained-resource-unresolved');
+            if (op.provider === 'ihg') await this.legacyAnchorAbsent(deadline);
+            const permitted = await deadline.call(() => this.api.permissions.contains({permissions: ['scripting'], origins: [origins[op.provider] + '/*']}));
+            if (!permitted) throw new TabLifecycleError('permission-required');
+            const window = (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
+            if (!window) throw new TabLifecycleError('internal-error');
+            const item: DurableTabIntent = {intentId: params.intentId, owner: {...owner}, provider: op.provider, route: params.route,
+                stage: 'intent-recorded', tab: null, tabId: null, stagingToken: lifecycleId(), quarantined: false, closed: false, closing: false, humanUntil: null, openerIntentId: null};
+            op.intents.push(item);
+            await save(); // Intent precedes tabs.create, including its ambiguous/crashed return.
+            try {
+                check();
+                if (this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
+                const tab = await deadline.call(() => this.api.tabs.create({windowId: window.id!, url: this.staging(item), active: false}));
+                check();
+                if (!Number.isSafeInteger(tab.id) || tab.id! < 0 || this.removed.has(tab.id!)) throw new TabLifecycleError('cleanup-unconfirmed');
+                item.tabId = tab.id!;
+                item.tab = {kind: 'tab', id: lifecycleId()};
+                item.stage = 'staging-created';
+                await save();
+                // A create response alone does not authorize navigation from another page.
+                const staged = await this.read(item, deadline);
+                if (staged.url !== this.staging(item) && staged.pendingUrl !== this.staging(item)) throw new TabLifecycleError('ownership-mismatch');
+                item.stage = 'ledger-recorded';
+                await save();
+                check();
+                if (this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
+                await deadline.call(() => this.api.tabs.update(item.tabId!, {url: params.href}));
+                check();
+                item.stage = 'navigated';
+                await save();
+                const current = await this.read(item, deadline);
+                check();
+                return this.publicState(item, current);
+            } catch (error) {
+                op.stopped = true;
+                if (error instanceof TabLifecycleError && error.code === 'ownership-mismatch') item.quarantined = true;
+                // If this checkpoint fails, the earlier incomplete intent still blocks creation.
+                try { await save(); } catch { /* fail closed; retain durable uncertainty */ }
+                throw error instanceof TabLifecycleError ? error : new TabLifecycleError('cleanup-unconfirmed');
+            }
+        });
+    }
+    /** Trusted in-worker handoff to N3/N5. Never return this numeric ID to a CLI. */
+    resolve(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<number> {
+        return this.transaction(deadline, async (state, _save, check) => {
+            const item = this.intent(this.operation(state, owner), handle);
+            try { await this.read(item, deadline); check(); return item.tabId!; }
+            catch (error) { throw error instanceof TabLifecycleError ? error : new TabLifecycleError('stale-handle'); }
+        });
+    }
+    state(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.state'>> {
+        return this.transaction(deadline, async (state, _save, check) => {
+            const item = this.intent(this.operation(state, owner), handle);
+            try { const tab = await this.read(item, deadline); check(); return this.publicState(item, tab); }
+            catch (error) { throw error instanceof TabLifecycleError ? error : new TabLifecycleError('stale-handle'); }
+        });
+    }
+    private async closeItem(state: TabLedgerState, op: TabOperation, item: DurableTabIntent, deadline: LifecycleDeadline, save: () => Promise<void>, check: () => void): Promise<void> {
+        if (item.closed) return;
+        if (item.quarantined || item.owner.epoch !== state.epoch) throw new TabLifecycleError('epoch-unknown');
+        item.closing = true;
+        await save(); // Any crash/timeout from here blocks subsequent creation durably.
+        try {
+            if (item.tabId === null) {
+                // The only pre-ledger recovery authority: a durable intent, a positively
+                // continuous epoch and ONE exact extension staging URL with a private nonce.
+                // No provider URL, marker or unrecorded tab grants ownership.
+                const matches = (await deadline.call(() => this.api.tabs.query({}))).filter(t => t.url === this.staging(item) || t.pendingUrl === this.staging(item));
+                check();
+                if (matches.length > 1) item.quarantined = true;
+                if (matches.length !== 1 || !Number.isSafeInteger(matches[0]!.id)) throw new TabLifecycleError('cleanup-unconfirmed');
+                item.tabId = matches[0]!.id!;
+                item.tab = {kind: 'tab', id: lifecycleId()};
+                item.stage = 'staging-created';
+                await save();
+            }
+            for (;;) {
+                check();
+                if (this.removed.has(item.tabId)) break;
+                let tab: HotelTab;
+                try { tab = await deadline.call(() => this.api.tabs.get(item.tabId!)); }
+                catch (error) { if (absentTab(error, item.tabId)) break; throw error; }
+                check();
+                if (this.removed.has(item.tabId)) break;
+                if (!this.safeTab(tab, item)) {
+                    item.quarantined = true;
+                    throw new TabLifecycleError('ownership-mismatch');
+                }
+                await deadline.call(() => this.api.tabs.remove(item.tabId!)).catch(error => { if (!absentTab(error, item.tabId!)) throw error; });
+                check();
+                // Confirm absence, including Chrome's acknowledged-but-not-yet-removed case.
+                if (this.removed.has(item.tabId)) break;
+                try { await deadline.call(() => this.api.tabs.get(item.tabId!)); }
+                catch (error) { if (absentTab(error, item.tabId)) break; throw error; }
+                await deadline.pause(25);
+            }
+            item.closed = true;
+            item.closing = false;
+            if (state.anchor && sameTabOwner(state.anchor.owner, item.owner) && state.anchor.intentId === item.intentId) state.anchor = null;
+            await save();
+        } catch {
+            op.stopped = true;
+            if (state.anchor && sameTabOwner(state.anchor.owner, op.owner) && state.anchor.intentId === item.intentId) state.anchor.state = item.quarantined ? 'quarantined' : 'close-unconfirmed';
+            try { await save(); } catch { /* the durable closing flag remains */ }
+            throw new TabLifecycleError('cleanup-unconfirmed');
+        }
+    }
+    close(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.close'>> {
+        const release = this.claimClose(owner);
+        // Cleanup deliberately ignores cancellation, but never renews the absolute end.
+        const cleanup = new LifecycleDeadline(deadline.end);
+        return this.transaction(cleanup, async (state, save, check) => {
+            const op = this.operation(state, owner);
+            const item = op.intents.find(i => handle.kind === 'tab' && i.tab?.id === handle.id);
+            if (!item) throw new TabLifecycleError('ownership-mismatch');
+            await this.closeItem(state, op, item, cleanup, save, check);
+            release();
+            return {confirmed: true};
+        });
+    }
+    /** Explicit logical operation end, not socket disconnect. Retained anchors are
+     * excluded; everything else, including incomplete staging intents, is settled.
+     * Old/quarantined records remain untouched, and no deadline starts afresh. */
+    end(owner: OperationOwner, deadline: LifecycleDeadline): Promise<boolean> {
+        this.claimClose(owner);
+        this.cleanupEnds.set(this.ownerKey(owner), deadline.end);
+        for (const event of this.eventWork.values()) if (sameTabOwner(event.owner, owner)) event.deadline.tighten(deadline.end);
+        const cleanup = new LifecycleDeadline(deadline.end);
+        return this.transaction(cleanup, async (state, save, check) => {
+            const op = this.operation(state, owner);
+            for (const pending of this.pendingLineage.values()) if (sameTabOwner(pending.owner, owner) && !op.intents.some(i => i.intentId === pending.intent.intentId)) op.intents.push(structuredClone(pending.intent));
+            op.ended = true;
+            await save();
+            let complete = true;
+            for (const item of op.intents) {
+                const anchor = state.anchor;
+                if (anchor && sameTabOwner(anchor.owner, owner) && anchor.intentId === item.intentId && anchor.state === 'retained') {
+                    anchor.previousLeaseEnded = true;
+                    await save();
+                    continue;
+                }
+                try { await this.closeItem(state, op, item, cleanup, save, check); }
+                catch { complete = false; }
+            }
+            return complete;
+        }).then(async complete => {
+            // Events raised while remove() was pending queue after that transaction.
+            // Drain outside it, using the SAME end, before claiming cleanup complete.
+            try {
+                for (;;) {
+                    const work = [...this.eventWork].filter(([, event]) => sameTabOwner(event.owner, owner)).map(([promise]) => promise);
+                    if (!work.length) break;
+                    const results = await cleanup.call(() => Promise.all(work));
+                    if (results.some(result => !result)) complete = false;
+                }
+                const settled = await this.transaction(cleanup, async state => {
+                    const op = this.operation(state, owner);
+                    return op.intents.every(item => item.closed || state.anchor?.state === 'retained' && sameTabOwner(state.anchor.owner, owner) && state.anchor.intentId === item.intentId);
+                });
+                if (complete && settled) {
+                    this.cleanupEnds.delete(this.ownerKey(owner));
+                    this.closeClaims.delete(this.ownerKey(owner));
+                    for (const [id, pending] of this.pendingLineage) if (sameTabOwner(pending.owner, owner)) this.pendingLineage.delete(id);
+                }
+                return complete && settled;
+            } catch { return false; }
+        }).catch(() => false);
+    }
+    retain(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.retain'>> {
+        return this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, owner), item = this.intent(op, handle);
+            if (op.provider !== 'ihg') throw new TabLifecycleError('unauthorized-action');
+            await this.legacyAnchorAbsent(deadline);
+            if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
+            const prior = state.anchor;
+            if (prior && (!sameTabOwner(prior.owner, owner) || prior.intentId !== item.intentId || !['retained', 'claimed'].includes(prior.state))) throw new TabLifecycleError('retained-resource-unresolved');
+            await this.read(item, deadline); check();
+            const resource = prior?.resource ?? {kind: 'retained-resource' as const, id: lifecycleId()};
+            state.anchor = {resource, installationId: state.installationId, epoch: state.epoch, provider: 'ihg', purpose: 'ihg-anchor',
+                state: 'retained', continuityProven: true, previousLeaseEnded: false, owner: {...owner}, intentId: item.intentId};
+            await save();
+            return {resource: {...resource}};
+        });
+    }
+    adopt(owner: OperationOwner, resource: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.adopt'>> {
+        return this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, owner), anchor = state.anchor;
+            if (op.provider !== 'ihg' || resource.kind !== 'retained-resource' || !anchor || anchor.resource.id !== resource.id) throw new TabLifecycleError('ownership-mismatch');
+            if (this.stopped(op) || !retainedResourceAdmissible(anchor, state.installationId, state.epoch)) throw new TabLifecycleError('retained-resource-unresolved');
+            const previous = state.operations.find(o => sameTabOwner(o.owner, anchor.owner));
+            const old = previous?.intents.find(i => i.intentId === anchor.intentId);
+            if (!old || !previous?.ended || previous.stopped || old.closed || old.quarantined || old.closing || previous.intents.some(i => i !== old && !i.closed)) throw new TabLifecycleError('retained-resource-unresolved');
+            let tab: HotelTab;
+            const verifyRoot = async () => {
+                try { const current = await this.read(old, deadline); check(); return current; }
+                catch {
+                    anchor.state = 'quarantined'; anchor.continuityProven = false;
+                    await save();
+                    throw new TabLifecycleError('retained-resource-unresolved');
+                }
+            };
+            await verifyRoot();
+            // Chrome may have created a popup immediately before a worker died,
+            // before its event could be journaled. Recover only browser-reported
+            // live opener chains rooted in this proven-epoch anchor. Never infer
+            // lineage from a URL or touch unknown/old-session records.
+            const tabs = await deadline.call(() => this.api.tabs.query({}));
+            check();
+            // The query can race root removal/reuse. Validate again BEFORE any
+            // returned opener ID is allowed to grant child ownership.
+            tab = await verifyRoot();
+            const lineage = new Map<number, DurableTabIntent>([[old.tabId!, old]]);
+            let discovered = false, changed = true;
+            while (changed) {
+                check();
+                changed = false;
+                for (const tab of tabs) {
+                    const parent = lineage.get(tab.openerTabId ?? -1);
+                    if (!parent || !Number.isSafeInteger(tab.id) || this.removed.has(tab.id!) || this.removed.has(tab.openerTabId!) || lineage.has(tab.id!)) continue;
+                    const known = previous.intents.find(i => i.tabId === tab.id && !i.closed);
+                    const child: DurableTabIntent = known ?? {...old, intentId: lifecycleId(), tabId: tab.id!, tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), openerIntentId: parent.intentId, humanUntil: null};
+                    lineage.set(tab.id!, child); changed = true;
+                    if (!known) { previous.intents.push(child); discovered = true; }
+                }
+            }
+            if (discovered) {
+                previous.stopped = true;
+                anchor.state = 'close-unconfirmed';
+                await save();
+                throw new TabLifecycleError('retained-resource-unresolved');
+            }
+            const oldOwner = {...anchor.owner};
+            if (this.closeClaims.has(this.ownerKey(oldOwner))) throw new TabLifecycleError('retained-resource-unresolved');
+            old.closed = true; // Atomic transfer; old handles lose authority.
+            const item: DurableTabIntent = {...old, owner: {...owner}, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), closed: false};
+            op.intents.push(item);
+            Object.assign(anchor, {owner: {...owner}, intentId: item.intentId, previousLeaseEnded: false, state: 'claimed'});
+            await save();
+            // An event may have arrived while the transfer write was pending and
+            // captured the previous owner. Keep the slot blocked until settlement.
+            if (this.closeClaims.has(this.ownerKey(oldOwner))) {
+                op.stopped = true; anchor.state = 'close-unconfirmed';
+                await save();
+                throw new TabLifecycleError('retained-resource-unresolved');
+            }
+            return this.publicState(item, tab);
+        });
+    }
+    /** N5 waits using this persisted absolute end. Reconnect/progress cannot renew
+     * it. Presentation is authorized ONLY for sign-in; no price-page activation. */
+    presentSignIn(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<number> {
+        if (!inputSchemas['human.wait'].check(params)) throw new TabLifecycleError('invalid-input');
+        return this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, owner), item = this.intent(op, params.tab);
+            if (op.ended || !['hilton.login', 'marriott.login', 'ihg.home'].includes(item.route)) throw new TabLifecycleError('unauthorized-action');
+            const tab = await this.read(item, deadline); check();
+            if (!tab.url || !routeAllowed(item.route, tab.url) || tab.pendingUrl !== undefined || !Number.isSafeInteger(tab.windowId)) throw new TabLifecycleError('unauthorized-action');
+            item.humanUntil = Math.min(item.humanUntil ?? Date.now() + bounds.humanWaitMs, deadline.end, Date.now() + (params.durationMs ?? bounds.humanWaitMs));
+            if (Date.now() >= item.humanUntil) throw new TabLifecycleError('timeout');
+            await save();
+            const human = new LifecycleDeadline(Math.min(deadline.end, item.humanUntil), deadline.signal);
+            check();
+            await human.call(() => this.api.tabs.update(item.tabId!, {active: true}));
+            check();
+            await human.call(() => this.api.windows.update(tab.windowId!, {focused: true}));
+            check();
+            return item.humanUntil;
+        });
+    }
+}

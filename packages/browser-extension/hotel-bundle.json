@@ -5,6 +5,7 @@
     "bridge-wakeup-worker.js": "src/hotel/bridge-wakeup-worker.ts"
   },
   "assets": {
+    "staging.html": "assets/hotel/staging.html",
     "manifest.json": "manifest.hotel.json",
     "connect.html": "assets/hotel/connect.html",
     "connect.js": "assets/hotel/connect.js",
