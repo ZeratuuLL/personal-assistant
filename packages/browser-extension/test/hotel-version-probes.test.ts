@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { hotelVersionProbes, hotelVersionProbeReply, hotelVersionReplyMatches, type HotelVersionProbe } from '../src/hotel/version-probes.js';
 
 test('the closed version table replies only to exact credential-free capability requests', () => {
-    assert.equal(hotelVersionProbes.marriottPublicPrices.version, 37);
+    assert.equal(hotelVersionProbes.marriottPublicPrices.version, 38);
     const id = 'a'.repeat(32);
     for (const [name, operation] of Object.entries(hotelVersionProbes)) {
         const reply = hotelVersionProbeReply({type: operation.type, id});

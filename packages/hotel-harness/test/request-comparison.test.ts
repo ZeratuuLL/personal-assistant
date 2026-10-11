@@ -166,7 +166,7 @@ test('all supported providers reject excluded occupancy before profile or browse
  await assert.rejects(searchHotels({...query,source:'hyatt' as HotelQuery['source']}),{code:'INVALID_INPUT'});
 });
 test('extension protocols independently enforce one room and at most three adults',()=>{
- const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},base={profile:'synthetic',action:'search-prices-v1',expected,maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v1',expected,name:null,brand:null,maxDistanceKm:48.28032};
+ const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},base={profile:'synthetic',action:'search-prices-v2',expected,maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v2',expected,name:null,brand:null,maxDistanceKm:48.28032};
  const {source,profile,...q}=query;
  for(const adults of [1,2,3,4]){
   assert.equal(validHiltonPriceRequest({...base,source:'hilton',query:{...q,occupancy:[{adults,childAges:[]}]}}),adults<=3);

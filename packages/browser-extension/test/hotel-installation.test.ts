@@ -30,7 +30,7 @@ test('installation probes and replies enforce exact shapes and bounded hexadecim
  for(const change of [{id:'c'.repeat(32)},{version:1},{installationId:'B'.repeat(64)},{extra:true}])assert.equal(installationReplyMatches({...reply,...change},id),false);
 });
 
-test('bundled worker preserves exact v19 hello; installation and IHG probes do no provider or tab work',async()=>{
+test('bundled worker preserves exact v22 hello; installation and IHG probes do no provider or tab work',async()=>{
  const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'});
  const sent:any[]=[],sockets:any[]=[],values:Record<string,unknown>={};let storageReads=0,storageWrites=0,providerCalls=0;
  const event={addListener(){},removeListener(){}};
@@ -47,7 +47,7 @@ test('bundled worker preserves exact v19 hello; installation and IHG probes do n
  vm.runInContext(bundle.outputFiles[0]!.text,context);
  const settle=async()=>{for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));};
  await settle();const socket=sockets[0]!;socket.onopen!();
- assert.deepEqual(sent.shift(),{type:'hello',token:'a'.repeat(64),version:hotelProtocolVersion,capabilities:[...hotelCapabilities]});assert.equal(hotelProtocolVersion,21);
+ assert.deepEqual(sent.shift(),{type:'hello',token:'a'.repeat(64),version:hotelProtocolVersion,capabilities:[...hotelCapabilities]});assert.equal(hotelProtocolVersion,22);
  const receive=(value:unknown)=>socket.onmessage!({data:JSON.stringify(value)});
  receive({type:'ready'});await settle();assert.equal(storageReads,0);assert.equal(providerCalls,0);
  for(const value of [{type:'hotel-installation',id:'bad'},{type:'hotel-installation',id:'a'.repeat(32),extra:true},{type:'hotel-ihg-account-version',id:'b'.repeat(31)}])receive(value);
