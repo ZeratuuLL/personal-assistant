@@ -3,7 +3,7 @@ import type {AuthorityId} from '../security-registry.js';
 import type {ErrorCode, Handle, Results} from '../contract.js';
 
 export interface DocumentRequest {
-    operation: 'pin' | 'rebase' | 'release' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
+    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'destination.observe' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
     owner: string; document: Handle & {kind: 'document'}; href: string; origin: string; deadline: number;
     authority?: AuthorityId; rule?: AuthorityClass; observeRule?: AuthorityClass; allowRoomReacquisition?: boolean;
     params: Record<string, any>;
@@ -15,9 +15,9 @@ export type DocumentReply = {ok: true; result: any; handles: (Handle & {kind: 'n
  * helpers inside it. The page cannot see the node/action/write ledger. Every
  * guard and its effect run synchronously in this invocation, without an await. */
 export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = false): DocumentReply {
-    type NodeRef = {node: Element; authority: string; room?: {name: string; outside: number; capturedAt: number; armed: boolean; taxes: boolean | null; points: boolean | null}};
+    type NodeRef = {node: Element; authority: string; context?: unknown; room?: {name: string; outside: number; capturedAt: number; armed: boolean; taxes: boolean | null; points: boolean | null}};
     type State = {document: Document; href: string; nodes: Map<string, NodeRef>; written: WeakSet<Element>; echoWrites: Set<string>; actions: Map<string, {fingerprint: string; result?: any}>;
-        destination?: Element; destinationReacquisitions: number};
+        destination?: Element; destinationReacquisitions: number; ownDestination?: {node:Element; value:string; selected?:string; before?:string; clicked?:boolean}};
     const scope = globalThis as typeof globalThis & {__hotelConnectorDocumentsV1?: Map<string, State>; __hotelConnectorWritesV1?: WeakSet<Element>; __hotelConnectorEchoWritesV1?: Set<string>};
     const store = scope.__hotelConnectorDocumentsV1 ??= new Map<string, State>();
     const key = request.owner + ':' + request.document.id;
@@ -43,7 +43,12 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             return {ok: true, result: {}, handles: []};
         }
         if (state.href !== location.href) return fail('document-changed');
-        const p = request.params, rule = request.rule, authority = request.authority;
+        const p = {...request.params}, rule = request.rule, authority = request.authority;
+        if (request.operation === 'url.link') {
+            const ref = state.nodes.get(p.node?.id);
+            if (!ref || ref.authority !== 'marriott.rate-link') return fail('stale-handle');
+            p.context = ref.context;
+        }
         const effect = ['public.click', 'public.fill', 'document.scroll'].includes(request.operation);
         const fingerprint = JSON.stringify([request.operation, p, authority]);
         const prior = effect ? state.actions.get(p.actionId) : undefined;
@@ -74,7 +79,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             return !node.hasAttribute('hidden') && !node.hasAttribute('inert') && node.getAttribute('aria-hidden') !== 'true' && style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility);
         });
         const visible = (el: Element): boolean => { if (!visibility.has(el)) visibility.set(el, computeVisible(el)); return visibility.get(el)!; };
-        const metadataRaw = (el: Element) => ['id', 'class', 'name', 'autocomplete', 'aria-label', 'role'].map(k => el.getAttribute(k) ?? '').join(' ');
+        const metadataRaw = (el: Element) => ['id', 'class', 'name', 'autocomplete', 'aria-label', 'role', 'data-testid'].map(k => el.getAttribute(k) ?? '').join(' ');
         const metadata = (el: Element) => metadataRaw(el).replace(/([a-z])([A-Z])/g, '$1-$2');
         const privateIdentityMetadata = (el: Element) => {
             if (el.attributes.length > 64) { limit = 'nodes'; throw 'incomplete'; }
@@ -134,15 +139,16 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const all = (selector: string) => elements.filter(n => n.matches(selector) && visible(n));
         const unique = (nodes: Element[], el?: Element) => nodes.length === 1 && (!el || nodes[0] === el);
         const publicInput = (el: Element) => el.tagName === 'INPUT' && (el.getAttribute('type') ?? 'text').toLowerCase() === 'text' && safe(el);
-        const destinations = all('input').filter(n => publicInput(n) && /^(?:Destination|Destination:|Where to\?)$/i.test(label(n) ?? '') && /destination/i.test(metadata(n)));
+        const destinations = all('input').filter(n => publicInput(n) && (n.getAttribute('name') === 'input-text-Destination' || /^(?:Destination|Destination:|Where to\?)$/i.test(label(n) ?? '') && /destination/i.test(metadata(n))) && enabled(n) && !n.hasAttribute('readonly'));
         const destination = destinations.length === 1 ? destinations[0]! : null;
         const controlId = (el: Element): 'marriott.destination' | 'marriott.dates' | 'marriott.guests' | null => {
             if (!safe(el)) return null;
+            if (el === destination) return 'marriott.destination';
             const name = label(el) ?? (el.getAttribute('name') === 'input-text-Dates' ? 'Dates' : el.getAttribute('name') === 'input-text-Rooms & Guests' ? 'Rooms & Guests' : null), value = el.tagName === 'INPUT' && publicInput(el) ? nativeValue(el) : text(el);
             if (value === null || !clean(value, 160)) return null;
             if (el === destination && /(?:legacy-destination|current-destination|destination)/i.test(metadata(el))) return 'marriott.destination';
             if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Dates' || el.tagName === 'BUTTON' && /^(?:Stay Dates|Check-in|Check-out|CHECK IN|CHECK OUT)(?=$|[A-Z\s,(])/.test(name ?? '')) return 'marriott.dates';
-            if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Rooms & Guests' || /(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) && /\d+\s+(?:Room|Guest|Adult)/i.test(value)) return 'marriott.guests';
+            if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Rooms & Guests' || (/(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) || el.matches('button#guests')) && /\d+\s+(?:Room|Guest|Adult)/i.test(value)) return 'marriott.guests';
             return null;
         };
         const echoId = (el: Element) => {
@@ -154,7 +160,8 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const noSensitive = (root: Element) => elements.filter(n => contains(root, n)).every(n => !sensitive(n) && !privateRegion(n));
         const headers = all('header,[role="banner"],.search-header,[data-testid="search-header"]').filter(n => dates.some(d => contains(n, d)) && guests.some(g => contains(n, g)) && noSensitive(n));
         const searchForm = destination && associatedForm(destination);
-        const searchRoot = searchForm && formSafe(destination!) && noSensitive(searchForm) ? searchForm : headers.length === 1 ? headers[0]! : null;
+        const nativeRoot = destination?.getAttribute('name') === 'input-text-Destination' ? ancestors(destination).slice(1, 17).find(n => noSensitive(n) && elements.filter(el => contains(n,el) && el.matches('button') && label(el) === 'Find Hotels').length === 1) ?? destination.parentElement : null;
+        const searchRoot = searchForm && formSafe(destination!) && noSensitive(searchForm) ? searchForm : headers.length === 1 ? headers[0]! : nativeRoot && noSensitive(nativeRoot) ? nativeRoot : null;
         const url = new URL(request.href);
         // Date spellings from the native query/header fixtures. Compare the
         // concrete pinned dates, never accept a generic date-looking label.
@@ -169,8 +176,10 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const echoValue = (el: Element) => el.tagName === 'INPUT' ? nativeValue(el) : text(el) ?? '';
         const queryAgrees = () => {
             const query = url.searchParams;
-            const from = query.get('fromDate') ?? query.get('fromDateDefaultFormat'), to = query.get('toDate') ?? query.get('toDateDefaultFormat');
-            const adults = query.get('numAdultsPerRoom'), rooms = query.get('roomCount');
+            const guard = p.context?.kind === 'marriott-stay' ? p.context : null;
+            const from = query.get('fromDate') ?? query.get('fromDateDefaultFormat') ?? guard?.checkIn, to = query.get('toDate') ?? query.get('toDateDefaultFormat') ?? guard?.checkOut;
+            const adults = query.get('numAdultsPerRoom') ?? (guard ? String(guard.adults) : null), rooms = query.get('roomCount') ?? (guard ? '1' : null);
+            if (guard && (dateParts(from)?.getTime() !== dateParts(guard.checkIn)?.getTime() || dateParts(to)?.getTime() !== dateParts(guard.checkOut)?.getTime() || adults !== String(guard.adults) || rooms !== '1')) return false;
             const arrival = dateParts(from), departure = dateParts(to);
             if (!arrival || !departure || departure <= arrival || !/^[1-3]$/.test(adults ?? '') || rooms !== '1') return false;
             const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -183,7 +192,8 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             // query, including replacement controls after a suggestion click.
             return (separate || untouched.some(n => {
                 const v = echoValue(n);
-                return v === from + ' to ' + to || n.tagName === 'INPUT' && arrival.getUTCFullYear() === departure.getUTCFullYear() && v === range;
+                const unpadded = (text:string) => text.replace(/(, [A-Z][a-z]{2} )0([1-9])(?=\D|$)/g,'$1$2');
+                return unpadded(v) === 'Stay Dates (' + (departure.getTime()-arrival.getTime())/86400000 + ' NIGHTS)' + display(arrival) + display(departure) || v === from + ' to ' + to || n.tagName === 'INPUT' && arrival.getUTCFullYear() === departure.getUTCFullYear() && v === range;
             })) && guests.some(n => echoId(n) === 'marriott.guests' && /^1\s+Room,\s+[1-3]\s+(?:Adults?|Guests?)$/i.test(echoValue(n)) && new RegExp('(?:^|\\D)' + adults + '\\s+(?:adult|guest)', 'i').test(echoValue(n))) &&
                 (!query.has('destinationAddress.destination') || !!destination && !state.written.has(destination) && !state.echoWrites.has('marriott.destination') && nativeValue(destination) === query.get('destinationAddress.destination'));
         };
@@ -198,22 +208,25 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const summaries = [...registeredSummaries, ...(!conflictingRange && rangeRoots.length === 1 && sorts.length === 1 ? ranges.concat(sorts) : [])];
         const resultsRegion = url.pathname === '/search/findHotels.mi' && cards.length > 0 && (registeredSummaries.some(n => /(?:\d+\s+(?:hotels|properties|results)|distance)/i.test(text(n) ?? '')) || !conflictingRange && rangeRoots.length === 1 && sorts.length === 1);
         const headings = all('h1,h2,h3,h4,h5,h6,[role="heading"]').filter(n => safe(n) && text(n) !== null);
-        const hotelHeadings = headings.filter(n => /hotel/i.test(metadata(n)) && (n.getAttribute('data-marsha') ?? n.getAttribute('data-property-code')) === url.searchParams.get('propertyCode'));
+        const hotelHeadings = headings.filter(n => p.context?.kind === 'marriott-stay' ? text(n) === p.context.hotel : /hotel/i.test(metadata(n)) && (n.getAttribute('data-marsha') ?? n.getAttribute('data-property-code')) === url.searchParams.get('propertyCode'));
         const roomRegion = url.pathname === '/reservation/rateListMenu.mi' && hotelHeadings.length === 1 && queryAgrees();
         const rateButtons = all('button[data-testid="rate-button"]').filter(n => safe(n) && /^(View Rates|Hide Rates)$/.test(label(n) ?? ''));
-        const roomCard = (el: Element) => ancestors(el).slice(0, 16).find(n => /(?:room-card|room-details|room-type)/.test(metadata(n)) && rateButtons.filter(b => contains(n, b)).length === 1 && !hotelHeadings.some(h => contains(n, h)) && noSensitive(n)) ?? null;
+        const roomCard = (el: Element) => ancestors(el).slice(0, 16).find(n => /(?:room-card|room-details|room-type)/.test(metadata(n)) && (rateButtons.filter(b => contains(n, b)).length === 1 || !effect && rateButtons.filter(b => contains(n,b)).length === 0 && [...state.nodes.values()].some(ref=>ref.node===n && ref.authority==='marriott.room-rates' && ref.room?.armed && ref.room.name===roomName(n) && Date.now()-ref.room.capturedAt<=8000 && JSON.stringify(ref.context)===JSON.stringify(p.context))) && !hotelHeadings.some(h => contains(n, h)) && noSensitive(n)) ?? null;
         const points = all('input[type="checkbox"][name="useRewardsPoints"]').filter(safe);
         const updates = all('button').filter(n => safe(n) && (n.getAttribute('data-testid') === 'shop-FindBtn' && label(n) === 'Update Search' || !n.hasAttribute('data-testid') && text(n) === 'Update'));
         const tax = all('input[type="checkbox"][id="Showwithtaxesandfees"]').filter(safe);
         const pagination = all('.shop-pagination').filter(safe);
         const activePages = all('.shop-pagination-item.active.t-label-s').filter(n => pagination.some(root => contains(root, n)));
         const nextPages = all('[aria-label="NextPage"]').filter(n => pagination.some(root => contains(root, n)) && enabled(n));
-        const findButtons = all('button').filter(n => safe(n) && enabled(n) && label(n) === 'Find Hotels');
-        const listbox = destination && (destination.getAttribute('aria-controls') ?? destination.getAttribute('aria-owns'));
-        const listboxes = all('[role="listbox"]').filter(n => listbox ? n.id === listbox : !!searchRoot && contains(searchRoot, n));
+        const findButtons = all('button').filter(n => safe(n) && label(n) === 'Find Hotels');
+        const declarations = destination ? [destination.getAttribute('aria-controls'),destination.getAttribute('aria-owns')].filter((v):v is string=>v!==null) : [];
+        const declaredIds = declarations.flatMap(v=>v.trim().split(/\s+/));
+        const invalidCatalog = declarations.some(v=>v.length>1031 || new Set(v.trim().split(/\s+/)).size!==v.trim().split(/\s+/).length) || declaredIds.length > 8 || declaredIds.some(v=>!v || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(v)) || declaredIds.some(id=>elements.filter(n=>n.id===id).length>1 || elements.some(n=>n.id===id && (n.getAttribute('role')!=='listbox' || ancestors(n).some(a=>sensitive(a)||privateRegion(a)) || !formSafe(n))));
+        const listboxes = invalidCatalog ? [] : all('[role="listbox"]').filter(n=>declarations.length ? declaredIds.includes(n.id) : !!searchRoot && contains(searchRoot,n));
         const searchTarget = (el: Element) => {
             const form = associatedForm(el);
-            if (!form || el.getAttribute('formtarget') && el.getAttribute('formtarget') !== '_self' || form.target && form.target !== '_self') return false;
+            if (!form) return !!nativeRoot && contains(nativeRoot,el) && el.tagName === 'BUTTON' && el.getAttribute('type') === 'button' && !el.hasAttribute('formaction') && !el.hasAttribute('formtarget');
+            if (el.getAttribute('formtarget') && el.getAttribute('formtarget') !== '_self' || form.target && form.target !== '_self') return false;
             const target = new URL(el.getAttribute('formaction') ?? form.getAttribute('action') ?? request.href, document.baseURI);
             return target.origin === request.origin && target.pathname === '/search/findHotels.mi' && !target.username && !target.password && !target.hash;
         };
@@ -227,10 +240,43 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             } catch { return false; }
         };
         const noBooking = (el: Element) => !/\b(select|reserve|book|purchase|pay)\b/i.test(label(el) ?? '') && el.tagName === 'BUTTON' && el.getAttribute('type') === 'button' && !el.hasAttribute('formaction');
+        const rateLabel = (el:Element): string | null => {
+            if (!safe(el)) return null;
+            for (const attr of ['aria-label','title']) { const value = el.getAttribute(attr); if (value?.trim()) return value.length <= 256 && clean(value,256) ? norm(value) : null; }
+            const value = text(el); return value && value.length <= 256 ? value : null;
+        };
+        const selectedLinks = () => {
+            if (p.context?.kind !== 'marriott-rate' || url.pathname !== '/search/findHotels.mi') return [];
+            const names = all('button:not([type])').filter(n => rateLabel(n) !== null);
+            if (names.filter(n => rateLabel(n) === p.context.hotel).length !== 1) return [];
+            const nightly = (name:string) => { const m=/^((?:[1-9]\d{0,5}|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{2})?)\s*USD\s*\/\s*Night$/i.exec(name); return m ? Number(m[1]!.replace(/,/g,'')) : null; };
+            const links = all('a').flatMap(el => {
+                const label = rateLabel(el);
+                if (!label || label.toLowerCase() !== 'view rates' && nightly(label) !== p.context.amount || el.getAttribute('target') && el.getAttribute('target') !== '_self' || associatedForm(el)) return [];
+                try { const u = new URL(el.getAttribute('href') ?? '', document.baseURI);
+                    if (u.origin !== request.origin || u.pathname !== '/search/availabilityCalendar.mi' || u.username || u.password || u.hash || u.href.length > 8192) return [];
+                    return [{el,href:u.href,kind:label.toLowerCase()==='view rates'?'view':'price'}];
+                } catch { return []; }
+            });
+            if (links.length > 256) return [];
+            const paired = links.filter(link => {
+                for (const container of ancestors(link.el).slice(1,13)) {
+                    if (!container.matches('div,section,article,li') || !safe(container) || elements.some(n=>contains(container,n)&&sensitive(n))) break;
+                    const inside = names.filter(n=>contains(container,n));
+                    if (inside.length > 1) break;
+                    if (inside.length === 1) return rateLabel(inside[0]!) === p.context.hotel;
+                }
+                return false;
+            });
+            const views = paired.filter(l=>l.kind==='view'), group = views.length ? views : paired.filter(l=>l.kind==='price');
+            return new Set(group.map(l=>l.href)).size === 1 ? group.map(l=>l.el) : [];
+        };
+        const rateLinks = selectedLinks();
         const predicates = (el: Element): Record<string, boolean> => {
             const card = roomCard(el), header = headers.find(n => contains(n, el)), form = associatedForm(el);
             const exact = (v: string) => label(el) === v;
             return {
+                'bounded-public-property-rate-pair': rateLinks.includes(el), 'guarded-property-and-nightly-rate': rateLinks.includes(el),
                 'top-frame': window === window.top, 'owned-current-document': state.document === document && state.href === location.href, 'visible-connected': visible(el),
                 'visible-native-header': ancestors(el).some(n => n.matches('header,[role="banner"]') && visible(n)), 'hooked-signin-anchor': el.matches('a.login-signin'),
                 'exact-signin-or-account-home-fallback': /^(Sign In|Sign In \/ Join for Free)$/i.test(label(el) ?? '') || exact('Account Home') && /^(Sign In|Sign In \/ Join for Free)$/i.test(text(el) ?? ''),
@@ -239,14 +285,14 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 'unique-labelled-destination-textbox': unique(destinations, el), 'safe-associated-form': formSafe(el), 'no-sensitive-sibling-control': !!searchRoot && noSensitive(searchRoot),
                 'listbox-associated-with-destination': unique(listboxes) && contains(listboxes[0]!, el), 'public-place-option': el.getAttribute('role') === 'option' && enabled(el) && text(el) !== null,
                 'no-history-option': !ancestors(el).some(n => /recent|saved|history/i.test(metadata(n))),
-                'unique-find-hotels-button': unique(findButtons, el), 'validated-search-only-controls': !!searchForm && form === searchForm && dates.some(n => contains(searchForm, n)) && guests.some(n => contains(searchForm, n)) && noSensitive(searchForm), 'same-origin-search-target': searchTarget(el),
+                'unique-find-hotels-button': unique(findButtons, el), 'validated-search-only-controls': !!searchForm && form === searchForm && dates.some(n => contains(searchForm, n)) && guests.some(n => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot,el) && noSensitive(nativeRoot), 'same-origin-search-target': searchTarget(el),
                 'public-hotel-results-region': resultsRegion, 'property-card-or-results-summary': cards.some(n => contains(n, el)) || summaries.some(n => contains(n, el)), 'correlated-public-query': queryAgrees(),
                 'unique-native-pagination': unique(pagination), 'active-page-matches': unique(activePages) && /^\d+$/.test(text(activePages[0]!) ?? '') && Number(text(activePages[0]!) ?? '') === Number(url.searchParams.get('page') ?? '1'),
                 'unique-next-page-control': unique(nextPages) && (el === nextPages[0] || !effect && pagination.some(n => contains(n, el))) && (nextPages[0]?.tagName !== 'BUTTON' || nextPages[0]?.getAttribute('type') === 'button') && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),
                 'registered-echo-control': echoId(el) !== null, 'untouched-in-document': !state.written.has(el),
                 'public-room-rates-region': roomRegion, 'unique-matching-hotel-heading': unique(hotelHeadings), 'bounded-room-card': !!card,
                 'unique-rate-button': !!card && el.tagName === 'BUTTON' && el.getAttribute('type') === 'button' && el.getAttribute('data-testid') === 'rate-button' && exact('View Rates') && enabled(el),
-                'expands-rates-only': !!card && el.getAttribute('aria-expanded') === 'false' && /(?:cash|points|USD|\$)/i.test(text(card) ?? ''), 'no-booking-target': noBooking(el),
+                'expands-rates-only': !!card && (el.getAttribute('aria-expanded') === null || el.getAttribute('aria-expanded') === 'false'), 'no-booking-target': noBooking(el),
                 'unique-show-taxes-checkbox': unique(tax, el) && (!effect || !nativeChecked(el)), 'exact-show-with-taxes-and-fees-label': exact('Show with taxes and fees'),
                 'unique-header-edit-button': !!header && el.tagName === 'BUTTON' && el.getAttribute('type') === 'button' && !el.hasAttribute('formaction') && exact('Edit') && enabled(el) && unique(all('button').filter(n => contains(header, n) && label(n) === 'Edit')),
                 'outside-room-cards': !card, 'unique-useRewardsPoints-checkbox': unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),
@@ -265,6 +311,15 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             const passwords = all('input[type="password"]'), identifiers = all('input[type="email"],input[autocomplete="username"]');
             values['login.shape'] = passwords.length === 1 && identifiers.length === 1 && associatedForm(passwords[0]!) === associatedForm(identifiers[0]!) && !!associatedForm(passwords[0]!) ? 'combined' : passwords.length === 1 && identifiers.length === 0 ? 'password-only' : identifiers.length === 1 && passwords.length === 0 ? 'identifier-only' : 'ambiguous';
             return {ok: true, result: {document: request.document, facts: p.facts.map((id: string) => ({id, value: values[id]})), visitedNodes: visited, complete: true, limit: null}, handles: []};
+        }
+        if (request.operation === 'destination.observe') {
+            const own = state.ownDestination;
+            if (!own?.clicked || !own.selected || !destination || !safe(destination) || !formSafe(destination)) return fail('guard-failed');
+            const value = nativeValue(destination); // Reobserve after the click; never return this value.
+            if (value.length > 160) return fail('incomplete');
+            const normalized = (v:string) => v.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
+            const catalog = invalidCatalog || listboxes.length > 1 ? 'ambiguous' : listboxes.length === 1 ? 'visible' : 'dismissed';
+            return {ok:true,handles:[],result:{document:request.document,rawChanged:value !== own.before,normalizedEqual:normalized(value) === normalized(own.selected),nodeReplaced:destination !== own.node,catalog}};
         }
         if (!rule || !authority) return fail('unauthorized-action');
         const baseSafe = new URL(document.baseURI).origin === request.origin && elements.filter(el => el.tagName === 'BASE').every(el => !el.getAttribute('target') || el.getAttribute('target') === '_self');
@@ -300,13 +355,14 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 if (replacements.length !== 1 || [...state.nodes.values()].some(r => r !== ref && r.node !== replacements[0] && r.room?.name === ref.room!.name)) throw 'node-replaced';
                 return replacements[0]!;
             }
+            if (JSON.stringify(ref.context) !== JSON.stringify(p.context)) throw 'guard-failed';
             if (ref.authority !== authority) throw 'unauthorized-action';
             return ref.node;
         };
         const roomName = (el: Element): string | null => { const names = headings.filter(n => contains(el, n) && !hotelHeadings.includes(n)); return names.length === 1 ? text(names[0]!) : null; };
         const handles: (Handle & {kind: 'node'})[] = [];
         const handleFor = (el: Element) => {
-            for (const [id, ref] of state.nodes) if (ref.node === el && ref.authority === authority) return {kind: 'node' as const, id};
+            for (const [id, ref] of state.nodes) if (ref.node === el && ref.authority === authority && JSON.stringify(ref.context) === JSON.stringify(p.context)) return {kind: 'node' as const, id};
             if (state.nodes.size >= 2048) throw 'buffer-exhausted';
             const detached = [...state.nodes.values()].filter(ref => ref.authority === authority && !ref.node.isConnected);
             if (detached.length && authority !== 'marriott.destination' && !(authority === 'marriott.room-rates' && request.allowRoomReacquisition && detached.some(ref => ref.room?.armed && ref.room.name === roomName(el) && Date.now() - ref.room.capturedAt <= 8000))) throw 'node-replaced';
@@ -317,8 +373,15 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             if (authority === 'marriott.destination') state.destination = el;
             const handle = {kind: 'node' as const, id: [...crypto.getRandomValues(new Uint8Array(16))].map(n => n.toString(16).padStart(2, '0')).join('')};
             const name = authority === 'marriott.room-rates' ? roomName(el) : null;
-            state.nodes.set(handle.id, {node: el, authority, ...(name ? {room: {name, outside: rateButtons.filter(b => !contains(el, b)).length, capturedAt: Date.now(), armed: false, taxes: tax.length === 1 ? nativeChecked(tax[0]!) : null, points: points.length === 1 ? nativeChecked(points[0]!) : null}} : {})}); handles.push(handle); return handle;
+            state.nodes.set(handle.id, {node: el, authority, context:p.context, ...(name ? {room: {name, outside: rateButtons.filter(b => !contains(el, b)).length, capturedAt: Date.now(), armed: false, taxes: tax.length === 1 ? nativeChecked(tax[0]!) : null, points: points.length === 1 ? nativeChecked(points[0]!) : null}} : {})}); handles.push(handle); return handle;
         };
+        if (request.operation === 'url.link') {
+            const node = resolveNode(p.node);
+            if (!allowed(node, 'node') || node.tagName !== 'A') return fail('unauthorized-action');
+            const href = new URL(node.getAttribute('href') ?? '', document.baseURI).href;
+            if (href.length > 8192 || new TextEncoder().encode(JSON.stringify(href)).length > 32768) return fail('oversized');
+            return {ok:true,handles:[],result:{href}}; // Private worker handoff only.
+        }
         const root = p.root ? resolveNode(p.root) : null;
         const fields: string[] = request.operation === 'document.snapshot' ? ['text', ...(rule.reads.includes('node') ? ['node'] : [])] : p.fields ?? ['node'];
         const candidates = elements.filter(el => (!root || contains(root, el)) && fields.every(f => allowed(el, f)));
@@ -326,6 +389,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         if (effect) {
             const node = resolveNode(p.node), intent = request.operation === 'public.fill' ? 'fill' : request.operation === 'document.scroll' ? 'scroll' : 'click';
             if (!allowed(node, intent) || !enabled(node)) return fail('unauthorized-action');
+            if (authority === 'marriott.suggestions' && elements.filter(el=>el.getAttribute('role')==='option' && listboxes.some(box=>contains(box,el)) && safe(el) && text(el)===text(node)).length !== 1) return fail('guard-failed');
             if (authority === 'marriott.suggestions' && !p.guards.some((g: any) => g.kind === 'text-equals' && g.value === text(node))) return fail('guard-failed');
             for (const guard of p.guards) {
                 if (guard.kind === 'text-equals' && text(node) !== guard.value) return fail('guard-failed');
@@ -336,7 +400,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             if (state.actions.size >= 2048) return fail('buffer-exhausted');
             let before: Results<'document.extract'> | undefined;
             if (p.observe) {
-                const read = hotelDocumentPrimitive({...request, operation: 'document.extract', authority: p.observe.authority, rule: request.observeRule, params: {...p.observe, fields: ['text', 'node']}, maxNodes: p.observe.maxNodes ?? 12000, maxRows: p.observe.maxRows ?? 1000, maxBytes: p.observe.maxBytes ?? 524288});
+                const read = hotelDocumentPrimitive({...request, operation: 'document.extract', authority: p.observe.authority, rule: request.observeRule, params: {...p.observe, context:p.context, fields: ['text', 'node']}, maxNodes: p.observe.maxNodes ?? 12000, maxRows: p.observe.maxRows ?? 1000, maxBytes: p.observe.maxBytes ?? 524288});
                 if (!read.ok) return read;
                 if (!read.result.complete) return fail('incomplete');
                 before = read.result; handles.push(...read.handles);
@@ -355,7 +419,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                         const continued = hotelDocumentPrimitive(request, true);
                         return continued.ok ? continued : fail('effect-unknown');
                     }
-                    state.written.add(node); state.echoWrites.add('marriott.destination');
+                    state.written.add(node); state.echoWrites.add('marriott.destination'); state.ownDestination = {node,value:p.value};
                     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, p.value);
                     node.dispatchEvent(new Event('input', {bubbles: true}));
                 } else if (intent === 'scroll') {
@@ -367,7 +431,11 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                     // A suggestion writes the destination even if its handler
                     // replaces that control. Search and points clicks do not
                     // write the independent stay/guest query echoes.
-                    if (authority === 'marriott.suggestions') { if (destination) state.written.add(destination); state.echoWrites.add('marriott.destination'); }
+                    if (authority === 'marriott.suggestions') {
+                        if (!destination || state.ownDestination?.node !== destination) throw 'guard-failed';
+                        state.ownDestination.selected = text(node)!; state.ownDestination.before = state.ownDestination.value; state.ownDestination.clicked = true;
+                        state.written.add(destination); state.echoWrites.add('marriott.destination');
+                    }
                     HTMLElement.prototype.click.call(node);
                 }
                 const result = {actionId: p.actionId, effect: 'performed', document: request.document, ...(before ? {observation: {before, after: before}} : {})};
@@ -423,10 +491,10 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         if (new TextEncoder().encode(JSON.stringify(result)).length > request.maxBytes) return fail('oversized');
         return {ok: true, result, handles};
     } catch (error) {
-        if (error === 'incomplete' && !['public.click', 'public.fill', 'document.scroll'].includes(request.operation)) {
+        if (error === 'incomplete' && ['document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation)) {
             const evidence = {complete: false, limit: 'nodes'};
             return {ok: true, handles: [], result: request.operation === 'document.wait' ? {matched: false, ...evidence, signature: ''} : request.operation === 'document.probe' ? {document: request.document, facts: [], visitedNodes: request.maxNodes, ...evidence} : {document: request.document, rows: [], visitedNodes: request.maxNodes, ...evidence}};
         }
-        return fail(typeof error === 'string' && ['timeout', 'unauthorized-origin', 'document-changed', 'stale-handle', 'node-replaced', 'unauthorized-action', 'buffer-exhausted', 'invalid-input', 'incomplete'].includes(error) ? error as ErrorCode : 'internal-error');
+        return fail(typeof error === 'string' && ['timeout', 'unauthorized-origin', 'document-changed', 'stale-handle', 'node-replaced', 'guard-failed', 'unauthorized-action', 'buffer-exhausted', 'invalid-input', 'incomplete'].includes(error) ? error as ErrorCode : 'internal-error');
     }
 }

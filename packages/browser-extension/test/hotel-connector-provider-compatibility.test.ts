@@ -33,7 +33,7 @@ test('N3b Hilton catalog documents retain old and reviewed dual-unit alias evide
     assert.equal(validateReadDocument(mixed, readDocumentPolicies('hilton.catalog')), null, 'never combine signatures from separate reviewed documents');
     for (const query of [reviewed.replace('distanceUnit: km', 'distanceUnit: meters'), reviewed.replace('first: 150', 'first: 151'), reviewed.replace('ctyhocn distance }', 'ctyhocn private: guestId }'), reviewed.replace('query ', 'mutation '), reviewed.replace('ctyhocn distance }', 'ctyhocn __typename }')]) assert.equal(validateReadDocument(query, readDocumentPolicies('hilton.catalog')), null);
     const f = primitiveFixture({provider: 'hilton', href: 'https://www.hilton.com/en/search/?query=Miami', html: ''}); t.after(f.close); const document = await f.pin();
-    f.win.eval(`window.__ENV={APP_NAME:'dx_shop_search_app',APP_VER:'1',DX_GRAPHQL_CLIENT_URI:'/graphql/customer'};`);
+    f.win.eval(`window.__ENV={APP_NAME:'dx_shop_search_app',BROWSER_DX_GQL_URI:'/graphql/customer',APP_VER:'1',DX_GRAPHQL_CLIENT_URI:'/graphql/customer'};`);
     f.win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '123456789123', webGuestTokenType: 'user', userRealm: 'guest'}));
     f.win.fetch = async (_url, init) => {
         assert.equal(JSON.parse(String(init?.body)).query, reviewed); assert.equal(init?.redirect, 'error');

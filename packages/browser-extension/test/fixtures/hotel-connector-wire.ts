@@ -26,6 +26,7 @@ export const wireFixtures: Record<Method, {provider: 'hilton' | 'ihg' | 'marriot
     'tab.retain': {provider:'ihg', params:{tab, purpose:'ihg-anchor'}, result:{resource:handle('retained-resource')}},
     'tab.adopt': {provider:'ihg', params:{resource:handle('retained-resource'), purpose:'ihg-anchor'}, result:{...tabState,route:'ihg.home'}},
     'tab.close': {provider:'marriott', params:{tab}, result:{confirmed:true}},
+    'destination.observe': {provider:'marriott',params:{document},result:{document,rawChanged:true,normalizedEqual:true,nodeReplaced:false,catalog:'dismissed'}},
     'url.observe': {provider:'marriott', params:{document,source:'current-document'}, result:{document,url:handle('private-url'),route:'marriott.search',public:[{key:'roomCount',value:'1'}],...evidence}},
     'url.transform': {provider:'marriott', params:{document,url:handle('private-url'),recipe:'marriott.requested-stay',input:{destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-25',adults:2}}, result:{document,url:handle('private-url'),route:'marriott.search',public:[{key:'roomCount',value:'1'}],...evidence}},
     'url.compare': {provider:'marriott', params:{document,url:handle('private-url'),recipe:'marriott.results-presentation'}, result:{document,relation:'equivalent'}},

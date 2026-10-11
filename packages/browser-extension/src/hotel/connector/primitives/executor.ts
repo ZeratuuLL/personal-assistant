@@ -1,6 +1,6 @@
 import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
     type Command, type Handle, type OperationOwner, type Results, type Method} from '../contract.js';
-import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, publicRootSources, hiltonOriginalOperationNames, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
@@ -17,7 +17,7 @@ import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
 import {ConnectorError} from '../transport/wire.js';
 
-const primitiveMethods = ['url.observe', 'url.transform', 'url.compare', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+const primitiveMethods = ['destination.observe', 'url.observe', 'url.transform', 'url.compare', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string}
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; bytes: number}
@@ -154,6 +154,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     checkDeadline(context.deadline, context.signal);
                     if (op.unknown) throw new PrimitiveError('effect-unknown');
                     if (command.method !== 'url.compare') await this.refresh(binding, context);
+                    if (parseObservedUrl('ihg.public-root', binding.href) && !(publicRootSources as readonly string[]).includes(p.endpoint ?? p.operation ?? p.source)) throw new PrimitiveError('unauthorized-origin');
                     const rule = p.authority ? authorities[p.authority as AuthorityId] : undefined;
                     if (rule && !rule.routes.some(route => parseObservedUrl(route as keyof typeof routeClasses, binding.href))) throw new PrimitiveError('unauthorized-origin');
                     if (command.method.startsWith('url.')) return this.url(command, context, binding, op);
@@ -200,7 +201,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                             let signature: string | undefined;
                             while (true) {
                                 try {
-                                    const response = await this.page(binding, observeContext, {operation: 'document.extract', params: {...p.observe, fields: ['text', 'node']}, authority: p.observe.authority, rule: authorities[p.observe.authority as AuthorityId], allowRoomReacquisition: Date.now() + bounds.pollDefaultMs < end, maxNodes: p.observe.maxNodes ?? bounds.domDefaultNodes, maxRows: p.observe.maxRows ?? bounds.documentRows, maxBytes: p.observe.maxBytes ?? bounds.domExportBytes});
+                                    const response = await this.page(binding, observeContext, {operation: 'document.extract', params: {...p.observe, context:p.context, fields: ['text', 'node']}, authority: p.observe.authority, rule: authorities[p.observe.authority as AuthorityId], allowRoomReacquisition: Date.now() + bounds.pollDefaultMs < end, maxNodes: p.observe.maxNodes ?? bounds.domDefaultNodes, maxRows: p.observe.maxRows ?? bounds.documentRows, maxBytes: p.observe.maxBytes ?? bounds.domExportBytes});
                                     if (!response.ok) throw new PrimitiveError(response.code);
                                     last = response.result;
                                     for (const node of response.handles) this.bind(context, node, binding.tab, binding.handle.id);
@@ -294,9 +295,13 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!capture || capture.document !== binding.handle.id || capture.source !== 'ihg.redirect') throw new PrimitiveError('ownership-mismatch');
             const href = atPath(capture.raw.value, ['redirectURL']);
             value = typeof href === 'string' ? parseObservedUrl('ihg.search', href) : null;
+        } else if (p.source === 'marriott.rate-link') {
+            const reply = await this.page(binding, context, {operation:'url.link',params:{node:p.node},authority:'marriott.rate-link',rule:authorities['marriott.rate-link']});
+            if (!reply.ok) throw new PrimitiveError(reply.code);
+            value = parseObservedUrl('marriott.availability-calendar', reply.result.href);
         } else throw new PrimitiveError('unauthorized-action');
         if (!value) throw new PrimitiveError('guard-failed');
-        const retained = {document: binding.handle.id, value, source};
+        const retained = {document: binding.handle.id, value, source, ...(p.node ? {node:p.node} : {})};
         const bytes = jsonBytes(retained);
         context.retainPrivateBytes(op.privateBytes + bytes);
         const handle = opaqueHandle('private-url');
@@ -316,7 +321,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const query = rule.graph ? p.query ?? readDocuments[rule.graph as GraphOperation] : undefined;
             const graph = rule.graph ? validateReadDocument(query!, readDocumentPolicies(rule.graph as GraphOperation))! : undefined;
             const {input: _schema, projection: _projection, ...serializableRule} = rule;
-            request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
+            request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, originalOperationName: hiltonOriginalOperationNames[p.endpoint as keyof typeof hiltonOriginalOperationNames], maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
             policy = {source: p.endpoint, projection: rule.projection, identities: rule.identities, facts: rule.facts, graph, publicPaths: p.publicPaths};
         } else {
             const rule = sdkOperations[p.operation as SdkOperation];

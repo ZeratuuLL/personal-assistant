@@ -6,7 +6,7 @@ import type {SdkOperation, EndpointId} from '../security-registry.js';
 export interface CaptureRequest {
     href: string; origin: string; deadline: number;
     source: SdkOperation | EndpointId;
-    fetch?: {rule: Omit<EndpointClass, 'input' | 'projection'>; input: Record<string, unknown>; query?: string; operationName?: string; maxBytes: number;
+    fetch?: {rule: Omit<EndpointClass, 'input' | 'projection'>; input: Record<string, unknown>; query?: string; operationName?: string; originalOperationName?: string; maxBytes: number;
         bindings: {sink: string; value: unknown}[]};
 }
 export type CaptureReply = {ok: true; capture: CapturedRead} | {ok: false; code: 'document-changed' | 'unauthorized-origin' | 'unauthorized-endpoint' | 'timeout' | 'oversized' | 'network-error' | 'redirect-refused' | 'incomplete'};
@@ -25,6 +25,27 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         }
         return undefined;
     };
+    const hiltonProfiles = (env: unknown) => {
+        const validObject = !!env && typeof env === 'object' && Object.getPrototypeOf(env) === Object.prototype;
+        const endpoint = (v: unknown) => { try { return typeof v === 'string' && v.length <= 512 && new URL(v, location.origin).href === 'https://www.hilton.com/graphql/customer'; } catch { return false; } };
+        const id = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 512;
+        const app = own(env, 'APP_NAME'), ohw = own(env, 'DX_AUTH_APP_ID_OHW'), customer = own(env, 'DX_AUTH_API_CUSTOMER_APP_ID');
+        const base = validObject && endpoint(own(env, 'DX_GRAPHQL_CLIENT_URI'));
+        const search = base && app === 'dx_shop_search_app' && id(customer) && endpoint(own(env, 'BROWSER_DX_GQL_URI'));
+        return {auth: base && !!ohw && (app === undefined || app === '' || app === 'dx_auth2_app'),
+            guests: base && app === 'dx_guests_app' && (id(ohw) || id(customer)), search,
+            catalog: base && app === 'dx_shop_search_app' && endpoint(own(env, 'BROWSER_DX_GQL_URI')),
+            pricing: base && (own(env, 'APP_VER') === undefined || typeof own(env, 'APP_VER') === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}$/.test(own(env, 'APP_VER')))};
+    };
+    const hiltonMethod = (receiver: unknown) => {
+        let holder = receiver;
+        for (let depth = 0; holder && typeof holder === 'object' && depth < 8; depth++, holder = Object.getPrototypeOf(holder)) {
+            const descriptor = Object.getOwnPropertyDescriptor(holder, 'getIsLoggedIn');
+            if (descriptor) return {holder, descriptor};
+        }
+        return undefined;
+    };
+    const readHiltonMethod = (receiver: unknown, method: ReturnType<typeof hiltonMethod>) => method && (Object.hasOwn(method.descriptor, 'value') ? method.descriptor.value : typeof method.descriptor.get === 'function' ? Reflect.apply(method.descriptor.get, receiver, []) : undefined);
     const originalDocument = document;
     const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
     const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code});
@@ -61,6 +82,22 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         const seen = new Set<Node>();
         const touch = (node: Node) => { if (Date.now() >= request.deadline) throw new Error('timeout'); if (!seen.has(node)) { if (seen.size >= 12000) throw new Error('incomplete'); seen.add(node); } };
         let password = false, signin = false, signout = false, fallback = false, refusal = false, challenge = false;
+        const rendered = (root: Element): string | null => {
+            let value = '';
+            const visit = (node: Node, depth: number): boolean => {
+                touch(node); if (depth > 64) throw new Error('incomplete');
+                if (node.nodeType === 3) { const part = node.nodeValue ?? ''; if (value.length + part.length > 512) return false; value += part + ' '; return true; }
+                if (node.nodeType !== 1) return true;
+                const el = node as Element, style = getComputedStyle(el);
+                if (el.hasAttribute('hidden') || el.hasAttribute('inert') || el.getAttribute('aria-hidden') === 'true' || style.display === 'none' || ['hidden', 'collapse'].includes(style.visibility)) return true;
+                if (el.matches('script,style,template,noscript,input,textarea,select,iframe,svg')) return false;
+                for (const child of el.childNodes) if (!visit(child, depth + 1)) return false;
+                return true;
+            };
+            if (!visit(root, 0)) return null;
+            const normalized = value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+            return normalized.length <= 512 ? normalized : null;
+        };
         const walker = document.createTreeWalker(document, 0xffffffff);
         let node: Node | null;
         while ((node = walker.nextNode())) {
@@ -79,9 +116,16 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             text = text.trim();
             password ||= el.matches('input[type="password"]');
             const header = el.closest('header,[role="banner"]');
-            signin ||= !!header && el.matches('a.login-signin') && /^sign in(?: \/ join for free)?$/i.test(el.getAttribute('aria-label') ?? text);
-            fallback ||= !!header && el.matches('a.login-signin[aria-label="Account Home"]') && /^sign in(?: \/ join for free)?$/i.test(text);
-            signout ||= !!header && el.matches('a.login-signout') && /^(sign out|log out)$/i.test(text);
+            const label = el.getAttribute('aria-label'), renderedText = el.matches('a.login-signin,a.login-signout,button,a,[role="button"]') ? rendered(el) : null;
+            const normalizedLabel = label !== null && label.length <= 512 ? label.normalize('NFKC').replace(/\s+/g, ' ').trim() : null;
+            if (request.source.startsWith('ihg.')) {
+                const name = label === null ? renderedText : normalizedLabel;
+                signin ||= !!header && el.matches('a.login-signin') && /^sign in(?: \/ join for free)?$/i.test(name ?? '');
+                fallback ||= !!header && el.matches('a.login-signin[aria-label="Account Home"]') && /^sign in(?: \/ join for free)?$/i.test(renderedText ?? '');
+                signout ||= !!header && el.matches('a.login-signout') && /^(sign out|log out)$/i.test(name ?? '');
+            } else if (request.source === 'hilton.session') {
+                signin ||= el.matches('button,a,[role="button"]') && /^sign in$/i.test(renderedText ?? '');
+            }
             refusal ||= el.matches('h1,h2,[role="alert"]') && /^(access denied|forbidden|something went wrong)$/i.test(text);
             challenge ||= el.matches('input[autocomplete="one-time-code"],iframe[title*="captcha" i],iframe[title*="challenge" i]') || el.matches('h1,h2,[role="alert"]') && /^(verify (?:your identity|you are human)|verification required)/i.test(text);
         }
@@ -102,27 +146,32 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         if (!request.fetch) {
             const first = pageFacts();
             if (request.source === 'hilton.session') {
-                const client = own(window, 'authClient'), method = registeredMethod(client, 'getIsLoggedIn');
-                const descriptor = client && Object.getOwnPropertyDescriptor(client, 'guestInfoPromise');
-                const promise = descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+                const client = own(window, 'authClient'), firstMethod = hiltonMethod(client), method = readHiltonMethod(client, firstMethod);
                 fact('sdk.present', truth(client !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
+                const loginBefore = typeof method === 'function' ? Reflect.apply(method, client, []) : undefined;
+                fact('sdk.login-before', truth(loginBefore));
+                // Match native early exits: no promise lookup/second login read
+                // unless the first truth value is exactly true and promise native.
+                const descriptor = loginBefore === true && client ? Object.getOwnPropertyDescriptor(client, 'guestInfoPromise') : undefined;
+                const promise = descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
                 fact('sdk.promise-own-data', truth(!!descriptor && Object.hasOwn(descriptor, 'value')));
                 const native = promise instanceof Promise && Object.getPrototypeOf(promise) === Promise.prototype;
                 fact('sdk.promise-native', truth(native));
-                const loginBefore = typeof method === 'function' ? Reflect.apply(method, client, []) : undefined;
-                fact('sdk.login-before', truth(loginBefore));
                 if (native) {
                     const raw = await wait(new Promise<unknown>((resolve, reject) => Promise.prototype.then.call(promise, resolve, reject)));
-                    // Hilton's nested identity path is not the top-level guest ID.
                     value = copy({guest: {hhonors: {hhonorsNumber: path(raw, ['guest', 'hhonors', 'hhonorsNumber'])}}});
                 }
-                fact('sdk.receiver-same', truth(own(window, 'authClient') === client));
-                fact('sdk.method-same', truth(registeredMethod(client, 'getIsLoggedIn') === method));
-                fact('sdk.promise-same', truth(own(client, 'guestInfoPromise') === promise));
-                fact('sdk.login-after', truth(typeof method === 'function' ? Reflect.apply(method, client, []) : undefined));
+                const sameReceiver = own(window, 'authClient') === client;
+                fact('sdk.receiver-same', truth(sameReceiver));
+                const lastMethod = native && sameReceiver ? hiltonMethod(client) : undefined;
+                const methodAfter = lastMethod ? readHiltonMethod(client, lastMethod) : undefined;
+                fact('sdk.method-same', truth(!!firstMethod && !!lastMethod && firstMethod.holder === lastMethod.holder && firstMethod.descriptor.get === lastMethod.descriptor.get && firstMethod.descriptor.value === lastMethod.descriptor.value));
+                const loginAfter = typeof methodAfter === 'function' ? Reflect.apply(methodAfter, client, []) : undefined;
+                fact('sdk.login-after', truth(loginAfter));
+                fact('sdk.promise-same', truth(loginAfter === true && !!descriptor && own(client, 'guestInfoPromise') === promise));
                 const last = pageFacts(); fact('page.password-visible', truth(first.password || last.password)); fact('page.signin-visible', truth(first.signin || last.signin));
             } else if (request.source === 'ihg.account') {
-                const sdk = own(window, 'gigya'), receiver = own(sdk, 'accounts'), method = registeredMethod(receiver, 'getAccountInfo');
+                const sdk = first.password || first.refusal || first.challenge ? undefined : own(window, 'gigya'), receiver = own(sdk, 'accounts'), method = registeredMethod(receiver, 'getAccountInfo');
                 fact('sdk.present', truth(sdk !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
                 fact('header.before', first.header); fact('page.password-before', truth(first.password));
                 if (typeof method === 'function') {
@@ -142,9 +191,11 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 fact('header.after', last.header); fact('page.password-after', truth(last.password));
                 fact('page.refusal', truth(first.refusal || last.refusal)); fact('page.challenge', truth(first.challenge || last.challenge));
             } else if (request.source === 'hilton.configuration') {
-                const env = own(window, '__ENV'); value = copy({APP_NAME: own(env, 'APP_NAME'), APP_VER: own(env, 'APP_VER')});
-                fact('config.present', truth(env !== undefined)); fact('config.own-data', truth(!!env));
-                const name = own(env, 'APP_NAME'); fact('native-config.kind', name === 'dx_auth2_app' ? 'auth' : name === 'dx_guests_app' ? 'guests' : ['dx_shop_search_app', 'dx-res-ui'].includes(name) ? 'search' : 'unsupported');
+                const env = own(window, '__ENV'), profiles = hiltonProfiles(env), name = own(env, 'APP_NAME');
+                value = copy({APP_NAME: ['dx_auth2_app', 'dx_guests_app', 'dx_shop_search_app', 'dx-res-ui'].includes(name) ? name : undefined, APP_VER: own(env, 'APP_VER')});
+                fact('config.present', truth(env !== undefined)); fact('config.own-data', truth(!!env && typeof env === 'object' && Object.getPrototypeOf(env) === Object.prototype));
+                fact('native-config.kind', profiles.auth ? 'auth' : profiles.guests ? 'guests' : profiles.search ? 'search' : 'unsupported');
+                for (const [profile, valid] of Object.entries(profiles)) fact('config.profile-' + profile, truth(valid));
             } else if (request.source === 'ihg.configuration') {
                 const data = path(window, ['IHG_Page', 'Data']);
                 value = copy({IHG_Page: {Data: {brand: own(data, 'brand'), language: own(data, 'language'), country: own(data, 'country'), locale: own(data, 'locale')}}});
@@ -170,16 +221,25 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 target[keys[0]!] = binding.value;
             }
             if (rule.provider === 'hilton') {
-                const env = own(window, '__ENV');
-                const endpoint = own(env, 'DX_GRAPHQL_CLIENT_URI'), browserEndpoint = own(env, 'BROWSER_DX_GQL_URI');
-                const allowedEndpoint = (v: unknown) => typeof v === 'string' && v.length <= 512 && new URL(v, location.origin).href === 'https://www.hilton.com/graphql/customer';
-                if (!allowedEndpoint(endpoint) || browserEndpoint !== undefined && !allowedEndpoint(browserEndpoint)) return fail('unauthorized-endpoint');
-                const keys = ['APP_NAME', 'APP_VER', 'DX_GRAPHQL_CLIENT_URI', 'BROWSER_DX_GQL_URI', 'DX_AUTH_APP_ID_OHW', 'DX_AUTH_API_CUSTOMER_APP_ID'];
+                const env = own(window, '__ENV'), profiles = hiltonProfiles(env), pricing = ['hilton.availability', 'hilton.rooms', 'hilton.payment'].includes(request.source);
+                const application = profiles.auth ? 'dx_auth2_app' : profiles.guests ? 'dx_guests_app' : profiles.search ? 'dx_shop_search_app' : null;
+                if (pricing ? !profiles.pricing : request.source === 'hilton.catalog' ? !profiles.catalog : !application) return fail('unauthorized-endpoint');
+                const keys = pricing ? ['DX_GRAPHQL_CLIENT_URI', 'APP_VER'] : request.source === 'hilton.catalog' ? ['APP_NAME', 'APP_VER', 'DX_GRAPHQL_CLIENT_URI', 'BROWSER_DX_GQL_URI'] : ['APP_NAME', 'DX_GRAPHQL_CLIENT_URI', 'DX_AUTH_APP_ID_OHW', 'DX_AUTH_API_CUSTOMER_APP_ID', ...(application === 'dx_shop_search_app' ? ['BROWSER_DX_GQL_URI'] : [])];
                 const configStamp = keys.map(key => own(env, key));
                 verifyPrivateSources = () => own(window, '__ENV') === env && keys.every((key, i) => own(env, key) === configStamp[i]);
-                const app = own(env, 'APP_NAME'), version = own(env, 'APP_VER') ?? (request.source === 'hilton.catalog' ? 'dx_shop_search_app:0.0.1' : 'dx-res-ui:0.0.1');
-                if (!['dx_auth2_app', 'dx_guests_app', 'dx_shop_search_app', 'dx-res-ui'].includes(app) || typeof version !== 'string' || version.length > 128 || /[\x00-\x1f\x7f]/.test(version)) return fail('unauthorized-endpoint');
-                url.searchParams.set('appName', app); url.searchParams.set('appVersion', version); url.searchParams.set('originalOpName', operationName!); url.searchParams.set('bl', 'en');
+                const app = pricing ? 'dx-res-ui' : request.source === 'hilton.catalog' ? 'dx_shop_search_app' : application!;
+                url.searchParams.delete('operationName'); // Native order is part of the reviewed request trace.
+                url.searchParams.set('appName', app);
+                if (request.source !== 'hilton.guest') {
+                    const version = own(env, 'APP_VER') ?? (pricing ? 'dx-res-ui:0.0.1' : 'dx_shop_search_app:0.0.1');
+                    if (typeof version !== 'string' || version.length > 128 || /[\x00-\x1f\x7f]/.test(version)) return fail('unauthorized-endpoint');
+                    url.searchParams.set('appVersion', version);
+                }
+                url.searchParams.set('operationName', operationName!);
+                if (request.source !== 'hilton.guest') {
+                    url.searchParams.set('originalOpName', request.fetch.originalOperationName ?? operationName!); url.searchParams.set('bl', 'en');
+                }
+                if (pricing) url.searchParams.set('ctyhocn', input.ctyhocn);
                 before = {webGuestMetadata: metadata()};
                 const meta = own(before, 'webGuestMetadata');
                 if (own(meta, 'webGuestTokenType') !== 'user' || own(meta, 'userRealm') === 'corp' || !/^[1-9][0-9]{0,31}$/.test(String(own(meta, 'guestId')))) return fail('unauthorized-endpoint');

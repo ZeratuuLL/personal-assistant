@@ -47,8 +47,12 @@ const guards = s.array(s.union(
     s.object({kind: s.literal('count-equals'), selector, value: s.integer(0, 32)}),
 ), 16);
 const domLimits = {maxNodes: s.optional(s.integer(1, bounds.domMaxNodes)), maxBytes: s.optional(s.integer(1, bounds.domExportBytes)), maxRows: s.optional(s.integer(1, bounds.documentRows))};
-const scopedRead = {document, root: s.optional(node), authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits};
-const effect = {document, node, authority, actionId: s.id, guards};
+const publicContext = s.optional(s.union(
+    s.object({kind:s.literal('marriott-stay'),hotel:s.publicText(256,1),checkIn:s.text(10,10,/^\d{4}-\d\d-\d\d$/),checkOut:s.text(10,10,/^\d{4}-\d\d-\d\d$/),adults:s.integer(1,3)}),
+    s.object({kind:s.literal('marriott-rate'),hotel:s.publicText(256,1),amount:s.schema<number>(v=>typeof v==='number' && Number.isFinite(v) && v>0 && v<=100000)}),
+));
+const scopedRead = {document, context: publicContext, root: s.optional(node), authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits};
+const effect = {document, context: publicContext, node, authority, actionId: s.id, guards};
 const observationRequest = {document, salt: s.digest};
 const privateInput = s.object({pair: keys(privatePairs), result: privateResult, indices: s.array(s.integer(0, 23999), 8)});
 const safeEvidenceText = (max: number) => s.schema<string>(v => typeof v === 'string' && publicEvidenceValue(v, max));
@@ -78,6 +82,7 @@ export const inputSchemas = {
     'tab.retain': s.object({tab, purpose: s.literal('ihg-anchor')}),
     'tab.adopt': s.object({resource: handle('retained-resource'), purpose: s.literal('ihg-anchor')}),
     'tab.close': s.object({tab}),
+    'destination.observe': s.object({document}),
     'url.observe': s.union(s.object({document, source: s.literal('current-document')}), s.object({document, source: s.literal('ihg.redirect'), result: privateResult}), s.object({document, source: s.literal('marriott.rate-link'), node})),
     'url.transform': s.object({document, url: privateUrl, recipe: keys(urlTransformRecipes), input: urlStay}),
     'url.compare': s.object({document, url: privateUrl, recipe: keys(urlComparisonRecipes)}),
@@ -86,7 +91,7 @@ export const inputSchemas = {
     'document.extract': s.object({...scopedRead, fields: s.array(s.enumeration(['text', 'attributes', 'node', 'echo']), 4, 1), structured: s.optional(keys(structuredAttributes))}),
     // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
     'document.snapshot': s.object(scopedRead),
-    'document.scroll': s.object({document, node, authority, actionId: s.id, block: s.enumeration(['start', 'center', 'end']), guards}),
+    'document.scroll': s.object({document, context: publicContext, node, authority, actionId: s.id, block: s.enumeration(['start', 'center', 'end']), guards}),
     'document.wait': s.object({...scopedRead, state: s.enumeration(['present', 'absent', 'visible', 'enabled']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
     'sdk.read': s.object({...observationRequest, operation: sdk}),
     'fetch.read': s.object({...observationRequest, endpoint, input: s.schema<unknown>(() => true), query: s.optional(s.text(49152, 1)), privateInputs: s.optional(s.array(privateInput, 8)), maxBodyBytes: s.optional(s.integer(1, bounds.ihgOffersMaxBytes)), publicPaths: s.optional(s.array(pathSchema, 256))}),
@@ -109,6 +114,7 @@ export const outputSchemas = {
     'operation.close': s.object({closed: s.literal(true), cleanup: s.enumeration(['complete', 'unconfirmed'])}),
     'tab.create': tabState, 'tab.navigate': tabState, 'tab.state': tabState, 'tab.wait': tabState,
     'tab.retain': s.object({resource: handle('retained-resource')}), 'tab.adopt': tabState, 'tab.close': s.object({confirmed: s.literal(true)}),
+    'destination.observe': s.object({document, rawChanged:s.boolean, normalizedEqual:s.boolean, nodeReplaced:s.boolean, catalog:s.enumeration(['visible','dismissed','ambiguous'])}),
     'url.observe': urlResult, 'url.transform': urlResult,
     'url.compare': s.object({document, relation: s.enumeration(['equal', 'equivalent', 'different'])}),
     'url.navigate': actionResult,
@@ -178,6 +184,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (!context.capabilities.includes(policy.capability)) return fail('update-required');
     if (policy.lane !== context.lane || policy.lease === 'exclusive-auth' && context.lease !== 'exclusive-auth') return fail('unauthorized-action');
     if ((p.maxNodes > bounds.domDefaultNodes || p.observe?.maxNodes > bounds.domDefaultNodes) && !context.capabilities.includes(extendedCapabilities[0])) return fail('update-required');
+    if ((p.context || value.method === 'destination.observe') && context.provider !== 'marriott') return fail('unauthorized-action');
     if (value.method.startsWith('url.')) {
         const recipe = value.method === 'url.transform' ? urlTransformRecipes[p.recipe as keyof typeof urlTransformRecipes] : value.method === 'url.compare' ? urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes] : value.method === 'url.navigate' ? urlNavigationRecipes[p.recipe as keyof typeof urlNavigationRecipes] : null;
         if (recipe && recipe.provider !== context.provider || p.source === 'ihg.redirect' && context.provider !== 'ihg' || p.source === 'marriott.rate-link' && context.provider !== 'marriott') return fail('unauthorized-action');

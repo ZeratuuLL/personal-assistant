@@ -299,7 +299,7 @@ test('G2 fixed fetch metadata preserves omit, private source-to-sink and GraphQL
     await f.execute('fetch.read', {document, endpoint: 'ihg.catalog', input: {detailsInput: {rebrandStartDate: '2026-11-23', geoLocationDistance: {distanceType: 'STRAIGHT_LINE', distanceUnit: 'MI'}, size: 120, sortBy: 'DISTANCE'}}, privateInputs: [{pair: 'ihg.search-context', result: destinations.result, indices: [0]}], salt});
     assert.equal(supplied.variables.detailsInput.destinationsSearchContext, 'private-search-context');
     const g = primitiveFixture({href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', provider: 'hilton', html: ''}); t.after(g.close); const gd = await g.pin();
-    g.win.eval(`window.__ENV={APP_NAME:'dx_guests_app',APP_VER:'1',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer'};`);
+    g.win.eval(`window.__ENV={APP_NAME:'dx_guests_app',DX_AUTH_APP_ID_OHW:'synthetic-app-id',APP_VER:'1',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer'};`);
     g.win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '42', webGuestTokenType: 'user', userRealm: 'individual'}));
     g.win.fetch = async (_url, init) => { assert.equal(JSON.parse(String(init?.body)).variables.guestId, '42'); return new Response(JSON.stringify({data: {mine: {id: '42', loyalty: {number: '123456789'}}}}), {headers: {'content-type': 'application/json'}}); };
     const query = readDocuments['hilton.guest'].replace('guest(guestId:', 'mine: guest(guestId:').replace('{ guestId hhonors { hhonorsNumber } }', '{ id: guestId loyalty: hhonors { number: hhonorsNumber } }');

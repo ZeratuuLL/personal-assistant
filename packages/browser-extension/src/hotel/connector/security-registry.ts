@@ -18,6 +18,7 @@ export const routeClasses = {
     'hilton.login': {provider: 'hilton', path: '^/en/hilton-honors/login/$', query: []},
     'hilton.search': {provider: 'hilton', path: '^/en/search/$', query: ['query']},
     'hilton.rooms': {provider: 'hilton', path: '^/en/book/reservation/rooms/$', query: ['ctyhocn', 'arrivalDate', 'departureDate', 'room1NumAdults', 'displayCurrency']},
+    'ihg.public-root': {provider: 'ihg', path: '^/$', query: []},
     'ihg.home': {provider: 'ihg', path: '^/hotels/us/en/reservation$', query: []},
     'ihg.search': {provider: 'ihg', path: '^/hotels/us/en/find-hotels/hotel-search$', query: ['qDest', 'qCiD', 'qCoD', 'qCiMy', 'qCoMy', 'qAdlt', 'qRms', 'qChld', 'qRtP']},
     'ihg.rooms': {provider: 'ihg', path: '^/hotels/us/en/find-hotels/select-roomrate$', query: ['qDest', 'qCiD', 'qCoD', 'qCiMy', 'qCoMy', 'qAdlt', 'qRms', 'qChld', 'qRtP', 'qAAR', 'qSlH']},
@@ -38,11 +39,12 @@ export const authorities = {
     'marriott.destination': {...authority('marriott', ['marriott.home', 'marriott.search'], ['public-hotel-search-region', 'unique-labelled-destination-textbox', 'safe-associated-form', 'no-sensitive-sibling-control'], ['node', 'attributes'], ['fill'], ['role', 'readonly', 'aria-expanded']), reacquisition: 'marriott-destination-before-first-write-once', fill: 'native-setter-input-focus-once'} as AuthorityClass,
     'marriott.suggestions': authority('marriott', ['marriott.home', 'marriott.search'], ['public-hotel-search-region', 'listbox-associated-with-destination', 'public-place-option', 'no-history-option'], ['text', 'node'], ['click']),
     'marriott.find-hotels': authority('marriott', ['marriott.home', 'marriott.search'], ['public-hotel-search-region', 'unique-find-hotels-button', 'validated-search-only-controls', 'same-origin-search-target'], ['node'], ['click']),
+    'marriott.rate-link': authority('marriott', ['marriott.search'], ['bounded-public-property-rate-pair', 'guarded-property-and-nightly-rate'], ['text', 'node']),
     'marriott.catalog': authority('marriott', ['marriott.search'], ['public-hotel-results-region', 'property-card-or-results-summary', 'correlated-public-query'], ['text', 'attributes', 'node'], ['scroll'], ['href', 'aria-label', 'role', 'data-testid', 'data-marsha']),
     'marriott.pagination': authority('marriott', ['marriott.search'], ['public-hotel-results-region', 'unique-native-pagination', 'active-page-matches', 'unique-next-page-control'], ['text', 'node', 'attributes'], ['click', 'scroll'], ['aria-disabled', 'aria-label']),
     'marriott.query-echo': authority('marriott', ['marriott.search', 'marriott.rooms'], ['public-hotel-search-region', 'registered-echo-control', 'untouched-in-document', 'safe-associated-form'], ['echo', 'node']),
     'marriott.room-rates': {...authority('marriott', ['marriott.rooms'], ['public-room-rates-region', 'unique-matching-hotel-heading', 'correlated-public-query', 'bounded-room-card'], ['text', 'node', 'attributes'], [], ['aria-expanded', 'data-testid']), reacquisition: 'marriott-named-room-read-only'} as AuthorityClass,
-    'marriott.rate-expand': authority('marriott', ['marriott.rooms'], ['public-room-rates-region', 'bounded-room-card', 'unique-rate-button', 'expands-rates-only', 'no-booking-target'], ['text', 'node'], ['click']),
+    'marriott.rate-expand': authority('marriott', ['marriott.rooms'], ['public-room-rates-region', 'bounded-room-card', 'unique-rate-button', 'expands-rates-only', 'no-booking-target'], ['text', 'node'], ['click'], ['data-testid']),
     'marriott.taxes': authority('marriott', ['marriott.rooms'], ['public-room-rates-region', 'unique-show-taxes-checkbox', 'exact-show-with-taxes-and-fees-label'], ['node', 'attributes'], ['click'], ['checked']),
     'marriott.edit-search': authority('marriott', ['marriott.rooms'], ['public-hotel-search-region', 'unique-header-edit-button', 'outside-room-cards'], ['node'], ['click']),
     'marriott.points-toggle': authority('marriott', ['marriott.rooms'], ['public-hotel-search-region', 'unique-useRewardsPoints-checkbox', 'correlated-public-query', 'outside-room-cards'], ['node', 'attributes'], ['click'], ['checked']),
@@ -68,7 +70,7 @@ export const factValues = ['absent', 'null', 'empty', 'string', 'number', 'boole
 export const probeFacts = ['document.ready', 'document.same', 'page.refusal', 'page.challenge', 'page.password-visible', 'login.shape', 'login.submit', 'app-shell.present', 'reference-page.present', 'native-config.kind'] as const;
 export const sdkOperations = {
     'hilton.session': {provider: 'hilton', recipe: 'authClient.getIsLoggedIn + own-native-guestInfoPromise + getIsLoggedIn', timeoutMs: 4500, maxTimeoutMs: 10000, identities: ['hilton.member-sdk'], facts: ['sdk.present', 'sdk.callable', 'sdk.login-before', 'sdk.login-after', 'sdk.receiver-same', 'sdk.method-same', 'sdk.promise-own-data', 'sdk.promise-native', 'sdk.promise-same', 'document.same', 'page.password-visible', 'page.signin-visible'], publicPaths: [], continuity: 'one-invocation-before-after'},
-    'hilton.configuration': {provider: 'hilton', recipe: 'own-data __ENV; never invoke getters', timeoutMs: 2500, maxTimeoutMs: 5000, identities: [], facts: ['native-config.kind', 'config.present', 'config.own-data'], publicPaths: ['APP_NAME', 'APP_VER'], continuity: 'one-invocation-before-after'},
+    'hilton.configuration': {provider: 'hilton', recipe: 'own-data __ENV; never invoke getters', timeoutMs: 2500, maxTimeoutMs: 5000, identities: [], facts: ['native-config.kind', 'config.present', 'config.own-data', 'config.profile-auth', 'config.profile-guests', 'config.profile-search', 'config.profile-catalog', 'config.profile-pricing'], publicPaths: ['APP_NAME', 'APP_VER'], continuity: 'one-invocation-before-after'},
     'ihg.account': {provider: 'ihg', recipe: 'gigya.accounts.getAccountInfo once; fixed callback only', timeoutMs: 11500, maxTimeoutMs: 15000, identities: ['ihg.uid'], facts: ['sdk.present', 'sdk.callable', 'sdk.error-code', 'sdk.registered', 'sdk.receiver-same', 'sdk.method-same', 'header.before', 'header.after', 'page.password-before', 'page.password-after', 'page.refusal', 'page.challenge', 'document.same'], publicPaths: [], continuity: 'one-invocation-before-after'},
     'ihg.configuration': {provider: 'ihg', recipe: 'own-data IHG_Page.Data and APIGEE globals; lexical presence only', timeoutMs: 2500, maxTimeoutMs: 5000, identities: [], facts: ['config.present', 'config.own-data', 'config.endpoint-valid', 'config.key-present', 'config.lexical-only'], publicPaths: ['IHG_Page.Data.brand', 'IHG_Page.Data.language', 'IHG_Page.Data.country', 'IHG_Page.Data.locale'], continuity: 'one-invocation-before-after'},
 } as const;
@@ -84,7 +86,7 @@ const graphProjection = (id: GraphOperation): Projection => {
 };
 const hiltonShopInput = s.object({
     arrivalDate: date, departureDate: date, ctyhocn: hiltonCode, language: s.literal('en'), numAdults: s.optional(s.integer(1, 3)), numChildren: s.optional(s.literal(0)), numRooms: s.optional(s.literal(1)),
-    displayCurrency: s.optional(s.literal('USD')), displayInCurrencyCode: s.optional(s.literal('USD')), guestLocationCountry: nullableString,
+    displayCurrency: s.optional(s.text(3, 3, /^[A-Z]{3}$/)), displayInCurrencyCode: s.optional(s.text(3, 3, /^[A-Z]{3}$/)), guestLocationCountry: nullableString,
     selectedRoomRateCodes: s.optional(s.array(s.object({roomTypeCode: publicString, ratePlanCode: publicString, numAdults: s.integer(1, 3), numChildren: s.literal(0), adjoiningRoom: s.literal(false), addOns: s.literal(null), pamIncrementIndex: s.optional(s.nullable(s.integer(0, 99))), childAges: s.optional(s.literal(null))}), 40)),
     selectedRoomTypeCode: nullableString, currentlySelectedRoomTypeCode: nullableString, currentlySelectedRatePlanCode: nullableString,
     ratePlanCodes: s.optional(s.nullable(s.array(publicString, 40))), knownGuest: s.optional(s.boolean), modifyingReservation: s.optional(s.literal(false)),
@@ -168,17 +170,19 @@ export const positiveContextPredicates: Readonly<Record<string, string>> = {
     'exact-signin-or-account-home-fallback': 'Name is Sign In or Sign In / Join for Free; alternatively aria-label Account Home with exactly that rendered sign-in wording.',
     'outside-form': 'No form ancestor or form attribute.',
     'self-target': 'No target or target=_self; same provider origin, never javascript/data URL.',
-    'public-hotel-search-region': 'For query echo reads on results only, unique destination plus native date and unique guest controls may form a standalone header. Otherwise unique public destination-labelled hotel search form, or room-page search header with verified stay dates and room/guest summary; never a generic main/body landmark.',
-    'unique-labelled-destination-textbox': 'Unique native text INPUT with supported Destination label and destination hook/role, excluding sensitive autocomplete/name/type metadata.',
+    'public-hotel-search-region': 'For query echo reads on results only, unique destination plus native date and unique guest controls may form a standalone header. Otherwise unique public destination-labelled hotel search form, or exact native destination name paired with one Find Hotels button in its bounded public ancestor; room headers require independent hotel/stay/guest guards.',
+    'unique-labelled-destination-textbox': 'Unique visible enabled editable native text INPUT with supported Destination label and hook/role, or exact name=input-text-Destination (including implicit text type); sensitive autocomplete/name/type metadata remains excluded.',
     'safe-associated-form': 'Actual form association and all referenced labels are public search context and contain no credential/payment controls; selector ancestry alone is insufficient.',
     'no-sensitive-sibling-control': 'No sensitive control in the bounded search-control envelope.',
-    'listbox-associated-with-destination': 'Unique visible listbox connected by the validated destination input aria-controls/owns or its bounded public search container.',
+    'listbox-associated-with-destination': 'Unique visible listbox connected by valid unique bounded destination input aria-controls/owns IDs or its bounded public search container.',
     'public-place-option': 'Enabled original option node in that listbox; bounded public place label agrees with the caller-added exact-label guard.',
     'no-history-option': 'No recent/saved/history ancestor, label, id, class or role metadata.',
     'unique-find-hotels-button': 'Unique visible enabled native button named exactly Find Hotels.',
     'validated-search-only-controls': 'Same search form contains the destination, public date controls and Find Hotels button; no unknown sensitive controls.',
     'same-origin-search-target': 'Form/action/formaction/targets resolve only to approved Marriott search routes; never reservation, account or booking targets.',
     'public-hotel-results-region': 'Marriott search route with a public results summary and native property-card/pagination relationship, outside private context.',
+    'bounded-public-property-rate-pair': 'One exact public typeless hotel-name button paired within 12 public div/section/article/li ancestors with a calendar link; no competing property name, sensitive/history/booking context or foreign target.',
+    'guarded-property-and-nightly-rate': 'Public operation guards name the hotel and observed nightly amount; prefer one exact View Rates destination, otherwise one amount-matched USD / Night link. Duplicate equal hrefs are one destination, distinct destinations deny.',
     'property-card-or-results-summary': 'Bounded .property-card or registered summary; also one public native range in span/div/p (equal nested copies count once) with the exact Sort by options: Distance dropdown button. Conflicting or independent ranges deny; never body-wide text.',
     'correlated-public-query': 'Registered independent destination/stay/guest echoes or approved query URL agree with the operation public query guards.',
     'unique-native-pagination': 'Exactly one visible .shop-pagination root.',
@@ -186,11 +190,11 @@ export const positiveContextPredicates: Readonly<Record<string, string>> = {
     'unique-next-page-control': 'One enabled aria-label=NextPage inside the same root, not a form submit control.',
     'registered-echo-control': 'Match one echoControls recipe, including native readonly input-text-Dates/Rooms & Guests names and separate CHECK IN/CHECK OUT display dates; pinned stay and occupancy must agree for catalog authority. Match its native type/name/role/readonly/label and public associated form; no arbitrary input values.',
     'untouched-in-document': 'The connector action ledger records no write to this control in this document. An independently rendered new document starts a new observation.',
-    'public-room-rates-region': 'Exact /reservation/rateListMenu.mi route, verified hotel heading plus dates/guests and bounded public room-card envelopes.',
+    'public-room-rates-region': 'Exact /reservation/rateListMenu.mi route, including propertyCode-only when independent public operation guards match the hotel heading, Stay Dates and button#guests evidence; bounded public room-card envelopes.',
     'unique-matching-hotel-heading': 'One visible public H1-H6 or role=heading matches the caller hotel guard.',
     'bounded-room-card': 'Outermost allowed ancestor within 16 levels containing one rate button, no other room button, page heading or sensitive control.',
     'unique-rate-button': 'Native enabled button with data-testid=rate-button with explicit type=button named exactly View Rates; an already-open Hide Rates is read without clicking. No Select/Reserve/Book.',
-    'expands-rates-only': 'Control expands the bounded room rates and has no booking/form navigation authority; require existing cash/points header and expansion guards.',
+    'expands-rates-only': 'Control expands the bounded room rates under matching independent hotel/stay/guest guards, with no booking/form navigation authority; aria-expanded may be absent, but when present must be false.',
     'no-booking-target': 'Reject Select/Reserve/Book/Purchase/Pay names, form submission, booking links, confirmation/payment/guest-information targets.',
     'unique-show-taxes-checkbox': 'One native checkbox id=Showwithtaxesandfees, unchecked before the click; read native checked getter only.',
     'exact-show-with-taxes-and-fees-label': 'Exact public label Show with taxes and fees.',
@@ -220,6 +224,9 @@ export const readReacquisition = {
         conditions: ['unique-non-null-room-heading-captured-before-action', 'same-exact-document', 'same-hotel-stay-and-guest-guards', 'no-other-captured-room-name', 'at-most-one-room-button-in-card', 'at-least-original-number-of-outside-room-buttons', 'fresh-public-context-and-required-tax-or-points-state'],
         purpose: 'read-only', returnsNewNodeHandle: true, repeatsClick: false, finalDeadlineReadMayReacquire: false},
 } as const;
+
+export const hiltonOriginalOperationNames = {'hilton.availability': 'getShopAvail', 'hilton.rooms': 'getRoomRates', 'hilton.payment': 'getShopPaymentOptions'} as const;
+export const publicRootSources = ['ihg.configuration', 'ihg.destinations', 'ihg.redirect'] as const;
 
 /** Only these browser-private request metadata bindings can supplement the
  * schema-validated public inputs. No caller headers/cookies/referrer/URLs. */
