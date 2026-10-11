@@ -4,7 +4,7 @@
 import * as s from './schema.js';
 import {authorities, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
 import {pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
-import {readDocuments, type GraphOperation} from './graphql-registry.js';
+import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
 import {validateReadDocument, graphResponsePathAllowed} from './graphql-policy.js';
 export const connectorProtocol = {major: 1, minor: 0} as const;
 export const bounds = {
@@ -186,7 +186,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
         if (rule.provider !== context.provider || rule.mode !== 'fetch') return fail('unauthorized-endpoint');
         if (!rule.input.check(p.input) || p.maxBodyBytes !== undefined && p.maxBodyBytes > rule.maxBodyBytes) return fail('invalid-input');
         if (p.maxBodyBytes > bounds.fetchDefaultBytes && !context.capabilities.includes(extendedCapabilities[1])) return fail('update-required');
-        if (rule.graph ? !validateReadDocument(p.query ?? readDocuments[rule.graph as GraphOperation], readDocuments[rule.graph as GraphOperation]) : p.query !== undefined) return fail('graphql-rejected');
+        if (rule.graph ? !validateReadDocument(p.query ?? readDocuments[rule.graph as GraphOperation], readDocumentPolicies(rule.graph as GraphOperation)) : p.query !== undefined) return fail('graphql-rejected');
         if (p.publicPaths && p.publicPaths.some((path: s.Infer<typeof pathSchema>) => !publicPathAllowed(rule.projection, path))) return fail('unauthorized-projection');
         if (p.privateInputs?.some((binding: s.Infer<typeof privateInput>) => { const pair = privatePairs[binding.pair]; return !pair || pair.source.kind !== 'captured-result' || pair.sink.endpoint !== p.endpoint || pair.provider !== context.provider; })) return fail('unauthorized-endpoint');
         if (new Set(p.privateInputs?.map((b: s.Infer<typeof privateInput>) => b.pair) ?? []).size !== (p.privateInputs?.length ?? 0)) return fail('invalid-input');
@@ -256,7 +256,7 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     if (value.method === 'fetch.read') {
         const rule = endpoints[params.endpoint as EndpointId] as EndpointClass;
         if (result.salt !== params.salt || !publicObservationValid(result, rule.projection, rule.identities, rule.facts)) return false;
-        const graph = rule.graph ? validateReadDocument(params.query ?? readDocuments[rule.graph as GraphOperation], readDocuments[rule.graph as GraphOperation]) : null;
+        const graph = rule.graph ? validateReadDocument(params.query ?? readDocuments[rule.graph as GraphOperation], readDocumentPolicies(rule.graph as GraphOperation)) : null;
         if ([...result.public, ...result.structure].some((cell: {path: (string | number)[]; responsePath?: (string | number)[]}) => graph ? cell.path.length > 0 && !graphResponsePathAllowed(graph, cell.path, cell.responsePath) : cell.responsePath !== undefined)) return false;
         if (result.public.some((cell: s.Infer<typeof publicCell>) => !publicValueAllowed(params.endpoint, cell.path, cell.value))) return false;
         if (params.publicPaths && result.public.some((c: s.Infer<typeof publicCell>) => !params.publicPaths.some((p: unknown) => JSON.stringify(p) === JSON.stringify(c.path)))) return false;

@@ -4,12 +4,13 @@
  */
 import * as s from './schema.js';
 import {exclusions, origins, type AuthorityClass, type EndpointClass, type IdentityPath, type PrivatePair, type Projection, type Provider} from './policy-schema.js';
-import {readDocuments, type GraphOperation} from './graphql-registry.js';
+import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
 import {parseReadDocument} from './graphql-policy.js';
 export const registryVersion = 1 as const;
 export const fixedExtensionPages = ['staging', 'consent', 'sign-in', 'update'] as const;
 const date = s.schema<string>(v => s.text(10, 10, /^\d{4}-\d\d-\d\d$/).check(v) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v);
-const code = s.text(8, 5, /^[A-Z0-9]+$/);
+// Hilton native pricing grammar (8bbfc63); other providers keep their own codes.
+const hiltonCode = s.text(12, 5, /^[A-Z0-9][A-Z0-9-]{3,10}[A-Z0-9]$/);
 const publicString = s.publicText(256);
 const nullableString = s.optional(s.nullable(publicString));
 export const routeClasses = {
@@ -28,7 +29,7 @@ export const routeClasses = {
 } as const;
 export type RouteClass = keyof typeof routeClasses;
 export function routeAllowed(route: RouteClass, href: string): boolean {
-    try { const rule = routeClasses[route], u = new URL(href); return href.length <= 8192 && u.origin === origins[rule.provider] && !u.username && !u.password && !u.hash && new RegExp(rule.path).test(u.pathname) && [...u.searchParams].every(([k, v]) => (rule.query as readonly string[]).includes(k) && u.searchParams.getAll(k).length === 1 && s.publicText(512).check(v)); } catch { return false; }
+    try { const rule = routeClasses[route], u = new URL(href); return href.length <= 8192 && u.origin === origins[rule.provider] && !u.username && !u.password && (!u.hash || route === 'marriott.search' && u.hash === '#/0/') && new RegExp(rule.path).test(u.pathname) && [...u.searchParams].every(([k, v]) => (rule.query as readonly string[]).includes(k) && u.searchParams.getAll(k).length === 1 && s.publicText(512).check(v)); } catch { return false; }
 }
 const authority = (provider: Provider, routes: string[], predicates: string[], reads: AuthorityClass['reads'], actions: AuthorityClass['actions'] = [], attributes: string[] = []): AuthorityClass => ({provider, routes, predicates: ['top-frame', 'owned-current-document', 'visible-connected', ...predicates], exclusions, reads, actions, attributes, reacquisition: 'never'});
 export const authorities = {
@@ -50,8 +51,8 @@ export const authorities = {
 export type AuthorityId = keyof typeof authorities;
 export const echoControls = {
     'marriott.destination': {provider: 'marriott', authority: 'marriott.query-echo', routes: ['marriott.search'], identity: ['legacy-destination', 'current-destination'], maxLength: 160, read: 'native-input-value'},
-    'marriott.dates': {provider: 'marriott', authority: 'marriott.query-echo', routes: ['marriott.search', 'marriott.rooms'], identity: ['input-text-Dates-readonly-textbox', 'check-in-and-out-buttons', 'stay-dates-button'], maxLength: 160, read: 'native-value-or-public-label'},
-    'marriott.guests': {provider: 'marriott', authority: 'marriott.query-echo', routes: ['marriott.search', 'marriott.rooms'], identity: ['input-text-Rooms & Guests-readonly-textbox', 'rooms_and_guests_section', 'room-guest-header'], maxLength: 160, read: 'native-value-or-public-label'},
+    'marriott.dates': {provider: 'marriott', authority: 'marriott.query-echo', routes: ['marriott.search', 'marriott.rooms'], identity: ['input-text-Dates-readonly-textbox-name-or-label', 'check-in-and-out-buttons', 'CHECK-IN-CHECK-OUT-display-date-buttons', 'stay-dates-button'], maxLength: 160, read: 'native-value-or-public-label'},
+    'marriott.guests': {provider: 'marriott', authority: 'marriott.query-echo', routes: ['marriott.search', 'marriott.rooms'], identity: ['input-text-Rooms & Guests-readonly-textbox-name-or-label', 'rooms_and_guests_section', 'room-guest-header'], maxLength: 160, read: 'native-value-or-public-label'},
 } as const;
 // Echo reads are allowed even when the connector did not write the control.
 // A write invalidates independent echo authority for that exact document/control.
@@ -78,11 +79,11 @@ const projection = (publicPaths: string[], privatePaths: string[] = []): Project
 const graphArrays = new Set(['brands', 'hotels', 'roomTypes', 'roomRates', 'redemptionRoomRates', 'roomOnlyRates', 'itemizedAddOns', 'taxDisclaimers', 'dailyTotals', 'serviceChargePeriods', 'charges', 'taxPeriods', 'taxes', 'pamIncrements', 'hotelInfo']);
 const graphProjection = (id: GraphOperation): Projection => {
     if (id === 'hilton.guest') return {...emptyProjection, privatePaths: ['data.guest.guestId', 'data.guest.hhonors.hhonorsNumber']};
-    const paths = parseReadDocument(readDocuments[id])!.fields.filter(f => f.leaf).map(f => 'data.' + f.path.split('.').map(p => graphArrays.has(p) ? p + '.*' : p).join('.'));
+    const paths = readDocumentPolicies(id).flatMap(document => parseReadDocument(document)!.fields).filter(f => f.leaf).map(f => 'data.' + f.path.split('.').map(p => graphArrays.has(p) ? p + '.*' : p).join('.'));
     return projection(paths.filter(p => !p.endsWith('.rateCategoryToken')), paths.filter(p => p.endsWith('.rateCategoryToken')));
 };
 const hiltonShopInput = s.object({
-    arrivalDate: date, departureDate: date, ctyhocn: code, language: s.literal('en'), numAdults: s.optional(s.integer(1, 3)), numChildren: s.optional(s.literal(0)), numRooms: s.optional(s.literal(1)),
+    arrivalDate: date, departureDate: date, ctyhocn: hiltonCode, language: s.literal('en'), numAdults: s.optional(s.integer(1, 3)), numChildren: s.optional(s.literal(0)), numRooms: s.optional(s.literal(1)),
     displayCurrency: s.optional(s.literal('USD')), displayInCurrencyCode: s.optional(s.literal('USD')), guestLocationCountry: nullableString,
     selectedRoomRateCodes: s.optional(s.array(s.object({roomTypeCode: publicString, ratePlanCode: publicString, numAdults: s.integer(1, 3), numChildren: s.literal(0), adjoiningRoom: s.literal(false), addOns: s.literal(null), pamIncrementIndex: s.optional(s.nullable(s.integer(0, 99))), childAges: s.optional(s.literal(null))}), 40)),
     selectedRoomTypeCode: nullableString, currentlySelectedRoomTypeCode: nullableString, currentlySelectedRatePlanCode: nullableString,
@@ -147,6 +148,7 @@ export const fidelityLimits = {hiltonPriceRequestsPerProperty: 60, hiltonCatalog
  * exportable. Key-set/shape facts let the CLI retain its strict data contract. */
 export const structuredAttributes = {
     'marriott.property': {authority: 'marriott.catalog', attribute: 'data-property', maxBytes: 8192,
+        sources: ['property-card', 'unique-details-container.standard-within-property-card'],
         exactKeys: ['lat', 'long', 'brand', 'marshacode', 'hwsInLanguageMissing', 'currency', 'price', 'hotelName', 'propMarkerLabel', 'propMarkerBedLabel'],
         projection: projection(['lat', 'long', 'brand', 'marshacode', 'hotelName']),
         facts: ['property.exact-keys', 'property.marsha-equal']},
@@ -166,7 +168,7 @@ export const positiveContextPredicates: Readonly<Record<string, string>> = {
     'exact-signin-or-account-home-fallback': 'Name is Sign In or Sign In / Join for Free; alternatively aria-label Account Home with exactly that rendered sign-in wording.',
     'outside-form': 'No form ancestor or form attribute.',
     'self-target': 'No target or target=_self; same provider origin, never javascript/data URL.',
-    'public-hotel-search-region': 'Unique public destination-labelled hotel search form, or room-page search header with verified stay dates and room/guest summary; never a generic main/body landmark.',
+    'public-hotel-search-region': 'For query echo reads on results only, unique destination plus native date and unique guest controls may form a standalone header. Otherwise unique public destination-labelled hotel search form, or room-page search header with verified stay dates and room/guest summary; never a generic main/body landmark.',
     'unique-labelled-destination-textbox': 'Unique native text INPUT with supported Destination label and destination hook/role, excluding sensitive autocomplete/name/type metadata.',
     'safe-associated-form': 'Actual form association and all referenced labels are public search context and contain no credential/payment controls; selector ancestry alone is insufficient.',
     'no-sensitive-sibling-control': 'No sensitive control in the bounded search-control envelope.',
@@ -177,12 +179,12 @@ export const positiveContextPredicates: Readonly<Record<string, string>> = {
     'validated-search-only-controls': 'Same search form contains the destination, public date controls and Find Hotels button; no unknown sensitive controls.',
     'same-origin-search-target': 'Form/action/formaction/targets resolve only to approved Marriott search routes; never reservation, account or booking targets.',
     'public-hotel-results-region': 'Marriott search route with a public results summary and native property-card/pagination relationship, outside private context.',
-    'property-card-or-results-summary': 'Bounded .property-card or native result-count/distance-sort summary associated with the result list; never body-wide text.',
+    'property-card-or-results-summary': 'Bounded .property-card or registered summary; also one public native range in span/div/p (equal nested copies count once) with the exact Sort by options: Distance dropdown button. Conflicting or independent ranges deny; never body-wide text.',
     'correlated-public-query': 'Registered independent destination/stay/guest echoes or approved query URL agree with the operation public query guards.',
     'unique-native-pagination': 'Exactly one visible .shop-pagination root.',
     'active-page-matches': 'One .shop-pagination-item.active.t-label-s belongs to the root and matches the caller guard.',
     'unique-next-page-control': 'One enabled aria-label=NextPage inside the same root, not a form submit control.',
-    'registered-echo-control': 'Match one echoControls recipe, its native type/name/role/readonly/label and public associated form; no arbitrary input values.',
+    'registered-echo-control': 'Match one echoControls recipe, including native readonly input-text-Dates/Rooms & Guests names and separate CHECK IN/CHECK OUT display dates; pinned stay and occupancy must agree for catalog authority. Match its native type/name/role/readonly/label and public associated form; no arbitrary input values.',
     'untouched-in-document': 'The connector action ledger records no write to this control in this document. An independently rendered new document starts a new observation.',
     'public-room-rates-region': 'Exact /reservation/rateListMenu.mi route, verified hotel heading plus dates/guests and bounded public room-card envelopes.',
     'unique-matching-hotel-heading': 'One visible public H1-H6 or role=heading matches the caller hotel guard.',

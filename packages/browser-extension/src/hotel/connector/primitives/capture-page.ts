@@ -196,8 +196,8 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 headers['x-ihg-api-key'] = key;
                 const brand = own(data, 'brand'), language = own(data, 'language'), country = own(data, 'country'), locale = own(data, 'locale');
                 verifyPrivateSources = () => own(window, 'APIGEE_ENDPOINT') === endpoint && own(window, 'APIGEE_APIKEY_VALUE') === key && path(window, ['IHG_Page', 'Data']) === data && own(data, 'brand') === brand && own(data, 'language') === language && own(data, 'country') === country && own(data, 'locale') === locale;
-                if (![brand, language, country, locale].every(v => typeof v === 'string' && v.length > 0 && v.length <= 32 && /^[A-Za-z0-9_-]+$/.test(v))) return fail('unauthorized-endpoint');
-                if (request.source === 'ihg.destinations' && input.chainCode !== brand || request.source === 'ihg.redirect' && (input.brandCode !== brand || input.localeCode !== locale || input.regionCode !== country)) return fail('unauthorized-endpoint');
+                if (![brand, language, country].every(v => typeof v === 'string' && v.length > 0 && v.length <= 32 && /^[A-Za-z0-9_-]+$/.test(v)) || !(typeof locale === 'string' && (locale === 'us/en' && country === 'us' && language === 'en' || /^[A-Za-z0-9_-]{1,32}$/.test(locale)))) return fail('unauthorized-endpoint');
+                if (request.source === 'ihg.destinations' && input.chainCode !== brand || request.source === 'ihg.redirect' && (input.brandCode !== brand || input.localeCode !== language || input.regionCode !== country)) return fail('unauthorized-endpoint');
                 if (request.source === 'ihg.catalog') headers['ihg-language'] = language + '-' + country.toUpperCase();
                 if (request.source === 'ihg.offers' && !(country === 'us' && language === 'en')) headers['ihg-language'] = locale;
             }

@@ -2,7 +2,7 @@ import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, ex
     type Command, type Handle, type OperationOwner, type Results, type Method} from '../contract.js';
 import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
-import {readDocuments, type GraphOperation} from '../graphql-registry.js';
+import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
@@ -250,7 +250,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (command.method === 'fetch.read') {
             const rule: EndpointClass = endpoints[p.endpoint as EndpointId];
             const query = rule.graph ? p.query ?? readDocuments[rule.graph as GraphOperation] : undefined;
-            const graph = rule.graph ? validateReadDocument(query!, readDocuments[rule.graph as GraphOperation])! : undefined;
+            const graph = rule.graph ? validateReadDocument(query!, readDocumentPolicies(rule.graph as GraphOperation))! : undefined;
             const {input: _schema, projection: _projection, ...serializableRule} = rule;
             request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
             policy = {source: p.endpoint, projection: rule.projection, identities: rule.identities, facts: rule.facts, graph, publicPaths: p.publicPaths};

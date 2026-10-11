@@ -132,10 +132,10 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const destination = destinations.length === 1 ? destinations[0]! : null;
         const controlId = (el: Element): 'marriott.destination' | 'marriott.dates' | 'marriott.guests' | null => {
             if (!safe(el)) return null;
-            const name = label(el), value = el.tagName === 'INPUT' && publicInput(el) ? nativeValue(el) : text(el);
+            const name = label(el) ?? (el.getAttribute('name') === 'input-text-Dates' ? 'Dates' : el.getAttribute('name') === 'input-text-Rooms & Guests' ? 'Rooms & Guests' : null), value = el.tagName === 'INPUT' && publicInput(el) ? nativeValue(el) : text(el);
             if (value === null || !clean(value, 160)) return null;
             if (el === destination && /(?:legacy-destination|current-destination|destination)/i.test(metadata(el))) return 'marriott.destination';
-            if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Dates' || el.tagName === 'BUTTON' && /^(?:Stay Dates|Check-in|Check-out)/.test(name ?? '')) return 'marriott.dates';
+            if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Dates' || el.tagName === 'BUTTON' && /^(?:Stay Dates|Check-in|Check-out|CHECK IN|CHECK OUT)(?=$|[A-Z\s,(])/.test(name ?? '')) return 'marriott.dates';
             if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Rooms & Guests' || /(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) && /\d+\s+(?:Room|Guest|Adult)/i.test(value)) return 'marriott.guests';
             return null;
         };
@@ -150,19 +150,47 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const searchForm = destination && associatedForm(destination);
         const searchRoot = searchForm && formSafe(destination!) && noSensitive(searchForm) ? searchForm : headers.length === 1 ? headers[0]! : null;
         const url = new URL(request.href);
+        // Date spellings from the native query/header fixtures. Compare the
+        // concrete pinned dates, never accept a generic date-looking label.
+        const dateParts = (value: string | null) => {
+            if (!value) return null;
+            const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value), us = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+            const parts = iso ? [+iso[1]!, +iso[2]!, +iso[3]!] : us ? [+us[3]!, +us[1]!, +us[2]!] : null;
+            if (!parts) return null;
+            const date = new Date(Date.UTC(parts[0]!, parts[1]! - 1, parts[2]!));
+            return date.getUTCFullYear() === parts[0] && date.getUTCMonth() + 1 === parts[1] && date.getUTCDate() === parts[2] ? date : null;
+        };
+        const echoValue = (el: Element) => el.tagName === 'INPUT' ? nativeValue(el) : text(el) ?? '';
         const queryAgrees = () => {
             const query = url.searchParams;
             const from = query.get('fromDate') ?? query.get('fromDateDefaultFormat'), to = query.get('toDate') ?? query.get('toDateDefaultFormat');
             const adults = query.get('numAdultsPerRoom'), rooms = query.get('roomCount');
-            if (!from || !to || !/^[1-3]$/.test(adults ?? '') || rooms !== '1') return false;
-            // Echoes remain independent: values written by this connector never
-            // corroborate a query in the same document.
-            return dates.some(n => { if (echoId(n) !== 'marriott.dates') return false; const v = n.tagName === 'INPUT' ? nativeValue(n) : text(n) ?? ''; return v.includes(from) && v.includes(to); }) &&
-                guests.some(n => { if (echoId(n) !== 'marriott.guests') return false; const v = n.tagName === 'INPUT' ? nativeValue(n) : text(n) ?? ''; return /1\s+room/i.test(v) && new RegExp('(?:^|\\D)' + adults + '\\s+(?:adult|guest)', 'i').test(v); }) &&
+            const arrival = dateParts(from), departure = dateParts(to);
+            if (!arrival || !departure || departure <= arrival || !/^[1-3]$/.test(adults ?? '') || rooms !== '1') return false;
+            const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+            const display = (date: Date) => ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getUTCDay()] + ', ' + months[date.getUTCMonth()] + ' ' + date.getUTCDate();
+            const untouched = dates.filter(n => echoId(n) === 'marriott.dates');
+            const ins = untouched.filter(n => /^(?:CHECK IN|Check-in)/.test(echoValue(n))), outs = untouched.filter(n => /^(?:CHECK OUT|Check-out)/.test(echoValue(n)));
+            const separate = ins.length === 1 && outs.length === 1 && echoValue(ins[0]!).replace(/^(?:CHECK IN|Check-in)\s*/, '') === display(arrival) && echoValue(outs[0]!).replace(/^(?:CHECK OUT|Check-out)\s*/, '') === display(departure);
+            const range = months[arrival.getUTCMonth()] + ' ' + arrival.getUTCDate() + ' - ' + (arrival.getUTCMonth() === departure.getUTCMonth() ? '' : months[departure.getUTCMonth()] + ' ') + departure.getUTCDate();
+            // Echoes remain independent: connector writes cannot corroborate the
+            // query, including replacement controls after a suggestion click.
+            return (separate || untouched.some(n => {
+                const v = echoValue(n);
+                return v === from + ' to ' + to || n.tagName === 'INPUT' && arrival.getUTCFullYear() === departure.getUTCFullYear() && v === range;
+            })) && guests.some(n => echoId(n) === 'marriott.guests' && /^1\s+Room,\s+[1-3]\s+(?:Adults?|Guests?)$/i.test(echoValue(n)) && new RegExp('(?:^|\\D)' + adults + '\\s+(?:adult|guest)', 'i').test(echoValue(n))) &&
                 (!query.has('destinationAddress.destination') || !!destination && !state.written.has(destination) && !state.echoWrites.has('marriott.destination') && nativeValue(destination) === query.get('destinationAddress.destination'));
         };
-        const cards = all('.property-card').filter(safe), summaries = all('.results-summary,[data-testid="results-summary"],.results-count,.distance-sort').filter(n => text(n) !== null);
-        const resultsRegion = url.pathname === '/search/findHotels.mi' && cards.length > 0 && summaries.some(n => /(?:\d+\s+(?:hotels|properties|results)|distance)/i.test(text(n) ?? ''));
+        const cards = all('.property-card').filter(safe);
+        const registeredSummaries = all('.results-summary,[data-testid="results-summary"],.results-count,.distance-sort').filter(n => text(n) !== null);
+        // Native results use unclassed spans/divs, including nested copies of
+        // the same range (Marriott e50a232). Never authorize their broad parent.
+        const conflictingRange = all('span,div,p').some(n => !cards.some(card => contains(card, n)) && /^\d+\s*[-–]\s*\d+\s+of\s+\d+\s+Results$/i.test(text(n) ?? '') && n.hasAttribute('aria-label') && norm(n.getAttribute('aria-label')!) !== text(n));
+        const ranges = all('span,div,p').filter(n => !cards.some(card => contains(card, n)) && /^\d+\s*[-–]\s*\d+\s+of\s+\d+\s+Results$/i.test(text(n) ?? '') && (!n.hasAttribute('aria-label') || norm(n.getAttribute('aria-label')!) === text(n)));
+        const rangeRoots = ranges.filter(n => !ranges.some(other => other !== n && contains(other, n) && text(other) === text(n)));
+        const sorts = all('button[aria-label="Sort by options: Distance dropdown"]').filter(n => safe(n) && n.getAttribute('type') === 'button' && text(n) === 'Distance');
+        const summaries = [...registeredSummaries, ...(!conflictingRange && rangeRoots.length === 1 && sorts.length === 1 ? ranges.concat(sorts) : [])];
+        const resultsRegion = url.pathname === '/search/findHotels.mi' && cards.length > 0 && (registeredSummaries.some(n => /(?:\d+\s+(?:hotels|properties|results)|distance)/i.test(text(n) ?? '')) || !conflictingRange && rangeRoots.length === 1 && sorts.length === 1);
         const headings = all('h1,h2,h3,h4,h5,h6,[role="heading"]').filter(n => safe(n) && text(n) !== null);
         const hotelHeadings = headings.filter(n => /hotel/i.test(metadata(n)) && (n.getAttribute('data-marsha') ?? n.getAttribute('data-property-code')) === url.searchParams.get('propertyCode'));
         const roomRegion = url.pathname === '/reservation/rateListMenu.mi' && hotelHeadings.length === 1 && queryAgrees();
@@ -201,7 +229,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 'visible-native-header': ancestors(el).some(n => n.matches('header,[role="banner"]') && visible(n)), 'hooked-signin-anchor': el.matches('a.login-signin'),
                 'exact-signin-or-account-home-fallback': /^(Sign In|Sign In \/ Join for Free)$/i.test(label(el) ?? '') || exact('Account Home') && /^(Sign In|Sign In \/ Join for Free)$/i.test(text(el) ?? ''),
                 'outside-form': !form && !el.hasAttribute('form'), 'self-target': el.tagName === 'A' && (!el.getAttribute('target') || el.getAttribute('target') === '_self') && (() => { const u = new URL(el.getAttribute('href') ?? '', document.baseURI); return u.origin === request.origin && !u.username && !u.password && /^(?:\/hotels\/us\/en\/(?:reservation|login)|\/rewardsclub\/us\/en\/login)(?:[/?#]|$)/.test(u.pathname); })(),
-                'public-hotel-search-region': !!searchRoot && (contains(searchRoot, el) || listboxes.some(n => contains(n, el))),
+                'public-hotel-search-region': !!searchRoot && (contains(searchRoot, el) || listboxes.some(n => contains(n, el))) || authority === 'marriott.query-echo' && url.pathname === '/search/findHotels.mi' && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,
                 'unique-labelled-destination-textbox': unique(destinations, el), 'safe-associated-form': formSafe(el), 'no-sensitive-sibling-control': !!searchRoot && noSensitive(searchRoot),
                 'listbox-associated-with-destination': unique(listboxes) && contains(listboxes[0]!, el), 'public-place-option': el.getAttribute('role') === 'option' && enabled(el) && text(el) !== null,
                 'no-history-option': !ancestors(el).some(n => /recent|saved|history/i.test(metadata(n))),
@@ -364,12 +392,16 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 row.echo = {id, value: el.tagName === 'INPUT' ? nativeValue(el) : text(el)!, untouched: true};
             }
             if (p.structured) {
-                if (p.structured !== 'marriott.property' || authority !== 'marriott.catalog' || !cards.includes(el)) return fail('unauthorized-projection');
-                const raw = el.getAttribute('data-property');
+                if (p.structured !== 'marriott.property' || authority !== 'marriott.catalog') return fail('unauthorized-projection');
+                const card = cards.find(card => contains(card, el));
+                const details = card ? elements.filter(n => contains(card, n) && n.matches('.details-container.standard') && safe(n)) : [];
+                const metadata = card === el && el.hasAttribute('data-property') ? el : details.length === 1 && (el === card || el === details[0]) ? details[0]! : null;
+                if (!metadata) return fail('unauthorized-projection');
+                const raw = metadata.getAttribute('data-property');
                 if (!raw || new TextEncoder().encode(raw).length > 8192) { limit = 'bytes'; continue; }
                 let data: Record<string, unknown>; try { data = JSON.parse(raw); } catch { continue; }
                 const keys = ['lat', 'long', 'brand', 'marshacode', 'hwsInLanguageMissing', 'currency', 'price', 'hotelName', 'propMarkerLabel', 'propMarkerBedLabel'];
-                if (!data || Array.isArray(data) || Object.keys(data).sort().join(',') !== keys.sort().join(',') || data.marshacode !== el.getAttribute('data-marsha')) continue;
+                if (!data || Array.isArray(data) || Object.keys(data).sort().join(',') !== keys.sort().join(',') || data.marshacode !== metadata.getAttribute('data-marsha') || !/^[A-Z0-9]{3,10}$/.test(String(data.marshacode)) || card?.hasAttribute('data-marsha') && card.getAttribute('data-marsha') !== data.marshacode) continue;
                 row.structured = {id: 'marriott.property', cells: [], facts: [{id: 'property.exact-keys', value: 'true'}, {id: 'property.marsha-equal', value: 'equal'}]};
                 for (const field of ['lat', 'long', 'brand', 'marshacode', 'hotelName']) {
                     const value = data[field]; if (typeof value === 'string' && clean(value) || typeof value === 'number' && Number.isFinite(value)) row.structured.cells.push({path: [field], value});
