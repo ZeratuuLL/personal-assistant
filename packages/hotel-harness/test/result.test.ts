@@ -21,7 +21,7 @@ test('v8 attestation preserves independent evidence and adds a structured accoun
 });
 test('attestation rejects invalid proof windows and secret-bearing shapes',()=>{
  const {raw,provenance}=fixture(),good=attestHotelResult(raw,provenance);
- for(const mutate of [(r:any)=>r.version=7,(r:any)=>r.cached=true,(r:any)=>r.accountProvenance.profile='work',(r:any)=>r.accountProvenance.transport.token='secret',(r:any)=>r.accountProvenance.provedBefore='2026-10-02T18:02:00.000Z',(r:any)=>r.hotels[0].offers[0].capturedAt='2026-10-01T00:00:00.000Z']){const copy=structuredClone(good);mutate(copy);assert.equal(validHotelAccountAttestation(copy,query),false);}
+ for(const mutate of [(r:any)=>r.version=7,(r:any)=>r.cached=true,(r:any)=>r.accountProvenance.profile='work',(r:any)=>r.accountProvenance.transport.token='secret',(r:any)=>r.accountProvenance.provedBefore='2026-10-02T18:02:00.000Z',(r:any)=>delete r.hotels[0].roomsCapturedAt,(r:any)=>r.hotels[0].offers[0].capturedAt='2026-10-01T00:00:00.000Z']){const copy=structuredClone(good);mutate(copy);assert.equal(validHotelAccountAttestation(copy,query),false);}
 });
 test('common v8 account provenance is closed by provider, cache state and exact shape',()=>{
  const marriott=resultFixture(query),ihgQuery={...query,source:'ihg' as const},hiltonQuery={...query,source:'hilton' as const};
@@ -48,6 +48,22 @@ test('IHG and Hilton child captures are canonical and bound to their account pro
    const copy=structuredClone(result);mutate(copy);assert.throws(()=>validateHotelResult(copy,q),{step:'hotel-account-attestation'});
   }
  }
+});
+test('hotels with offers require a canonical capture while empty offer rows do not overclaim',()=>{
+ for(const source of ['ihg','hilton','marriott'] as const){
+  const q={...query,source,profile:'synthetic'},good=resultFixture(q,[fixture().raw.hotels[0]!],capturedAt);
+  const missing=structuredClone(good);delete missing.hotels[0]!.roomsCapturedAt;
+  assert.throws(()=>validatePriceEvidence(missing,q));
+  const noncanonical=structuredClone(good);noncanonical.hotels[0]!.roomsCapturedAt='2026-10-02T18:00:15Z';
+  assert.throws(()=>validatePriceEvidence(noncanonical,q));
+ }
+ const q={...query,source:'ihg' as const,profile:'synthetic'},empty=resultFixture(q,[{code:'EMPTY',name:'Unverified Hotel',brand:'',address:'',currency:'USD',paymentCoverage:coverageFixture(),offers:[]}],capturedAt);
+ empty.scan.attempts.noVerifiedPrice=1;
+ delete empty.hotels[0]!.roomsCapturedAt;
+ assert.doesNotThrow(()=>validateHotelResult(empty,q));
+ const rendered=renderHotels(empty,{});
+ assert.match(rendered,/No verified offers meet the requested criteria within this scan; this is not proof of no hotel availability/);
+ assert.doesNotMatch(rendered,/quotes undefined/);
 });
 test('retained criteria reject nulls, extra keys and malformed nested budgets',()=>{
  const q={...query,source:'ihg' as const},good=resultFixture(q);

@@ -233,7 +233,7 @@ export interface MarriottPaginationProof {
     firstDistanceKm: number | null;
     lastDistanceKm: number | null;
 }
-export type MarriottCatalogStopReason = 'completed' | 'time-budget' | 'result-budget' | 'access-denied' | 'rate-limited' | 'site-changed';
+export type MarriottCatalogStopReason = typeof distanceScanPolicies.marriott.stopReasons[number];
 export interface MarriottCatalogCoverage {
     catalog:{hotels:number;matching:number;withinDistance:number;distanceUnknown:number;extent:'provider-pagination'};
     attempts:{attempted:number;noVerifiedPrice:number;failed:number;stopReason:MarriottCatalogStopReason};
@@ -416,7 +416,7 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
     const pagination = v.pagination as Record<string, unknown>, coverage = v.coverage as Record<string, unknown>;
     if (!exactKeys(pagination, ['from', 'to', 'total', 'page', 'terminal', 'firstDistanceKm', 'lastDistanceKm']) || ![pagination.from, pagination.to, pagination.total, pagination.page].every(Number.isSafeInteger) || Number(pagination.from) < 0 || Number(pagination.to) < Number(pagination.from) || Number(pagination.total) < Number(pagination.to) || Number(pagination.page) < 0 || typeof pagination.terminal !== 'boolean' || ![pagination.firstDistanceKm, pagination.lastDistanceKm].every(value => value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0) || pagination.firstDistanceKm === null !== (pagination.lastDistanceKm === null) || pagination.firstDistanceKm !== null && Number(pagination.firstDistanceKm) > Number(pagination.lastDistanceKm))
         return false;
-    if (!exactKeys(coverage,['catalog','attempts','catalogPrices','maxDistanceKm']) || !exactKeys(coverage.catalog,['hotels','matching','withinDistance','distanceUnknown','extent']) || !exactKeys(coverage.attempts,['attempted','noVerifiedPrice','failed','stopReason']) || !exactKeys(coverage.catalogPrices,['priced']) || !validDistanceScanFacts(coverage as unknown as MarriottCatalogCoverage,distanceScanPolicies.marriott) || !['completed','time-budget','result-budget','access-denied','rate-limited','site-changed'].includes(String(coverage.attempts.stopReason)))
+    if (!exactKeys(coverage,['catalog','attempts','catalogPrices','maxDistanceKm']) || !exactKeys(coverage.catalog,['hotels','matching','withinDistance','distanceUnknown','extent']) || !exactKeys(coverage.attempts,['attempted','noVerifiedPrice','failed','stopReason']) || !exactKeys(coverage.catalogPrices,['priced']) || !validDistanceScanFacts(coverage as unknown as MarriottCatalogCoverage,distanceScanPolicies.marriott))
         return false;
     if (pagination.total !== coverage.catalog.hotels)
         return false;

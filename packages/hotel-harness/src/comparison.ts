@@ -5,7 +5,7 @@ import { budgetUnverifiedLine,renderOffers } from './offers.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
 import { hotelProvider } from './providers/index.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
-import { hotelJSON,renderScanCoverage,searchHotels } from './search.js';
+import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 import { distanceScanPolicies } from './sources.js';
 import { scanBudgetUnverified } from './distance-scan.js';
@@ -86,7 +86,7 @@ export function renderComparison(result:HotelComparisonResult):string {
   lines.push(Object.entries(found.paymentCoverage).map(([kind,coverage])=>`${kind}: ${coverage.status}${coverage.detail?' ('+coverage.detail+')':''}`).join('; '));
   const projected=hotelJSON(found,result.request.criteria);
   for(const hotel of projected.hotels){
-   lines.push(`  ${hotel.brand} ${hotel.name} | ${found.cached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt??'unverified'}`);
+   lines.push(`  ${hotel.brand} ${hotel.name} | ${hotelQuoteCapture(hotel,found.cached)}`);
    lines.push(...renderOffers(hotel.offers,'    ',found.query.source));
    if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);

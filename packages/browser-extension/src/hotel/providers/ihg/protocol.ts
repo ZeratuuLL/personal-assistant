@@ -194,7 +194,7 @@ export interface IhgCatalogCoverage extends Omit<CatalogCoverage, 'extent'> {
     // Rows returned by the provider, not a total beyond its 120-row response cap.
     extent: IhgCatalogExtent;
 }
-export const ihgScanStopReasons = ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] as const;
+export const ihgScanStopReasons = distanceScanPolicies.ihg.stopReasons;
 export type IhgScanStopReason = typeof ihgScanStopReasons[number];
 export interface IhgPriceScanCoverage {
     catalog: IhgCatalogCoverage;

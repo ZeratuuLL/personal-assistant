@@ -13,6 +13,9 @@ export function validateHotelResult(value: unknown, query: HotelQuery): asserts 
     validateCommonResult(value, query);
     hotelProvider(query.source).validateEvidence(value, query);
 }
+export function hotelQuoteCapture(hotel:HotelOption,cached:boolean):string {
+    return hotel.offers.length?`${cached?'Cached':'Live'} quotes ${hotel.roomsCapturedAt}`:'No verified offers captured; availability remains unverified';
+}
 export function filterHotels(result: HotelResult, filters: {
     name?: string;
     brand?: string;
@@ -49,7 +52,7 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push(`Account: ${result.accountProvenance.profile}; ${result.cached ? 'previous capture verified for this account; no fresh identity check' : result.accountProvenance.method === 'same-source-identity-proof' ? 'identity verified before and after retrieval' : 'identity verified during retrieval'}; member-rate eligibility unverified.`);
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
-        lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${result.cached ? 'Cached' : 'Live'} quotes ${hotel.roomsCapturedAt}`);
+        lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
         lines.push(...renderOffers(hotel.offers, '  ',result.query.source));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));

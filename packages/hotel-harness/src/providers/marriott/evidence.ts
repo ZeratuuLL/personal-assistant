@@ -191,7 +191,7 @@ export function validHotelAccountAttestation(result: unknown, query: HotelQuery)
     if (!captured(result.capturedAt) || !Array.isArray(result.hotels))
         return false;
     for (const hotel of result.hotels) {
-        if (!record(hotel) || Object.hasOwn(hotel, 'roomsCapturedAt') && !captured(hotel.roomsCapturedAt) || !Array.isArray(hotel.offers))
+        if (!record(hotel) || !Array.isArray(hotel.offers) || hotel.offers.length > 0 && !Object.hasOwn(hotel, 'roomsCapturedAt') || Object.hasOwn(hotel, 'roomsCapturedAt') && !captured(hotel.roomsCapturedAt))
             return false;
         for (const offer of hotel.offers) {
             if (!record(offer) || !captured(offer.capturedAt))

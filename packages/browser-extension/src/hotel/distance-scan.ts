@@ -12,12 +12,14 @@ export interface DistanceScanPolicy {
     scope: `${string}-only`;
     extents: readonly DistanceCatalogExtent[];
     catalogCap: number | null;
+    catalogPrices: 'required' | 'forbidden';
+    stopReasons: readonly DistanceStopReason[];
 }
 
 export const distanceScanPolicies = {
-    ihg: { label: 'IHG', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'ihg-only', extents: ['requested-radius', 'provider-defined'], catalogCap: 120 },
-    hilton: { label: 'Hilton', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'hilton-only', extents: ['provider-defined'], catalogCap: 150 },
-    marriott: { label: 'Marriott', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 80.4672, scope: 'marriott-only', extents: ['provider-pagination'], catalogCap: null },
+    ihg: { label: 'IHG', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'ihg-only', extents: ['requested-radius', 'provider-defined'], catalogCap: 120, catalogPrices: 'forbidden', stopReasons: ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] },
+    hilton: { label: 'Hilton', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'hilton-only', extents: ['provider-defined'], catalogCap: 150, catalogPrices: 'forbidden', stopReasons: ['completed', 'time-budget', 'result-budget', 'provider-failure'] },
+    marriott: { label: 'Marriott', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 80.4672, scope: 'marriott-only', extents: ['provider-pagination'], catalogCap: null, catalogPrices: 'required', stopReasons: ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'site-changed'] },
 } as const satisfies Record<string, DistanceScanPolicy>;
 
 export type DistanceScanSource = keyof typeof distanceScanPolicies;
@@ -38,7 +40,9 @@ export function validDistanceScanFacts(facts: DistanceScanFacts, policy: Distanc
     const {catalog,attempts}=facts;
     const counts = [catalog.hotels,catalog.matching,catalog.withinDistance,catalog.distanceUnknown,attempts.attempted,attempts.noVerifiedPrice,attempts.failed];
     if (!counts.every(count) || facts.catalogPrices !== undefined && !count(facts.catalogPrices.priced) ||
+        (facts.catalogPrices === undefined) !== (policy.catalogPrices === 'forbidden') ||
         !policy.extents.includes(catalog.extent) ||
+        !policy.stopReasons.includes(attempts.stopReason) ||
         !Number.isFinite(facts.maxDistanceKm) || facts.maxDistanceKm <= 0 || facts.maxDistanceKm > policy.maxDistanceKm ||
         policy.catalogCap !== null && catalog.hotels > policy.catalogCap || catalog.matching > catalog.hotels ||
         catalog.distanceUnknown > catalog.matching || catalog.withinDistance > catalog.matching-catalog.distanceUnknown ||

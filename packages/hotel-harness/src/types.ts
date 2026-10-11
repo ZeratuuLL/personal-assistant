@@ -40,6 +40,8 @@ export interface HotelOption {
     rating?: number;
     offers: HotelOffer[];
     paymentCoverage: PaymentCoverage;
+    /** Canonical capture instant for this hotel's offers. May be absent only when
+     * the hotel carries no verified offers. */
     roomsCapturedAt?: string;
     roomsError?: string;
     roomsCoverage?: string;
