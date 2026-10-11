@@ -1,0 +1,270 @@
+declare const APIGEE_ENDPOINT: unknown, APIGEE_APIKEY_VALUE: unknown;
+import type {CapturedRead} from './projection.js';
+import type {EndpointClass} from '../policy-schema.js';
+import type {SdkOperation, EndpointId} from '../security-registry.js';
+
+export interface CaptureRequest {
+    href: string; origin: string; deadline: number;
+    source: SdkOperation | EndpointId;
+    fetch?: {rule: Omit<EndpointClass, 'input' | 'projection'>; input: Record<string, unknown>; query?: string; operationName?: string; maxBytes: number;
+        bindings: {sink: string; value: unknown}[]};
+}
+export type CaptureReply = {ok: true; capture: CapturedRead} | {ok: false; code: 'document-changed' | 'unauthorized-origin' | 'unauthorized-endpoint' | 'timeout' | 'oversized' | 'network-error' | 'redirect-refused' | 'incomplete'};
+
+/** Fixed MAIN-world injection. Only connector-built data enters; no function,
+ * callable path, arbitrary URL, header or script comes from an ordinary caller.
+ * The return travels directly to the extension worker, never to the CLI. */
+export async function captureHotelRead(request: CaptureRequest): Promise<CaptureReply> {
+    const own = (v: unknown, key: string): any => { if (!v || !['object', 'function'].includes(typeof v)) return undefined; const d = Object.getOwnPropertyDescriptor(v, key); return d && Object.hasOwn(d, 'value') ? d.value : undefined; };
+    const path = (v: unknown, keys: string[]): any => keys.reduce(own, v);
+    const registeredMethod = (receiver: unknown, name: string): unknown => {
+        let value = receiver;
+        for (let depth = 0; value && typeof value === 'object' && depth < 8; depth++, value = Object.getPrototypeOf(value)) {
+            const descriptor = Object.getOwnPropertyDescriptor(value, name);
+            if (descriptor) return Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+        }
+        return undefined;
+    };
+    const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
+    const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code});
+    if (!pinned()) return fail('unauthorized-origin');
+    if (Date.now() >= request.deadline) return fail('timeout');
+    const facts: CapturedRead['facts'] = [];
+    const fact = (id: string, value: any) => facts.push({id, value});
+    const truth = (v: unknown) => v === true ? 'true' : v === false ? 'false' : v === undefined ? 'absent' : 'other';
+    // Copy only own data, with bounded recursion and bytes, before yielding control.
+    // Accessors/toJSON/functions/prototypes never enter a captured SDK result.
+    let copyBytes = 0, copyNodes = 0;
+    const copy = (v: unknown, depth = 0): any => {
+        if (++copyNodes > 24000 || depth > 32) throw new Error('incomplete');
+        copyBytes += 8; if (copyBytes > 65536) throw new Error('oversized');
+        if (v === undefined) return undefined;
+        if (v === null || typeof v === 'boolean' || typeof v === 'number') { copyBytes += 24; if (copyBytes > 65536) throw new Error('oversized'); return v; }
+        if (typeof v === 'string') { copyBytes += new TextEncoder().encode(JSON.stringify(v)).length + 8; if (copyBytes > 65536) throw new Error('oversized'); return v; }
+        if (typeof v !== 'object') return undefined;
+        if (Array.isArray(v)) { copyBytes += v.length * 5 + 2; if (copyBytes > 65536) throw new Error('oversized'); if (v.length > 24000) throw new Error('incomplete'); return Array.from({length: v.length}, (_, i) => copy(own(v, String(i)), depth + 1)); }
+        copyBytes += 2;
+        const output: Record<string, unknown> = Object.create(null);
+        const keys = Reflect.ownKeys(v);
+        if (keys.length > 1024) throw new Error('incomplete');
+        for (const key of keys) if (typeof key === 'string' && /^[A-Za-z_][A-Za-z_0-9-]{0,95}$/.test(key) && !['__proto__', 'constructor', 'prototype'].includes(key)) { copyBytes += new TextEncoder().encode(JSON.stringify(key)).length + 2; if (copyBytes > 65536) throw new Error('oversized'); output[key] = copy(own(v, key), depth + 1); }
+        return output;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = async <T>(promise: Promise<T>): Promise<T> => {
+        try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), Math.max(0, request.deadline - Date.now())); })]); }
+        finally { clearTimeout(timer); }
+    };
+    // Value-free visible facts use a bounded walk, never body textContent.
+    const pageFacts = () => {
+        const seen = new Set<Node>();
+        const touch = (node: Node) => { if (Date.now() >= request.deadline) throw new Error('timeout'); if (!seen.has(node)) { if (seen.size >= 12000) throw new Error('incomplete'); seen.add(node); } };
+        let password = false, signin = false, signout = false, fallback = false, refusal = false, challenge = false;
+        const walker = document.createTreeWalker(document, 0xffffffff);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+            touch(node);
+            if (node.nodeType !== 1) continue;
+            const el = node as Element;
+            let visible = el.getClientRects().length > 0, depth = 0;
+            for (let p: Element | null = el; p && visible; p = p.parentElement) {
+                touch(p); if (++depth > 64) throw new Error('incomplete');
+                const style = getComputedStyle(p);
+                if (p.hasAttribute('hidden') || p.hasAttribute('inert') || p.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') visible = false;
+            }
+            if (!visible) continue;
+            let text = '';
+            for (const child of el.childNodes) { touch(child); if (child.nodeType === 3) { const value = child.nodeValue ?? ''; if (value.length + text.length > 512) { text = ''; break; } text += value; } }
+            text = text.trim();
+            password ||= el.matches('input[type="password"]');
+            const header = el.closest('header,[role="banner"]');
+            signin ||= !!header && el.matches('a.login-signin') && /^sign in(?: \/ join for free)?$/i.test(el.getAttribute('aria-label') ?? text);
+            fallback ||= !!header && el.matches('a.login-signin[aria-label="Account Home"]') && /^sign in(?: \/ join for free)?$/i.test(text);
+            signout ||= !!header && el.matches('a.login-signout') && /^(sign out|log out)$/i.test(text);
+            refusal ||= el.matches('h1,h2,[role="alert"]') && /^(access denied|forbidden|something went wrong)$/i.test(text);
+            challenge ||= el.matches('input[autocomplete="one-time-code"],iframe[title*="captcha" i],iframe[title*="challenge" i]') || el.matches('h1,h2,[role="alert"]') && /^(verify (?:your identity|you are human)|verification required)/i.test(text);
+        }
+        return {password, signin, refusal, challenge, header: signout && (signin || fallback) ? 'conflict' : signout ? 'sign-out' : signin ? 'sign-in' : fallback ? 'fallback' : 'none'};
+    };
+    const metadata = () => {
+        const raw = document.cookie;
+        if (raw.length > 65536) throw new Error('oversized');
+        const values = raw.split(';').map(v => v.trim()).filter(v => v.startsWith('webGuestMetadata='));
+        if (values.length !== 1) return undefined;
+        if (values[0]!.length > 8192) throw new Error('oversized');
+        const parsed = JSON.parse(decodeURIComponent(values[0]!.slice(17)));
+        return {guestId: own(parsed, 'guestId'), webGuestTokenType: own(parsed, 'webGuestTokenType'), userRealm: own(parsed, 'userRealm')};
+    };
+    try {
+        let value: unknown, before: unknown, after: unknown, bytes = 0;
+        let verifyPrivateSources = () => true;
+        if (!request.fetch) {
+            const first = pageFacts();
+            if (request.source === 'hilton.session') {
+                const client = own(window, 'authClient'), method = registeredMethod(client, 'getIsLoggedIn');
+                const descriptor = client && Object.getOwnPropertyDescriptor(client, 'guestInfoPromise');
+                const promise = descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+                fact('sdk.present', truth(client !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
+                fact('sdk.promise-own-data', truth(!!descriptor && Object.hasOwn(descriptor, 'value')));
+                const native = promise instanceof Promise && Object.getPrototypeOf(promise) === Promise.prototype;
+                fact('sdk.promise-native', truth(native));
+                const loginBefore = typeof method === 'function' ? Reflect.apply(method, client, []) : undefined;
+                fact('sdk.login-before', truth(loginBefore));
+                if (native) {
+                    const raw = await wait(new Promise<unknown>((resolve, reject) => Promise.prototype.then.call(promise, resolve, reject)));
+                    // Hilton's nested identity path is not the top-level guest ID.
+                    value = copy({guest: {hhonors: {hhonorsNumber: path(raw, ['guest', 'hhonors', 'hhonorsNumber'])}}});
+                }
+                fact('sdk.receiver-same', truth(own(window, 'authClient') === client));
+                fact('sdk.method-same', truth(registeredMethod(client, 'getIsLoggedIn') === method));
+                fact('sdk.promise-same', truth(own(client, 'guestInfoPromise') === promise));
+                fact('sdk.login-after', truth(typeof method === 'function' ? Reflect.apply(method, client, []) : undefined));
+                const last = pageFacts(); fact('page.password-visible', truth(first.password || last.password)); fact('page.signin-visible', truth(first.signin || last.signin));
+            } else if (request.source === 'ihg.account') {
+                const sdk = own(window, 'gigya'), receiver = own(sdk, 'accounts'), method = registeredMethod(receiver, 'getAccountInfo');
+                fact('sdk.present', truth(sdk !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
+                fact('header.before', first.header); fact('page.password-before', truth(first.password));
+                if (typeof method === 'function') {
+                    value = await wait(new Promise<unknown>((resolve, reject) => {
+                        let called = false;
+                        Reflect.apply(method, receiver, [{callback: (raw: unknown) => {
+                            if (called) return; called = true;
+                            try { resolve(copy({UID: own(raw, 'UID'), isRegistered: own(raw, 'isRegistered'), errorCode: own(raw, 'errorCode')})); } catch (error) { reject(new Error(error instanceof Error && error.message === 'oversized' ? 'oversized' : 'incomplete')); }
+                        }}]);
+                    }));
+                }
+                const last = pageFacts();
+                fact('sdk.receiver-same', truth(own(window, 'gigya') === sdk && own(sdk, 'accounts') === receiver));
+                fact('sdk.method-same', truth(registeredMethod(receiver, 'getAccountInfo') === method));
+                fact('sdk.error-code', own(value, 'errorCode') === 0 ? 'zero' : own(value, 'errorCode') === 403005 ? 'unauthorized' : 'other');
+                fact('sdk.registered', truth(own(value, 'isRegistered')));
+                fact('header.after', last.header); fact('page.password-after', truth(last.password));
+                fact('page.refusal', truth(first.refusal || last.refusal)); fact('page.challenge', truth(first.challenge || last.challenge));
+            } else if (request.source === 'hilton.configuration') {
+                const env = own(window, '__ENV'); value = copy({APP_NAME: own(env, 'APP_NAME'), APP_VER: own(env, 'APP_VER')});
+                fact('config.present', truth(env !== undefined)); fact('config.own-data', truth(!!env));
+                const name = own(env, 'APP_NAME'); fact('native-config.kind', name === 'dx_auth2_app' ? 'auth' : name === 'dx_guests_app' ? 'guests' : ['dx_shop_search_app', 'dx-res-ui'].includes(name) ? 'search' : 'unsupported');
+            } else if (request.source === 'ihg.configuration') {
+                const data = path(window, ['IHG_Page', 'Data']);
+                value = copy({IHG_Page: {Data: {brand: own(data, 'brand'), language: own(data, 'language'), country: own(data, 'country'), locale: own(data, 'locale')}}});
+                fact('config.present', truth(!!data)); fact('config.own-data', truth(!!data));
+                fact('config.endpoint-valid', truth(own(window, 'APIGEE_ENDPOINT') === 'https://apis.ihg.com/'));
+                fact('config.key-present', truth(typeof own(window, 'APIGEE_APIKEY_VALUE') === 'string'));
+                let lexical = false;
+                try { lexical = !('APIGEE_ENDPOINT' in window) && typeof APIGEE_ENDPOINT !== 'undefined' || !('APIGEE_APIKEY_VALUE' in window) && typeof APIGEE_APIKEY_VALUE !== 'undefined'; } catch { /* lexical TDZ is not an available binding */ }
+                fact('config.lexical-only', truth(lexical));
+            } else return fail('unauthorized-endpoint');
+            bytes = copyBytes;
+        } else {
+            const {rule, maxBytes, query, operationName} = request.fetch;
+            if (rule.mode !== 'fetch' || rule.pageOrigin !== location.origin || rule.redirect !== 'error') return fail('unauthorized-endpoint');
+            const url = new URL(rule.path, rule.origin), headers = {...rule.headers};
+            const input = JSON.parse(JSON.stringify(request.fetch.input));
+            for (const [key, v] of Object.entries(rule.fixedQuery)) url.searchParams.set(key, v);
+            for (const binding of request.fetch.bindings) {
+                const keys = binding.sink.split('.');
+                if (keys.shift() !== 'variables' || keys.some(k => ['__proto__', 'constructor', 'prototype'].includes(k))) return fail('unauthorized-endpoint');
+                let target = input;
+                while (keys.length > 1) { const key = keys.shift()!; target = target[key] ??= {}; }
+                target[keys[0]!] = binding.value;
+            }
+            if (rule.provider === 'hilton') {
+                const env = own(window, '__ENV');
+                const endpoint = own(env, 'DX_GRAPHQL_CLIENT_URI'), browserEndpoint = own(env, 'BROWSER_DX_GQL_URI');
+                const allowedEndpoint = (v: unknown) => typeof v === 'string' && v.length <= 512 && new URL(v, location.origin).href === 'https://www.hilton.com/graphql/customer';
+                if (!allowedEndpoint(endpoint) || browserEndpoint !== undefined && !allowedEndpoint(browserEndpoint)) return fail('unauthorized-endpoint');
+                const keys = ['APP_NAME', 'APP_VER', 'DX_GRAPHQL_CLIENT_URI', 'BROWSER_DX_GQL_URI', 'DX_AUTH_APP_ID_OHW', 'DX_AUTH_API_CUSTOMER_APP_ID'];
+                const configStamp = keys.map(key => own(env, key));
+                verifyPrivateSources = () => own(window, '__ENV') === env && keys.every((key, i) => own(env, key) === configStamp[i]);
+                const app = own(env, 'APP_NAME'), version = own(env, 'APP_VER') ?? (request.source === 'hilton.catalog' ? 'dx_shop_search_app:0.0.1' : 'dx-res-ui:0.0.1');
+                if (!['dx_auth2_app', 'dx_guests_app', 'dx_shop_search_app', 'dx-res-ui'].includes(app) || typeof version !== 'string' || version.length > 128 || /[\x00-\x1f\x7f]/.test(version)) return fail('unauthorized-endpoint');
+                url.searchParams.set('appName', app); url.searchParams.set('appVersion', version); url.searchParams.set('originalOpName', operationName!); url.searchParams.set('bl', 'en');
+                before = {webGuestMetadata: metadata()};
+                const meta = own(before, 'webGuestMetadata');
+                if (own(meta, 'webGuestTokenType') !== 'user' || own(meta, 'userRealm') === 'corp' || !/^[1-9][0-9]{0,31}$/.test(String(own(meta, 'guestId')))) return fail('unauthorized-endpoint');
+                if (request.source !== 'hilton.catalog') input.guestId = own(meta, 'guestId');
+                if (['hilton.availability', 'hilton.rooms', 'hilton.payment'].includes(request.source)) {
+                    const cache = sessionStorage.getItem('ohwCacheId');
+                    if (cache !== null && (cache.length > 128 || /[\x00-\x1f\x7f]/.test(cache))) return fail('unauthorized-endpoint');
+                    input.cacheId = cache ?? crypto.randomUUID();
+                    const configUnchanged = verifyPrivateSources;
+                    verifyPrivateSources = () => configUnchanged() && sessionStorage.getItem('ohwCacheId') === cache;
+                }
+            } else if (rule.provider === 'ihg') {
+                const endpoint = own(window, 'APIGEE_ENDPOINT'), key = own(window, 'APIGEE_APIKEY_VALUE'), data = path(window, ['IHG_Page', 'Data']);
+                if (endpoint !== 'https://apis.ihg.com/' || typeof key !== 'string' || !key.length || key.length > 512 || /[\x00-\x1f\x7f]/.test(key)) return fail('unauthorized-endpoint');
+                headers['x-ihg-api-key'] = key;
+                const brand = own(data, 'brand'), language = own(data, 'language'), country = own(data, 'country'), locale = own(data, 'locale');
+                verifyPrivateSources = () => own(window, 'APIGEE_ENDPOINT') === endpoint && own(window, 'APIGEE_APIKEY_VALUE') === key && path(window, ['IHG_Page', 'Data']) === data && own(data, 'brand') === brand && own(data, 'language') === language && own(data, 'country') === country && own(data, 'locale') === locale;
+                if (![brand, language, country, locale].every(v => typeof v === 'string' && v.length > 0 && v.length <= 32 && /^[A-Za-z0-9_-]+$/.test(v))) return fail('unauthorized-endpoint');
+                if (request.source === 'ihg.destinations' && input.chainCode !== brand || request.source === 'ihg.redirect' && (input.brandCode !== brand || input.localeCode !== locale || input.regionCode !== country)) return fail('unauthorized-endpoint');
+                if (request.source === 'ihg.catalog') headers['ihg-language'] = language + '-' + country.toUpperCase();
+                if (request.source === 'ihg.offers' && !(country === 'us' && language === 'en')) headers['ihg-language'] = locale;
+            }
+            if (rule.method === 'GET') for (const [key, v] of Object.entries(input)) url.searchParams.set(key, String(v));
+            if (url.origin !== rule.origin || url.pathname !== rule.path || url.username || url.password || url.hash || [...url.searchParams.keys()].some(k => !rule.queryKeys.includes(k))) return fail('unauthorized-endpoint');
+            if (!pinned()) return fail('document-changed');
+            const controller = new AbortController(), onHide = () => controller.abort();
+            timer = setTimeout(() => controller.abort(), Math.max(0, request.deadline - Date.now()));
+            addEventListener('pagehide', onHide, {once: true});
+            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined, response: Response | undefined;
+            try {
+                response = await fetch(url.href, {method: rule.method, credentials: rule.credentials, cache: 'no-store', redirect: 'error', headers, signal: controller.signal,
+                    ...(rule.method === 'POST' ? {body: JSON.stringify(query ? {query, operationName, variables: input} : input)} : {})});
+                if (response.redirected || response.type === 'opaqueredirect' || response.status >= 300 && response.status < 400 || response.url && response.url !== url.href) return fail('redirect-refused');
+                const declared = response.headers.get('content-length');
+                if (declared && (!/^[0-9]+$/.test(declared) || Number(declared) > maxBytes)) { controller.abort(); return fail('oversized'); }
+                fact('http.status', response.status);
+                fact('response.complete', response.headers.get('dx-completeness') === '0' ? 'false' : 'true');
+                if (!response.body || !/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')) {
+                    fact('response.json', 'false'); value = undefined;
+                } else {
+                    reader = response.body.getReader();
+                    const decoder = new TextDecoder('utf-8', {fatal: true}); let text = '';
+                    while (true) {
+                        const part = await reader.read();
+                        if (Date.now() >= request.deadline) return fail('timeout');
+                        if (part.done) break;
+                        bytes += part.value.byteLength;
+                        if (bytes > maxBytes) { controller.abort(); void reader.cancel().catch(() => {}); return fail('oversized'); }
+                        text += decoder.decode(part.value, {stream: true});
+                    }
+                    text += decoder.decode();
+                    try { value = JSON.parse(text); fact('response.json', 'true'); } catch { fact('response.json', 'false'); }
+                }
+            } finally { clearTimeout(timer); controller.abort(); removeEventListener('pagehide', onHide); if (reader) void reader.cancel().catch(() => {}); else if (response?.body) void response.body.cancel().catch(() => {}); }
+            if (rule.provider === 'hilton') {
+                after = {webGuestMetadata: metadata()};
+                const b = own(before, 'webGuestMetadata'), a = own(after, 'webGuestMetadata');
+                fact('metadata.before-after-equal', JSON.stringify(b) === JSON.stringify(a) ? 'equal' : 'different');
+                fact('metadata.user-token', truth(own(b, 'webGuestTokenType') === 'user' && own(a, 'webGuestTokenType') === 'user'));
+                fact('metadata.non-corporate', truth(own(b, 'userRealm') !== 'corp' && own(a, 'userRealm') !== 'corp'));
+                // GraphQL aliases are resolved by the worker's validated document.
+            }
+            if (query) {
+                const errors = own(value, 'errors'); fact('graphql.errors', truth(Array.isArray(errors) && errors.length > 0));
+                const denied = Array.isArray(errors) && errors.slice(0, 64).some(e => ['UNAUTHENTICATED', 'FORBIDDEN', 'ACCESS_DENIED'].includes(path(e, ['extensions', 'code'])));
+                fact('graphql.denial', truth(denied));
+            }
+            if (request.source === 'marriott.session') {
+                fact('session.authenticated', truth(own(value, 'authenticated')));
+                for (const [id, keys] of [['session.data-mem-state', ['data', 'AriesCommon', 'memState']], ['session.cache-mem-state', ['cacheData', 'data', 'AriesCommon', 'memState']]] as const) {
+                    const v = path(value, [...keys]); fact(id, v === undefined ? 'absent' : v === 'authenticated' ? 'authenticated' : v === 'REMEMBERED_STATE' ? 'remembered' : v === 'UNAUTHENTICATED' ? 'unauthenticated' : 'other');
+                }
+                const a = path(value, ['data', 'consumerID']), b = path(value, ['cacheData', 'data', 'consumerID']);
+                fact('session.consumer-paths-equal', a === undefined || b === undefined ? 'absent' : a === b ? 'equal' : 'different');
+            }
+            if (request.source === 'marriott.identity') { const status = own(value, 'status'); fact('identity.status', status === undefined ? 'absent' : typeof status === 'string' && status.toLowerCase() === 'success' ? 'success' : 'other'); }
+        }
+        if (!pinned() || !verifyPrivateSources()) return fail('document-changed');
+        if (Date.now() >= request.deadline) return fail('timeout');
+        fact('document.same', 'true');
+        return {ok: true, capture: {value, before, after, facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
+    } catch (error) {
+        // Only our fixed sentinel messages are interpreted; never serialize errors.
+        if (Date.now() >= request.deadline) return fail('timeout');
+        if (error instanceof Error && error.message === 'oversized') return fail('oversized');
+        if (error instanceof Error && error.message === 'incomplete') return fail('incomplete');
+        return fail('network-error');
+    } finally { clearTimeout(timer); }
+}

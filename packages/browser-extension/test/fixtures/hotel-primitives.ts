@@ -1,0 +1,53 @@
+import {JSDOM} from 'jsdom';
+import {webcrypto} from 'node:crypto';
+import {serializeHotelPage} from './hotel-page.js';
+import {HotelPrimitives, primitiveCapabilities} from '../../src/hotel/connector/primitives/executor.js';
+import {bounds, extendedCapabilities, type CapturedObservationPolicy, type Command, type Handle, type Method, type Params, type OperationOwner} from '../../src/hotel/connector/contract.js';
+import type {ExecutionContext} from '../../src/hotel/connector/transport/session.js';
+import type {HotelBrowserApi, HotelScript} from '../../src/hotel/runtime.js';
+import type {Provider} from '../../src/hotel/connector/policy-schema.js';
+import {opaqueHandle, PrimitiveError} from '../../src/hotel/connector/primitives/common.js';
+
+const source = new Map<string, string>();
+for (const [file, name] of [['document-page', 'hotelDocumentPrimitive'], ['capture-page', 'captureHotelRead'], ['network-page', 'hotelNetworkObservation']]) source.set(name!, serializeHotelPage(new URL(`../../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name!));
+export const salt = 'a'.repeat(64);
+export const searchURL = 'https://www.marriott.com/search/findHotels.mi?destinationAddress.destination=Miami&fromDate=2026-11-23&toDate=2026-11-25&numAdultsPerRoom=2&roomCount=1';
+export const searchForm = `<form id="hotel-search" action="/search/findHotels.mi"><label for="destination">Destination</label><input type="text" id="destination" name="destination" value="Miami"><input type="text" role="textbox" readonly aria-label="Dates" value="2026-11-23 to 2026-11-25"><input type="text" role="textbox" readonly aria-label="Rooms &amp; Guests" value="1 Room, 2 Adults"><button type="submit">Find Hotels</button></form>`;
+export const catalogHTML = searchForm + '<div class="results-summary">2 hotels sorted by distance</div><div class="property-card" data-marsha="MIAAA"><h2>Public Miami Hotel</h2><span class="price">USD 125</span></div>';
+export function primitiveFixture(options: {html?: string; href?: string; provider?: Provider; extended?: boolean} = {}) {
+    const dom = new JSDOM(options.html ?? catalogHTML, {url: options.href ?? searchURL, runScripts: 'outside-only', pretendToBeVisual: true});
+    const win = dom.window;
+    Object.defineProperty(win, 'crypto', {value: webcrypto});
+    Object.assign(win, {TextEncoder, TextDecoder, AbortController, ReadableStream, Response, Request, Headers});
+    win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
+    const scrolls: unknown[] = []; win.scrollBy = ((value: unknown) => { scrolls.push(value); }) as typeof win.scrollBy;
+    const implementations = new Map<string, (...args: any[]) => any>([...source].map(([name, value]) => [name, win.eval('(' + value + ')') as (...args: any[]) => any]));
+    const owner = {clientId: '1'.repeat(32), operationId: '2'.repeat(32), epoch: '3'.repeat(32)} satisfies OperationOwner;
+    const tab = opaqueHandle('tab'); let chromeDocument = 'chrome-document-one', rawPrivateBytes = 0, captureBytes = 0, injections = 0, throttles = 0;
+    const tabIds = new Map([[tab.id, 5]]);
+    const bindings = new Map<string, unknown>(), captures = new Map<string, CapturedObservationPolicy>();
+    const controller = new AbortController();
+    const context: ExecutionContext = {owner, provider: options.provider ?? 'marriott', deadline: Date.now() + 60000, signal: controller.signal,
+        bindHandle: value => { bindings.set(value.handle.id, value); }, capture: value => { captures.set(value.result.id, structuredClone(value)); captureBytes += new TextEncoder().encode(JSON.stringify(value)).length; },
+        retainPrivateBytes: value => { if (value + captureBytes > bounds.operationBufferedBytes) throw new PrimitiveError('buffer-exhausted'); rawPrivateBytes = value; },
+        report429: async () => { throttles++; }};
+    const api = {tabs: {get: async () => ({id: 5, url: win.location.href})}, scripting: {executeScript: async <T>(script: HotelScript<T>) => {
+        injections++;
+        if (script.target.documentIds && script.target.documentIds[0] !== chromeDocument) return [];
+        const implementation = implementations.get(script.func.name) ?? win.eval('(' + script.func.toString() + ')') as (...args: any[]) => any;
+        // Chrome serializes both directions; no Node prototypes/closures survive.
+        const args = win.JSON.parse(JSON.stringify(script.args));
+        const result = await implementation(...args);
+        return [{documentId: chromeDocument, result: structuredClone(result) as T}];
+    }}} as unknown as HotelBrowserApi;
+    const primitive = new HotelPrimitives(api, {resolve: async (o, handle) => { if (JSON.stringify(o) !== JSON.stringify(owner) || !tabIds.has(handle.id)) throw new PrimitiveError('ownership-mismatch'); return tabIds.get(handle.id)!; }}, options.extended ? [...primitiveCapabilities, ...extendedCapabilities] : primitiveCapabilities);
+    const command = <M extends Method>(method: M, params: Params<M>, timeoutMs?: number): Command => ({protocol: 1, owner, requestId: opaqueHandle('node').id, method, params, deadline: context.deadline, ...(timeoutMs === undefined ? {} : {timeoutMs})});
+    const execute = <M extends Method>(method: M, params: Params<M>, timeoutMs?: number) => primitive.execute(command(method, params, timeoutMs), context) as Promise<any>;
+    return {dom, win, primitive, context, tab, api, command, execute, bindings, captures, scrolls, controller,
+        setEpoch: (epoch: string) => { owner.epoch = epoch; },
+        addTab: () => { const extra = opaqueHandle('tab'); tabIds.set(extra.id, 5 + tabIds.size); return extra; },
+        pin: () => primitive.documentForTab(tab, context), replaceDocument: () => { chromeDocument = 'chrome-document-two'; },
+        get injections() { return injections; }, get bytes() { return rawPrivateBytes + captureBytes; }, get throttles() { return throttles; }, close: () => dom.window.close()};
+}
+export const actionId = () => opaqueHandle('node').id;
+export const nodeFrom = (result: any): Handle & {kind: 'node'} => { if (!result.rows[0]?.node) throw new Error('fixture expected authorized node: ' + JSON.stringify(result)); return result.rows[0].node; };
