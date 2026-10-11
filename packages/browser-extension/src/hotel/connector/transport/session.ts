@@ -1,0 +1,271 @@
+import {bounds, commandSchema, inputSchemas, methods, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
+    type CapturedObservationPolicy, type Command, type ErrorCode, type Handle, type HandleBinding, type Method,
+    type OperationOwner, type Params, type Reply} from '../contract.js';
+import {jsonBytes} from '../schema.js';
+import {ConnectorScheduler, type Purpose, type Site} from './scheduler.js';
+import {ConnectorError, fixedError, randomHex, type Lane} from './wire.js';
+
+export interface Peer {id: string; clientId: string; lane: Lane}
+export interface ExecutionContext {
+    owner: OperationOwner; provider: Site; deadline: number; signal: AbortSignal;
+    bindHandle(binding: Omit<HandleBinding, 'owner' | 'provider'>): void;
+    capture(policy: CapturedObservationPolicy): void;
+    retainPrivateBytes(bytes: number): void;
+    report429(retryAfterMs?: number): Promise<void>;
+}
+/** These callbacks are connector-owned browser code, never supplied by the CLI.
+ * settle must confirm that effects have ended and resources are closed/quiesced.
+ * Its absolute deadline also governs any nested cleanup. */
+export interface PrimitiveExecutor {
+    capabilities: readonly string[];
+    execute(command: Command, context: ExecutionContext): Promise<unknown>;
+    settle(owner: OperationOwner, deadline: number): Promise<boolean>;
+}
+interface RecordEntry {fingerprint: string; reply?: Reply; pending: Promise<Reply>}
+interface Operation {
+    owner: OperationOwner; provider: Site; purpose: Purpose; deadline: number; proof: string; peers: Map<Lane, string>;
+    state: 'queued' | 'active' | 'cancelling' | 'settling' | 'closed'; controller: AbortController;
+    admitted: Promise<void>; leased: boolean; timer: ReturnType<typeof setTimeout>;
+    records: Map<string, RecordEntry>; actions: Map<string, {fingerprint: string; reply?: Reply}>;
+    handles: Map<string, HandleBinding>; captures: Map<string, CapturedObservationPolicy>;
+    work: Set<Promise<unknown>>; serial: Promise<unknown>; cleanup?: Promise<boolean>; cleanupComplete: boolean;
+    publicBytes: number; privateBytes: number; captureBytes: number; unknown: boolean; effects: boolean;
+    humanDeadline?: number;
+}
+const operationKey = (owner: OperationOwner) => owner.clientId + ':' + owner.operationId;
+const fingerprint = (c: Command) => JSON.stringify([c.method, c.params]);
+const errorReply = (c: Command, code: ErrorCode): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: false, error: {code}} as Reply);
+const successReply = (c: Command, result: unknown): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: true, result} as Reply);
+const operationMethods = Object.keys(methods).filter(m => m.startsWith('operation.')) as Method[];
+export const sessionCapabilities = operationMethods.map(m => methods[m].capability);
+
+/** Socket-independent state. A new worker always has a new epoch: no replay of
+ * old actions, handles or operation.open is possible after lost memory. */
+export class ConnectorSessions {
+    readonly epoch = randomHex();
+    readonly capabilities: string[];
+    private readonly operations = new Map<string, Operation>();
+    private readonly seen = new Set<string>();
+    private stopped = false;
+    constructor(readonly scheduler: ConnectorScheduler, private readonly executor: PrimitiveExecutor) {
+        this.capabilities = [...new Set([...sessionCapabilities, ...executor.capabilities])];
+    }
+    detach(peer: Peer): void {
+        for (const op of this.operations.values()) if (op.peers.get(peer.lane) === peer.id) op.peers.delete(peer.lane);
+    }
+    /** N5 calls this only after sealed, operation-bound worker authorization.
+     * Merely authenticating on the reserved listener grants no operation access. */
+    authorizeCredentialPeer(peer: Peer, owner: OperationOwner): void {
+        const op = this.operations.get(operationKey(owner));
+        if (peer.lane !== 'credential' || owner.epoch !== this.epoch || peer.clientId !== owner.clientId || !op || op.purpose === 'search' || op.state !== 'active') throw new ConnectorError('ownership-mismatch');
+        op.peers.set('credential', peer.id);
+    }
+    /** Include the serialized frame and socket backlog in the operation budget.
+     * A cached result is not permission to allocate another oversized envelope. */
+    outbound(reply: Reply, bufferedBytes: number): Reply {
+        const op = this.operations.get(operationKey(reply.owner));
+        if (op && op.publicBytes + op.privateBytes + op.captureBytes + bufferedBytes + jsonBytes(reply) > bounds.operationBufferedBytes) {
+            return {protocol: 1, requestId: reply.requestId, owner: reply.owner, method: reply.method, ok: false, error: {code: 'buffer-exhausted'}} as Reply;
+        }
+        return reply;
+    }
+    private state(op: Operation) { return {state: op.state, deadline: op.deadline, creationStopped: op.state !== 'active'}; }
+    async dispatch(peer: Peer, value: unknown): Promise<Reply> {
+        if (!commandSchema.check(value)) throw new ConnectorError(jsonBytes(value) > bounds.commandBytes ? 'oversized' : 'invalid-input');
+        const command = structuredClone(value);
+        try { return await this.accept(peer, command); } catch (error) { return errorReply(command, fixedError(error)); }
+    }
+    private async accept(peer: Peer, c: Command): Promise<Reply> {
+        if (this.stopped) throw new ConnectorError('effect-unknown');
+        if (c.owner.clientId !== peer.clientId) throw new ConnectorError('ownership-mismatch');
+        if (c.owner.epoch !== this.epoch) throw new ConnectorError('effect-unknown');
+        if (!inputSchemas[c.method].check(c.params)) throw new ConnectorError('invalid-input');
+        let op = this.operations.get(operationKey(c.owner));
+        if (c.method === 'operation.open' && !op) {
+            if (peer.lane !== 'ordinary') throw new ConnectorError('unauthorized-action');
+            op = this.open(peer, c);
+        }
+        if (!op) throw new ConnectorError('effect-unknown');
+        if (c.method === 'operation.resume') {
+            if (peer.lane !== 'ordinary') throw new ConnectorError('unauthorized-action');
+            const supplied = (c.params as Params<'operation.resume'>).resumeProof;
+            let difference = 0;
+            for (let i = 0; i < op.proof.length; i++) difference |= op.proof.charCodeAt(i) ^ supplied.charCodeAt(i);
+            if (difference) throw new ConnectorError('ownership-mismatch');
+            if (!resolveDeadline(c.method, Date.now(), op.deadline, c.deadline, c.timeoutMs)) throw new ConnectorError(c.deadline <= Date.now() || op.deadline <= Date.now() ? 'timeout' : 'invalid-input');
+            op.peers.set(peer.lane, peer.id); return successReply(c, this.state(op));
+        }
+        if (op.peers.get(peer.lane) !== peer.id) throw new ConnectorError('ownership-mismatch');
+        const context = {capabilities: this.capabilities, provider: op.provider, now: Date.now(), operationDeadline: op.deadline,
+            owner: op.owner, lane: peer.lane, lease: op.purpose === 'search' ? 'site-sequence' as const : 'exclusive-auth' as const};
+        const validation = validateCommand(c, context);
+        if (!validation.ok) throw new ConnectorError(validation.code);
+        if (c.method === 'operation.state') return successReply(c, this.state(op));
+        if (c.method === 'operation.cancel' || c.method === 'operation.close') {
+            const complete = await this.finish(op, validation.deadline);
+            return successReply(c, c.method === 'operation.close' ? {closed: true, cleanup: complete ? 'complete' : 'unconfirmed'} :
+                {cancelled: true, effects: op.unknown ? 'unknown' : op.effects ? 'known' : 'none', cleanup: complete ? 'complete' : 'unconfirmed'});
+        }
+        const previous = op.records.get(c.requestId);
+        if (previous) {
+            if (previous.fingerprint !== fingerprint(c)) throw new ConnectorError('invalid-input');
+            return previous.reply ?? (methods[c.method].cancellation === 'effect-unknown-after-dispatch' ? errorReply(c, 'effect-unknown') : previous.pending);
+        }
+        if (op.records.size >= bounds.handlesPerOperation) throw new ConnectorError('buffer-exhausted');
+        // Charge command plus request/action fingerprints conservatively; these
+        // are payloads too, even when the executor ultimately rejects the input.
+        const retainedCommandBytes = jsonBytes(c) * 3;
+        if (op.publicBytes + op.privateBytes + op.captureBytes + retainedCommandBytes + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        op.publicBytes += retainedCommandBytes;
+        if (op.state !== 'active' && !(c.method === 'operation.open' && op.state === 'queued')) throw new ConnectorError('cancelled');
+        const selected = op;
+        const entry: RecordEntry = {fingerprint: fingerprint(c), pending: Promise.resolve(undefined as unknown as Reply)};
+        op.records.set(c.requestId, entry);
+        const run = async (): Promise<Reply> => {
+            try {
+                await selected.admitted;
+                if (selected.controller.signal.aborted) throw new ConnectorError('cancelled');
+                if (c.method === 'operation.open') return successReply(c, {owner: selected.owner, resumeProof: selected.proof, deadline: selected.deadline});
+                return await this.execute(selected, c, validation.deadline);
+            } catch (error) { return errorReply(c, fixedError(error)); }
+        };
+        // Serialize all browser primitives per operation (stronger than per-tab).
+        // Controls/resume bypass this chain so cancellation can abort pending work.
+        entry.pending = selected.serial.then(run).then(reply => {
+            const size = jsonBytes(reply);
+            if (selected.publicBytes + selected.privateBytes + selected.captureBytes + size + 1024 > bounds.operationBufferedBytes) reply = errorReply(c, 'buffer-exhausted');
+            else selected.publicBytes += size;
+            entry.reply = reply; return reply;
+        });
+        // An uncertain result may be returned before browser execution settles.
+        // Keep later primitives behind the underlying task, not just its reply.
+        selected.serial = entry.pending.then(() => Promise.allSettled([...selected.work])).catch(() => {});
+        return entry.pending;
+    }
+    private open(peer: Peer, c: Command): Operation {
+        if (this.seen.has(operationKey(c.owner))) throw new ConnectorError('effect-unknown');
+        if (this.seen.size >= 65536) throw new ConnectorError('buffer-exhausted');
+        const p = c.params as Params<'operation.open'>, now = Date.now();
+        const validation = validateCommand(c, {capabilities: this.capabilities, provider: p.provider, now, operationDeadline: c.deadline, owner: c.owner, lane: peer.lane, lease: p.purpose === 'search' ? 'site-sequence' : 'exclusive-auth'});
+        if (!validation.ok) throw new ConnectorError(validation.code);
+        for (const [key, old] of this.operations) if (old.state === 'closed' && old.deadline <= now) this.operations.delete(key);
+        if (this.operations.size >= 128) throw new ConnectorError('buffer-exhausted');
+        const deadline = Math.min(c.deadline, now + (p.durationMs ?? bounds.operationDefaultMs));
+        const controller = new AbortController();
+        const op: Operation = {owner: {...c.owner}, provider: p.provider, purpose: p.purpose, deadline, proof: randomHex(32), peers: new Map([[peer.lane, peer.id]]),
+            state: 'queued', controller, admitted: Promise.resolve(), leased: false, timer: setTimeout(() => { void this.finish(op, Date.now() + bounds.cleanupDefaultMs); }, Math.max(1, deadline - now)),
+            records: new Map(), actions: new Map(), handles: new Map(), captures: new Map(), work: new Set(), serial: Promise.resolve(), cleanupComplete: false, publicBytes: 0, privateBytes: 0, captureBytes: 0, unknown: false, effects: false};
+        this.operations.set(operationKey(c.owner), op);
+        this.seen.add(operationKey(c.owner));
+        const admissionDeadline = Math.min(validation.deadline, now + (p.admissionMs ?? bounds.admissionDefaultMs));
+        op.admitted = this.scheduler.acquire(op.owner, p.provider, p.purpose, admissionDeadline, controller.signal).then(() => {
+            op.leased = true;
+            if (!controller.signal.aborted) op.state = 'active';
+        }).catch(error => { op.state = 'closed'; clearTimeout(op.timer); throw error; });
+        // Cancellation can arrive before the first serial continuation observes it.
+        void op.admitted.catch(() => {});
+        return op;
+    }
+    private assertHandles(op: Operation, value: unknown, allowRetained = false): void {
+        if (!value || typeof value !== 'object') return;
+        const reference = value as Handle;
+        if ('kind' in value && 'id' in value) {
+            if (allowRetained && reference.kind === 'retained-resource') return; // N2's explicit transfer policy.
+            const binding = op.handles.get(reference.id);
+            if (!binding || !ownsHandle(op.owner, reference, binding)) throw new ConnectorError('ownership-mismatch');
+        }
+        for (const child of Object.values(value)) this.assertHandles(op, child, allowRetained);
+    }
+    private async execute(op: Operation, c: Command, deadline: number): Promise<Reply> {
+        if (c.method === 'human.wait' || c.method === 'consent.request') {
+            op.humanDeadline ??= Math.min(op.deadline, Date.now() + bounds.humanWaitMs);
+            deadline = Math.min(deadline, op.humanDeadline);
+        }
+        if (Date.now() >= deadline) throw new ConnectorError('timeout');
+        this.assertHandles(op, c.params, c.method === 'tab.adopt');
+        const effect = methods[c.method].cancellation === 'effect-unknown-after-dispatch';
+        const actionId = (c.params as {actionId?: string}).actionId;
+        if (effect && actionId) {
+            const prior = op.actions.get(actionId);
+            if (prior) {
+                if (prior.fingerprint !== fingerprint(c) || !prior.reply) throw new ConnectorError('effect-unknown');
+                return {...prior.reply, requestId: c.requestId} as Reply;
+            }
+        }
+        await this.scheduler.beforeRequest(op.provider, deadline, op.controller.signal);
+        if (Date.now() >= deadline) throw new ConnectorError('timeout');
+        const controller = new AbortController();
+        const abort = () => controller.abort(); op.controller.signal.addEventListener('abort', abort, {once: true});
+        if (op.controller.signal.aborted) controller.abort();
+        if (controller.signal.aborted) throw new ConnectorError('cancelled');
+        const action = effect && actionId ? {fingerprint: fingerprint(c), reply: undefined as Reply | undefined} : undefined;
+        if (action) { op.actions.set(actionId!, action); op.effects = true; }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let stop = () => {};
+        const interruption = new Promise<never>((_, reject) => {
+            stop = () => reject(new ConnectorError(effect ? 'effect-unknown' : 'cancelled'));
+            controller.signal.addEventListener('abort', stop, {once: true});
+            timer = setTimeout(() => { reject(new ConnectorError(effect ? 'effect-unknown' : 'timeout')); controller.abort(); }, Math.max(1, deadline - Date.now()));
+        });
+        const task = Promise.resolve().then(() => this.executor.execute(c, {
+            owner: {...op.owner}, provider: op.provider, deadline, signal: controller.signal,
+            bindHandle: binding => {
+                if (controller.signal.aborted || op.state !== 'active') throw new ConnectorError('cancelled');
+                if (!op.handles.has(binding.handle.id) && op.handles.size >= bounds.handlesPerOperation) throw new ConnectorError('buffer-exhausted');
+                op.handles.set(binding.handle.id, structuredClone({...binding, owner: op.owner, provider: op.provider}));
+            },
+            capture: policy => {
+                if (!op.captures.has(policy.result.id) && op.captures.size >= bounds.privateResultsPerOperation) throw new ConnectorError('buffer-exhausted');
+                const copy = structuredClone(policy), size = jsonBytes(copy);
+                const prior = op.captures.get(policy.result.id), total = op.captureBytes + size - (prior ? jsonBytes(prior) : 0);
+                if (total + op.privateBytes + op.publicBytes > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+                op.captureBytes = total; op.captures.set(policy.result.id, copy);
+            },
+            retainPrivateBytes: bytes => this.privateBytes(op, bytes), report429: ms => this.scheduler.report429(op.provider, ms),
+        }));
+        op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {});
+        try {
+            const result = await Promise.race([task, interruption]);
+            let reply = successReply(c, result);
+            if (!replyMatchesCommand(reply, c, op.captures.get((c.params as {result?: Handle}).result?.id ?? ''))) reply = errorReply(c, effect ? 'effect-unknown' : jsonBytes(reply) > methods[c.method].maxOutputBytes ? 'oversized' : 'invalid-result');
+            if (action) { action.reply = reply; if (!reply.ok && reply.error.code === 'effect-unknown') op.unknown = true; }
+            return reply;
+        } catch (error) {
+            if (effect) { op.unknown = true; if (action) action.reply = errorReply(c, 'effect-unknown'); throw new ConnectorError('effect-unknown'); }
+            throw error;
+        } finally {
+            clearTimeout(timer); controller.signal.removeEventListener('abort', stop); op.controller.signal.removeEventListener('abort', abort);
+        }
+    }
+    private privateBytes(op: Operation, bytes: number): void {
+        if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes + op.captureBytes + op.publicBytes > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        op.privateBytes = bytes;
+    }
+    private finish(op: Operation, deadline: number): Promise<boolean> {
+        if (op.cleanupComplete) return Promise.resolve(true);
+        if (op.cleanup) return op.cleanup;
+        op.state = 'cancelling'; op.controller.abort(); clearTimeout(op.timer);
+        op.cleanup = (async () => {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            try {
+                await Promise.race([
+                    (async () => {
+                        try { await op.admitted; } catch { return; }
+                        op.state = 'settling'; await Promise.allSettled([...op.work]);
+                        if (!await this.executor.settle({...op.owner}, deadline)) throw new ConnectorError('cleanup-unconfirmed');
+                        if (op.leased) await this.scheduler.release(op.owner, op.provider);
+                    })(),
+                    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ConnectorError('cleanup-unconfirmed')), Math.max(1, deadline - Date.now())); }),
+                ]);
+                op.state = 'closed'; op.cleanupComplete = true; op.handles.clear(); op.captures.clear(); op.privateBytes = 0; op.captureBytes = 0; return true;
+            } catch { op.state = 'settling'; return false; }
+            finally { clearTimeout(timer); }
+        })();
+        return op.cleanup;
+    }
+    /** Worker shutdown differs from caller cancellation: keep durable fences. */
+    stop(): void {
+        this.stopped = true; this.scheduler.stop();
+        for (const op of this.operations.values()) { clearTimeout(op.timer); op.controller.abort(); }
+    }
+}
