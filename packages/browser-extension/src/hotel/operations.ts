@@ -31,8 +31,11 @@ function operation<K extends string, R, S>(contract: Contract<K, R, S>) {
 }
 const copy = <T>(value: T): T => structuredClone(value);
 const noProbe = () => null;
-export const hotelFrameLimit = priceResponseLimit + 8192;
-export const hotelPayloadLimit = Math.max(priceResponseLimit, marriottPublicPriceLimit, ihgPriceResponseLimit);
+// The ordinary frame ceiling remains the pre-IHG-aggregate transport boundary.
+// `hotelPayloadLimit` is only the WebSocket parser's hard maximum: the host grants
+// its larger allowance to a matching, authenticated IHG price-result envelope.
+export const hotelFrameLimit = Math.max(priceResponseLimit + 8192, marriottPublicPriceLimit);
+export const hotelPayloadLimit = Math.max(hotelFrameLimit, ihgPriceResponseLimit + 4096);
 export const hotelOperations = {
     account: operation({ kind: 'account', valid: validHotelRequest, scope: copy,
         matches: (value, scope: HotelAccountRequest) => resultMatchesRequest(value as HotelAccountResult, scope),
@@ -41,9 +44,9 @@ export const hotelOperations = {
     prices: operation({ kind: 'prices', valid: validHiltonPriceRequest, scope: copy, matches: priceResultMatchesRequest,
         timeout: () => 255000, frameLimit: hotelFrameLimit, probe: noProbe }),
     'ihg-prices': operation({ kind: 'ihg-prices', valid: validIhgPriceRequest, scope: copy, matches: ihgPriceResultMatchesRequest,
-        timeout: () => 165000, frameLimit: Math.min(hotelFrameLimit, ihgPriceResponseLimit + 4096), probe: () => 'ihgPrices' }),
+        timeout: () => 255000, frameLimit: ihgPriceResponseLimit + 4096, probe: () => 'ihgPrices' }),
     'marriott-public-prices': operation({ kind: 'marriott-public-prices', valid: validMarriottPublicPriceRequest, scope: copy, matches: marriottPublicPricesMatch,
-        timeout: request => request.roomPoints ? 130000 : request.rates ? 100000 : 75000, frameLimit: marriottPublicPriceLimit, probe: () => 'marriottPublicPrices' }),
+        timeout: request => request.roomPoints ? 320000 : request.rates ? 260000 : 195000, frameLimit: marriottPublicPriceLimit, probe: () => 'marriottPublicPrices' }),
     'marriott-account-proof': operation({ kind: 'marriott-account-proof',
         valid: (value: unknown): value is MarriottAccountProofRequest | MarriottAccountProofCommand => validMarriottAccountProofRequest(value) || validMarriottAccountProofCommand(value),
         scope: copy, matches: validMarriottAccountProofResult, timeout: () => 70000, frameLimit: marriottAccountProofLimit + 4096, probe: () => 'marriottAccountProof' }),

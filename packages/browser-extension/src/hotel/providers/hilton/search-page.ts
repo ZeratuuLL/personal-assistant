@@ -6,6 +6,7 @@ export interface HiltonCatalogHotel {
     address: string;
     open: boolean | null;
     reservationEnabled: boolean | null;
+    distanceKm: number | null;
 }
 export type HiltonCatalogProgress = 'fetch-sent' | 'response-received';
 // Diagnostics only: why the price flow's catalog loop did not confirm the search
@@ -23,6 +24,7 @@ export interface HiltonCatalog {
     status: 'ok' | 'pending' | 'signed-out' | 'access-denied' | 'rate-limited' | 'site-changed' | 'network-error' | 'destination-unverified';
     resolvedDestination: string | null;
     hotels: HiltonCatalogHotel[];
+    truncated: boolean;
     bounded: true;
     progress?: HiltonCatalogProgress;
     failure?: HiltonCatalogFailureReason;
@@ -35,7 +37,7 @@ export interface HiltonCatalogOperation {
 // Serialized in MAIN; account metadata and the full response stay in this page.
 export async function hiltonCatalogPage(destination: string, operation?: HiltonCatalogOperation): Promise<HiltonCatalog> {
     let progress: HiltonCatalogProgress | undefined;
-    const empty = (status: HiltonCatalog['status'], failure?: HiltonCatalogFailureReason, resolvedDestination: string | null = null): HiltonCatalog => ({ status, resolvedDestination, hotels: [], bounded: true, ...progress ? { progress } : {}, ...failure ? { failure } : {} });
+    const empty = (status: HiltonCatalog['status'], failure?: HiltonCatalogFailureReason, resolvedDestination: string | null = null): HiltonCatalog => ({ status, resolvedDestination, hotels: [], truncated: false, bounded: true, ...progress ? { progress } : {}, ...failure ? { failure } : {} });
     const own = (o: any, k: string) => {
         if (!o || typeof o !== 'object')
             return;
@@ -111,7 +113,7 @@ export async function hiltonCatalogPage(destination: string, operation?: HiltonC
             for (const [k, v] of Object.entries({ appName: 'dx_shop_search_app', appVersion: version, operationName, originalOpName: operationName, bl: 'en' }))
                 url.searchParams.set(k, v);
             progress = 'fetch-sent';
-            const response = await fetch(url.href, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Accept': 'application/json; charset=utf-8', 'dx-platform': 'web' }, body: JSON.stringify({ query: "query geocode_hotelSummaryOptions($address: String, $distanceUnit: HotelDistanceUnit, $language: String!, $location: GeocodeCoordinateInput, $placeId: String, $queryLimit: Int!, $sessionToken: String) {\n  geocode(\n    language: $language\n    address: $address\n    location: $location\n    placeId: $placeId\n    sessionToken: $sessionToken\n  ) {\n    match {\n      id\n      address {\n        city\n        country\n        state\n        postalCode\n      }\n      name\n      type\n      geometry {\n        location {\n          latitude\n          longitude\n        }\n        bounds {\n          northeast {\n            latitude\n            longitude\n          }\n          southwest {\n            latitude\n            longitude\n          }\n        }\n      }\n    }\n    hotelSummaryOptions(distanceUnit: $distanceUnit, sortBy: distance) {\n      bounds {\n        northeast {\n          latitude\n          longitude\n        }\n        southwest {\n          latitude\n          longitude\n        }\n      }\n      amenities {\n        id\n        name\n        hint\n      }\n      amenityCategories {\n        name\n        id\n        amenityIds\n      }\n      brands {\n        code\n        name\n      }\n      hotels(first: $queryLimit) {\n        _id: ctyhocn\n        amenityIds\n        brandCode\n        ctyhocn\n        distance\n        distanceFmt\n        facilityOverview {\n          allowAdultsOnly\n          homeUrlTemplate\n        }\n        name\n        display {\n          open\n          openDate\n          preOpenMsg\n          resEnabled\n          resEnabledDate\n          seasonallyClosed\n          seasonalReopenDate\n          treatments\n        }\n        contactInfo {\n          phoneNumber\n        }\n        address {\n          addressLine1\n          city\n          country\n          state\n        }\n        localization {\n          coordinate {\n            latitude\n            longitude\n          }\n        }\n        images {\n          master(ratios: [threeByTwo]) {\n            altText\n            ratios {\n              size\n              url\n            }\n          }\n        }\n        tripAdvisorLocationSummary {\n          numReviews\n          ratingFmt(decimal: 1)\n          ratingImageUrl\n        }\n        leadRate {\n          hhonors {\n            lead {\n              dailyRmPointsRate\n              dailyRmPointsRateNumFmt: dailyRmPointsRateFmt(hint: number)\n              ratePlan {\n                ratePlanName @toTitleCase\n                ratePlanDesc\n              }\n            }\n            max {\n              rateAmount\n              rateAmountFmt\n              dailyRmPointsRate\n              dailyRmPointsRateRoundFmt: dailyRmPointsRateFmt(hint: round)\n              dailyRmPointsRateNumFmt: dailyRmPointsRateFmt(hint: number)\n              ratePlan {\n                ratePlanCode\n              }\n            }\n            min {\n              rateAmount(decimal: 1)\n              rateAmountFmt\n              dailyRmPointsRate\n              dailyRmPointsRateRoundFmt: dailyRmPointsRateFmt(hint: round)\n              dailyRmPointsRateNumFmt: dailyRmPointsRateFmt(hint: number)\n              ratePlan {\n                ratePlanCode\n              }\n            }\n          }\n        }\n      }\n    }\n    ctyhocnList: hotelSummaryOptions(distanceUnit: $distanceUnit, sortBy: distance) {\n      hotelList: hotels(first: 150) {\n        ctyhocn\n      }\n    }\n  }\n  geocodeEn: geocode(\n    language: \"en\"\n    location: $location\n    address: $address\n    placeId: $placeId\n    sessionToken: $sessionToken\n  ) {\n    match {\n      name\n    }\n  }\n}", operationName, variables: { address: destination, language: 'en', placeId: null, queryLimit: 20 } }) });
+            const response = await fetch(url.href, { method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Accept': 'application/json; charset=utf-8', 'dx-platform': 'web' }, body: JSON.stringify({ query: "query geocode_hotelSummaryOptions($address: String, $distanceUnit: HotelDistanceUnit, $language: String!, $location: GeocodeCoordinateInput, $placeId: String, $queryLimit: Int!, $sessionToken: String) {\n  geocode(language: $language, address: $address, location: $location, placeId: $placeId, sessionToken: $sessionToken) {\n    match { address { city country state postalCode } name type }\n    hotelSummaryOptions(distanceUnit: $distanceUnit, sortBy: distance) {\n      brands { code name }\n      hotels(first: $queryLimit) { brandCode ctyhocn distance distanceFmt name display { open resEnabled } address { addressLine1 city country state } }\n    }\n    ctyhocnList: hotelSummaryOptions(distanceUnit: $distanceUnit, sortBy: distance) { hotelList: hotels(first: 150) { ctyhocn } }\n  }\n}", operationName, variables: { address: destination, language: 'en', placeId: null, queryLimit: 150 } }) });
             progress = 'response-received';
             if (response.status !== 200)
                 return empty(response.status === 401 ? 'signed-out' : response.status === 403 ? 'access-denied' : response.status === 429 ? 'rate-limited' : 'network-error', 'http-response');
@@ -143,7 +145,8 @@ export async function hiltonCatalogPage(destination: string, operation?: HiltonC
             if (result.errors !== undefined && (!Array.isArray(result.errors) || result.errors.length))
                 return empty('site-changed', 'response-contract');
             const data = result.data?.geocode, match = data?.match, options = data?.hotelSummaryOptions;
-            if (!match || !clean(match.name, 256) || !clean(match.type, 64) || !Array.isArray(options?.hotels) || options.hotels.length > 20)
+            const listed = data?.ctyhocnList?.hotelList;
+            if (!match || !clean(match.name, 256) || !clean(match.type, 64) || !Array.isArray(options?.hotels) || options.hotels.length > 150 || !Array.isArray(listed) || listed.length > 150)
                 return empty('site-changed', 'catalog-contract');
             // Require each stated place component to appear in native place/address data.
             // Country/state abbreviations are normalized; ambiguous unmatched text is surfaced.
@@ -156,15 +159,32 @@ export async function hiltonCatalogPage(destination: string, operation?: HiltonC
                 for (const b of options.brands)
                     if (clean(b?.code, 16) && clean(b?.name, 128))
                         brands.set(b.code, b.name);
+            const listedCodes: string[] = [], listedSeen = new Set<string>();
+            for (const row of listed) {
+                if (typeof row?.ctyhocn !== 'string' || !/^[A-Z0-9]{5,8}$/.test(row.ctyhocn) || listedSeen.has(row.ctyhocn))
+                    return empty('site-changed', 'catalog-contract');
+                listedSeen.add(row.ctyhocn);
+                listedCodes.push(row.ctyhocn);
+            }
             const hotels: HiltonCatalogHotel[] = [], seen = new Set<string>();
             for (const h of options.hotels) {
-                if (typeof h?.ctyhocn !== 'string' || !/^[A-Z0-9]{5,8}$/.test(h.ctyhocn) || seen.has(h.ctyhocn) || !clean(h.name, 256) || !clean(h.brandCode, 16))
+                if (typeof h?.ctyhocn !== 'string' || !/^[A-Z0-9]{5,8}$/.test(h.ctyhocn) || seen.has(h.ctyhocn) || !listedSeen.has(h.ctyhocn) || !clean(h.name, 256) || !clean(h.brandCode, 16))
                     return empty('site-changed', 'catalog-contract');
                 seen.add(h.ctyhocn);
                 const parts = [h.address?.addressLine1, h.address?.city, h.address?.state, h.address?.country].filter(v => clean(v, 256));
-                hotels.push({ code: h.ctyhocn, name: h.name, brand: brands.get(h.brandCode) ?? h.brandCode, address: parts.join(', '), open: typeof h.display?.open === 'boolean' ? h.display.open : null, reservationEnabled: typeof h.display?.resEnabled === 'boolean' ? h.display.resEnabled : null });
+                const formatted = typeof h.distanceFmt === 'string' ? /^\s*([0-9]+(?:\.[0-9]+)?)\s*(mi(?:le)?s?|km|kilometers?)\s*$/i.exec(h.distanceFmt) : null;
+                const rawDistance = typeof h.distance === 'number' && Number.isFinite(h.distance) && h.distance >= 0 ? h.distance : null;
+                const formattedDistance = formatted ? Number(formatted[1]) : null;
+                const coherent = rawDistance !== null && formattedDistance !== null && Math.abs(rawDistance - formattedDistance) <= Math.max(.2, rawDistance * .1);
+                const distanceKm = coherent ? rawDistance! * (/^mi/i.test(formatted![2]!) ? 1.609344 : 1) : null;
+                hotels.push({ code: h.ctyhocn, name: h.name, brand: brands.get(h.brandCode) ?? h.brandCode, address: parts.join(', '), open: typeof h.display?.open === 'boolean' ? h.display.open : null, reservationEnabled: typeof h.display?.resEnabled === 'boolean' ? h.display.resEnabled : null, distanceKm });
             }
-            return { status: 'ok', resolvedDestination: match.name, hotels, bounded: true };
+            // Both aliases request the same provider-sorted 150-row window. Requiring
+            // exact code equality prevents a short summary page from masquerading as
+            // complete distance coverage.
+            if (hotels.length !== listedCodes.length || hotels.some((hotel, index) => hotel.code !== listedCodes[index]))
+                return empty('site-changed', 'catalog-contract');
+            return { status: 'ok', resolvedDestination: match.name, hotels, truncated: hotels.length === 150, bounded: true };
         }
         catch {
             return empty('network-error', 'request-failed');

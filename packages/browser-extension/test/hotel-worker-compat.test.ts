@@ -13,7 +13,7 @@ test('r4 actual bundled worker discards invalid public flow diagnostics in its m
  const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',plugins:[{name:'invalid-public-flow',setup(builder){builder.onLoad({filter:/providers\/marriott\/search\.ts$/},()=>({contents:`export async function performMarriottPublicPriceSearch(r){return {cleanupComplete:true,result:{kind:'marriott-public-prices-v1',source:r.source,profile:r.profile,query:r.query,status:'timeout',resolvedDestination:null,choices:[],page:null,diagnostic:{stage:'unsafe-private-location'}}}}`,loader:'ts'}));}}]});
  const sent:any[]=[],sockets:any[]=[],event={addListener(){},removeListener(){}};
  class Socket{static OPEN=1;readyState=1;onopen?:()=>void;onmessage?:(e:{data:string})=>void;constructor(){sockets.push(this);}send(raw:string){sent.push(JSON.parse(raw));}}
- const context=vm.createContext({structuredClone,crypto:webcrypto,URL,URLSearchParams,TextEncoder,AbortController,Date,Promise,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},WebSocket:Socket,importScripts(){},BRIDGE:{url:'ws://127.0.0.1:23456/browser',token:'a'.repeat(64)},chrome:{action:{setBadgeText:async()=>{}},alarms:{get:async()=>true,onAlarm:event},runtime:{onInstalled:event,onStartup:event,onMessage:event}}});vm.runInContext(bundle.outputFiles[0]!.text,context);for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));const socket=sockets[0]!;socket.onopen!();sent.shift();socket.onmessage!({data:JSON.stringify({type:'ready'})});socket.onmessage!({data:JSON.stringify({type:'hotel-command',id:'3'.repeat(32),request:{source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},scanLimit:40}})});for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));const reply=sent.shift();assert.equal(reply.type,'hotel-result');assert.equal(reply.result.status,'site-changed');assert.equal(reply.result.diagnostic,null);assert.equal(reply.cleanupComplete,true);assert.doesNotMatch(JSON.stringify(reply),/unsafe-private-location/);
+ const context=vm.createContext({structuredClone,crypto:webcrypto,URL,URLSearchParams,TextEncoder,AbortController,Date,Promise,setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){},WebSocket:Socket,importScripts(){},BRIDGE:{url:'ws://127.0.0.1:23456/browser',token:'a'.repeat(64)},chrome:{action:{setBadgeText:async()=>{}},alarms:{get:async()=>true,onAlarm:event},runtime:{onInstalled:event,onStartup:event,onMessage:event}}});vm.runInContext(bundle.outputFiles[0]!.text,context);for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));const socket=sockets[0]!;socket.onopen!();sent.shift();socket.onmessage!({data:JSON.stringify({type:'ready'})});socket.onmessage!({data:JSON.stringify({type:'hotel-command',id:'3'.repeat(32),request:{source:'marriott',profile:'synthetic',action:'search-public-prices-v1',query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2},maxDistanceKm:48.28032,name:null,brand:null}})});for(let i=0;i<20;i++)await new Promise(resolve=>setImmediate(resolve));const reply=sent.shift();assert.equal(reply.type,'hotel-result');assert.equal(reply.result.status,'site-changed');assert.equal(reply.result.diagnostic,null);assert.equal(reply.cleanupComplete,true);assert.doesNotMatch(JSON.stringify(reply),/unsafe-private-location/);
 });
 
 test('startup connects despite offscreen failure and serializes overlapping creation',async()=>{
@@ -40,10 +40,10 @@ test('startup connects despite offscreen failure and serializes overlapping crea
 });
 
 test('released hotel handshake exposes exactly the supported account and price capabilities',()=>{
- assert.equal(hotelProtocolVersion,19);
- assert.equal(marriottPublicPriceVersion,35);
+ assert.equal(hotelProtocolVersion,21);
+ assert.equal(marriottPublicPriceVersion,37);
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.3.13');
+ assert.equal(manifest.version,'0.3.14');
  assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
 });
 
@@ -60,13 +60,14 @@ test('bundled worker preserves operation-specific busy, catch and invalid-result
  }}]});
  const proof={salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},profile='synthetic';
  const query={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2};
- const price={profile,action:'search-prices-v1',expected:proof,scanLimit:1,name:null,brand:null};
+ const price={profile,action:'search-prices-v1',expected:proof,maxDistanceKm:48.28032,name:null,brand:null};
+ const ihgPrice={profile,action:'search-prices-v1',expected:proof,name:null,brand:null};
  const credential={username:'synthetic-user',password:'synthetic-secret'};
  const cases=[
   {name:'account',request:{source:'hilton',profile,action:'check',expected:proof},busy:'browser-required',caught:'site-changed',invalid:'PRIVATE_INVALID'},
   {name:'Hilton prices',request:{...price,source:'hilton',query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash']}},busy:'browser-required',caught:'site-changed',invalid:'site-changed'},
-  {name:'IHG prices',request:{...price,source:'ihg',query:{...query,currency:'USD',payments:['cash']}},busy:'browser-required',caught:'cleanup-failed',invalid:'site-changed'},
-  {name:'Marriott prices',request:{source:'marriott',profile,action:'search-public-prices-v1',query,scanLimit:40},busy:'browser-required',caught:'site-changed',invalid:'site-changed'},
+  {name:'IHG prices',request:{...ihgPrice,source:'ihg',maxDistanceKm:48.28032,query:{...query,currency:'USD',payments:['cash']}},busy:'browser-required',caught:'cleanup-failed',invalid:'site-changed'},
+  {name:'Marriott prices',request:{source:'marriott',profile,action:'search-public-prices-v1',query,maxDistanceKm:48.28032,name:null,brand:null},busy:'browser-required',caught:'site-changed',invalid:'site-changed'},
   {name:'Marriott proof',request:{source:'marriott',profile,action:'read-marriott-account-proof-v1',salt:proof.salt,budgetMs:20000},busy:'cleanup-failed',caught:'cleanup-failed',invalid:'invalid-response'},
   ...(['hilton','ihg','marriott'] as const).map(source=>({name:source+' recovery',request:{source,profile,action:'recover',...(source==='marriott'?{salt:proof.salt}:{expected:proof}),credential:{...credential},automaticTimeoutMs:5000},busy:'browser-required',caught:'site-changed',invalid:'site-changed'})),
   {name:'Marriott manual',request:{source:'marriott',profile,action:'manual',salt:proof.salt,automaticTimeoutMs:5000},busy:'browser-required',caught:'site-changed',invalid:'site-changed'},

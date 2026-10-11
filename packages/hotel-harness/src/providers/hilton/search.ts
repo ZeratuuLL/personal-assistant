@@ -2,7 +2,7 @@ import { createHash,randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHotelHost,type HotelHost } from '../../../../browser-extension/src/hotel/host.js';
-import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import { defaultHiltonMaxDistanceKm,priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { hasHotelConnection,hotelBrowserError,readBoundHotelConnection } from '../../browser-connection.js';
 import { credentialStoreUnavailable } from '../../credentials.js';
 import { HotelError } from '../../errors.js';
@@ -29,6 +29,7 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
  criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
  if(query.source!=='hilton')throw new HotelError('INVALID_SEARCH');
  assertHiltonQuerySupported(query);
+ if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>160.9344)throw new HotelError('INVALID_SEARCH','max-distance');
  const sessions=dependencies.sessions??new Sessions();
  if(!hasHotelConnection('hilton',query.profile,sessions))throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED');
  const controller=new AbortController(),interrupt=()=>controller.abort(),signal=criteria.signal??controller.signal;
@@ -40,7 +41,8 @@ export async function searchHiltonOrdinary(query:HotelQuery,criteria:SearchCrite
   if(recovery&&JSON.stringify(bound)!==JSON.stringify(recovery.bound))throw new HotelError('PROFILE_MISMATCH');
   const {connection,binding}=bound;
   const {source,profile,...q}=query;
-  const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v1',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,scanLimit:criteria.scanLimit??3,name:criteria.name??null,brand:criteria.brand??null};
+  if(criteria.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
+  const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v1',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
   const bindingIdentity=JSON.stringify(binding),key=createHash('sha256').update(JSON.stringify([5,bindingIdentity,request])).digest('hex');// 4: room-type fallback; 5: cash cancellation fallback
   const file=path.join(directory,'.hotel-cache','hilton-native',key+'.json');
   let cached:HiltonPriceResult|undefined;

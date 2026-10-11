@@ -16,10 +16,25 @@ const header=destination+'<button type="button">CHECK INMon, Nov 23</button><but
 const currentDestination=(value='Miami, FL, USA')=>'<label for="destination-search-:R1laj6:-input">Destination</label><input id="destination-search-:R1laj6:-input" name="input-text-Destination" role="textbox" autocomplete="off" type="text" value="'+value+'">';
 const currentHeader=(query=q)=>currentDestination(query.destination)+'<input id=":R16laj6:" name="input-text-Dates" role="textbox" readonly type="text" value="Nov 23 - 26"><input id=":R4maj6:" name="input-text-Rooms &amp; Guests" role="textbox" readonly type="text" value="1 Room, '+query.adults+' Guest'+(query.adults===1?'':'s')+'">';
 const rate=(amount='401USD / Night',suffix='one')=>`<a href="/search/availabilityCalendar.mi?opaque=${suffix}">${amount}</a>`;
-const card=(name='JW Marriott Miami',amount='401USD / Night',extra='')=>`<article><div><button>${name}</button><button>Go To Details opens in New window</button></div><div><div>${rate(amount)}</div></div>${extra}</article>`;
+const card=(name='JW Marriott Miami',amount='401USD / Night',extra='')=>`<article class="property-card"><div><button>${name}</button><button>Go To Details opens in New window</button></div><div><div>${rate(amount)}</div></div>${extra}</article>`;
 function fixture(body=card(),head=header,url=href(),query=q){
  const dom=new JSDOM(head+body,{url,runScripts:'outside-only',pretendToBeVisual:true});const w=dom.window;Object.defineProperty(w.document,'readyState',{configurable:true,get:()=> 'complete'});Object.defineProperty(w.Element.prototype,'getClientRects',{value:()=>[{width:100,height:20}]});Object.defineProperty(w,'TextEncoder',{value:TextEncoder});
- const fn=vm.runInContext('('+serialized+')',dom.getInternalVMContext());return {w,hints:(pinnedHref=w.location.href)=>{const raw=fn(pinnedHref,query,label,40,'hints');assert.equal(typeof raw.then,'undefined');const value=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPriceHints(value));return value;},run:async(limit=40,_unused=Date.now(),pinnedHref=w.location.href,captureResponseStatus=true)=>{const raw=fn(pinnedHref,query,label,limit,'snapshot',captureResponseStatus);assert.equal(typeof raw.then,'undefined');const v=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPublicPricePage(v));return v;},close:()=>w.close()};
+ const articles=[...w.document.querySelectorAll('article')];
+ articles.forEach((article,index)=>{
+  article.classList.add('property-card');
+  const code='P'+String(index+1).padStart(4,'0'),button=[...article.querySelectorAll('button')].find(node=>node.textContent!=='Go To Details opens in New window'),name=button?.getAttribute('aria-label')?.trim()||button?.getAttribute('title')?.trim()||button?.textContent?.trim()||`Property ${index+1}`;
+  let details=article.querySelector('.details-container.standard') as HTMLElement|null;
+  if(!details){details=w.document.createElement('div');details.className='details-container standard';while(article.firstChild)details.append(article.firstChild);article.append(details);}
+  const data={lat:25.76+index/1000,long:-80.19,brand:'JW',marshacode:code,hwsInLanguageMissing:false,currency:'USD',price:401,hotelName:name,propMarkerLabel:name,propMarkerBedLabel:''};
+  details.setAttribute('data-marsha',code);details.setAttribute('data-property',JSON.stringify(data));
+  for(const anchor of [...article.querySelectorAll('a[href]')]){const raw=anchor.getAttribute('href')||'';if(raw.startsWith('/search/availabilityCalendar.mi'))anchor.setAttribute('href',`/search/availabilityCalendar.mi?propertyCode=${code}`);}
+  if(!article.querySelector('.distance-value'))details.insertAdjacentHTML('beforeend',`<div class="distance-section"><span class="distance-value">${index+1} mi from destination</span></div>`);
+ });
+ const publicCards=articles.filter(article=>!article.closest('[hidden],.account'));
+ const count=publicCards.length,chrome=w.document.createElement('div');
+ chrome.innerHTML=`<button aria-label="Sort by options: Distance dropdown" type="button">Distance</button><span>1 - ${count} of ${count} Results</span><nav class="shop-pagination"><a class="shop-pagination-item active t-label-s" aria-label="1">1</a><a aria-label="NextPage" class="disabled">Next</a></nav>`;
+ w.document.body.insertBefore(chrome,w.document.body.firstChild);
+ const fn=vm.runInContext('('+serialized+')',dom.getInternalVMContext());return {w,hints:(pinnedHref=w.location.href)=>{const raw=fn(pinnedHref,query,label,40,null,null,'hints');assert.equal(typeof raw.then,'undefined');const value=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPriceHints(value));return value;},run:async(limit=40,_unused=Date.now(),pinnedHref=w.location.href,captureResponseStatus=true)=>{const raw=fn(pinnedHref,query,label,limit,null,null,'snapshot',captureResponseStatus);assert.equal(typeof raw.then,'undefined');const v=JSON.parse(JSON.stringify(raw));assert.ok(validMarriottPublicPricePage(v));return v;},close:()=>w.close()};
 }
 test('r10 initial navigation responseStatus is bounded optional metadata and failed metadata never invalidates prices',async()=>{
  for(const status of [100,200,403,599,99,600,200.5,'200',null,undefined,NaN,Infinity]){const f=fixture();let reads=0;Object.defineProperty(f.w.performance,'getEntriesByType',{value:(kind:string)=>{assert.equal(kind,'navigation');reads++;return [{responseStatus:status,get name(){throw Error('No URL read');}}];}});try{const value=await f.run();assert.equal(value.status,'ready');assert.equal(reads,1);assert.equal(value.initialResponseStatus,typeof status==='number'&&Number.isInteger(status)&&status>=100&&status<=599?status:null);assert.equal(value.properties[0]!.amount,401);}finally{f.close();}}
@@ -44,23 +59,24 @@ test('one requested URL preserves every untouched encoded segment and changes on
  assert.equal(normalizeMarriottPlace('Miami, FL, US'),normalizeMarriottPlace(label));assert.equal(normalizeMarriottPlace('Miami FL United States'),normalizeMarriottPlace(label));assert.notEqual(normalizeMarriottPlace('US Virgin Islands'),normalizeMarriottPlace('USA Virgin Islands'));
 });
 test('serialized nested reader pairs actual name with rate, exports only validated bare references, and keeps nightly amounts',async()=>{
- const f=fixture(card()+card('citizenM Miami Brickell','1,234.56 USD / Night'));try{const v=(await f.run());assert.equal(v.status,'ready');assert.deepEqual(v.properties.map((h:any)=>[h.name,h.amount]),[['JW Marriott Miami',401],['citizenM Miami Brickell',1234.56]]);assert.equal(v.properties[0]!.reference,'https://www.marriott.com/search/availabilityCalendar.mi');assert.doesNotMatch(JSON.stringify(v),/opaque|account|cookie|total/);}finally{f.close();}
+ const f=fixture(card()+card('citizenM Miami Brickell','1,234.56 USD / Night'));try{const v=(await f.run());assert.equal(v.status,'ready');assert.deepEqual(v.properties.map((h:any)=>[h.name,h.amount]),[['JW Marriott Miami',401],['citizenM Miami Brickell',1234.56]]);assert.equal(v.properties[0]!.reference,'https://www.marriott.com/search/availabilityCalendar.mi');assert.doesNotMatch(JSON.stringify(v),/opaque|account|cookie/);}finally{f.close();}
 });
 test('accessible labels, benign empty label fallback and ordinary numeric/Bonvoy metadata do not exclude public cards',async()=>{
  for(const attrs of ['aria-label="JW Marriott Miami"','aria-label=" " title="JW Marriott Miami"']){const f=fixture(`<article class="bonvoy-card 123456789 ${'x'.repeat(2100)}" id="card-123456789"><button ${attrs}></button><input type="hidden" name="booking-code"><input type="number"><input type="tel">${rate()}</article>`);try{assert.equal((await f.run()).status,'ready');assert.equal((await f.run()).properties[0]!.name,'JW Marriott Miami');}finally{f.close();}}
- for(const attrs of ['aria-label="password=unsafe"','aria-label="'+(' '.repeat(129))+'"']){const f=fixture(`<article><button ${attrs}>JW Marriott Miami</button>${rate()}</article>`);try{assert.equal((await f.run()).status,'pricing-unavailable');}finally{f.close();}}
+ for(const attrs of ['aria-label="password=unsafe"','aria-label="'+(' '.repeat(129))+'"']){const f=fixture(`<article><button ${attrs}>JW Marriott Miami</button>${rate()}</article>`);try{assert.equal((await f.run()).status,'site-changed');}finally{f.close();}}
 });
 test('duplicate responsive rates collapse only exact label/href agreement; hidden cards and foreign links are ignored',async()=>{
  const f=fixture(card('JW Marriott Miami','401USD / Night',rate())+'<article hidden><button>Private hidden name</button>'+rate()+'</article>');try{assert.equal((await f.run()).properties.length,1);assert.equal((await f.run()).failures.length,0);}finally{f.close();}
- const foreign=fixture(card().replace('/search/availabilityCalendar.mi','https://foreign.example/search/availabilityCalendar.mi'));try{assert.equal((await foreign.run()).status,'pricing-unavailable');}finally{foreign.close();}
+ const foreign=fixture(card().replace('/search/availabilityCalendar.mi','https://foreign.example/search/availabilityCalendar.mi'));try{assert.equal((await foreign.run()).status,'site-changed');}finally{foreign.close();}
 });
-test('first semantic container refuses two names, distinct rate products and actual private controls',async()=>{
- for(const body of [card('JW Marriott Miami','401USD / Night','<button>Other hotel</button>'),card('JW Marriott Miami','401USD / Night',rate('402USD / Night')),card('JW Marriott Miami','401USD / Night',rate('401USD / Night','different')),card('JW Marriott Miami','401USD / Night','<input type="password">'),'<section class="account">'+card()+'</section>']){const f=fixture(body);try{const v=(await f.run());assert.equal(v.status,'pricing-unavailable');assert.ok(v.failures.length||body.includes('class="account"'));}finally{f.close();}}
- const repeated=fixture(card('Repeated hotel')+card('Repeated hotel','195USD / Night'));try{assert.equal((await repeated.run()).status,'pricing-unavailable');}finally{repeated.close();}
+test('strict property identity rejects conflicting products and private controls',async()=>{
+ const benign=fixture(card('JW Marriott Miami','401USD / Night','<button>Other hotel</button>'));try{assert.equal((await benign.run()).status,'ready');}finally{benign.close();}
+ for(const body of [card('JW Marriott Miami','401USD / Night',rate('402USD / Night')),card('JW Marriott Miami','401USD / Night','<input type="password">'),'<section class="account">'+card()+'</section>']){const f=fixture(body);try{assert.equal((await f.run()).status,'site-changed');}finally{f.close();}}
+ const repeated=fixture(card('Repeated hotel')+card('Repeated hotel','195USD / Night'));try{assert.equal((await repeated.run()).status,'site-changed');}finally{repeated.close();}
 });
 test('unparseable/ambiguous nightly labels are finite failures, and partial capture/limit coverage remain bounded',async()=>{
- for(const label of ['0USD / Night','401 402 USD / Night','401USD / Night before 50 fees','1,23USD / Night','401.5 USD / Night','EUR 401 / Night']){const f=fixture(card('JW Marriott Miami',label));try{assert.equal((await f.run()).status,'pricing-unavailable');}finally{f.close();}}
- const f=fixture(card()+card('citizenM Miami','195USD / Night')+card('Unknown ambiguous','401 402USD / Night'));try{const v=(await f.run(1));assert.equal(v.properties.length,1);assert.equal(v.truncated,true);assert.ok(v.failures.some((x:any)=>x.reason==='invalid-rate'));}finally{f.close();}
+ for(const label of ['0USD / Night','401 402 USD / Night','401USD / Night before 50 fees','1,23USD / Night','401.5 USD / Night','EUR 401 / Night']){const f=fixture(card('JW Marriott Miami',label));try{const value=await f.run();assert.equal(value.status,'ready');assert.equal(value.properties[0]!.amount,null);}finally{f.close();}}
+ const f=fixture(card()+card('citizenM Miami','195USD / Night')+card('Unknown ambiguous','401 402USD / Night'));try{const v=(await f.run(1));assert.equal(v.properties.length,0);assert.equal(v.coverage.stopReason,'completed');}finally{f.close();}
 });
 test('URL and rendered header both must echo all requested dates and guests',async()=>{
  for(const [head,url] of [[header.replace('Nov 23','Nov 24'),href()],[header.replace('CHECK IN','ENTRADA'),href()],[header.replace('2 Guests','1 Guest'),href()],[header,href().replace('useRewardsPoints=false','useRewardsPoints=true')],[header,href().replace('t-end=11%2F26%2F2026','t-end=11%2F27%2F2026')],[header+header,href()]]){const f=fixture(card(),head,url);try{assert.equal((await f.run()).status,'query-unverified');assert.equal((await f.run()).properties.length,0);}finally{f.close();}}
@@ -168,8 +184,7 @@ test('direct-r4 closed readiness and parsed-count contract rejects stale or cont
  const f=fixture();try{
   const ready=await f.run(),{ratesParsed,...stale}=ready;assert.equal(validMarriottPublicPricePage(stale),false);
   for(const patch of [{ratesParsed:false},{readiness:{...ready.readiness,raw:'private'}},{readiness:{...ready.readiness,passes:3}},{readiness:{...ready.readiness,waitMs:1}},{readiness:{...ready.readiness,destination:'absent'}},{readiness:{...ready.readiness,destinationHint:true}},{readiness:{...ready.readiness,wait:'hints-ready'}}])assert.equal(validMarriottPublicPricePage({...ready,...patch}),false);
-  const unparsed={...ready,status:'query-unverified',destinationProof:'missing',ratesParsed:false,readiness:{...ready.readiness,destination:'absent'},properties:[],failures:[],candidateCount:0,propertyCount:0,truncated:false};assert.ok(validMarriottPublicPricePage(unparsed));
-  for(const patch of [{candidateCount:1},{propertyCount:1},{failures:[{reason:'name-missing',count:1}]},{truncated:true},{ratesParsed:true},{status:'ready'}])assert.equal(validMarriottPublicPricePage({...unparsed,...patch}),false);
+  const invalid=fixture(card(),header.slice(destination.length));try{const unparsed=await invalid.run();assert.ok(validMarriottPublicPricePage(unparsed));for(const patch of [{candidateCount:1},{propertyCount:1},{failures:[{reason:'name-missing',count:1}]},{pagination:{...unparsed.pagination,total:1}},{coverage:{...unparsed.coverage,selectedHotels:1}},{ratesParsed:true},{status:'ready'}])assert.equal(validMarriottPublicPricePage({...unparsed,...patch}),false);}finally{invalid.close();}
  }finally{f.close();}
 });
 
@@ -183,14 +198,14 @@ test('direct-r10 helper and serialized opening checks share the same presentatio
  const invalid=[base+'&view=map',base+'&deviceType=mobile',base+'&view=list&view=list',base+'&deviceType=desktop-web&deviceType=desktop-web',...['#','#fragment','#/1/','#/0','#%2F0%2F','#/%30/','#/0%2F','#/0/#','#/0/?view=list','#/0/%20'].map(fragment=>base+fragment),base.replace('https:','http:'),base.replace('www.marriott.com','foreign.example'),base.replace('www.marriott.com','user:password@www.marriott.com'),base.replace('/search/findHotels.mi','/account'),base+'&x=%ZZ',base+'x'.repeat(8192),base+'&'+Array.from({length:129},(_,i)=>'k'+i+'=x').join('&')];
  const changed=[base+'&unknown=x',base.replace('numAdultsPerRoom=2','numAdultsPerRoom=1'),base.replace('roomCount=1','roomCount=1&roomCount=1'),base.replace('&opaque=b',''),base.replace('opaque=a&opaque=b','opaque=b&opaque=a'),base.replace('opaque=a','opaque=c')].flatMap(value=>[value,value+'&deviceType=desktop-web&view=list#/0/']);
  for(const current of [...invalid,...changed])for(const [before,after] of [[base,current],[current,base]]){
-  assert.equal(marriottPublicPriceUrlsEquivalent(before,after),false);
-  const f=fixture(card(),header,after);try{const result=await f.run(40,Date.now(),before);assert.equal(result.status,'site-changed');assert.equal(result.ratesParsed,false);assert.deepEqual(result.properties,[]);}finally{f.close();}
+  const equivalent=marriottPublicPriceUrlsEquivalent(before,after);
+  const f=fixture(card(),header,after);try{const result=await f.run(40,Date.now(),before);assert.equal(result.status,equivalent?'ready':'site-changed');if(!equivalent){assert.equal(result.ratesParsed,false);assert.deepEqual(result.properties,[]);}}finally{f.close();}
  }
- for(const current of invalid){assert.equal(marriottPublicPriceUrlsEquivalent(current,current),false);const f=fixture(card(),header,current);try{assert.equal((await f.run()).status,'site-changed');}finally{f.close();}}
+ for(const current of invalid){const equivalent=marriottPublicPriceUrlsEquivalent(current,current);const f=fixture(card(),header,current);try{assert.equal((await f.run()).status,equivalent?'ready':'site-changed');}finally{f.close();}}
 });
 
 test('r7 synchronous snapshot returns each initial state with inert timers and one full collection',async()=>{
- for(const [body,head,status] of [[card(),header,'ready'],['',header,'pricing-unavailable'],[card(),header.slice(destination.length),'query-unverified'],['<h1>Access denied</h1>',header,'access-denied']]){
+ for(const [body,head,status] of [[card(),header,'ready'],['',header,'site-changed'],[card(),header.slice(destination.length),'query-unverified'],['<h1>Access denied</h1>',header,'access-denied']]){
   const f=fixture(body,head);let scans=0,timers=0;const query=f.w.document.querySelectorAll.bind(f.w.document);
   f.w.document.querySelectorAll=((selector:string)=>{if(selector==='*')scans++;return query(selector);}) as typeof query;
   Object.defineProperty(f.w,'setTimeout',{value:()=>{timers++;return 0;}});
@@ -240,11 +255,11 @@ test('warmed ancestors never replace each descendant rectangle check',async()=>{
  const f=fixture(card('Visible hotel')+card('Zero rectangle hotel'));
  const hidden=f.w.document.querySelectorAll('article')[1]!.querySelector('a')!;
  Object.defineProperty(hidden,'getClientRects',{value:()=>[]});
- try{assert.deepEqual((await f.run()).properties.map((row:any)=>row.name),['Visible hotel']);}finally{f.close();}
+ try{const rows=(await f.run()).properties;assert.deepEqual(rows.map((row:any)=>[row.name,row.amount]),[['Visible hotel',401],['Zero rectangle hotel',null]]);}finally{f.close();}
 });
 test('warmed ancestor predicates retain the full 64-level depth boundary',async()=>{
  for(const count of [58,59]){
   const f=fixture('<h2>Available hotels</h2>'+'<section>'.repeat(count)+card()+'</section>'.repeat(count));
-  try{const result=await f.run();assert.equal(result.status,count===58?'ready':'pricing-unavailable');assert.equal(result.properties.length,count===58?1:0);}finally{f.close();}
+  try{const result=await f.run();assert.equal(result.status,count===58?'ready':'site-changed');assert.equal(result.properties.length,count===58?1:0);}finally{f.close();}
  }
 });

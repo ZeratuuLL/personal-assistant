@@ -110,13 +110,18 @@ export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): voi
 export function validateMarriottEvidence(result: HotelPriceEvidence, query: HotelQuery): void {
     if (Object.hasOwn(result, 'accountProvenance') && !validHotelAccountAttestation(result, query))
         throw new HotelError('SITE_CHANGED', 'hotel-account-attestation');
-    let roomHotels = 0;
     for (const hotel of result.hotels) {
         const offers = hotel.offers;
-        if (hotel.brand !== '' || hotel.currency !== 'USD' || !offers.length)
+        if (hotel.brand !== '' || hotel.currency !== 'USD')
             throw new HotelError('SITE_CHANGED', 'hotel-result');
-        // One nightly headline is separate from room cash and reward stays. Detailed
-        // room offers belong to one verified hotel per result, one room per payment.
+        if (!offers.length) {
+            const requestedUnverified=query.payments.every(payment=>hotel.paymentCoverage[payment].status==='unverified');
+            if (hotel.availability!=='selected; price not attempted'||!requestedUnverified||hotel.paymentCoverage.cash_points.status!=='not-requested'||hotel.roomLink!==undefined||!hotel.roomsCoverage?.startsWith('Selected within the distance boundary;'))
+                throw new HotelError('SITE_CHANGED','hotel-result');
+            continue;
+        }
+        // One nightly headline is separate from room cash and reward stays. Every
+        // detailed hotel remains limited to one room per payment.
         const room = offers.filter(offer => offer.marriottRoomPrice !== undefined);
         const reward = offers.filter(offer => offer.marriottRoomPoints !== undefined);
         const cards = offers.filter(offer => offer.marriottRoomPrice === undefined && offer.marriottRoomPoints === undefined);
@@ -124,8 +129,7 @@ export function validateMarriottEvidence(result: HotelPriceEvidence, query: Hote
             new Set(list.map(offer => JSON.stringify(offer.rooms))).size !== 1 ||
             list.some(offer => offer.payment !== payment ||
             offer.scope.unit !== 'all_rooms_stay');
-        if ((room.length ||
-            reward.length) && (roomHotels++ > 0 ||
+        if ((room.length || reward.length) && (
             room.length && invalidGroup(room, 'cash') ||
             reward.length && invalidGroup(reward, 'points') ||
             room.some(offer => offer.marriottRoomPoints !== undefined)))

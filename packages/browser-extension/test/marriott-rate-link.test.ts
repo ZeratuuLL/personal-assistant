@@ -10,7 +10,7 @@ import {marriottPublicPricePage} from '../src/hotel/providers/marriott/results-p
 import {marriottRoomPage} from '../src/hotel/providers/marriott/room-rates-page.js';
 import {buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
 import {marriottPublicPriceUrlsEquivalent} from '../src/hotel/providers/marriott/query.js';
-import {emptyMarriottPublicPrices,marriottPublicPricesMatch,marriottRateLandingPath,validMarriottPublicPriceRequest,validMarriottRatesPart,type MarriottPublicPriceRequest,type MarriottPublicPricePage} from '../src/hotel/providers/marriott/protocol.js';
+import {emptyMarriottPublicPrices,marriottPublicPricesMatch,marriottRateLandingPath,marriottRoomObservedWindowMs,validMarriottPublicPriceRequest,validMarriottRatesPart,type MarriottPublicPriceRequest,type MarriottPublicPricePage} from '../src/hotel/providers/marriott/protocol.js';
 import { HotelFlowError, MarriottDestinationFlowError, type HotelActivationPin } from '../src/hotel/runtime.js';
 
 const query={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2};
@@ -253,7 +253,7 @@ test('cancellation is the only error the rate landing step throws',async()=>{
  const controller=new AbortController();controller.abort();await assert.rejects(run(step({navigate:new HotelFlowError('cancelled')}),Date.now()+30000,controller.signal));
 });
 test('protocol: rates ride on either action without points, need ready cash, and expose only finite landing classes',()=>{
- const direct:MarriottPublicPriceRequest={source:'marriott',profile:'personal',action:'search-public-prices-direct-v1',query,scanLimit:1,rates:true};
+ const direct:MarriottPublicPriceRequest={source:'marriott',profile:'personal',action:'search-public-prices-direct-v1',query,maxDistanceKm:48.28032,name:null,brand:null,rates:true};
  assert.equal(validMarriottPublicPriceRequest(direct),true);
  // v29: the home-form action also carries rates (and room points with them).
  const home={...direct,action:'search-public-prices-v1' as const};
@@ -267,24 +267,24 @@ test('protocol: rates ride on either action without points, need ready cash, and
  for(const bad of [{...noRates,roomPoints:true},{...direct,roomPoints:true,points:true},{...direct,roomPoints:false},{...noRates,action:'search-public-prices-v1',roomPoints:true},{...noRates,points:true,roomPoints:true},{...home,roomPoints:true,points:true}])assert.equal(validMarriottPublicPriceRequest(bad),false,JSON.stringify(bad));
  // A home-form result is a v1 kind: rates and room points need its ready cash too.
  const homeEmpty=emptyMarriottPublicPrices({...home,roomPoints:true},'timeout');
- assert.equal(homeEmpty.kind,'marriott-public-prices-v1');assert.deepEqual(homeEmpty.roomPoints,{status:'unverified',reason:'cash-not-ready'});
+ assert.equal(homeEmpty.kind,'marriott-public-prices-v1');assert.deepEqual(homeEmpty.details,[]);
  assert.equal(marriottPublicPricesMatch(homeEmpty,{...home,roomPoints:true}),true);assert.equal(marriottPublicPricesMatch(homeEmpty,{...direct,roomPoints:true}),false);
- const pointsEmpty=emptyMarriottPublicPrices({...direct,roomPoints:true},'timeout');assert.deepEqual(pointsEmpty.roomPoints,{status:'unverified',reason:'cash-not-ready'});
+ const pointsEmpty=emptyMarriottPublicPrices({...direct,roomPoints:true},'timeout');assert.deepEqual(pointsEmpty.details,[]);
  assert.equal(marriottPublicPricesMatch(pointsEmpty,{...direct,roomPoints:true}),true);assert.equal(marriottPublicPricesMatch(pointsEmpty,direct),false);assert.equal(marriottPublicPricesMatch(emptyMarriottPublicPrices(direct,'timeout'),{...direct,roomPoints:true}),false);
- const empty=emptyMarriottPublicPrices(direct,'timeout');assert.deepEqual(empty.rates,{status:'unverified',reason:'cash-not-ready',landing:null});assert.equal(marriottPublicPricesMatch(empty,direct),true);
+ const empty=emptyMarriottPublicPrices(direct,'timeout');assert.equal(marriottPublicPricesMatch(empty,direct),true);
  assert.equal(marriottPublicPricesMatch({...empty,rates:{status:'unverified',reason:'link-not-found',landing:null}},direct),false);
- const page:MarriottPublicPricePage={status:'ready',destinationProof:'verified',ratesParsed:true,readiness:{destination:'visible',destinationHint:null,rateHint:null,wait:'not-needed',waitMs:0,passes:1},properties:[{name:'JW Marriott Miami',amount:237,reference:'https://www.marriott.com/search/availabilityCalendar.mi'}],failures:[],candidateCount:1,propertyCount:1,truncated:false,observedAt:Date.now()};
- const ready={...emptyMarriottPublicPrices(direct,'ready'),page,rates:{status:'unverified' as const,reason:'reader-pending' as const,landing:{pathClass:'reservation' as const}}};
- assert.equal(marriottPublicPricesMatch(ready,direct),true);assert.equal(marriottPublicPricesMatch({...ready,rates:{...ready.rates,reason:'cash-not-ready'}},direct),false);
+ const page:MarriottPublicPricePage={status:'ready',destinationProof:'verified',ratesParsed:true,readiness:{destination:'visible',destinationHint:null,rateHint:null,wait:'not-needed',waitMs:0,passes:1},properties:[{name:'JW Marriott Miami',amount:237,reference:'https://www.marriott.com/search/availabilityCalendar.mi',propertyCode:'MIAMJ',distanceKm:1.609344,sourcePage:1}],failures:[],candidateCount:1,propertyCount:1,pagination:{from:1,to:1,total:1,page:1,terminal:true,firstDistanceKm:1.609344,lastDistanceKm:1.609344},coverage:{catalogHotels:1,matchingHotels:1,withinDistanceHotels:1,distanceUnknownHotels:0,selectedHotels:1,attemptedHotels:1,publicPricedHotels:1,noVerifiedPriceHotels:1,failedHotels:0,unattemptedHotels:0,stopReason:'completed',maxDistanceKm:48.28032,basis:'provider-straight-line-from-resolved-destination',extent:'provider-pagination'},observedAt:Date.now()};
+ const ready={...emptyMarriottPublicPrices(direct,'ready'),page,details:[{propertyCode:'MIAMJ',rates:{status:'unverified' as const,reason:'reader-pending' as const,landing:{pathClass:'reservation' as const}}}]};
+ assert.equal(marriottPublicPricesMatch(ready,direct),true);assert.equal(marriottPublicPricesMatch({...ready,details:[{propertyCode:'MIAMJ',rates:{...ready.details[0]!.rates,reason:'cash-not-ready'}}]},direct),false);
  // The same rates part on a ready home-form result (its resolved destination is required).
  const homeReady={...ready,kind:'marriott-public-prices-v1' as const,resolvedDestination:'Miami, FL, USA'};
- assert.equal(marriottPublicPricesMatch(homeReady,home),true);assert.equal(marriottPublicPricesMatch({...homeReady,resolvedDestination:null},home),false);assert.equal(marriottPublicPricesMatch({...homeReady,rates:{...ready.rates,reason:'cash-not-ready'}},home),false);
+ assert.equal(marriottPublicPricesMatch(homeReady,home),true);assert.equal(marriottPublicPricesMatch({...homeReady,resolvedDestination:null},home),false);
  // The room stamp falls after the cash page read and within one request window.
- const cashAt=Date.now()-60000,stamped=(observedAt:number)=>({...ready,page:{...page,observedAt:cashAt},rates:{...ready.rates,reason:'rates-unparsed' as const,room:{name:'Guest room, 2 Double',taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:['a'],omitted:0,observedAt}}});
+ const baseRates=ready.details[0]!.rates,cashAt=Date.now()-60000,stamped=(observedAt:number)=>({...ready,page:{...page,observedAt:cashAt},details:[{propertyCode:'MIAMJ',rates:{...baseRates,reason:'rates-unparsed' as const,room:{name:'Guest room, 2 Double',taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:['a'],omitted:0,observedAt}}}]});
  assert.equal(marriottPublicPricesMatch(stamped(cashAt+30000),direct),true);
  for(const observedAt of [cashAt-1,cashAt-60000])assert.equal(marriottPublicPricesMatch(stamped(observedAt),direct),false,String(observedAt));
- assert.equal(marriottPublicPricesMatch({...stamped(cashAt+30000),page:{...page,observedAt:cashAt-200000}},direct),false);
- for(const rates of [{...ready.rates,landing:null},{...ready.rates,landing:{pathClass:'sign-in'}},{...ready.rates,reason:'link-not-found'},{...ready.rates,landing:{pathClass:'reservation',href:landingHref}},{...ready.rates,status:'captured'}])
+ assert.equal(marriottPublicPricesMatch({...stamped(cashAt+30000),page:{...page,observedAt:cashAt-marriottRoomObservedWindowMs-1}},direct),false);
+ for(const rates of [{...baseRates,landing:null},{...baseRates,landing:{pathClass:'sign-in'}},{...baseRates,reason:'link-not-found'},{...baseRates,landing:{pathClass:'reservation',href:landingHref}},{...baseRates,status:'captured'}])
   assert.equal(validMarriottRatesPart(rates),false,JSON.stringify(rates));
  assert.equal(validMarriottRatesPart({status:'unverified',reason:'reader-pending',landing:{pathClass:'availability-calendar'}}),true);
  assert.deepEqual([rateHref,landingHref,'https://www.marriott.com/en-us/hotels/miajw-jw-marriott-miami/overview/',cashHref,'https://www.marriott.com/search/default.mi','https://www.marriott.com/sign-in.mi','https://www.marriott.com/x','not a url'].map(marriottRateLandingPath),['availability-calendar','reservation','property','search-results','search','sign-in','other','other']);

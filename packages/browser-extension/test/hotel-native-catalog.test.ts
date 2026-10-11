@@ -6,8 +6,11 @@ import {transform} from 'esbuild';
 const source=fs.readFileSync(new URL('../src/hotel/providers/hilton/search-page.ts',import.meta.url),'utf8');
 const code=(await transform(source,{loader:'ts',format:'cjs',target:'es2022'})).code;
 function fixture(change:{status?:number;country?:string;errors?:boolean;afterIdentity?:boolean;contentType?:string;oversized?:boolean;env?:Record<string,unknown>;waitForAbort?:boolean;fetchReject?:boolean}={}){
- const body:any={data:{geocode:{match:{name:change.country?'Miami, Australia':'Miami, Florida, USA',type:'locality',address:{city:'Miami',country:change.country??'US',state:change.country?'QLD':'FL'}},
-  hotelSummaryOptions:{brands:[{code:'HX',name:'Hampton Inn & Suites'}],hotels:[{ctyhocn:'MIABVHX',name:'Hampton Inn & Suites Miami/Brickell-Downtown',brandCode:'HX',address:{city:'Miami',country:'US'},display:{open:true,resEnabled:true},leadRate:{secretUndatedAmount:999},card:'private-payment-data'}]}}},guestId:'private-guest-data'};
+ const body:any={data:{geocode:{
+  match:{name:change.country?'Miami, Australia':'Miami, Florida, USA',type:'locality',address:{city:'Miami',country:change.country??'US',state:change.country?'QLD':'FL'}},
+  hotelSummaryOptions:{brands:[{code:'HX',name:'Hampton Inn & Suites'}],hotels:[{ctyhocn:'MIABVHX',name:'Hampton Inn & Suites Miami/Brickell-Downtown',brandCode:'HX',distance:2.5,distanceFmt:'2.5 mi',address:{city:'Miami',country:'US'},display:{open:true,resEnabled:true},leadRate:{secretUndatedAmount:999},card:'private-payment-data'}]},
+  ctyhocnList:{hotelList:[{ctyhocn:'MIABVHX'}]}
+ }},guestId:'private-guest-data'};
  if(change.errors)body.errors=[{message:'private vars value'}];
  if(change.oversized)body.padding='x'.repeat(2100000);
  const metadata=(id:string)=>'webGuestMetadata='+encodeURIComponent(JSON.stringify({guestId:id,webGuestTokenType:'user',userRealm:'honors'}));
@@ -22,9 +25,9 @@ function fixture(change:{status?:number;country?:string;errors?:boolean;afterIde
  return {calls,run:(destination='Miami, FL, United States',operation?:{action:'run'|'stop';key:string})=>run(destination,operation),sandbox:context};
 }
 test('native catalog uses actual address contract and exports no lead rates or private fields',async()=>{
- const f=fixture(),r=await f.run();assert.equal(r.status,'ok');assert.equal(r.hotels[0].code,'MIABVHX');assert.equal(r.hotels[0].brand,'Hampton Inn & Suites');
+ const f=fixture(),r=await f.run();assert.equal(r.status,'ok');assert.equal(r.hotels[0].code,'MIABVHX');assert.equal(r.hotels[0].brand,'Hampton Inn & Suites');assert.equal(r.hotels[0].distanceKm,2.5*1.609344);assert.equal(r.truncated,false);
  assert.equal(r.bounded,true);assert.equal(f.calls.length,1);
- const call=f.calls[0];assert.deepEqual(call.body.variables,{address:'Miami, FL, United States',language:'en',placeId:null,queryLimit:20});
+ const call=f.calls[0];assert.deepEqual(call.body.variables,{address:'Miami, FL, United States',language:'en',placeId:null,queryLimit:150});
  assert.deepEqual([...new URL(call.url).searchParams.keys()],['appName','appVersion','operationName','originalOpName','bl']);
  assert.equal(call.options.credentials,'same-origin');assert.equal(call.options.redirect,'error');assert.equal(call.options.headers.Authorization,undefined);
  assert.doesNotMatch(JSON.stringify(r),/private|999|leadRate|guestId|card/);

@@ -4,6 +4,7 @@ import { marriottPublicPricesMatch,marriottPublicStaticShell,type MarriottPublic
 import { hotelBrowserError } from '../../browser-connection.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria } from '../../request.js';
+import { defaultMarriottMaxDistanceKm,marriottMaxDistanceKm } from '../../request.js';
 import type { HotelPriceEvidence,HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
 import type { HotelProvider } from '../provider.js';
 import { marriottAccount,withVerifiedMarriottAccount } from './account.js';
@@ -22,7 +23,7 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
     try {
         // Either path reaches the first verified hotel's own rate page after proven cash.
         // Read the room page's own points mode only when points are requested.
-        let request: MarriottPublicPriceRequest = { source: 'marriott', profile: query.profile, action: 'search-public-prices-direct-v1', query: { destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults }, scanLimit: criteria.scanLimit ?? 40, rates: true, ...(query.payments.includes('points') ? { roomPoints: true as const } : {}) };
+        let request: MarriottPublicPriceRequest = { source: 'marriott', profile: query.profile, action: 'search-public-prices-direct-v1', query: { destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults }, maxDistanceKm:criteria.maxDistanceKm??defaultMarriottMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null, rates: true, ...(query.payments.includes('points') ? { roomPoints: true as const } : {}) };
         let host: HotelHost | undefined, response: MarriottPublicPriceResult, directStaticShell: MarriottPublicPriceResult | undefined;
         let directRetry: 'ready' | 'static-shell' | MarriottPublicPriceResult['status'] | undefined;
         try {
@@ -92,6 +93,8 @@ async function readMarriottPrices(query: HotelQuery, criteria: SearchCriteria, d
 export async function searchMarriottOrdinary(query: HotelQuery, criteria: SearchCriteria = {}, dependencies: NonNullable<Parameters<typeof withVerifiedMarriottAccount>[2]> = {}): Promise<HotelResult> {
     assertMarriottPublicQuery(query);
     validateCriteria(criteria);
+    if(criteria.scanLimit!==undefined)throw new HotelError('INVALID_SEARCH','scan-limit-unsupported');
+    if((criteria.maxDistanceKm??defaultMarriottMaxDistanceKm)>marriottMaxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
     query = structuredClone(query);
     criteria = structuredClone(criteria);
     try {

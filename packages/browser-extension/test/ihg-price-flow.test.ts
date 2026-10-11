@@ -1,22 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HotelFlowError } from '../src/hotel/runtime.js';
-import {performIhgPriceSearch} from '../src/hotel/providers/ihg/search.js';
+import {fitIhgResultPrefix,performIhgPriceSearch} from '../src/hotel/providers/ihg/search.js';
 import {hotelAccountProof} from '../src/hotel/proof.js';
 import {ihgAccountDocument,ihgAccountPage} from '../src/hotel/providers/ihg/account-page.js';
 import {ihgDestinationRedirectPage,type IhgPublicRoutePhase} from '../src/hotel/providers/ihg/search-page.js';
 import {type IhgPropertyProjection} from '../src/hotel/providers/ihg/search-page.js';
 import {ihgCatalogPage,type IhgCatalogPagePhase} from '../src/hotel/providers/ihg/search-page.js';
-import {ihgOffersPage} from '../src/hotel/providers/ihg/search-page.js';
-import {fallbackIhgPriceRewards,ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPricedHotel,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
+import {ihgOffersPage,type IhgOffersBatchPageResult,type IhgOffersPageResult} from '../src/hotel/providers/ihg/search-page.js';
+import {fallbackIhgPriceRewards,ihgPriceResponseLimit,ihgPriceResultMatchesRequest,type IhgPriceRequest,type IhgPricedHotel,type IhgRewardSummary} from '../src/hotel/providers/ihg/protocol.js';
 
 const member='1234567890';
 const expected=await hotelAccountProof('a'.repeat(64),member);
-const request:IhgPriceRequest={source:'ihg',profile:'example',action:'search-prices-v1',expected,query:{destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},scanLimit:1,name:null,brand:null};
+const request:IhgPriceRequest={source:'ihg',profile:'example',action:'search-prices-v1',expected,query:{destination:'Miami',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:25,name:null,brand:null};
 const resultUrl='https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami%2C+Florida%2C+United+States&qCiD=23&qCoD=26&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
 const rewrittenResultUrl=(()=>{const url=new URL(resultUrl);url.searchParams.sort();return url.href;})();
 const roomUrl=resultUrl.replace('/hotel-search?','/select-roomrate?')+'&qSlH=MIABV';
-const property:IhgPropertyProjection={code:'MIABV',name:'Holiday Inn Miami',address:'Miami, FL',brand:'Holiday Inn',availability:'AVAILABLE',distanceKm:null,rating:null,roomLink:roomUrl};
+const property:IhgPropertyProjection={code:'MIABV',name:'Holiday Inn Miami',address:'Miami, FL',brand:'Holiday Inn',availability:'AVAILABLE',distanceKm:1.2,rating:null,roomLink:roomUrl};
 const hotel:IhgPricedHotel={...property,quotes:[{roomCode:'KNG',roomName:'King Room',description:'',rateCode:'FLEX',rateName:'Flexible Rate',refundable:true,memberRate:false,cancellation:'Cancel before the stated deadline.',cancellationDeadline:'2026-11-22T18:00:00',averageNightlyBase:100,averageNightlyWithFees:110,averageNightlyWithTaxes:120,stayTotalWithTaxes:360,charges:[]}],rewards:fallbackIhgPriceRewards(request)};
 
 type ScriptCall={world:'MAIN'|'ISOLATED';func:Function;documentIds?:string[];frameIds?:number[];args:any[]};
@@ -60,8 +60,8 @@ function fixture({accountReply=undefined as undefined|((loginOpened:boolean)=>un
     }
    }
    if(options.func===ihgDestinationRedirectPage)return routeMissing?[]:[{documentId:routeDocumentMismatch?'other-document':documentId,result:routeMalformed?{status:'ready',phase:'destination-response-json',resolvedDestination:null,redirectUrl:null}:routeStatus?{status:routeStatus,phase:routePhase,resolvedDestination:null,redirectUrl:null}:{status:'ready',phase:'ready',resolvedDestination:'Miami, Florida, United States',redirectUrl:resultUrl}}];
-   if(options.func===ihgCatalogPage){if(scriptFailure)throw Error('PRIVATE script rejection');propertyReads++;const status=catalogStatus??(propertyUnavailable?'unavailable':'ready'),result=status==='ready'?{status,phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,candidateCount,property:catalogProperty}:{status,phase:catalogFailurePhase,resolvedDestination:null,resultsHref:null,candidateCount:0,property:null};return [{documentId,result}];}
-   if(options.func===ihgOffersPage)return [{documentId,result:offersResult!==undefined?structuredClone(offersResult):offersFailurePhase?{status:'site-changed',phase:offersFailurePhase,hotel:null,rewardSummary:null}:offersUnavailable?{status:'unavailable',phase:'offers-projection',hotel:null,rewardSummary:null}:{status:'ready',phase:'offers-projection',hotel,rewardSummary:hotel.rewards.summary}}];
+   if(options.func===ihgCatalogPage){if(scriptFailure)throw Error('PRIVATE script rejection');propertyReads++;const status=catalogStatus??(propertyUnavailable?'unavailable':'ready'),coverage={catalogHotels:candidateCount,matchingHotels:candidateCount,withinDistanceHotels:status==='ready'?1:0,distanceUnknownHotels:Math.max(0,candidateCount-1),selectedHotels:status==='ready'?1:0,truncated:false,maxDistanceKm:25,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius'},result=status==='ready'?{status,phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,properties:[catalogProperty],coverage}:{status,phase:catalogFailurePhase,resolvedDestination:null,resultsHref:null,properties:[],coverage:null};return [{documentId,result}];}
+   if(options.func===ihgOffersPage){const one=offersResult!==undefined?structuredClone(offersResult):offersUnavailable?{status:'unavailable',phase:'offers-projection',hotel:null,rewardSummary:null}:{status:'ready',phase:'offers-projection',hotel,rewardSummary:hotel.rewards.summary};const result=offersFailurePhase?{status:'site-changed',phase:offersFailurePhase,outcomes:[]}:{status:'ready',phase:'offers-projection',outcomes:[{code:catalogProperty.code,result:one}]};return [{documentId,result}];}
    throw Error('unexpected page function '+options.func.name);
   }},
   runtime:{id:'fixture',getURL:(path:string)=>'chrome-extension://fixture/'+path,onMessage:{addListener(){},removeListener(){}}},
@@ -123,7 +123,7 @@ test('an SDK-only identity for a different account is a mismatch with no Sign In
 test('successful flow uses one inactive tab, exact execution worlds, and owned cleanup',async()=>{
  const f=fixture({candidateCount:7}),answer=await performIhgPriceSearch(request,f.api,new AbortController().signal);
  assert.equal(answer.result.status,'complete');assert.equal(answer.result.phase,'completed');assert.equal(answer.cleanupComplete,true);
- assert.equal(answer.result.hotels[0]?.code,'MIABV');assert.equal(answer.result.candidateHotels,7);assert.equal(answer.result.scannedHotels,1);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
+ assert.equal(answer.result.hotels[0]?.code,'MIABV');assert.equal(answer.result.scanCoverage?.catalogHotels,7);assert.equal(answer.result.scanCoverage?.scannedHotels,1);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
  assert.deepEqual(f.scripts.filter(call=>[ihgDestinationRedirectPage,ihgCatalogPage,ihgOffersPage].includes(call.func as any)).map(call=>[call.func,call.world]),[
   [ihgDestinationRedirectPage,'MAIN'],[ihgCatalogPage,'MAIN'],[ihgOffersPage,'MAIN'],
  ]);
@@ -192,7 +192,7 @@ test('route transport and invalid envelopes retain a value-free closed phase',as
 
 test('results pin accepts a query-equivalent provider rewrite',async()=>{
  const f=fixture({rewriteResults:true,candidateCount:4}),answer=await performIhgPriceSearch(request,f.api,new AbortController().signal);
- assert.equal(answer.result.status,'complete');assert.equal(answer.result.candidateHotels,4);assert.equal(f.scripts.find(call=>call.func===ihgOffersPage)?.args[0],rewrittenResultUrl);
+ assert.equal(answer.result.status,'complete');assert.equal(answer.result.scanCoverage?.catalogHotels,4);assert.equal(f.scripts.find(call=>call.func===ihgOffersPage)?.args[0],rewrittenResultUrl);
 });
 
 test('catalog projection receives the route-resolved destination on the pinned results document',async()=>{
@@ -215,7 +215,7 @@ test('catalog destination lookup phases reach the ordinary result unchanged, onc
  for(const [catalogStatus,catalogFailurePhase,status] of [['site-changed','catalog-input-config','site-changed'],['site-changed','catalog-config-timeout-absent','site-changed'],['site-changed','catalog-config-lexical','site-changed'],['site-changed','catalog-destination-response-5xx','site-changed'],['destination-ambiguous','catalog-destination-match','query-unverified']] as const){
   const f=fixture({catalogStatus,catalogFailurePhase}),answer=await performIhgPriceSearch(request,f.api,new AbortController().signal);
   assert.equal(answer.result.status,status,catalogFailurePhase);assert.equal(answer.result.phase,catalogFailurePhase);assert.deepEqual(answer.result.hotels,[]);
-  assert.equal(f.scripts.filter(call=>call.func===ihgCatalogPage).length,1,'no catalog retry');assert.equal(f.scripts.find(call=>call.func===ihgCatalogPage)!.args.at(-1),10000,'fixed configuration wait bound');assert.equal(f.scripts.some(call=>call.func===ihgOffersPage),false);
+  assert.equal(f.scripts.filter(call=>call.func===ihgCatalogPage).length,1,'no catalog retry');assert.equal(f.scripts.find(call=>call.func===ihgCatalogPage)!.args[5],10000,'fixed configuration wait bound');assert.equal(f.scripts.some(call=>call.func===ihgOffersPage),false);
   assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
  }
 });
@@ -226,17 +226,17 @@ test('unexpected scripting rejection fails closed as site-changed',async()=>{
  assert.equal(answer.cleanupComplete,true);assert.doesNotMatch(JSON.stringify(answer),/PRIVATE/);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
 });
 
-test('missing requested property or admissible cash offers reports pricing unavailable',async()=>{
- for(const options of [{propertyUnavailable:true},{offersUnavailable:true}]){
+test('catalog unavailability remains terminal while attempted no-price offers retain covered partial evidence',async()=>{
+ for(const [options,status,phase] of [[{propertyUnavailable:true},'pricing-unavailable','property-projection'],[{offersUnavailable:true},'partial','completed']] as const){
   const answer=await performIhgPriceSearch(request,fixture(options).api,new AbortController().signal);
-  assert.equal(answer.result.status,'pricing-unavailable');assert.ok(['property-projection','offers-projection'].includes(answer.result.phase));assert.deepEqual(answer.result.hotels,[]);assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
+  assert.equal(answer.result.status,status);assert.equal(answer.result.phase,phase);assert.deepEqual(answer.result.hotels,[]);assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
  }
 });
 
 test('closed offers response phases reach the ordinary result without response data',async()=>{
  for(const phase of ['offers-response-href','offers-response-5xx'] as const){
   const answer=await performIhgPriceSearch(request,fixture({offersFailurePhase:phase}).api,new AbortController().signal);
-  assert.equal(answer.result.status,'site-changed');assert.equal(answer.result.phase,phase);assert.deepEqual(answer.result.hotels,[]);
+  assert.equal(answer.result.status,'partial');assert.equal(answer.result.phase,'completed');assert.deepEqual(answer.result.hotels,[]);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'site-changed',count:1}]);
   assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true);
  }
 });
@@ -245,12 +245,12 @@ test('separated offers projection phases reach the ordinary result with their ow
  const lists=['products','rate-plans','offers'].flatMap(name=>['absent','type','limit'].map(kind=>'offers-projection-'+name+'-'+kind));
  for(const phase of lists){
   const answer=await performIhgPriceSearch(request,fixture({offersFailurePhase:phase as any}).api,new AbortController().signal);
-  assert.equal(answer.result.status,'site-changed',phase);assert.equal(answer.result.phase,phase);assert.deepEqual(answer.result.hotels,[]);
+  assert.equal(answer.result.status,'partial',phase);assert.equal(answer.result.phase,'completed');assert.deepEqual(answer.result.hotels,[]);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'site-changed',count:1}]);
   assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true,phase);
  }
  for(const phase of ['offers-projection-currency-absent','offers-projection-currency-unsupported'] as const){
   const answer=await performIhgPriceSearch(request,fixture({offersResult:{status:'query-unverified',phase,hotel:null,rewardSummary:null}}).api,new AbortController().signal);
-  assert.equal(answer.result.status,'query-unverified',phase);assert.equal(answer.result.phase,phase);assert.deepEqual(answer.result.hotels,[]);
+  assert.equal(answer.result.status,'partial',phase);assert.equal(answer.result.phase,'completed');assert.deepEqual(answer.result.hotels,[]);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'query-unverified',count:1}]);
   assert.equal(answer.cleanupComplete,true);assert.equal(ihgPriceResultMatchesRequest(answer.result,request),true,phase);
  }
 });
@@ -367,7 +367,7 @@ const rewardHotel:IhgPricedHotel={...property,quotes:[],rewards:{summary:rewardS
 test('a points-only request returns a reward-only hotel as partial, never available, after both proofs',async()=>{
  const f=fixture({offersResult:{status:'ready',phase:'offers-definitions',hotel:rewardHotel,rewardSummary:rewardHotel.rewards.summary}}),answer=await performIhgPriceSearch(rewardRequest,f.api,new AbortController().signal);
  assert.equal(answer.result.status,'partial');assert.equal(answer.result.phase,'completed');assert.equal(ihgPriceResultMatchesRequest(answer.result,rewardRequest),true);
- assert.deepEqual(answer.result.hotels[0]?.quotes,[]);assert.deepEqual(answer.result.rewardSummary,rewardHotel.rewards.summary);
+ assert.deepEqual(answer.result.hotels[0]?.quotes,[]);assert.deepEqual(answer.result.hotels[0]?.rewards.summary,rewardHotel.rewards.summary);
  assert.equal(answer.result.paymentCoverage.cash.status,'not-requested');assert.equal(answer.result.paymentCoverage.points.status,'unverified');assert.equal(answer.result.paymentCoverage.cash_points.status,'unverified');
  assert.match(answer.result.paymentCoverage.points.detail??'',/captured; points are shown only after validation/);
 });
@@ -378,22 +378,22 @@ test('invalid reward data keeps valid cash and never makes the result site-chang
  const f=fixture({offersResult:{status:'ready',phase:'offers-charges',hotel:broken,rewardSummary:broken.rewards.summary}}),answer=await performIhgPriceSearch(both,f.api,new AbortController().signal);
  assert.equal(answer.result.status,'partial');assert.equal(ihgPriceResultMatchesRequest(answer.result,both),true);
  assert.deepEqual(answer.result.hotels[0]?.quotes,hotel.quotes,'cash quote values and order are unchanged');
- assert.equal(answer.result.rewardSummary?.status,'error');assert.deepEqual(answer.result.hotels[0]?.rewards.offers,[]);
- assert.equal(answer.result.paymentCoverage.cash.status,'available');assert.match(answer.result.paymentCoverage.points.detail??'',/not captured \(error\)/);
+ assert.equal(answer.result.hotels[0]?.rewards.summary.status,'error');assert.deepEqual(answer.result.hotels[0]?.rewards.offers,[]);
+ assert.equal(answer.result.paymentCoverage.cash.status,'available');assert.match(answer.result.paymentCoverage.points.detail??'',/not captured for any priced property/);
  assert.doesNotMatch(JSON.stringify(answer),/PRIVATE/);
 });
 
-test('an invalid reward-only hotel and a reward-explained unavailability return pricing-unavailable with the summary only after the final proof',async()=>{
+test('an invalid reward-only hotel and a reward-explained unavailability return covered empty partial results after the final proof',async()=>{
  const broken={...rewardHotel,rewards:{...rewardHotel.rewards,offers:[{...rewardOffer,roomCode:''}]}};
  const uncorrelated=rewardSummary({status:'uncorrelated',correlated:'none',pointsOnly:'none',pointsCash:'none',options:'none',reasons:['occupancy']});
  for(const [offersResult,status] of [[{status:'ready',phase:'offers-definitions',hotel:broken,rewardSummary:broken.rewards.summary},'error'],[{status:'unavailable',phase:'offers-definitions',hotel:null,rewardSummary:uncorrelated},'uncorrelated']] as const){
   const f=fixture({offersResult}),answer=await performIhgPriceSearch(rewardRequest,f.api,new AbortController().signal);
-  assert.equal(answer.result.status,'pricing-unavailable');assert.equal(answer.result.phase,status==='error'?'offers-validation-rewards':'offers-definitions');assert.equal(answer.result.rewardSummary?.status,status);assert.equal(answer.result.hotels.length,0);assert.equal(ihgPriceResultMatchesRequest(answer.result,rewardRequest),true);
+  assert.equal(answer.result.status,'partial');assert.equal(answer.result.phase,'completed');assert.equal(answer.result.scanCoverage?.failures[0]?.reason,'pricing-unavailable');assert.equal(answer.result.scanCoverage?.stopReason,'completed');assert.equal(answer.result.hotels.length,0);assert.equal(ihgPriceResultMatchesRequest(answer.result,rewardRequest),true);
   assert.equal(f.updates.filter(update=>update.url==='https://www.ihg.com/hotels/us/en/reservation').length,2,'the summary follows the final account navigation');
  }
- // Without a reward explanation, unavailability keeps its v18 path (no final account navigation).
+ // Every completed capture now has one final account proof, including unavailability.
  const plain=fixture({offersUnavailable:true}),answer=await performIhgPriceSearch(request,plain.api,new AbortController().signal);
- assert.equal(answer.result.status,'pricing-unavailable');assert.equal(answer.result.rewardSummary,null);assert.equal(plain.updates.filter(update=>update.url==='https://www.ihg.com/hotels/us/en/reservation').length,1);
+ assert.equal(answer.result.status,'partial');assert.equal(answer.result.phase,'completed');assert.equal(plain.updates.filter(update=>update.url==='https://www.ihg.com/hotels/us/en/reservation').length,2);
 });
 
 
@@ -409,12 +409,9 @@ test('completion preserves the full wire result for cash, reward and mixed payme
    const rewards=mode==='cash'?fallbackIhgPriceRewards(q):{summary,offers:mode==='absent'?[]:[{...rewardOffer,pointsCash:payments.includes('cash_points')&&mode!=='dropped'?rewardOffer.pointsCash:null}],fees:[]};
    const offered:IhgPricedHotel={...hotel,quotes:payments.includes('cash')&&mode!=='no-cash'?hotel.quotes:[],rewards};
    const f=fixture({candidateCount:7,offersResult:{status:'ready',phase:'offers-definitions',hotel:offered,rewardSummary:rewards.summary}}),answer=await performIhgPriceSearch(q,f.api,new AbortController().signal);
-   const rewardDetail=mode==='absent'?'IHG Reward Night data was not captured (absent).':'IHG Reward Night data was captured; points are shown only after validation.';
-   assert.deepEqual(answer,{cleanupComplete:true,result:{kind:'hotel-ihg-prices-v1',status:mode==='cash'?'complete':'partial',phase:'completed',proof:expected,query:q.query,observedAt,resolvedDestination:'Miami, Florida, United States',hotels:[offered],candidateHotels:7,scannedHotels:1,scanLimit:1,paymentCoverage:{
-    cash:{status:payments.includes('cash')?(mode==='no-cash'?'unverified':'available'):'not-requested',detail:mode==='no-cash'?'IHG returned no verified room-only cash quote for this property.':null},
-    points:{status:payments.includes('points')?'unverified':'not-requested',detail:payments.includes('points')?rewardDetail:null},
-    cash_points:{status:payments.includes('cash_points')?'unverified':'not-requested',detail:payments.includes('cash_points')?(mode==='dropped'?'IHG Points & Cash options exceeded the reward budget and were omitted. ':'')+rewardDetail:null},
-   },accountStage:null,rewardSummary:rewards.summary}},payments.join()+':'+mode);
+   assert.equal(answer.cleanupComplete,true);assert.equal(answer.result.status,mode==='cash'?'complete':'partial');assert.equal(answer.result.phase,'completed');assert.deepEqual(answer.result.hotels,[offered]);
+   assert.deepEqual(answer.result.scanCoverage,{catalogHotels:7,matchingHotels:7,withinDistanceHotels:1,distanceUnknownHotels:6,selectedHotels:1,truncated:false,maxDistanceKm:25,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius',scannedHotels:1,pricedHotels:1,failedHotels:0,scanUnattemptedHotels:0,stopReason:'completed',failures:[]});
+   assert.equal(answer.result.paymentCoverage.cash.status,payments.includes('cash')?(mode==='no-cash'?'unverified':'available'):'not-requested');
    assert.equal(ihgPriceResultMatchesRequest(answer.result,q),true);assert.equal(accountReads(f),2);assert.equal(searchCalls(f),3);
    assert.deepEqual(f.updates.map(update=>update.url),['https://www.ihg.com/hotels/us/en/reservation',resultUrl,'https://www.ihg.com/hotels/us/en/reservation']);
   }
@@ -432,9 +429,144 @@ test('catalog filters match brand plus name without rewriting the returned prope
 
 test('catalog counts and serialized proof order keep their completion failure precedence',async()=>{
  const reversed={...request,expected:{identityDigest:expected.identityDigest,salt:expected.salt}};
- for(const [q,candidateCount,status,phase,reads] of [[request,1,'complete','completed',2],[request,0,'site-changed','property',2],[request,1.5,'site-changed','property-projection',1],[reversed,1,'identity-mismatch','initial-account',2],[reversed,0,'site-changed','property',2]] as const){
+ for(const [q,candidateCount,status,phase,reads] of [[request,1,'complete','completed',2],[request,0,'site-changed','property-projection',1],[request,1.5,'site-changed','property-projection',1],[reversed,1,'identity-mismatch','initial-account',2],[reversed,0,'site-changed','property-projection',1]] as const){
   const f=fixture({candidateCount}),answer=await performIhgPriceSearch(q,f.api,new AbortController().signal);
   assert.equal(answer.result.status,status);assert.equal(answer.result.phase,phase);assert.equal(accountReads(f),reads);assert.equal(ihgPriceResultMatchesRequest(answer.result,q),true);
   assert.equal(JSON.stringify(answer.result.proof),JSON.stringify(q.expected));assert.equal(answer.cleanupComplete,true);
+ }
+});
+
+type MultiOutcome=(property:IhgPropertyProjection,index:number,batch:number)=>IhgOffersPageResult;
+function multiFixture(count:number,outcome?:MultiOutcome,batchFailure?:(batch:number)=>IhgOffersBatchPageResult|null){
+ const q:IhgPriceRequest={...request};
+ const properties=Array.from({length:count},(_,index):IhgPropertyProjection=>{const code=`H${String(index).padStart(4,'0')}`,url=new URL(roomUrl);url.searchParams.set('qSlH',code);return {...property,code,name:`Hotel ${index}`,distanceKm:index/10,roomLink:url.href};});
+ const hotels=properties.map(projected=>({...hotel,...projected,rewards:fallbackIhgPriceRewards(q)}));
+ const f=fixture({candidateCount:count}),execute=f.api.scripting.executeScript;let batch=0;
+ f.api.scripting.executeScript=async(options:any)=>{
+  const rows=await execute(options);
+  if(options.func===ihgCatalogPage)rows[0].result={status:'ready',phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,properties,coverage:{catalogHotels:count,matchingHotels:count,withinDistanceHotels:count,distanceUnknownHotels:0,selectedHotels:count,truncated:false,maxDistanceKm:25,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius'}};
+  if(options.func===ihgOffersPage){const selected=options.args[4] as IhgPropertyProjection[],failure=batchFailure?.(batch)??null;rows[0].result=failure??{status:'ready',phase:'offers-projection',outcomes:selected.map((projected:IhgPropertyProjection)=>{const index=properties.findIndex(item=>item.code===projected.code),result=outcome?.(projected,index,batch)??{status:'ready',phase:'offers-projection',hotel:hotels[index],rewardSummary:hotels[index]!.rewards.summary};return {code:projected.code,result};})};batch++;}
+  return rows;
+ };
+ return {f,q,properties,hotels,batches:()=>f.scripts.filter(call=>call.func===ihgOffersPage).map(call=>(call.args[4] as IhgPropertyProjection[]).map(item=>item.code))};
+}
+
+test('27 selected properties use proven singleton offers requests in deterministic catalog order',async()=>{
+ const m=multiFixture(27),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+ assert.equal(answer.result.status,'complete');assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.map(row=>row.code));
+ assert.deepEqual(m.batches().map(rows=>rows.length),Array(27).fill(1));assert.deepEqual(m.batches().flat(),m.properties.map(row=>row.code));
+ assert.deepEqual(answer.result.scanCoverage,{catalogHotels:27,matchingHotels:27,withinDistanceHotels:27,distanceUnknownHotels:0,selectedHotels:27,truncated:false,maxDistanceKm:25,basis:'provider-straight-line-from-resolved-destination',extent:'requested-radius',scannedHotels:27,pricedHotels:27,failedHotels:0,scanUnattemptedHotels:0,stopReason:'completed',failures:[]});
+ assert.equal(accountReads(m.f),2,'one initial and one final account proof');assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+});
+
+test('zero in-boundary properties and all-attempted no-price properties remain distinct covered empty outcomes',async()=>{
+ const empty=multiFixture(0),noBoundary=await performIhgPriceSearch(empty.q,empty.f.api,new AbortController().signal);
+ assert.equal(noBoundary.result.status,'complete');assert.equal(noBoundary.result.phase,'completed');assert.deepEqual(noBoundary.result.hotels,[]);assert.equal(noBoundary.result.scanCoverage?.selectedHotels,0);assert.equal(noBoundary.result.scanCoverage?.scannedHotels,0);assert.equal(noBoundary.result.scanCoverage?.stopReason,'completed');assert.deepEqual(empty.batches(),[]);assert.equal(ihgPriceResultMatchesRequest(noBoundary.result,empty.q),true);
+ const unavailable=multiFixture(2,()=>({status:'unavailable',phase:'offers-definitions',hotel:null,rewardSummary:null})),noPrices=await performIhgPriceSearch(unavailable.q,unavailable.f.api,new AbortController().signal);
+ assert.equal(noPrices.result.status,'partial');assert.equal(noPrices.result.phase,'completed');assert.deepEqual(noPrices.result.hotels,[]);assert.equal(noPrices.result.scanCoverage?.selectedHotels,2);assert.equal(noPrices.result.scanCoverage?.scannedHotels,2);assert.equal(noPrices.result.scanCoverage?.failedHotels,2);assert.equal(noPrices.result.scanCoverage?.stopReason,'completed');assert.deepEqual(noPrices.result.scanCoverage?.failures,[{reason:'pricing-unavailable',count:2}]);assert.equal(ihgPriceResultMatchesRequest(noPrices.result,unavailable.q),true);
+});
+
+test('the sequential scan reserves time for final account proof and reports the untouched tail',async()=>{
+ const originalNow=Date.now;let now=1;Date.now=()=>now;
+ try{
+  const m=multiFixture(27),execute=m.f.api.scripting.executeScript;
+  m.f.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);if(options.func===ihgOffersPage)now+=100000;return rows;};
+  const answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+  assert.equal(answer.result.status,'partial');assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.slice(0,2).map(row=>row.code));assert.deepEqual(m.batches().map(rows=>rows.length),[1,1]);
+  assert.equal(answer.result.scanCoverage?.scannedHotels,2);assert.equal(answer.result.scanCoverage?.pricedHotels,2);assert.equal(answer.result.scanCoverage?.failedHotels,0);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,25);assert.equal(answer.result.scanCoverage?.stopReason,'time-budget');assert.deepEqual(answer.result.scanCoverage?.failures,[]);
+  assert.equal(accountReads(m.f),2,'the reserved window preserves the final proof');assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+ }finally{Date.now=originalNow;}
+});
+
+test('a dispatched singleton offers timeout is attempted while only the untouched tail is unattempted',async()=>{
+ const originalNow=Date.now;let now=1;Date.now=()=>now;
+ try{
+  const m=multiFixture(3),execute=m.f.api.scripting.executeScript,get=m.f.api.tabs.get;
+  m.f.api.tabs.get=async(id:number)=>{const row=await get(id);if(m.f.scripts.some(call=>call.func===ihgCatalogPage))now=190000;return row;};
+  m.f.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);if(options.func===ihgOffersPage)return await new Promise(()=>{});return rows;};
+  const answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+  assert.equal(answer.result.status,'partial');assert.equal(answer.result.phase,'completed');assert.deepEqual(m.batches().map(rows=>rows.length),[1]);
+  assert.equal(answer.result.scanCoverage?.scannedHotels,1);assert.equal(answer.result.scanCoverage?.pricedHotels,0);assert.equal(answer.result.scanCoverage?.failedHotels,1);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,2);assert.equal(answer.result.scanCoverage?.stopReason,'time-budget');assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'timeout',count:1}]);
+  assert.equal(accountReads(m.f),2,'the timed-out request still receives the final proof');assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+ }finally{Date.now=originalNow;}
+});
+
+test('an oversized aggregate keeps a deterministic verified prefix and discloses result-budget omissions',async()=>{
+ const large=(projected:IhgPropertyProjection):IhgPricedHotel=>({...hotel,...projected,quotes:Array.from({length:20},(_,index)=>({...hotel.quotes[0]!,rateCode:`R${index}`,description:'!'.repeat(4096),cancellation:'!'.repeat(4096)}))});
+ const m=multiFixture(27,projected=>({status:'ready',phase:'offers-projection',hotel:large(projected),rewardSummary:hotel.rewards.summary})),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+ const kept=answer.result.hotels.length,dropped=27-kept;
+ assert.equal(answer.result.status,'complete');assert.ok(kept>0&&kept<27);assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.slice(0,kept).map(row=>row.code));assert.equal(m.batches().length,27);
+ assert.equal(answer.result.scanCoverage?.scannedHotels,27);assert.equal(answer.result.scanCoverage?.pricedHotels,kept);assert.equal(answer.result.scanCoverage?.failedHotels,dropped);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,0);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'result-budget',count:dropped}]);
+ assert.ok(new TextEncoder().encode(JSON.stringify(answer.result)).byteLength<=ihgPriceResponseLimit);assert.equal(accountReads(m.f),2);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+});
+
+test('the 120-property result-budget search uses logarithmic whole-result measurements',()=>{
+ let builds=0,measures=0;
+ const fitted=fitIhgResultPrefix(120,kept=>{builds++;return {kept,payload:Array.from({length:kept},(_,index)=>'x'.repeat(999)+index)};},50000,value=>{measures++;return new TextEncoder().encode(JSON.stringify(value)).byteLength;});
+ assert.equal(fitted.kept,49);assert.ok(builds<=9,`expected at most 9 aggregate builds, saw ${builds}`);assert.equal(measures,builds);
+});
+
+test('property-local unavailable, network and parse failures do not suppress later selected hotels',async()=>{
+ const m=multiFixture(27,(projected,index)=>index===2?{status:'unavailable',phase:'offers-correlation',hotel:null,rewardSummary:null}:index===5?{status:'network-error',phase:'offers-fetch',hotel:null,rewardSummary:null}:index===21?{status:'ready',phase:'offers-projection',hotel:{...hotel,...projected,code:'WRONG'},rewardSummary:hotel.rewards.summary}:{status:'ready',phase:'offers-projection',hotel:{...hotel,...projected},rewardSummary:hotel.rewards.summary});
+ const answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+ assert.equal(answer.result.status,'complete');assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.filter((_,index)=>![2,5,21].includes(index)).map(row=>row.code));
+ assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'pricing-unavailable',count:1},{reason:'network-error',count:1},{reason:'site-changed',count:1}]);
+ assert.equal(answer.result.scanCoverage?.scannedHotels,27);assert.equal(answer.result.scanCoverage?.pricedHotels,24);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,0);assert.deepEqual(m.batches().map(rows=>rows.length),Array(27).fill(1));
+ assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+});
+
+test('a terminal first-request 429 stops later requests and reports unattempted selected hotels',async()=>{
+ const m=multiFixture(27,undefined,batch=>batch===0?{status:'rate-limited',phase:'offers-response-4xx',outcomes:[]}:null),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+ assert.equal(answer.result.status,'rate-limited');assert.equal(answer.result.phase,'offers-response-4xx');assert.deepEqual(answer.result.hotels,[]);assert.deepEqual(m.batches().map(rows=>rows.length),[1]);
+ assert.equal(answer.result.scanCoverage?.scannedHotels,1);assert.equal(answer.result.scanCoverage?.failedHotels,1);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,26);assert.equal(answer.result.scanCoverage?.stopReason,'rate-limited');assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'rate-limited',count:1}]);
+ assert.equal(accountReads(m.f),2,'terminal provider response still receives the one final proof');assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+});
+
+test('a later 403 or 429 stops requests but preserves the verified prefix as partial',async()=>{
+ for(const status of ['access-denied','rate-limited'] as const){
+  const m=multiFixture(27,undefined,batch=>batch===2?{status,phase:'offers-response-4xx',outcomes:[]}:null),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+  assert.equal(answer.result.status,'partial',status);assert.equal(answer.result.phase,'completed',status);assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.slice(0,2).map(row=>row.code),status);assert.equal(m.batches().length,3,status);
+  assert.equal(answer.result.scanCoverage?.scannedHotels,3,status);assert.equal(answer.result.scanCoverage?.pricedHotels,2,status);assert.equal(answer.result.scanCoverage?.failedHotels,1,status);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,24,status);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:status,count:1}],status);
+  assert.equal(accountReads(m.f),2,status);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true,status);
+ }
+});
+
+test('final-account aggregate inspection cannot overrun its reserved deadline',async()=>{
+ const originalNow=Date.now;let now=1;Date.now=()=>now;
+ try{
+  const m=multiFixture(1),execute=m.f.api.scripting.executeScript;let priced=false;
+  m.f.api.scripting.executeScript=async(options:any)=>{
+   if(priced&&options.func===ihgAccountDocument)return await new Promise(()=>{});
+   const rows=await execute(options);
+   if(options.func===ihgOffersPage){priced=true;now=240000;}
+   return rows;
+  };
+  const started=performance.now(),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal),elapsed=performance.now()-started;
+  assert.equal(answer.result.status,'timeout');assert.equal(answer.result.phase,'final-account');assert.deepEqual(answer.result.hotels,[]);assert.ok(elapsed<1000,`final proof took ${elapsed}ms`);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+ }finally{Date.now=originalNow;}
+});
+
+test('a generic provider 4xx on a singleton request stops without repeating an invalid contract',async()=>{
+ const m=multiFixture(27,undefined,batch=>batch===0?{status:'site-changed',phase:'offers-response-4xx',outcomes:[]}:null),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+ assert.equal(answer.result.status,'site-changed');assert.equal(answer.result.phase,'offers-response-4xx');assert.deepEqual(answer.result.hotels,[]);assert.deepEqual(m.batches().map(rows=>rows.length),[1]);
+ assert.equal(answer.result.scanCoverage?.scannedHotels,1);assert.equal(answer.result.scanCoverage?.failedHotels,1);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,26);assert.equal(answer.result.scanCoverage?.stopReason,'site-changed');assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'site-changed',count:1}]);
+ assert.equal(accountReads(m.f),2);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+});
+
+test('a later generic singleton 4xx is property-local after a proven success',async()=>{
+ const m=multiFixture(27,undefined,batch=>batch===1?{status:'site-changed',phase:'offers-response-4xx',outcomes:[]}:null),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
+ assert.equal(answer.result.status,'complete');assert.equal(answer.result.phase,'completed');assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.filter((_,index)=>index!==1).map(row=>row.code));assert.equal(m.batches().length,27);
+ assert.equal(answer.result.scanCoverage?.scannedHotels,27);assert.equal(answer.result.scanCoverage?.pricedHotels,26);assert.equal(answer.result.scanCoverage?.failedHotels,1);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,0);assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'site-changed',count:1}]);
+ assert.equal(accountReads(m.f),2);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+});
+
+test('offers document continuity failure stops later batches and final-account failure overrides captured prices',async()=>{
+ {
+  const m=multiFixture(27),execute=m.f.api.scripting.executeScript;let changed=false;m.f.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);if(options.func===ihgOffersPage&&!changed){changed=true;rows[0].documentId='other-document';}return rows;};
+  const answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);assert.equal(answer.result.status,'site-changed');assert.equal(answer.result.phase,'offers-response-document');assert.deepEqual(m.batches().map(rows=>rows.length),[1]);assert.equal(answer.result.scanCoverage?.scannedHotels,1);assert.equal(answer.result.scanCoverage?.scanUnattemptedHotels,26);assert.equal(answer.result.scanCoverage?.stopReason,'site-changed');assert.deepEqual(answer.result.scanCoverage?.failures,[{reason:'site-changed',count:1}]);assert.equal(accountReads(m.f),2);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
+ }
+ {
+  const m=multiFixture(27),execute=m.f.api.scripting.executeScript;let captured=false;m.f.api.scripting.executeScript=async(options:any)=>{const rows=await execute(options);if(options.func===ihgOffersPage)captured=true;if(captured&&options.func===ihgAccountPage&&options.args[1]==='inspect')rows[0].result={state:'signed-out',stage:'ihg-sdk-unauthorized'};return rows;};
+  const answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);assert.equal(answer.result.status,'signed-out');assert.equal(answer.result.phase,'final-account');assert.deepEqual(answer.result.hotels,[]);assert.equal(answer.result.scanCoverage,null);assert.equal(m.batches().length,27);assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
  }
 });

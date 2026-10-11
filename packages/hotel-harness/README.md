@@ -41,9 +41,14 @@ atomic writes shared with the credential worker; IHG/Marriott `state.ts` adapter
 and `browser-connection.ts` supply paths and harness errors. See [saved state](../../docs/device-local-state.md#hotel-state-contract).
 
 Normalizers return `HotelPriceEvidence`: required offers, per-hotel and aggregate
-payment coverage, and scan coverage. IHG projects native prices directly into
-canonical offers; one room-selection accumulator preserves rate preferences and
-mixed-payment failures, while native reward arithmetic is checked before publication.
+payment coverage, and scan coverage. IHG projects every successfully priced native
+hotel directly into canonical offers; one room-selection accumulator per hotel
+preserves rate preferences and mixed-payment failures, while native reward
+arithmetic is checked before publication. Its coverage keeps catalog, name/brand
+matching, within-boundary, distance-unknown, selected, attempted, priced,
+no-verified-price, failed and unattempted counts. A provider response with no
+verified price is not described as an execution failure. Unknown-distance hotels
+are not treated as within the boundary.
 Public results have one version-7 harness
 shape, mandatory verified account context and required provenance. There is no
 room-result renderer or anonymous-to-public version conversion. The extension wire
@@ -145,6 +150,17 @@ attempt requires verified resolution or explicit reauthorization.
   satisfy a hard final-total budget. List/nightly amounts are not stay totals.
 - Preserve actual cancellation text/deadlines; rate names do not establish
   refundability. Ranking covers the scanned and priced set, not the entire market.
+- IHG, Hilton and Marriott default to a 48.28032 km (30 provider miles) straight-line
+  boundary from the resolved destination and select every provider-observed
+  matching in-boundary property. None has a property-count selection ceiling.
+  IHG's 120-row and Hilton's 150-row provider catalog caps are disclosed only as
+  provider truncation. Coverage distinguishes an
+  explicit requested-radius catalog from an opaque provider-defined extent; the
+  latter is distance-postfiltered but cannot establish spatial completeness.
+  `--scan-limit` is rejected for every provider and comparisons. Marriott validates
+  its provider distance sort, contiguous pagination and terminal result count;
+  properties without a validated distance are excluded and counted. A comparison
+  applies the boundary independently to each provider's own distance evidence.
 
 ## Validation
 

@@ -133,12 +133,12 @@ export function marriottPublicPriceUrlsEquivalent(expected: unknown, current: un
         if (typeof value !== 'string' || value.length === 0 || value.length > 8192 || /[\x00-\x20\x7f]/.test(value))
             return null;
         const fragment = value.indexOf('#');
-        if (fragment !== -1 && value.slice(fragment) !== '#/0/')
+        if (fragment !== -1 && !/^#\/\d+\/$/.test(value.slice(fragment)))
             return null;
         try {
             decodeURIComponent(value);
             const url = new URL(value);
-            if (url.origin !== 'https://www.marriott.com' || url.pathname !== '/search/findHotels.mi' || url.username || url.password || url.hash !== (fragment === -1 ? '' : '#/0/'))
+            if (url.origin !== 'https://www.marriott.com' || url.pathname !== '/search/findHotels.mi' || url.username || url.password || url.hash !== (fragment === -1 ? '' : value.slice(fragment)))
                 return null;
             const query = new Map<string, string[]>();
             let entries = 0;

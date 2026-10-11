@@ -125,6 +125,14 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
         });
         ws.on('message', raw => {
+            const frameBytes = Array.isArray(raw) ? raw.reduce((n, b) => n + b.length, 0) : raw.byteLength;
+            // Reject oversized pre-authentication input before parsing it. The
+            // WebSocket parser's larger hard cap exists only so an authenticated
+            // IHG aggregate result can reach the operation-specific check below.
+            if (!authenticated && frameBytes > hotelFrameLimit) {
+                ws.terminate();
+                return;
+            }
             let value: unknown;
             try {
                 value = JSON.parse(raw.toString());
@@ -133,9 +141,18 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                 ws.terminate();
                 return;
             }
-            // Preserve the old transport ceiling for every unrelated frame/kind.
-            const frameBytes = Array.isArray(raw) ? raw.reduce((n, b) => n + b.length, 0) : raw.byteLength;
-            if (frameBytes > hotelFrameLimit) {
+            const active = slot?.kind === 'operation' ? slot.value : undefined;
+            // The larger parser ceiling is not a general transport allowance. Only the
+            // final result envelope for the matching authenticated IHG price operation
+            // may exceed the ordinary ceiling; hello, probes, progress, pings and every
+            // Hilton/Marriott/account/recovery frame retain the old bound.
+            const largeIhgResult = authenticated && browser === ws && active?.kind === 'ihg-prices' &&
+                value && typeof value === 'object' && !Array.isArray(value) &&
+                exactKeys(value as Record<string, unknown>, ['type', 'id', 'source', 'profile', 'result', 'cleanupComplete']) &&
+                (value as { type?: unknown }).type === 'hotel-result' && (value as { id?: unknown }).id === active.id &&
+                (value as { source?: unknown }).source === active.scope.source && (value as { profile?: unknown }).profile === active.scope.profile &&
+                typeof (value as { cleanupComplete?: unknown }).cleanupComplete === 'boolean';
+            if (frameBytes > (largeIhgResult ? active.frameLimit : hotelFrameLimit)) {
                 if (browser === ws)
                     fail('invalid-response');
                 ws.terminate();
@@ -181,7 +198,7 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
             }
             if (browser !== ws)
                 return;
-            if (slot?.kind === 'operation' && frameBytes > slot.value.frameLimit) {
+            if (active && frameBytes > active.frameLimit) {
                 fail('invalid-response');
                 ws.terminate();
                 return;

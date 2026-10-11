@@ -98,7 +98,7 @@ export function hiltonNativePaymentCoverage(query: HotelQuery, result: HiltonNat
 }
 export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false): HotelPriceEvidence {
     const hotels: HotelOption[] = raw.hotels.map(h => {
-        const hotel: HotelOption = { code: h.code, name: h.name, brand: h.brand, address: h.address, currency: query.currency, availability: h.prices.quotes.length ? 'OPEN' : 'UNVERIFIED', priceBasis: 'unverified', offers: [], paymentCoverage: hiltonNativePaymentCoverage(query, h.prices),
+        const hotel: HotelOption = { code: h.code, name: h.name, brand: h.brand, address: h.address, ...(h.distanceKm === null ? {} : { distanceKm: h.distanceKm }), currency: query.currency, availability: h.prices.quotes.length ? 'OPEN' : 'UNVERIFIED', priceBasis: 'unverified', offers: [], paymentCoverage: hiltonNativePaymentCoverage(query, h.prices),
             roomLink: hiltonBookingURL(h.code, raw.query), scanned: true, roomsCapturedAt: new Date(raw.observedAt).toISOString(), roomsCached: cached,
             roomsCoverage: 'One quoted native room selection per attempted rate strategy (one room: up to three fit room types tried in provider order; several rooms: the first fit type per room); returned selections cover the requested rooms and nights. Other room types, rates, mixed-payment room allocations and splits were not exhaustively checked.' };
         hotel.offers = normalizeHiltonNativeOffers(query, hotel, h.prices, criteria);
@@ -107,11 +107,25 @@ export function hiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria
         return hotel;
     });
     const priced = hotels.filter(h => h.offers?.length).length;
+    const resultBudgetFailures = raw.resultBudgetFailures?.length ?? 0;
+    const returnedFailures = hotels.filter(h => h.roomsError).length;
+    const failed = returnedFailures + resultBudgetFailures;
+    const noVerifiedPrice = hotels.length - priced - returnedFailures;
+    const attempted = hotels.length + resultBudgetFailures;
+    const unattempted = raw.plannedHotels - attempted;
+    const paymentCoverage = aggregatePaymentCoverage(query, hotels);
+    if (resultBudgetFailures)
+        for (const payment of query.payments)
+            paymentCoverage[payment].detail = `Partial coverage: ${resultBudgetFailures} attempted hotel result${resultBudgetFailures === 1 ? ' was' : 's were'} omitted because the aggregate result budget was reached. ${paymentCoverage[payment].detail ?? ''}`.trim();
+    if (unattempted)
+        for (const payment of query.payments)
+            paymentCoverage[payment].detail = `Partial coverage: ${unattempted} distance-selected hotel${unattempted === 1 ? ' was' : 's were'} not attempted because the scan stopped for ${raw.stopReason}. ${paymentCoverage[payment].detail ?? ''}`.trim();
     return { query, resolvedDestination: raw.resolvedDestination ?? undefined, capturedAt: new Date(raw.observedAt).toISOString(), hotels, cached,
-        coverage: `Bounded Hilton catalog: ${raw.catalogCount} returned; ${raw.plannedHotels} planned and ${hotels.length} scanned; ${priced} priced. ${raw.status === 'partial' ? 'Some planned pricing did not complete. ' : ''}Catalog and room choices are not exhaustive. Prices may change before booking.`,
-        paymentCoverage: aggregatePaymentCoverage(query, hotels),
-        scan: { candidateHotels: raw.catalogCount, scannedHotels: hotels.length, pricedHotels: priced, eligibleHotels: hotels.filter(h => h.offers?.some(o => o.eligibility === 'eligible')).length,
-            scanLimit: raw.plannedHotels, truncated: raw.catalogCount > hotels.length, ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking',
+        coverage: `Hilton catalog ${raw.catalogCount}; ${raw.matchingHotels} matched name/brand; ${raw.plannedHotels} within ${raw.maxDistanceKm} km; ${raw.distanceUnknownHotels} excluded because distance was unknown; ${attempted} attempted; ${priced} priced; ${noVerifiedPrice} returned no verified price; ${failed} failed; ${unattempted} unattempted; scan stopped for ${raw.stopReason}. Every observed matching property inside the boundary was selected. Provider straight-line distances were postfiltered from Hilton's provider-defined destination extent. The provider's 150-row catalog cap${raw.catalogTruncated ? ' was reached, so additional hotels may be omitted' : ' was not reached'}. Room choices are not exhaustive. Prices may change before booking.`,
+        paymentCoverage,
+        scan: { candidateHotels: raw.catalogCount, scannedHotels: attempted, pricedHotels: priced, eligibleHotels: hotels.filter(h => h.offers?.some(o => o.eligibility === 'eligible')).length,
+            truncated: true, ranking: query.payments.includes('cash') ? 'cash total within priced set' : query.payments.length === 1 && query.payments[0] === 'points' ? 'points within one loyalty program' : 'native payment alternatives; no price ranking',
+            catalogHotels: raw.catalogCount, matchingHotels: raw.matchingHotels, withinDistanceHotels: raw.plannedHotels, distanceUnknownHotels: raw.distanceUnknownHotels, selectedHotels: raw.plannedHotels, attemptedHotels: attempted, noVerifiedPriceHotels: noVerifiedPrice, failedHotels: failed, unattemptedHotels: unattempted, stopReason: raw.stopReason, maxDistanceKm: raw.maxDistanceKm, distanceBasis: raw.distanceBasis, distanceScope: 'hilton-only', distanceCatalogExtent: 'provider-defined',
             budgetUnverifiedOffers: hotels.reduce((sum, h) => sum + (h.offers ?? []).filter(o => o.eligibility === 'budget-unverified').length, 0) } };
 }
 export function validateHiltonEvidence(evidence: HotelPriceEvidence, query: HotelQuery): void {

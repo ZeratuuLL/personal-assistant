@@ -4,9 +4,9 @@ import { HotelFlowError, hotelBounded, hotelPause, type HotelBrowserApi } from '
 import { hiltonDocument } from './account-page.js';
 import { hotelAccountProof } from '../../proof.js';
 import { hiltonCatalogPage, type HiltonCatalog, type HiltonCatalogFailureReason, type HiltonCatalogProgress, type HiltonCatalogContinuityReason, type HiltonCatalogLanding, hiltonNativePrices } from './search-page.js';
-import { validHiltonNativePriceResult, validHiltonPriceRequest, priceResultMatchesRequest, nativeRequestBound, type HiltonPriceRequest, type HiltonPriceResult } from './protocol.js';
+import { validHiltonNativePriceResult, validHiltonPriceRequest, priceResultMatchesRequest, priceResponseLimit, type HiltonPriceRequest, type HiltonPriceResult } from './protocol.js';
 export function emptyPriceResult(req: HiltonPriceRequest, status: HiltonPriceResult['status'], phase: HiltonPriceResult['phase'] = 'initialization'): HiltonPriceResult {
-    return { kind: 'hotel-prices-v1', status, phase, proof: req.expected, query: req.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], catalogCount: 0, plannedHotels: 0, requestCount: 0, bounded: true, nativeFailure: null, accountStage: null, catalogProgress: null, catalogFailure: null };
+    return { kind: 'hotel-prices-v1', status, phase, proof: req.expected, query: req.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], catalogCount: 0, matchingHotels: 0, distanceUnknownHotels: 0, plannedHotels: 0, catalogTruncated: false, maxDistanceKm: req.maxDistanceKm, distanceBasis: 'provider-straight-line-from-resolved-destination', stopReason: 'completed', requestCount: 0, bounded: true, nativeFailure: null, accountStage: null, catalogProgress: null, catalogFailure: null };
 }
 export function hiltonBookingURL(code: string, q: HiltonPriceRequest['query']): string {
     const url = new URL('https://www.hilton.com/en/book/reservation/rooms/');
@@ -246,13 +246,17 @@ export async function performHiltonPriceSearch(req: HiltonPriceRequest, api: Hot
                 result.resolvedDestination = catalog.resolvedDestination;
         }
         else {
-            result = { ...emptyPriceResult(req, 'complete', 'completed'), resolvedDestination: catalog.resolvedDestination, catalogCount: catalog.hotels.length };
+            result = { ...emptyPriceResult(req, 'complete', 'completed'), resolvedDestination: catalog.resolvedDestination, catalogCount: catalog.hotels.length, catalogTruncated: catalog.truncated };
             const candidates = catalog.hotels.filter(h => (!req.name || h.name.toLowerCase().includes(req.name.toLowerCase())) && (!req.brand || h.brand.toLowerCase().includes(req.brand.toLowerCase())));
-            const selected = candidates.slice(0, Math.min(req.scanLimit, 10, Math.floor(120 / nativeRequestBound(req.query))));
+            const selected = candidates.filter(h => h.distanceKm !== null && h.distanceKm <= req.maxDistanceKm).sort((a, b) => a.distanceKm! - b.distanceKm! || a.code.localeCompare(b.code));
+            result.matchingHotels = candidates.length;
+            result.distanceUnknownHotels = candidates.filter(h => h.distanceKm === null).length;
             result.plannedHotels = selected.length;
-            for (const hotel of selected) {
+            for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
+                const hotel = selected[hotelIndex]!;
                 if (within() < 45000) {
                     result.status = 'partial';
+                    result.stopReason = 'time-budget';
                     break;
                 }
                 phase = 'booking';
@@ -272,12 +276,25 @@ export async function performHiltonPriceSearch(req: HiltonPriceRequest, api: Hot
                     result.nativeFailure = { status: prices.status, phase: prices.phase, ...prices.reason ? { reason: prices.reason } : {} };
                     break;
                 }
-                result.hotels.push({ ...hotel, prices });
+                const priced = { ...hotel, prices };
+                if (new TextEncoder().encode(JSON.stringify({ ...result, hotels: [...result.hotels, priced] })).byteLength > priceResponseLimit - 8192) {
+                    (result.resultBudgetFailures ??= []).push({ code: hotel.code, requestCount: prices.requestCount });
+                    result.requestCount += prices.requestCount;
+                    result.status = 'partial';
+                    result.stopReason = result.hotels.length + result.resultBudgetFailures.length === result.plannedHotels ? 'completed' : 'result-budget';
+                    break;
+                }
+                result.hotels.push(priced);
                 result.requestCount += prices.requestCount;
                 if (!['complete', 'unavailable'].includes(prices.status))
                     result.status = 'partial';
-                if (prices.status === 'timeout' || prices.coverage.some(c => c.reason !== undefined))
+                if (prices.status === 'timeout' || prices.coverage.some(c => c.reason !== undefined)) {
+                    if (hotelIndex + 1 < selected.length) {
+                        result.status = 'partial';
+                        result.stopReason = 'provider-failure';
+                    }
                     break;
+                }
             }
             if (['complete', 'partial'].includes(result.status)) {
                 phase = 'final-account';

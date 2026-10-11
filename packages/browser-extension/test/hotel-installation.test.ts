@@ -47,7 +47,7 @@ test('bundled worker preserves exact v19 hello; installation and IHG probes do n
  vm.runInContext(bundle.outputFiles[0]!.text,context);
  const settle=async()=>{for(let i=0;i<8;i++)await new Promise(resolve=>setImmediate(resolve));};
  await settle();const socket=sockets[0]!;socket.onopen!();
- assert.deepEqual(sent.shift(),{type:'hello',token:'a'.repeat(64),version:hotelProtocolVersion,capabilities:[...hotelCapabilities]});assert.equal(hotelProtocolVersion,19);
+ assert.deepEqual(sent.shift(),{type:'hello',token:'a'.repeat(64),version:hotelProtocolVersion,capabilities:[...hotelCapabilities]});assert.equal(hotelProtocolVersion,21);
  const receive=(value:unknown)=>socket.onmessage!({data:JSON.stringify(value)});
  receive({type:'ready'});await settle();assert.equal(storageReads,0);assert.equal(providerCalls,0);
  for(const value of [{type:'hotel-installation',id:'bad'},{type:'hotel-installation',id:'a'.repeat(32),extra:true},{type:'hotel-ihg-account-version',id:'b'.repeat(31)}])receive(value);
