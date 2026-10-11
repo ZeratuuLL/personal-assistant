@@ -79,7 +79,7 @@ async function main(): Promise<void> {
   }
   if(command==='browser activate'){
     const url=await activateHotelBrowser(source,values.profile,sessions);
-    console.log(`Opened the Hotels self-update page: ${url}\nThe page activates only that installed disk version and closes only its own tab when already current. The next hotel command verifies the extension handshake.`);return;
+    console.log(`Opened the Hotels self-update page: ${url}\nThe page activates only that installed disk version. Each validated activation restarts the worker, even when the semantic version is unchanged, and Chrome tears down only the update tab. The next hotel command verifies the extension handshake.`);return;
   }
   if(command==='browser open'){
     const url=await openHotelBrowser(source,values.profile,sessions);

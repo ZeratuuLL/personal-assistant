@@ -17,10 +17,9 @@
   if (text.length > 32768 || JSON.parse(text).version !== target) return;
   const tab = await chrome.tabs.getCurrent();
   if (!Number.isInteger(tab?.id)) return;
-  if (chrome.runtime.getManifest().version === target) {
-    await chrome.tabs.remove(tab.id);
-    return;
-  }
+  // The semantic version does not identify the running bytes: setup can replace
+  // extension code without changing it. Every explicitly requested activation
+  // therefore performs one reload after validating the target disk manifest.
   // Chrome tears down this page during reload; never retry from the page.
   chrome.runtime.reload();
 })().catch(() => {});

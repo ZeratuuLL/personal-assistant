@@ -111,8 +111,9 @@ reports whether extension code changed. Ordinary repeated commands need no Reloa
 The Flights and Hotels packages each include their own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
 installation's public extension ID and the version in its updated disk manifest.
-The page reloads only when the requested disk version matches and closes only its
-own tab; an already-current version closes the page without restarting the worker.
+The page reloads only when the requested disk version matches and Chrome tears down
+only its own tab. Each explicit activation restarts the worker because setup can
+replace code without changing the semantic version.
 Hotel setup prints the exact page and `hotel browser activate` opens it without
 accepting a caller-supplied URL. If the page cannot activate the update, reload the
 matching extension in `chrome://extensions`. The next connection verifies its

@@ -27,6 +27,8 @@ test('Hotels package inventories the bounded self-reload page',()=>{
  const script=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
  assert.match(script,/chrome\.runtime\.reload\(\)/);
  assert.match(script,/JSON\.parse\(text\)\.version !== target/);
+ assert.doesNotMatch(script,/getManifest\(\)\.version === target/);
+ assert.doesNotMatch(script,/chrome\.tabs\.remove/);
  assert.doesNotMatch(script,/token|config\.js/);
 });
 
