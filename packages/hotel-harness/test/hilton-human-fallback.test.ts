@@ -56,7 +56,7 @@ async function fixtureCase(entry:string,scenario:string,reason:string){
  let humanDone=false,helperAttempts=0,created=0,releaseBusy:()=>void=()=>{},busy:Promise<unknown>|undefined;
  const change=()=>write('account.json',{...binding,establishedAt:2});
  const price=(request:HiltonPriceRequest,complete:boolean):HiltonPriceResult=>{
-  const value:HiltonPriceResult={kind:'hotel-prices-v2',status:complete?'complete':'signed-out',phase:complete?'completed':'initial-account',proof:{...request.expected},query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:complete?'Synthetic City':null,hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined'},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
+  const value:HiltonPriceResult={kind:'hotel-prices-v2',status:complete?'complete':'signed-out',phase:complete?'completed':'initial-account',proof:{...request.expected},query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:complete?'Synthetic City':null,hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined',stopReason:'completed'},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
   assert.equal(priceResultMatchesRequest(value,request),true);return value;
  };
  const hostFactory:typeof createHotelHost=async received=>{

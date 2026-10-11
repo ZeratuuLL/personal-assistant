@@ -494,7 +494,7 @@ export async function ihgCatalogPage(pinnedHref: string, query: IhgPriceQuery, r
         // Exactly 120 rows may have hit the provider request's hard size cap. An
         // opaque context also has an unknowable provider-defined spatial extent.
         // Both remain truncated even when every observed matching row is selected.
-        const coverage: IhgCatalogCoverage = { hotels: hotelInfo.length, matching: matchingHotels, withinDistance: properties.length, distanceUnknown: distanceUnknownHotels, extent };
+        const coverage: IhgCatalogCoverage = { hotels: hotelInfo.length, matching: matchingHotels, withinDistance: properties.length, distanceUnknown: distanceUnknownHotels, extent, stopReason:'completed' };
         const results = closedUrl('/hotels/us/en/find-hotels/hotel-search', resolved, null);
         if (!results)
             return fail('site-changed');

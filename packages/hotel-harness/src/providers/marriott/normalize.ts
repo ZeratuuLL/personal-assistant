@@ -46,7 +46,7 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
     if (!marriottPublicPricesMatch(response, request) || response.status !== 'ready')
         throw new HotelError('UNEXPECTED_RESPONSE');
     const capturedAt = new Date(response.page!.observedAt).toISOString();
-    const native=response.page!.coverage,partial=native.attempts.attempted<native.catalog.withinDistance;
+    const native=response.page!.coverage,attempts=response.attempts,partial=attempts.attempted<native.catalog.withinDistance;
     const scope = (unit: HotelOffer['scope']['unit']) => ({ unit, occupancy: structuredClone(query.occupancy), checkIn: query.checkIn, checkOut: query.checkOut });
     const roomEnvelope = (room: { roomCode: string; room: string }, rate: { title: string } & ({ cancellation: string; deadline: string } | { cancellation: null; deadline: null }), sourceLink: string, at: string) => ({
         rateName: rate.title, rooms: [{ code: room.roomCode, name: room.room, quantity: 1 }], scope: scope('all_rooms_stay'),
@@ -90,9 +90,9 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
         return [{ code, name: property.name, address: '', brand: '', currency: 'USD', distanceKm:property.distanceKm, offers, paymentCoverage: hotelPayments, roomsCapturedAt: !roomRead && rewardRoom ? new Date(roomPoints!.room!.observedAt).toISOString() : roomAt, roomsCoverage: roomsCoverage + rewardCoverage, ...(property.reference?{roomLink:property.reference}:{}) }];
     });
     const payments:PaymentCoverage=hotels.length===1?structuredClone(hotels[0]!.paymentCoverage):aggregatePaymentCoverage(query,hotels);
-    if(wantsPoints&&!partial&&payments.points.status==='unverified')payments.points.detail=action==='search-public-prices-direct-v1'?`reward-room points attempted for ${native.attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s)`:`Room points not read: ${payments.points.detail??'unverified'}`;
-    if(partial)for(const payment of query.payments){const row=payments[payment];row.detail=`Partial coverage: ${native.attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s) received detailed attempts${row.detail?`; ${row.detail}`:''}`;}
-    const noVerifiedPriceHotels=Math.max(0,native.attempts.attempted-detailedVerified-native.attempts.failed);
+    if(wantsPoints&&!partial&&payments.points.status==='unverified')payments.points.detail=action==='search-public-prices-direct-v1'?`reward-room points attempted for ${attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s)`:`Room points not read: ${payments.points.detail??'unverified'}`;
+    if(partial)for(const payment of query.payments){const row=payments[payment];row.detail=`Partial coverage: ${attempts.attempted} of ${native.catalog.withinDistance} selected hotel(s) received detailed attempts${row.detail?`; ${row.detail}`:''}`;}
+    const noVerifiedPriceHotels=Math.max(0,attempts.attempted-detailedVerified-attempts.failed);
     const notes=[{code:'marriott-distance-order',detail:`Provider-reported straight-line distance from the resolved destination was validated in native Distance order across contiguous result pages. Requested dates and occupancy were reverified on every page.${response.page!.documentRead==='replacement'?' Search evidence came from one verified replacement results document; prior document evidence was discarded.':''}`},...(roomSummaries.length?[{code:'marriott-room-rates',detail:roomSummaries.join('; ')}]:[]),...(response.page!.failures.length?[{code:'marriott-card-failures',detail:response.page!.failures.map(f=>`${f.reason} ${f.count}`).join('; ')}]:[])];
-    return { query: structuredClone(query), criteria:retainedCriteria(criteria), capturedAt, hotels, cached: false, paymentCoverage: payments, notes, scan: distanceScanProjection('marriott',{catalog:{...native.catalog},attempts:{...native.attempts,noVerifiedPrice:noVerifiedPriceHotels},maxDistanceKm:native.maxDistanceKm,catalogPrices:{...native.catalogPrices}}) };
+    return { query: structuredClone(query), criteria:retainedCriteria(criteria), capturedAt, hotels, cached: false, paymentCoverage: payments, notes, scan: distanceScanProjection('marriott',{catalog:{...native.catalog},attempts:{...attempts,noVerifiedPrice:noVerifiedPriceHotels},maxDistanceKm:native.maxDistanceKm,catalogPrices:{...native.catalogPrices}}) };
 }

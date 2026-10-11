@@ -76,7 +76,7 @@ test('strict property identity rejects conflicting products and private controls
 });
 test('unparseable/ambiguous nightly labels are finite failures, and partial capture/limit coverage remain bounded',async()=>{
  for(const label of ['0USD / Night','401 402 USD / Night','401USD / Night before 50 fees','1,23USD / Night','401.5 USD / Night','EUR 401 / Night']){const f=fixture(card('JW Marriott Miami',label));try{const value=await f.run();assert.equal(value.status,'ready');assert.equal(value.properties[0]!.amount,null);}finally{f.close();}}
- const f=fixture(card()+card('citizenM Miami','195USD / Night')+card('Unknown ambiguous','401 402USD / Night'));try{const v=(await f.run(1));assert.equal(v.properties.length,0);assert.equal(v.coverage.attempts.stopReason,'completed');}finally{f.close();}
+ const f=fixture(card()+card('citizenM Miami','195USD / Night')+card('Unknown ambiguous','401 402USD / Night'));try{const v=(await f.run(1));assert.equal(v.properties.length,0);assert.equal(v.coverage.catalog.stopReason,'completed');}finally{f.close();}
 });
 test('URL and rendered header both must echo all requested dates and guests',async()=>{
  for(const [head,url] of [[header.replace('Nov 23','Nov 24'),href()],[header.replace('CHECK IN','ENTRADA'),href()],[header.replace('2 Guests','1 Guest'),href()],[header,href().replace('useRewardsPoints=false','useRewardsPoints=true')],[header,href().replace('t-end=11%2F26%2F2026','t-end=11%2F27%2F2026')],[header+header,href()]]){const f=fixture(card(),head,url);try{assert.equal((await f.run()).status,'query-unverified');assert.equal((await f.run()).properties.length,0);}finally{f.close();}}

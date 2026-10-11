@@ -7,7 +7,7 @@ import { hiltonCatalogPage, type HiltonCatalog, type HiltonCatalogFailureReason,
 import { validHiltonNativePriceResult, validHiltonPriceRequest, priceResultMatchesRequest, priceResponseLimit, type HiltonPriceRequest, type HiltonPriceResult } from './protocol.js';
 import { ScanLedger } from '../../distance-scan.js';
 export function emptyPriceResult(req: HiltonPriceRequest, status: HiltonPriceResult['status'], phase: HiltonPriceResult['phase'] = 'initialization'): HiltonPriceResult {
-    return { kind: 'hotel-prices-v2', status, phase, proof: req.expected, query: req.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], scan: { catalog: { hotels: 0, matching: 0, withinDistance: 0, distanceUnknown: 0, extent: 'provider-defined' }, attempts: { attempted: 0, noVerifiedPrice: 0, failed: 0, stopReason: 'completed' }, maxDistanceKm: req.maxDistanceKm }, requestCount: 0, bounded: true, nativeFailure: null, accountStage: null, catalogProgress: null, catalogFailure: null };
+    return { kind: 'hotel-prices-v2', status, phase, proof: req.expected, query: req.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], scan: { catalog: { hotels: 0, matching: 0, withinDistance: 0, distanceUnknown: 0, extent: 'provider-defined', stopReason: 'completed' }, attempts: { attempted: 0, noVerifiedPrice: 0, failed: 0, stopReason: 'completed' }, maxDistanceKm: req.maxDistanceKm }, requestCount: 0, bounded: true, nativeFailure: null, accountStage: null, catalogProgress: null, catalogFailure: null };
 }
 export function hiltonBookingURL(code: string, q: HiltonPriceRequest['query']): string {
     const url = new URL('https://www.hilton.com/en/book/reservation/rooms/');
@@ -250,7 +250,7 @@ export async function performHiltonPriceSearch(req: HiltonPriceRequest, api: Hot
             result = { ...emptyPriceResult(req, 'complete', 'completed'), resolvedDestination: catalog.resolvedDestination };
             const candidates = catalog.hotels.filter(h => (!req.name || h.name.toLowerCase().includes(req.name.toLowerCase())) && (!req.brand || h.brand.toLowerCase().includes(req.brand.toLowerCase())));
             const selected = candidates.filter(h => h.distanceKm !== null && h.distanceKm <= req.maxDistanceKm).sort((a, b) => a.distanceKm! - b.distanceKm! || a.code.localeCompare(b.code));
-            result.scan.catalog = { hotels: catalog.hotels.length, matching: candidates.length, withinDistance: selected.length, distanceUnknown: candidates.filter(h => h.distanceKm === null).length, extent: 'provider-defined' };
+            result.scan.catalog = { hotels: catalog.hotels.length, matching: candidates.length, withinDistance: selected.length, distanceUnknown: candidates.filter(h => h.distanceKm === null).length, extent: 'provider-defined', stopReason: 'completed' };
             const ledger = new ScanLedger();
             for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
                 const hotel = selected[hotelIndex]!;

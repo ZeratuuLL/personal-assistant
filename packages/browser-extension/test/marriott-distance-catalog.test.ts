@@ -45,16 +45,14 @@ test('strict provider distance/code evidence selects every observed in-boundary 
     const page = JSON.parse(JSON.stringify(fn(href, query, query.destination, 48.28032, null, null, 'snapshot', false)));
     assert.equal(validMarriottPublicPricePage(page), true);
     assert.deepEqual(page.properties.map((row: any) => [row.propertyCode, row.distanceKm, row.sourcePage]), [['TPARW', 12.5 * 1.609344, 1]]);
-    assert.equal(page.coverage.catalogHotels, 3);
-    assert.equal(page.coverage.matchingHotels, 3);
-    assert.equal(page.coverage.distanceUnknownHotels, 1);
-    assert.equal(page.coverage.selectedHotels, 1);
-    assert.equal(page.coverage.stopReason, 'completed');
+    assert.deepEqual(page.coverage.catalog, { hotels: 3, matching: 3, withinDistance: 1, distanceUnknown: 1, extent: 'provider-pagination', stopReason: 'completed' });
+    assert.deepEqual(page.coverage.catalogPrices, { priced: 1 });
+    assert.equal(Object.hasOwn(page.coverage, 'attempts'), false);
     assert.deepEqual(page.pagination, { from: 1, to: 3, total: 3, page: 1, terminal: true, firstDistanceKm: 12.5 * 1.609344, lastDistanceKm: 35 * 1.609344 });
     const empty = JSON.parse(JSON.stringify(fn(href, query, query.destination, 1, null, null, 'snapshot', false)));
     assert.equal(validMarriottPublicPricePage(empty), true);
     assert.equal(empty.status, 'ready');
-    assert.equal(empty.coverage.stopReason, 'completed');
+    assert.equal(empty.coverage.catalog.stopReason, 'completed');
     assert.deepEqual(empty.properties, []);
   } finally { w.close(); }
 });

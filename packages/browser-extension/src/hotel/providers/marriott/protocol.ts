@@ -1,5 +1,5 @@
 import { exactKeys } from '../../../protocol.js';
-import { distanceScanPolicies, validDistanceScanFacts } from '../../distance-scan.js';
+import { distanceScanPolicies, validAttemptCoverage, validCatalogCoverage, type AttemptCoverage } from '../../distance-scan.js';
 import { hotelFailures, type HotelBrowserFailure } from '../../protocol.js';
 import { validMarriottPriceUrlChange, type MarriottPriceUrlChange, validMarriottPublicQuery, type MarriottPublicQuery } from './query.js';
 import { validMarriottRoomName, validMarriottRoomRows } from './room-rates-page.js';
@@ -233,13 +233,14 @@ export interface MarriottPaginationProof {
     firstDistanceKm: number | null;
     lastDistanceKm: number | null;
 }
-export type MarriottCatalogStopReason = typeof distanceScanPolicies.marriott.stopReasons[number];
+export type MarriottCatalogStopReason = typeof distanceScanPolicies.marriott.catalogStopReasons[number];
+export type MarriottAttemptStopReason = typeof distanceScanPolicies.marriott.attemptStopReasons[number];
 export interface MarriottCatalogCoverage {
-    catalog:{hotels:number;matching:number;withinDistance:number;distanceUnknown:number;extent:'provider-pagination'};
-    attempts:{attempted:number;noVerifiedPrice:number;failed:number;stopReason:MarriottCatalogStopReason};
+    catalog:{hotels:number;matching:number;withinDistance:number;distanceUnknown:number;extent:'provider-pagination';stopReason:MarriottCatalogStopReason};
     catalogPrices:{priced:number};
     maxDistanceKm: number;
 }
+export type MarriottAttemptCoverage = Omit<AttemptCoverage,'stopReason'> & {stopReason:MarriottAttemptStopReason};
 export type MarriottDestinationProof = 'verified' | 'missing' | 'ambiguous' | 'mismatch' | 'unsafe';
 export const marriottDestinationReadiness = ['not-evaluated', 'absent', 'shape-mismatch', 'hidden', 'context-rejected', 'visible-empty', 'visible', 'ambiguous'] as const;
 export interface MarriottPriceReadiness {
@@ -384,6 +385,7 @@ export interface MarriottPublicPriceResult {
     page: MarriottPublicPricePage | null;
     diagnostic: MarriottPublicPriceDiagnostic | null;
     detailScope: { rates: boolean; roomPoints: boolean };
+    attempts: MarriottAttemptCoverage;
     details: MarriottPropertyDetail[];
 }
 export interface MarriottPropertyDetail {
@@ -416,7 +418,7 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
     const pagination = v.pagination as Record<string, unknown>, coverage = v.coverage as Record<string, unknown>;
     if (!exactKeys(pagination, ['from', 'to', 'total', 'page', 'terminal', 'firstDistanceKm', 'lastDistanceKm']) || ![pagination.from, pagination.to, pagination.total, pagination.page].every(Number.isSafeInteger) || Number(pagination.from) < 0 || Number(pagination.to) < Number(pagination.from) || Number(pagination.total) < Number(pagination.to) || Number(pagination.page) < 0 || typeof pagination.terminal !== 'boolean' || ![pagination.firstDistanceKm, pagination.lastDistanceKm].every(value => value === null || typeof value === 'number' && Number.isFinite(value) && value >= 0) || pagination.firstDistanceKm === null !== (pagination.lastDistanceKm === null) || pagination.firstDistanceKm !== null && Number(pagination.firstDistanceKm) > Number(pagination.lastDistanceKm))
         return false;
-    if (!exactKeys(coverage,['catalog','attempts','catalogPrices','maxDistanceKm']) || !exactKeys(coverage.catalog,['hotels','matching','withinDistance','distanceUnknown','extent']) || !exactKeys(coverage.attempts,['attempted','noVerifiedPrice','failed','stopReason']) || !exactKeys(coverage.catalogPrices,['priced']) || !validDistanceScanFacts(coverage as unknown as MarriottCatalogCoverage,distanceScanPolicies.marriott))
+    if (!exactKeys(coverage,['catalog','catalogPrices','maxDistanceKm']) || !exactKeys(coverage.catalog,['hotels','matching','withinDistance','distanceUnknown','extent','stopReason']) || !exactKeys(coverage.catalogPrices,['priced']) || !validCatalogCoverage(coverage.catalog as any,distanceScanPolicies.marriott) || !Number.isFinite(coverage.maxDistanceKm) || Number(coverage.maxDistanceKm)<=0 || Number(coverage.maxDistanceKm)>distanceScanPolicies.marriott.maxDistanceKm || !Number.isSafeInteger(coverage.catalogPrices.priced) || Number(coverage.catalogPrices.priced)<0 || Number(coverage.catalogPrices.priced)>Number(coverage.catalog.withinDistance))
         return false;
     if (pagination.total !== coverage.catalog.hotels)
         return false;
@@ -438,12 +440,15 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
         reasons.add(String(f.reason));
     }
     const properties = v.properties as MarriottPublicProperty[];
-    return (v.status === 'ready' ? properties.length > 0 || coverage.attempts.stopReason === 'completed' : properties.length === 0) && properties.filter(h => h.amount !== null).length === coverage.catalogPrices.priced && properties.length === coverage.catalog.withinDistance && properties.length <= Number(v.propertyCount) && properties.every((h, i) => i === 0 || properties[i - 1]!.distanceKm <= h.distanceKm) && new Set(properties.map(h => h.propertyCode)).size === properties.length && new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
+    return (v.status === 'ready' ? properties.length > 0 || coverage.catalog.stopReason === 'completed' : properties.length === 0) && properties.filter(h => h.amount !== null).length === coverage.catalogPrices.priced && properties.length === coverage.catalog.withinDistance && properties.length <= Number(v.propertyCount) && properties.every((h, i) => i === 0 || properties[i - 1]!.distanceKm <= h.distanceKm) && new Set(properties.map(h => h.propertyCode)).size === properties.length && new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
 }
-export function emptyMarriottPublicPrices(req: MarriottPublicPriceRequest, status: MarriottPublicPriceResult['status']): MarriottPublicPriceResult { return { kind: req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1', source: 'marriott', profile: req.profile, query: req.query, status, resolvedDestination: null, choices: [], page: null, diagnostic: null, detailScope: { rates: req.rates === true, roomPoints: req.roomPoints === true }, details: [] }; }
+export function emptyMarriottPublicPrices(req: MarriottPublicPriceRequest, status: MarriottPublicPriceResult['status']): MarriottPublicPriceResult { return { kind: req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1', source: 'marriott', profile: req.profile, query: req.query, status, resolvedDestination: null, choices: [], page: null, diagnostic: null, detailScope: { rates: req.rates === true, roomPoints: req.roomPoints === true }, attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'}, details: [] }; }
 export function marriottPublicPricesMatch(v: unknown, req: MarriottPublicPriceRequest): v is MarriottPublicPriceResult {
-    if (!validMarriottPublicPriceRequest(req) || !exactKeys(v, ['kind', 'source', 'profile', 'query', 'status', 'resolvedDestination', 'choices', 'page', 'diagnostic', 'detailScope', 'details']) || v.kind !== (req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1') || v.source !== req.source || v.profile !== req.profile || JSON.stringify(v.query) !== JSON.stringify(req.query) || !exactKeys(v.detailScope, ['rates', 'roomPoints']) || v.detailScope.rates !== (req.rates === true) || v.detailScope.roomPoints !== (req.roomPoints === true) || !['ready', 'query-unverified', 'pricing-unavailable', 'access-denied', 'challenge', 'rate-limited', 'site-changed', 'destination-ambiguous', 'selection-unverified', 'browser-required', 'permission-required', 'cancelled', 'timeout', 'network-error', 'cleanup-failed'].includes(String(v.status)) || v.resolvedDestination !== null && !safeMarriottText(v.resolvedDestination, 160) || !Array.isArray(v.choices) || v.choices.length > 12 || v.choices.some(x => !safeMarriottText(x, 160)) || new Set(v.choices).size !== v.choices.length || v.page !== null && !validMarriottPublicPricePage(v.page) || !Array.isArray(v.details))
+    if (!validMarriottPublicPriceRequest(req) || !exactKeys(v, ['kind', 'source', 'profile', 'query', 'status', 'resolvedDestination', 'choices', 'page', 'diagnostic', 'detailScope', 'attempts', 'details']) || v.kind !== (req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1') || v.source !== req.source || v.profile !== req.profile || JSON.stringify(v.query) !== JSON.stringify(req.query) || !exactKeys(v.detailScope, ['rates', 'roomPoints']) || v.detailScope.rates !== (req.rates === true) || v.detailScope.roomPoints !== (req.roomPoints === true) || !['ready', 'query-unverified', 'pricing-unavailable', 'access-denied', 'challenge', 'rate-limited', 'site-changed', 'destination-ambiguous', 'selection-unverified', 'browser-required', 'permission-required', 'cancelled', 'timeout', 'network-error', 'cleanup-failed'].includes(String(v.status)) || v.resolvedDestination !== null && !safeMarriottText(v.resolvedDestination, 160) || !Array.isArray(v.choices) || v.choices.length > 12 || v.choices.some(x => !safeMarriottText(x, 160)) || new Set(v.choices).size !== v.choices.length || v.page !== null && !validMarriottPublicPricePage(v.page) || !Array.isArray(v.details))
         return false;
+    const selectedCount=v.page?.coverage.catalog.withinDistance??0,attempts=v.attempts as MarriottAttemptCoverage;
+    if(!validAttemptCoverage(attempts,selectedCount,distanceScanPolicies.marriott))return false;
+    if(!req.rates&&attempts.stopReason!==(selectedCount?'not-requested':'completed'))return false;
     if (v.diagnostic !== null && !validMarriottPublicPriceDiagnostic(v.diagnostic) || v.status === 'ready' && v.diagnostic !== null)
         return false;
     if (v.page !== null && v.diagnostic !== null && v.diagnostic.priceRead !== null)
@@ -499,10 +504,10 @@ export function marriottPublicPricesMatch(v: unknown, req: MarriottPublicPriceRe
       }
     }
     const attemptedDetails = req.rates ? (v.details as MarriottPropertyDetail[]).filter(detail => detail.rates?.reason !== 'cash-not-ready').length : 0;
-    if (v.page && attemptedDetails !== v.page.coverage.attempts.attempted)
+    if (attemptedDetails !== attempts.attempted)
         return false;
     const resultBudgetFailures = req.rates ? (v.details as MarriottPropertyDetail[]).filter(detail => detail.rates?.reason === 'result-budget').length : 0;
-    if (v.page && resultBudgetFailures !== v.page.coverage.attempts.failed)
+    if (resultBudgetFailures !== attempts.failed || attempts.noVerifiedPrice!==attemptedDetails-resultBudgetFailures)
         return false;
     return new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
 }

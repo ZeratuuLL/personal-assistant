@@ -1,7 +1,7 @@
 export const distanceBasis = 'provider-straight-line-from-resolved-destination' as const;
 
 export type DistanceCatalogExtent = 'requested-radius' | 'provider-defined' | 'provider-pagination';
-export type DistanceStopReason = 'completed' | 'time-budget' | 'result-budget' | 'provider-failure' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified' | 'cancelled';
+export type DistanceStopReason = 'completed' | 'time-budget' | 'result-budget' | 'provider-failure' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified' | 'cancelled' | 'not-requested';
 
 /** Provider facts needed to interpret a scan. Browser navigation and pricing stay
  * provider-owned; this policy contains only portable distance/accounting rules. */
@@ -13,18 +13,19 @@ export interface DistanceScanPolicy {
     extents: readonly DistanceCatalogExtent[];
     catalogCap: number | null;
     catalogPrices: 'required' | 'forbidden';
-    stopReasons: readonly DistanceStopReason[];
+    catalogStopReasons: readonly DistanceStopReason[];
+    attemptStopReasons: readonly DistanceStopReason[];
 }
 
 export const distanceScanPolicies = {
-    ihg: { label: 'IHG', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'ihg-only', extents: ['requested-radius', 'provider-defined'], catalogCap: 120, catalogPrices: 'forbidden', stopReasons: ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] },
-    hilton: { label: 'Hilton', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'hilton-only', extents: ['provider-defined'], catalogCap: 150, catalogPrices: 'forbidden', stopReasons: ['completed', 'time-budget', 'result-budget', 'provider-failure'] },
-    marriott: { label: 'Marriott', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 80.4672, scope: 'marriott-only', extents: ['provider-pagination'], catalogCap: null, catalogPrices: 'required', stopReasons: ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'site-changed'] },
+    ihg: { label: 'IHG', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'ihg-only', extents: ['requested-radius', 'provider-defined'], catalogCap: 120, catalogPrices: 'forbidden', catalogStopReasons: ['completed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified', 'cancelled'] },
+    hilton: { label: 'Hilton', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 160.9344, scope: 'hilton-only', extents: ['provider-defined'], catalogCap: 150, catalogPrices: 'forbidden', catalogStopReasons: ['completed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'provider-failure'] },
+    marriott: { label: 'Marriott', defaultMaxDistanceKm: 48.28032, maxDistanceKm: 80.4672, scope: 'marriott-only', extents: ['provider-pagination'], catalogCap: null, catalogPrices: 'required', catalogStopReasons: ['completed', 'time-budget', 'access-denied', 'rate-limited', 'site-changed'], attemptStopReasons: ['completed', 'time-budget', 'result-budget', 'not-requested'] },
 } as const satisfies Record<string, DistanceScanPolicy>;
 
 export type DistanceScanSource = keyof typeof distanceScanPolicies;
 
-export interface CatalogCoverage { hotels:number; matching:number; withinDistance:number; distanceUnknown:number; extent:DistanceCatalogExtent }
+export interface CatalogCoverage { hotels:number; matching:number; withinDistance:number; distanceUnknown:number; extent:DistanceCatalogExtent; stopReason:DistanceStopReason }
 export interface AttemptCoverage { attempted:number; noVerifiedPrice:number; failed:number; stopReason:DistanceStopReason }
 export interface CatalogPriceCoverage { priced:number }
 export interface DistanceScanFacts { catalog:CatalogCoverage; attempts:AttemptCoverage; maxDistanceKm:number; catalogPrices?:CatalogPriceCoverage }
@@ -32,22 +33,30 @@ export interface DistanceScanFacts { catalog:CatalogCoverage; attempts:AttemptCo
 const count = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
 const exactKeys=(value:object,keys:string[])=>Object.keys(value).sort().join(',')===[...keys].sort().join(',');
 
+export function validCatalogCoverage(catalog:CatalogCoverage,policy:DistanceScanPolicy):boolean {
+    return !!catalog && exactKeys(catalog,['hotels','matching','withinDistance','distanceUnknown','extent','stopReason']) &&
+        [catalog.hotels,catalog.matching,catalog.withinDistance,catalog.distanceUnknown].every(count) &&
+        policy.extents.includes(catalog.extent) && policy.catalogStopReasons.includes(catalog.stopReason) &&
+        (policy.catalogCap===null||catalog.hotels<=policy.catalogCap) && catalog.matching<=catalog.hotels &&
+        catalog.distanceUnknown<=catalog.matching && catalog.withinDistance<=catalog.matching-catalog.distanceUnknown;
+}
+export function validAttemptCoverage(attempts:AttemptCoverage,selected:number,policy:DistanceScanPolicy):boolean {
+    return !!attempts && exactKeys(attempts,['attempted','noVerifiedPrice','failed','stopReason']) &&
+        [attempts.attempted,attempts.noVerifiedPrice,attempts.failed].every(count) &&
+        policy.attemptStopReasons.includes(attempts.stopReason) && attempts.attempted<=selected &&
+        attempts.noVerifiedPrice+attempts.failed<=attempts.attempted &&
+        ((attempts.attempted===selected)===(attempts.stopReason==='completed'));
+}
+
 /** Validate only provider-neutral scan algebra against an explicit policy. This is
  * intentionally dependency-free so protocols, harnesses and future providers can
  * share it without importing browser/session code. */
 export function validDistanceScanFacts(facts: DistanceScanFacts, policy: DistanceScanPolicy): boolean {
-    if(!facts||!exactKeys(facts,['catalog','attempts','maxDistanceKm',...(facts.catalogPrices===undefined?[]:['catalogPrices'])])||!facts.catalog||!exactKeys(facts.catalog,['hotels','matching','withinDistance','distanceUnknown','extent'])||!facts.attempts||!exactKeys(facts.attempts,['attempted','noVerifiedPrice','failed','stopReason'])||facts.catalogPrices!==undefined&&(!facts.catalogPrices||!exactKeys(facts.catalogPrices,['priced'])))return false;
+    if(!facts||!exactKeys(facts,['catalog','attempts','maxDistanceKm',...(facts.catalogPrices===undefined?[]:['catalogPrices'])])||facts.catalogPrices!==undefined&&(!facts.catalogPrices||!exactKeys(facts.catalogPrices,['priced'])))return false;
     const {catalog,attempts}=facts;
-    const counts = [catalog.hotels,catalog.matching,catalog.withinDistance,catalog.distanceUnknown,attempts.attempted,attempts.noVerifiedPrice,attempts.failed];
-    if (!counts.every(count) || facts.catalogPrices !== undefined && !count(facts.catalogPrices.priced) ||
+    if (!validCatalogCoverage(catalog,policy) || !validAttemptCoverage(attempts,catalog.withinDistance,policy) || facts.catalogPrices !== undefined && !count(facts.catalogPrices.priced) ||
         (facts.catalogPrices === undefined) !== (policy.catalogPrices === 'forbidden') ||
-        !policy.extents.includes(catalog.extent) ||
-        !policy.stopReasons.includes(attempts.stopReason) ||
         !Number.isFinite(facts.maxDistanceKm) || facts.maxDistanceKm <= 0 || facts.maxDistanceKm > policy.maxDistanceKm ||
-        policy.catalogCap !== null && catalog.hotels > policy.catalogCap || catalog.matching > catalog.hotels ||
-        catalog.distanceUnknown > catalog.matching || catalog.withinDistance > catalog.matching-catalog.distanceUnknown ||
-        attempts.attempted > catalog.withinDistance || attempts.noVerifiedPrice+attempts.failed > attempts.attempted ||
-        (attempts.attempted === catalog.withinDistance) !== (attempts.stopReason === 'completed') ||
         facts.catalogPrices !== undefined && facts.catalogPrices.priced > catalog.withinDistance)
         return false;
     return true;
@@ -57,7 +66,7 @@ export const selectedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDista
 export const unattemptedHotels=(facts:DistanceScanFacts)=>facts.catalog.withinDistance-facts.attempts.attempted;
 export const detailedPricedHotels=(facts:DistanceScanFacts)=>facts.attempts.attempted-facts.attempts.noVerifiedPrice-facts.attempts.failed;
 export function distanceScanIsTruncated(facts: DistanceScanFacts, policy: DistanceScanPolicy): boolean {
-    return facts.attempts.stopReason !== 'completed' || unattemptedHotels(facts)>0 || facts.catalog.extent === 'provider-defined' || policy.catalogCap !== null && facts.catalog.hotels === policy.catalogCap;
+    return facts.catalog.stopReason !== 'completed' || facts.attempts.stopReason !== 'completed' || unattemptedHotels(facts)>0 || facts.catalog.extent === 'provider-defined' || policy.catalogCap !== null && facts.catalog.hotels === policy.catalogCap;
 }
 
 export class ScanLedger {

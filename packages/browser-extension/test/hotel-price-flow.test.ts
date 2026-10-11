@@ -141,7 +141,7 @@ test('URL subset matching rejects changed or duplicated requested fields and oth
 test('account stages are fixed failure diagnostics only for account phases',async()=>{
  const f=fixture(),{result}=await performHiltonPriceSearch(request,f.api,new AbortController().signal);
  assert.equal(priceResultMatchesRequest({...result,accountStage:'document-changing'},request),false);
- const fail={...result,status:'timeout',hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined' as const},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed' as const},maxDistanceKm:request.maxDistanceKm},requestCount:0,resolvedDestination:null,phase:'initial-account',accountStage:'document-changing'};
+ const fail={...result,status:'timeout',hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined' as const,stopReason:'completed' as const},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed' as const},maxDistanceKm:request.maxDistanceKm},requestCount:0,resolvedDestination:null,phase:'initial-account',accountStage:'document-changing'};
  assert.equal(priceResultMatchesRequest(fail,request),true);
  assert.equal(priceResultMatchesRequest({...fail,accountStage:'private-value'},request),false);
  assert.equal(priceResultMatchesRequest({...fail,phase:'pricing'},request),false);
@@ -214,7 +214,7 @@ test('an aggregate result-budget omission remains an attempted Hilton failure',a
  const attempted=result.hotels.length+result.resultBudgetFailures!.length;
  assert.equal(result.requestCount,attempted*3);assert.ok(attempted<result.scan.catalog.withinDistance);assert.equal(priceResultMatchesRequest(result,req),true);
  const mislabeled=structuredClone(result);delete mislabeled.resultBudgetFailures;assert.equal(priceResultMatchesRequest(mislabeled,req),false);
- const finalOnly={...structuredClone(result),hotels:[],resultBudgetFailures:[result.resultBudgetFailures![0]!],scan:{catalog:{hotels:1,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-defined' as const},attempts:{attempted:1,noVerifiedPrice:0,failed:1,stopReason:'completed' as const},maxDistanceKm:req.maxDistanceKm},requestCount:3};
+ const finalOnly={...structuredClone(result),hotels:[],resultBudgetFailures:[result.resultBudgetFailures![0]!],scan:{catalog:{hotels:1,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-defined' as const,stopReason:'completed' as const},attempts:{attempted:1,noVerifiedPrice:0,failed:1,stopReason:'completed' as const},maxDistanceKm:req.maxDistanceKm},requestCount:3};
  assert.equal(priceResultMatchesRequest(finalOnly,req),true,'a final attempted omission completes selection accounting');
 });
 test('normalization diagnostics never bypass final account and cleanup failures',async()=>{

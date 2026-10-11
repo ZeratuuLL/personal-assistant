@@ -44,7 +44,7 @@ function successful(request:HiltonPriceRequest,feesVerified=true):HiltonPriceRes
  const result:HiltonPriceResult={kind:'hotel-prices-v2',status:'complete',phase:'completed',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',
   hotels:[{code:'SYNTHHX',name:'Synthetic Hilton',brand:'Hampton',address:'1 Synthetic Street',open:true,reservationEnabled:true,distanceKm:1,
    prices:{status:'complete',phase:'completed',requestCount,cacheOrigin:'existing',quotes,coverage:[{strategy:'cash-refundable',status:'quoted'},{strategy:'cash-nonrefundable',status:'quoted'}]}}],
-  scan:{catalog:{hotels:4,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-defined'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount,bounded:true,nativeFailure:null,accountStage:null};
+  scan:{catalog:{hotels:4,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-defined',stopReason:'completed'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount,bounded:true,nativeFailure:null,accountStage:null};
  assert.equal(priceResultMatchesRequest(result,request),true,'the synthetic successful host result must satisfy the actual protocol');
  return result;
 }
@@ -56,7 +56,7 @@ test('Hilton protocol accepts known-distance matches outside the requested radiu
 });
 function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):HiltonPriceResult {
  const result:HiltonPriceResult={kind:'hotel-prices-v2',status,phase:status==='cleanup-failed'?'cleanup':status==='signed-out'?'initial-account':'pricing',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:null,
-  hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined'},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
+  hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined',stopReason:'completed'},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
  assert.equal(priceResultMatchesRequest(result,request),true,'the refusal fixture must reach the service status mapping');return result;
 }
 function hostDouble(behavior:{check?:(request:HotelAccountRequest,signal:AbortSignal)=>Promise<HotelAccountResult>|HotelAccountResult;search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){

@@ -26,7 +26,7 @@ test('catalog prefers kilometers, converts miles, cross-checks dual fields, and 
  const rows=[row('H0006',{kilometers:-1}),row('H0005',{}),row('H0004',{kilometers:7,miles:1}),row('H0003',{kilometers:5,miles:3.1}),row('H0002',{miles:2}),row('H0001',{kilometers:10})];
  const out=await run(rows,{maxDistanceKm:10});assert.ok(validIhgCatalogPageResult(out.result,query,resolved,null,null,10),JSON.stringify(out.result));
  assert.deepEqual(out.result.properties.map((hotel:any)=>[hotel.code,hotel.distanceKm]),[['H0002',3.218688],['H0003',5],['H0001',10]]);
- assert.deepEqual(out.result.coverage,{hotels:6,matching:6,withinDistance:3,distanceUnknown:3,extent:'requested-radius'});
+ assert.deepEqual(out.result.coverage,{hotels:6,matching:6,withinDistance:3,distanceUnknown:3,extent:'requested-radius',stopReason:'completed'});
  assert.equal(ihgDistanceAgreementToleranceKm,0.2);assert.doesNotMatch(JSON.stringify(out.result),new RegExp(key));
 });
 
@@ -44,15 +44,15 @@ test('catalog requests the complete distance boundary in miles and discloses the
  const rows=Array.from({length:120},(_,index)=>row(`H${String(index).padStart(4,'0')}`,{kilometers:index===0?1:100},index===0?'Target Hotel':'Other Hotel'));
  const capped=await run(rows,{maxDistanceKm:5,name:'Target'});
  assert.ok(validIhgCatalogPageResult(capped.result,query,resolved,'Target',null,5),JSON.stringify(capped.result));
- assert.deepEqual(capped.result.coverage,{hotels:120,matching:1,withinDistance:1,distanceUnknown:0,extent:'requested-radius'});
+ assert.deepEqual(capped.result.coverage,{hotels:120,matching:1,withinDistance:1,distanceUnknown:0,extent:'requested-radius',stopReason:'completed'});
  const derived:any=structuredClone(capped.result);derived.coverage.truncated=true;
  assert.equal(validIhgCatalogPageResult(derived,query,resolved,'Target',null,5),false);
 });
 
 test('catalog applies name and brand before distance, then keeps every in-bound property',async()=>{
  const rows=[...Array.from({length:35},(_,index)=>row(`H${String(index).padStart(4,'0')}`,{kilometers:35-index},index===34?'Target Hotel':'Other Hotel',index===33?'Other Brand':'Holiday Inn')),row('X0001',null,'Target Hotel'),row('X0002',{kilometers:1},'Target Hotel','Other Brand')];
- const all=await run(rows,{maxDistanceKm:ihgMaxDistanceKm});assert.ok(validIhgCatalogPageResult(all.result,query,resolved,null,null,ihgMaxDistanceKm));assert.equal(all.result.properties.length,36);assert.deepEqual(all.result.properties.map((hotel:any)=>hotel.distanceKm),[1,1,...Array.from({length:34},(_,i)=>i+2)]);assert.deepEqual(all.result.coverage,{hotels:37,matching:37,withinDistance:36,distanceUnknown:1,extent:'requested-radius'});
- const filtered=await run(rows,{maxDistanceKm:40,name:'Target',brand:'Holiday Inn'});assert.ok(validIhgCatalogPageResult(filtered.result,query,resolved,'Target','Holiday Inn',40));assert.deepEqual(filtered.result.properties.map((hotel:any)=>hotel.code),['H0034']);assert.deepEqual(filtered.result.coverage,{hotels:37,matching:2,withinDistance:1,distanceUnknown:1,extent:'requested-radius'});
+ const all=await run(rows,{maxDistanceKm:ihgMaxDistanceKm});assert.ok(validIhgCatalogPageResult(all.result,query,resolved,null,null,ihgMaxDistanceKm));assert.equal(all.result.properties.length,36);assert.deepEqual(all.result.properties.map((hotel:any)=>hotel.distanceKm),[1,1,...Array.from({length:34},(_,i)=>i+2)]);assert.deepEqual(all.result.coverage,{hotels:37,matching:37,withinDistance:36,distanceUnknown:1,extent:'requested-radius',stopReason:'completed'});
+ const filtered=await run(rows,{maxDistanceKm:40,name:'Target',brand:'Holiday Inn'});assert.ok(validIhgCatalogPageResult(filtered.result,query,resolved,'Target','Holiday Inn',40));assert.deepEqual(filtered.result.properties.map((hotel:any)=>hotel.code),['H0034']);assert.deepEqual(filtered.result.coverage,{hotels:37,matching:2,withinDistance:1,distanceUnknown:1,extent:'requested-radius',stopReason:'completed'});
 });
 
 test('catalog and validator reject oversized, private, malformed, and non-closed projections without leaking values',async()=>{

@@ -60,7 +60,7 @@ function fixture({accountReply=undefined as undefined|((loginOpened:boolean)=>un
     }
    }
    if(options.func===ihgDestinationRedirectPage)return routeMissing?[]:[{documentId:routeDocumentMismatch?'other-document':documentId,result:routeMalformed?{status:'ready',phase:'destination-response-json',resolvedDestination:null,redirectUrl:null}:routeStatus?{status:routeStatus,phase:routePhase,resolvedDestination:null,redirectUrl:null}:{status:'ready',phase:'ready',resolvedDestination:'Miami, Florida, United States',redirectUrl:resultUrl}}];
-   if(options.func===ihgCatalogPage){if(scriptFailure)throw Error('PRIVATE script rejection');propertyReads++;const status=catalogStatus??(propertyUnavailable?'unavailable':'ready'),coverage={hotels:candidateCount,matching:candidateCount,withinDistance:status==='ready'?1:0,distanceUnknown:Math.max(0,candidateCount-1),extent:'requested-radius'},result=status==='ready'?{status,phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,properties:[catalogProperty],coverage}:{status,phase:catalogFailurePhase,resolvedDestination:null,resultsHref:null,properties:[],coverage:null};return [{documentId,result}];}
+   if(options.func===ihgCatalogPage){if(scriptFailure)throw Error('PRIVATE script rejection');propertyReads++;const status=catalogStatus??(propertyUnavailable?'unavailable':'ready'),coverage={hotels:candidateCount,matching:candidateCount,withinDistance:status==='ready'?1:0,distanceUnknown:Math.max(0,candidateCount-1),extent:'requested-radius',stopReason:'completed'},result=status==='ready'?{status,phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,properties:[catalogProperty],coverage}:{status,phase:catalogFailurePhase,resolvedDestination:null,resultsHref:null,properties:[],coverage:null};return [{documentId,result}];}
    if(options.func===ihgOffersPage){const one=offersResult!==undefined?structuredClone(offersResult):offersUnavailable?{status:'unavailable',phase:'offers-projection',hotel:null,rewardSummary:null}:{status:'ready',phase:'offers-projection',hotel,rewardSummary:hotel.rewards.summary};const result=offersFailurePhase?{status:'site-changed',phase:offersFailurePhase,outcomes:[]}:{status:'ready',phase:'offers-projection',outcomes:[{code:catalogProperty.code,result:one}]};return [{documentId,result}];}
    throw Error('unexpected page function '+options.func.name);
   }},
@@ -410,7 +410,7 @@ test('completion preserves the full wire result for cash, reward and mixed payme
    const offered:IhgPricedHotel={...hotel,quotes:payments.includes('cash')&&mode!=='no-cash'?hotel.quotes:[],rewards};
    const f=fixture({candidateCount:7,offersResult:{status:'ready',phase:'offers-definitions',hotel:offered,rewardSummary:rewards.summary}}),answer=await performIhgPriceSearch(q,f.api,new AbortController().signal);
    assert.equal(answer.cleanupComplete,true);assert.equal(answer.result.status,mode==='cash'?'complete':'partial');assert.equal(answer.result.phase,'completed');assert.deepEqual(answer.result.hotels,[offered]);
-   assert.deepEqual(answer.result.scanCoverage,{catalog:{hotels:7,matching:7,withinDistance:1,distanceUnknown:6,extent:'requested-radius'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:25});
+   assert.deepEqual(answer.result.scanCoverage,{catalog:{hotels:7,matching:7,withinDistance:1,distanceUnknown:6,extent:'requested-radius',stopReason:'completed'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:25});
    assert.equal(answer.result.paymentCoverage.cash.status,payments.includes('cash')?(mode==='no-cash'?'unverified':'available'):'not-requested');
    assert.equal(ihgPriceResultMatchesRequest(answer.result,q),true);assert.equal(accountReads(f),2);assert.equal(searchCalls(f),3);
    assert.deepEqual(f.updates.map(update=>update.url),['https://www.ihg.com/hotels/us/en/reservation',resultUrl,'https://www.ihg.com/hotels/us/en/reservation']);
@@ -444,7 +444,7 @@ function multiFixture(count:number,outcome?:MultiOutcome,batchFailure?:(batch:nu
  const f=fixture({candidateCount:count}),execute=f.api.scripting.executeScript;let batch=0;
  f.api.scripting.executeScript=async(options:any)=>{
   const rows=await execute(options);
-  if(options.func===ihgCatalogPage)rows[0].result={status:'ready',phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,properties,coverage:{hotels:count,matching:count,withinDistance:count,distanceUnknown:0,extent:'requested-radius'}};
+  if(options.func===ihgCatalogPage)rows[0].result={status:'ready',phase:'property-projection',resolvedDestination:'Miami, Florida, United States',resultsHref:resultUrl,properties,coverage:{hotels:count,matching:count,withinDistance:count,distanceUnknown:0,extent:'requested-radius',stopReason:'completed'}};
   if(options.func===ihgOffersPage){const selected=options.args[4] as IhgPropertyProjection[],failure=batchFailure?.(batch)??null;rows[0].result=failure??{status:'ready',phase:'offers-projection',outcomes:selected.map((projected:IhgPropertyProjection)=>{const index=properties.findIndex(item=>item.code===projected.code),result=outcome?.(projected,index,batch)??{status:'ready',phase:'offers-projection',hotel:hotels[index],rewardSummary:hotels[index]!.rewards.summary};return {code:projected.code,result};})};batch++;}
   return rows;
  };
@@ -455,7 +455,7 @@ test('27 selected properties use proven singleton offers requests in determinist
  const m=multiFixture(27),answer=await performIhgPriceSearch(m.q,m.f.api,new AbortController().signal);
  assert.equal(answer.result.status,'complete');assert.deepEqual(answer.result.hotels.map(row=>row.code),m.properties.map(row=>row.code));
  assert.deepEqual(m.batches().map(rows=>rows.length),Array(27).fill(1));assert.deepEqual(m.batches().flat(),m.properties.map(row=>row.code));
- assert.deepEqual(answer.result.scanCoverage,{catalog:{hotels:27,matching:27,withinDistance:27,distanceUnknown:0,extent:'requested-radius'},attempts:{attempted:27,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:25});
+ assert.deepEqual(answer.result.scanCoverage,{catalog:{hotels:27,matching:27,withinDistance:27,distanceUnknown:0,extent:'requested-radius',stopReason:'completed'},attempts:{attempted:27,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:25});
  assert.equal(accountReads(m.f),2,'one initial and one final account proof');assert.equal(ihgPriceResultMatchesRequest(answer.result,m.q),true);
 });
 

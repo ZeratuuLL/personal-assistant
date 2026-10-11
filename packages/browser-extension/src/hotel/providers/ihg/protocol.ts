@@ -194,7 +194,7 @@ export interface IhgCatalogCoverage extends Omit<CatalogCoverage, 'extent'> {
     // Rows returned by the provider, not a total beyond its 120-row response cap.
     extent: IhgCatalogExtent;
 }
-export const ihgScanStopReasons = distanceScanPolicies.ihg.stopReasons;
+export const ihgScanStopReasons = distanceScanPolicies.ihg.attemptStopReasons;
 export type IhgScanStopReason = typeof ihgScanStopReasons[number];
 export interface IhgPriceScanCoverage {
     catalog: IhgCatalogCoverage;
@@ -360,7 +360,7 @@ function validCoverage(value: unknown, request: IhgPriceRequest, status: IhgPric
     return Object.values(value).every(row => row.status === 'not-requested' || row.status === 'unverified' || row.status === 'error');
 }
 export function validIhgCatalogCoverage(value: unknown, request: IhgPriceRequest): value is IhgCatalogCoverage {
-    if (!object(value) || !exact(value, ['hotels', 'matching', 'withinDistance', 'distanceUnknown', 'extent']) || ![value.hotels, value.matching, value.withinDistance, value.distanceUnknown].every(count) || !ihgCatalogExtents.includes(value.extent))
+    if (!object(value) || !exact(value, ['hotels', 'matching', 'withinDistance', 'distanceUnknown', 'extent', 'stopReason']) || ![value.hotels, value.matching, value.withinDistance, value.distanceUnknown].every(count) || !ihgCatalogExtents.includes(value.extent) || value.stopReason !== 'completed')
         return false;
     return value.hotels <= 120 && value.matching <= value.hotels && value.distanceUnknown <= value.matching && value.withinDistance <= value.matching - value.distanceUnknown && request.maxDistanceKm > 0;
 }

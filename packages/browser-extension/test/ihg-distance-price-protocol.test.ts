@@ -8,7 +8,7 @@ const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)};
 const request:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v2',expected,query:{destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:25,name:null,brand:null};
 const quote=(index=0)=>({roomCode:'KING',roomName:'1 King Standard',description:'Room only',rateCode:'FLEX'+index,rateName:'Best Flexible',refundable:true,memberRate:true,cancellation:'Cancel before arrival.',cancellationDeadline:'2099-11-22T18:00:00',averageNightlyBase:100,averageNightlyWithFees:110,averageNightlyWithTaxes:120,stayTotalWithTaxes:360,charges:[]});
 const hotel=(index:number,quotes=[quote()]):IhgPricedHotel=>{const code=`H${String(index).padStart(4,'0')}`;return {code,name:'Holiday Inn Synthetic '+index,address:'1 Test Street',brand:'Holiday Inn',availability:'AVAILABLE',distanceKm:index/10,rating:null,roomLink:`https://www.ihg.com/hotels/us/en/find-hotels/select-roomrate?qSlH=${code}`,quotes,rewards:fallbackIhgPriceRewards(request)};};
-const catalog={hotels:35,matching:35,withinDistance:35,distanceUnknown:0,extent:'requested-radius' as const};
+const catalog={hotels:35,matching:35,withinDistance:35,distanceUnknown:0,extent:'requested-radius' as const,stopReason:'completed' as const};
 const coverage=(priced:number,failed:number,unattempted=0,noVerifiedPrice=0):IhgPriceScanCoverage=>({catalog,attempts:{attempted:priced+failed+noVerifiedPrice,noVerifiedPrice,failed,stopReason:unattempted?'time-budget':'completed'},maxDistanceKm:25});
 const payments={cash:{status:'available' as const,detail:null},points:{status:'not-requested' as const,detail:null},cash_points:{status:'not-requested' as const,detail:null}};
 const result=(hotels:IhgPricedHotel[],scanCoverage:IhgPriceScanCoverage)=>({kind:'hotel-ihg-prices-v1',status:'complete',phase:'completed',proof:expected,query:request.query,observedAt:1,resolvedDestination:'Synthetic City, Test Region',hotels,maxDistanceKm:25,scanCoverage,paymentCoverage:payments,accountStage:null});
@@ -29,9 +29,9 @@ test('result accepts all valid in-bound hotels and rejects derived or inconsiste
 });
 
 test('catalog cap and opaque extent remain valid independent facts',()=>{
- const one=hotel(0),capped:IhgPriceScanCoverage={catalog:{hotels:120,matching:1,withinDistance:1,distanceUnknown:0,extent:'requested-radius'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:25};
+ const one=hotel(0),capped:IhgPriceScanCoverage={catalog:{hotels:120,matching:1,withinDistance:1,distanceUnknown:0,extent:'requested-radius',stopReason:'completed'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:25};
  assert.equal(ihgPriceResultMatchesRequest(result([one],capped),request),true);
- const opaque:IhgPriceScanCoverage={...capped,catalog:{...capped.catalog,hotels:1,extent:'provider-defined'}};
+ const opaque:IhgPriceScanCoverage={...capped,catalog:{...capped.catalog,hotels:1,extent:'provider-defined',stopReason:'completed'}};
  assert.equal(ihgPriceResultMatchesRequest(result([one],opaque),request),true);
 });
 

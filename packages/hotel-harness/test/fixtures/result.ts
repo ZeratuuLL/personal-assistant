@@ -14,6 +14,6 @@ export function authenticatedFixture(evidence:HotelPriceEvidence):HotelResult {
 export function resultFixture(query:HotelQuery,hotels:HotelOption[]=[],capturedAt='2026-10-02T00:00:00.000Z'):HotelResult {
  hotels=hotels.map((hotel,index)=>({...hotel,...(hotel.distanceKm===undefined?{distanceKm:index+1}:{}),...(hotel.offers.length>0&&hotel.roomsCapturedAt===undefined?{roomsCapturedAt:capturedAt}:{})}));
  const count=hotels.length;
- const scan=distanceScanProjection(query.source,{catalog:{hotels:count,matching:count,withinDistance:count,distanceUnknown:0,extent:query.source==='ihg'?'requested-radius':query.source==='hilton'?'provider-defined':'provider-pagination'},attempts:{attempted:count,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:48.28032,...(query.source==='marriott'?{catalogPrices:{priced:count}}:{})});
+ const scan=distanceScanProjection(query.source,{catalog:{hotels:count,matching:count,withinDistance:count,distanceUnknown:0,extent:query.source==='ihg'?'requested-radius':query.source==='hilton'?'provider-defined':'provider-pagination',stopReason:'completed'},attempts:{attempted:count,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:48.28032,...(query.source==='marriott'?{catalogPrices:{priced:count}}:{})});
  return authenticatedFixture({query,criteria:{},hotels,capturedAt,cached:false,notes:[{code:'synthetic',detail:'Synthetic result.'}],paymentCoverage:aggregatePaymentCoverage(query,hotels),scan});
 }
