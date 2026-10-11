@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
 import {serializeHotelPage} from './fixtures/hotel-page.js';
-import {ihgDistanceAgreementToleranceKm,ihgDistanceBasis,ihgMaxDistanceKm,type IhgPriceQuery} from '../src/hotel/providers/ihg/protocol.js';
+import {ihgDistanceAgreementToleranceKm,ihgMaxDistanceKm,type IhgPriceQuery} from '../src/hotel/providers/ihg/protocol.js';
 import {validIhgCatalogPageResult} from '../src/hotel/providers/ihg/search-page.js';
 
 const source=serializeHotelPage(new URL('../src/hotel/providers/ihg/search-page.ts',import.meta.url),'ihgCatalogPage');
@@ -26,14 +26,14 @@ test('catalog prefers kilometers, converts miles, cross-checks dual fields, and 
  const rows=[row('H0006',{kilometers:-1}),row('H0005',{}),row('H0004',{kilometers:7,miles:1}),row('H0003',{kilometers:5,miles:3.1}),row('H0002',{miles:2}),row('H0001',{kilometers:10})];
  const out=await run(rows,{maxDistanceKm:10});assert.ok(validIhgCatalogPageResult(out.result,query,resolved,null,null,10),JSON.stringify(out.result));
  assert.deepEqual(out.result.properties.map((hotel:any)=>[hotel.code,hotel.distanceKm]),[['H0002',3.218688],['H0003',5],['H0001',10]]);
- assert.deepEqual(out.result.coverage,{catalogHotels:6,matchingHotels:6,withinDistanceHotels:3,distanceUnknownHotels:3,selectedHotels:3,truncated:false,maxDistanceKm:10,basis:ihgDistanceBasis,extent:'requested-radius'});
+ assert.deepEqual(out.result.coverage,{hotels:6,matching:6,withinDistance:3,distanceUnknown:3,extent:'requested-radius',stopReason:'completed'});
  assert.equal(ihgDistanceAgreementToleranceKm,0.2);assert.doesNotMatch(JSON.stringify(out.result),new RegExp(key));
 });
 
 test('catalog retains all 27 matching in-range candidates and sorts distance then code deterministically',async()=>{
  const rows=Array.from({length:27},(_,index)=>row(`H${String(26-index).padStart(4,'0')}`,{kilometers:(26-index)%4+1}));
  const out=await run(rows,{maxDistanceKm:5});assert.ok(validIhgCatalogPageResult(out.result,query,resolved,null,null,5));
- assert.equal(out.result.properties.length,27);assert.equal(out.result.coverage!.selectedHotels,27);assert.equal(out.result.coverage!.truncated,false);
+ assert.equal(out.result.properties.length,27);assert.equal(out.result.coverage!.withinDistance,27);
  const pairs=out.result.properties.map((hotel:any)=>`${hotel.distanceKm}:${hotel.code}`);assert.deepEqual(pairs,[...pairs].sort((a,b)=>{const [ad,ac]=a.split(':'),[bd,bc]=b.split(':');return Number(ad)-Number(bd)||(ac!<bc!?-1:ac!>bc!?1:0);}));
 });
 
@@ -44,21 +44,21 @@ test('catalog requests the complete distance boundary in miles and discloses the
  const rows=Array.from({length:120},(_,index)=>row(`H${String(index).padStart(4,'0')}`,{kilometers:index===0?1:100},index===0?'Target Hotel':'Other Hotel'));
  const capped=await run(rows,{maxDistanceKm:5,name:'Target'});
  assert.ok(validIhgCatalogPageResult(capped.result,query,resolved,'Target',null,5),JSON.stringify(capped.result));
- assert.deepEqual(capped.result.coverage,{catalogHotels:120,matchingHotels:1,withinDistanceHotels:1,distanceUnknownHotels:0,selectedHotels:1,truncated:true,maxDistanceKm:5,basis:ihgDistanceBasis,extent:'requested-radius'});
- const falselyComplete=structuredClone(capped.result);falselyComplete.coverage!.truncated=false;
- assert.equal(validIhgCatalogPageResult(falselyComplete,query,resolved,'Target',null,5),false);
+ assert.deepEqual(capped.result.coverage,{hotels:120,matching:1,withinDistance:1,distanceUnknown:0,extent:'requested-radius',stopReason:'completed'});
+ const derived:any=structuredClone(capped.result);derived.coverage.truncated=true;
+ assert.equal(validIhgCatalogPageResult(derived,query,resolved,'Target',null,5),false);
 });
 
 test('catalog applies name and brand before distance, then keeps every in-bound property',async()=>{
  const rows=[...Array.from({length:35},(_,index)=>row(`H${String(index).padStart(4,'0')}`,{kilometers:35-index},index===34?'Target Hotel':'Other Hotel',index===33?'Other Brand':'Holiday Inn')),row('X0001',null,'Target Hotel'),row('X0002',{kilometers:1},'Target Hotel','Other Brand')];
- const all=await run(rows,{maxDistanceKm:ihgMaxDistanceKm});assert.ok(validIhgCatalogPageResult(all.result,query,resolved,null,null,ihgMaxDistanceKm));assert.equal(all.result.properties.length,36);assert.deepEqual(all.result.properties.map((hotel:any)=>hotel.distanceKm),[1,1,...Array.from({length:34},(_,i)=>i+2)]);assert.deepEqual(all.result.coverage,{catalogHotels:37,matchingHotels:37,withinDistanceHotels:36,distanceUnknownHotels:1,selectedHotels:36,truncated:false,maxDistanceKm:ihgMaxDistanceKm,basis:ihgDistanceBasis,extent:'requested-radius'});
- const filtered=await run(rows,{maxDistanceKm:40,name:'Target',brand:'Holiday Inn'});assert.ok(validIhgCatalogPageResult(filtered.result,query,resolved,'Target','Holiday Inn',40));assert.deepEqual(filtered.result.properties.map((hotel:any)=>hotel.code),['H0034']);assert.deepEqual(filtered.result.coverage,{catalogHotels:37,matchingHotels:2,withinDistanceHotels:1,distanceUnknownHotels:1,selectedHotels:1,truncated:false,maxDistanceKm:40,basis:ihgDistanceBasis,extent:'requested-radius'});
+ const all=await run(rows,{maxDistanceKm:ihgMaxDistanceKm});assert.ok(validIhgCatalogPageResult(all.result,query,resolved,null,null,ihgMaxDistanceKm));assert.equal(all.result.properties.length,36);assert.deepEqual(all.result.properties.map((hotel:any)=>hotel.distanceKm),[1,1,...Array.from({length:34},(_,i)=>i+2)]);assert.deepEqual(all.result.coverage,{hotels:37,matching:37,withinDistance:36,distanceUnknown:1,extent:'requested-radius',stopReason:'completed'});
+ const filtered=await run(rows,{maxDistanceKm:40,name:'Target',brand:'Holiday Inn'});assert.ok(validIhgCatalogPageResult(filtered.result,query,resolved,'Target','Holiday Inn',40));assert.deepEqual(filtered.result.properties.map((hotel:any)=>hotel.code),['H0034']);assert.deepEqual(filtered.result.coverage,{hotels:37,matching:2,withinDistance:1,distanceUnknown:1,extent:'requested-radius',stopReason:'completed'});
 });
 
 test('catalog and validator reject oversized, private, malformed, and non-closed projections without leaking values',async()=>{
  const oversized=await run([],{rawResults:JSON.stringify({padding:'x'.repeat(1048577)})});assert.equal(oversized.result.status,'site-changed');assert.equal(oversized.result.phase,'results-response-body');assert.equal(oversized.result.coverage,null);
  const secret='api_key=PRIVATE_CATALOG_VALUE',privateName=await run([row('H0001',{kilometers:1},secret)]);assert.equal(privateName.result.status,'site-changed');assert.equal(privateName.result.phase,'property-projection');assert.doesNotMatch(JSON.stringify(privateName.result),/PRIVATE_CATALOG_VALUE/);
- const good=(await run([row('H0001',{kilometers:1})])).result;for(const mutate of [(value:any)=>value.secret='PRIVATE',(value:any)=>value.coverage.basis='provider-road-distance',(value:any)=>value.coverage.withinDistanceHotels=2,(value:any)=>value.properties[0].distanceKm=-1,(value:any)=>value.properties.push(value.properties[0])]){const copy=structuredClone(good);mutate(copy);assert.equal(validIhgCatalogPageResult(copy,query,resolved,null,null,20),false);}
+ const good=(await run([row('H0001',{kilometers:1})])).result;for(const mutate of [(value:any)=>value.secret='PRIVATE',(value:any)=>value.coverage.basis='provider-road-distance',(value:any)=>value.coverage.withinDistance=2,(value:any)=>value.properties[0].distanceKm=-1,(value:any)=>value.properties.push(value.properties[0])]){const copy=structuredClone(good);mutate(copy);assert.equal(validIhgCatalogPageResult(copy,query,resolved,null,null,20),false);}
 });
 
 test('catalog closes request bounds before any provider request',async()=>{

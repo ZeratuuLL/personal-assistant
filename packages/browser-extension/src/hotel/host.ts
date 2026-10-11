@@ -126,10 +126,9 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
         });
         ws.on('message', raw => {
             const frameBytes = Array.isArray(raw) ? raw.reduce((n, b) => n + b.length, 0) : raw.byteLength;
-            // Reject oversized pre-authentication input before parsing it. The
-            // WebSocket parser's larger hard cap exists only so an authenticated
-            // IHG aggregate result can reach the operation-specific check below.
-            if (!authenticated && frameBytes > hotelFrameLimit) {
+            if (frameBytes > hotelFrameLimit) {
+                if (authenticated && browser === ws)
+                    fail('invalid-response');
                 ws.terminate();
                 return;
             }
@@ -142,22 +141,6 @@ export async function createHotelHost(connection: Pick<Connection, 'port' | 'tok
                 return;
             }
             const active = slot?.kind === 'operation' ? slot.value : undefined;
-            // The larger parser ceiling is not a general transport allowance. Only the
-            // final result envelope for the matching authenticated IHG price operation
-            // may exceed the ordinary ceiling; hello, probes, progress, pings and every
-            // Hilton/Marriott/account/recovery frame retain the old bound.
-            const largeIhgResult = authenticated && browser === ws && active?.kind === 'ihg-prices' &&
-                value && typeof value === 'object' && !Array.isArray(value) &&
-                exactKeys(value as Record<string, unknown>, ['type', 'id', 'source', 'profile', 'result', 'cleanupComplete']) &&
-                (value as { type?: unknown }).type === 'hotel-result' && (value as { id?: unknown }).id === active.id &&
-                (value as { source?: unknown }).source === active.scope.source && (value as { profile?: unknown }).profile === active.scope.profile &&
-                typeof (value as { cleanupComplete?: unknown }).cleanupComplete === 'boolean';
-            if (frameBytes > (largeIhgResult ? active.frameLimit : hotelFrameLimit)) {
-                if (browser === ws)
-                    fail('invalid-response');
-                ws.terminate();
-                return;
-            }
             if (!authenticated) {
                 if (!value || typeof value !== 'object' || Array.isArray(value)) {
                     ws.terminate();

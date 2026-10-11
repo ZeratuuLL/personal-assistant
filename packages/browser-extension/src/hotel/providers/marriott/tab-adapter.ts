@@ -411,9 +411,9 @@ export class MarriottTabAdapter {
         }
         notify('post-pin', null, projection(page));
         let final = verified(await this.marriottDestinationDocument(id, pin, { stage: 'final-pin', sameUrl: marriottPublicPriceUrlsEquivalent, deadline }));
-        if (page.status === 'ready' && page.coverage.stopReason !== 'completed') {
+        if (page.status === 'ready' && page.coverage.catalog.stopReason !== 'completed') {
             const pages = [page];
-            while (Date.now() + 10000 < deadline && pages[pages.length - 1]!.coverage.stopReason !== 'completed' && (stopAtPage === undefined || pages[pages.length - 1]!.pagination.page < stopAtPage)) {
+            while (Date.now() + 10000 < deadline && pages[pages.length - 1]!.coverage.catalog.stopReason !== 'completed' && (stopAtPage === undefined || pages[pages.length - 1]!.pagination.page < stopAtPage)) {
                 const previous = pages[pages.length - 1]!, revision = this.marriottUpdateRevision(id);
                 const actions = await this.lifecycle.inject({ target: { tabId: id, documentIds: [final.documentId] }, injectImmediately: true, world: 'ISOLATED', func: marriottPaginationNext, args: [final.href, previous.pagination.page] }, Math.min(3000, deadline - Date.now()));
                 const action = actions.length === 1 && actions[0]?.documentId === final.documentId ? actions[0].result as MarriottPaginationActionResult : undefined;
@@ -440,8 +440,8 @@ export class MarriottTabAdapter {
             if (pages.length > 1) {
                 const properties = pages.flatMap(value => value.properties), failures = new Map<string, number>();
                 for (const value of pages) for (const failure of value.failures) failures.set(failure.reason, (failures.get(failure.reason) ?? 0) + failure.count);
-                const last = pages[pages.length - 1]!, stopReason = last.coverage.stopReason === 'completed' ? 'completed' : 'time-budget';
-                page = { ...last, properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as MarriottPublicPricePage['failures'][number]['reason'], count })), candidateCount: pages.reduce((sum, value) => sum + value.candidateCount, 0), propertyCount: pages.reduce((sum, value) => sum + value.propertyCount, 0), coverage: { ...last.coverage, matchingHotels: pages.reduce((sum, value) => sum + value.coverage.matchingHotels, 0), withinDistanceHotels: properties.length, distanceUnknownHotels: pages.reduce((sum, value) => sum + value.coverage.distanceUnknownHotels, 0), selectedHotels: properties.length, publicPricedHotels: properties.filter(property => property.amount !== null).length, attemptedHotels: 0, noVerifiedPriceHotels: 0, failedHotels: 0, unattemptedHotels: properties.length, stopReason } };
+                const last = pages[pages.length - 1]!, stopReason = last.coverage.catalog.stopReason === 'completed' ? 'completed' : 'time-budget';
+                page = { ...last, properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as MarriottPublicPricePage['failures'][number]['reason'], count })), candidateCount: pages.reduce((sum, value) => sum + value.candidateCount, 0), propertyCount: pages.reduce((sum, value) => sum + value.propertyCount, 0), coverage: { ...last.coverage, catalog:{...last.coverage.catalog,matching:pages.reduce((sum,value)=>sum+value.coverage.catalog.matching,0),withinDistance:properties.length,distanceUnknown:pages.reduce((sum,value)=>sum+value.coverage.catalog.distanceUnknown,0),stopReason},catalogPrices:{priced:properties.filter(property=>property.amount!==null).length} } };
                 if (!validMarriottPublicPricePage(page))
                     throw new HotelFlowError('site-changed');
             }

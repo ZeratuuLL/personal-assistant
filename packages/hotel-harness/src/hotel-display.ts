@@ -1,4 +1,4 @@
-import { projectRankedOffers, rankEligibleOffers, rankHotels } from './offers.js';
+import { offerEligibility,projectRankedOffers, rankEligibleOffers, rankHotels } from './offers.js';
 import type { HotelOption,HotelPriceEvidence,HotelQuery } from './types.js';
 
 export interface HotelDisplayFilters {name?:string;brand?:string;limit?:number}
@@ -12,17 +12,17 @@ export function matchesHotelDisplay(hotel:HotelOption,filters:HotelDisplayFilter
 export function hotelDisplayOrder(result:HotelPriceEvidence,filters:HotelDisplayFilters):HotelOption[] {
  const matching=result.hotels.filter(hotel=>matchesHotelDisplay(hotel,filters))
   .sort((a,b)=>(a.distanceKm??Infinity)-(b.distanceKm??Infinity)||hotelName(a).localeCompare(hotelName(b)));
- return rankHotels(matching.filter(hotel=>hotel.offers.some(offer=>offer.eligibility==='eligible')),result.query).slice(0,filters.limit??10);
+ return rankHotels(matching.filter(hotel=>hotel.offers.some(offer=>offerEligibility(offer,result.criteria)==='eligible')),result.query,result.criteria).slice(0,filters.limit??10);
 }
 
-function projectHotel(hotel: HotelOption, query: HotelQuery, roomLimit: number): HotelOption & {
+function projectHotel(hotel: HotelOption, query: HotelQuery, criteria:HotelPriceEvidence['criteria'],roomLimit: number): HotelOption & {
     totalRoomTypesReturned: number;
     totalOffersReturned: number;
     offers: NonNullable<HotelOption['offers']>;
 } {
-    const eligible = rankEligibleOffers(hotel.offers, query);
+    const eligible = rankEligibleOffers(hotel.offers, query,criteria);
     return { ...hotel, totalRoomTypesReturned: new Set(hotel.offers.flatMap(offer => offer.rooms.map(room => room.code))).size, totalOffersReturned: eligible.length, offers: projectRankedOffers(eligible, roomLimit) };
 }
 export function projectedHotels(result:HotelPriceEvidence,filters:HotelDisplayFilters & {roomLimit?:number}={}):ReturnType<typeof projectHotel>[] {
- return hotelDisplayOrder(result,{...filters,limit:filters.limit??3}).map(hotel=>projectHotel(hotel,result.query,filters.roomLimit??3));
+ return hotelDisplayOrder(result,{...filters,limit:filters.limit??3}).map(hotel=>projectHotel(hotel,result.query,result.criteria,filters.roomLimit??3));
 }

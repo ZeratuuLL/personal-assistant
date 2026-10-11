@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import type { IhgPriceResult } from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import { renderComparison,type HotelComparisonResult } from '../src/comparison.js';
-import { aggregatePaymentCoverage,renderOffers } from '../src/offers.js';
+import { aggregatePaymentCoverage,offerEligibility,renderOffers } from '../src/offers.js';
 import { normalizeIhgHotel } from '../src/providers/ihg/normalize.js';
 import { parsePayments } from '../src/request.js';
 import { hotelJSON,renderHotels } from '../src/search.js';
@@ -41,7 +41,7 @@ test('missing or empty mixed blocks stay unverified even when pure points were c
  for(const block of [undefined,null,{}, {options:[]}, {nonRefundable:observed.rewardNights.pointsCash.nonRefundable}]){
   const value=fixture();reward(value).pointsCash=block==null?null:{...block,options:block.options??[],invalid:false};
   const hotel=property(value);assert.equal(hotel.offers.some(o=>o.payment==='cash_points'),false);
-  assert.equal(hotel.pointsChecked,false);assert.equal(hotel.paymentCoverage?.cash_points.status,'unverified');
+  assert.equal(Object.hasOwn(hotel,'pointsChecked'),false);assert.equal(hotel.paymentCoverage?.cash_points.status,'unverified');
   assert.equal(hotel.offers.find(o=>o.payment==='points')?.points?.amount,41000);
  }
 });
@@ -84,12 +84,12 @@ test('option limits apply per native reward offer and per room; split identities
  r.pointsCash.options.push({...structuredClone(template),depositId:'EXCESS'});
  assert.equal(property(value).paymentCoverage.cash_points.status,'error');
  r.pointsCash.options.pop();
- for(let i=1;i<5;i++){const code='REWARD'+i;value.hotels[0].rewards.offers.push({...structuredClone(r),rateCode:code});}
+ for(let i=1;i<5;i++){const code='REWARD'+i;value.hotels[0]!.rewards.offers.push({...structuredClone(r),rateCode:code});}
  const full=property(value);assert.equal(full.offers.filter(o=>o.payment==='cash_points').length,100);
  assert.equal(new Set(full.offers!.filter(offer=>offer.payment==='cash_points').map(offer=>offer.id)).size,100);
- value.hotels[0].rewards.offers.push({...structuredClone(r),rateCode:'EXCESS'});
+ value.hotels[0]!.rewards.offers.push({...structuredClone(r),rateCode:'EXCESS'});
  const overflow=property(value);assert.equal(overflow.offers.some(o=>o.payment==='cash_points'),false);assert.equal(overflow.paymentCoverage.cash_points.status,'error');assert.equal(overflow.offers.find(o=>o.payment==='points')?.points?.amount,41000);
- const duplicate=fixture();duplicate.hotels[0].rewards.offers.push(structuredClone(reward(duplicate)));assert.equal(property(duplicate).paymentCoverage.cash_points.status,'error');
+ const duplicate=fixture();duplicate.hotels[0]!.rewards.offers.push(structuredClone(reward(duplicate)));assert.equal(property(duplicate).paymentCoverage.cash_points.status,'error');
 });
 test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG requests are supported',()=>{
  const value=fixture();reward(value).pointsCash.options='broken';
@@ -103,15 +103,15 @@ test('cash-only ignores malformed unrequested mixed fields, and mixed-only IHG r
 });
 test('mixed cash budgets remain unverified while exact program points budgets select actual splits',()=>{
  const hotel=property(),only={...query,payments:['cash_points'] as HotelQuery['payments']};
- const cashBound=property(fixture(),only,{budgets:{cash:{max:1000}}}).offers;assert.ok(cashBound.every(offer=>offer.eligibility==='budget-unverified'));
+ const cashCriteria={budgets:{cash:{max:1000}}};const cashBound=property(fixture(),only,cashCriteria).offers;assert.ok(cashBound.every(offer=>offerEligibility(offer,cashCriteria)==='budget-unverified'));
  const pointsBound=property(fixture(),only,{budgets:{points:{program:'IHG One Rewards',max:25000}}}).offers;
- assert.deepEqual(pointsBound.filter(offer=>offer.eligibility==='eligible').map(offer=>offer.points?.amount),[25000,21000,11000]);
- const wrongProgram=property(fixture(),only,{budgets:{points:{program:'Hilton Honors',max:999999}}}).offers;assert.ok(wrongProgram.every(offer=>offer.eligibility==='budget-unverified'));
+ assert.deepEqual(pointsBound.filter(offer=>offerEligibility(offer,{budgets:{points:{program:'IHG One Rewards',max:25000}}})==='eligible').map(offer=>offer.points?.amount),[25000,21000,11000]);
+ const wrongCriteria={budgets:{points:{program:'Hilton Honors',max:999999}}};const wrongProgram=property(fixture(),only,wrongCriteria).offers;assert.ok(wrongProgram.every(offer=>offerEligibility(offer,wrongCriteria)==='budget-unverified'));
 });
 test('mixed coverage retains partial room failures at hotel and aggregate levels',()=>{
  const value=fixture(),bad=structuredClone(reward(value));
  bad.roomCode='BAD';bad.roomName='Second room';bad.pointsCash.nonRefundable='';
- value.hotels[0].rewards.offers.push(bad);
+ value.hotels[0]!.rewards.offers.push(bad);
  const hotel=property(value);assert.equal(hotel.paymentCoverage?.cash_points.status,'available');assert.equal(hotel.paymentCoverage?.cash_points.failureCount,1);
  const coverage=aggregatePaymentCoverage(query,[hotel]);assert.equal(coverage.cash_points.status,'available');assert.equal(coverage.cash_points.failureCount,1);assert.match(coverage.cash_points.detail??'',/Partial failure/);
 });
@@ -136,7 +136,7 @@ test('mixed failures remain sticky across later valid rewards while pure points 
   const value=fixture(),bad=reward(value),good=structuredClone(bad);good.rateCode='GOOD';
   if(kind==='pure-points')bad.pointsOnly.totalPoints++;
   else bad.pointsCash.options[0].totalCash++;
-  value.hotels[0].rewards.offers=failedFirst?[bad,good]:[good,bad];
+  value.hotels[0]!.rewards.offers=failedFirst?[bad,good]:[good,bad];
   const before=structuredClone(value),hotel=property(value);
   assert.equal(hotel.paymentCoverage.cash_points.status,'error');
   assert.equal(hotel.paymentCoverage.cash_points.failureCount,1);

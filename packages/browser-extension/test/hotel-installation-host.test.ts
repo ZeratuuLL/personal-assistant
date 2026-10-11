@@ -121,7 +121,7 @@ test('a late installation reply wins the liveness race, while send failure is a 
  const pingFailure=host.installation!(signal());void pingFailure.catch(()=>{});socket.sent.shift();socket.failNextSend=true;await denied(pingFailure,'connection-required');
 });
 
-const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v1',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
+const ihgPriceRequest:IhgPriceRequest={source:'ihg',profile:'synthetic',action:'search-prices-v2',expected:proof,query:{destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2,currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
 test('IHG price probe liveness distinguishes stale, timed out, late, send-failed and disconnected transports',async t=>{
  for(const response of ['pong','none','late','send-error','ping-send-error','disconnect'] as const)await t.test(response,async child=>{
   const {host,connect}=await fixture({probeTimeoutMs:5,probeLivenessTimeoutMs:12});child.after(()=>host.close());const socket=connect();
@@ -289,8 +289,7 @@ test('ordinary raw-frame ceilings apply before ping handling for idle and every 
  });
 });
 
-test('only the matching authenticated IHG price-result envelope receives the aggregate allowance',async()=>{
- const aggregateLimit=hotelOperations['ihg-prices'].frameLimit;
+test('IHG result envelopes use the ordinary shared frame allowance',async()=>{
  {
   const {host,open}=await fixture(),socket=open();
   socket.emit('message',Buffer.from(JSON.stringify(hello).padEnd(hotelFrameLimit+1,' ')));
@@ -301,13 +300,6 @@ test('only the matching authenticated IHG price-result envelope receives the agg
   await settle();const probe=socket.sent.shift();socket.receive({...probe,version:ihgPriceVersion});await settle();const command=socket.sent.shift();
   const message={type:'hotel-result',id:command.id,source:'ihg',profile:'synthetic',result:emptyIhgPriceResult(ihgPriceRequest,'permission-required','initialization'),cleanupComplete:true};
   socket.emit('message',Buffer.from(JSON.stringify(message).padEnd(hotelFrameLimit+1,' ')));
-  assert.equal((await answer as any).status,'permission-required');assert.equal(socket.terminated,false);await host.close();
- }
- {
-  const {host,connect}=await fixture(),socket=connect(),answer=host.ihgPrices!(structuredClone(ihgPriceRequest),signal());void answer.catch(()=>{});
-  await settle();const probe=socket.sent.shift();socket.receive({...probe,version:ihgPriceVersion});await settle();const command=socket.sent.shift();
-  const message={type:'hotel-result',id:command.id,source:'ihg',profile:'synthetic',result:emptyIhgPriceResult(ihgPriceRequest,'permission-required','initialization'),cleanupComplete:true};
-  socket.emit('message',Buffer.from(JSON.stringify(message).padEnd(aggregateLimit+1,' ')));
   await denied(answer,'invalid-response');assert.equal(socket.terminated,true);await host.close();
  }
 });

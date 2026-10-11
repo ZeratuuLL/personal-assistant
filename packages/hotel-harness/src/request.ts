@@ -1,15 +1,15 @@
 import { HotelError } from './errors.js';
 
 import type { HotelSource } from './sources.js';
-import { validateHotelProfile as validate } from './sources.js';
+import { distanceScanPolicies,validateHotelProfile as validate } from './sources.js';
 import type { HotelQuery,Occupancy,PaymentKind,SearchCriteria,StaySelection } from './types.js';
 
 
 
 export const paymentKinds:PaymentKind[]=['cash','points','cash_points'];
-export const defaultIhgMaxDistanceKm=48.28032;
-export const defaultMarriottMaxDistanceKm=48.28032;
-export const marriottMaxDistanceKm=80.4672;
+export const defaultIhgMaxDistanceKm=distanceScanPolicies.ihg.defaultMaxDistanceKm;
+export const defaultMarriottMaxDistanceKm=distanceScanPolicies.marriott.defaultMaxDistanceKm;
+export const marriottMaxDistanceKm=distanceScanPolicies.marriott.maxDistanceKm;
 export function parseMaxDistance(value:string|undefined,unit:string|undefined):number|undefined {
  if((value===undefined)!==(unit===undefined)||unit!==undefined&&!['mi','km'].includes(unit))throw new HotelError('INVALID_SEARCH','max-distance');
  if(value===undefined)return undefined;
@@ -44,12 +44,33 @@ export function validateQuery(query:HotelQuery):void {
  if(!Array.isArray(query.payments)||!query.payments.length||query.payments.some(kind=>!paymentKinds.includes(kind))||new Set(query.payments).size!==query.payments.length)throw new HotelError('INVALID_PAYMENT');
 }
 export function validateCriteria(criteria:SearchCriteria):void {
- for(const [value,max] of [[criteria.scanLimit??10,30],[criteria.limit??3,10],[criteria.roomLimit??3,10]])if(!Number.isInteger(value)||value!<1||value!>max!)throw new HotelError('INVALID_SEARCH','limits');
- for(const bound of [criteria.budgets?.cash,criteria.budgets?.points])if(bound){
-  if(bound.min===undefined&&bound.max===undefined||[bound.min,bound.max].some(value=>value!==undefined&&(!Number.isFinite(value)||value<0))||bound.min!==undefined&&bound.max!==undefined&&bound.min>bound.max)throw new HotelError('INVALID_BUDGET');
+ const record=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);
+ const allowed=(value:Record<string,unknown>,keys:string[])=>Object.keys(value).every(key=>keys.includes(key));
+ // Callers may carry execution-only controls beside criteria; retained results
+ // apply their own exact top-level allowlist before reaching this validator.
+ if(!record(criteria))throw new HotelError('INVALID_SEARCH','criteria');
+ for(const key of ['name','brand'] as const){const value=criteria[key];if(value!==undefined&&(typeof value!=='string'||!value.trim()||value.length>128))throw new HotelError('INVALID_SEARCH',key);}
+ for(const [value,max] of [[criteria.limit,10],[criteria.roomLimit,10]] as const)if(value!==undefined&&(typeof value!=='number'||!Number.isInteger(value)||value<1||value>max))throw new HotelError('INVALID_SEARCH','limits');
+ const maxDistance=criteria.maxDistanceKm;if(maxDistance!==undefined&&(typeof maxDistance!=='number'||!Number.isFinite(maxDistance)||maxDistance<=0))throw new HotelError('INVALID_SEARCH','max-distance');
+ const budgets=criteria.budgets;
+ if(budgets===undefined)return;
+ if(!record(budgets)||!allowed(budgets,['cash','points']))throw new HotelError('INVALID_BUDGET');
+ for(const kind of ['cash','points'] as const){
+  const bound=budgets[kind];if(bound===undefined)continue;
+  if(!record(bound)||!allowed(bound,kind==='cash'?['min','max']:['program','min','max']))throw new HotelError('INVALID_BUDGET');
+  if(bound.min===undefined&&bound.max===undefined)throw new HotelError('INVALID_BUDGET');
+  for(const key of ['min','max'] as const){const value=bound[key];if(value!==undefined&&(typeof value!=='number'||!Number.isFinite(value)||value<0||kind==='points'&&!Number.isSafeInteger(value)))throw new HotelError('INVALID_BUDGET');}
+  if(typeof bound.min==='number'&&typeof bound.max==='number'&&bound.min>bound.max)throw new HotelError('INVALID_BUDGET');
+  if(kind==='points'&&(typeof bound.program!=='string'||!bound.program.trim()))throw new HotelError('INVALID_BUDGET');
  }
- if(criteria.budgets?.points&&(!criteria.budgets.points.program?.trim()||[criteria.budgets.points.min,criteria.budgets.points.max].some(value=>value!==undefined&&!Number.isSafeInteger(value))))throw new HotelError('INVALID_BUDGET');
- if(criteria.maxDistanceKm!==undefined&&(!Number.isFinite(criteria.maxDistanceKm)||criteria.maxDistanceKm<=0))throw new HotelError('INVALID_SEARCH','max-distance');
+}
+/** Drop execution-only options such as signals while retaining every search input. */
+export function retainedCriteria(criteria:SearchCriteria):SearchCriteria {
+ validateCriteria(criteria);
+ const retained:SearchCriteria={};
+ for(const key of ['name','brand','maxDistanceKm','limit','roomLimit'] as const)if(criteria[key]!==undefined)(retained as Record<string,unknown>)[key]=criteria[key];
+ if(criteria.budgets!==undefined)retained.budgets=structuredClone(criteria.budgets);
+ return retained;
 }
 export function expandStays(selection:StaySelection):{checkIn:string;checkOut:string}[]{
  const exact=selection.checkIn!==undefined||selection.checkOut!==undefined;

@@ -40,10 +40,10 @@ test('startup connects despite offscreen failure and serializes overlapping crea
 });
 
 test('released hotel handshake exposes exactly the supported account and price capabilities',()=>{
- assert.equal(hotelProtocolVersion,21);
- assert.equal(marriottPublicPriceVersion,37);
+ assert.equal(hotelProtocolVersion,22);
+ assert.equal(marriottPublicPriceVersion,39);
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.3.14');
+ assert.equal(manifest.version,'0.3.16');
  assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
 });
 
@@ -60,8 +60,8 @@ test('bundled worker preserves operation-specific busy, catch and invalid-result
  }}]});
  const proof={salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},profile='synthetic';
  const query={destination:'Miami, FL, USA',checkIn:'2026-11-23',checkOut:'2026-11-26',adults:2};
- const price={profile,action:'search-prices-v1',expected:proof,maxDistanceKm:48.28032,name:null,brand:null};
- const ihgPrice={profile,action:'search-prices-v1',expected:proof,name:null,brand:null};
+ const price={profile,action:'search-prices-v2',expected:proof,maxDistanceKm:48.28032,name:null,brand:null};
+ const ihgPrice={profile,action:'search-prices-v2',expected:proof,name:null,brand:null};
  const credential={username:'synthetic-user',password:'synthetic-secret'};
  const cases=[
   {name:'account',request:{source:'hilton',profile,action:'check',expected:proof},busy:'browser-required',caught:'site-changed',invalid:'PRIVATE_INVALID'},

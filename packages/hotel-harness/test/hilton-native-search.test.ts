@@ -10,6 +10,7 @@ import { priceResultMatchesRequest,type HiltonPriceRequest,type HiltonPriceResul
 import type { HotelAccountRequest,HotelAccountResult } from '../../browser-extension/src/hotel/protocol.js';
 import { type Connection } from '../../browser-extension/src/install.js';
 import { type HotelBrowserBinding } from '../src/browser-connection.js';
+import {offerEligibility} from '../src/offers.js';
 import { HotelError } from '../src/errors.js';
 import { hiltonPriceFailureStep,searchHiltonOrdinary } from '../src/providers/hilton/search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
@@ -40,16 +41,22 @@ function successful(request:HiltonPriceRequest,feesVerified=true):HiltonPriceRes
   points:0,cancellation:{refundable,descriptions:[refundable?'Selected flexible guarantee.':'Selected advance guarantee.']},
  }));
  const requestCount=2*(2*request.query.occupancy.length+1);
- const result:HiltonPriceResult={kind:'hotel-prices-v1',status:'complete',phase:'completed',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',
+ const result:HiltonPriceResult={kind:'hotel-prices-v2',status:'complete',phase:'completed',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:'Synthetic City, Test Region',
   hotels:[{code:'SYNTHHX',name:'Synthetic Hilton',brand:'Hampton',address:'1 Synthetic Street',open:true,reservationEnabled:true,distanceKm:1,
    prices:{status:'complete',phase:'completed',requestCount,cacheOrigin:'existing',quotes,coverage:[{strategy:'cash-refundable',status:'quoted'},{strategy:'cash-nonrefundable',status:'quoted'}]}}],
-  catalogCount:4,matchingHotels:1,distanceUnknownHotels:0,plannedHotels:1,catalogTruncated:false,maxDistanceKm:request.maxDistanceKm,distanceBasis:'provider-straight-line-from-resolved-destination',stopReason:'completed',requestCount,bounded:true,nativeFailure:null,accountStage:null};
+  scan:{catalog:{hotels:4,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-defined',stopReason:'completed'},attempts:{attempted:1,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount,bounded:true,nativeFailure:null,accountStage:null};
  assert.equal(priceResultMatchesRequest(result,request),true,'the synthetic successful host result must satisfy the actual protocol');
  return result;
 }
+test('Hilton protocol accepts known-distance matches outside the requested radius',()=>{
+ const request:HiltonPriceRequest={source:'hilton',profile:'synthetic',action:'search-prices-v2',expected:{salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:query.occupancy,currency:query.currency,payments:['cash']},maxDistanceKm:10,name:null,brand:null};
+ const result=successful(request);result.scan.catalog.hotels=2;result.scan.catalog.matching=2;
+ assert.equal(result.scan.catalog.withinDistance,1,'the other known-distance match is outside the radius');
+ assert.equal(priceResultMatchesRequest(result,request),true);
+});
 function refusal(request:HiltonPriceRequest,status:HiltonPriceResult['status']):HiltonPriceResult {
- const result:HiltonPriceResult={kind:'hotel-prices-v1',status,phase:status==='cleanup-failed'?'cleanup':status==='signed-out'?'initial-account':'pricing',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:null,
-  hotels:[],catalogCount:0,matchingHotels:0,distanceUnknownHotels:0,plannedHotels:0,catalogTruncated:false,maxDistanceKm:request.maxDistanceKm,distanceBasis:'provider-straight-line-from-resolved-destination',stopReason:'completed',requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
+ const result:HiltonPriceResult={kind:'hotel-prices-v2',status,phase:status==='cleanup-failed'?'cleanup':status==='signed-out'?'initial-account':'pricing',proof:structuredClone(request.expected),query:structuredClone(request.query),observedAt:Date.now(),resolvedDestination:null,
+  hotels:[],scan:{catalog:{hotels:0,matching:0,withinDistance:0,distanceUnknown:0,extent:'provider-defined',stopReason:'completed'},attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'},maxDistanceKm:request.maxDistanceKm},requestCount:0,bounded:true,nativeFailure:null,accountStage:null};
  assert.equal(priceResultMatchesRequest(result,request),true,'the refusal fixture must reach the service status mapping');return result;
 }
 function hostDouble(behavior:{check?:(request:HotelAccountRequest,signal:AbortSignal)=>Promise<HotelAccountResult>|HotelAccountResult;search?:(request:HiltonPriceRequest,signal:AbortSignal)=>Promise<HiltonPriceResult>|HiltonPriceResult;wait?:()=>void|Promise<void>;close?:()=>void|Promise<void>}={}){
@@ -73,16 +80,16 @@ test('normal search dispatches one bound native host request, closes before publ
  const criteria={name:'Synthetic',brand:'Hampton',maxDistanceKm:48.28032,limit:1,roomLimit:1,budgets:{cash:{max:400}},signal};
  const output=await search(f,host,criteria);
  const {source,profile,...nativeQuery}=query;
- assert.deepEqual(host.requests,[{source:'hilton',profile,action:'search-prices-v1',expected:{salt:f.binding.salt,identityDigest:f.binding.identityDigest},query:nativeQuery,maxDistanceKm:48.28032,name:'Synthetic',brand:'Hampton'}]);
+ assert.deepEqual(host.requests,[{source:'hilton',profile,action:'search-prices-v2',expected:{salt:f.binding.salt,identityDigest:f.binding.identityDigest},query:nativeQuery,maxDistanceKm:48.28032,name:'Synthetic',brand:'Hampton'}]);
  assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(host.connections,[f.connection]);assert.ok(host.signals.every(value=>value===signal));
- assert.equal(output.cached,false);assert.equal(output.hotels[0]?.roomsCached,false);assert.equal(output.hotels[0]?.offers?.length,2);
- assert.deepEqual(output.hotels[0]?.offers?.map(offer=>offer.cash?.total),[345.67,320]);assert.equal(output.scan?.pricedHotels,1);assert.equal(output.scan?.eligibleHotels,1);assert.equal(output.scan?.candidateHotels,4);assert.equal(output.scan?.truncated,true);
- assert.equal(output.paymentCoverage?.cash.status,'available');assert.equal(output.paymentCoverage?.points.status,'not-requested');assert.match(output.coverage,/Hilton catalog 4; 1 matched name\/brand; 1 within 48\.28032 km/);
+ assert.equal(output.cached,false);assert.equal(output.hotels[0]?.offers?.length,2);
+ assert.deepEqual(output.hotels[0]?.offers?.map(offer=>offer.cash?.total),[345.67,320]);assert.equal(output.scan.attempts.attempted,1);assert.equal(output.scan.catalog.hotels,4);assert.equal(output.scan.catalog.extent,'provider-defined');
+ assert.equal(output.paymentCoverage?.cash.status,'available');assert.equal(output.paymentCoverage?.points.status,'not-requested');assert.ok(output.notes.some(note=>note.code==='hilton-room-coverage'));
  const link=new URL(output.hotels[0]!.roomLink!);assert.equal(link.searchParams.get('arrivalDate'),query.checkIn);assert.equal(link.searchParams.get('displayCurrency'),'USD');
  for(const privateValue of [f.binding.salt,f.binding.identityDigest,f.connection.token])assert.equal(JSON.stringify(output).includes(privateValue),false);
  assert.equal(fs.readFileSync(f.bindingFile,'utf8'),bindingBefore);assert.equal(f.cacheFiles().length,1);
  assert.match(path.basename(f.cacheFiles()[0]!),/^[a-f0-9]{64}\.json$/);assert.equal(fs.statSync(f.cacheDirectory).mode&0o777,0o700);assert.equal(fs.statSync(f.cacheFiles()[0]!).mode&0o777,0o600);
- assert.equal(JSON.parse(fs.readFileSync(f.cacheFiles()[0]!,'utf8')).kind,'hotel-prices-v1');
+ assert.equal(JSON.parse(fs.readFileSync(f.cacheFiles()[0]!,'utf8')).kind,'hotel-prices-v2');
 });
 
 test('a valid cache avoids host creation while reevaluating current budgets and display limits',options,async t=>{
@@ -90,8 +97,8 @@ test('a valid cache avoids host creation while reevaluating current budgets and 
  assert.equal(firstHost.requests[0]?.maxDistanceKm,48.28032);assert.equal(firstHost.requests[0]?.name,null);assert.equal(firstHost.requests[0]?.brand,null);
  const file=f.cacheFiles()[0]!,before=fs.readFileSync(file,'utf8'),cachedHost=hostDouble();
  const output=await search(f,cachedHost,{limit:1,roomLimit:1,budgets:{cash:{max:300}}});
- assert.deepEqual(cachedHost.events,[]);assert.equal(output.cached,true);assert.equal(output.hotels[0]?.roomsCached,true);assert.equal(output.scan?.eligibleHotels,0);
- assert.ok(output.hotels[0]!.offers!.every(offer=>offer.eligibility==='over-budget'));assert.equal(fs.readFileSync(file,'utf8'),before);
+ assert.deepEqual(cachedHost.events,[]);assert.equal(output.cached,true);
+ assert.ok(output.hotels[0]!.offers!.every(offer=>offerEligibility(offer,{budgets:{cash:{max:300}}})==='over-budget'));assert.equal(fs.readFileSync(file,'utf8'),before);
 });
 
 test('changed binding and changed native request each invalidate cache rather than reusing another context',options,async t=>{
@@ -140,13 +147,13 @@ test('provider refusals close the host and retain their distinct errors without 
 
 test('catalog network progress survives only as a closed diagnostic step',()=>{
  for(const catalogProgress of ['fetch-sent','response-received'] as const){
-  const raw={...refusal({source:'hilton',profile:'fixture',action:'search-prices-v1',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null},'network-error'),phase:'catalog' as const,catalogProgress};
+  const raw={...refusal({source:'hilton',profile:'fixture',action:'search-prices-v2',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null},'network-error'),phase:'catalog' as const,catalogProgress};
   assert.equal(hiltonPriceFailureStep(raw),`hilton-catalog-${catalogProgress}`);
  }
 });
 
 test('catalog failures survive only as a closed diagnostic step',()=>{
- const req:HiltonPriceRequest={source:'hilton',profile:'fixture',action:'search-prices-v1',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
+ const req:HiltonPriceRequest={source:'hilton',profile:'fixture',action:'search-prices-v2',expected:{salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},query:{destination:'Miami',checkIn:'2099-11-23',checkOut:'2099-11-25',occupancy:[{adults:1,childAges:[]}],currency:'USD',payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
  const raw={...refusal(req,'site-changed'),phase:'catalog' as const,catalogFailure:'environment-contract' as const};
  assert.equal(hiltonPriceFailureStep(raw),'hilton-catalog-environment-contract');
  const continuity={...raw,catalogProgress:'fetch-sent' as const,catalogFailure:'continuity-late-pending' as const,catalogLanding:'same-route-new-document' as const};
@@ -155,7 +162,7 @@ test('catalog failures survive only as a closed diagnostic step',()=>{
 
 test('malformed host results fail after close with no cache or binding mutation',options,async t=>{
  const f=fixture(t),before=fs.readFileSync(f.bindingFile,'utf8');
- const edits:((raw:any)=>void)[]=[raw=>{raw.proof.identityDigest='f'.repeat(64);},raw=>{raw.query.checkOut='2099-11-27';},raw=>{raw.hotels[0].prices.quotes[0].cash.currency='EUR';},raw=>{raw.requestCount++;},raw=>{raw.privatePayload='PRIVATE_SYNTHETIC_RESPONSE';},raw=>{delete raw.accountStage;}];
+ const edits:((raw:any)=>void)[]=[raw=>{raw.proof.identityDigest='f'.repeat(64);},raw=>{raw.query.checkOut='2099-11-27';},raw=>{raw.hotels[0].prices.quotes[0].cash.currency='EUR';},raw=>{raw.requestCount++;},raw=>{raw.scan.catalog.extra=1;},raw=>{raw.scan.attempts.attempted=0;},raw=>{raw.plannedHotels=1;},raw=>{raw.privatePayload='PRIVATE_SYNTHETIC_RESPONSE';},raw=>{delete raw.accountStage;}];
  for(const edit of edits){const host=hostDouble({search(request){const raw=successful(request);edit(raw);return raw;}});
   await denied(search(f,host),'UNEXPECTED_RESPONSE');assert.deepEqual(host.events,['host','wait','search','close']);assert.deepEqual(f.cacheFiles(),[]);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),before);
  }
@@ -178,9 +185,9 @@ test('forced refresh never silently falls back to an earlier valid cached result
 
 test('uncertain mandatory fees stay budget-unverified on fresh and cached service results',options,async t=>{
  const f=fixture(t),host=hostDouble({search:request=>successful(request,false)});
- const first=await search(f,host,{budgets:{cash:{max:100}}});assert.equal(first.cached,false);assert.equal(first.scan?.budgetUnverifiedOffers,2);assert.equal(first.scan?.eligibleHotels,0);
- assert.ok(first.hotels[0]!.offers!.every(offer=>offer.cash?.total===undefined&&offer.eligibility==='budget-unverified'));assert.deepEqual(first.hotels[0]!.offers!.map(offer=>offer.cash?.amount),[345.67,320]);
- const second=await search(f,host,{budgets:{cash:{min:1000}}});assert.equal(second.cached,true);assert.equal(host.requests.length,1);assert.equal(second.scan?.budgetUnverifiedOffers,2);assert.ok(second.hotels[0]!.offers!.every(offer=>offer.eligibility==='budget-unverified'));
+ const first=await search(f,host,{budgets:{cash:{max:100}}});assert.equal(first.cached,false);
+ assert.ok(first.hotels[0]!.offers!.every(offer=>offer.cash?.total===undefined&&offerEligibility(offer,{budgets:{cash:{max:100}}})==='budget-unverified'));assert.deepEqual(first.hotels[0]!.offers!.map(offer=>offer.cash?.amount),[345.67,320]);
+ const second=await search(f,host,{budgets:{cash:{min:1000}}});assert.equal(second.cached,true);assert.equal(host.requests.length,1);assert.ok(second.hotels[0]!.offers!.every(offer=>offerEligibility(offer,{budgets:{cash:{min:1000}}})==='budget-unverified'));
 });
 
 test('positive signed-out session releases host and profile lock, recovers once and repeats the full request fresh',options,async t=>{
@@ -274,7 +281,7 @@ test('the resumed request preserves its original query and filters across caller
  const f=fixture(t),q=structuredClone(query),criteria={name:'Synthetic',maxDistanceKm:48.28032,budgets:{cash:{max:400}}};let recovered=false;
  const host=hostDouble({search:request=>recovered?successful(request):refusal(request,'signed-out')});
  const result=await search(f,host,criteria,q,async()=>{recovered=true;q.destination='Changed';q.occupancy[0]!.adults=4;criteria.name='Changed';criteria.budgets.cash.max=1;});
- assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.equal(result.scan?.eligibleHotels,1);
+ assert.deepEqual(host.requests[0],host.requests[1]);assert.equal(result.query.destination,query.destination);assert.ok(result.hotels[0]!.offers.some(offer=>offerEligibility(offer,result.criteria)==='eligible'));
 });
 
 function authenticatedCheck(request:HotelAccountRequest):HotelAccountResult {
@@ -298,13 +305,13 @@ test('session preflight reuses the held host and lock, skips credentials, and re
    if(closed===1){
     assert.deepEqual(f.cacheFiles(),[]);
     // Simulate a concurrent valid cache publication after the initial failure.
-    const request=host.requests[0]!,key=createHash('sha256').update(JSON.stringify([5,JSON.stringify(f.binding),request])).digest('hex');
+    const request=host.requests[0]!,key=createHash('sha256').update(JSON.stringify([6,JSON.stringify(f.binding),request])).digest('hex');
     fs.mkdirSync(f.cacheDirectory,{recursive:true,mode:0o700});writePrivateJSON(path.join(f.cacheDirectory,key+'.json'),successful(request));
    }
   },
  });
  const output=await search(f,host,criteria,q,async()=>{recoveries++;throw new HotelError('CREDENTIAL_ACCESS_DENIED');});
- assert.equal(recoveries,0);assert.equal(closed,2);assert.equal(output.cached,false);assert.equal(output.query.destination,query.destination);assert.equal(output.scan?.eligibleHotels,1);
+ assert.equal(recoveries,0);assert.equal(closed,2);assert.equal(output.cached,false);assert.equal(output.query.destination,query.destination);assert.ok(output.hotels[0]!.offers.some(offer=>offerEligibility(offer,output.criteria)==='eligible'));
  assert.deepEqual(host.requests[1],host.requests[0]);assert.equal(host.checks.length,1);assert.deepEqual(host.connections,[f.connection,f.connection]);
  assert.deepEqual(host.events,['host','wait','search','check','close','host','wait','search','close']);assert.equal(fs.readFileSync(f.bindingFile,'utf8'),prior);
  for(const secret of [f.connection.token,f.binding.salt,f.binding.identityDigest])assert.equal(JSON.stringify(output).includes(secret),false);
@@ -383,14 +390,14 @@ test('optional mixed failure is cached with exact payment scope and useful compo
  const host=hostDouble({search(request){
   const cashRequest:HiltonPriceRequest={...request,query:{...request.query,payments:['cash']}};
   const raw=successful(cashRequest),prices=raw.hotels[0]!.prices;
-  raw.query=structuredClone(request.query);raw.status='partial';raw.matchingHotels=3;raw.plannedHotels=3;raw.stopReason='provider-failure';prices.status='partial';prices.requestCount=10;raw.requestCount=10;
+  raw.query=structuredClone(request.query);raw.status='partial';raw.scan.catalog.matching=3;raw.scan.catalog.withinDistance=3;raw.scan.attempts.stopReason='provider-failure';prices.status='partial';prices.requestCount=10;raw.requestCount=10;
   prices.quotes.push({...structuredClone(prices.quotes[0]!),payment:'points',strategy:'points',cash:{...prices.quotes[0]!.cash,totalMinor:0,totalMajor:0,taxes:0},points:90000});
   prices.coverage.push({strategy:'points',status:'quoted'},{strategy:'cash_points',status:'unverified',reason:'graphql-errors'});
   assert.equal(priceResultMatchesRequest(raw,request),true);return raw;
  }});
  const output=await search(f,host,{},allPayments);assert.equal(output.cached,false);assert.equal(output.hotels[0]!.offers!.length,3);assert.equal(output.hotels[0]!.roomsError,undefined);
  assert.equal(output.paymentCoverage!.cash_points.status,'unverified');assert.equal(output.paymentCoverage!.cash_points.failureCount,1);assert.match(output.paymentCoverage!.cash_points.detail!,/request could not be verified \(graphql-errors\)/);
- assert.match(output.coverage,/3 within 48\.28032 km/);assert.equal(f.cacheFiles().length,1);
+ assert.equal(output.scan.catalog.withinDistance,3);assert.equal(f.cacheFiles().length,1);
  const cachedHost=hostDouble(),cached=await search(f,cachedHost,{},allPayments);assert.equal(cached.cached,true);assert.deepEqual(cachedHost.events,[]);assert.deepEqual(cached.paymentCoverage,output.paymentCoverage);
  const cashHost=hostDouble();assert.equal((await search(f,cashHost)).cached,false);assert.equal(cashHost.requests.length,1,'different requested payments cannot reuse partial scope');
 });
@@ -414,6 +421,7 @@ test('validated normalization diagnostics survive partial caching with and witho
    const raw=successful({...request,query:{...request.query,payments:['cash']}}),prices=raw.hotels[0]!.prices;
    raw.query=structuredClone(request.query);raw.status='partial';prices.status='partial';prices.requestCount=15;raw.requestCount=15;
    prices.quotes=keepCash?[prices.quotes[1]!]:[];prices.coverage=[{strategy:'cash-refundable',status:'unverified',validationReason:'cancellation'},keepCash?{strategy:'cash-nonrefundable',status:'quoted'}:{strategy:'cash-nonrefundable',status:'unverified',validationReason:'cancellation'},{strategy:'points',status:'unverified',validationReason:'room-metadata'},{strategy:'cash_points',status:'unverified',validationReason:'base-award-unverified'}];
+   if(!keepCash)raw.scan.attempts.failed=1;
    assert.equal(priceResultMatchesRequest(raw,request),true);return raw;
   }});
   const live=await search(f,host,{},q);assert.equal(live.cached,false);assert.equal(live.hotels[0]!.offers!.length,keepCash?1:0);assert.equal(live.hotels[0]!.roomsError,keepCash?undefined:'partial at completed');
@@ -453,7 +461,7 @@ test('revision-1 to revision-4 native captures cannot bypass the per-room alloca
 });
 
 test('per-hotel payment lines expose a missing strategy beside an available payment, and aggregate detail names its hotel',()=>{
- const request:HiltonPriceRequest={source:'hilton',profile:query.profile,action:'search-prices-v1',expected:{salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:structuredClone(query.occupancy),currency:query.currency,payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
+ const request:HiltonPriceRequest={source:'hilton',profile:query.profile,action:'search-prices-v2',expected:{salt:'b'.repeat(64),identityDigest:'c'.repeat(64)},query:{destination:query.destination,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:structuredClone(query.occupancy),currency:query.currency,payments:['cash']},maxDistanceKm:48.28032,name:null,brand:null};
  const raw=successful(request),prices=raw.hotels[0]!.prices;
  prices.quotes=prices.quotes.filter(quote=>quote.strategy==='cash-nonrefundable');prices.coverage[0]!.status='unavailable';prices.status='partial';raw.status='partial';
  const result=hiltonResult(query,raw,{});

@@ -43,17 +43,13 @@ test('payment, budget and source/profile validation is explicit',()=>{
  assert.throws(()=>parsePayments('points,points'),{code:'INVALID_PAYMENT'});
  assert.throws(()=>validateCriteria({budgets:{cash:{min:10,max:9}}}),{code:'INVALID_BUDGET'});
  assert.throws(()=>validateCriteria({budgets:{points:{program:'',max:2000}}}),{code:'INVALID_BUDGET'});
- assert.throws(()=>validateCriteria({scanLimit:31}),{code:'INVALID_SEARCH'});
+ for(const criteria of [{limit:null},{roomLimit:null},{budgets:null},{budgets:{cash:null}},{budgets:{cash:{max:10,extra:true}}},{budgets:{points:{program:'IHG One Rewards',max:1.5}}}] as any[])assert.throws(()=>validateCriteria(criteria),HotelError);
+ assert.doesNotThrow(()=>validateCriteria({name:'Airport',brand:'Holiday Inn',maxDistanceKm:10,limit:2,roomLimit:1,budgets:{cash:{min:0,max:200},points:{program:'IHG One Rewards',min:1000,max:20000}}}));
  assert.equal(parseMaxDistance('30','mi'),48.28032);assert.equal(parseMaxDistance('12.5','km'),12.5);assert.equal(parseMaxDistance(undefined,undefined),undefined);
  for(const pair of [[undefined,'mi'],['30',undefined],['0','km'],['-1','km'],['Infinity','km'],['NaN','km'],['1','miles'],['','km']] as const)assert.throws(()=>parseMaxDistance(pair[0],pair[1]),error=>error instanceof HotelError&&error.step==='max-distance');
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['selected']),[{source:'ihg',profile:'selected'},{source:'hilton',profile:'selected'}]);
  assert.deepEqual(comparisonTargets(['ihg','hilton'],['first','second']),[{source:'ihg',profile:'first'},{source:'hilton',profile:'second'}]);
  for(const [sources,profiles] of [[['ihg'],[]],[['ihg','hilton'],['a','b','c']],[['ihg','ihg'],['a']]])assert.throws(()=>comparisonTargets(sources!,profiles!),{code:'INVALID_COMPARISON'});
-});
-test('property-count criteria fail before profile or browser work for every provider',async t=>{
- t.mock.method(Sessions.prototype,'ensure',()=>{assert.fail('unsupported property count touched saved state');});
- for(const source of ['ihg','hilton','marriott'] as const)
-  await assert.rejects(searchHotels({...query,source},{scanLimit:1}),error=>error instanceof HotelError&&error.step==='scan-limit-unsupported');
 });
 test('comparison projects payment capabilities and reports skipped products',async()=>{
  assert.deepEqual(comparisonPaymentPlan('hilton',['cash','points','cash_points']),{requested:['cash','points','cash_points'],attempted:['cash','points','cash_points'],unsupported:[]});
@@ -138,17 +134,16 @@ test('Hilton accepts one-room mixed requests and rejects children before host wo
 
 test('comparison applies provider distance to every provider while rejecting property-count selection',async()=>{
  const request:HotelComparisonRequest={destination:'Miami',occupancy:query.occupancy,currency:'USD',payments:['cash'],targets:[{source:'ihg',profile:'synthetic'},{source:'marriott',profile:'synthetic'},{source:'hilton',profile:'synthetic'}],stays:{checkIn:query.checkIn,checkOut:query.checkOut},criteria:{maxDistanceKm:24.14016,name:'Airport',limit:2}};
- const calls:{source:string;scanLimit:number|undefined;maxDistanceKm:number|undefined;name:string|undefined}[]=[];
+ const calls:{source:string;maxDistanceKm:number|undefined;name:string|undefined}[]=[];
  const result=await compareHotels(request,{refresh:true},async(q,options={})=>{
   if(q.source==='ihg')validateIhgOrdinarySearch(q,options);
   assert.equal(options.refresh,true);assert.equal(options.limit,2);
-  calls.push({source:q.source,scanLimit:options.scanLimit,maxDistanceKm:options.maxDistanceKm,name:options.name});
+  calls.push({source:q.source,maxDistanceKm:options.maxDistanceKm,name:options.name});
   return resultFixture(q);
  });
- assert.deepEqual(calls,[{source:'ihg',scanLimit:undefined,maxDistanceKm:24.14016,name:'Airport'},{source:'marriott',scanLimit:undefined,maxDistanceKm:24.14016,name:'Airport'},{source:'hilton',scanLimit:undefined,maxDistanceKm:24.14016,name:'Airport'}]);
+ assert.deepEqual(calls,[{source:'ihg',maxDistanceKm:24.14016,name:'Airport'},{source:'marriott',maxDistanceKm:24.14016,name:'Airport'},{source:'hilton',maxDistanceKm:24.14016,name:'Airport'}]);
  assert.ok(result.outcomes.every(outcome=>outcome.status==='success'));
  assert.match(result.coverage,/24.14016 km applies independently to ihg, marriott, hilton provider-reported straight-line distance/);
- await assert.rejects(compareHotels({...request,criteria:{scanLimit:1}},{},async()=>{throw Error('must not dispatch');}),error=>error instanceof HotelError&&error.step==='scan-limit-unsupported');
 });
 
 test('comparison displays finite IHG stages only for IHG',async()=>{
@@ -171,7 +166,7 @@ test('all supported providers reject excluded occupancy before profile or browse
  await assert.rejects(searchHotels({...query,source:'hyatt' as HotelQuery['source']}),{code:'INVALID_INPUT'});
 });
 test('extension protocols independently enforce one room and at most three adults',()=>{
- const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},base={profile:'synthetic',action:'search-prices-v1',expected,maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v1',expected,name:null,brand:null,maxDistanceKm:48.28032};
+ const expected={salt:'a'.repeat(64),identityDigest:'b'.repeat(64)},base={profile:'synthetic',action:'search-prices-v2',expected,maxDistanceKm:48.28032,name:null,brand:null},ihgBase={profile:'synthetic',action:'search-prices-v2',expected,name:null,brand:null,maxDistanceKm:48.28032};
  const {source,profile,...q}=query;
  for(const adults of [1,2,3,4]){
   assert.equal(validHiltonPriceRequest({...base,source:'hilton',query:{...q,occupancy:[{adults,childAges:[]}]}}),adults<=3);

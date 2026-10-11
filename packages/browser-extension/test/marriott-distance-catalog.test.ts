@@ -45,16 +45,14 @@ test('strict provider distance/code evidence selects every observed in-boundary 
     const page = JSON.parse(JSON.stringify(fn(href, query, query.destination, 48.28032, null, null, 'snapshot', false)));
     assert.equal(validMarriottPublicPricePage(page), true);
     assert.deepEqual(page.properties.map((row: any) => [row.propertyCode, row.distanceKm, row.sourcePage]), [['TPARW', 12.5 * 1.609344, 1]]);
-    assert.equal(page.coverage.catalogHotels, 3);
-    assert.equal(page.coverage.matchingHotels, 3);
-    assert.equal(page.coverage.distanceUnknownHotels, 1);
-    assert.equal(page.coverage.selectedHotels, 1);
-    assert.equal(page.coverage.stopReason, 'completed');
+    assert.deepEqual(page.coverage.catalog, { hotels: 3, matching: 3, withinDistance: 1, distanceUnknown: 1, extent: 'provider-pagination', stopReason: 'completed' });
+    assert.deepEqual(page.coverage.catalogPrices, { priced: 1 });
+    assert.equal(Object.hasOwn(page.coverage, 'attempts'), false);
     assert.deepEqual(page.pagination, { from: 1, to: 3, total: 3, page: 1, terminal: true, firstDistanceKm: 12.5 * 1.609344, lastDistanceKm: 35 * 1.609344 });
     const empty = JSON.parse(JSON.stringify(fn(href, query, query.destination, 1, null, null, 'snapshot', false)));
     assert.equal(validMarriottPublicPricePage(empty), true);
     assert.equal(empty.status, 'ready');
-    assert.equal(empty.coverage.stopReason, 'completed');
+    assert.equal(empty.coverage.catalog.stopReason, 'completed');
     assert.deepEqual(empty.properties, []);
   } finally { w.close(); }
 });
@@ -74,4 +72,31 @@ test('property identity disagreement fails closed and pagination issues exactly 
     assert.deepEqual(JSON.parse(JSON.stringify(action(href, 1))), { outcome: 'issued', page: 1 });
     assert.equal(clicks, 1);
   } finally { w.close(); }
+});
+
+test('an empty filtered first page remains ready so a matching second page can be reached', () => {
+  const first = fixture(property('TPARW', 'Courtyard Clearwater', '12.5', 105));
+  const second = fixture(property('TPAJW', 'JW Marriott Clearwater', '14', 205));
+  try {
+    first.w.document.querySelector('span')!.textContent = '1 - 1 of 2 Results';
+    first.w.document.querySelector('[aria-label="NextPage"]')!.classList.remove('disabled');
+    const readFirst = vm.runInContext('(' + serialize('marriottPublicPricePage') + ')', first.dom.getInternalVMContext());
+    const page1 = JSON.parse(JSON.stringify(readFirst(href, query, query.destination, 48.28032, 'JW', null, 'snapshot', false)));
+    assert.equal(validMarriottPublicPricePage(page1), true);
+    assert.equal(page1.status, 'ready');
+    assert.deepEqual(page1.properties, []);
+    assert.equal(page1.coverage.catalog.stopReason, 'time-budget');
+
+    second.w.document.querySelector('span')!.textContent = '2 - 2 of 2 Results';
+    second.w.document.querySelector('.shop-pagination')!.innerHTML = '<a aria-label="1">1</a><a class="shop-pagination-item active t-label-s" aria-label="2">2</a><a aria-label="NextPage" class="disabled">Next</a>';
+    const readSecond = vm.runInContext('(' + serialize('marriottPublicPricePage') + ')', second.dom.getInternalVMContext());
+    const page2 = JSON.parse(JSON.stringify(readSecond(href, query, query.destination, 48.28032, 'JW', null, 'snapshot', false)));
+    assert.equal(validMarriottPublicPricePage(page2), true);
+    assert.equal(page2.status, 'ready');
+    assert.deepEqual(page2.properties.map((row: any) => [row.propertyCode, row.sourcePage]), [['TPAJW', 2]]);
+    assert.equal(page2.coverage.catalog.stopReason, 'completed');
+  } finally {
+    first.w.close();
+    second.w.close();
+  }
 });

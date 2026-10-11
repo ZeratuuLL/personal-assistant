@@ -110,7 +110,8 @@ const roomOffer=(over:Partial<HotelOffer>={},query=q):HotelOffer=>({id:'marriott
  rooms:[{code:marriottRoomCode(observedRoomName),name:observedRoomName,quantity:1}],scope:{unit:'all_rooms_stay',occupancy:structuredClone(query.occupancy),checkIn:query.checkIn,checkOut:query.checkOut},
  cancellation:{refundable:true,description:'Free cancellation before or on Nov 21, 2026',deadline:'2026-11-21'},capturedAt:new Date().toISOString(),
  cash:{currency:'USD',amount:948,total:948,taxesIncluded:'included',feesIncluded:'included',mandatoryCharges:'verified',charges:[],feeInformation:[]},
- marriottRoomPrice:{source:'marriott',surface:'room-rate-list',totalLabel:'Total Per Room',feeStatement:'Taxes and all fees included',audienceLabel:'Member Rate'},eligibility:'eligible',...over});
+ providerEvidence:{kind:'room-rate-total',totalLabel:'Total Per Room',feeStatement:'Taxes and all fees included',audienceLabel:'Member Rate'},...over});
+const roomEvidence=(offer:HotelOffer)=>offer.providerEvidence as Extract<NonNullable<HotelOffer['providerEvidence']>,{kind:'room-rate-total'}>;
 const rejected=(offer:HotelOffer,query=q)=>assert.throws(()=>validateOffer(offer,query),e=>e instanceof HotelError&&e.code==='SITE_CHANGED');
 test('Marriott room offers pass only the exact Marriott room-total contract',()=>{
  for(const adults of [1,2,3]){const query={...q,occupancy:[{adults,childAges:[]}]};validateOffer(roomOffer({},query),query);}
@@ -121,7 +122,7 @@ test('Marriott room offers pass only the exact Marriott room-total contract',()=
   roomOffer({cancellation:{refundable:false,description:base.cancellation.description,deadline:'2026-11-21'}}),roomOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 20, 2026',deadline:'2026-11-21'}}),
   roomOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 24, 2026',deadline:'2026-11-24'}}),roomOffer({cancellation:{refundable:true,description:base.cancellation.description}}),
   roomOffer({rooms:[{code:'room-000000000000',name:observedRoomName,quantity:1}]}),roomOffer({rooms:[{...base.rooms[0]!,quantity:2}]}),roomOffer({productLabel:'Room rate (Non-Member Rate)'}),
-  roomOffer({marriottRoomPrice:{...base.marriottRoomPrice!,audienceLabel:'Package Rate' as never}}),roomOffer({marriottRoomPrice:{...base.marriottRoomPrice!,feeStatement:'Taxes included' as never}}),
+  roomOffer({providerEvidence:{...roomEvidence(base),audienceLabel:'Package Rate' as never}}),roomOffer({providerEvidence:{...roomEvidence(base),feeStatement:'Taxes included' as never}}),
   roomOffer({points:{program:'Marriott Bonvoy',amount:1}}),roomOffer({nativeTerms:{mealPlan:null,paymentDescription:null,ratePlanDescription:null} as never})])rejected(bad);
  for(const query of [{...q,source:'ihg' as const},{...q,occupancy:[{adults:4,childAges:[]}]},{...q,occupancy:[{adults:2,childAges:[5]}]},{...q,occupancy:[{adults:2,childAges:[]},{adults:2,childAges:[]}]}])rejected(roomOffer({},query),query);
 });
@@ -136,13 +137,13 @@ test('a hotel-local cutoff passes the closed contract only when description and 
   timed({refundable:true,description:timedPolicy,deadline:'2026-11-21T17:59-05:00'}),
   timed({refundable:true,description:'Free cancellation before 05:59 PM hotel time on Tue, 24 Nov, 2026',deadline:'2026-11-24T17:59'}),
   timed({refundable:true,description:timedPolicy,deadline:'2026-11-21T17:59'},{rateName:'Prepay Non-Refundable Non-Changeable'})])rejected(bad);
- const text=renderOffer(good);
+ const text=renderOffer(good,'',true,'marriott');
  assert.match(text,/^Guest room, 2 Double \| cash \| USD 948\.00 total with taxes\/fees \| refundable \| Stay 3 and Save \| cancel before 2026-11-21 17:59 hotel time/);
  assert.match(text,/Cancellation policy: Free cancellation before 05:59 PM hotel time on Sat, 21 Nov, 2026/);
  assert.match(text,/Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated\./);assert.doesNotMatch(text,/date only|cancel by/);
 });
 test('room offers render their provenance and use the displayed total for budgets',()=>{
- const text=renderOffer(roomOffer());
+ const text=renderOffer(roomOffer(),'',true,'marriott');
  assert.match(text,/^Guest room, 2 Double \| cash \| USD 948\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel by 2026-11-21/);
  assert.match(text,/provider states "Taxes and all fees included"\. No tax or fee breakdown was shown\./);
  assert.match(text,/time of day and time zone are not stated/);assert.match(text,/Member Rate as displayed; rate audience and eligibility unverified/);
@@ -194,30 +195,31 @@ test('reward points need a complete changed points-mode card and the exact Point
 const rewardOffer=(over:Partial<HotelOffer>={},query=pq):HotelOffer=>({id:'marriott-x:room-points:'+marriottRoomCode(observedRewardRoomName)+':0',payment:'points',rateCode:'marriott-room-points-0-redemption',rateName:'Redemption',productLabel:'Reward room rate (Member Rate)',
  rooms:[{code:marriottRoomCode(observedRewardRoomName),name:observedRewardRoomName,quantity:1}],scope:{unit:'all_rooms_stay',occupancy:structuredClone(query.occupancy),checkIn:query.checkIn,checkOut:query.checkOut},
  cancellation:{refundable:true,description:'Free cancellation before or on Nov 21, 2026',deadline:'2026-11-21'},capturedAt:new Date().toISOString(),points:{program:'Marriott Bonvoy',amount:151000},
- marriottRoomPoints:{source:'marriott',surface:'room-rate-list',unitLabel:'Points / Stay',audienceLabel:'Member Rate',roomMatch:'cash-room'},eligibility:'eligible',...over});
+ providerEvidence:{kind:'reward-room-points',unitLabel:'Points / Stay',audienceLabel:'Member Rate',roomMatch:'cash-room'},...over});
+const rewardEvidence=(offer:HotelOffer)=>offer.providerEvidence as Extract<NonNullable<HotelOffer['providerEvidence']>,{kind:'reward-room-points'}>;
 test('reward room offers pass only the exact reward contract: stay points, no cash part, actual cancellation',()=>{
  for(const adults of [1,2,3]){const query={...pq,occupancy:[{adults,childAges:[]}]};validateOffer(rewardOffer({},query),query);}
- validateOffer(rewardOffer({marriottRoomPoints:{...rewardOffer().marriottRoomPoints!,roomMatch:'other-room'}}),pq);
- const base=rewardOffer(),proof=base.marriottRoomPoints!;
+ validateOffer(rewardOffer({providerEvidence:{...rewardEvidence(rewardOffer()),roomMatch:'other-room'}}),pq);
+ const base=rewardOffer(),proof=rewardEvidence(base);
  for(const bad of [
   // No cash part of any kind: never $0, never borrowed taxes or fees from the cash room.
   rewardOffer({cash:{currency:'USD',amount:0,taxesIncluded:'unverified',feesIncluded:'unverified',mandatoryCharges:'unverified',charges:[],feeInformation:[]}}),
   rewardOffer({cash:{currency:'USD',amount:948,total:948,taxesIncluded:'included',feesIncluded:'included',mandatoryCharges:'verified',charges:[],feeInformation:[]}}),
-  rewardOffer({marriottRoomPrice:{source:'marriott',surface:'room-rate-list',totalLabel:'Total Per Room',feeStatement:'Taxes and all fees included',audienceLabel:'Member Rate'}}),
+  rewardOffer({providerEvidence:{kind:'room-rate-total',totalLabel:'Total Per Room',feeStatement:'Taxes and all fees included',audienceLabel:'Member Rate'}}),
   rewardOffer({mixed:{mechanism:'x',cashRefundRules:'x',pointsRefundRules:'x',splitCoverage:'complete'}}),
   rewardOffer({payment:'cash'}),rewardOffer({scope:{...base.scope,unit:'per_room_night'}}),rewardOffer({productLabel:'Displayed points'}),
   rewardOffer({points:{program:'Hilton Honors',amount:151000}}),rewardOffer({points:{program:'Marriott Bonvoy',amount:151000.5}}),rewardOffer({points:{program:'Marriott Bonvoy',amount:0}}),rewardOffer({points:{program:'Marriott Bonvoy',amount:10000001}}),
-  rewardOffer({marriottRoomPoints:{...proof,unitLabel:'Points / Night' as never}}),rewardOffer({marriottRoomPoints:{...proof,audienceLabel:'Non-Member Rate' as never}}),rewardOffer({marriottRoomPoints:{...proof,roomMatch:'any' as never}}),rewardOffer({marriottRoomPoints:{...proof,extra:1} as never}),
+  rewardOffer({providerEvidence:{...proof,unitLabel:'Points / Night' as never}}),rewardOffer({providerEvidence:{...proof,audienceLabel:'Non-Member Rate' as never}}),rewardOffer({providerEvidence:{...proof,roomMatch:'any' as never}}),rewardOffer({providerEvidence:{...proof,extra:1} as never}),
   rewardOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 20, 2026',deadline:'2026-11-21'}}),rewardOffer({cancellation:{refundable:true,description:'Free cancellation before or on Nov 24, 2026',deadline:'2026-11-24'}}),rewardOffer({cancellation:{}}),
   rewardOffer({rooms:[{code:'room-000000000000',name:observedRewardRoomName,quantity:1}]}),rewardOffer({rooms:[{...base.rooms[0]!,quantity:2}]}),rewardOffer({rateName:'Prepay Non-Refundable Points'})])rejected(bad,pq);
  for(const query of [{...pq,source:'ihg' as const},{...pq,occupancy:[{adults:4,childAges:[]}]},{...pq,occupancy:[{adults:2,childAges:[5]}]}])rejected(rewardOffer({},query),query);
 });
 test('reward room offers render stay points, unverified additional cash, the room match and the actual cancellation',()=>{
- const text=renderOffer(rewardOffer());
+ const text=renderOffer(rewardOffer(),'',true,'marriott');
  assert.match(text,/^Guest room, 2 Double \| points \| 151,000 Marriott Bonvoy points for the stay \(as displayed "Points \/ Stay"\); additional cash taxes\/fees unverified \| refundable \| Redemption \| cancel by 2026-11-21/);
  assert.match(text,/none are taken from the cash rates/);assert.match(text,/Same room type as the cash room rates\./);assert.match(text,/date only as displayed/);
  assert.doesNotMatch(text,/USD|0\.00|taxes and all fees included/i);
- assert.match(renderOffer(rewardOffer({marriottRoomPoints:{...rewardOffer().marriottRoomPoints!,roomMatch:'other-room'}})),/A different room type from the cash room rates\./);
+ assert.match(renderOffer(rewardOffer({providerEvidence:{...rewardEvidence(rewardOffer()),roomMatch:'other-room'}}),'',true,'marriott'),/A different room type from the cash room rates\./);
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:150000}}}),'over-budget');
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:160000}}}),'eligible');
 });
@@ -266,7 +268,7 @@ test('cash accepts only a title and optional badge when cancellation was not dis
 
 test('only cash room evidence permits exactly empty cancellation and renders its uncertainty',()=>{
  const cash=roomOffer({cancellation:{}});validateOffer(cash,q);
- const text=renderOffer(cash);
+ const text=renderOffer(cash,'',true,'marriott');
  assert.match(text,/cancellation unverified/);assert.match(text,/Cancellation terms were not captured for this rate; refundability and deadline unverified/);
  assert.doesNotMatch(text,/cancel by|Cancellation policy:|date only|Cancellation cutoff/);
  for(const cancellation of [null,[],{refundable:true},{deadline:'2026-11-21'},{description:'Free cancellation before or on Nov 21, 2026'},{unknown:true},{refundable:true,deadline:'2026-11-21'}])rejected(roomOffer({cancellation:cancellation as HotelOffer['cancellation']}));

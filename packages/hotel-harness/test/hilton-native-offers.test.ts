@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { HiltonNativePriceQuote,HiltonNativePriceResult } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import { aggregatePaymentCoverage,rankEligibleOffers,renderOffer,validateOffer } from '../src/offers.js';
+import { aggregatePaymentCoverage,offerEligibility,rankEligibleOffers,renderOffer,validateOffer } from '../src/offers.js';
 import { hiltonNativePaymentCoverage,normalizeHiltonNativeOffers } from '../src/providers/hilton/normalize.js';
 import type { HotelOption,HotelQuery,SearchCriteria } from '../src/types.js';
 import { coverageFixture } from './fixtures/result.js';
@@ -9,7 +9,7 @@ import { coverageFixture } from './fixtures/result.js';
 // Synthetic regression fixtures only. These do not establish provider access,
 // real prices, live fee completeness, or ordinary-tool acceptance.
 const query:HotelQuery={source:'hilton',profile:'synthetic',destination:'Synthetic City',checkIn:'2099-11-23',checkOut:'2099-11-26',occupancy:[{adults:2,childAges:[]}],currency:'USD',payments:['cash','points','cash_points']};
-const hotel:HotelOption={code:'SYNTHHX',name:'Synthetic Hilton',brand:'Hampton',address:'Synthetic City',currency:'USD',availability:'OPEN',priceBasis:'unverified',offers:[],paymentCoverage:coverageFixture(),scanned:true,roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.hilton.com/en/book/reservation/rooms/'};
+const hotel:HotelOption={code:'SYNTHHX',name:'Synthetic Hilton',brand:'Hampton',address:'Synthetic City',currency:'USD',offers:[],paymentCoverage:coverageFixture(),roomsCapturedAt:'2099-10-01T00:00:00Z',roomLink:'https://www.hilton.com/en/book/reservation/rooms/'};
 function quote(payment:HiltonNativePriceQuote['payment']='cash'):HiltonNativePriceQuote {
  const cash=payment==='cash'?34567:payment==='points'?1200:8750;
  return {payment,strategy:payment==='cash'?'cash-refundable':payment,ctyhocn:hotel.code,checkIn:query.checkIn,checkOut:query.checkOut,occupancy:structuredClone(query.occupancy),scope:'all_rooms_stay',
@@ -76,14 +76,14 @@ test('zero-, two-, three- and four-decimal currencies use their ISO exponent and
 test('uncertain fees preserve quote amount but cannot pass or exclude against cash budgets',()=>{
  const native=quote();native.cash.mandatoryFees='unverified';
  for(const cash of [{max:100},{min:1000},{max:1000}]){
-  const offer=normalize(native,{budgets:{cash}});assert.equal(offer.cash?.amount,345.67);assert.equal(offer.cash?.total,undefined);assert.equal(offer.eligibility,'budget-unverified');
+  const criteria={budgets:{cash}};const offer=normalize(native,criteria);assert.equal(offer.cash?.amount,345.67);assert.equal(offer.cash?.total,undefined);assert.equal(offerEligibility(offer,criteria),'budget-unverified');
  }
  assert.match(renderOffer(normalize(native)),/USD 345.67 as quoted; final total unverified/);
  assert.match(renderOffer(normalize(native)),/Taxes: USD 10.00 per stay; already included in total/);
  assert.equal(normalize(native).cash?.amount,345.67,'rendered included taxes do not change the native amount');
- assert.equal(normalize(quote(),{budgets:{cash:{max:300}}}).eligibility,'over-budget');
- assert.equal(normalize(quote(),{budgets:{cash:{min:400}}}).eligibility,'under-budget');
- assert.equal(normalize(quote(),{budgets:{cash:{min:300,max:400}}}).eligibility,'eligible');
+ assert.equal(offerEligibility(normalize(quote()),{budgets:{cash:{max:300}}}),'over-budget');
+ assert.equal(offerEligibility(normalize(quote()),{budgets:{cash:{min:400}}}),'under-budget');
+ assert.equal(offerEligibility(normalize(quote()),{budgets:{cash:{min:300,max:400}}}),'eligible');
  const missing=quote();missing.cash.taxes=null;missing.cash.serviceCharges=null;missing.cash.serviceChargeDetails=[];missing.cash.mandatoryFees='unverified';
  assert.doesNotMatch(renderOffer(normalize(missing)),/full stay and includes tax/);
  const normalized=normalize(missing);assert.equal(normalized.cash?.taxesIncluded,'unverified');assert.equal(normalized.cash?.feesIncluded,'unverified');assert.deepEqual(normalized.cash?.charges,[]);
@@ -97,8 +97,8 @@ test('period detail sums never establish stay scope or fee completeness, and exp
  assert.deepEqual(offer.cash?.feeInformation.map(rule=>[rule.name,rule.values,rule.frequency,rule.unit]),[['Service period A',['1'],undefined,undefined],['Service period B',['1'],undefined,undefined],['Parking',[],undefined,undefined]]);
  native.cash.serviceChargeDetails[0]!.amount=40;assert.equal(normalize(native).cash?.total,undefined,'neither matching nor mismatching detail sums establish native coverage');
  const zero=quote('points');zero.cash={...zero.cash,totalMinor:0,totalMajor:0,taxes:0,serviceCharges:0,serviceChargeDetails:[]};
- assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).cash?.total,0);assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).eligibility,'eligible');
- zero.cash.mandatoryFees='unverified';assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).cash?.total,undefined);assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).eligibility,'budget-unverified');
+ assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).cash?.total,0);assert.equal(offerEligibility(normalize(zero),{budgets:{cash:{max:0}}}),'eligible');
+ zero.cash.mandatoryFees='unverified';assert.equal(normalize(zero,{budgets:{cash:{max:0}}}).cash?.total,undefined);assert.equal(offerEligibility(normalize(zero),{budgets:{cash:{max:0}}}),'budget-unverified');
 });
 
 test('query identity, dates, ordered room occupancy and currency must match the complete selection',()=>{
@@ -117,12 +117,12 @@ test('multiroom points selections are refused by the supported query boundary',(
 
 test('pure points retain actual native cash liability and apply only explicit Hilton Honors points budgets',()=>{
  const native=quote('points'),offer=normalize(native,{budgets:{cash:{max:15},points:{program:'Hilton Honors',max:100000}}});
- assert.equal(offer.payment,'points');assert.equal(offer.cash?.amount,12);assert.equal(offer.cash?.total,12);assert.deepEqual(offer.points,{program:'Hilton Honors',amount:90000});assert.equal(offer.eligibility,'eligible');
- assert.equal(normalize(native,{budgets:{cash:{max:10}}}).eligibility,'over-budget');
- assert.equal(normalize(native,{budgets:{points:{program:'Hilton Honors',max:80000}}}).eligibility,'over-budget');
- assert.equal(normalize(native,{budgets:{points:{program:'IHG One Rewards',max:999999}}}).eligibility,'budget-unverified');
+ assert.equal(offer.payment,'points');assert.equal(offer.cash?.amount,12);assert.equal(offer.cash?.total,12);assert.deepEqual(offer.points,{program:'Hilton Honors',amount:90000});assert.equal(offerEligibility(offer,{budgets:{cash:{max:15},points:{program:'Hilton Honors',max:100000}}}),'eligible');
+ assert.equal(offerEligibility(normalize(native),{budgets:{cash:{max:10}}}),'over-budget');
+ assert.equal(offerEligibility(normalize(native),{budgets:{points:{program:'Hilton Honors',max:80000}}}),'over-budget');
+ assert.equal(offerEligibility(normalize(native),{budgets:{points:{program:'IHG One Rewards',max:999999}}}),'budget-unverified');
  assert.match(renderOffer(offer),/90,000 Hilton Honors points \+ USD 12.00 cash component with taxes\/fees/);
- native.cash.mandatoryFees='unverified';assert.equal(normalize(native,{budgets:{cash:{max:15}}}).eligibility,'budget-unverified');
+ native.cash.mandatoryFees='unverified';assert.equal(offerEligibility(normalize(native),{budgets:{cash:{max:15}}}),'budget-unverified');
  assert.match(renderOffer(normalize(native)),/90,000 Hilton Honors points \+ USD 12.00 cash component as quoted; final total unverified/);
  native.cash.totalMinor=0;native.cash.totalMajor=0;native.cash.taxes=0;native.cash.serviceCharges=0;native.cash.serviceChargeDetails=[];
  assert.match(renderOffer(normalize(native)),/90,000 Hilton Honors points \+ USD 0.00 cash component as quoted; final total unverified/);
@@ -131,7 +131,7 @@ test('pure points retain actual native cash liability and apply only explicit Hi
 
 test('Hilton Points & Money preserves both amounts and selected cancellation without IHG purchase semantics',()=>{
  const native=quote('cash_points'),offer=normalize(native,{budgets:{cash:{max:100},points:{program:'Hilton Honors',max:65000}}});
- assert.equal(offer.eligibility,'eligible');assert.equal(offer.cash?.total,87.5);assert.equal(offer.points?.amount,60000);
+ assert.equal(offerEligibility(offer,{budgets:{cash:{max:100},points:{program:'Hilton Honors',max:65000}}}),'eligible');assert.equal(offer.cash?.total,87.5);assert.equal(offer.points?.amount,60000);
  assert.equal(offer.productLabel,'Points & Money (1 room Points & Money; one allocation checked, others untested)');assert.equal(offer.id,JSON.stringify(['SYNTHHX','cash_points',[['KING','REWARD',2,[]]],'USD',8750,60000]));
  assert.equal(offer.mixed?.mechanism,'Hilton Points & Money');assert.equal(offer.mixed?.splitCoverage,'one-of-multiple');
  assert.equal(offer.mixed?.cashPurchaseRefundable,undefined);assert.equal(offer.mixed?.pointsPurchased,undefined);assert.equal(offer.mixed?.depositId,undefined);assert.equal(offer.mixed?.purchaseConsent,undefined);
@@ -139,7 +139,7 @@ test('Hilton Points & Money preserves both amounts and selected cancellation wit
  const output=renderOffer(offer);
  assert.match(output,/60,000 Hilton Honors points \+ USD 87.50 cash component with taxes\/fees/);assert.match(output,/Hilton Points & Money/);assert.match(output,/one-of-multiple/);assert.match(output,/selected stay guarantee/);
  assert.doesNotMatch(output,/cash purchase|purchase IHG|cash purchase non-refundable|additional reward-stay cash fees unverified/i);
- native.cash.mandatoryFees='unverified';const unknown=normalize(native,{budgets:{cash:{max:1000}}});assert.equal(unknown.eligibility,'budget-unverified');assert.match(renderOffer(unknown),/cash component as quoted; final total unverified/);
+ native.cash.mandatoryFees='unverified';const unknown=normalize(native,{budgets:{cash:{max:1000}}});assert.equal(offerEligibility(unknown,{budgets:{cash:{max:1000}}}),'budget-unverified');assert.match(renderOffer(unknown),/cash component as quoted; final total unverified/);
 });
 
 test('multiroom mixed selections are refused by the supported query boundary',()=>{

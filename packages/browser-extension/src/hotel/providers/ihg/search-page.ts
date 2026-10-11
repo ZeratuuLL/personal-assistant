@@ -1,4 +1,4 @@
-import { ihgDistanceBasis, ihgMaxDistanceKm, ihgOffersPagePhases, validIhgCatalogCoverage, validIhgPriceQuery, type IhgCatalogCoverage, type IhgPriceQuery, ihgPriceResponseLimit, ihgRewardsRequested, validIhgPricedHotel, validIhgRewardSummary, type IhgPriceRequest, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
+import { ihgMaxDistanceKm, ihgOffersPagePhases, validIhgCatalogCoverage, validIhgPriceQuery, type IhgCatalogCoverage, type IhgPriceQuery, ihgRewardsRequested, validIhgPricedHotel, validIhgRewardSummary, type IhgPriceRequest, type IhgPricedHotel, type IhgRewardSummary } from './protocol.js';
 export interface IhgPropertyProjection {
     code: string;
     name: string;
@@ -75,8 +75,8 @@ export function validIhgCatalogPageResult(value: unknown, query: IhgPriceQuery, 
         return false;
     if (value.status !== 'ready')
         return value.resolvedDestination === null && value.resultsHref === null && value.properties.length === 0 && value.coverage === null;
-    const proof = { salt: '0'.repeat(64), identityDigest: '0'.repeat(64) }, request: IhgPriceRequest = { source: 'ihg', profile: 'validation', action: 'search-prices-v1', expected: proof, query, maxDistanceKm, name, brand };
-    if (value.resolvedDestination !== resolvedDestination || typeof value.resultsHref !== 'string' || value.resultsHref.length > 4096 || !validIhgCatalogCoverage(value.coverage, request) || value.properties.length !== value.coverage.selectedHotels)
+    const proof = { salt: '0'.repeat(64), identityDigest: '0'.repeat(64) }, request: IhgPriceRequest = { source: 'ihg', profile: 'validation', action: 'search-prices-v2', expected: proof, query, maxDistanceKm, name, brand };
+    if (value.resolvedDestination !== resolvedDestination || typeof value.resultsHref !== 'string' || value.resultsHref.length > 4096 || !validIhgCatalogCoverage(value.coverage, request) || value.properties.length !== value.coverage.withinDistance)
         return false;
     try {
         const results = new URL(value.resultsHref);
@@ -85,7 +85,7 @@ export function validIhgCatalogPageResult(value: unknown, query: IhgPriceQuery, 
         const codes = new Set<string>();
         for (let index = 0; index < value.properties.length; index++) {
             const property = value.properties[index], previous = value.properties[index - 1];
-            if (!validIhgPropertyPageResult({ status: 'ready', reason: 'ready', candidateCount: value.coverage.catalogHotels, property }, query, resolvedDestination, name, brand) || property.distanceKm > maxDistanceKm || codes.has(property.code) || previous && (property.distanceKm < previous.distanceKm || property.distanceKm === previous.distanceKm && property.code <= previous.code))
+            if (!validIhgPropertyPageResult({ status: 'ready', reason: 'ready', candidateCount: value.coverage.hotels, property }, query, resolvedDestination, name, brand) || property.distanceKm > maxDistanceKm || codes.has(property.code) || previous && (property.distanceKm < previous.distanceKm || property.distanceKm === previous.distanceKm && property.code <= previous.code))
                 return false;
             codes.add(property.code);
         }
@@ -490,11 +490,11 @@ export async function ihgCatalogPage(pinnedHref: string, query: IhgPriceQuery, r
             return total + ((name === null || display.toLowerCase().includes(name.toLowerCase())) && (brandFilter === null || brandName.toLowerCase().includes(brandFilter.toLowerCase())) ? 1 : 0);
         }, 0);
         matching.sort((left, right) => left.distanceKm - right.distanceKm || (left.code < right.code ? -1 : left.code > right.code ? 1 : 0));
-        const withinDistanceHotels = matching.length, properties = matching;
+        const properties = matching;
         // Exactly 120 rows may have hit the provider request's hard size cap. An
         // opaque context also has an unknowable provider-defined spatial extent.
         // Both remain truncated even when every observed matching row is selected.
-        const coverage: IhgCatalogCoverage = { catalogHotels: hotelInfo.length, matchingHotels, withinDistanceHotels, distanceUnknownHotels, selectedHotels: properties.length, truncated: hotelInfo.length === 120 || extent === 'provider-defined', maxDistanceKm, basis: 'provider-straight-line-from-resolved-destination', extent };
+        const coverage: IhgCatalogCoverage = { hotels: hotelInfo.length, matching: matchingHotels, withinDistance: properties.length, distanceUnknown: distanceUnknownHotels, extent, stopReason:'completed' };
         const results = closedUrl('/hotels/us/en/find-hotels/hotel-search', resolved, null);
         if (!results)
             return fail('site-changed');
@@ -746,15 +746,18 @@ export interface IhgOffersBatchPageResult {
     phase: IhgOffersPagePhase;
     outcomes: IhgOffersBatchOutcome[];
 }
+// A single page projection keeps the established 192 KiB cash and 96 KiB reward
+// parts plus fixed metadata. The aggregate result has its own smaller shared budget.
+const ihgOffersPageLimit = 320 * 1024;
 export function validIhgOffersPageResult(value: unknown, query: IhgPriceQuery, resolvedDestination: string, property: IhgPropertyProjection): value is IhgOffersPageResult {
     if (!validIhgPriceQuery(query) || !object(property) || typeof property.code !== 'string' || !/^[A-Z0-9]{5}$/.test(property.code) || typeof property.roomLink !== 'string' || property.roomLink.length > 4096 || !object(value) || Object.keys(value).sort().join(',') !== 'hotel,phase,rewardSummary,status' || !['ready', 'unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified'].includes(String(value.status)) || !(ihgOffersPagePhases as readonly string[]).includes(String(value.phase)) || (ihgProjectionGateStatus(value.phase) ?? value.status) !== value.status)
         return false;
     if (value.status !== 'ready')
         return value.hotel === null && (value.rewardSummary === null || value.status === 'unavailable' && ihgRewardsRequested(query) && validIhgRewardSummary(value.rewardSummary) && ['absent', 'uncorrelated', 'budget', 'error'].includes(value.rewardSummary.status));
-    const hotel = value.hotel, proof = { salt: '0'.repeat(64), identityDigest: '0'.repeat(64) }, request: IhgPriceRequest = { source: 'ihg', profile: 'validation', action: 'search-prices-v1', expected: proof, query, maxDistanceKm: ihgMaxDistanceKm, name: null, brand: null };
+    const hotel = value.hotel, proof = { salt: '0'.repeat(64), identityDigest: '0'.repeat(64) }, request: IhgPriceRequest = { source: 'ihg', profile: 'validation', action: 'search-prices-v2', expected: proof, query, maxDistanceKm: ihgMaxDistanceKm, name: null, brand: null };
     if (!validIhgPricedHotel(hotel, request) || hotel.code !== property.code || hotel.name !== property.name || hotel.address !== property.address || hotel.brand !== property.brand || hotel.availability !== property.availability || hotel.distanceKm !== property.distanceKm || hotel.rating !== null || hotel.roomLink !== property.roomLink || JSON.stringify(value.rewardSummary) !== JSON.stringify(hotel.rewards.summary))
         return false;
-    return new TextEncoder().encode(JSON.stringify(value)).byteLength <= ihgPriceResponseLimit;
+    return new TextEncoder().encode(JSON.stringify(value)).byteLength <= ihgOffersPageLimit;
 }
 export function validIhgOffersBatchPageResult(value: unknown, query: IhgPriceQuery, resolvedDestination: string, properties: IhgPropertyProjection[]): value is IhgOffersBatchPageResult {
     if (!validIhgPriceQuery(query) || !Array.isArray(properties) || properties.length !== 1 || !object(value) || Object.keys(value).sort().join(',') !== 'outcomes,phase,status' || !['ready', 'unavailable', 'access-denied', 'rate-limited', 'network-error', 'site-changed', 'query-unverified'].includes(String(value.status)) || !(ihgOffersPagePhases as readonly string[]).includes(String(value.phase)) || !Array.isArray(value.outcomes))

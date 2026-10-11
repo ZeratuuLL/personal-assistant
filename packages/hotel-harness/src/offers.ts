@@ -1,9 +1,9 @@
 import { HotelError } from './errors.js';
 import { validateOccupancy } from './request.js';
-import { hotelCapabilities, loyaltyPrograms } from './sources.js';
-import type { FeeInformation, HotelOffer, HotelOption, HotelQuery, PaymentCoverage, SearchCriteria } from './types.js';
+import { hotelCapabilities, loyaltyPrograms,offerEvidenceHooks,type HotelSource } from './sources.js';
+import type { FeeInformation, HotelOffer, HotelOption, HotelQuery, OfferEligibility,PaymentCoverage, SearchCriteria } from './types.js';
 export const budgetUnverifiedLine = (count: number) => String(count) + ' offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
-export function offerEligibility(offer: HotelOffer, criteria: SearchCriteria): HotelOffer['eligibility'] {
+export function offerEligibility(offer: HotelOffer, criteria: SearchCriteria): OfferEligibility {
     const cash = criteria.budgets?.cash, points = criteria.budgets?.points;
     if (offer.scope.unit === 'unverified' && (cash || points))
         return 'budget-unverified';
@@ -30,6 +30,7 @@ export function validateOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
     if (offer && ['nativePrice', 'nativeTerms', 'publicPrice'].some(key => Object.hasOwn(offer, key)))
         changed();
+    if(offer&&!offerEvidenceHooks[query.source].valid(offer))changed();
     if (!offer ||
         !['cash', 'points', 'cash_points'].includes(offer.payment) ||
         !offer.id ||
@@ -52,8 +53,7 @@ export function validateOffer(offer: HotelOffer, query: HotelQuery): void {
     }
     if (!offer.cancellation ||
         typeof offer.cancellation !== 'object' ||
-        offer.cancellation.refundable !== undefined && typeof offer.cancellation.refundable !== 'boolean' ||
-        !['eligible', 'over-budget', 'under-budget', 'budget-unverified'].includes(offer.eligibility))
+        offer.cancellation.refundable !== undefined && typeof offer.cancellation.refundable !== 'boolean' || Object.hasOwn(offer,'eligibility'))
         changed();
     if (offer.payment === 'cash' && offer.points !== undefined || offer.payment !== 'cash_points' && offer.mixed !== undefined)
         changed();
@@ -124,12 +124,12 @@ function objectiveAmount(offer: HotelOffer, query: HotelQuery): number {
     // Never compare points from another program or manufacture a conversion value.
     return query.payments.includes('cash') && offer.payment === 'cash' ? offer.cash?.total ?? Infinity : Infinity;
 }
-export function rankEligibleOffers(offers: HotelOffer[], query: HotelQuery): HotelOffer[] {
-    return offers.filter(offer => offer.eligibility === 'eligible' && query.payments.includes(offer.payment))
+export function rankEligibleOffers(offers: HotelOffer[], query: HotelQuery,criteria:SearchCriteria={}): HotelOffer[] {
+    return offers.filter(offer => offerEligibility(offer,criteria) === 'eligible' && query.payments.includes(offer.payment))
         .sort((a, b) => objectiveAmount(a, query) - objectiveAmount(b, query));
 }
-export function projectOffers(offers: HotelOffer[], query: HotelQuery, roomLimit: number): HotelOffer[] {
-    return projectRankedOffers(rankEligibleOffers(offers, query), roomLimit);
+export function projectOffers(offers: HotelOffer[], query: HotelQuery, roomLimit: number,criteria:SearchCriteria={}): HotelOffer[] {
+    return projectRankedOffers(rankEligibleOffers(offers, query,criteria), roomLimit);
 }
 // Internal display selection receives the already ranked eligible offers.
 export function projectRankedOffers(eligible: HotelOffer[], roomLimit: number): HotelOffer[] {
@@ -139,8 +139,8 @@ export function projectRankedOffers(eligible: HotelOffer[], roomLimit: number): 
     const selections = new Set([...new Set(eligible.map(selection))].slice(0, roomLimit));
     return eligible.filter(offer => selections.has(selection(offer)));
 }
-export function rankHotels(hotels: HotelOption[], query: HotelQuery): HotelOption[] {
-    const price = (hotel: HotelOption) => Math.min(...rankEligibleOffers(hotel.offers, query).map(offer => objectiveAmount(offer, query)));
+export function rankHotels(hotels: HotelOption[], query: HotelQuery,criteria:SearchCriteria={}): HotelOption[] {
+    const price = (hotel: HotelOption) => Math.min(...rankEligibleOffers(hotel.offers, query,criteria).map(offer => objectiveAmount(offer, query)));
     return [...hotels].sort((a, b) => price(a) - price(b) || (a.distanceKm ?? Infinity) - (b.distanceKm ?? Infinity) || a.name.localeCompare(b.name));
 }
 function feeKey(fee: FeeInformation): string {
@@ -189,43 +189,33 @@ function renderOfferFees(offer: HotelOffer): string[] {
     }
     return lines;
 }
-export function renderOffer(offer: HotelOffer, indent = '', includeMixedRules = true): string {
+export function renderOffer(offer: HotelOffer, indent = '', includeMixedRules = true,source?:HotelSource): string {
     const cashPurchase = offer.payment === 'cash_points' && offer.mixed?.cashPurchaseRefundable === false;
     const cashComponent = offer.payment === 'points' || offer.payment === 'cash_points';
     const nightlyModifier = ', from';
     const cash = cashPurchase && offer.cash?.amount !== undefined ? `${renderMoney(offer.cash.amount, offer.cash.currency)} cash purchase; additional reward-stay cash fees unverified` : offer.cash?.total !== undefined ? `${renderMoney(offer.cash.total, offer.cash.currency)} ${cashComponent ? 'cash component' : 'total'} with taxes/fees` : offer.cash?.amount !== undefined ? `${renderMoney(offer.cash.amount, offer.cash.currency)} ${offer.scope.unit === 'per_room_night' ? 'per room/night' + nightlyModifier + '; final stay total unverified' : offer.scope.unit === 'unverified' ? 'price unit unverified; final stay total unverified' : (cashComponent ? 'cash component ' : '') + 'as quoted; final total unverified'}` : offer.cash ? 'additional cash charges unverified' : '';
-    const points = offer.points ? `${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points${offer.marriottRoomPoints ? ' for the stay (as displayed "' + offer.marriottRoomPoints.unitLabel + '"); additional cash taxes/fees unverified' : offer.scope.unit === 'unverified' ? ' (price unit unverified); stay total and additional cash fees unverified' : ''}` : '';
+    const evidence=offer.providerEvidence?(source?offerEvidenceHooks[source].present(offer):{hotelLocalDeadline:false,lines:[]}):{hotelLocalDeadline:false,lines:[]};
+    const points = offer.points ? `${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points${evidence.pointsSuffix??(offer.scope.unit === 'unverified' ? ' (price unit unverified); stay total and additional cash fees unverified' : '')}` : '';
     const cancellation = offer.payment === 'cash_points' ? `reservation cancellation: ${offer.mixed?.reservationRefundable === true ? 'refundable subject to terms' : offer.mixed?.reservationRefundable === false ? 'non-refundable' : 'see provider terms'}${cashPurchase ? '; cash purchase non-refundable' : offer.cancellation.description ? '; ' + offer.cancellation.description : ''}` :
         offer.cancellation.refundable === true ? 'refundable' : offer.cancellation.refundable === false ? 'non-refundable' : 'cancellation unverified';
     const mixed = offer.mixed ? ' | ' + offer.productLabel + '; ' + offer.mixed.mechanism + '; ' + offer.mixed.splitCoverage + (includeMixedRules ? '; cash: ' + offer.mixed.cashRefundRules + '; points: ' + offer.mixed.pointsRefundRules : '; refund terms as above for this room/rate') : '';
-    const summary = `${offer.rooms.length ? offer.rooms.map(room => room.quantity > 1 ? `${room.quantity} × ${room.name}` : room.name).join(' + ') : offer.productLabel} | ${offer.payment} | ${[points, cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline ? ' | ' + ((offer.marriottRoomPrice ||
-        offer.marriottRoomPoints) && hotelLocalCancellationLabel(offer.cancellation.deadline) ||
+    const summary = `${offer.rooms.length ? offer.rooms.map(room => room.quantity > 1 ? `${room.quantity} × ${room.name}` : room.name).join(' + ') : offer.productLabel} | ${offer.payment} | ${[points, cash].filter(Boolean).join(' + ')} | ${cancellation} | ${offer.rateName}${offer.cancellation.deadline ? ' | ' + (evidence.hotelLocalDeadline && hotelLocalCancellationLabel(offer.cancellation.deadline) ||
         'cancel by ' + offer.cancellation.deadline) : ''}${mixed}`;
     const reportedNightly: string[] = [];
     if (offer.scope.unit === 'all_rooms_stay' && offer.cash?.amount !== undefined && offer.cash.total === undefined && offer.cash.taxesIncluded === 'included' && !cashPurchase)
         reportedNightly.push('Quoted cash ' + (cashComponent ? 'component ' : '') + 'covers all requested rooms for the full stay and includes tax; additional hotel charges remain unverified.');
     if (offer.cancellation.description)
         reportedNightly.push('Cancellation policy: ' + offer.cancellation.description);
-    if (offer.marriottRoomPrice) {
-        reportedNightly.push('Displayed Marriott "Total Per Room" for the full stay; the provider states "' + offer.marriottRoomPrice.feeStatement + '". No tax or fee breakdown was shown.');
-        reportedNightly.push(!offer.cancellation.deadline ? 'Cancellation terms were not captured for this rate; refundability and deadline unverified.' : hotelLocalTimedDeadline(offer.cancellation.deadline) ? 'Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated.' : 'Cancellation deadline is a date only as displayed; time of day and time zone are not stated.');
-        reportedNightly.push(offer.marriottRoomPrice.audienceLabel + ' as displayed; rate audience and eligibility unverified.');
-    }
-    if (offer.marriottRoomPoints) {
-        reportedNightly.push('Displayed Marriott points for the full stay of one room ("' + offer.marriottRoomPoints.unitLabel + '"), read in the site\'s points mode. Any additional cash taxes or fees for this reward stay are unverified; none are taken from the cash rates.');
-        reportedNightly.push(offer.marriottRoomPoints.roomMatch === 'cash-room' ? 'Same room type as the cash room rates.' : 'A different room type from the cash room rates.');
-        reportedNightly.push(offer.cancellation.deadline && hotelLocalTimedDeadline(offer.cancellation.deadline) ? 'Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated.' : 'Cancellation deadline is a date only as displayed; time of day and time zone are not stated.');
-        reportedNightly.push(offer.marriottRoomPoints.audienceLabel + ' as displayed; award eligibility and availability at booking unverified.');
-    }
+    reportedNightly.push(...evidence.lines);
     return [indent + summary, ...reportedNightly.map(line => indent + '  ' + line), ...renderOfferFees(offer).map(line => indent + '  ' + line)].join('\n');
 }
 // Repeated native splits share refund terms. Show those terms once per quoted
 // room/rate while retaining each alternative's cash/refund description.
-export function renderOffers(offers: HotelOffer[], indent = ''): string[] {
+export function renderOffers(offers: HotelOffer[], indent = '',source?:HotelSource): string[] {
     const seen = new Set<string>();
     return offers.map(offer => {
         const key = offer.mixed ? JSON.stringify([offer.rooms, offer.rateCode, offer.mixed.cashRefundRules, offer.mixed.pointsRefundRules]) : undefined;
-        const text = renderOffer(offer, indent, key === undefined || !seen.has(key));
+        const text = renderOffer(offer, indent, key === undefined || !seen.has(key),source);
         if (key !== undefined)
             seen.add(key);
         return text;

@@ -159,6 +159,7 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
     const enrich = async (page: MarriottPublicPricePage) => {
         if (page.status !== 'ready')
             return;
+        result.attempts={attempted:0,noVerifiedPrice:0,failed:0,stopReason:request.rates?(page.coverage.catalog.withinDistance===0?'completed':'time-budget'):(page.coverage.catalog.withinDistance===0?'completed':'not-requested')};
         result.details = page.properties.map(property => ({ propertyCode: property.propertyCode, ...(request.rates ? { rates: unverifiedMarriottRates('cash-not-ready') } : {}), ...(request.roomPoints ? { roomPoints: unverifiedMarriottRoomPoints('cash-not-ready') } : {}) }));
         if (!request.rates)
             return;
@@ -167,10 +168,16 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
         } = { pin: null };
         for (let index = 0; index < page.properties.length && Date.now() + 15000 < ratesDeadline; index++) {
             const property = page.properties[index]!, detail = result.details[index]!;
-            if (property.amount === null)
+            if (property.amount === null) {
+                detail.rates = unverifiedMarriottRates('catalog-price-missing');
+                if (request.roomPoints)
+                    detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached');
+                result.attempts.attempted++;
+                result.attempts.noVerifiedPrice++;
                 continue;
+            }
             if (new TextEncoder().encode(JSON.stringify(result)).length > 104 * 1024) {
-                page.coverage.stopReason = 'result-budget';
+                result.attempts.stopReason = 'result-budget';
                 break;
             }
             const targetId = await tabs.openMarriottResults(request.query);
@@ -182,23 +189,24 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
             reached.pin = null;
             const before = { ...detail };
             detail.rates = await performMarriottRateLanding(tabs, api, targetId, targetPin, property.name, property.amount, request.query, ratesDeadline, controller.signal, reached);
-            page.coverage.attemptedHotels++;
-            page.coverage.unattemptedHotels--;
-            page.coverage.noVerifiedPriceHotels++;
+            result.attempts.attempted++;
+            result.attempts.noVerifiedPrice++;
             if (request.roomPoints) {
                 const rates = detail.rates, cashRoom = rates.room;
                 detail.roomPoints = reached.pin && marriottRoomPageReasons.includes(rates.reason as never) ? await performMarriottRoomPoints(tabs, api, targetId, reached.pin, { checkIn: request.query.checkIn, checkOut: request.query.checkOut, adults: request.query.adults }, property.name, { name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null }, roomPointsDeadline, controller.signal) : unverifiedMarriottRoomPoints('rates-not-reached');
             }
             if (new TextEncoder().encode(JSON.stringify(result)).length > 120 * 1024) {
                 Object.assign(detail, before, { rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? { roomPoints: unverifiedMarriottRoomPoints('result-budget') } : {}) });
-                page.coverage.noVerifiedPriceHotels--;
-                page.coverage.failedHotels++;
-                page.coverage.stopReason = page.coverage.unattemptedHotels > 0 ? 'result-budget' : 'completed';
+                result.attempts.noVerifiedPrice--;
+                result.attempts.failed++;
+                result.attempts.stopReason = result.attempts.attempted < page.coverage.catalog.withinDistance ? 'result-budget' : 'completed';
                 break;
             }
         }
-        if (page.coverage.unattemptedHotels > 0 && page.coverage.stopReason !== 'result-budget')
-            page.coverage.stopReason = 'time-budget';
+        if (result.attempts.attempted < page.coverage.catalog.withinDistance && result.attempts.stopReason !== 'result-budget')
+            result.attempts.stopReason = 'time-budget';
+        else if(result.attempts.attempted===page.coverage.catalog.withinDistance)
+            result.attempts.stopReason='completed';
     };
     try {
         await tabs.initialize();
