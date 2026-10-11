@@ -167,9 +167,10 @@ in chat or pass them as shell arguments.
   use Chrome Extensions Retry only for a load error. `HOTEL_BROWSER_UPDATE_REQUIRED`:
   run Hilton `browser setup` for the installed transport profile to update its
   files, then run Hilton `browser activate` with the same profile. The fixed page
-  reloads only when its disk version matches and closes only its own tab when the
-  version is already current. Use Chrome Extensions Reload only if that page cannot
-  activate the update. Keep its installation identity; do not Remove it.
+  reloads only when its disk version matches, including when updated code keeps the
+  same semantic version, and Chrome tears down only its own tab. Use Chrome
+  Extensions Reload only if that page cannot activate the update. Keep its
+  installation identity; do not Remove it.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
 - `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
