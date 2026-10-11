@@ -49,4 +49,8 @@ function validateAccountProvenance(result:HotelResult,query:HotelQuery):void{
  if(!exact(proof,['capturedAt','method','profile','source'])||isoTime(proof.capturedAt)===undefined||proof.capturedAt!==result.capturedAt)return fail('hotel-account-attestation');
  const method=result.cached&&query.source==='hilton'?'account-bound-historical-capture':'in-operation-identity-proof';
  if(proof.method!==method||result.cached&&query.source!=='hilton')fail('hotel-account-attestation');
+ for(const hotel of result.hotels){
+  if(hotel.roomsCapturedAt!==undefined&&(isoTime(hotel.roomsCapturedAt)===undefined||hotel.roomsCapturedAt!==proof.capturedAt))fail('hotel-account-attestation');
+  for(const offer of hotel.offers)if(isoTime(offer.capturedAt)===undefined||offer.capturedAt!==proof.capturedAt)fail('hotel-account-attestation');
+ }
 }

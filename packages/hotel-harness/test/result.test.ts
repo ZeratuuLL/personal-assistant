@@ -38,6 +38,17 @@ test('common v8 account provenance is closed by provider, cache state and exact 
  ];
  for(const [index,result] of invalid.entries())assert.throws(()=>validateHotelResult(result as any,index===0||index===2?ihgQuery:index===3||index===4?hiltonQuery:query),{step:'hotel-account-attestation'});
 });
+test('IHG and Hilton child captures are canonical and bound to their account provenance capture',()=>{
+ const at='2026-10-02T00:00:00.000Z';
+ for(const [source,cached] of [['ihg',false],['hilton',false],['hilton',true]] as const){
+  const q={...query,source,profile:'synthetic'},property:HotelPriceEvidence['hotels'][number]={code:'SYNTH',name:'Synthetic',brand:'',address:'',currency:'USD',roomsCapturedAt:at,paymentCoverage:coverageFixture(),offers:[{id:'cash',payment:'cash',rateCode:'FLEX',rateName:'Flexible',productLabel:'Flexible',rooms:[{code:'KING',name:'King room',quantity:1}],scope:{unit:'all_rooms_stay',occupancy:q.occupancy,checkIn:q.checkIn,checkOut:q.checkOut},cancellation:{},capturedAt:at,cash:{currency:'USD',amount:100,total:100,taxesIncluded:'included',feesIncluded:'included',mandatoryCharges:'verified',charges:[],feeInformation:[]}}]};
+  const live=resultFixture(q,[property],at),result=cached?{...live,cached:true,accountProvenance:{method:'account-bound-historical-capture' as const,source:'hilton' as const,profile:q.profile,capturedAt:at}}:live;
+  assert.doesNotThrow(()=>validateHotelResult(result,q));
+  for(const mutate of [(r:any)=>r.hotels[0].roomsCapturedAt='2026-10-02T00:00:01.000Z',(r:any)=>r.hotels[0].roomsCapturedAt='2026-10-02T00:00:00Z',(r:any)=>r.hotels[0].offers[0].capturedAt='2026-10-02T00:00:01.000Z',(r:any)=>r.hotels[0].offers[0].capturedAt='2026-10-02T00:00:00Z']){
+   const copy=structuredClone(result);mutate(copy);assert.throws(()=>validateHotelResult(copy,q),{step:'hotel-account-attestation'});
+  }
+ }
+});
 test('retained criteria reject nulls, extra keys and malformed nested budgets',()=>{
  const q={...query,source:'ihg' as const},good=resultFixture(q);
  const invalid=[
