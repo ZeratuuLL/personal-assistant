@@ -1,0 +1,133 @@
+import {bounds, type CapturedObservationPolicy, type Handle, type Results} from '../contract.js';
+import {type DataPath, type Projection, publicPathAllowed, structuralPathAllowed} from '../policy-schema.js';
+import {identityPaths, publicValueAllowed, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {type ReadDocument} from '../graphql-policy.js';
+import {atPath, own, publicValue, PrimitiveError} from './common.js';
+import {jsonBytes} from '../schema.js';
+import {capturedIdentityProof} from '../../proof.js';
+
+export type Observation = Results<'fetch.read'>;
+export interface CapturedRead {
+    /** Private connector-internal data. Never use as a wire result. */
+    value: unknown;
+    before?: unknown;
+    after?: unknown;
+    facts: Observation['facts'];
+    complete: boolean;
+    limit: Observation['limit'];
+    capturedAt: number;
+    bytes: number;
+}
+export interface ProjectionPolicy {
+    source: EndpointId | SdkOperation;
+    projection: Projection;
+    identities: readonly string[];
+    facts: readonly string[];
+    graph?: ReadDocument;
+    publicPaths?: DataPath[];
+}
+interface Leaf {path: DataPath; responsePath: DataPath; value: unknown}
+
+/** Visits only registered paths, never arbitrary keys from account objects. Arrays
+ * are bounded even when an empty/invalid element produces no public cell. */
+function registeredLeaves(value: unknown, paths: readonly string[], graph: ReadDocument | undefined) {
+    const leaves: Leaf[] = [], structure: Observation['structure'] = [], seen = new Set<string>();
+    let visits = 0, exhausted = false, structureBytes = 0;
+    const shape = (v: unknown): Observation['structure'][number]['kind'] => v === undefined ? 'absent' : v === null ? 'null' : Array.isArray(v) ? 'array' : ['string', 'number', 'boolean', 'object'].includes(typeof v) ? typeof v as 'string' | 'number' | 'boolean' | 'object' : 'other';
+    const put = (v: unknown, path: DataPath, responsePath: DataPath) => {
+        const key = JSON.stringify(responsePath);
+        if (seen.has(key)) return true;
+        if (++visits > bounds.domMaxNodes) { exhausted = true; return false; }
+        seen.add(key);
+        const kind = shape(v), length = Array.isArray(v) ? Math.min(v.length, bounds.domMaxNodes) : undefined;
+        if (Array.isArray(v) && v.length > bounds.domMaxNodes) exhausted = true;
+        const entry = {path, ...(graph && path.length ? {responsePath} : {}), kind, ...(length === undefined ? {} : {length})};
+        structureBytes += jsonBytes(entry) + 1;
+        if (structureBytes > bounds.outboundBytes - 1024) throw new PrimitiveError('oversized');
+        structure.push(entry);
+        return true;
+    };
+    put(value, [], []);
+    for (const registered of paths) {
+        const parts = registered.split('.');
+        // Several registered aliases can address one canonical path. Preserve each
+        // response coordinate, rather than silently overwriting conflicting reads.
+        const canonical = parts.filter(p => p !== '*').slice(1).join('.');
+        const aliases = graph ? graph.fields.filter(f => f.path === canonical).map(f => ['data', ...f.responsePath.split('.')]) : [parts.filter(p => p !== '*')];
+        for (const alias of aliases) {
+            const visit = (v: unknown, index: number, path: DataPath, responsePath: DataPath, fieldIndex: number): void => {
+                if (exhausted || !put(v, path, responsePath)) return;
+                if (index === parts.length) { leaves.push({path, responsePath, value: v}); return; }
+                const part = parts[index]!;
+                if (part === '*') {
+                    if (!Array.isArray(v)) return;
+                    for (let i = 0; i < Math.min(v.length, bounds.domMaxNodes) && !exhausted; i++) visit(own(v, i), index + 1, [...path, i], [...responsePath, i], fieldIndex);
+                } else visit(own(v, alias[fieldIndex]!), index + 1, [...path, part], [...responsePath, alias[fieldIndex]!], fieldIndex + 1);
+            };
+            visit(value, 0, [], [], 0);
+        }
+    }
+    return {leaves, structure, exhausted};
+}
+function amountsPublic(value: unknown, path: DataPath): boolean {
+    if (path[0] !== 'hotels' || path[2] !== 'rateDetails' || path[3] !== 'offers' || path[5] !== 'totalRate') return true;
+    const hotel = atPath(value, path.slice(0, 2)), offer = atPath(value, path.slice(0, 5));
+    const plans = own(hotel, 'ratePlanDefinitions');
+    if (!Array.isArray(plans) || plans.length > bounds.domMaxNodes) return false;
+    const code = own(offer, 'ratePlanCode'), matches = plans.filter(p => own(p, 'code') === code);
+    return typeof code === 'string' && matches.length === 1 && own(offer, 'availableStatus') === 'AVAILABLE' &&
+        own(matches[0], 'isRewardNight') !== true && own(matches[0], 'areAmountsConfidential') !== true && own(offer, 'rewardNights') === undefined;
+}
+
+export async function projectCapture(capture: CapturedRead, policy: ProjectionPolicy, salt: string, result: Handle & {kind: 'private-result'}): Promise<{observation: Observation; policy: CapturedObservationPolicy}> {
+    // Capture functions produce a detached, bounded own-data snapshot before this
+    // async function is entered. No getter, re-fetch or SDK call is available here.
+    const observed = registeredLeaves(capture.value, [...policy.projection.publicPaths, ...policy.projection.privatePaths], policy.graph);
+    const identityValues = new Map<string, unknown[]>();
+    for (const id of policy.identities) {
+        const definition = identityPaths[id as keyof typeof identityPaths];
+        if (!definition || !definition.source.split('|').includes(policy.source)) throw new PrimitiveError('unauthorized-projection');
+        const values = definition.paths.flatMap(path => {
+            const parts = path.split('.');
+            if (parts[0] === '$before' || parts[0] === '$after') return [atPath(parts[0] === '$before' ? capture.before : capture.after, parts.slice(1))];
+            if (!policy.graph) return [atPath(capture.value, parts)];
+            const aliases = policy.graph.fields.filter(field => field.path === parts.slice(1).join('.'));
+            return aliases.map(field => atPath(capture.value, ['data', ...field.responsePath.split('.')]));
+        });
+        identityValues.set(id, values);
+    }
+    const privateValues = [...identityValues.values()].flat().filter(v => typeof v === 'string' || typeof v === 'number').map(String);
+    for (const leaf of observed.leaves) if (!publicPathAllowed(policy.projection, leaf.path) && (typeof leaf.value === 'string' || typeof leaf.value === 'number')) privateValues.push(String(leaf.value));
+    const observation: {-readonly [K in keyof Observation]: Observation[K]} = {result, salt, capturedAt: capture.capturedAt, structure: observed.structure.filter(v => structuralPathAllowed(policy.projection, v.path)),
+        public: [], identities: [], facts: capture.facts.filter(f => policy.facts.includes(f.id)), complete: capture.complete && !observed.exhausted, limit: observed.exhausted ? 'nodes' : capture.limit};
+    if (policy.source === 'hilton.guest') {
+        const values = identityValues.get('hilton.guest') ?? [];
+        const response = values.slice(0, Math.max(0, values.length - 2)), before = atPath(capture.before, ['webGuestMetadata', 'guestId']);
+        observation.facts.push({id: 'guest.request-response-equal', value: before === undefined || !response.length ? 'absent' : response.every(value => String(value) === String(before)) ? 'equal' : 'different'});
+    }
+    for (const [id, values] of identityValues) {
+        const proof = await capturedIdentityProof(salt, values, identityPaths[id as keyof typeof identityPaths].validation);
+        observation.identities.push({id: id as keyof typeof identityPaths, ...proof});
+    }
+    const exported = new Set<string>();
+    let exportBytes = jsonBytes(observation);
+    for (const leaf of observed.leaves) {
+        if (!publicPathAllowed(policy.projection, leaf.path) || leaf.value === undefined) continue;
+        if (policy.publicPaths && !policy.publicPaths.some(path => JSON.stringify(path) === JSON.stringify(leaf.path))) continue;
+        if (policy.source === 'ihg.offers' && !amountsPublic(capture.value, leaf.path)) continue;
+        if (!publicValue(leaf.value, privateValues) || typeof leaf.value === 'string' && leaf.value.length > policy.projection.maxTextLength || !publicValueAllowed(policy.source, leaf.path, leaf.value)) {
+            observation.complete = false; observation.limit ??= 'bytes'; continue;
+        }
+        const key = JSON.stringify(leaf.responsePath);
+        if (exported.has(key)) continue;
+        if (observation.public.length >= policy.projection.maxEntries) { observation.complete = false; observation.limit = 'rows'; break; }
+        exported.add(key);
+        const cell = {path: leaf.path, ...(policy.graph ? {responsePath: leaf.responsePath} : {}), value: leaf.value};
+        exportBytes += jsonBytes(cell) + 1;
+        if (exportBytes > bounds.outboundBytes - 1024) throw new PrimitiveError('oversized');
+        observation.public.push(cell);
+    }
+    // Leave room for the protocol envelope. Executor checks the exact final frame.
+    if (jsonBytes(observation) > bounds.outboundBytes - 1024) throw new PrimitiveError('oversized');
+    return {observation, policy: {projection: policy.projection, identities: policy.identities, facts: policy.facts, salt, result, observation}};
+}
