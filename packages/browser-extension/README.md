@@ -291,3 +291,45 @@ consumer acceptance passed; live bound-account acceptance is still pending.
 The separately named Hotels extension serves authenticated IHG, Hilton and Marriott
 searches in ordinary Chrome. See the [hotel component guide](../hotel-harness/README.md)
 for supported requests, setup, account recovery and maintenance boundaries.
+
+### Hotels 1.0 tab lifecycle (connector integration)
+
+`src/hotel/tab-lifecycle.ts` and `src/hotel/owned-tab-ledger.ts` implement
+the N0 tab ownership contracts. The transport constructs one lifecycle per worker,
+passes its persistent installation ID, awaits `ledger.ready`, and registers each
+admitted owner using `ledger.epoch`. Bind `runtime.onStartup` to `ledger.startup()`;
+`onInstalled` never establishes continuity. End logical operations through `end`,
+after their leases end, rather than on socket disconnect. The admission layer must
+reject reuse of ended operation IDs: fully settled ledger records are compacted.
+N3 resolves opaque tab handles through this lifecycle and owns document/node
+identity, navigation actions and permitted reacquisition. N5 uses the persisted
+end returned by `presentSignIn` for the entire human wait. These modules are the
+1.0 integration surface; the existing 0.3 worker is not rewired here.
+
+Each creation persists its intent before opening an inactive extension staging
+page, then records its handle and numeric ID before provider navigation. No page
+marker is required. Only a matching `storage.session` epoch proves continuity
+across worker suspension. Missing session evidence quarantines old records without
+probing or deleting their tabs, regardless of startup-event timing. Recovery of an
+unfinished operation preserves read/cleanup authority but stops further creation:
+a worker may have died before an admitted close could be checkpointed. Quarantine
+reclamation and migration of old ownership records require separate designs.
+
+Cleanup passes one absolute deadline through queues, storage, tab reads/removals,
+popup settlement and polling. A failed close stops further operation creation,
+including subsequent Marriott property enrichment. Chrome calls already dispatched
+cannot be cancelled; a late mutation cannot trigger additional calls, and an
+uncertain storage write disables that worker's lifecycle. IHG has one retained
+anchor slot per installation. Adoption requires the same proven epoch and a fully
+ended prior lease and issues a new operation-owned handle. Unresolved, quarantined
+or legacy anchors prohibit a replacement. Price pages cannot be presented through
+the sign-in path; its persisted 15-minute maximum is never renewed by reconnect.
+
+Run these synthetic lifecycle and property-cleanup tests from the root:
+
+```bash
+node --import tsx --test packages/browser-extension/test/hotel-connector-tab-lifecycle.test.ts packages/browser-extension/test/hotel-owned-tabs.test.ts packages/browser-extension/test/marriott-property-tab-close.test.ts
+```
+
+Packaged MV3 and
+live upgrade validation belong to the integrated connector acceptance gates.

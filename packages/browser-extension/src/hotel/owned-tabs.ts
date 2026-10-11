@@ -1,10 +1,13 @@
 import { HotelFlowError, hotelBounded, type HotelBrowserApi, type HotelTab, type HotelScript } from './runtime.js';
+import { LifecycleDeadline, absentTab } from './tab-lifecycle-deadline.js';
 export type HotelDocumentObservation = { state: 'changed' } | { state: 'invalid' } | { state: 'ready' | 'loading'; documentId: string };
 /** Request-scoped ownership and waits. Provider policy authorizes retained tab adoption. */
 export class OwnedHotelTabs {
     private readonly owned = new Set<number>();
     private readonly pending = new Set<Promise<unknown>>();
     private isClosing = false;
+    private creationStopped = false;
+    private cleanupDeadline: LifecycleDeadline | undefined;
     get closing(): boolean { return this.isClosing; }
     get ownedIds(): ReadonlySet<number> { return new Set(this.owned); }
     owns(id: number): boolean { return this.owned.has(id); }
@@ -25,7 +28,8 @@ export class OwnedHotelTabs {
             return;
         this.owned.add(tab.id!);
         if (this.closing) {
-            void this.api.tabs.remove(tab.id!).catch(() => { });
+            // No new cleanup effects after the operation's absolute deadline.
+            if (this.cleanupDeadline) void this.cleanupDeadline.call(() => this.api.tabs.remove(tab.id!)).catch(() => {});
             return;
         }
         this.onDescendant(tab);
@@ -132,6 +136,7 @@ export class OwnedHotelTabs {
     }
     async openBlank(): Promise<number> {
         this.check();
+        if (this.creationStopped) throw new HotelFlowError('cleanup-failed');
         if (this.windowId === undefined)
             throw new HotelFlowError('site-changed');
         // Register a blank tab before it can create any opener descendants.
@@ -140,7 +145,7 @@ export class OwnedHotelTabs {
                 throw new HotelFlowError('browser-required');
             this.owned.add(tab.id!);
             if (this.closing) {
-                await this.api.tabs.remove(tab.id!);
+                if (this.cleanupDeadline) await this.cleanupDeadline.call(() => this.api.tabs.remove(tab.id!));
                 throw new HotelFlowError('cancelled');
             }
             await this.onOpen(tab.id!);
@@ -195,42 +200,70 @@ export class OwnedHotelTabs {
         this.requireOwned(options.target.tabId);
         return rows;
     }
-    async closeOwned(id: number): Promise<'removed' | 'already-closed' | 'failed'> {
+    async closeOwned(id: number, withinMs = 7000): Promise<'removed' | 'already-closed' | 'failed'> {
         if (!this.owned.has(id))
             return 'failed';
+        const deadline = new LifecycleDeadline(Math.min(Date.now() + withinMs, this.cleanupDeadline?.end ?? Infinity));
+        const failed = () => { this.creationStopped = true; return 'failed' as const; };
         try {
-            await hotelBounded(this.api.tabs.get(id), 2000);
+            await deadline.call(() => this.api.tabs.get(id));
         }
         catch (error) {
             if (!(error instanceof Error && error.message === `No tab with id: ${id}.`))
-                return 'failed';
+                return failed();
             this.owned.delete(id);
             return 'already-closed';
         }
         try {
-            await hotelBounded(this.api.tabs.remove(id), 5000);
+            await deadline.call(() => this.api.tabs.remove(id));
         }
         catch {
-            return 'failed';
+            return failed();
         }
         try {
-            await hotelBounded(this.api.tabs.get(id), 2000);
-            return 'failed';
+            await deadline.call(() => this.api.tabs.get(id));
+            return failed();
         }
         catch (error) {
             if (!(error instanceof Error && error.message === `No tab with id: ${id}.`))
-                return 'failed';
+                return failed();
             this.owned.delete(id);
             return 'removed';
         }
     }
+    // Ported confirmation loop: every get/remove/pause shares one total bound.
+    // Any unconfirmed close permanently stops creation, even if final cleanup succeeds.
+    async closeOwnedConfirmed(id: number, withinMs = 1000): Promise<boolean> {
+        if (!this.owned.has(id)) return false;
+        const deadline = new LifecycleDeadline(Math.min(Date.now() + withinMs, this.cleanupDeadline?.end ?? Infinity));
+        try {
+            for (;;) {
+                try { await deadline.call(() => this.api.tabs.get(id)); }
+                catch (error) {
+                    if (!absentTab(error, id)) throw error;
+                    this.owned.delete(id);
+                    return true;
+                }
+                try { await deadline.call(() => this.api.tabs.remove(id)); }
+                catch (error) { if (!absentTab(error, id)) throw error; }
+                try { await deadline.call(() => this.api.tabs.get(id)); }
+                catch (error) {
+                    if (!absentTab(error, id)) throw error;
+                    this.owned.delete(id);
+                    return true;
+                }
+                await deadline.pause(25);
+            }
+        } catch { this.creationStopped = true; return false; }
+    }
     async close(timeoutMs = 10000): Promise<boolean> {
+        const deadline = new LifecycleDeadline(Date.now() + timeoutMs);
+        this.cleanupDeadline = deadline;
         this.beginClose();
         try {
-            return await hotelBounded((async () => {
-                await Promise.allSettled([...this.pending]);
+                await deadline.call(() => Promise.allSettled([...this.pending]));
                 for (let round = 0; round < 4; round++) {
-                    const tabs = await this.api.tabs.query({});
+                    const tabs = await deadline.call(() => this.api.tabs.query({}));
                     let changed = true;
                     while (changed) {
                         changed = false;
@@ -245,14 +278,14 @@ export class OwnedHotelTabs {
                         this.releaseCreated();
                         return true;
                     }
-                    await Promise.allSettled(remaining.map(tab => this.api.tabs.remove(tab.id!)));
+                    await deadline.call(() => Promise.allSettled(remaining.map(tab => deadline.call(() => this.api.tabs.remove(tab.id!)))));
                 }
                 return false;
-            })(), timeoutMs);
         }
         catch {
             return false;
         }
+        finally { this.releaseCreated(); }
     }
     async show(id: number): Promise<void> {
         this.check();
