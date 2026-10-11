@@ -14,7 +14,7 @@ fs.writeFileSync(path.join(output,'package.json'),JSON.stringify({type:'module',
 // `hotelIhgAccount` is the IHG account protocol this worker embeds; it must equal
 // `ihgWorkerExtensionMarker` (checked by a test). Additive: the accessor never
 // reads it, and `hotelIhgRecovery` is unchanged.
-fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,hotelIhgAccount:ihgWorkerExtensionMarker,hotelMarriottRecovery,accessorProtocol:{minimum:3,maximum:3}}));
+fs.writeFileSync(path.join(output,'manifest.json'),JSON.stringify({sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelCredentialChannel:1,hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,hotelIhgAccount:ihgWorkerExtensionMarker,hotelMarriottRecovery,accessorProtocol:{minimum:3,maximum:3}}));
 const dependency=path.join(root,'node_modules','playwright-core');
 fs.cpSync(dependency,path.join(output,'node_modules','playwright-core'),{recursive:true});
 fs.cpSync(path.join(root,'node_modules','ws'),path.join(output,'node_modules','ws'),{recursive:true});

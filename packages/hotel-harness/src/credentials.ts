@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {callCredentialAccessor,CredentialClientError,type AccessorInvocationOptions,type AccessorOperation,type AccessorResult} from '../../credential-client/src/client.js';
 import {Sessions,validate} from './session.js';
 import {isHotelSource, type HotelSource} from './sources.js';
@@ -48,4 +51,60 @@ export async function hotelCredentials(operation:AccessorOperation,source:HotelS
     if(error instanceof CredentialClientError)throw new HotelError(error.code==='KEYCHAIN_WORKER_UPDATE_REQUIRED'?(source==='ihg'?'IHG_WORKER_UPDATE_REQUIRED':'CREDENTIAL_WORKER_UPDATE_REQUIRED'):error.code==='KEYCHAIN_SETUP_REQUIRED'?'CREDENTIAL_SETUP_REQUIRED':error.code==='KEYCHAIN_ACCESS_DENIED'?'CREDENTIAL_ACCESS_DENIED':error.code);
     throw error;
   }
+}
+
+
+/** Additive worker capability, before native invocation. The native accessor
+ * independently verifies the bundle signature and sealed manifest before stdin. */
+export function requireSealedHotelWorker(manifestFile = path.join(os.homedir(),'Library','Application Support','Personal Assistant','PersonalAssistantWorker.app','Contents','Resources','worker','manifest.json')): void {
+ try {
+  const fd=fs.openSync(manifestFile,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+  try {
+   const st=fs.fstatSync(fd);
+   if(!st.isFile()||st.uid!==process.getuid?.()||st.size>4096)throw Error();
+   const manifest=JSON.parse(fs.readFileSync(fd,'utf8'));
+   if(manifest.hotelCredentialChannel!==1||manifest.accessorProtocol?.minimum!==3||manifest.accessorProtocol?.maximum!==3)throw Error();
+  }finally{fs.closeSync(fd);}
+ }catch{throw new HotelError('CREDENTIAL_WORKER_UPDATE_REQUIRED');}
+}
+
+/** N5 adapter for N4. Construction only reads public pins; it cannot pair, install,
+ * read the worker's private identity, or turn the native failed status into auth. */
+export async function connectorCredentials(options: {
+ operation: import('./connector/operation.js').LocalHotelOperation;
+ directory: string;
+ document: () => Promise<import('../../browser-extension/src/hotel/connector/contract.js').Handle & {kind:'document'}>;
+ pinDirectory?: string;
+ invokeAccessor?: (source: string, profile: string, signal: AbortSignal) => Promise<AccessorResult>;
+}): Promise<import('./connector/recovery.js').CredentialRecovery> {
+ const {ReceiptConsumer}=await import('./connector/receipts.js');
+ const {receiptAccess,workerIdentityDirectory,publishDispatch,abandonDispatch}=await import('../../credential-worker/src/hotel-credential-channel/store.js');
+ const {canonical,liveTicket}=await import('../../browser-extension/src/hotel/connector/credentials/crypto.js');
+ const {ConnectorError}=await import('./connector/client.js');
+ const {runAccessor}=await import('../../credential-client/src/client.js');
+ const operation=options.operation;
+ const access=await receiptAccess(options.directory,options.pinDirectory??workerIdentityDirectory());
+ let used=false;
+ return {receipts:new ReceiptConsumer(access),invoke:async(ticket,signal,deadline)=>{
+  liveTicket(ticket);
+  if(used||!operation.suppressed||canonical(ticket.owner)!==canonical(operation.reference.owner)||ticket.provider!==operation.snapshot.source||ticket.expiresAt>deadline)throw new ConnectorError('effect-unknown');
+  used=true;
+  const dispatch={version:1 as const,ticket,document:await options.document()};
+  if(signal.aborted||Date.now()>=deadline)throw new ConnectorError('cancelled');
+  if(!options.invokeAccessor)requireSealedHotelWorker();
+  publishDispatch(options.directory,dispatch);
+  const controller=new AbortController(),abort=()=>controller.abort();
+  signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
+  const timer=setTimeout(abort,Math.max(1,deadline-Date.now()));
+  try{
+   // Exactly the existing native ABI. No ticket, key, receipt path or secret is
+   // added to its arguments or environment; worker reads the private rendezvous.
+   const source=operation.snapshot.source,profile=operation.snapshot.profile;
+   const result=await (options.invokeAccessor??((source,profile,signal)=>runAccessor('recover',['recover',source,profile],{signal})))(source,profile,controller.signal);
+   if(controller.signal.aborted)throw new ConnectorError('effect-unknown');
+   if(result==='not-enrolled'||result==='vault-locked'||result==='access-denied')return 'credentials-unavailable';
+   if(result!=='failed')throw new ConnectorError('receipt-invalid');
+   return 'dispatched'; // N4 now consumes the receipt and obtains a fresh proof.
+  }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);abandonDispatch(options.directory,dispatch);}
+ }};
 }

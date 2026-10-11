@@ -13,7 +13,8 @@ export class ConnectorTransport {
     private readonly timers = new Set<ReturnType<typeof setTimeout>>();
     private stopped = false;
     constructor(private readonly config: ConnectorTransportConfig, private readonly sessions: ConnectorSessions,
-        private readonly socketFactory: (url: string) => WebSocket = url => new WebSocket(url)) {
+        private readonly socketFactory: (url: string) => WebSocket = url => new WebSocket(url),
+        private readonly credentialChannel?: (peer: Peer, value: unknown) => Promise<unknown>) {
         if (config.enabled !== true || !validDiscovery(config.discovery) || !/^[a-f0-9]{64}$/.test(config.token) ||
             config.discovery.connector.capabilities.some(c => !sessions.capabilities.includes(c)) ||
             sessions.capabilities.some(c => !config.discovery.connector.capabilities.includes(c))) throw new ConnectorError('invalid-input');
@@ -71,6 +72,11 @@ export class ConnectorTransport {
                 pending++;
                 const owner = peer;
                 try {
+                    if (owner.lane === 'credential' && this.credentialChannel) {
+                        const reply = await this.credentialChannel(owner, value);
+                        if (peer === owner && current()) send(reply);
+                        return;
+                    }
                     const reply = await this.sessions.dispatch(owner, value);
                     if (peer === owner && current()) send(this.sessions.outbound(reply, socket.bufferedAmount));
                 } finally { pending--; }

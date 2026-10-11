@@ -15,6 +15,8 @@ export interface ConnectorHost {
     slot: number;
     ready(deadline: number, signal?: AbortSignal): Promise<Challenge>;
     request(command: Command, capture?: CapturedObservationPolicy): Promise<Reply>;
+    /** Reserved lane only; N5 adds its pinned handshake above bridge auth. */
+    credentialExchange(value: unknown, deadline: number, signal?: AbortSignal): Promise<unknown>;
     disconnect(): void;
     close(): Promise<void>;
 }
@@ -29,7 +31,9 @@ export async function createConnectorHost(options: {discovery: Discovery; token:
     let browser: WebSocket | undefined, challenge: Challenge | undefined, closed = false;
     const waiters = new Set<{resolve(c: Challenge): void; reject(error: ConnectorError): void}>();
     const pending = new Map<string, {command: Command; capture?: CapturedObservationPolicy; finish(reply?: Reply, error?: ConnectorError): void}>();
+    let credentialPending: {finish(value?: unknown, error?: ConnectorError): void} | undefined;
     const failPending = () => {
+        credentialPending?.finish(undefined, new ConnectorError('effect-unknown'));
         for (const value of pending.values()) value.finish(undefined, new ConnectorError(methods[value.command.method].cancellation === 'effect-unknown-after-dispatch' ? 'effect-unknown' : 'network-error'));
     };
     const listener = http.createServer((req, res) => { req.resume(); res.writeHead(404, {'Cache-Control': 'no-store'}); res.end(); });
@@ -76,6 +80,7 @@ export async function createConnectorHost(options: {discovery: Discovery; token:
                     for (const valuePending of pending.values()) valuePending.finish(undefined, new ConnectorError(methods[valuePending.command.method].cancellation === 'effect-unknown-after-dispatch' ? 'effect-unknown' : value.code));
                     socket.terminate(); return;
                 }
+                if (slot === bounds.ordinarySlots && credentialPending) { credentialPending.finish(value); return; }
                 if (!replySchema.check(value)) throw new ConnectorError('invalid-result');
                 const request = pending.get(value.requestId);
                 if (!request) return; // Late/cancelled replies never match another request.
@@ -111,6 +116,23 @@ export async function createConnectorHost(options: {discovery: Discovery; token:
             const abort = () => waiter.reject(new ConnectorError('cancelled'));
             const timer = setTimeout(() => waiter.reject(new ConnectorError('admission-timeout')), Math.max(1, deadline - Date.now()));
             signal?.addEventListener('abort', abort, {once: true}); waiters.add(waiter);
+        }),
+        credentialExchange: (value, deadline, signal) => new Promise((resolve, reject) => {
+            if (slot !== bounds.ordinarySlots || credentialPending || pending.size) { reject(new ConnectorError('unauthorized-action')); return; }
+            if (signal?.aborted || closed) { reject(new ConnectorError('cancelled')); return; }
+            if (!browser || browser.readyState !== WebSocket.OPEN) { reject(new ConnectorError('network-error')); return; }
+            const text = JSON.stringify(value);
+            if (Buffer.byteLength(text) > bounds.commandBytes) { reject(new ConnectorError('oversized')); return; }
+            if (deadline <= Date.now()) { reject(new ConnectorError('timeout')); return; }
+            const abort = () => entry.finish(undefined, new ConnectorError('effect-unknown'));
+            const timer = setTimeout(abort, deadline - Date.now());
+            const entry = {finish: (reply?: unknown, error?: ConnectorError) => {
+                if (credentialPending !== entry) return;
+                credentialPending = undefined; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+                if (error) { browser?.terminate(); reject(error); } else resolve(reply);
+            }};
+            credentialPending = entry; signal?.addEventListener('abort', abort, {once: true});
+            browser.send(text, error => { if (error) abort(); });
         }),
         request: (original, capture) => new Promise<Reply>((resolve, reject) => {
             if (!commandSchema.check(original) || !inputSchemas[original.method].check(original.params)) { reject(new ConnectorError('invalid-input')); return; }

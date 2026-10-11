@@ -1,7 +1,5 @@
-import {recoverHiltonExtensionAccount} from './hilton-extension-recovery.js';
-import {recoverIhgExtensionAccount} from './ihg-extension-recovery.js';
-
-import {recoverMarriottExtensionAccount} from './marriott-extension-recovery.js';
+import {recoverSealedHotel} from './hotel-credential-channel/native-recovery.js';
+import {runHotelPairingMode} from './hotel-credential-channel/pairing-mode.js';
 import {recoverExtensionAccount} from './extension-recovery.js';
 import {recoverRoutedExtensionAccount} from './routed-extension-recovery.js';
 import {recoverManagedAccount} from './account-recovery.js';
@@ -58,15 +56,8 @@ async function run(): Promise<RecoveryResult> {
       ignoreDefaultArgs:['--password-store=basic','--use-mock-keychain','about:blank'],
       args:['--restore-last-session'],viewport:{width:1440,height:1000},
     });
-    if(source==='hilton'){
-      result=await recoverHiltonExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
-    } else if(source==='ihg') {
-      result=await recoverIhgExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
-    } else if(source==='marriott') {
-      result=await recoverMarriottExtensionAccount(directory,profile,credential,{signal:controller.signal,startedAt,onEvent:emit,onVerificationReady:()=>{clearTimeout(hiltonDeadline);process.stdout.write('verification-ready\n');}});
-
+    if(source==='hilton'||source==='ihg'||source==='marriott'){
+      result=await recoverSealedHotel(directory,source,profile,credential,controller.signal);
     } else if(source==='alaska') {
       result=await recoverManagedAccount(directory,source,profile,credential,{launch,onVerificationReady:()=>process.stdout.write('verification-ready\n'),inspectIdentity:readAlaskaIdentity,config,cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else {
@@ -90,6 +81,10 @@ async function run(): Promise<RecoveryResult> {
   }
   return result;
 }
-const result=await run();
-process.stdout.write(result+'\n');
-process.exitCode=result==='authenticated'?0:1;
+if (process.argv.length === 3 && process.argv[2] === '--hotel-pairing') {
+  await runHotelPairingMode();
+} else {
+  const result=await run();
+  process.stdout.write(result+'\n');
+  process.exitCode=result==='authenticated'?0:1;
+}

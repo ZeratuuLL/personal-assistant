@@ -1,3 +1,4 @@
+import type {CredentialTicket} from '../pairing.js';
 import {bounds, commandSchema, inputSchemas, methods, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
     type CapturedObservationPolicy, type Command, type ErrorCode, type Handle, type HandleBinding, type Method,
     type OperationOwner, type Params, type Reply} from '../contract.js';
@@ -59,6 +60,25 @@ export class ConnectorSessions {
         const op = this.operations.get(operationKey(owner));
         if (peer.lane !== 'credential' || owner.epoch !== this.epoch || peer.clientId !== owner.clientId || !op || op.purpose === 'search' || op.state !== 'active') throw new ConnectorError('ownership-mismatch');
         op.peers.set('credential', peer.id);
+    }
+    /** N5 supplies only a verified signed ticket. This is deliberately not a
+     * wire command. Bind the ticket to the existing document and exclusive lease. */
+    authorizeCredentialTicket(peer: Peer, ticket: CredentialTicket, document: Handle): void {
+        const op = this.operations.get(operationKey(ticket.owner));
+        if (!op) throw new ConnectorError('ownership-mismatch');
+        const binding = op.handles.get(document.id);
+        if (op.provider !== ticket.provider || ticket.expiresAt > op.deadline || ticket.expiresAt <= Date.now() ||
+            document.kind !== 'document' || !binding || !ownsHandle(op.owner, document, binding)) throw new ConnectorError('ownership-mismatch');
+        if (op.handles.has(ticket.ticket.id)) throw new ConnectorError('effect-unknown');
+        if (op.handles.size >= bounds.handlesPerOperation) throw new ConnectorError('buffer-exhausted');
+        // Reserve bounded hello/envelope/cleartext memory in the operation's
+        // aggregate budget. N3 sets privateBytes independently, so keep this
+        // fixed reservation with the replay/metadata allocation until close.
+        const reservation = 2 * bounds.commandBytes;
+        if (op.publicBytes + op.privateBytes + op.captureBytes + reservation > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        this.authorizeCredentialPeer(peer, ticket.owner);
+        op.publicBytes += reservation;
+        op.handles.set(ticket.ticket.id, {...binding, handle: ticket.ticket});
     }
     /** Include the serialized frame and socket backlog in the operation budget.
      * A cached result is not permission to allocate another oversized envelope. */

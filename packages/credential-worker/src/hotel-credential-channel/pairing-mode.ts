@@ -1,0 +1,40 @@
+import readline from 'node:readline';
+import {beginPairing, finishPairing, pairingSignature, type PairingSession} from '../../../browser-extension/src/hotel/connector/credentials/bootstrap.js';
+import {identitySchema} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
+import {fileIdentityStore, workerIdentityDirectory} from './store.js';
+const authorization = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.id});
+const offer = s.object({mode: s.literal('credential-free-pairing'), version: s.literal(1), bootstrapId: s.id, endpoint: identitySchema, challenge: s.digest, expiresAt: s.timestamp});
+const start = s.object({action: s.literal('begin'), authorization, bootstrapId: s.id});
+const peer = s.object({action: s.literal('sign'), offer});
+const finish = s.object({action: s.literal('finish'), connectorSignature: s.text(128, 128, /^[a-f0-9]+$/), workerSignature: s.text(128, 128, /^[a-f0-9]+$/), replacePin: s.boolean});
+/** Invoked directly by the trusted deliberate installer against the verified
+ * signed worker, never through `recover` or the native accessor. Public JSON
+ * only; extra fields (including credential payloads) are rejected. */
+export async function runHotelPairingMode(): Promise<void> {
+    let bytes = 0;
+    const cap = (chunk: Buffer) => { bytes += chunk.length; if (bytes > 24576) process.stdin.destroy(); };
+    process.stdin.on('data', cap);
+    const lines = readline.createInterface({input: process.stdin, crlfDelay: Infinity});
+    const timer = setTimeout(() => { lines.close(); process.stdin.destroy(); }, 60000);
+    const store = fileIdentityStore(workerIdentityDirectory());
+    let session: PairingSession | undefined, other: s.Infer<typeof offer> | undefined, auth: s.Infer<typeof authorization> | undefined;
+    try {
+        for await (const line of lines) {
+            if (line.length > 8192) throw Error();
+            const value: unknown = JSON.parse(line);
+            if (!session && start.check(value)) {
+                auth = value.authorization;
+                session = await beginPairing(store, 'signed-worker', auth, value.bootstrapId);
+                process.stdout.write(JSON.stringify(session.offer) + '\n');
+            } else if (session && !other && peer.check(value)) {
+                other = value.offer;
+                process.stdout.write(JSON.stringify({signature: await pairingSignature(session, other)}) + '\n');
+            } else if (session && other && auth && finish.check(value)) {
+                const result = await finishPairing(store, session, other, value.connectorSignature, value.workerSignature, auth, value.replacePin);
+                process.stdout.write(JSON.stringify(result) + '\n'); return;
+            } else throw Error();
+        }
+    } catch { process.stdout.write('failed\n'); process.exitCode = 1; }
+    finally { process.stdin.off('data', cap); clearTimeout(timer); lines.close(); process.stdin.destroy(); }
+}
