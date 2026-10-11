@@ -426,3 +426,53 @@ for (const during of ['read', 'transfer-write']) test('N2 descendant during anch
     assert.equal(emitted, true);
     assert.equal(f.calls.filter(c => c.name === 'create').length, 1);
 });
+
+test('N2 an expired descendant journal survives cleanup retry until its tab is settled', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    const child = {id: 99, openerTabId: 10, windowId: 1, url: 'about:blank'};
+    f.tabs.set(99, child); for (const listener of f.created) listener(child);
+    assert.equal(await f.lifecycle.end(owner, new LifecycleDeadline(Date.now() - 1)), false);
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    assert.deepEqual([...f.tabs.keys()], [10]);
+    const next = await f.operation(2, 'ihg');
+    await f.lifecycle.adopt(next, resource, within());
+});
+
+test('N2 worker recovery discovers an unjournaled anchor popup without adopting or replacing the anchor', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    // No onCreated callback survived this synthetic worker death.
+    f.tabs.set(99, {id: 99, openerTabId: 10, windowId: 1, url: 'about:blank'});
+    await f.reload();
+    const next = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'});
+    await assert.rejects(f.lifecycle.create(next, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
+    assert.equal(f.saved.operations[0]!.intents.length, 2);
+    assert.deepEqual([...f.tabs.keys()], [10, 99]);
+});
+
+for (const duringQuery of [false, true]) test('N2 a reused retained root grants no authority over human descendants: ' + (duringQuery ? 'query race' : 'prior removal'), async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const root = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, root.tab, within());
+    await f.lifecycle.end(owner, within());
+    const replace = () => {
+        for (const listener of f.removed) listener(10);
+        f.tabs.set(10, {id: 10, windowId: 1, url: createParams(1, 'ihg').href});
+        f.tabs.set(99, {id: 99, openerTabId: 10, windowId: 1, url: 'https://www.ihg.com/hotels/us/en/reservation'});
+    };
+    if (duringQuery) f.setHook(point => { if (point === 'query') replace(); });
+    else replace();
+    const next = await f.operation(2, 'ihg');
+    await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'});
+    f.setHook(() => {});
+    await f.lifecycle.end(owner, within());
+    assert.deepEqual([...f.tabs.keys()], [10, 99]);
+    assert.equal(f.saved.operations[0]!.intents.length, 1);
+    assert.ok(!f.calls.some(c => c.name === 'remove'));
+});

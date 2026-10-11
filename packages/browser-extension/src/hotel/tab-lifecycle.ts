@@ -46,7 +46,12 @@ export class HotelTabLifecycle {
             return true;
         }).catch(() => false);
         this.eventWork.set(work, {owner: parent.owner, deadline});
-        void work.finally(() => { this.eventWork.delete(work); this.pendingLineage.delete(tab.id!); });
+        void work.then(complete => {
+            this.eventWork.delete(work);
+            // A timed-out journal is still ownership evidence in this worker.
+            // Retrying end must settle it, not forget it and clear the stop latch.
+            if (complete) this.pendingLineage.delete(tab.id!);
+        });
     };
     constructor(readonly api: HotelBrowserApi, installationId: string) {
         this.ledger = new HotelTabLedger(api, installationId);
@@ -276,6 +281,7 @@ export class HotelTabLifecycle {
         const cleanup = new LifecycleDeadline(deadline.end);
         return this.transaction(cleanup, async (state, save, check) => {
             const op = this.operation(state, owner);
+            for (const pending of this.pendingLineage.values()) if (sameTabOwner(pending.owner, owner) && !op.intents.some(i => i.intentId === pending.intent.intentId)) op.intents.push(structuredClone(pending.intent));
             op.ended = true;
             await save();
             let complete = true;
@@ -307,6 +313,7 @@ export class HotelTabLifecycle {
                 if (complete && settled) {
                     this.cleanupEnds.delete(this.ownerKey(owner));
                     this.closeClaims.delete(this.ownerKey(owner));
+                    for (const [id, pending] of this.pendingLineage) if (sameTabOwner(pending.owner, owner)) this.pendingLineage.delete(id);
                 }
                 return complete && settled;
             } catch { return false; }
@@ -337,9 +344,41 @@ export class HotelTabLifecycle {
             const old = previous?.intents.find(i => i.intentId === anchor.intentId);
             if (!old || !previous?.ended || previous.stopped || old.closed || old.quarantined || old.closing || previous.intents.some(i => i !== old && !i.closed)) throw new TabLifecycleError('retained-resource-unresolved');
             let tab: HotelTab;
-            try { tab = await this.read(old, deadline); check(); }
-            catch {
-                anchor.state = 'quarantined'; anchor.continuityProven = false;
+            const verifyRoot = async () => {
+                try { const current = await this.read(old, deadline); check(); return current; }
+                catch {
+                    anchor.state = 'quarantined'; anchor.continuityProven = false;
+                    await save();
+                    throw new TabLifecycleError('retained-resource-unresolved');
+                }
+            };
+            await verifyRoot();
+            // Chrome may have created a popup immediately before a worker died,
+            // before its event could be journaled. Recover only browser-reported
+            // live opener chains rooted in this proven-epoch anchor. Never infer
+            // lineage from a URL or touch unknown/old-session records.
+            const tabs = await deadline.call(() => this.api.tabs.query({}));
+            check();
+            // The query can race root removal/reuse. Validate again BEFORE any
+            // returned opener ID is allowed to grant child ownership.
+            tab = await verifyRoot();
+            const lineage = new Map<number, DurableTabIntent>([[old.tabId!, old]]);
+            let discovered = false, changed = true;
+            while (changed) {
+                check();
+                changed = false;
+                for (const tab of tabs) {
+                    const parent = lineage.get(tab.openerTabId ?? -1);
+                    if (!parent || !Number.isSafeInteger(tab.id) || this.removed.has(tab.id!) || this.removed.has(tab.openerTabId!) || lineage.has(tab.id!)) continue;
+                    const known = previous.intents.find(i => i.tabId === tab.id && !i.closed);
+                    const child: DurableTabIntent = known ?? {...old, intentId: lifecycleId(), tabId: tab.id!, tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), openerIntentId: parent.intentId, humanUntil: null};
+                    lineage.set(tab.id!, child); changed = true;
+                    if (!known) { previous.intents.push(child); discovered = true; }
+                }
+            }
+            if (discovered) {
+                previous.stopped = true;
+                anchor.state = 'close-unconfirmed';
                 await save();
                 throw new TabLifecycleError('retained-resource-unresolved');
             }
