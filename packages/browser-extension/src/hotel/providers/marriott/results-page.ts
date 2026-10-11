@@ -432,7 +432,7 @@ export function marriottPublicPricePage(href: string, q: MarriottPublicQuery | M
             properties.sort((a, b) => a.distanceKm - b.distanceKm || a.propertyCode.localeCompare(b.propertyCode));
             const complete = terminal || boundaryCrossed;
             const coverage = {catalog:{hotels:total,matching,withinDistance:properties.length,distanceUnknown,extent:'provider-pagination' as const,stopReason:(complete?'completed':'time-budget') as 'completed'|'time-budget'},catalogPrices:{priced:properties.filter(property=>property.amount!==null).length},maxDistanceKm};
-            const result: MarriottPublicPricePage = { ...metadata(), destinationProof, ratesParsed: true, readiness: { ...readiness }, status: properties.length || complete ? 'ready' : 'pricing-unavailable', properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as any, count })), candidateCount: cards.length, propertyCount: cards.length, pagination: { from, to, total, page: pageNumber, terminal, firstDistanceKm, lastDistanceKm }, coverage, observedAt };
+            const result: MarriottPublicPricePage = { ...metadata(), destinationProof, ratesParsed: true, readiness: { ...readiness }, status: 'ready', properties, failures: [...failures].map(([reason, count]) => ({ reason: reason as any, count })), candidateCount: cards.length, propertyCount: cards.length, pagination: { from, to, total, page: pageNumber, terminal, firstDistanceKm, lastDistanceKm }, coverage, observedAt };
             return new TextEncoder().encode(JSON.stringify(result)).length <= 128 * 1024 ? result : empty('site-changed');
         }
         catch {

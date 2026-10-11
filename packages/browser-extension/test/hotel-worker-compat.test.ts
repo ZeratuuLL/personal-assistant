@@ -41,9 +41,9 @@ test('startup connects despite offscreen failure and serializes overlapping crea
 
 test('released hotel handshake exposes exactly the supported account and price capabilities',()=>{
  assert.equal(hotelProtocolVersion,22);
- assert.equal(marriottPublicPriceVersion,38);
+ assert.equal(marriottPublicPriceVersion,39);
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.3.15');
+ assert.equal(manifest.version,'0.3.16');
  assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
 });
 

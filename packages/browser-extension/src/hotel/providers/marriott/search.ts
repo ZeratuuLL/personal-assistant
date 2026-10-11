@@ -168,8 +168,14 @@ export async function performMarriottPublicPriceSearch(request: MarriottPublicPr
         } = { pin: null };
         for (let index = 0; index < page.properties.length && Date.now() + 15000 < ratesDeadline; index++) {
             const property = page.properties[index]!, detail = result.details[index]!;
-            if (property.amount === null)
+            if (property.amount === null) {
+                detail.rates = unverifiedMarriottRates('catalog-price-missing');
+                if (request.roomPoints)
+                    detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached');
+                result.attempts.attempted++;
+                result.attempts.noVerifiedPrice++;
                 continue;
+            }
             if (new TextEncoder().encode(JSON.stringify(result)).length > 104 * 1024) {
                 result.attempts.stopReason = 'result-budget';
                 break;

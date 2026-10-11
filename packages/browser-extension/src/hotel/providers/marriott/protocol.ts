@@ -77,9 +77,9 @@ export function validMarriottNativeSearchPageResult(value: unknown, mode: 'selec
         return false;
     return value.outcome === 'site-changed' ? validMarriottDestinationDiagnostic(value.diagnostic) : value.diagnostic === null;
 }
-// v37 preserves aggregate-budget detail attempts and rejects recaptured property drift.
+// v39 preserves explicit catalog-price failures and rejects recaptured property drift.
 // Stale extensions must fail capability negotiation before opening a provider tab.
-export const marriottPublicPriceVersion = 38, marriottPublicPriceLimit = 128 * 1024;
+export const marriottPublicPriceVersion = 39, marriottPublicPriceLimit = 128 * 1024;
 export interface MarriottPublicPriceRequest {
     source: 'marriott';
     profile: string;
@@ -96,7 +96,7 @@ export interface MarriottPublicPriceRequest {
 // reasons name where it stopped. `rates-unparsed` carries the selected card's changed,
 // stable text; `expand-unverified` may carry its unchanged or unstable text.
 export const marriottRoomStepReasons = ['header-mismatch', 'controls-unverified', 'points-mode-active', 'tax-toggle-unverified', 'room-missing', 'room-replaced', 'expand-unverified', 'rates-unparsed'] as const;
-export const marriottRateReasons = ['cash-not-ready', 'result-budget', 'link-not-found', 'link-ambiguous', 'context-changed', 'navigation-unverified', 'no-navigation', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'reader-pending', ...marriottRoomStepReasons] as const;
+export const marriottRateReasons = ['cash-not-ready', 'catalog-price-missing', 'result-budget', 'link-not-found', 'link-ambiguous', 'context-changed', 'navigation-unverified', 'no-navigation', 'foreign-landing', 'sign-in-landing', 'landing-unverified', 'reader-pending', ...marriottRoomStepReasons] as const;
 export const marriottRateLandingPaths = ['availability-calendar', 'reservation', 'property', 'search-results', 'search', 'sign-in', 'other'] as const;
 // Raw public text of the one room card selected before the click; `name` only when that
 // card held a single room heading unique on the page, otherwise null and no name is
@@ -440,7 +440,8 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
         reasons.add(String(f.reason));
     }
     const properties = v.properties as MarriottPublicProperty[];
-    return (v.status === 'ready' ? properties.length > 0 || coverage.catalog.stopReason === 'completed' : properties.length === 0) && properties.filter(h => h.amount !== null).length === coverage.catalogPrices.priced && properties.length === coverage.catalog.withinDistance && properties.length <= Number(v.propertyCount) && properties.every((h, i) => i === 0 || properties[i - 1]!.distanceKm <= h.distanceKm) && new Set(properties.map(h => h.propertyCode)).size === properties.length && new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
+    const statusMatchesCoverage = v.status === 'ready' || properties.length === 0 && (v.status !== 'pricing-unavailable' || coverage.catalog.stopReason === 'completed');
+    return statusMatchesCoverage && properties.filter(h => h.amount !== null).length === coverage.catalogPrices.priced && properties.length === coverage.catalog.withinDistance && properties.length <= Number(v.propertyCount) && properties.every((h, i) => i === 0 || properties[i - 1]!.distanceKm <= h.distanceKm) && new Set(properties.map(h => h.propertyCode)).size === properties.length && new TextEncoder().encode(JSON.stringify(v)).length <= marriottPublicPriceLimit;
 }
 export function emptyMarriottPublicPrices(req: MarriottPublicPriceRequest, status: MarriottPublicPriceResult['status']): MarriottPublicPriceResult { return { kind: req.action === 'search-public-prices-direct-v1' ? 'marriott-public-prices-direct-v1' : 'marriott-public-prices-v1', source: 'marriott', profile: req.profile, query: req.query, status, resolvedDestination: null, choices: [], page: null, diagnostic: null, detailScope: { rates: req.rates === true, roomPoints: req.roomPoints === true }, attempts:{attempted:0,noVerifiedPrice:0,failed:0,stopReason:'completed'}, details: [] }; }
 export function marriottPublicPricesMatch(v: unknown, req: MarriottPublicPriceRequest): v is MarriottPublicPriceResult {

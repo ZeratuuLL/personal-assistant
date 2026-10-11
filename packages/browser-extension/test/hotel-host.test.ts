@@ -588,7 +588,7 @@ test('IHG price capability rejects adjacent, malformed and legacy versions befor
  for(const kind of ['proof','query','private','cleanup'] as const)await t.test(kind,testOptions,async child=>{const {host,connect}=await fixture(child),client=await connect(),incoming=message(client),answer=host.ihgPrices!(ihgPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming,next=message(client);send(client,{...probe,version:ihgPriceVersion});const command=await next;const outcome:any=structuredClone(emptyIhgPriceResult(ihgPriceRequest,'site-changed','property'));if(kind==='proof')outcome.proof.identityDigest='d'.repeat(64);if(kind==='query')outcome.query.adults=1;if(kind==='private')outcome.apiKey='api_key=KEY_CANARY';send(client,{type:'hotel-result',id:command.id,source:'ihg',profile:'synthetic',result:outcome,cleanupComplete:kind!=='cleanup'});await rejected(answer,kind==='cleanup'?'cleanup-failed':'invalid-response');});
 });
 test('public Marriott price capability is socket-bound, independent of v11/observer6/native5 and required before one finite command',testOptions,async t=>{
- const {host,connect}=await fixture(t),client=await connect();assert.equal(marriottPublicPriceVersion,38);
+ const {host,connect}=await fixture(t),client=await connect();assert.equal(marriottPublicPriceVersion,39);
  for(let i=0;i<2;i++){
   const incoming=message(client),answer=host.marriottPublicPrices(publicPriceRequest,signal());void answer.catch(()=>{});const probe=await incoming;assert.equal(probe.type,'hotel-marriott-public-price-version');
   const next=message(client);send(client,{...probe,version:marriottPublicPriceVersion});const command=await next;assert.deepEqual(command.request,publicPriceRequest);

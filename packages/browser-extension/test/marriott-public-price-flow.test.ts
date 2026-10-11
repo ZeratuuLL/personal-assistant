@@ -183,7 +183,7 @@ test('direct-r3 browser update wakes a pending navigation without waiting for it
  revision++;wake();assert.deepEqual(await pending,pin);assert.equal(reads,3);assert.equal(waits,1);
 });
 test('direct-r6 phase is required nullable closed finite evidence coupled to a thrown price-read with no returned page',()=>{
-	assert.equal(marriottPublicPriceVersion,38);
+	assert.equal(marriottPublicPriceVersion,39);
  const diagnostic={stage:'price-read',selection:null,directSettling:null,priceRead:null},base={...emptyMarriottPublicPrices(directRequest,'site-changed'),diagnostic};
  assert.ok(marriottPublicPricesMatch(base,directRequest));const {priceRead:omitted,...stale}=diagnostic;assert.equal(validMarriottPublicPriceDiagnostic(stale),false);
  for(const priceRead of [undefined,{},[],{phase:null},{phase:'complete'},{phase:'https://www.marriott.com/'},{phase:'execution',reason:'PRIVATE'},'execution',true])assert.equal(validMarriottPublicPriceDiagnostic({...diagnostic,priceRead}),false);
