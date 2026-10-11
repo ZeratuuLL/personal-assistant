@@ -82,6 +82,12 @@ export class HotelPrimitives implements PrimitiveExecutor {
             return handle;
         });
     }
+    /** Fixed credential mechanics share N3's tab queue and exact Chrome document.
+     * Only connector-owned N5 code receives this port; it is never a wire API. */
+    credentialDocument<T>(handle: Handle, context: ExecutionContext, run: (document: {tabId: number; chromeDocument: string; href: string}) => Promise<T>): Promise<T> {
+        const binding = this.document(handle, context);
+        return this.serial(binding.tabId, async () => { await this.current(binding, context); return run({...binding}); });
+    }
     private document(handle: Handle, context: ExecutionContext): DocumentBinding {
         const binding = this.documents.get(handle.id);
         if (!binding || handle.kind !== 'document' || ownerKey(binding.owner) !== ownerKey(context.owner) || binding.provider !== context.provider) throw new PrimitiveError('ownership-mismatch');

@@ -1,0 +1,112 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {paired, identityStore, ticket} from './fixtures/hotel-channel.js';
+import {beginPairing, finishPairing} from '../../browser-extension/src/hotel/connector/credentials/bootstrap.js';
+import {canonical, ephemeral, loadPinned, seal, sign, signReceipt, unseal, unsigned, verify, type CredentialHello, type CredentialKeyOffer} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {fileIdentityStore, publishDispatch, takeDispatch, receiptAccess, writeSubmissionReceipt} from '../src/hotel-credential-channel/store.js';
+import {ReceiptConsumer} from '../../hotel-harness/src/connector/receipts.js';
+
+const scratch = (t: TestContext) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-n5-')); fs.chmodSync(dir, 0o700); t.after(() => fs.rmSync(dir, {recursive: true, force: true})); return dir;
+};
+async function exchange() {
+    const p = await paired(), t = ticket();
+    const body = {type: 'credential-hello' as const, ticket: t, document: {kind: 'document' as const, id: randomHex()}, workerKeyId: p.w.local.identity.keyId, connectorKeyId: p.c.local.identity.keyId, nonce: randomHex(32)};
+    const hello: CredentialHello = {...body, signature: await sign(p.w.local, 'hello', body)};
+    const pair = await ephemeral(), offerBody = {type: 'credential-key' as const, hello, ephemeralPublicKey: pair.publicKey, nonce: randomHex(32)};
+    const offer: CredentialKeyOffer = {...offerBody, signature: await sign(p.c.local, 'key-offer', offerBody)};
+    return {...p, t, hello, pair, offer};
+}
+
+test('G3 credential-free bootstrap persists identities and pins; ordinary recovery cannot create or replace trust', async t => {
+    const empty = identityStore();
+    await assert.rejects(loadPinned(empty, 'signed-worker'), {code: 'pairing-required'});
+    assert.equal(empty.identity, undefined);
+    await assert.rejects(beginPairing(empty, 'signed-worker', {mode: 'ordinary-cli', installationId: randomHex()} as never, randomHex()), {code: 'unauthorized-action'});
+    const p = await paired(), dir = scratch(t), store = fileIdentityStore(dir);
+    await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
+    assert.deepEqual(await loadPinned(fileIdentityStore(dir), 'signed-worker'), {local: p.w.local, pin: p.worker.pin});
+    assert.equal(fs.statSync(path.join(dir, 'identity.json')).mode & 0o777, 0o600);
+    const restored = await beginPairing(store, 'signed-worker', p.authorization, randomHex());
+    assert.deepEqual(restored.local, p.w.local);
+    assert.ok(!canonical([p.c.offer, p.w.offer]).includes('password'));
+    await assert.rejects(finishPairing(p.connector, p.c, p.w.offer, p.cs, p.ws, p.authorization), {code: 'unauthorized-action'});
+    p.worker.pin!.peer = (await paired(p.authorization.installationId)).c.local.identity;
+    // Peer pin changes cannot impersonate the old connector in an active session.
+    assert.notEqual(p.worker.pin!.peer.keyId, p.c.local.identity.keyId);
+    p.worker.pin!.local.keyId = '0'.repeat(64);
+    await assert.rejects(loadPinned(p.worker, 'signed-worker'), {code: 'pin-mismatch'});
+    p.worker.pin = undefined;
+    await assert.rejects(loadPinned(p.worker, 'signed-worker'), {code: 'pairing-required'});
+});
+
+test('G3 pinned per-ticket ephemeral keys seal secrets; impersonation and routing/ciphertext tampering fail closed', async () => {
+    const p = await exchange(), secret = {username: 'fixture-private-user', password: 'fixture-private-password'};
+    const envelope = await seal(p.w.local, p.worker.pin!, p.offer, secret);
+    assert.deepEqual(await unseal(p.c.local, p.connector.pin!, p.offer, p.pair.privateKey, envelope), secret);
+    const wire = canonical([p.hello, p.offer, envelope]);
+    assert.ok(!wire.includes(secret.username) && !wire.includes(secret.password));
+    assert.equal(await verify(p.worker.pin!.peer, 'key-offer', unsigned(p.offer), p.offer.signature), true);
+    for (const change of [
+        {signature: '0'.repeat(128)}, {recipientKeyId: randomHex(32)}, {senderKeyId: randomHex(32)},
+        {ciphertext: '00' + envelope.ciphertext.slice(2)}, {nonce: randomHex(12)}, {ephemeralPublicKey: randomHex(32)},
+        {ticket: {...p.t, correlationId: randomHex()}}, {ticket: {...p.t, owner: {...p.t.owner, operationId: randomHex()}}},
+    ]) await assert.rejects(unseal(p.c.local, p.connector.pin!, p.offer, p.pair.privateKey, {...envelope, ...change}));
+    const imposter = await paired(p.authorization.installationId);
+    await assert.rejects(seal(p.w.local, p.worker.pin!, {...p.offer, signature: await sign(imposter.c.local, 'key-offer', unsigned(p.offer))}, secret), {code: 'pin-mismatch'});
+    const foreign = await seal(imposter.w.local, imposter.worker.pin!, (await (async () => {
+        const body = {...unsigned(p.offer), hello: {...p.hello, workerKeyId: imposter.w.local.identity.keyId, connectorKeyId: imposter.c.local.identity.keyId}};
+        return {...body, signature: await sign(imposter.c.local, 'key-offer', body)};
+    })()), secret);
+    await assert.rejects(unseal(p.c.local, p.connector.pin!, p.offer, p.pair.privateKey, foreign));
+    const renewed = await ephemeral();
+    assert.notEqual(renewed.publicKey, p.pair.publicKey);
+});
+
+test('G6 correlation dispatch and atomic receipts survive reload, consume once, reject malformed and wrong-operation evidence', async t => {
+    const p = await paired(), dir = scratch(t), pins = scratch(t), store = fileIdentityStore(pins), expected = ticket();
+    await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
+    const dispatch = {version: 1 as const, ticket: expected, document: {kind: 'document' as const, id: randomHex()}};
+    publishDispatch(dir, dispatch);
+    assert.deepEqual(takeDispatch(dir, 'hilton'), dispatch);
+    assert.throws(() => publishDispatch(dir, dispatch));
+    assert.throws(() => takeDispatch(dir, 'hilton'));
+    const completedAt = Date.now();
+    const receipt = await signReceipt(p.w.local, {version: 1, receiptId: randomHex(), owner: expected.owner, provider: expected.provider, actionId: expected.actionId,
+        ticketId: expected.ticket.id, workerKeyId: p.w.local.identity.keyId, connectorKeyId: p.c.local.identity.keyId, completedAt, mechanical: 'submitted', workerStatus: 'failed'});
+    writeSubmissionReceipt(dir, expected, receipt);
+    const data = fs.readdirSync(dir).map(n => fs.readFileSync(path.join(dir, n), 'utf8')).join('');
+    assert.ok(!data.includes('authenticated') && !data.includes('password') && !data.includes('PrivateKey'));
+    assert.equal(await new ReceiptConsumer(await receiptAccess(dir, pins)).consume(expected, completedAt, expected.expiresAt), 'submitted');
+    await assert.rejects(new ReceiptConsumer(await receiptAccess(dir, pins)).consume(expected, completedAt, expected.expiresAt), {code: 'receipt-invalid'});
+    for (const mode of ['missing', 'malformed', 'wrong-operation', 'bad-signature', 'authenticated'] as const) {
+        const next = ticket();
+        if (mode !== 'missing') fs.writeFileSync(path.join(dir, '.hotel-receipt-' + next.ticket.id + '.json'), JSON.stringify(mode === 'malformed' ? {} : {
+            ...receipt, ticketId: next.ticket.id, owner: mode === 'wrong-operation' ? expected.owner : next.owner, actionId: next.actionId,
+            signature: mode === 'bad-signature' ? '0'.repeat(128) : receipt.signature, workerStatus: mode === 'authenticated' ? 'authenticated' : 'failed',
+        }), {mode: 0o600});
+        await assert.rejects(new ReceiptConsumer(await receiptAccess(dir, pins)).consume(next, completedAt, next.expiresAt), {code: 'receipt-invalid'});
+        await assert.rejects(new ReceiptConsumer(await receiptAccess(dir, pins)).consume(next, completedAt, next.expiresAt), {code: 'receipt-invalid'});
+    }
+});
+
+test('G3 changed pins and replayed bootstrap signatures require deliberate re-pairing', async () => {
+    const p = await paired(), foreign = await paired(p.authorization.installationId);
+    p.connector.pin!.peer = foreign.w.local.identity;
+    async function offers() {
+        const bootstrapId = randomHex(), c = await beginPairing(p.connector, 'connector', p.authorization, bootstrapId), w = await beginPairing(p.worker, 'signed-worker', p.authorization, bootstrapId);
+        const {pairingSignature} = await import('../../browser-extension/src/hotel/connector/credentials/bootstrap.js');
+        return {c, w, cs: await pairingSignature(c, w.offer), ws: await pairingSignature(w, c.offer)};
+    }
+    const changed = await offers();
+    await assert.rejects(finishPairing(p.connector, changed.c, changed.w.offer, changed.cs, changed.ws, p.authorization), {code: 'pin-mismatch'});
+    const replay = await offers();
+    await assert.rejects(finishPairing(p.connector, replay.c, replay.w.offer, p.cs, p.ws, p.authorization, true), {code: 'pin-mismatch'});
+    const fresh = await offers();
+    await finishPairing(p.connector, fresh.c, fresh.w.offer, fresh.cs, fresh.ws, p.authorization, true);
+    assert.deepEqual((await loadPinned(p.connector, 'connector')).pin.peer, p.w.local.identity);
+});
