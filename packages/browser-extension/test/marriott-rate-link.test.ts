@@ -276,6 +276,11 @@ test('protocol: rates ride on either action without points, need ready cash, and
  const page:MarriottPublicPricePage={status:'ready',destinationProof:'verified',ratesParsed:true,readiness:{destination:'visible',destinationHint:null,rateHint:null,wait:'not-needed',waitMs:0,passes:1},properties:[{name:'JW Marriott Miami',amount:237,reference:'https://www.marriott.com/search/availabilityCalendar.mi',propertyCode:'MIAMJ',distanceKm:1.609344,sourcePage:1}],failures:[],candidateCount:1,propertyCount:1,pagination:{from:1,to:1,total:1,page:1,terminal:true,firstDistanceKm:1.609344,lastDistanceKm:1.609344},coverage:{catalog:{hotels:1,matching:1,withinDistance:1,distanceUnknown:0,extent:'provider-pagination',stopReason:'completed'},catalogPrices:{priced:1},maxDistanceKm:48.28032},observedAt:Date.now()};
  const ready={...emptyMarriottPublicPrices(direct,'ready'),page,attempts:{attempted:1,noVerifiedPrice:1,failed:0,stopReason:'completed' as const},details:[{propertyCode:'MIAMJ',rates:{status:'unverified' as const,reason:'reader-pending' as const,landing:{pathClass:'reservation' as const}}}]};
  assert.equal(marriottPublicPricesMatch(ready,direct),true);assert.equal(marriottPublicPricesMatch({...ready,details:[{propertyCode:'MIAMJ',rates:{...ready.details[0]!.rates,reason:'cash-not-ready'}}]},direct),false);
+ const missingPage={...page,properties:[{...page.properties[0]!,amount:null,reference:null}],coverage:{...page.coverage,catalogPrices:{priced:0}}};
+ const missing={...ready,page:missingPage,details:[{propertyCode:'MIAMJ',rates:{status:'unverified' as const,reason:'catalog-price-missing' as const,landing:null}}]};
+ assert.equal(marriottPublicPricesMatch(missing,direct),true);
+ assert.equal(marriottPublicPricesMatch({...ready,details:missing.details},direct),false);
+ assert.equal(marriottPublicPricesMatch({...missing,details:ready.details},direct),false);
  // The same rates part on a ready home-form result (its resolved destination is required).
  const homeReady={...ready,kind:'marriott-public-prices-v1' as const,resolvedDestination:'Miami, FL, USA'};
  assert.equal(marriottPublicPricesMatch(homeReady,home),true);assert.equal(marriottPublicPricesMatch({...homeReady,resolvedDestination:null},home),false);

@@ -466,11 +466,16 @@ export function marriottPublicPricesMatch(v: unknown, req: MarriottPublicPriceRe
         return false;
     if (v.page !== null && v.page.status !== v.status || v.status !== 'destination-ambiguous' && v.choices.length !== 0)
         return false;
-    const selected = v.page?.properties ?? [], codes = new Set(selected.map((h: MarriottPublicProperty) => h.propertyCode));
+    const selected = v.page?.properties ?? [], propertyByCode = new Map(selected.map((property: MarriottPublicProperty) => [property.propertyCode, property])), codes = new Set(propertyByCode.keys());
     if (v.details.length !== selected.length || new Set(v.details.map((d: MarriottPropertyDetail) => d.propertyCode)).size !== v.details.length || v.details.some((d: MarriottPropertyDetail) => !exactKeys(d, ['propertyCode', ...(req.rates ? ['rates'] : []), ...(req.roomPoints ? ['roomPoints'] : [])]) || !codes.has(d.propertyCode)))
         return false;
     for (const detail of v.details as MarriottPropertyDetail[]) {
       if (req.rates && !validMarriottRatesPart(detail.rates)) return false;
+      if (req.rates) {
+        const property = propertyByCode.get(detail.propertyCode)!, reason = detail.rates!.reason;
+        if (property.amount === null ? !['cash-not-ready', 'catalog-price-missing'].includes(reason) : reason === 'catalog-price-missing')
+            return false;
+      }
       const roomRead = detail.rates?.room;
       if (roomRead && (!v.page || roomRead.observedAt < v.page.observedAt || roomRead.observedAt > v.page.observedAt + marriottRoomObservedWindowMs)) return false;
       if (req.roomPoints) {
