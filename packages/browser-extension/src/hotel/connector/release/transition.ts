@@ -30,6 +30,7 @@ import path from 'node:path';
 import {createHash, randomBytes} from 'node:crypto';
 import * as s from '../schema.js';
 import {ReleaseError} from './errors.js';
+import {installationCapabilityFile, installationListenerFile} from '../credentials/installation-constants.js';
 
 export const transitionMarkerName = 'hotels-connector-transition.json';
 export const transitionMarkerLimit = 16384;
@@ -54,7 +55,9 @@ const publication = s.object({installationId: s.installationId, generation: s.id
 const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1, 2 ** 31 - 1), target,
     extensionId: s.nullable(s.text(32, 32, /^[a-p]{32}$/)), connectionDigest: s.nullable(s.digest),
     releaseInventory: s.nullable(inventory), configurationInventory: s.nullable(inventory), publication: s.nullable(publication)};
-const installSchema = s.object({...common, kind: s.literal('install'), mode: s.enumeration(['upgrade', 'first-install']), phase: s.enumeration([...installPhases])});
+// Optional for existing markers. Present only while the two installation-only
+// pairing files are planned, being written, live, or being removed. No secrets.
+const installSchema = s.object({...common, kind: s.literal('install'), mode: s.enumeration(['upgrade', 'first-install']), phase: s.enumeration([...installPhases]), pairingInventory: s.optional(inventory)});
 const rollbackSchema = s.object({...common, kind: s.literal('rollback'), mode: s.literal('rollback'), phase: s.enumeration([...rollbackPhases])});
 export type InstallTransition = s.Infer<typeof installSchema>;
 export type RollbackTransition = s.Infer<typeof rollbackSchema>;
@@ -74,7 +77,11 @@ export function validTransition(value: unknown): value is Transition {
         const released = (value.releaseInventory !== null) === (index >= installPhases.indexOf('release-writing'));
         const published = (value.publication !== null) === (index >= installPhases.indexOf('discovery-publishing')) &&
             (value.configurationInventory !== null) === (value.publication !== null);
-        return identity && released && published && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
+        const pairing = value.pairingInventory;
+        const transient = pairing === undefined || (value.phase === 'release-written' && pairing.length === 2 && sortedUnique(pairing) &&
+            pairing[0]!.name === installationCapabilityFile && pairing[1]!.name === installationListenerFile &&
+            pairing.every(entry => !(value.releaseInventory ?? []).some(other => other.name === entry.name)));
+        return identity && released && published && transient && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
             (value.releaseInventory ?? []).every(entry => !(value.configurationInventory ?? []).some(other => other.name === entry.name));
     }
     return rollbackSchema.check(value) && value.extensionId !== null && value.connectionDigest !== null &&

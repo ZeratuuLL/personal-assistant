@@ -44,14 +44,18 @@
  *
  * Phase order: [identity-pending →] prepared → release-writing → release-written →
  * discovery-publishing → discovery-published → protecting → protected → complete.
- * Pairing and loaded-build verification (Q11) happen between `release-written` and
- * `publishDiscovery`; packaged load/reload verification happens before `protect`. */
+ * Pairing happens after `release-written`, using transient configuration recorded
+ * under that marker. Then publish discovery/deliver transport configuration and
+ * verify the loaded build through the 1.0 handshake (Q11), before admission.
+ * Packaged load/reload verification happens before `protect`. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
 import {ambiguousInstallLockEntry, atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
 import {BridgeError} from '../../../errors.js';
 import type {ConnectorHello, Discovery} from '../transport/wire.js';
+import {installationCapabilityFile, installationListenerFile} from '../credentials/installation-constants.js';
+import {listenerConfigSchema, validCapabilityConfig} from '../credentials/installation-wire.js';
 import {ReleaseError, releaseError} from './errors.js';
 import {inspectExtension, maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExtension, type Boundary} from './modes.js';
 import {nativeConnectionCheck} from './native.js';
@@ -80,7 +84,8 @@ export interface InstallerOptions {
 export interface DiscoveryPublication {
     /** The connector's actual identity, obtained through the installation ingress (Q11). */
     installationId: string;
-    /** The verified connector hello of the expected artifact; must equal the target. */
+    /** Approved target metadata, not loaded-build evidence. After publication and
+     * configuration delivery, verify the real 1.0 hello before admission (Q11). */
     connector: ConnectorHello;
     ordinaryPorts?: readonly number[];
     generation?: string;
@@ -234,6 +239,8 @@ export class ConnectorInstaller {
     get phase(): InstallPhase { return this.marker.phase; }
     get transaction(): string { return this.marker.transaction; }
     get transition(): InstallTransition { return structuredClone(this.marker); }
+    /** Authenticated ingress binds the exact pre-provisioning marker bytes. */
+    get transitionDigest(): string { return sha256(JSON.stringify(this.marker) + '\n'); }
     private get boundary(): Boundary { return this.options.boundary ?? (() => {}); }
 
     /** Start a transaction, or resume the root's unfinished one for the same mode and target. */
@@ -282,7 +289,7 @@ export class ConnectorInstaller {
                         if (existing.mode !== options.mode || existing.target.release !== target.release || existing.target.build !== target.build) throw new ReleaseError('transition-active');
                         const installer = new ConnectorInstaller(options, existing);
                         if (existing.phase === 'identity-pending') installer.publishIdentity(candidate!);
-                        else installer.validate();
+                        else { installer.validate(); installer.clearPairing(boundary); }
                         return installer;
                     }
                     // An existing root without an unfinished first-install marker is never a new device.
@@ -394,7 +401,7 @@ export class ConnectorInstaller {
         inspectExtension(path.join(root, extensionName));
         return connection;
     }
-    private advance(phase: InstallPhase, patch: Partial<Pick<InstallTransition, 'releaseInventory' | 'configurationInventory' | 'publication'>> = {}): void {
+    private advance(phase: InstallPhase, patch: Partial<Pick<InstallTransition, 'releaseInventory' | 'configurationInventory' | 'publication' | 'pairingInventory'>> = {}): void {
         const next: InstallTransition = {...this.marker, ...patch, phase, sequence: this.marker.sequence + 1};
         if (!validTransition(next)) throw new ReleaseError('transition-invalid');
         writeTransition(this.options.root, next);
@@ -418,6 +425,7 @@ export class ConnectorInstaller {
      * manifest.json last, then remove unexpected entries. Never removes the directory. */
     async writeRelease(artifact: ReleaseArtifact): Promise<void> {
         this.require('prepared', 'release-writing', 'release-written');
+        if (this.marker.pairingInventory) throw new ReleaseError('transition-active');
         if (artifact?.release !== this.marker.target.release || artifact.build !== this.marker.target.build) throw new ReleaseError('invalid-input');
         validArtifact(artifact);
         await this.locked((connection, boundary) => {
@@ -443,12 +451,66 @@ export class ConnectorInstaller {
         });
     }
 
+    /** Installation-only provisioning, under both locks. The exact two registered
+     * files are transient entries, never immutable release bytes. The marker is
+     * persisted first so interrupted writes/removals can be cleaned up on resume.
+     * Locks are released before the caller opens the installation page. */
+    async provisionPairing(files: Readonly<Record<string, string>>): Promise<void> {
+        this.require('release-written');
+        let configuration: unknown, listener: unknown;
+        const names = [installationCapabilityFile, installationListenerFile];
+        if (!files || Object.keys(files).sort().join('\n') !== names.join('\n') ||
+            names.some(name => typeof files[name] !== 'string' || Buffer.byteLength(files[name]!) > 8192)) throw new ReleaseError('invalid-input');
+        const contents = new Map(names.map(name => [name, files[name]!]));
+        try { configuration = JSON.parse(contents.get(installationCapabilityFile)!); listener = JSON.parse(contents.get(installationListenerFile)!); }
+        catch { throw new ReleaseError('invalid-input'); }
+        if (!validCapabilityConfig(configuration) || !listenerConfigSchema.check(listener) || configuration.phase !== 'pairing' ||
+            configuration.transactionId !== this.transaction || configuration.installation !== this.marker.mode ||
+            configuration.targetArtifact !== this.marker.target.build || configuration.transitionMarker !== this.transitionDigest ||
+            configuration.listenerPort !== listener.port || configuration.expiresAt <= Date.now() || configuration.expiresAt > Date.now() + 60000) throw new ReleaseError('invalid-input');
+        const inventory = inventoryOf(contents);
+        await this.locked((_connection, boundary) => {
+            if (this.marker.pairingInventory) throw new ReleaseError('transition-active');
+            if (this.marker.releaseInventory!.some(entry => names.includes(entry.name))) throw new ReleaseError('invalid-input');
+            const extension = path.join(this.options.root, extensionName);
+            if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('state-invalid');
+            verifyInstalled(extension, this.marker.releaseInventory!, null, false);
+            if (!validCapabilityConfig(configuration) || configuration.expiresAt <= Date.now()) throw new ReleaseError('invalid-input');
+            this.advance('release-written', {pairingInventory: inventory});
+            for (const [name, value] of contents) { atomicExtensionWrite(path.join(extension, name), value); boundary('pairing:' + name); }
+            verifyInstalled(extension, this.marker.releaseInventory!, inventory, false);
+        });
+    }
+
+    /** Remove only this marker's exact transient entries. Missing entries are
+     * permitted for interrupted provisioning/cleanup; foreign bytes fail closed. */
+    private clearPairing(boundary: Boundary): void {
+        const inventory = this.marker.pairingInventory;
+        if (!inventory) return;
+        this.require('release-written');
+        const extension = path.join(this.options.root, extensionName);
+        if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('state-invalid');
+        verifyInstalled(extension, this.marker.releaseInventory!, inventory, true);
+        for (const {name} of inventory) {
+            const file = path.join(extension, name);
+            if (fs.lstatSync(file, {throwIfNoEntry: false})) { fs.unlinkSync(file); boundary('pairing-remove:' + name); }
+        }
+        const directory = fs.openSync(extension, fs.constants.O_RDONLY);
+        try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+        this.advance('release-written', {pairingInventory: undefined});
+    }
+    async cleanupPairing(): Promise<void> {
+        await this.locked((_connection, boundary) => this.clearPairing(boundary));
+    }
+
     /** After pairing supplied the actual identity: publish the authenticated sidecar and
      * deliver the browser transport configuration files, then verify the sidecar. */
     async publishDiscovery(input: DiscoveryPublication, configuration: BrowserTransportConfiguration): Promise<Discovery> {
         this.require('release-written', 'discovery-publishing', 'discovery-published');
+        if (this.marker.pairingInventory) throw new ReleaseError('transition-active');
         if (!configuration || typeof configuration.files !== 'function' || !input || !input.connector) throw new ReleaseError('invalid-input');
-        // The connector hello must certify exactly this transaction's target.
+        // Publication metadata must describe exactly this transaction's target;
+        // loaded-build evidence is obtained through the later 1.0 handshake.
         if (input.connector.release !== this.marker.target.release || input.connector.build !== this.marker.target.build) throw new ReleaseError('invalid-input');
         const persisted = this.marker.publication;
         if (persisted && (input.installationId !== persisted.installationId || helloDigest(input.connector) !== persisted.connectorDigest ||
