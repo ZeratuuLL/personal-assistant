@@ -11,15 +11,19 @@ import {originalProviderCases} from './fixtures/hotel-provider-replay.js';
 import {attachPrimitiveFixture,salt} from './fixtures/hotel-primitives.js';
 import {ihgOfferInput} from './fixtures/hotel-connector-wire.js';
 const source=new URL('./ihg-public-contract-page.test.ts',import.meta.url),native:any={};
+// Logical polling time: when set, every driver poll pause advances the mocked clock by exactly its delay,
+// so poll counts and elapsed time never depend on machine load. The 400ms/3000ms deadlines still decide the result.
+let logicalTick:((ms:number)=>void)|null=null,logicalRealm:((w:any)=>void)|null=null;
+const useLogicalClock=(t:any)=>{t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});logicalTick=ms=>t.mock.timers.tick(ms);logicalRealm=w=>t.mock.method(w.Date,'now',()=>Date.now());t.after(()=>{logicalTick=null;logicalRealm=null})};
 const configNames=['IHG_Page','APIGEE_ENDPOINT','APIGEE_APIKEY_VALUE'];const records:any[]=[];
-const driver:FixtureDriver & {wrapFetch:(fn:Function,scope:any)=>Function}={names:['ihgCatalogPage','ihgDestinationRedirectPage','ihgOffersPage'],wrapFetch(fn,scope){return async function(this:unknown,...args:any[]){const original=await Reflect.apply(fn,this,args);if(original.body)return original;let ended=false;const body={getReader(){return {async read(){if(ended)return{done:true};ended=true;const text=await original.text();return{done:false,value:new TextEncoder().encode(text)}},async cancel(){ended=true}}},async cancel(){ended=true}};return new Proxy(original,{get(target,key){if(key==='body')return body;return Reflect.get(target,key,target)}})}},dispatch(name,args,ctx,dom){assert.ok(dom);const f=attachPrimitiveFixture(dom,{provider:'ihg'});return(async()=>{
+const driver:FixtureDriver & {wrapFetch:(fn:Function,scope:any)=>Function}={names:['ihgCatalogPage','ihgDestinationRedirectPage','ihgOffersPage'],wrapFetch(fn,scope){return async function(this:unknown,...args:any[]){const original=await Reflect.apply(fn,this,args);if(original.body)return original;let ended=false;const body={getReader(){return {async read(){if(ended)return{done:true};ended=true;const text=await original.text();return{done:false,value:new TextEncoder().encode(text)}},async cancel(){ended=true}}},async cancel(){ended=true}};return new Proxy(original,{get(target,key){if(key==='body')return body;return Reflect.get(target,key,target)}})}},dispatch(name,args,ctx,dom){assert.ok(dom);const f=attachPrimitiveFixture(dom,{provider:'ihg'});logicalRealm?.(f.win);return(async()=>{
  const href=args[0],wait=name==='ihgCatalogPage'?args[5]:0,record:{name:string;observations:any[];config:any[];error?:string}={name,observations:[],config:[],error:undefined};records.push(record);
  if(name==='ihgCatalogPage'&&(!Number.isInteger(wait)||wait<0||wait>10000))return {kind:'invalid-input'};
  if(dom.window.location.href!==href)return {kind:'changed'};
  try{const document=await f.pin(),end=Date.now()+wait;while(true){const config=await f.execute('sdk.read',{document,operation:'ihg.configuration',salt});record.config.push(config);const fields=Object.fromEntries(config.public.map((v:any)=>[v.path.at(-1),v.value]));const fact=(id:string)=>config.facts.find((v:any)=>v.id===id)?.value;
  if(fact('config.readiness')==='invalid')return {kind:'invalid'};
  if(config.complete&&fact('config.readiness')==='ready')break;
- if(!config.complete)return {kind:'invalid'};if(Date.now()>=end)return {kind:'pending',lexical:fact('config.lexical-only')==='true'};await new Promise(r=>setTimeout(r,Math.max(1,Math.min(250,end-Date.now()))));}
+ if(!config.complete)return {kind:'invalid'};if(Date.now()>=end)return {kind:'pending',lexical:fact('config.lexical-only')==='true'};const pause=Math.max(1,Math.min(250,end-Date.now()));await new Promise(r=>{setTimeout(r,pause);logicalTick?.(pause)});}
  if(name==='ihgOffersPage'){
   const input=structuredClone(ihgOfferInput);input.startDate=input.products[0]!.startDate=args[2].checkIn;input.endDate=input.products[0]!.endDate=args[2].checkOut;input.hotelMnemonics=['MIABC'];const r=await f.execute('fetch.read',{document,endpoint:'ihg.offers',input,salt});record.observations.push(r);return {kind:'ready'};
  }
@@ -44,7 +48,8 @@ test('fresh delayed configuration and one private continuation preserve source c
  });
  const later='KEY_LATER_CHANGED_0123456789';const out=await native.configRun((f:any)=>{t.mock.method(f.w.Date,'now',()=>Date.now());for(const n of configNames)delete f.w[n];setTimeout(()=>{Object.defineProperty(f.w,'IHG_Page',{value:{Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}},configurable:true});Object.defineProperty(f.w,'APIGEE_ENDPOINT',{value:'https://apis.ihg.com/',configurable:true});Object.defineProperty(f.w,'APIGEE_APIKEY_VALUE',{value:native.keyCanary,configurable:true})},600)},3000,(call:number,f:any)=>{if(call===1){Object.defineProperty(f.w,'APIGEE_APIKEY_VALUE',{value:later,configurable:true});Object.defineProperty(f.w,'APIGEE_ENDPOINT',{value:'https://other.example/',configurable:true});return native.response(200,[{clarifiedLocation:native.resolved,searchContext:{documentId:'public-doc'}}])}return native.response(200,native.catalogPayload())});assert.equal(out.result.kind,'ready');assert.ok(out.elapsed>=500);assert.equal(out.calls.length,2);for(const call of out.calls)assert.equal(call.init.headers['x-ihg-api-key'],native.keyCanary);assert.ok(records.at(-1).config.length>=3);
 });
-test('fresh lexical absence and configuration-wait href mutation preserve timing',async()=>{
+test('fresh lexical absence and configuration-wait href mutation preserve timing',async t=>{
+ useLogicalClock(t);
  for(const lexical of [false,true]){const out=await native.configRun((f:any)=>{for(const n of configNames)delete f.w[n];if(lexical)vm.runInContext('let APIGEE_APIKEY_VALUE="PRIVATE_LEXICAL_VALUE"',f.dom.getInternalVMContext())},400);assert.deepEqual(out.result,{kind:'pending',lexical});assert.equal(out.calls.length,0);assert.ok(out.elapsed>=350&&out.elapsed<2500)}
  const out=await native.configRun((f:any)=>{delete f.w.IHG_Page;setTimeout(()=>f.w.history.replaceState(null,'','/hotels/us/en/reservation'),300)},3000);assert.deepEqual(out.result,{kind:'refused',code:'document-changed'});assert.equal(out.calls.length,0);
 });
@@ -58,7 +63,8 @@ test('fresh missing configuration waits while an own accessor is rejected withou
  const normalize=(r:any)=>({public:r.public,structure:r.structure,facts:r.facts});let getters=0;const absent=await native.configRun((f:any)=>{delete f.w.IHG_Page},0);const a=normalize(records.at(-1).config[0]);const accessor=await native.configRun((f:any)=>Object.defineProperty(f.w,'IHG_Page',{get(){getters++;throw Error('PRIVATE')},configurable:true}),0);const b=normalize(records.at(-1).config[0]);assert.equal(a.facts.find((f:any)=>f.id==='config.readiness').value,'pending');assert.equal(b.facts.find((f:any)=>f.id==='config.readiness').value,'invalid');assert.equal(accessor.result.kind,'invalid');assert.equal(getters,0);assert.equal(absent.calls.length,0);assert.equal(accessor.calls.length,0);
 });
 
-test('all six original missing configuration shapes wait without requests',async()=>{
+test('all six original missing configuration shapes wait without requests',async t=>{
+ useLogicalClock(t);
  const setups=[
  [(f:any)=>{for(const n of configNames)delete f.w[n]},false],
  [(f:any)=>Object.defineProperty(f.w,'IHG_Page',{value:{Data:{brand:'6c',language:' ',country:'us',locale:'us/en'}},configurable:true}),false],

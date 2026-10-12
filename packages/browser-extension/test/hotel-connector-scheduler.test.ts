@@ -229,11 +229,16 @@ test('G1 large rejected replay inputs exhaust the bounded operation budget befor
     } finally {sessions.stop();}
 });
 
-test('G4 suspended rate-limit timers recheck actual dispatch time instead of releasing a burst', async () => {
+test('G4 suspended rate-limit timers recheck actual dispatch time instead of releasing a burst', async t => {
+    // Logical clock: Date and setTimeout are mocked. The event loop "suspends" by jumping the clock 90ms without running any
+    // timer; releases are then driven one logical millisecond at a time, so the 25ms spacing is measured on exact grant times.
     const scheduler = await ConnectorScheduler.create(memoryStore(), 25), releases: number[] = [];
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: 1_000_000});
     try {
         const requests = (['hilton', 'ihg', 'marriott'] as const).map(site => scheduler.beforeRequest(site, Date.now() + 3000, signal()).then(() => {releases.push(Date.now());}));
-        const end = Date.now() + 90; while (Date.now() < end) { /* Simulated suspended event loop. */ }
+        await new Promise(resolve => setImmediate(resolve));
+        t.mock.timers.setTime(Date.now() + 90); /* Simulated suspended event loop. */
+        for (let step = 0; releases.length < 3 && step < 1000; step++) {t.mock.timers.tick(1); await new Promise(resolve => setImmediate(resolve));}
         await Promise.all(requests); assert.equal(releases.length, 3);
         assert.ok(releases[1]! - releases[0]! >= 25); assert.ok(releases[2]! - releases[1]! >= 25);
     } finally {scheduler.stop();}
