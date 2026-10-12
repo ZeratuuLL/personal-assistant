@@ -12,7 +12,8 @@
 //   compare <base> <head> [--manifest <expected-deltas.json>] [--json]
 //           Align each test's records, print every structured difference, and
 //           exit 1 unless every difference matches a declared manifest delta
-//           and every declared delta occurs.
+//           and every declared delta occurs. Differences inside the exactly named
+//           TIMING_DEPENDENT tests are reported as `timing`; --strict-timing fails them too.
 //
 // The manifest is Ruling 3's finite D1 delta manifest (see validateManifest).
 // It has no wildcards: every delta names its file, test and record.
@@ -146,6 +147,16 @@ export function differences(base, head) {
     return out;
 }
 
+/** Tests whose number of executor commands is set by a wall-clock-driven test
+ * driver loop, identified by tracing one head twice (C1b-T). Each is named
+ * exactly; their differences are reported as `timing` and fail only with
+ * strictTiming. Add an entry only with a reproducer showing the variation. */
+export const TIMING_DEPENDENT = Object.freeze([
+    {file: 'packages/browser-extension/test/connector-ihg-config-fixtures.test.ts', test: 'all six original missing configuration shapes wait without requests', reason: 'native.configRun repeats sdk.read until a 400 ms wall-clock wait elapses'},
+    {file: 'packages/browser-extension/test/connector-ihg-config-fixtures.test.ts', test: 'fresh lexical absence and configuration-wait href mutation preserve timing', reason: 'native.configRun repeats sdk.read until a 400 ms / setTimeout(300) wall-clock wait elapses'},
+]);
+const timingDependent = d => TIMING_DEPENDENT.some(t => t.file === d.file && t.test === d.test);
+
 const CATEGORIES = ['D1-a', 'D1-b', 'D1-c'];
 const REQUIRED = ['id', 'category', 'baseline', 'source', 'provider', 'operation', 'fixture', 'explanation', 'tests', 'deltas'];
 /** Ruling 3 item 3: each entry identifies category, pinned baseline, source
@@ -187,20 +198,21 @@ function matches(delta, d) {
 }
 
 /** Compare two trace texts against an optional manifest. */
-export function compareTraces(baseText, headText, manifest) {
+export function compareTraces(baseText, headText, manifest, {strictTiming = false} = {}) {
     const problems = manifest ? validateManifest(manifest) : [];
-    if (problems.length) return {ok: false, problems, differences: [], unlisted: [], absent: []};
+    if (problems.length) return {ok: false, problems, differences: [], unlisted: [], absent: [], timing: []};
     const all = differences(parseTrace(baseText), parseTrace(headText));
     const deltas = (manifest?.entries ?? []).flatMap(entry => entry.deltas.map(delta => ({entry: entry.id, delta, used: false})));
-    const unlisted = [];
+    const unlisted = [], timing = [];
     const classified = all.map(d => {
         const hit = deltas.find(x => matches(x.delta, d));
+        if (!hit && !strictTiming && timingDependent(d)) { timing.push(d); return {...d, status: 'timing'}; }
         if (!hit) { unlisted.push(d); return {...d, status: 'unlisted'}; }
         hit.used = true;
         return {...d, status: 'allowed', entry: hit.entry};
     });
     const absent = deltas.filter(x => !x.used).map(x => ({entry: x.entry, delta: x.delta}));
-    return {ok: !unlisted.length && !absent.length, problems: [], differences: classified, unlisted, absent};
+    return {ok: !unlisted.length && !absent.length, problems: [], differences: classified, unlisted, absent, timing};
 }
 
 function argument(args, name) { const i = args.indexOf(name); return i < 0 ? undefined : args.splice(i, 2)[1]; }
@@ -214,9 +226,10 @@ function main(argv) {
         try {
             const result = recordTrace({tree, ...(files ? {files: files.split(',').map(f => f.includes('/') ? f : `${testDirectory}/${f}`)} : {})});
             fs.writeFileSync(out, result.text);
+            fs.writeFileSync(out + '.log', result.output);
             const records = result.text.split('\n').filter(Boolean).length - 1;
             console.log(`trace: ${out} (${records} records${rev ? `, rev ${rev}` : ''}); test exit ${result.status}`);
-            if (result.status !== 0) { console.error(result.output.split('\n').filter(l => /^# (fail|pass|tests)|^not ok/.test(l)).join('\n')); if (!allow) return 1; }
+            if (result.status !== 0) { console.error(result.output.split('\n').filter(l => /^(ℹ (tests|pass|fail)|✖ |not ok)/.test(l)).join('\n') + `\nfull test output: ${out}.log`); if (!allow) return 1; }
             return 0;
         } finally { if (rev) fs.rmSync(tree, {recursive: true, force: true}); }
     }
@@ -228,23 +241,23 @@ function main(argv) {
         return 0;
     }
     if (command === 'compare') {
-        const manifestFile = argument(args, '--manifest'), json = flag(args, '--json');
+        const manifestFile = argument(args, '--manifest'), json = flag(args, '--json'), strictTiming = flag(args, '--strict-timing');
         if (args.length !== 2) return usage();
         const manifest = manifestFile ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : undefined;
-        const result = compareTraces(fs.readFileSync(args[0], 'utf8'), fs.readFileSync(args[1], 'utf8'), manifest);
+        const result = compareTraces(fs.readFileSync(args[0], 'utf8'), fs.readFileSync(args[1], 'utf8'), manifest, {strictTiming});
         if (json) console.log(JSON.stringify(result, null, 2));
         else {
             for (const p of result.problems) console.log(JSON.stringify({status: 'manifest-error', problem: p}));
             for (const d of result.differences) console.log(JSON.stringify(d));
             for (const a of result.absent) console.log(JSON.stringify({status: 'expected-delta-absent', ...a}));
-            console.log(`${result.ok ? 'OK' : 'FAIL'}: ${result.differences.length} differences, ${result.unlisted.length} unlisted, ${result.absent.length} declared deltas absent${result.problems.length ? `, ${result.problems.length} manifest errors` : ''}`);
+            console.log(`${result.ok ? 'OK' : 'FAIL'}: ${result.differences.length} differences, ${result.unlisted.length} unlisted, ${result.absent.length} declared deltas absent, ${result.timing.length} in identified timing-dependent tests${result.problems.length ? `, ${result.problems.length} manifest errors` : ''}`);
         }
         return result.ok ? 0 : 1;
     }
     return usage();
 }
 function usage() {
-    console.error('usage: hotel-injection-trace.mjs record --out <file> [--rev <rev> | --tree <dir>] [--files a,b] [--allow-failures]\n       hotel-injection-trace.mjs merge <shard-dir> --out <file>\n       hotel-injection-trace.mjs compare <base> <head> [--manifest <file>] [--json]');
+    console.error('usage: hotel-injection-trace.mjs record --out <file> [--rev <rev> | --tree <dir>] [--files a,b] [--allow-failures]\n       hotel-injection-trace.mjs merge <shard-dir> --out <file>\n       hotel-injection-trace.mjs compare <base> <head> [--manifest <file>] [--json] [--strict-timing]');
     return 2;
 }
 

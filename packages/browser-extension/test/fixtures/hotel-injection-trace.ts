@@ -22,8 +22,10 @@
 // Normalization (only explicitly identified nondeterminism): 32-hex opaque
 // handle/owner IDs are renamed by first occurrence within a test (`H1`, `H2`,
 // ...), randomUUID values likewise (`U1`, ...), the values of the timestamp
-// keys in TIME_KEYS are masked, and a run of identical consecutive
-// document.wait polls (real-time polling) is recorded once with `repeat`.
+// keys in TIME_KEYS are masked, a run of identical consecutive document.wait
+// polls (real-time polling) is recorded once with `repeat`, and the DOM-read
+// counts of an injection that returns `timeout` (deadline expired mid-scan)
+// are masked while its outcome is kept.
 // Identity relationships survive; security outcomes, action counts and
 // deadline behaviour are not masked.
 //
@@ -38,7 +40,7 @@ import {afterEach, beforeEach} from 'node:test';
 export const traceDirectory = process.env.HOTEL_INJECTION_TRACE || undefined;
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 /** Timestamp-valued keys whose values are masked (Date.now()-derived). */
-export const TIME_KEYS: ReadonlySet<string> = new Set(['capturedAt', 'expiresAt', 'configurationExpiresAt', 'deadline']);
+export const TIME_KEYS: ReadonlySet<string> = new Set(['capturedAt', 'expiresAt', 'configurationExpiresAt', 'deadline', 'endValue']);
 const HANDLE = /(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/g;
 const UUID = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/g;
 const MAX_LIST = 200;
@@ -149,6 +151,10 @@ const CALLS: [string, string, 'set' | 'value'][] = [
 ];
 const EVENTS = ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'focus', 'blur', 'focusin', 'focusout', 'keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'change', 'submit', 'reset', 'scroll'];
 
+const expired = (outcome: Record<string, Json>) => {
+    const result = outcome.result as {ok?: unknown; code?: unknown} | null | undefined;
+    return !!result && typeof result === 'object' && result.ok === false && result.code === 'timeout';
+};
 const pages = new WeakMap<object, Page>();
 /** Instrument one page realm once. Wrappers forward `this` and arguments
  * unchanged and count only while an injection is running. */
@@ -264,7 +270,9 @@ export function fixtureTracer(win: any, injections: InjectionSet): FixtureTracer
                 const changed = snapshot !== lastState; lastState = snapshot;
                 const poll = (script.args?.[0] as {operation?: unknown} | undefined)?.operation === 'document.wait';
                 record('injection', {...fields, ...(poll ? {repeat: '<timing>'} : {}), ...outcome,
-                    effects: {reads: Object.fromEntries(Object.entries(effects.reads).sort(([a], [b]) => a < b ? -1 : 1)), calls: effects.calls, events: effects.events, mutations: effects.mutations, dropped: effects.dropped,
+                    // An injection that expires its deadline mid-scan did a wall-clock-dependent
+                    // amount of reading; its outcome is kept, its read counts are masked.
+                    effects: {reads: expired(outcome) ? '<timing>' : Object.fromEntries(Object.entries(effects.reads).sort(([a], [b]) => a < b ? -1 : 1)), calls: effects.calls, events: effects.events, mutations: effects.mutations, dropped: effects.dropped,
                         ...(before.href !== after.href ? {navigation: {from: n(before.href), to: n(after.href)}} : {}), ...(before.focus !== after.focus ? {focus: {from: before.focus, to: after.focus}} : {})},
                     state: changed ? JSON.parse(snapshot) as Json : '<unchanged>'});
                 if (failed) throw failure;
