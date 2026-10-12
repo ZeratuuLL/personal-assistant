@@ -54,7 +54,11 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
         return value;
     };
     const observe=(fn:Function,name:string,context:any)=>new Proxy(fn,{apply(target,self,args){
-        const current=owner.getStore();if(!current)return Reflect.apply(target,self,args);
+        const current=owner.getStore();
+        // Explicit lexical fixture bindings can drive fresh primitives outside
+        // an original callback. Only a named driver dispatches; no legacy trace
+        // or request witness is manufactured for that independent execution.
+        if(!current)return driver?.names.includes(name)?driver.dispatch(name,args,context,doms.get(context?.window??context),()=>Reflect.apply(target,self,args),fixtureInput.getStore()):Reflect.apply(target,self,args);
         let markup:string|undefined;try{markup=html(context)}catch{/* Dynamic fixture gets a dedicated replay, never fabricate markup. */}
         if(!ids.has(context))ids.set(context,++nextId);
         const callId=(calls.get(context)??0)+1;calls.set(context,callId);

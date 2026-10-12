@@ -24,7 +24,13 @@ export function primitiveFixture(options: {html?: string; href?: string; provide
 export function attachPrimitiveFixture(dom:JSDOM,options:{provider?:Provider;extended?:boolean;navigate?:HotelTabLifecycle['navigateRegistered'];preserveLayout?:boolean}={preserveLayout:true}) {
     const win = dom.window;
     Object.defineProperty(win, 'crypto', {value: {subtle: webcrypto.subtle, getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto)}});
-    Object.assign(win, {TextEncoder, TextDecoder, AbortController, ReadableStream, Response, Request, Headers});
+    for(const [key,value]of Object.entries({TextEncoder,TextDecoder,AbortController,ReadableStream,Response,Request,Headers})) {
+        // Original provider fixtures may deliberately install native constructors
+        // as non-writable/non-configurable own data. Preserve that exact boundary.
+        const descriptor=Object.getOwnPropertyDescriptor(win,key);
+        if(descriptor&&'value'in descriptor&&descriptor.value===value)continue;
+        Object.assign(win,{[key]:value});
+    }
     if(options.preserveLayout===false)win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
     const scrolls: unknown[] = []; win.scrollBy = ((value: unknown) => { scrolls.push(value); }) as typeof win.scrollBy;
     const implementations = new Map<string, (...args: any[]) => any>([...source].map(([name, value]) => [name, win.eval('(' + value + ')') as (...args: any[]) => any]));
