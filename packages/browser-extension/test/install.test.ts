@@ -1,11 +1,11 @@
 // HOME is replaced before any module derives a path from it (rule 11).
 import './fixtures/legacy-install/isolated-home.js';
-import test from 'node:test';
+import test, {afterEach} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {install,readConnection,readDeviceConnection,extensionId,privateRead,withInstallLock,installLockGraceMs} from '../src/install.js';
+import {install,readConnection,readDeviceConnection,extensionId,privateRead,withInstallLock,inspectInstallLock,recoverAmbiguousInstallLock} from '../src/install.js';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -260,68 +260,129 @@ test('Q7 the 0500 allowance applies only to the extension directory, not to lega
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-// N9a-3 fix 1: crash-recoverable install-lock acquisition, exercised with real child-process exits.
+// N9a-3 fixes 1-2: install-lock acquisition serialized by the crash-released OS lock;
+// numeric owners reclaimed only on ESRCH under it; ambiguous legacy state fails closed and
+// is removed only by deliberate recovery. Real child processes, real elapsed time.
 const installModule=fileURLToPath(new URL('../src/install.ts',import.meta.url));
+const lockTemps=(root:string)=>fs.readdirSync(root).filter(name=>/^\.extension-install-lock\./.test(name));
 function child(script:string,root:string){
  return spawnSync(process.execPath,['--import','tsx','--input-type=module','-e',script,root],{encoding:'utf8',timeout:60000,env:{...process.env}});
 }
-const lockTemps=(root:string)=>fs.readdirSync(root).filter(name=>/^\.extension-install-lock\./.test(name));
-test('install lock: a process that exits after writing its owner but before publishing the lock leaves no lock and is recovered',async()=>{
- const {root,bundle}=fixture();try{
-  const stateRoot=path.join(root,'state');await install(stateRoot,undefined,undefined,bundle);
+function live(script:string,root:string){
+ const proc=spawn(process.execPath,['--import','tsx','--input-type=module','-e',script,root],{stdio:['pipe','pipe','pipe']});
+ liveChildren.add(proc);
+ let out='';proc.stdout.on('data',d=>{out+=String(d);});
+ const exited=new Promise<number|null>(resolve=>proc.once('exit',code=>resolve(code)));
+ const until=(text:string)=>new Promise<void>((resolve,reject)=>{const check=()=>{if(out.includes(text)){proc.stdout.off('data',check);resolve();}};proc.stdout.on('data',check);check();void exited.then(code=>reject(new Error('child exited '+code+' before '+text+' '+out)));});
+ return {proc,until,exited,output:()=>out};
+}
+const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
+const liveChildren=new Set<ReturnType<typeof spawn>>();
+afterEach(()=>{for(const proc of liveChildren)if(proc.exitCode===null&&proc.signalCode===null)proc.kill('SIGKILL');liveChildren.clear();});
+async function stateRootFixture(){const f=fixture();const stateRoot=path.join(f.root,'state');await install(stateRoot,undefined,undefined,f.bundle);return {...f,stateRoot,lock:path.join(stateRoot,'.extension-install-lock')};}
+test('install lock: a process that exits after writing its owner but before publishing leaves no lock; the next acquisition clears its temp',async()=>{
+ const f=await stateRootFixture();try{
   const result=child(`import fs from 'node:fs';const m=await import(${JSON.stringify(installModule)});
    const rename=fs.renameSync;fs.renameSync=(a,b)=>{if(String(b).endsWith('.extension-install-lock'))process.exit(7);return rename(a,b);};
-   m.withInstallLock(process.argv[1],()=>{throw new Error('unreachable');});`,stateRoot);
+   await m.withInstallLock(process.argv[1],()=>{throw new Error('unreachable');});`,f.stateRoot);
   assert.equal(result.status,7,result.stderr);
-  assert.equal(fs.existsSync(path.join(stateRoot,'.extension-install-lock')),false);
-  assert.equal(lockTemps(stateRoot).length,1,'the crashed temp directory remains until the next acquisition');
-  assert.equal((await install(stateRoot,undefined,undefined,bundle)).changed,false);
-  assert.deepEqual(lockTemps(stateRoot),[]);assert.equal(fs.existsSync(path.join(stateRoot,'.extension-install-lock')),false);
- }finally{fs.rmSync(root,{recursive:true,force:true});}
+  assert.equal(fs.existsSync(f.lock),false);assert.equal(lockTemps(f.stateRoot).length,1);
+  assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);
+  assert.deepEqual(lockTemps(f.stateRoot),[]);assert.equal(fs.existsSync(f.lock),false);
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
-test('install lock: an older helper crash between mkdir and the owner write is recovered',async()=>{
- const {root,bundle}=fixture();try{
-  const stateRoot=path.join(root,'state');await install(stateRoot,undefined,undefined,bundle);
-  // Real child exit after the old-style mkdir: an empty lock directory.
-  const empty=child(`import fs from 'node:fs';import path from 'node:path';fs.mkdirSync(path.join(process.argv[1],'.extension-install-lock'),{mode:0o700});process.exit(9);`,stateRoot);
-  assert.equal(empty.status,9,empty.stderr);
-  assert.deepEqual(fs.readdirSync(path.join(stateRoot,'.extension-install-lock')),[]);
-  assert.equal((await install(stateRoot,undefined,undefined,bundle)).changed,false);
-  assert.equal(fs.existsSync(path.join(stateRoot,'.extension-install-lock')),false);
-  // Real child exit after creating, but not filling, the owner file.
-  const partial=child(`import fs from 'node:fs';import path from 'node:path';const d=path.join(process.argv[1],'.extension-install-lock');fs.mkdirSync(d,{mode:0o700});fs.closeSync(fs.openSync(path.join(d,'owner'),'wx',0o600));process.exit(9);`,stateRoot);
-  assert.equal(partial.status,9,partial.stderr);
-  const owner=path.join(stateRoot,'.extension-install-lock','owner');
-  await assert.rejects(install(stateRoot,undefined,undefined,bundle),{code:'PROFILE_BUSY'},'a fresh partial owner may be a live writer');
-  assert.equal(fs.existsSync(owner),true);
-  const past=(Date.now()-installLockGraceMs-1000)/1000;fs.utimesSync(owner,past,past);
-  assert.equal((await install(stateRoot,undefined,undefined,bundle)).changed,false);
-  assert.equal(fs.existsSync(path.join(stateRoot,'.extension-install-lock')),false);
-  // A corrupt owner is still refused, never reclaimed.
-  fs.mkdirSync(path.join(stateRoot,'.extension-install-lock'),{mode:0o700});fs.writeFileSync(owner,'not-a-pid',{mode:0o600});
-  fs.utimesSync(owner,past,past);
-  await assert.rejects(install(stateRoot,undefined,undefined,bundle),{code:'BRIDGE_STATE_INVALID'});
-  assert.equal(fs.readFileSync(owner,'utf8'),'not-a-pid');
- }finally{fs.rmSync(root,{recursive:true,force:true});}
+test('install lock: a real SIGKILL while holding the locks releases the OS lock; the dead numeric owner is then reclaimed',async()=>{
+ const f=await stateRootFixture();try{
+  const result=child(`const m=await import(${JSON.stringify(installModule)});
+   await m.withInstallLock(process.argv[1],()=>{process.kill(process.pid,'SIGKILL');});`,f.stateRoot);
+  assert.equal(result.signal,'SIGKILL',result.stderr);
+  const owner=fs.readFileSync(path.join(f.lock,'owner'),'utf8');assert.match(owner,/^\d+$/);
+  assert.equal(inspectInstallLock(f.stateRoot).kind,'dead');
+  let reclaimed=false;
+  for(let attempt=0;attempt<20&&!reclaimed;attempt++){
+   try{assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);reclaimed=true;}
+   catch(error){if((error as {code?:string}).code!=='PROFILE_BUSY')throw error;await sleep(250);} // the helper may still be exiting
+  }
+  assert.ok(reclaimed);assert.equal(fs.existsSync(f.lock),false);
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
-test('install lock: a live contender is never reclaimed, and release never deletes a lock that changed hands',async()=>{
- const {root,bundle}=fixture();try{
-  const stateRoot=path.join(root,'state');await install(stateRoot,undefined,undefined,bundle);
-  const lock=path.join(stateRoot,'.extension-install-lock');
-  const holder=spawn(process.execPath,['--import','tsx','--input-type=module','-e',`const m=await import(${JSON.stringify(installModule)});
-   m.withInstallLock(process.argv[1],()=>{process.stdout.write('held\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,3000);});`,stateRoot],{stdio:['ignore','pipe','pipe']});
-  await new Promise<void>((resolve,reject)=>{holder.stdout.on('data',d=>{if(String(d).includes('held'))resolve();});holder.once('exit',code=>reject(new Error('holder exited '+code)));});
-  const owner=fs.readFileSync(path.join(lock,'owner'),'utf8');assert.equal(owner,String(holder.pid));
-  const past=(Date.now()-60000)/1000;fs.utimesSync(path.join(lock,'owner'),past,past);
-  await assert.rejects(install(stateRoot,undefined,undefined,bundle),{code:'PROFILE_BUSY'});
-  assert.throws(()=>withInstallLock(stateRoot,()=>assert.fail('must not run')),{code:'PROFILE_BUSY'});
-  assert.equal(fs.readFileSync(path.join(lock,'owner'),'utf8'),owner);
-  assert.equal(await new Promise(resolve=>holder.once('exit',resolve)),0);
-  assert.equal(fs.existsSync(lock),false);
-  // If the lock is replaced while held, release leaves the new owner's lock in place.
-  withInstallLock(stateRoot,()=>{fs.rmSync(path.join(lock,'owner'));fs.writeFileSync(path.join(lock,'owner'),'2147483646',{mode:0o600});});
-  assert.equal(fs.readFileSync(path.join(lock,'owner'),'utf8'),'2147483646');
-  assert.equal((await install(stateRoot,undefined,undefined,bundle)).changed,false,'a dead owner is reclaimed');
-  assert.equal(fs.existsSync(lock),false);assert.deepEqual(lockTemps(stateRoot),[]);
- }finally{fs.rmSync(root,{recursive:true,force:true});}
+test('install lock: concurrent reclaimers of one dead owner never produce two holders (reviewer reproduction 1)',async()=>{
+ const f=await stateRootFixture();try{
+  fs.mkdirSync(f.lock,{mode:0o700});fs.writeFileSync(path.join(f.lock,'owner'),'2147483647',{mode:0o600});
+  const log=path.join(f.root,'holders.log');fs.writeFileSync(log,'');
+  const script=`import fs from 'node:fs';const m=await import(${JSON.stringify(installModule)});
+   try{await m.withInstallLock(process.argv[1],()=>{fs.appendFileSync(${JSON.stringify(log)},'enter '+process.pid+'\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,700);fs.appendFileSync(${JSON.stringify(log)},'exit '+process.pid+'\\n');});process.stdout.write('held\\n');}
+   catch(error){process.stdout.write('refused '+error.code+'\\n');}`;
+  const contenders=[live(script,f.stateRoot),live(script,f.stateRoot),live(script,f.stateRoot),live(script,f.stateRoot)];
+  await Promise.all(contenders.map(c=>c.exited));
+  const lines=fs.readFileSync(log,'utf8').trim().split('\n').filter(Boolean);
+  let inside=0;for(const line of lines){inside+=line.startsWith('enter')?1:-1;assert.ok(inside<=1,'two simultaneous holders: '+lines.join(','));}
+  assert.equal(inside,0);
+  assert.ok(contenders.some(c=>c.output().includes('held')));
+  for(const c of contenders)assert.match(c.output(),/held|refused PROFILE_BUSY/);
+  assert.equal(fs.existsSync(f.lock),false);assert.deepEqual(lockTemps(f.stateRoot),[],'no lock is stranded under a temporary name');
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
+test('install lock: a paused old-style writer with an open empty owner is never displaced, even after real elapsed time (reviewer reproduction 2)',async()=>{
+ const f=await stateRootFixture();try{
+  const writer=live(`import fs from 'node:fs';import path from 'node:path';
+   const d=path.join(process.argv[1],'.extension-install-lock');fs.mkdirSync(d,{mode:0o700});const fd=fs.openSync(path.join(d,'owner'),'wx',0o600);
+   process.stdout.write('paused\\n');
+   process.stdin.once('data',()=>{fs.writeSync(fd,String(process.pid));fs.closeSync(fd);process.stdout.write('holding\\n');
+    process.stdin.once('data',()=>{fs.rmSync(d,{recursive:true});process.stdout.write('released\\n');process.exit(0);});});`,f.stateRoot);
+  await writer.until('paused');
+  await sleep(2600);
+  for(let i=0;i<2;i++){
+   await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'BRIDGE_STATE_INVALID'});
+   assert.equal(inspectInstallLock(f.stateRoot).kind,'ambiguous');
+  }
+  await assert.rejects(recoverAmbiguousInstallLock(f.stateRoot,'wrong' as never),{code:'INVALID_INPUT'});
+  await assert.rejects(recoverAmbiguousInstallLock(f.stateRoot,'remove-ambiguous-install-lock'),{code:'PROFILE_BUSY'},'the open owner file proves a live writer');
+  assert.equal(fs.existsSync(path.join(f.lock,'owner')),true);
+  writer.proc.stdin.write('go\n');await writer.until('holding');
+  assert.deepEqual(inspectInstallLock(f.stateRoot),{kind:'held',pid:String(writer.proc.pid)});
+  await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'PROFILE_BUSY'});
+  writer.proc.stdin.write('done\n');await writer.until('released');assert.equal(await writer.exited,0);
+  assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
+test('install lock: abandoned ambiguous legacy state fails closed until deliberately recovered; corrupt owners likewise',async()=>{
+ const f=await stateRootFixture();try{
+  const before=fs.readdirSync(f.stateRoot).sort();
+  for(const plant of [
+   ()=>{fs.mkdirSync(f.lock,{mode:0o700});},
+   ()=>{fs.mkdirSync(f.lock,{mode:0o700});fs.writeFileSync(path.join(f.lock,'owner'),'',{mode:0o600});},
+   ()=>{fs.mkdirSync(f.lock,{mode:0o700});fs.writeFileSync(path.join(f.lock,'owner'),'not-a-pid',{mode:0o600});},
+  ]){
+   // A real child exit after the old-style mkdir is the first case.
+   plant();
+   await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'BRIDGE_STATE_INVALID'});
+   assert.equal(fs.existsSync(f.lock),true,'never removed automatically');
+   assert.equal(await recoverAmbiguousInstallLock(f.stateRoot,'remove-ambiguous-install-lock'),true);
+   assert.equal(fs.existsSync(f.lock),false);
+   assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);
+  }
+  // Deliberate recovery never touches numeric owners, live or dead.
+  fs.mkdirSync(f.lock,{mode:0o700});fs.writeFileSync(path.join(f.lock,'owner'),'2147483647',{mode:0o600});
+  assert.equal(await recoverAmbiguousInstallLock(f.stateRoot,'remove-ambiguous-install-lock'),false);
+  assert.equal(fs.readFileSync(path.join(f.lock,'owner'),'utf8'),'2147483647');
+  assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false,'a dead numeric owner is reclaimed under the OS lock');
+  assert.deepEqual(fs.readdirSync(f.stateRoot).sort().filter(name=>name!=='.locks'),before.filter(name=>name!=='.locks'));
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
+test('install lock: a live new-style holder is never reclaimed; release never deletes a lock that changed hands',async()=>{
+ const f=await stateRootFixture();try{
+  const holder=live(`const m=await import(${JSON.stringify(installModule)});
+   await m.withInstallLock(process.argv[1],()=>{process.stdout.write('held\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,2500);});`,f.stateRoot);
+  await holder.until('held');
+  assert.deepEqual(inspectInstallLock(f.stateRoot),{kind:'held',pid:String(holder.proc.pid)});
+  await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'PROFILE_BUSY'});
+  await assert.rejects(withInstallLock(f.stateRoot,()=>assert.fail('must not run')),{code:'PROFILE_BUSY'});
+  assert.equal(fs.readFileSync(path.join(f.lock,'owner'),'utf8'),String(holder.proc.pid));
+  assert.equal(await holder.exited,0);assert.equal(fs.existsSync(f.lock),false);
+  await withInstallLock(f.stateRoot,()=>{fs.rmSync(path.join(f.lock,'owner'));fs.writeFileSync(path.join(f.lock,'owner'),'2147483646',{mode:0o600});});
+  assert.equal(fs.readFileSync(path.join(f.lock,'owner'),'utf8'),'2147483646');
+  assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);
+  assert.equal(fs.existsSync(f.lock),false);assert.deepEqual(lockTemps(f.stateRoot),[]);
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
