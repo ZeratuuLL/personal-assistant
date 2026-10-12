@@ -10,7 +10,7 @@ async function bindings(file:string,names:string[]){const url=new URL('./'+file,
 
 test('original Marriott native results echoes require exact shape and label before any native value read',async()=>{
  const b=await bindings('marriott-public-price-page.test.ts',['fixture','card','currentHeader','currentDestination','header','destination']);
- for(const change of ['legacy','current','autocomplete','role','id','label','label-private','label-absent','legacy-id','legacy-name','duplicate','date','guest']){
+ for(const change of ['legacy','current','autocomplete','role','id','label','label-private','label-absent','legacy-id','legacy-name','duplicate','hidden-current','hidden-legacy','hidden-invalid','non-input','date','guest']){
   let header=change==='legacy'?b.header:b.currentHeader();
   if(change==='legacy-id')header=b.header.replaceAll('search-destination','homepage-field');
   if(change==='legacy-name')header=b.header.replace('name="destinationAddress.destination"','name="other"');
@@ -21,6 +21,10 @@ test('original Marriott native results echoes require exact shape and label befo
   if(change==='role')header=header.replace('role="textbox"','role="searchbox"');
   if(change==='id')header=header.replaceAll('destination-search-:R1laj6:-input','other');
   if(change==='duplicate')header+=b.currentDestination();
+  if(change==='hidden-current')header+=b.currentDestination().replace(/<label[^>]*>.*?<\/label>/,'').replace('<input','<input hidden');
+  if(change==='hidden-legacy')header+=b.destination.replace(/<label[^>]*>.*?<\/label>/,'').replace('<input','<input hidden');
+  if(change==='hidden-invalid')header+='<input hidden name="input-text-Destination" id="wrong">';
+  if(change==='non-input')header+='<div name="input-text-Destination"></div>'; 
   if(change==='date')header=header.replace('Nov 23 - 26','Nov 24 - 26');
   if(change==='guest')header=header.replace('1 Room, 2 Guests','1 Room, 1 Guest');
   const valid=['legacy','current'].includes(change),baseline=b.fixture(b.card(),header);try{assert.equal((await baseline.run()).status,valid?'ready':'query-unverified',change)}finally{baseline.close()}
@@ -30,7 +34,7 @@ test('original Marriott native results echoes require exact shape and label befo
    Object.defineProperty(p.w.HTMLInputElement.prototype,'value',{...descriptor,get(){if(this===observed)reads++;return descriptor.get!.call(this)}});
    const document=await f.pin(),r=await f.execute('document.extract',{document,authority:'marriott.catalog',selectors:['button','a'],fields:['text']});
    assert.equal(r.complete,true);if(valid){assert.ok(r.rows.length>0);assert.equal(reads,1)}else{assert.deepEqual(r.rows,[]);assert.equal(reads,0,change)}
-   if(!['date','guest'].includes(change)&&!valid){const echo=await f.execute('document.extract',{document,authority:'marriott.query-echo',selectors:['input'],fields:['echo']});assert.ok(!echo.rows.some((v:any)=>v.echo?.control==='marriott.destination'));assert.equal(reads,0,change+' echo');}
+   if(!['date','guest'].includes(change)&&!valid){const echo=await f.execute('document.extract',{document,authority:'marriott.query-echo',selectors:['input'],fields:['echo']});assert.ok(!echo.rows.some((v:any)=>v.echo?.id==='marriott.destination'));assert.equal(reads,0,change+' echo');}
   }finally{f.close()}
  }
 });

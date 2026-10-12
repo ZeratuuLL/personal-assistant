@@ -352,12 +352,12 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         // Ruling 1's flexible destination action input remains independent.
         const resultsEcho=()=>{
             if(new URL(request.href).pathname!=='/search/findHotels.mi')return destination;
-            const landmarks=all('input').filter(el=>el.id==='search-destination'||el.getAttribute('name')==='input-text-Destination');
+            const landmarks=elements.filter(el=>el.id==='search-destination'||el.getAttribute('name')==='input-text-Destination');
             // Retain the already-registered bounded search-form echo class.
             if(!landmarks.length)return destination&&associatedForm(destination)?destination:null;
             if(landmarks.length!==1)return null;
             const el=landmarks[0]!;
-            if(!publicInput(el)||!(el.id==='search-destination'&&el.getAttribute('name')==='destinationAddress.destination'||el.getAttribute('name')==='input-text-Destination'&&el.getAttribute('role')==='textbox'&&el.getAttribute('autocomplete')==='off'&&/^destination-search-:[A-Za-z0-9]+:-input$/.test(el.id)))return null;
+            if(!visible(el)||!publicInput(el)||!(el.id==='search-destination'&&el.getAttribute('name')==='destinationAddress.destination'||el.getAttribute('name')==='input-text-Destination'&&el.getAttribute('role')==='textbox'&&el.getAttribute('autocomplete')==='off'&&/^destination-search-:[A-Za-z0-9]+:-input$/.test(el.id)))return null;
             let name:string|null=null;
             for(const attr of ['aria-label','placeholder','title']){const raw=el.getAttribute(attr);if(raw!==null&&raw.trim()!==''){name=clean(raw,160)?raw.trim():null;return name==='Destination'?el:null;}}
             const labels=[...((el as HTMLInputElement).labels??[])];
