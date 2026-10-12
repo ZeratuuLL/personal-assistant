@@ -1,0 +1,162 @@
+// C1a ownership: provider modules own only their IDs/origins/routes, the core
+// assemblers enforce that at load, and core files gain no provider literals.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import ts from 'typescript';
+import {origins, providers, type Provider} from '../src/hotel/connector/policy-schema.js';
+import {assemble, assembleList, assertProviderOwnership, ownsId, RegistryOwnershipError, sharedProbeFacts, type ProviderModule, type ProviderModules} from '../src/hotel/connector/registry/shared.js';
+import {hilton} from '../src/hotel/connector/registry/hilton.js';
+import {ihg} from '../src/hotel/connector/registry/ihg.js';
+import {marriott} from '../src/hotel/connector/registry/marriott.js';
+import * as registry from '../src/hotel/connector/security-registry.js';
+import {readDocuments} from '../src/hotel/connector/graphql-registry.js';
+import {urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlPresentation, urlTransformRecipes} from '../src/hotel/connector/url-policy.js';
+
+const extension = path.resolve('packages/browser-extension');
+const connector = path.join(extension, 'src/hotel/connector');
+const table = JSON.parse(fs.readFileSync(path.join(connector, 'registry/ownership.json'), 'utf8')) as {
+    providers: Record<Provider, {module: string; pageOrigin: string; fetchOrigins: string[]; tests: string; fixtures: string}>;
+    core: {files: Record<string, string[]>}; pendingSplit: {files: Record<string, string[]>};
+};
+const modules: ProviderModules = {hilton, ihg, marriott};
+const keyedTables = ['routes', 'authorities', 'echoControls', 'identityPaths', 'sdkOperations', 'readDocuments', 'readDocumentAlternates', 'endpoints', 'configurationContinuations', 'privatePairs', 'structuredAttributes', 'readReacquisition', 'publicValueRules', 'projectionPredicates'] as const;
+const urlTables = ['comparisonRecipes', 'comparisonRules', 'transformRecipes', 'navigationRecipes', 'observeSources'] as const;
+const mentions = (text: string, provider: string) => new RegExp(`(?:^|[^a-z])${provider}(?:[^a-z]|$)`, 'i').test(text);
+
+/** String, template and regexp literals naming a provider (module specifiers excluded). */
+function providerLiterals(fileName: string, text: string): string[] {
+    const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true), found = new Set<string>();
+    const visit = (node: ts.Node): void => {
+        if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+        if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) || ts.isRegularExpressionLiteral(node)) && providers.some(p => mentions(node.text, p))) found.add(node.text);
+        ts.forEachChild(node, visit);
+    };
+    visit(source);
+    return [...found].sort();
+}
+const imports = (file: string) => {
+    const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+    return source.statements.filter((s): s is ts.ImportDeclaration | ts.ExportDeclaration => (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) && !!s.moduleSpecifier && !(ts.isImportDeclaration(s) ? s.importClause?.isTypeOnly : s.isTypeOnly)).map(s => (s.moduleSpecifier as ts.StringLiteral).text);
+};
+
+test('ownership table matches the provider enumeration, modules, origins and test namespaces', () => {
+    assert.deepEqual(Object.keys(table.providers), [...providers]);
+    for (const provider of providers) {
+        const row = table.providers[provider], m = modules[provider];
+        assert.equal(m.provider, provider);
+        assert.ok(fs.existsSync(path.join(extension, row.module)), row.module);
+        assert.equal(row.pageOrigin, origins[provider]);
+        assert.deepEqual(row.fetchOrigins, [...m.fetchOrigins]);
+        assert.equal(row.tests, `test/connector-${provider}-*.test.ts`);
+        assert.equal(row.fixtures, `test/fixtures/${provider}/`);
+    }
+    const tests = fs.readdirSync(path.join(extension, 'test')).filter(f => f.endsWith('.test.ts'));
+    assert.deepEqual(tests.filter(f => providers.some(p => f.startsWith(`hotel-connector-${p}-`))), [], 'provider connector tests live under connector-<provider>-*');
+});
+
+test('every registered ID, origin and route belongs to the provider module that defines it', () => {
+    for (const provider of providers) {
+        const m = modules[provider] as ProviderModule;
+        for (const name of keyedTables) for (const id of Object.keys(m[name])) assert.ok(ownsId(provider, id), `${provider}.${name}: ${id}`);
+        for (const name of urlTables) for (const id of Object.keys(m.url[name])) assert.ok(ownsId(provider, id), `${provider}.url.${name}: ${id}`);
+        for (const route of [...m.url.observedRoutes, ...Object.keys(m.url.presentation), ...Object.keys(m.url.fragments), ...Object.keys(m.url.observationPaths)]) assert.ok(Object.hasOwn(m.routes, route), route);
+        for (const rule of Object.values(m.routes)) assert.equal(rule.provider, provider);
+        for (const rule of Object.values(m.endpoints)) { assert.equal(rule.provider, provider); assert.equal(rule.pageOrigin, origins[provider]); assert.ok(m.fetchOrigins.includes(rule.origin), rule.origin); }
+        for (const other of providers.filter(p => p !== provider)) for (const origin of modules[other].fetchOrigins) assert.ok(!m.fetchOrigins.includes(origin), `${provider} claims ${origin}`);
+        for (const id of m.probeFacts) assert.ok(!providers.some(p => p !== provider && ownsId(p, id)) && !(sharedProbeFacts as readonly string[]).includes(id), id);
+        assert.ok(ownsId(provider, m.credentialRecipe.id));
+    }
+    assertProviderOwnership(modules);
+});
+
+test('assemblers export exactly the union of the provider modules', () => {
+    const union = (select: (m: ProviderModule) => object) => providers.flatMap(p => Object.keys(select(modules[p])));
+    assert.deepEqual(Object.keys(registry.routeClasses), union(m => m.routes));
+    assert.deepEqual(Object.keys(registry.authorities), union(m => m.authorities));
+    assert.deepEqual(Object.keys(registry.endpoints), union(m => m.endpoints));
+    assert.deepEqual(Object.keys(registry.sdkOperations), union(m => m.sdkOperations));
+    assert.deepEqual(Object.keys(registry.identityPaths), union(m => m.identityPaths));
+    assert.deepEqual(Object.keys(registry.privatePairs), union(m => m.privatePairs));
+    assert.deepEqual(Object.keys(readDocuments), union(m => m.readDocuments));
+    assert.deepEqual(Object.keys(urlNavigationRecipes), union(m => m.url.navigationRecipes));
+    assert.deepEqual(Object.keys(urlComparisonRecipes), union(m => m.url.comparisonRecipes));
+    assert.deepEqual(Object.keys(urlTransformRecipes), union(m => m.url.transformRecipes));
+    assert.deepEqual(Object.keys(urlObserveSources), union(m => m.url.observeSources));
+    assert.deepEqual(Object.keys(urlPresentation), union(m => m.url.presentation));
+    assert.deepEqual(registry.probeFacts, [...sharedProbeFacts, ...providers.flatMap(p => modules[p].probeFacts)]);
+    for (const [id, owner] of Object.entries(registry.wireOwnership.probeFacts)) assert.ok(modules[owner].probeFacts.includes(id));
+    for (const provider of providers) assert.equal(registry.credentialRecipes[provider], modules[provider].credentialRecipe);
+});
+
+const routeRule = (provider: Provider) => ({provider, path: '^/$', query: []});
+const seeded: [string, (m: {[P in Provider]: ProviderModule}) => void, string][] = [
+    ['another provider\'s route ID', m => { m.ihg = {...m.ihg, routes: {...m.ihg.routes, 'hilton.extra': routeRule('ihg')}}; }, 'provider prefix'],
+    ['an unprefixed route ID', m => { m.hilton = {...m.hilton, routes: {...m.hilton.routes, 'extra': routeRule('hilton')}}; }, 'provider prefix'],
+    ['a route whose provider field names another provider', m => { m.hilton = {...m.hilton, routes: {...m.hilton.routes, 'hilton.extra': routeRule('marriott')}}; }, 'provider field'],
+    ['a duplicate unprefixed predicate', m => { m.marriott = {...m.marriott, predicates: {...m.marriott.predicates, 'outside-form': 'copy'}}; }, 'disjoint IDs'],
+    ['a provider probe fact shadowing a shared fact', m => { m.ihg = {...m.ihg, probeFacts: [...m.ihg.probeFacts, 'document.ready']}; }, 'disjoint IDs'],
+    ['another provider\'s probe fact', m => { m.hilton = {...m.hilton, probeFacts: ['ihg.header']}; }, 'provider prefix'],
+];
+const crossSeeded: [string, (m: {[P in Provider]: ProviderModule}) => void, string][] = [
+    ['an authority on another provider\'s route', m => { m.marriott = {...m.marriott, authorities: {...m.marriott.authorities, 'marriott.catalog': {...m.marriott.authorities['marriott.catalog']!, routes: ['ihg.home']}}}; }, 'route ownership'],
+    ['an authority without the mandatory exclusions', m => { m.ihg = {...m.ihg, authorities: {'ihg.sign-in-entry': {...m.ihg.authorities['ihg.sign-in-entry']!, exclusions: []}}}; }, 'mandatory exclusions'],
+    ['an authority predicate the module does not define', m => { m.ihg = {...m.ihg, authorities: {'ihg.sign-in-entry': {...m.ihg.authorities['ihg.sign-in-entry']!, predicates: [...m.ihg.authorities['ihg.sign-in-entry']!.predicates, 'public-hotel-search-region']}}}; }, 'registered predicates'],
+    ['an endpoint fetching another provider\'s origin', m => { m.hilton = {...m.hilton, endpoints: {...m.hilton.endpoints, 'hilton.catalog': {...m.hilton.endpoints['hilton.catalog']!, origin: 'https://apis.ihg.com'}}}; }, 'origin ownership'],
+    ['an endpoint pinned to another provider\'s page', m => { m.hilton = {...m.hilton, endpoints: {...m.hilton.endpoints, 'hilton.catalog': {...m.hilton.endpoints['hilton.catalog']!, pageOrigin: origins.marriott}}}; }, 'page origin ownership'],
+    ['a fetch origin claimed by two providers', m => { m.marriott = {...m.marriott, fetchOrigins: [...m.marriott.fetchOrigins, 'https://apis.ihg.com']}; }, 'origin ownership'],
+    ['a fetch origin that is another provider\'s page', m => { m.hilton = {...m.hilton, fetchOrigins: [...m.hilton.fetchOrigins, origins.marriott]}; }, 'origin ownership'],
+    ['an endpoint deriving another provider\'s identity', m => { m.hilton = {...m.hilton, endpoints: {...m.hilton.endpoints, 'hilton.catalog': {...m.hilton.endpoints['hilton.catalog']!, identities: ['ihg.uid']}}}; }, 'identity ownership'],
+    ['a private pair into another provider\'s endpoint', m => { m.hilton = {...m.hilton, privatePairs: {...m.hilton.privatePairs, 'hilton.guest-id': {...m.hilton.privatePairs['hilton.guest-id']!, sink: {endpoint: 'ihg.catalog', paths: ['variables.guestId']}}}}; }, 'endpoint ownership'],
+    ['a continuation into another provider\'s endpoint', m => { m.ihg = {...m.ihg, configurationContinuations: {'ihg.destinations-catalog': {...m.ihg.configurationContinuations['ihg.destinations-catalog']!, sink: 'marriott.session'}}}; }, 'endpoint ownership'],
+    ['a URL recipe navigating to another provider\'s route', m => { m.ihg = {...m.ihg, url: {...m.ihg.url, navigationRecipes: {'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'marriott.search'}}}}; }, 'route ownership'],
+    ['an observed route the module does not own', m => { m.hilton = {...m.hilton, url: {...m.hilton.url, observedRoutes: ['marriott.search']}}; }, 'route ownership'],
+    ['a credential recipe on another provider\'s route', m => { m.marriott = {...m.marriott, credentialRecipe: {...m.marriott.credentialRecipe, routes: ['hilton.login']}}; }, 'route ownership'],
+    ['a public-value guard for another provider\'s source', m => { m.hilton = {...m.hilton, publicValueRules: {...m.hilton.publicValueRules, 'marriott.catalog': () => true}}; }, 'owned reference'],
+    ['request metadata naming another provider\'s origin', m => { m.hilton = {...m.hilton, requestMetadata: {...m.hilton.requestMetadata, endpointMustEqual: 'https://apis.ihg.com/'}}; }, 'origin ownership'],
+];
+
+test('assembly fails closed on seeded ownership violations', () => {
+    const fresh = () => ({...modules}) as {[P in Provider]: ProviderModule};
+    for (const [label, seed, rule] of seeded) {
+        const m = fresh(); seed(m);
+        const tables = (select: (x: ProviderModule) => object) => ({hilton: select(m.hilton), ihg: select(m.ihg), marriott: select(m.marriott)});
+        assert.throws(() => {
+            assemble('routes', tables(x => x.routes));
+            assemble('predicates', tables(x => x.predicates), {prefixed: false, shared: ['top-frame', 'owned-current-document', 'visible-connected']});
+            assembleList('probeFacts', {hilton: m.hilton.probeFacts, ihg: m.ihg.probeFacts, marriott: m.marriott.probeFacts}, {prefixed: false, shared: sharedProbeFacts});
+        }, (error: unknown) => error instanceof RegistryOwnershipError && error.rule === rule, label);
+    }
+    for (const [label, seed, rule] of crossSeeded) {
+        const m = fresh(); seed(m);
+        assert.throws(() => assertProviderOwnership(m as ProviderModules), (error: unknown) => error instanceof RegistryOwnershipError && error.rule === rule, label);
+    }
+    assert.doesNotThrow(() => assertProviderOwnership(fresh() as ProviderModules));
+});
+
+test('provider modules name no other provider and import only the shared core', () => {
+    for (const provider of providers) {
+        const file = path.join(extension, table.providers[provider].module), text = fs.readFileSync(file, 'utf8');
+        const foreign = providerLiterals(file, text).filter(l => providers.some(p => p !== provider && mentions(l, p)));
+        assert.deepEqual(foreign, [], provider);
+        assert.deepEqual(imports(file).filter(s => !['../schema.js', '../policy-schema.js', '../graphql-policy.js', './shared.js'].includes(s)), [], provider);
+        // A seeded foreign literal is detected.
+        assert.ok(providerLiterals(file, text + `\nconst seeded = '${providers.find(p => p !== provider)}.home';`).some(l => !mentions(l, provider)));
+    }
+    assert.deepEqual(imports(path.join(connector, 'registry/shared.ts')), ['../schema.js', '../policy-schema.js', '../graphql-policy.js']);
+    // Assemblers form no runtime cycle: url-policy reads security-registry, never the reverse.
+    assert.ok(!imports(path.join(connector, 'security-registry.ts')).includes('./url-policy.js'));
+    assert.ok(!imports(path.join(connector, 'graphql-registry.ts')).some(s => ['./security-registry.js', './url-policy.js'].includes(s)));
+});
+
+test('core files gain no provider-specific literals', () => {
+    for (const [group, files] of Object.entries({core: table.core.files, pendingSplit: table.pendingSplit.files})) for (const [file, allowed] of Object.entries(files)) {
+        const text = fs.readFileSync(path.join(extension, file), 'utf8');
+        assert.deepEqual(providerLiterals(file, text), [...allowed].sort(), `${group} ${file}: update the ownership table only with the matching ownership change`);
+        assert.ok(providerLiterals(file, text + "\nconst seeded = 'hilton.seeded-route';").includes('hilton.seeded-route'), 'seeded literal is detected in ' + file);
+    }
+    const listed = new Set([...Object.keys(table.core.files), ...Object.keys(table.pendingSplit.files)]);
+    for (const file of fs.readdirSync(connector).filter(f => f.endsWith('.ts')).map(f => 'src/hotel/connector/' + f)) if (!['src/hotel/connector/pairing.ts'].includes(file)) assert.ok(listed.has(file), 'unlisted core file ' + file);
+    for (const file of fs.readdirSync(path.join(connector, 'primitives')).filter(f => f.endsWith('.ts'))) assert.ok(listed.has('src/hotel/connector/primitives/' + file), 'unlisted primitive ' + file);
+});

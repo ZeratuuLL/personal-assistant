@@ -75,7 +75,7 @@ export const projectionPredicates = assemble('projectionPredicates', tables('pro
 /** Provider-scoped wire rules consumed by contract.ts as data lookups, so a
  * provider's restrictions never require provider literals in the contract. */
 const owners = (table: string, select: (provider: Provider) => readonly string[], shared: readonly string[] = []): Readonly<Record<string, Provider>> => {
-    const list = assembleList(table, {hilton: select('hilton'), ihg: select('ihg'), marriott: select('marriott')}, {prefixed: false, shared});
+    const list = assembleList(table, Object.fromEntries(providers.map(p => [p, select(p)])) as Record<Provider, readonly string[]>, {prefixed: false, shared});
     return Object.fromEntries(list.map(id => [id, providers.find(p => select(p).includes(id))!]));
 };
 export const wireOwnership = {
