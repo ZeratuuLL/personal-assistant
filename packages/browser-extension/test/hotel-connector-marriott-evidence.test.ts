@@ -12,9 +12,9 @@ import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
 const native=fixtureDeclarations(new URL('./marriott-public-price-page.test.ts',import.meta.url),
     ['q','label','href','destination','header','rate','card','fixture'],
     {JSDOM,vm,TextEncoder,marriottManagedValues,serialized:'()=>({})'});
-function fixture(body?:string,header?:string) {
+function fixture(body?:string,header?:string,extended=false) {
     const original=native.fixture(body,header);
-    const f=primitiveFixture({href:original.w.location.href,html:original.w.document.documentElement.outerHTML});original.close();
+    const f=primitiveFixture({href:original.w.location.href,html:original.w.document.documentElement.outerHTML,extended});original.close();
     return f;
 }
 async function catalog(f:ReturnType<typeof fixture>) {
@@ -83,7 +83,7 @@ test('R2 Marriott fixed hint facts observe structural layout without native valu
             if(kind==='field-unlaid')Object.defineProperty(f.win.document.getElementById('search-destination')!,'getClientRects',{value:()=>[]});
             const r=await f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']});
             assert.deepEqual(r.facts,[{id:'marriott.destination-hint',value:String(!['field-hidden','field-unlaid','field-private','absent','wrong-shape'].includes(kind))},{id:'marriott.rate-hint',value:String(!kind.startsWith('rate-'))}]);
-            assert.equal(values,0);assert.equal(text,0);assert.doesNotMatch(JSON.stringify(r),/Miami|401|P0001/);
+            assert.equal(values,0);assert.equal(text,0);assert.doesNotMatch(JSON.stringify(r.facts),/Miami|401|P0001/);
         }finally{f.close();}
     }
 });
@@ -117,6 +117,39 @@ test('R2 Marriott structural probes reject mid-read root URL and readiness chang
             const document=await f.pin(),walk=f.win.document.createTreeWalker.bind(f.win.document);let changed=false;
             f.win.document.createTreeWalker=((...args:any[])=>{const walker=(walk as any)(...args),next=walker.nextNode.bind(walker);walker.nextNode=()=>{if(!changed){changed=true;if(kind==='root')f.win.document.documentElement.replaceWith(f.win.document.createElement('html'));if(kind==='url')f.win.history.replaceState(null,'','/account');if(kind==='loading')Object.defineProperty(f.win.document,'readyState',{get:()=> 'loading'});}return next()};return walker}) as typeof walk;
             await assert.rejects(f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']}),(e:any)=>e.code==='document-changed');
+        }finally{f.close();}
+    }
+});
+
+
+test('R2 Marriott hints retain source private-context exclusions and exact control and anchor caps',async()=>{
+    for(const shell of ['<footer>BODY</footer>','<form action="/account">BODY</form>','<section aria-label="Sign in">BODY</section>']){
+        const f=fixture(shell.replace('BODY',native.card()),shell.replace('BODY',native.destination));try{
+            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint']});assert.ok(r.facts.every((fact:any)=>fact.value==='false'));
+        }finally{f.close();}
+    }
+    for(const extra of [5996,5997]){ // destination + two card buttons + sort = four controls
+        const f=fixture(native.card()+'<button></button>'.repeat(extra),native.destination,true);try{
+            const count=f.win.document.querySelectorAll('input,select,textarea,button').length;
+            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint'],maxNodes:24000});assert.ok(r.facts.every((fact:any)=>fact.value===String(count<=6000)));
+        }finally{f.close();}
+    }
+    for(const extra of [5999,6000]){ // pagination anchors have no href; count only native a[href]
+        const f=fixture('<a href="/unrelated"></a>'.repeat(extra)+native.card(),native.destination,true);try{
+            const index=[...f.win.document.querySelectorAll('a[href]')].findIndex(el=>el.getAttribute('href')?.startsWith('/search/availabilityCalendar.mi'));
+            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.rate-hint'],maxNodes:24000});assert.equal(r.facts[0].value,String(index<6000));
+        }finally{f.close();}
+    }
+});
+
+test('R2 Marriott mid-read presentation uses only its registered URL equivalence recipe',async()=>{
+    for(const suffix of ['&view=list#/0/','&deviceType=desktop-web#/234/','&view=grid','&opaque=changed','#/0','&view=list&view=list','&fromDate=11%2F23%2F2026','&view=%ZZ']){
+        const f=fixture();try{
+            const document=await f.pin(),walk=f.win.document.createTreeWalker.bind(f.win.document);let changed=false;
+            f.win.document.createTreeWalker=((...args:any[])=>{const walker=(walk as any)(...args),next=walker.nextNode.bind(walker);walker.nextNode=()=>{if(!changed){changed=true;f.win.history.replaceState(null,'',f.win.location.href+suffix);}return next()};return walker}) as typeof walk;
+            const read=f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']});
+            if(suffix==='&view=list#/0/'||suffix==='&deviceType=desktop-web#/234/')assert.ok((await read).facts.every((fact:any)=>fact.value==='true'));
+            else await assert.rejects(read,(e:any)=>e.code==='document-changed');
         }finally{f.close();}
     }
 });

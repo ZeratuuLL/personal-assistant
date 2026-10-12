@@ -22,10 +22,34 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
     const store = scope.__hotelConnectorDocumentsV1 ??= new Map<string, State>();
     const key = request.owner + ':' + request.document.id;
     const fail = (code: ErrorCode): DocumentReply => ({ok: false, code});
+    // This read-only recipe is already registered for the pinned Marriott
+    // results document. All decoded per-key value lists remain identical;
+    // only its two exact presentation pairs and bounded numbered hash may vary.
+    const presentationRead=request.operation==='document.probe'&&request.params.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
+    let checkedHref=request.href;
+    const equivalentPresentation=(href:string)=>{
+        try {
+            const parse=(raw:string)=>{
+                if(!raw||raw.length>8192||/[\x00-\x20\x7f]/.test(raw))throw 0;
+                decodeURIComponent(raw);const u=new URL(raw),hash=raw.indexOf('#');
+                if(u.origin!=='https://www.marriott.com'||u.pathname!=='/search/findHotels.mi'||u.username||u.password||hash>=0&&!/^#\/[0-9]+\/$/.test(raw.slice(hash)))throw 0;
+                const query=raw.split('#',1)[0]!.split('?').slice(1).join('?'),parts=query?query.split('&'):[];
+                if(parts.length>128)throw 0;const values=new Map<string,string[]>();
+                for(const part of parts){const at=part.indexOf('='),decode=(v:string)=>decodeURIComponent(v.replace(/\+/g,' ')),key=decode(at<0?part:part.slice(0,at)),value=decode(at<0?'':part.slice(at+1));const list=values.get(key)??[];list.push(value);values.set(key,list);}
+                for(const [key,expected]of [['deviceType','desktop-web'],['view','list']]){const list=values.get(key!);if(list&&(list.length!==1||list[0]!==expected))throw 0;values.delete(key!);}
+                return values;
+            };
+            const before=parse(request.href),after=parse(href);
+            return before.size===after.size&&[...before].every(([key,list])=>JSON.stringify(list)===JSON.stringify(after.get(key)));
+        }catch{return false;}
+    };
     const check = () => {
         if (Date.now() >= request.deadline) throw 'timeout';
         if (window !== window.top || location.origin !== request.origin) throw 'unauthorized-origin';
-        if (location.href !== request.href) throw 'document-changed';
+        if (location.href !== request.href && location.href !== checkedHref) {
+            if(!presentationRead||!equivalentPresentation(location.href))throw 'document-changed';
+            checkedHref=location.href;
+        }
     };
     try {
         check();
@@ -216,16 +240,21 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             const root=invocationRoot;
             if(nativeFacts&&(request.origin!=='https://www.marriott.com'||location.pathname!=='/search/findHotels.mi'))return fail('unauthorized-origin');
             const ready=()=>['interactive','complete'].includes(document.readyState)&&document.documentElement===root;
+            const controls=elements.filter(el=>['INPUT','SELECT','TEXTAREA','BUTTON'].includes(el.tagName));
+            const nativePrivate=/[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|register|enroll|member|loyalty|confirmation|payment|receipt|checkout/i;
+            const hintSafe=(el:Element)=>safe(el)&&ancestors(el).every(node=>node.tagName!=='FOOTER'&&
+                ['id','name','role','aria-label','data-testid','autocomplete',...(node.tagName==='FORM'?['action']:[])].every(attr=>{const value=node.getAttribute(attr);return value===null||value.length<=512&&!nativePrivate.test(value)&&!/recent|history|saved/i.test(value);})&&
+                !/\b(?:account|profile|password|credential|login|signin|member|loyalty|payment|recent|history|saved)\b/i.test((node.getAttribute('class')??'').replace(/[_-]/g,' ')));
             const hintDestination=()=>{
-                const landmarks=elements.filter(el=>['INPUT','SELECT','TEXTAREA','BUTTON'].includes(el.tagName)&&(el.id==='search-destination'||el.getAttribute('name')==='input-text-Destination'));
+                if(controls.length>6000)return false;
+                const landmarks=controls.filter(el=>(el.id==='search-destination'||el.getAttribute('name')==='input-text-Destination'));
                 if(landmarks.length!==1)return false;
                 const el=landmarks[0]!;
-                return el.tagName==='INPUT'&&(el.getAttribute('type')??'text').toLowerCase()==='text'&&safe(el)&&
+                return el.tagName==='INPUT'&&(el.getAttribute('type')??'text').toLowerCase()==='text'&&hintSafe(el)&&
                     (el.id==='search-destination'&&el.getAttribute('name')==='destinationAddress.destination'||el.getAttribute('name')==='input-text-Destination'&&el.getAttribute('role')==='textbox'&&el.getAttribute('autocomplete')==='off'&&/^destination-search-:[A-Za-z0-9]+:-input$/.test(el.id));
             };
-            const hintRate=()=>elements.some(el=>{
-                if(el.tagName!=='A'||!el.hasAttribute('href')||!safe(el))return false;
-                try{const raw=el.getAttribute('href')!;if(raw.length>8192)return false;const u=new URL(raw,request.href);return u.origin===request.origin&&!u.username&&!u.password&&u.pathname==='/search/availabilityCalendar.mi'}catch{return false}
+            const hintRate=()=>controls.length<=6000&&elements.filter(el=>el.tagName==='A'&&el.hasAttribute('href')).slice(0,6000).some(el=>{
+                try{const raw=el.getAttribute('href')!;if(raw.length>8192)return false;const u=new URL(raw,request.href);return u.origin===request.origin&&!u.username&&!u.password&&u.pathname==='/search/availabilityCalendar.mi'&&hintSafe(el)}catch{return false}
             });
             const responseStatus=()=>{
                 const q=p.context,u=new URL(request.href);if(!q||q.checkOut<=q.checkIn||!ready())return 'absent';
