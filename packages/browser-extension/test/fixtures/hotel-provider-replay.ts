@@ -42,7 +42,7 @@ const html=(context:any):string|undefined=>{
     return copy.outerHTML;
 };
 
-export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,args:any[],context:any,dom:JSDOM|undefined,original:()=>any)=>any; assertions?:(original:any)=>any}
+export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,args:any[],context:any,dom:JSDOM|undefined,original:()=>any,input?:{binding:string;args:any[]})=>any; assertions?:(original:any)=>any}
 export async function originalProviderCases(file:URL, bindings?:{names:readonly string[]; into:Record<string,any>},driver?:FixtureDriver):Promise<ReplayCase[]> {
     const doms=new WeakMap<object,JSDOM>();
     const require=createRequire(file), cases:ReplayCase[]=[], active=new AsyncLocalStorage<PageTrace>(), owner=new AsyncLocalStorage<ReplayCase>(),fixtureInput=new AsyncLocalStorage<{binding:string;args:any[]}>();
@@ -61,7 +61,7 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
         const trace:PageTrace={id:current.id+'/'+ids.get(context)+'/'+callId,caseId:current.id,callId,name,contextId:ids.get(context)!,args:plain(args)??[],fixtureInputs:plain(fixtureInput.getStore()),html:markup,href:context?.location?.href,origin:context?.location?.origin,pathname:context?.location?.pathname,requests:[],env:plain(own(context,'__ENV')),ihg:plain(own(context,'IHG_Page'))};
         current.traces.push(trace);
         const finish=(result:any)=>{trace.result=plain(result);try{trace.afterHtml=html(context);trace.afterHref=context?.location?.href}catch{}return result};
-        return active.run(trace,()=>{try{const result=driver?.names.includes(name)?driver.dispatch(name,args,context,doms.get(context?.window??context),()=>Reflect.apply(target,self,args)):Reflect.apply(target,self,args);if(result && typeof result.then==='function'){void result.then(finish,(error:unknown)=>{trace.error=error});return result;}return finish(result)}catch(error){trace.error=error;throw error}});
+        return active.run(trace,()=>{try{const result=driver?.names.includes(name)?driver.dispatch(name,args,context,doms.get(context?.window??context),()=>Reflect.apply(target,self,args),fixtureInput.getStore()):Reflect.apply(target,self,args);if(result && typeof result.then==='function'){void result.then(finish,(error:unknown)=>{trace.error=error});return result;}return finish(result)}catch(error){trace.error=error;throw error}});
     }});
     const wrappedFetch=new WeakSet<Function>();
     const tapFetch=(fetch:Function,context?:any):Function=>{if(wrappedFetch.has(fetch))return fetch;const wrapped=function(this:unknown,...args:any[]){
@@ -162,6 +162,7 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
     const boundaries:ts.TransformerFactory<ts.SourceFile>=context=>root=>{
         let getter:string|undefined;
         const visit:ts.Visitor=node=>{
+            if(driver&&file.pathname.endsWith('/hotel-page.test.ts')&&ts.isCallExpression(node)&&ts.isIdentifier(node.expression)&&node.expression.text==='inspect')return ts.factory.updateCallExpression(node,ts.factory.createCallExpression(ts.factory.createIdentifier('__fixtureFunction'),undefined,[ts.factory.createStringLiteral('inspect'),node.expression]),node.typeArguments,ts.visitNodes(node.arguments,visit) as ts.NodeArray<ts.Expression>);
             if(file.pathname.endsWith('/hotel-native-account.test.ts')&&ts.isCallExpression(node)&&ts.isIdentifier(node.expression)&&node.expression.text==='config')return ts.factory.updateCallExpression(node,ts.factory.createCallExpression(ts.factory.createIdentifier('__fixtureFunction'),undefined,[ts.factory.createStringLiteral('config'),node.expression]),node.typeArguments,ts.visitNodes(node.arguments,visit) as ts.NodeArray<ts.Expression>);
             if(ts.isGetAccessorDeclaration(node)) {const previous=getter;getter=['cookie','href','origin'].includes(node.name.getText())?node.name.getText():undefined;const updated=ts.visitEachChild(node,visit,context);getter=previous;return updated;}
             // Observe values returned by the original cookie getters, without
@@ -173,7 +174,7 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
     const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true},transformers:{before:[boundaries]}}).outputText;
     if(bindings?.names.some(name=>!/^[$A-Z_a-z][$\w]*$/.test(name)))throw Error('Invalid explicit fixture binding');
     const module={exports:{}},AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-    const exports=await new AsyncFunction('require','module','exports','__fixtureDefineProperty','__fixtureImportMeta','__fixtureReadReturn','__fixtureFunction',code+(bindings?'\n;return {'+bindings.names.join(',')+'}':''))(loadedRequire,module,module.exports,fixtureDefineProperty,{url:file.href},readReturn,(binding:string,fn:Function)=>(...args:any[])=>fixtureInput.run({binding,args:plain(args)},()=>Reflect.apply(fn,undefined,args)));
+    const exports=await new AsyncFunction('require','module','exports','__fixtureDefineProperty','__fixtureImportMeta','__fixtureReadReturn','__fixtureFunction',code+(bindings?'\n;return {'+bindings.names.join(',')+'}':''))(loadedRequire,module,module.exports,fixtureDefineProperty,{url:file.href},readReturn,(binding:string,fn:Function)=>(...args:any[])=>fixtureInput.run({binding,args:binding==='inspect'?[undefined,args[1]]:plain(args)},()=>Reflect.apply(fn,undefined,args)));
     if(bindings)Object.assign(bindings.into,exports);
     return cases;
 }
