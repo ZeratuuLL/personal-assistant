@@ -65,8 +65,6 @@ export const requestMetadata = {hilton: hilton.requestMetadata, ihg: ihg.request
  * Provider modules register guards per source; unregistered sources add none. */
 const publicValueRules: Readonly<Record<string, PublicValueRule>> = assemble('publicValueRules', tables('publicValueRules'));
 export function publicValueAllowed(source: string, path: readonly (string | number)[], value: unknown): boolean {
-    if (source === 'ihg.redirect' && path.join('.') === 'redirectURL') return typeof value === 'string' && routeAllowed('ihg.search', value);
-    if (source === 'marriott.catalog' && path.join('.') === 'href') return typeof value === 'string' && routeAllowed('marriott.availability-calendar', value);
     const rule = Object.hasOwn(publicValueRules, source) ? publicValueRules[source] : undefined;
     return rule ? rule(path, value) : true;
 }

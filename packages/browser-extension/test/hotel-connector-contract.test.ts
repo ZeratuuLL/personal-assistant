@@ -307,10 +307,9 @@ test('retained IHG references transfer only after proven same-epoch continuity a
 
 test('public URL and structured identifier values cannot export unregistered or private destinations', async () => {
     const {publicValueAllowed,projectionPredicates}=await import('../src/hotel/connector/security-registry.js');
-    assert.equal(publicValueAllowed('ihg.redirect',['redirectURL'],'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami'),true);
-    for(const url of ['https://evil.test/?token=private','https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?token=private','javascript:alert(1)']) assert.equal(publicValueAllowed('ihg.redirect',['redirectURL'],url),false);
-    assert.equal(publicValueAllowed('marriott.catalog',['href'],'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAJW'),true);
-    assert.equal(publicValueAllowed('marriott.catalog',['href'],'https://www.marriott.com/search/availabilityCalendar.mi?token=private'),false);
+    // C0b F6: redirect and rate URLs are private handles only; neither is a public cell or attribute.
+    assert.equal(publicPathAllowed(endpoints['ihg.redirect'].projection,['redirectURL']),false);
+    assert.ok(!(authorities['marriott.catalog'].attributes as readonly string[]).includes('href'));
     assert.equal(publicValueAllowed('marriott.property',['marshacode'],'member-account-1234'),false);
     assert.ok(projectionPredicates['ihg.offers'][0].require.includes('offer-rewardNights-absent'));
 });
