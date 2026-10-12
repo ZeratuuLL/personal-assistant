@@ -3,11 +3,10 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {originalProviderCases,type FixtureDriver} from './fixtures/hotel-provider-replay.js';
-import {attachPrimitiveFixture,salt,actionId} from './fixtures/hotel-primitives.js';
-import {serializeHotelPage} from './fixtures/hotel-page.js';
+import {attachPrimitiveFixture,salt,actionId,bundledPrimitiveRecords} from './fixtures/hotel-primitives.js';
 import {bounds} from '../src/hotel/connector/contract.js';
 
-const source=serializeHotelPage(new URL('../src/hotel/connector/primitives/document-page.ts',import.meta.url),'hotelDocumentPrimitive');
+const source=bundledPrimitiveRecords.find(r=>r.kind==='document')!.text;
 const digest=(uid:string)=>createHash('sha256').update(salt+'\0'+uid).digest('hex');
 const file=new URL('./ihg-account-page.test.ts',import.meta.url);
 const witness=JSON.parse(readFileSync(new URL('./fixtures/hotel-provider-inventory.json',import.meta.url),'utf8')).browser['ihg-account-page.test.ts'];

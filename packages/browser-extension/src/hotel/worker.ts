@@ -72,6 +72,7 @@ declare const chrome: HotelBrowserApi & {
     };
 };
 importScripts('config.js');
+importScripts('hotel-injections.js'); // C1b-1 lease (Ruling 7 item 5): the packaged, frozen injection set, loaded synchronously before connector initialization.
 let socket: WebSocket | undefined, heartbeat: ReturnType<typeof setInterval> | undefined;
 let ready = false, fastReconnect = 0;
 let readInstallation: (() => Promise<string>) | undefined;

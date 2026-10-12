@@ -3,14 +3,13 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {originalProviderCases,type FixtureDriver} from './fixtures/hotel-provider-replay.js';
-import {primitiveFixture} from './fixtures/hotel-primitives.js';
-import {serializeHotelPage} from './fixtures/hotel-page.js';
+import {primitiveFixture,bundledPrimitiveRecords} from './fixtures/hotel-primitives.js';
 import {marriottLoginShapeFields} from '../src/hotel/connector/security-registry.js';
 import {bounds} from '../src/hotel/connector/contract.js';
 
 const href='https://www.marriott.com/sign-in.mi',html='<form><input type="text"><input type="password"><button type="submit">Sign In</button></form>';
 const facts=marriottLoginShapeFields.map(field=>`marriott.login-shape.${field}` as const);
-const source=serializeHotelPage(new URL('../src/hotel/connector/primitives/document-page.ts',import.meta.url),'hotelDocumentPrimitive');
+const source=bundledPrimitiveRecords.find(r=>r.kind==='document')!.text;
 const file=new URL('./marriott-recovery-page.test.ts',import.meta.url);
 const names=['Marriott form shape names the first failing check without touching the page','shape retains its distinct submit, target and action policies without delaying its read'];
 const property=(name:string)=>name.replace(/-([a-z])/g,(_m,c:string)=>c.toUpperCase());
