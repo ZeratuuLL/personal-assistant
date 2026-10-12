@@ -473,7 +473,12 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             if (!statusOnly && rule.provider === 'hilton') {
                 after = {webGuestMetadata: metadata()};
                 const b = own(before, 'webGuestMetadata'), a = own(after, 'webGuestMetadata');
-                fact('metadata.before-after-equal', JSON.stringify(b) === JSON.stringify(a) ? 'equal' : 'different');
+                // Native account fixtures accept number/string representations
+                // of the same decimal guest ID, but require the exact token and
+                // realm to survive the request. No raw identity leaves this fact.
+                const guest=(v:unknown)=>typeof v==='string'&&/^[1-9][0-9]{0,31}$/.test(v)?v:typeof v==='number'&&Number.isSafeInteger(v)&&v>0?String(v):null;
+                const beforeGuest=guest(own(b,'guestId')),afterGuest=guest(own(a,'guestId'));
+                fact('metadata.before-after-equal',beforeGuest!==null&&beforeGuest===afterGuest&&own(b,'webGuestTokenType')===own(a,'webGuestTokenType')&&own(b,'userRealm')===own(a,'userRealm')?'equal':'different');
                 fact('metadata.user-token', truth(own(b, 'webGuestTokenType') === 'user' && own(a, 'webGuestTokenType') === 'user'));
                 fact('metadata.non-corporate', truth(own(b, 'userRealm') !== 'corp' && own(a, 'userRealm') !== 'corp'));
                 // GraphQL aliases are resolved by the worker's validated document.
