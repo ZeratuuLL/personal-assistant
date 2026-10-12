@@ -236,13 +236,14 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     accepts('function f(o) { const [own] = o; return own; }', 'function f(o) { const [own2] = o; return own2; }', ['own->own2']);
     accepts('function f() { const text = 1, text2 = 2; return text + text2; }', 'function f() { const text2 = 1, text22 = 2; return text2 + text22; }', ['text->text2', 'text2->text22']);
     // Wrong binding / capture.
-    rejects('function f() { const a = 1, b = 2; return a + b; }', 'function f() { const a = 1, b = 2; return a + a; }', /inconsistent local binding/);
-    rejects('function f() { const own = 1; return own + Object; }', 'function f() { const Object = 1; return Object + Object; }', /binding class|inconsistent/);
-    accepts('function f(x) { { const x2 = 1; } return x; }', 'function f(x2) { { const x2 = 1; } return x2; }', ['x->x2']);
-    rejects('function f(x) { { const x2 = 1; return x; } }', 'function f(x2) { { const x2 = 1; return x2; } }', /inconsistent local binding/);
+    rejects('function f() { const a = 1, b = 2; return a + b; }', 'function f() { const a = 1, b = 2; return a + a; }', /non-injective name renaming|inconsistent local binding/);
+    rejects('function f() { const own = 1; return own + Object; }', 'function f() { const Object = 1; return Object + Object; }', /non-injective|binding class|inconsistent/);
+    // Merging two names is refused even where scoping would make it harmless (conservative: esbuild never does it).
+    rejects('function f(x) { { const x2 = 1; } return x; }', 'function f(x2) { { const x2 = 1; } return x2; }', /non-injective name renaming/);
+    rejects('function f(x) { { const x2 = 1; return x; } }', 'function f(x2) { { const x2 = 1; return x2; } }', /non-injective name renaming|inconsistent local binding/);
     rejects('function f() { return APIGEE_ENDPOINT; }', 'function f() { return APIGEE_ENDPOINT2; }', /free\/global identifier renamed/);
     rejects('function f() { return window; }', 'function f() { return self; }', /free\/global identifier renamed/);
-    rejects('function f(a) { const own = 1; return own; }', 'function f(a) { const own = 1; return a; }', /inconsistent local binding|binding class/);
+    rejects('function f(a) { const own = 1; return own; }', 'function f(a) { const own = 1; return a; }', /non-injective name renaming|inconsistent local binding|binding class/);
     // Property keys and literals.
     rejects('function f(o) { return o.a; }', 'function f(o) { return o.b; }', /property key/);
     rejects('function f() { return { a: 1 }; }', 'function f() { return { b: 1 }; }', /property key/);
@@ -254,7 +255,7 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     rejects('function f(a) { return /a/.test(a); }', 'function f(a) { return /b/.test(a); }', /literal changed/);
     // Operators, effect order, receivers, async boundaries.
     rejects('function f(a, b) { return a + b; }', 'function f(a, b) { return a - b; }', /syntax/);
-    rejects('function f(a, b) { a(); b(); }', 'function f(a, b) { b(); a(); }', /inconsistent local binding/);
+    rejects('function f(a, b) { a(); b(); }', 'function f(a, b) { b(); a(); }', /non-injective name renaming|inconsistent local binding/);
     rejects('function f(o) { return o.m(); }', 'function f(o) { return (0, o.m)(); }', /syntax|shape/);
     rejects('async function f(p) { return await p; }', 'async function f(p) { return p; }', /syntax|shape/);
     rejects('async function f(p) { return p; }', 'function f(p) { return p; }', /shape|syntax/);
@@ -267,9 +268,27 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     rejects('function f() { try { throw 1; } catch (a) { var a = 2; } return a; }', 'function f() { try { throw 1; } catch (a) { var a = 2; } return a; }', /var redeclares a catch parameter/);
     rejects('function f() { var a; return a; }', 'function f() { var arguments; return arguments; }', /binding named arguments|arguments\/eval/);
     rejects('function f() { return arguments; }', 'function f() { return arguments2; }', /arguments\/eval|free\/global|binding class/);
-    rejects('function f() { var a = 1; return a; }', 'function f() { var eval = 1; return eval; }', /binding named eval|arguments\/eval/);
+    rejects('function f() { var a = 1; return a; }', 'function f() { var eval = 1; return eval; }', /binding named eval|arguments\/eval|eval reference|invalid program/);
     rejects('function f(o) { var a = 1; with (o) { return a; } }', 'function f(o) { var b = 1; with (o) { return b; } }', /with statement/);
-    rejects('function f() { var a = 1; return eval("a"); }', 'function f() { var b = 1; return eval("a"); }', /direct eval/);
+    rejects('function f() { var a = 1; return eval("a"); }', 'function f() { var b = 1; return eval("a"); }', /eval reference/);
+    // Review 2 (7406c3f) reproducers.
+    rejects('function f(a = () => a) { function b() { return 2; } return a() === a; }', 'function f(a = () => a) { function a() { return 2; } return a() === a; }', /non-injective name renaming/);
+    rejects('function f() { const a = 1; return (eval)("typeof a"); }', 'function f() { const b = 1; return (eval)("typeof a"); }', /eval reference/);
+    rejects('function f() { const a = 1; return (((eval)))("typeof a"); }', 'function f() { const b = 1; return (((eval)))("typeof a"); }', /eval reference/);
+    rejects('function f() { const a = 1; return (0, eval)("typeof a"); }', 'function f() { const b = 1; return (0, eval)("typeof a"); }', /eval reference/);
+    rejects('function f() { const a = 1, e = eval; return e("1"); }', 'function f() { const b = 1, e = eval; return e("1"); }', /eval reference/);
+    // Own adversarial pairs: any rename that merges two names is refused, whatever the scope structure.
+    rejects('function f() { const a = 1; function g() { const b = 2; return a + b; } return g(); }', 'function f() { const a = 1; function g() { const a = 2; return a + a; } return g(); }', /non-injective name renaming/);
+    rejects('function f() { class A { m() { return B; } } const B = 1; return new A().m(); }', 'function f() { class A { m() { return A; } } const A2 = 1; return new A().m(); }', /non-injective|inconsistent|binding/);
+    rejects('function f() { const g = function h() { return k; }; const k = 1; return g(); }', 'function f() { const g = function h() { return h; }; const h2 = 1; return g(); }', /non-injective|inconsistent|binding/);
+    rejects('function f() { const e = 1; try { throw 2; } catch (c) { return e; } }', 'function f() { const e = 1; try { throw 2; } catch (e) { return e; } }', /non-injective name renaming/);
+    rejects('function f() { const fs = []; for (let i = 0; i < 2; i++) { const j = i * 10; fs.push(() => i + j); } return fs; }', 'function f() { const fs = []; for (let i = 0; i < 2; i++) { const i2 = i * 10; fs.push(() => i + i); } return fs; }', /non-injective|inconsistent/);
+    rejects('function f(a) { return function (b) { return a + b; }; }', 'function f(a) { return function (a) { return a + a; }; }', /non-injective name renaming/);
+    // Simultaneous injective renaming (esbuild chains such as text->text2, text2->text22) stays accepted; strict freshness refuses it.
+    accepts('function f() { const text = 1, text2 = 2; return text - text2; }', 'function f() { const text2 = 1, text22 = 2; return text2 - text22; }', ['text->text2', 'text2->text22']);
+    accepts('function f(a, b) { return a - b; }', 'function f(b, a) { return b - a; }', ['a->b', 'b->a']);
+    assert.match(compareFunctionText('function f() { const text = 1, text2 = 2; return text - text2; }', 'function f() { const text2 = 1, text22 = 2; return text2 - text22; }', {fresh: true}).reason!, /not fresh: text->text2, text2->text22/);
+    assert.equal(compareFunctionText('function f() { const own = 1; return own; }', 'function f() { const own2 = 1; return own2; }', {fresh: true}).ok, true);
     rejects('function f() { { function g() { return 1; } } return g; }', 'function f() { { function g2() { return 1; } } return g2; }', /block-level function declaration/);
     // {__proto__} (own property) vs {__proto__: v} (sets the prototype), both directions, and destructuring.
     rejects('function f(x) { const __proto__ = x; return { __proto__ }; }', 'function f(x) { const p = x; return { __proto__: p }; }', /__proto__/);

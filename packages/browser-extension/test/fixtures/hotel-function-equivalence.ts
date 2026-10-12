@@ -5,7 +5,7 @@
 import ts from 'typescript';
 import path from 'node:path';
 
-export interface Equivalence {ok: boolean; reason?: string; renames: string[]}
+export interface Equivalence {ok: boolean; reason?: string; renames: string[]; /** renames x->y where y occurs in the reference or x in the candidate (informational) */ unfresh?: string[]}
 
 const options: ts.CompilerOptions = {allowJs: true, noEmit: true, noResolve: true, target: ts.ScriptTarget.ES2022, lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'], types: [], skipLibCheck: true};
 
@@ -44,7 +44,9 @@ function unsupported(file: ts.SourceFile): string | undefined {
     const visit = (node: ts.Node): void => {
         if (found) return;
         if (ts.isWithStatement(node)) found = 'with statement';
-        else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'eval') found = 'direct eval';
+        // Any reference to eval (bare, parenthesized at any depth, comma/sequence,
+        // aliased): direct eval can observe local names, so no renaming is sound.
+        else if (ts.isIdentifier(node) && node.text === 'eval' && !keyPosition(node)) found = 'eval reference';
         else if (ts.isFunctionDeclaration(node) && !(ts.isBlock(node.parent) && ts.isFunctionLike(node.parent.parent))) found = 'block-level function declaration';
         else if (ts.isIdentifier(node) && reserved.has(node.text) && declarationName(node)) found = `binding named ${node.text}`;
         else if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
@@ -62,7 +64,9 @@ function unsupported(file: ts.SourceFile): string | undefined {
 const literalKinds = new Set([ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral, ts.SyntaxKind.RegularExpressionLiteral,
     ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.SyntaxKind.TemplateHead, ts.SyntaxKind.TemplateMiddle, ts.SyntaxKind.TemplateTail]);
 
-export function compareFunctionText(reference: string, candidate: string): Equivalence {
+/** `fresh: true` additionally requires every rename x->y to be capture-free on
+ * its own: y absent from the reference and x absent from the candidate. */
+export function compareFunctionText(reference: string, candidate: string, {fresh = false}: {fresh?: boolean} = {}): Equivalence {
     const {program, checker, a, b} = bind(reference, candidate);
     const renames = new Set<string>();
     for (const file of [a, b]) {
@@ -76,6 +80,19 @@ export function compareFunctionText(reference: string, candidate: string): Equiv
         if (construct) return {ok: false, reason: 'unsupported construct: ' + construct, renames: []};
     }
     const forward = new Map<ts.Symbol, ts.Symbol>(), backward = new Map<ts.Symbol, ts.Symbol>();
+    // Root-cause rule (review 2): renaming must be one simultaneous, injective
+    // renaming of identifier *names* across the whole text (binding and reference
+    // positions alike). Name resolution is by name equality within scopes, so an
+    // injective name map preserves every resolution whatever the scope rules
+    // (parameter vs body environments, Annex B, catch, hoisting); the binder's
+    // per-symbol bijection below is kept as a second, independent check.
+    const nameForward = new Map<string, string>(), nameBackward = new Map<string, string>();
+    const sameName = (x: ts.Identifier, y: ts.Identifier): boolean => {
+        const mapped = nameForward.get(x.text), reverse = nameBackward.get(y.text);
+        if ((mapped !== undefined && mapped !== y.text) || (reverse !== undefined && reverse !== x.text)) return fail(`non-injective name renaming ${x.text}->${y.text} (also ${mapped ?? reverse})`, y);
+        nameForward.set(x.text, y.text); nameBackward.set(y.text, x.text);
+        return true;
+    };
     let reason = '';
     const fail = (why: string, node: ts.Node) => { reason ||= `${why} at ${JSON.stringify(node.getText().slice(0, 80))}`; return false; };
     type Binding = {kind: 'local'; symbol: ts.Symbol} | {kind: 'free' | 'global'; name: string};
@@ -89,6 +106,7 @@ export function compareFunctionText(reference: string, candidate: string): Equiv
     };
     /** Same binding: locals map bijectively; free and global names must be identical. */
     const sameBinding = (x: ts.Identifier, y: ts.Identifier): boolean => {
+        if (!sameName(x, y)) return false;
         const bx = classify(x, a), by = classify(y, b);
         if (bx.kind !== by.kind) return fail(`binding class ${bx.kind} vs ${by.kind}`, y);
         if (x.text !== y.text && (reserved.has(x.text) || reserved.has(y.text))) return fail('rename to or from arguments/eval', y);
@@ -146,5 +164,9 @@ export function compareFunctionText(reference: string, candidate: string): Equiv
         return true;
     };
     const ok = walk(a.statements[0]!, b.statements[0]!);
-    return {ok, ...(ok ? {} : {reason}), renames: [...renames].sort()};
+    const names = (file: ts.SourceFile) => { const found = new Set<string>(); const visit = (n: ts.Node): void => { if (ts.isIdentifier(n) && !keyPosition(n)) found.add(n.text); ts.forEachChild(n, visit); }; visit(file); return found; };
+    const [inReference, inCandidate] = [names(a), names(b)];
+    const unfresh = [...nameForward].filter(([x, y]) => x !== y && (inReference.has(y) || inCandidate.has(x))).map(([x, y]) => `${x}->${y}`).sort();
+    if (ok && fresh && unfresh.length) return {ok: false, reason: 'rename target not fresh: ' + unfresh.join(', '), renames: [...renames].sort(), unfresh};
+    return {ok, ...(ok ? {} : {reason}), renames: [...renames].sort(), unfresh};
 }
