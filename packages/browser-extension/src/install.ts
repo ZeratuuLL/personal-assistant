@@ -27,7 +27,7 @@ export function defaultStateRoot(): string {
     process.env.XDG_DATA_HOME || path.join(home,'.local','share');
   return path.join(base, 'Personal Assistant', 'browser-bridge');
 }
-function outsideCheckout(root: string): void {
+export function outsideCheckout(root: string): void {
   if (!path.isAbsolute(root)) throw new BridgeError('INVALID_INPUT');
   let current = root;
   while (!fs.existsSync(current)) current = path.dirname(current);
@@ -66,7 +66,7 @@ function atomicWrite(file: string, contents: string): void {
   try { fs.writeFileSync(temp, contents, {mode:0o600, flag:'wx'}); fs.renameSync(temp, file); }
   finally { fs.rmSync(temp, {force:true}); }
 }
-function atomicExtensionWrite(file:string,contents:string):void{
+export function atomicExtensionWrite(file:string,contents:string):void{
   if(fs.lstatSync(file,{throwIfNoEntry:false})?.isSymbolicLink())throw new BridgeError('BRIDGE_STATE_INVALID');
   const temp=path.join(path.dirname(file),'.'+path.basename(file)+'.install-'+randomBytes(8).toString('hex'));
   let fd:number|undefined;
@@ -114,7 +114,7 @@ function readLegacy(root: string, source: string, profile: string): LegacyConnec
   extensionDirectory(root,source+'/'+profile+'/extension');
   return value as unknown as LegacyConnection;
 }
-function readDeviceConnectionRecord(root:string):Connection {
+export function readDeviceConnectionRecord(root:string):Connection {
   const file=path.join(root,'connection.json');
   if (!exists(file)) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
   let value: unknown;
@@ -145,7 +145,7 @@ function legacyCandidates(root: string): LegacyConnection[] {
   }
   return values;
 }
-async function unusedPort(): Promise<number> {
+export async function unusedPort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
   const port = (server.address() as net.AddressInfo).port;
@@ -177,7 +177,7 @@ function recoverExtensionSwap(root:string,relative:string):void {
     for(const name of names){const candidate=path.join(parent,name);if(exists(candidate))fs.rmSync(candidate,{recursive:true});}
   }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
 }
-function withInstallLock<T>(root:string,operation:()=>T):T{
+export function withInstallLock<T>(root:string,operation:()=>T):T{
   const lock=path.join(root,'.extension-install-lock'),owner=path.join(lock,'owner');
   const acquire=()=>{try{fs.mkdirSync(lock,{mode:0o700});fs.writeFileSync(owner,String(process.pid),{mode:0o600,flag:'wx'});return true;}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;return false;}};
   if(!acquire()){
@@ -228,7 +228,7 @@ function writeExtension(root: string, state: Connection, bundle: ReturnType<type
   return changed;
 }
 // Publish a complete connection once, even if concurrent setup generated another candidate.
-function publishConnection(root: string, state: Connection): boolean {
+export function publishConnection(root: string, state: Connection): boolean {
   const target=path.join(root,'connection.json'), temp=target+'.'+randomBytes(8).toString('hex');
   try {
     fs.writeFileSync(temp,JSON.stringify(state)+'\n',{mode:0o600,flag:'wx'});
