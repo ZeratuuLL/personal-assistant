@@ -9,7 +9,7 @@
    "subject": "arrow#2",
    "context": "argument 0 of request.params.facts.some(…)",
    "occurrence": 1,
-   "justification": "`request.params.facts` is the probe's fact-id array, structured-cloned by executeScript into the ISOLATED world, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`request.params.facts` is the probe's fact-id array, structured-cloned by executeScript into the ISOLATED world, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -19,7 +19,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of ancestors(el).every(…)",
    "occurrence": 1,
-   "justification": "`ancestors(el)` returns the local array `result2`, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`ancestors(el)` returns the local array `result2`, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -29,7 +29,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of references.map(…)",
    "occurrence": 1,
-   "justification": "`references` is `ids.split(/\\s+/)`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`references` is `ids.split(/\\s+/)`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -39,7 +39,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of elements.filter(…)",
    "occurrence": 1,
-   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -49,7 +49,7 @@
    "subject": "arrow#3",
    "context": "argument 0 of labels.map(…)",
    "occurrence": 1,
-   "justification": "`labels` is `references.map(…)`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`labels` is `references.map(…)`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -59,7 +59,7 @@
    "subject": "arrow#5",
    "context": "argument 0 of labels.map(…)",
    "occurrence": 1,
-   "justification": "`labels` is `[...el.labels ?? []]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`labels` is `[...el.labels ?? []]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -69,7 +69,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of elements.filter(…)",
    "occurrence": 1,
-   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -79,7 +79,7 @@
    "subject": "binding diagnosticText",
    "context": "argument 0 of all('h1,h2,[role=\"alert\"]').map(…)",
    "occurrence": 1,
-   "justification": "`diagnosticText` (its source differs) is the mapper of `all(…).map`; the receiver is the array `all(…)` returns (`elements.filter(…)`), so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`diagnosticText` (its source differs) is the mapper of `all(…).map`; the receiver is the array `all(…)` returns (`elements.filter(…)`), so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -99,7 +99,7 @@
    "subject": "arrow#31",
    "context": "argument 0 of p.facts.some(…)",
    "occurrence": 1,
-   "justification": "`p.facts` is the request's fact-id array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`p.facts` is the request's fact-id array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -109,7 +109,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of ancestors(el).every(…)",
    "occurrence": 1,
-   "justification": "`ancestors(el)` returns the local array `result2`, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`ancestors(el)` returns the local array `result2`, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -119,7 +119,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of [\"id\", \"name\", \"role\", \"aria-label\", \"data-testid\", \"autocomplete\", ...node.tagName === \"FORM\" ? [\"action\"] : []].every(…)",
    "occurrence": 1,
-   "justification": "the receiver is an array literal of attribute names, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is an array literal of attribute names, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -169,7 +169,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of all('h1,h2,[role=\"alert\"]').some(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -189,7 +189,7 @@
    "subject": "arrow#51",
    "context": "argument 0 of p.facts.map(…)",
    "occurrence": 1,
-   "justification": "`p.facts` is the request's fact-id array (structured-cloned), so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`p.facts` is the request's fact-id array (structured-cloned), so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -199,7 +199,7 @@
    "subject": "arrow#2",
    "context": "argument 0 of labels.map(…)",
    "occurrence": 1,
-   "justification": "`labels` is `[...el.labels ?? []]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`labels` is `[...el.labels ?? []]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -209,7 +209,7 @@
    "subject": "arrow#5",
    "context": "argument 0 of untouched.some(…)",
    "occurrence": 1,
-   "justification": "`untouched` is `dates.filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`untouched` is `dates.filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -219,7 +219,7 @@
    "subject": "arrow#72",
    "context": "argument 0 of all('.results-summary,[data-testid=\"results-summary\"],.results-count,.distance-sort').filter(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -229,7 +229,7 @@
    "subject": "arrow#73",
    "context": "argument 0 of all(\"span,div,p\").some(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -239,7 +239,7 @@
    "subject": "arrow#74",
    "context": "argument 0 of all(\"span,div,p\").filter(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -249,7 +249,7 @@
    "subject": "arrow#75",
    "context": "argument 0 of ranges.filter(…)",
    "occurrence": 1,
-   "justification": "`ranges` is `all(…).filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`ranges` is `all(…).filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -259,7 +259,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of ranges.some(…)",
    "occurrence": 1,
-   "justification": "`ranges` is `all(…).filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`ranges` is `all(…).filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -269,7 +269,7 @@
    "subject": "arrow#76",
    "context": "argument 0 of all('button[aria-label=\"Sort by options: Distance dropdown\"]').filter(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -279,7 +279,7 @@
    "subject": "arrow#77",
    "context": "argument 0 of registeredSummaries.some(…)",
    "occurrence": 1,
-   "justification": "`registeredSummaries` is `all(…).filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`registeredSummaries` is `all(…).filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -289,7 +289,7 @@
    "subject": "arrow#78",
    "context": "argument 0 of all('h1,h2,h3,h4,h5,h6,[role=\"heading\"]').filter(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -299,7 +299,7 @@
    "subject": "arrow#79",
    "context": "argument 0 of headings.filter(…)",
    "occurrence": 1,
-   "justification": "`headings` is `all(…).filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`headings` is `all(…).filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -309,7 +309,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of ancestors(el).slice(0, 16).find(…)",
    "occurrence": 1,
-   "justification": "`ancestors(el).slice(0, 16)` is an array, so `find` is the ISOLATED world's Array.prototype.find, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`ancestors(el).slice(0, 16)` is an array, so `find` is the ISOLATED world's Array.prototype.find, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -319,7 +319,7 @@
    "subject": "arrow#82",
    "context": "argument 0 of all(\"button\").filter(…)",
    "occurrence": 1,
-   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -329,7 +329,7 @@
    "subject": "arrow#90",
    "context": "argument 0 of declaredIds.some(…)",
    "occurrence": 1,
-   "justification": "`declaredIds` is `declarations.flatMap(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`declaredIds` is `declarations.flatMap(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -339,7 +339,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of elements.filter(…)",
    "occurrence": 1,
-   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -349,7 +349,7 @@
    "subject": "arrow#2",
    "context": "argument 0 of elements.some(…)",
    "occurrence": 1,
-   "justification": "`elements` is the local array of walked elements, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`elements` is the local array of walked elements, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -419,7 +419,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of rule.predicates.every(…)",
    "occurrence": 1,
-   "justification": "`rule.predicates` is the request rule's predicate-id array (structured-cloned), so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`rule.predicates` is the request rule's predicate-id array (structured-cloned), so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -429,7 +429,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of [...state.nodes.values()].filter(…)",
    "occurrence": 1,
-   "justification": "the receiver is a fresh array spread from the `state.nodes` Map, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "the receiver is a fresh array spread from the `state.nodes` Map, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -439,7 +439,7 @@
    "subject": "arrow#107",
    "context": "argument 0 of candidates.filter(…)",
    "occurrence": 1,
-   "justification": "`candidates` is `elements.filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`candidates` is `elements.filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -449,7 +449,7 @@
    "subject": "arrow#1",
    "context": "argument 0 of p.selectors.some(…)",
    "occurrence": 1,
-   "justification": "`p.selectors` is the request's selector array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`p.selectors` is the request's selector array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -459,7 +459,7 @@
    "subject": "arrow#109",
    "context": "argument 0 of elements.filter(…)",
    "occurrence": 1,
-   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -469,7 +469,7 @@
    "subject": "arrow#110",
    "context": "argument 0 of p.guards.some(…)",
    "occurrence": 1,
-   "justification": "`p.guards` is the request's guard array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`p.guards` is the request's guard array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
@@ -479,7 +479,7 @@
    "subject": "arrow#112",
    "context": "argument 0 of selected.map(…)",
    "occurrence": 1,
-   "justification": "`selected` is `candidates.filter(…)` or `[]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+   "justification": "`selected` is `candidates.filter(…)` or `[]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace; it only invokes the callback, and nothing reads the callback's name or source."
   },
   {
    "entry": "document",
