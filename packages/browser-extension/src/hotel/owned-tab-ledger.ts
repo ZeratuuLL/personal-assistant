@@ -42,13 +42,13 @@ const intentSchema = s.object({
     openerIntentId: s.nullable(s.id),
 });
 const anchorSchema = s.object({
-    resource: s.object({kind: s.literal('retained-resource'), id: s.id}), installationId: s.id,
+    resource: s.object({kind: s.literal('retained-resource'), id: s.id}), installationId: s.installationId,
     epoch: s.id, provider: s.literal('ihg'), purpose: s.literal('ihg-anchor'),
     state: s.enumeration(['retained', 'claimed', 'quarantined', 'close-unconfirmed']),
     continuityProven: s.boolean, previousLeaseEnded: s.boolean, owner: ownerSchema, intentId: s.id,
 });
 const stateSchema = s.bounded(s.object({
-    version: s.literal(1), installationId: s.id, epoch: s.id,
+    version: s.literal(1), installationId: s.installationId, epoch: s.id,
     operations: s.array(s.object({owner: ownerSchema, provider: providerSchema, stopped: s.boolean, ended: s.boolean, intents: s.array(intentSchema, bounds.handlesPerOperation)}), 256),
     anchor: s.nullable(anchorSchema),
 }), 2 * 1024 * 1024);
@@ -85,6 +85,10 @@ function validState(value: unknown): value is TabLedgerState {
 /** One instance per worker, constructed at top level. Only storage.session proves
  * continuity across a worker wake. onInstalled and event timing prove NOTHING.
  * Missing/mismatched session evidence quarantines all previous records forever.
+ * Ruling 6: persisted ledger/anchor state that is malformed (including a 32-hex
+ * installationId) or bound to another installation value is `epoch-unknown`; a
+ * missing/malformed/mismatched session marker only advances the epoch and
+ * quarantines. Neither path changes the installation value or adopts records.
  * The transport owns admission/leases; socket loss is not an orphan declaration. */
 export class HotelTabLedger {
     readonly ready: Promise<void>;
@@ -94,7 +98,8 @@ export class HotelTabLedger {
     private revision = 0;
     private epochValue: string | undefined;
     constructor(readonly api: HotelBrowserApi, readonly installationId: string) {
-        if (!s.id.check(installationId)) throw new TabLifecycleError('invalid-input');
+        // Ruling 6: the exact stored 64-hex hotelInstallationIdV1, supplied by composition.
+        if (!s.installationId.check(installationId)) throw new TabLifecycleError('invalid-input');
         const deadline = new LifecycleDeadline(Date.now() + bounds.cleanupDefaultMs);
         this.ready = this.enqueue(deadline, () => this.initialize(false, deadline));
         // Worker startup failure is exposed by every operation, never an unhandled rejection.
@@ -123,7 +128,7 @@ export class HotelTabLedger {
             const marker = (await deadline.call(() => storage.session.get(ownedTabSessionKey)))[ownedTabSessionKey];
             if (saved !== undefined && (!validState(saved) || saved.installationId !== this.installationId)) throw new TabLifecycleError('epoch-unknown');
             const old = saved as TabLedgerState | undefined;
-            const continuous = !forceNew && old && s.object({installationId: s.id, epoch: s.id}).check(marker) && marker.installationId === this.installationId && marker.epoch === old.epoch;
+            const continuous = !forceNew && old && s.object({installationId: s.installationId, epoch: s.id}).check(marker) && marker.installationId === this.installationId && marker.epoch === old.epoch;
             const next: TabLedgerState = old ? structuredClone(old) : {version: 1, installationId: this.installationId, epoch: lifecycleId(), operations: [], anchor: null};
             if (!continuous) {
                 next.epoch = lifecycleId();
