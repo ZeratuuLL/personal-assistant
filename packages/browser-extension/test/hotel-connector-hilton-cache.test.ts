@@ -86,8 +86,10 @@ test('R2 Hilton pricing cache reservation fails before dispatch and its value ca
 
 test('R2 Hilton pricing cache expiry never renews and other registered endpoints have no cache origin',async t=>{
  const f=fixture();try{
-  const document=await f.pin();f.context.deadline=Date.now()+600000;const start=Date.now();await read(f,document);
-  t.mock.method(Date,'now',()=>start+240001);await assert.rejects(read(f,document),(e:any)=>e.code==='unauthorized-endpoint');assert.equal(f.sent.length,1);assert.equal(f.getReads(),1);
+  // The cache origin is the executor's Date.now() when it creates the slot, not a
+  // value captured by the test. Freeze the clock so both are the same instant.
+  const document=await f.pin();const origin=Date.now();let now=origin;t.mock.method(Date,'now',()=>now);f.context.deadline=origin+600000;await read(f,document);
+  now=origin+240001;await assert.rejects(read(f,document),(e:any)=>e.code==='unauthorized-endpoint');assert.equal(f.sent.length,1);assert.equal(f.getReads(),1);
  }finally{t.mock.restoreAll();f.close();}
  for(const endpoint of ['hilton.guest','hilton.catalog'] as const){const f=fixture();try{
   f.win.eval("window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}");f.win.fetch=async()=>json({});
