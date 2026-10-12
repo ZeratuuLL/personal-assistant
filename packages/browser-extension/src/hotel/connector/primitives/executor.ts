@@ -1,16 +1,17 @@
 import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
     type Command, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
 import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, publicRootSources, hiltonOriginalOperationNames, hiltonPricingCache, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
-import {origins, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
+import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
 import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformMarriottStay, urlComparisonRecipes, urlNavigationRecipes, ihgRedirectMatches, type ObservedUrl, type UrlStay} from '../url-policy.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
-import {hotelDocumentPrimitive, type DocumentRequest} from './document-page.js';
-import {captureHotelRead, type CaptureRequest, type PricingCacheSelection} from './capture-page.js';
-import {hotelNetworkObservation} from './network-page.js';
+import type {hotelDocumentPrimitive, DocumentRequest} from './document-page.js';
+import type {captureHotelRead, CaptureRequest, PricingCacheSelection} from './capture-page.js';
+import type {hotelNetworkObservation} from './network-page.js';
+import {hotelPrimitiveInjections} from './generated/injections.mjs';
 import {LifecycleDeadline, TabLifecycleError} from '../../tab-lifecycle-deadline.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
@@ -25,6 +26,14 @@ interface PrivateUrl {document: string; value: ObservedUrl; source: string; sour
 interface PricingCacheSlot {href:string;scope:string;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
 interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
 interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt: number; key: string; bytes: number}
+/** Serialized page functions, per primitive and provider. The default is the
+ * build-time generated set (generate-hotel-primitives.mjs); each is passed to
+ * executeScript as-is, so it must be self-contained text. */
+export interface PrimitiveInjections {
+    readonly document: Readonly<Record<Provider, typeof hotelDocumentPrimitive>>;
+    readonly capture: Readonly<Record<Provider, typeof captureHotelRead>>;
+    readonly network: Readonly<Record<Provider, typeof hotelNetworkObservation>>;
+}
 
 /** N3 implementation of N1's executor interface. N10 composes this with N2 tab
  * methods and N5 credentials. No 0.3 dispatch, provider engine or installer changes.
@@ -37,7 +46,8 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private readonly queues = new Map<number, Promise<unknown>>();
     private readonly inflight = new Map<number, Set<Promise<unknown>>>();
     constructor(private readonly api: HotelBrowserApi, private readonly tabs: Pick<HotelTabLifecycle, 'resolve'> & Partial<Pick<HotelTabLifecycle, 'navigateRegistered'>>,
-        capabilities: readonly string[] = primitiveCapabilities) {
+        capabilities: readonly string[] = primitiveCapabilities, private readonly injections: PrimitiveInjections = hotelPrimitiveInjections) {
+        for (const kind of ['document', 'capture', 'network'] as const) for (const provider of providers) if (typeof injections[kind]?.[provider] !== 'function') throw new TypeError(`missing ${kind} injection`);
         this.capabilities = [...new Set(capabilities.filter(c => [...primitiveCapabilities, ...extendedCapabilities].includes(c) && (c !== methods['url.navigate'].capability || tabs.navigateRegistered)))];
     }
     private operation(context: ExecutionContext): OperationState {
@@ -131,7 +141,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private page(binding: DocumentBinding, context: ExecutionContext, options: Pick<DocumentRequest, 'operation' | 'params'> & Partial<DocumentRequest>) {
         const request: DocumentRequest = {owner: ownerKey(context.owner), document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline: context.deadline,
             maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes, ...options};
-        return this.inject(binding, context, 'ISOLATED', hotelDocumentPrimitive, [request]);
+        return this.inject(binding, context, 'ISOLATED', this.injections.document[binding.provider], [request]);
     }
     async execute(command: Command, context: ExecutionContext): Promise<unknown> {
         try {
@@ -360,7 +370,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     params:{href:entry.value.href,actionId:p.actionId,...(entry.node ? {node:entry.node} : {})},
                     ...(entry.node ? {authority:'marriott.rate-link' as const,rule:authorities['marriott.rate-link']} : {}),
                     maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};
-                const response = await this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:hotelDocumentPrimitive,args:[request]});
+                const response = await this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:this.injections.document[binding.provider],args:[request]});
                 if (response.length !== 1 || response[0]?.documentId !== binding.chromeDocument || !response[0].result?.ok) throw new PrimitiveError('effect-unknown');
             },new LifecycleDeadline(context.deadline,context.signal));
             action.result = {actionId:p.actionId,effect:'performed',document:binding.handle};
@@ -415,7 +425,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         }
         context.retainPrivateBytes(op.privateBytes + (request.fetch?.maxBytes ?? 65536) + 32768);
         try {
-            const response = await this.inject(binding, context, 'MAIN', captureHotelRead, [request], true);
+            const response = await this.inject(binding, context, 'MAIN', this.injections.capture[binding.provider], [request], true);
             if(pricingSlot){
                 const selection=response.pricingCache;
                 if(!selection||typeof selection.value!=='string'||!/^[A-Za-z0-9-]{1,128}$/.test(selection.value)||!['existing','ephemeral'].includes(selection.origin)||Object.keys(selection).sort().join(',')!=='origin,value'||pricingSlot.expiresAt<=Date.now())throw new PrimitiveError('unauthorized-endpoint');
@@ -463,7 +473,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             operation.privateBytes += observerBytes;
         }
         let reply;
-        try { reply = await this.inject(binding, context, 'MAIN', hotelNetworkObservation, [{action: command.method === 'network.observe' ? 'start' : command.method === 'network.stop' ? 'stop' : 'read', key, href: binding.href, expiresAt}], command.method === 'network.observe'); } catch (error) { context.retainPrivateBytes(operation.privateBytes); throw error; }
+        try { reply = await this.inject(binding, context, 'MAIN', this.injections.network[binding.provider], [{action: command.method === 'network.observe' ? 'start' : command.method === 'network.stop' ? 'stop' : 'read', key, href: binding.href, expiresAt}], command.method === 'network.observe'); } catch (error) { context.retainPrivateBytes(operation.privateBytes); throw error; }
         if (!reply.ok) { context.retainPrivateBytes(operation.privateBytes); throw new PrimitiveError(reply.code); }
         if (command.method === 'network.observe') return {observer: handle, expiresAt};
         if (command.method === 'network.stop') { this.observers.delete(handle.id); operation.privateBytes -= observer!.bytes; context.retainPrivateBytes(operation.privateBytes); return {acknowledged: true}; }
@@ -491,12 +501,12 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     // Observers self-expire. Failed stop must wait for expiry before
                     // cleanup can claim quiescence; a new worker cannot reclaim it.
                     if (Date.now() < observer.expiresAt) {
-                        const response = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: hotelNetworkObservation, args: [{action: 'stop', key: observer.key, href: binding.href, expiresAt: observer.expiresAt}]}), deadline);
+                        const response = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: this.injections.network[binding.provider], args: [{action: 'stop', key: observer.key, href: binding.href, expiresAt: observer.expiresAt}]}), deadline);
                         if (!response[0]?.result?.ok) return false;
                     }
                     this.observers.delete(id);
                 }
-                const released = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: hotelDocumentPrimitive, args: [{operation: 'release', owner: key, document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline, params: {}, maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes}]}), deadline);
+                const released = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.document[binding.provider], args: [{operation: 'release', owner: key, document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline, params: {}, maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes}]}), deadline);
                 if (released.length && !released[0]?.result?.ok) return false;
                 if (!state.unknown) this.documents.delete(binding.handle.id);
             }
