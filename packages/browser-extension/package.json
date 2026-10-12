@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "description": "Device-local background Chrome connection with fixed provider operations",
-  "scripts": {"build": "node build.mjs", "test": "node --import tsx --test test/*.test.ts"}
+  "scripts": {"build": "node build.mjs", "pretest": "node generate-hotel-primitives.mjs", "test": "node --import tsx --test test/*.test.ts"}
 }

@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"require('node:fs').copyFileSync('packages/browser-extension/src/hotel/compatibility.mjs','dist/packages/browser-extension/src/hotel/compatibility.mjs')\"",
+    "prebuild": "node packages/browser-extension/generate-hotel-primitives.mjs --dist",
+    "precheck": "node packages/browser-extension/generate-hotel-primitives.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
     "flight": "tsx packages/flight-harness/src/cli.ts",
+    "pretest": "node packages/browser-extension/generate-hotel-primitives.mjs",
     "test": "node --import tsx --test packages/flight-harness/test/*.test.ts packages/browser-extension/test/*.test.ts packages/credential-worker/test/*.test.ts packages/hotel-harness/test/*.test.ts",
     "build:credential-worker": "node packages/credential-worker/build.mjs",
     "setup": "node scripts/setup.mjs",
