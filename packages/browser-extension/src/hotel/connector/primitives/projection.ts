@@ -96,12 +96,12 @@ function amountsPublic(value: unknown, path: DataPath): boolean {
 
 // Exact clean() call sites in IHG search-page.ts at de7e97e: catalog 462–486;
 // offers 1033–1040,1088–1098,1154–1166,1241–1245,1287–1308. Correlation
-// codes/dates/currency and raw providerDescription retain their representation.
+// codes/dates/currency and plan name/longRateName/providerDescription retain
+// their representation: source line 1004 consumes all three raw before clean().
 const ihgCleanPaths: Readonly<Record<string, readonly string[]>> = {
     'ihg.catalog': ['profile.name','brandInfo.SPBrandName','brandInfo.brandName','address.street1','address.street2','address.street3','address.city','address.state.code','address.zip','address.country.name'].map(p=>'data.getHotels.hotelInfo.*.'+p),
     'ihg.offers': [
         'productDefinitions.*.inventoryTypeName','productDefinitions.*.description',
-        'ratePlanDefinitions.*.name','ratePlanDefinitions.*.additionalDescriptions.longRateName',
         'rateDetails.offers.*.policies.cancellationNoShow.description','rateDetails.offers.*.policies.cancellationNoShow.deadline.dateTime',
         'rateDetails.offers.*.rewardNights.pointsCash.nonRefundable','rateDetails.offers.*.rewardNights.pointsCash.options.*.consent',
         ...['name','formattedDescription','chargeFrequency','chargeUnit','computationType','values.*.value'].map(p=>'rateDetails.feeTaxDefinitions.*.'+p),

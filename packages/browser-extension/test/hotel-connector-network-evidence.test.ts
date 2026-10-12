@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {JSDOM} from 'jsdom';
+import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
 import {primitiveFixture,salt,actionId} from './fixtures/hotel-primitives.js';
 import {endpoints} from '../src/hotel/connector/security-registry.js';
@@ -58,13 +61,13 @@ test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlati
     // has CRLF fixtures. Other fields must remain raw or privacy-incomplete.
     const value=native.offersPayload(),hotel=value.hotels[0],offer=hotel.rateDetails.offers[0];
     hotel.productDefinitions[0].description='  Ｒoom\r\n description  ';
-    hotel.ratePlanDefinitions[0].name='  Flexible\r\n Rate  ';
+    hotel.ratePlanDefinitions[0].name='  Flexible  Rate  ';
     hotel.ratePlanDefinitions[0].providerDescription='  Raw package  ';
     offer.policies.cancellationNoShow.description=' Cancel\r\n before arrival ';
     const r=await project(value);
     const leaf=(suffix:string)=>r.public.find(c=>c.path.join('.').endsWith(suffix))?.value;
     assert.equal(leaf('productDefinitions.0.description'),'Room description');
-    assert.equal(leaf('ratePlanDefinitions.0.name'),'Flexible Rate');
+    assert.equal(leaf('ratePlanDefinitions.0.name'),'  Flexible  Rate  ');
     assert.equal(leaf('ratePlanDefinitions.0.providerDescription'),'  Raw package  ');
     assert.equal(leaf('policies.cancellationNoShow.description'),'Cancel before arrival');
     offer.productUses[0].period.start='2099-11-23\r\n';
@@ -72,6 +75,22 @@ test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlati
     const destination=await project([{clarifiedLocation:'  Miami  '}],'ihg.destinations');assert.equal(destination.public[0]?.value,'  Miami  ');
     const catalog=native.catalogPayload();catalog.data.getHotels.hotelInfo[0].profile.name='  Ｈoliday\r\n Inn  ';
     assert.equal((await project(catalog,'ihg.catalog')).public.find(c=>c.path.at(-1)==='name'&&c.path.includes('profile'))?.value,'Holiday Inn');
+});
+
+test('R2 IHG dual-use plan labels preserve raw whitespace and NFKC evidence for the local package filter',async()=>{
+    const source=serializeHotelPage(new URL('../src/hotel/providers/ihg/search-page.ts',import.meta.url),'ihgOffersPage');
+    const fixtures=fixtureDeclarations(new URL('./ihg-public-contract-page.test.ts',import.meta.url),['query','keyCanary','resolved','month','resultsHref','roomHref','property','page','response'],{JSDOM,vm,TextEncoder});
+    for(const field of ['name','longRateName'])for(const [raw,quotes] of [['No  breakfast',0],['No breakfast',1],['Ｎo breakfast',0]] as const) {
+        const value=native.offersPayload(),plan=value.hotels[0].ratePlanDefinitions[0];
+        if(field==='name')plan.name=raw;else plan.additionalDescriptions={longRateName:raw};
+        const f=fixtures.page('<main></main>',fixtures.resultsHref());
+        try {
+            Object.defineProperty(f.w,'fetch',{value:async()=>fixtures.response(200,value)});
+            const legacy=await f.fn(source)(f.w.location.href,f.w.location.href,fixtures.query,fixtures.resolved,fixtures.property);
+            assert.equal(legacy.hotel?.quotes.length??0,quotes,field+' '+raw);
+            const projected=await project(value);assert.equal(projected.public.find(c=>c.path.includes('ratePlanDefinitions')&&c.path.at(-1)===field)?.value,raw);
+        }finally{f.w.close();}
+    }
 });
 
 test('R2 IHG duplicate-definition comparison exhaustion cannot masquerade as complete evidence',async()=>{
