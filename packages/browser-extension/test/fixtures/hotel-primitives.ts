@@ -1,6 +1,7 @@
 import {JSDOM} from 'jsdom';
 import {webcrypto} from 'node:crypto';
 import {generate, staleFiles} from '../../generate-hotel-primitives.mjs';
+import {observeBundledInjections, injectionsFrom} from './hotel-bundled-primitives.js';
 import {HotelPrimitives, primitiveCapabilities} from '../../src/hotel/connector/primitives/executor.js';
 import {bounds, extendedCapabilities, type CapturedObservationPolicy, type Command, type Handle, type Method, type Params, type OperationOwner} from '../../src/hotel/connector/contract.js';
 import type {ExecutionContext} from '../../src/hotel/connector/transport/session.js';
@@ -13,6 +14,12 @@ import {opaqueHandle, PrimitiveError} from '../../src/hotel/connector/primitives
 // focused run must not silently exercise text generated from older sources.
 const stale = staleFiles(generate({verify: false}));
 if (stale.length) throw new Error(`generated hotel primitives are stale (${stale.join(', ')}); run: node packages/browser-extension/generate-hotel-primitives.mjs`);
+// Ruling 4: acceptance fixtures run the exact functions the production-option
+// executor bundle supplies to executeScript (observed through its own dispatch),
+// never separately serialized source or the generated-source functions.
+const bundled = await observeBundledInjections();
+export const bundledPrimitiveRecords = bundled.records;
+export const bundledPrimitiveInjections = injectionsFrom(bundled.records, bundled.mapping);
 export const salt = 'a'.repeat(64);
 export const searchURL = 'https://www.marriott.com/search/findHotels.mi?destinationAddress.destination=Miami&fromDate=2026-11-23&toDate=2026-11-25&numAdultsPerRoom=2&roomCount=1';
 export const searchForm = `<form id="hotel-search" action="/search/findHotels.mi"><label for="destination">Destination</label><input type="text" id="destination" name="destination" value="Miami"><input type="text" role="textbox" readonly aria-label="Dates" value="2026-11-23 to 2026-11-25"><input type="text" role="textbox" readonly aria-label="Rooms &amp; Guests" value="1 Room, 2 Adults"><button type="submit">Find Hotels</button></form>`;
@@ -62,7 +69,7 @@ export function attachPrimitiveFixture(dom:JSDOM,options:{provider?:Provider;ext
         const result = await implementation(...args);
         return [{documentId: chromeDocument, result: structuredClone(result) as T}];
     }}} as unknown as HotelBrowserApi;
-    const primitive = new HotelPrimitives(api, {...(options.navigate ? {navigateRegistered:options.navigate} : {}),resolve: async (o, handle) => { if (JSON.stringify(o) !== JSON.stringify(owner) || !tabIds.has(handle.id)) throw new PrimitiveError('ownership-mismatch'); return tabIds.get(handle.id)!; }}, options.extended ? [...primitiveCapabilities, ...extendedCapabilities] : primitiveCapabilities);
+    const primitive = new HotelPrimitives(api, {...(options.navigate ? {navigateRegistered:options.navigate} : {}),resolve: async (o, handle) => { if (JSON.stringify(o) !== JSON.stringify(owner) || !tabIds.has(handle.id)) throw new PrimitiveError('ownership-mismatch'); return tabIds.get(handle.id)!; }}, options.extended ? [...primitiveCapabilities, ...extendedCapabilities] : primitiveCapabilities, bundledPrimitiveInjections);
     const command = <M extends Method>(method: M, params: Params<M>, timeoutMs?: number): Command => ({protocol: 1, owner, requestId: opaqueHandle('node').id, method, params, deadline: context.deadline, ...(timeoutMs === undefined ? {} : {timeoutMs})});
     const execute = <M extends Method>(method: M, params: Params<M>, timeoutMs?: number) => primitive.execute(command(method, params, timeoutMs), context) as Promise<any>;
     return {dom, win, primitive, context, tab, api, command, execute, bindings, captures, scrolls, controller,
