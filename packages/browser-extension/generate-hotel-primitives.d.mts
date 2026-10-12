@@ -18,7 +18,7 @@ export declare const serializeOptions: Readonly<Record<string, unknown>>;
 export declare const manifest: Readonly<Record<'document' | 'capture' | 'network', KindSpec>>;
 export declare class GenerationError extends Error { readonly rule: string; }
 export declare function analyzeIdentifiers(texts: Record<string, string>): Record<string, {free: string[]; globals: string[]}>;
-export declare function generate(options?: {kinds?: Record<string, KindSpec>; verify?: boolean}): GenerationResult;
+export declare function generate(options?: {kinds?: Record<string, KindSpec>; verify?: boolean; overrides?: Record<string, string>}): GenerationResult;
 export declare function staleFiles(result: Pick<GenerationResult, 'files'>, directory?: string): string[];
 export declare function writeGenerated(result: Pick<GenerationResult, 'files'>, directory?: string): void;
 export declare function ensureGenerated(options?: {dist?: boolean}): GenerationResult;

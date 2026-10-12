@@ -79,7 +79,8 @@ function bundleText(build) {
 }
 function evaluate(text, names) {
     const context = vm.createContext({});
-    vm.runInContext(text, context);
+    // A module that cannot even load in an empty realm is not serializable.
+    try { vm.runInContext(text, context); } catch (error) { throw new GenerationError('module evaluation', String(error?.message ?? error).slice(0, 200)); }
     return Object.fromEntries(names.map(name => {
         const value = vm.runInContext(`typeof kernel[${JSON.stringify(name)}] === 'function' ? kernel[${JSON.stringify(name)}].toString() : undefined`, context);
         if (typeof value !== 'string') throw new GenerationError('missing export', name);
@@ -88,24 +89,29 @@ function evaluate(text, names) {
 }
 
 /** Serialize one module export exactly as `test/fixtures/hotel-page.ts` does. */
-function serializePart(part, inputs) {
-    const build = typeof part.source === 'string'
-        ? {entryPoints: [path.resolve(packageDirectory, part.source)]}
-        : {stdin: {contents: part.source.contents, loader: 'ts', resolveDir: part.source.resolveDir, sourcefile: 'seeded.ts'}};
-    if (typeof part.source !== 'string') inputs.push(['<stdin>', sha256(part.source.contents)]);
+/** `overrides` (tests only) replaces an entry module's contents under its own
+ * path label, as if the file on disk had been edited. */
+function serializePart(part, {inputs, overrides}) {
+    const label = typeof part.source === 'string' ? part.source : undefined;
+    const contents = label !== undefined && Object.hasOwn(overrides, label) ? overrides[label] : typeof part.source === 'string' ? undefined : part.source.contents;
+    const sourcefile = label === undefined ? 'seeded.ts' : path.basename(label);
+    const build = contents === undefined
+        ? {entryPoints: [path.resolve(packageDirectory, label)]}
+        : {stdin: {contents, loader: 'ts', resolveDir: label === undefined ? part.source.resolveDir : path.dirname(path.resolve(packageDirectory, label)), sourcefile}};
+    if (contents !== undefined) inputs.push([label ?? '<stdin>', sha256(contents)]);
     const {text, inputs: files} = bundleText(build);
-    for (const file of files) if (file !== '<stdin>') inputs.push([path.relative(packageDirectory, path.resolve(file)).split(path.sep).join('/'), sha256(fs.readFileSync(path.resolve(file)))]);
+    for (const file of files) if (contents === undefined || !(file === '<stdin>' || file.endsWith(sourcefile))) inputs.push([path.relative(packageDirectory, path.resolve(file)).split(path.sep).join('/'), sha256(fs.readFileSync(path.resolve(file)))]);
     return evaluate(text, [part.export])[part.export];
 }
 
-function draftEntry(name, spec, inputs) {
+function draftEntry(name, spec, context) {
     if (!identifier.test(name)) throw new GenerationError('entry name', name);
     if ('core' in spec) {
         for (const key of ['params', 'args']) if (typeof spec[key] !== 'string') throw new GenerationError('composed entry', `${name} needs ${key}`);
-        const core = serializePart(spec.core, inputs), provider = serializePart(spec.provider, inputs);
+        const core = serializePart(spec.core, context), provider = serializePart(spec.provider, context);
         return `function ${name}(${spec.params}) {\nconst core = (${core});\nconst provider = (${provider});\nreturn core(${spec.args}, provider, ${name});\n}`;
     }
-    return serializePart(spec, inputs);
+    return serializePart(spec, context);
 }
 
 /** Print every draft once through esbuild in IIFE position, the position the
@@ -174,14 +180,14 @@ function verifyEntries(kinds, entries) {
  * Produce the generated files in memory. `verify` runs the TypeScript
  * identifier checks (skipped only for in-memory staleness comparisons).
  */
-export function generate({kinds = manifest, verify = true} = {}) {
+export function generate({kinds = manifest, verify = true, overrides = {}} = {}) {
     const inputs = [['generate-hotel-primitives.mjs', sha256(fs.readFileSync(generatorFile))], ['esbuild', esbuildVersion]];
     const drafts = {}, owners = {};
     for (const [kindName, kind] of Object.entries(kinds)) {
         if (JSON.stringify(Object.keys(kind.providers).sort()) !== JSON.stringify([...providers])) throw new GenerationError('provider map', kindName);
         for (const [name, spec] of Object.entries(kind.entries)) {
             if (Object.hasOwn(drafts, name)) throw new GenerationError('duplicate entry name', name);
-            drafts[name] = draftEntry(name, spec, inputs); owners[name] = kindName;
+            drafts[name] = draftEntry(name, spec, {inputs, overrides}); owners[name] = kindName;
         }
         for (const [provider, name] of Object.entries(kind.providers)) if (!Object.hasOwn(kind.entries, name)) throw new GenerationError('provider entry', `${kindName}.${provider} -> ${name}`);
     }
