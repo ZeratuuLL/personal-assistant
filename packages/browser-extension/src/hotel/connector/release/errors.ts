@@ -1,6 +1,9 @@
-/** Fixed installer result codes. Errors carry no absolute paths, bytes or secrets; the
- * foreign-entry refusal includes only the offending directory-entry name for recovery. */
+/** Fixed installer result codes. Errors carry no bytes or secrets. Recovery refusals name
+ * only the exact lock path or offending directory-entry name that an operator must inspect. */
 import {BridgeError} from '../../../errors.js';
+function safeEntry(value: string): string {
+    return JSON.stringify(value).replace(/[\p{Cc}\p{Cf}]/gu, character => '\\u' + character.codePointAt(0)!.toString(16).padStart(4, '0'));
+}
 
 export const releaseErrorCodes = [
     'invalid-input', 'setup-required', 'installation-present', 'state-invalid', 'transition-invalid',
@@ -10,9 +13,9 @@ export type ReleaseErrorCode = typeof releaseErrorCodes[number];
 export class ReleaseError extends Error {
     constructor(readonly code: ReleaseErrorCode, entry?: string) {
         super(code === 'install-lock-stale'
-            ? 'install-lock-stale: An operator must confirm that no 0.3 command is running, then remove .extension-install-lock manually.'
+            ? 'install-lock-stale: An operator must confirm that no 0.3 command is running, then remove the exact install-lock entry ' + safeEntry(entry ?? '') + ' manually.'
             : code === 'extension-foreign-entry'
-                ? 'extension-foreign-entry: Remove unsupported extension entry ' + JSON.stringify(entry ?? '') + ' manually before retrying.'
+                ? 'extension-foreign-entry: Remove unsupported extension entry ' + safeEntry(entry ?? '') + ' manually before retrying.'
             : code);
     }
 }

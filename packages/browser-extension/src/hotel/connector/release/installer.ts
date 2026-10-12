@@ -24,9 +24,11 @@
  *
  * Ambiguous legacy install-lock recovery is deliberately manual. On
  * `install-lock-stale`, an operator must first confirm that no 0.3 command is running,
- * then remove `<root>/.extension-install-lock` manually. No 1.0 software path removes an
- * ownerless, empty-owner or corrupt-owner legacy lock because old writers cannot be
- * coordinated with safely.
+ * then remove the exact canonical or `.moved-*` entry named by the error. No 1.0 software
+ * path removes an ownerless, empty-owner or corrupt-owner legacy lock because old writers
+ * cannot be coordinated with safely. A racing 0.3 writer does not take the OS lock, so
+ * 1.0 may unlink its in-flight extension atomic-write temp; that 0.3 writer then fails
+ * loudly before rename, while the installed bytes remain unchanged.
  *
  * Integrity within a transaction: the marker persists the exact release inventory, the
  * configuration inventory and the publication identity (installation ID, generation,
@@ -47,7 +49,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
-import {atomicExtensionWrite, extensionId, inspectInstallLock, isAmbiguousInstallLockError, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
+import {ambiguousInstallLockEntry, atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
 import {BridgeError} from '../../../errors.js';
 import type {ConnectorHello, Discovery} from '../transport/wire.js';
 import {ReleaseError, releaseError} from './errors.js';
@@ -90,7 +92,7 @@ const extensionWriteTemp = /^\.[a-z0-9][a-z0-9._-]{0,63}\.install-[a-f0-9]{16}$/
 const reservedNames = new Set(['config.js', 'manifest.json']);
 const legacySwapName = /^\.extension-(?:staging|backup)-/;
 const recordTemp = /^\.hotels-connector-first-install\.[a-f0-9]{16}$/;
-const lockNames = /^\.extension-install-lock(?:\.[a-f0-9]{16})?$/;
+const lockNames = /^\.extension-install-lock(?:\.(?:(?:new|moved)-)?[a-f0-9]{16})?$/;
 const releasePattern = /^\d+(?:\.\d+){0,3}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 /** Collision key for already ASCII-validated names. Only ASCII A-Z are lowered; Unicode
@@ -165,24 +167,29 @@ function refuseLegacySwapNames(root: string): void {
  * the OS lock; its returned cleanup runs only after a legacy lock is known not to be live
  * or ambiguous, and before the canonical lock is published or any installer work begins. */
 function preflightExtensionNames(root: string): void | (() => void) {
-    const extension = path.join(root, extensionName), stat = fs.lstatSync(extension, {throwIfNoEntry: false});
-    if (!stat) return;
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ReleaseError('state-invalid');
-    const temps: Array<{name: string; dev: number; ino: number}> = [];
-    for (const name of fs.readdirSync(extension)) {
-        if (fileName.test(name)) continue;
-        const file = path.join(extension, name), entry = fs.lstatSync(file);
-        if (!extensionWriteTemp.test(name) || !entry.isFile() || entry.isSymbolicLink()) throw new ReleaseError('extension-foreign-entry', name);
-        temps.push({name, dev: entry.dev, ino: entry.ino});
-    }
+    let extension: string, temps: Array<{name: string; dev: number; ino: number}>;
+    try {
+        extension = path.join(root, extensionName);
+        const stat = fs.lstatSync(extension, {throwIfNoEntry: false});
+        if (!stat) return;
+        if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ReleaseError('state-invalid');
+        temps = [];
+        for (const name of fs.readdirSync(extension)) {
+            if (fileName.test(name)) continue;
+            const file = path.join(extension, name), entry = fs.lstatSync(file);
+            if (!extensionWriteTemp.test(name) || !entry.isFile() || entry.isSymbolicLink()) throw new ReleaseError('extension-foreign-entry', name);
+            temps.push({name, dev: entry.dev, ino: entry.ino});
+        }
+    } catch (error) { if (error instanceof ReleaseError) throw error; throw new ReleaseError('state-invalid'); }
     if (!temps.length) return;
     return () => {
-        for (const temp of temps) {
-            const file = path.join(extension, temp.name), entry = fs.lstatSync(file, {throwIfNoEntry: false});
-            if (!entry) continue;
-            if (!entry.isFile() || entry.isSymbolicLink() || entry.dev !== temp.dev || entry.ino !== temp.ino) throw new ReleaseError('extension-foreign-entry', temp.name);
-            fs.unlinkSync(file);
-        }
+        try { for (const temp of temps) {
+                const file = path.join(extension, temp.name), entry = fs.lstatSync(file, {throwIfNoEntry: false});
+                if (!entry) continue;
+                if (!entry.isFile() || entry.isSymbolicLink() || entry.dev !== temp.dev || entry.ino !== temp.ino) throw new ReleaseError('extension-foreign-entry', temp.name);
+                fs.unlinkSync(file);
+            }
+        } catch (error) { if (error instanceof ReleaseError) throw error; throw new ReleaseError('state-invalid'); }
     };
 }
 function sameFile(file: string, contents: string): boolean {
@@ -208,14 +215,12 @@ function verifyInstalled(extension: string, release: Inventory, configuration: I
 
 /** Ambiguous legacy lock state surfaces as its own fixed, actionable code. */
 function lockAware(root: string, error: unknown): ReleaseError {
-    if (isAmbiguousInstallLockError(error)) return new ReleaseError('install-lock-stale');
+    const staleEntry = ambiguousInstallLockEntry(error);
+    if (staleEntry !== undefined) return new ReleaseError('install-lock-stale', staleEntry);
     if (error instanceof BridgeError && error.code === 'BRIDGE_STATE_INVALID') {
-        try { if (inspectInstallLock(root).kind === 'ambiguous') return new ReleaseError('install-lock-stale'); } catch { /* fall through */ }
+        try { if (inspectInstallLock(root).kind === 'ambiguous') return new ReleaseError('install-lock-stale', path.join(root, '.extension-install-lock')); } catch { /* fall through */ }
     }
     return releaseError(error);
-}
-function isSimulatedCrash(error: unknown): boolean {
-    return !!error && typeof error === 'object' && (error as {crash?: unknown}).crash === true;
 }
 /** A candidate v2 identity, generated exactly as the shared installer does. */
 async function candidateIdentity(): Promise<Connection> {
@@ -294,7 +299,7 @@ export class ConnectorInstaller {
                     return new ConnectorInstaller(options, marker);
                 }, () => preflightExtensionNames(root));
             });
-        } catch (error) { if (isSimulatedCrash(error)) throw error; throw lockAware(options.root, error); }
+        } catch (error) { throw lockAware(options.root, error); }
     }
 
     /** Upgrade preconditions: an intact v2 record, an extension directory in a permitted
@@ -406,7 +411,7 @@ export class ConnectorInstaller {
                     return work(this.validate(), this.boundary);
                 }, () => preflightExtensionNames(this.options.root));
             });
-        } catch (error) { if (isSimulatedCrash(error)) throw error; throw lockAware(this.options.root, error); }
+        } catch (error) { throw lockAware(this.options.root, error); }
     }
 
     /** Make the extension writable and write the release in place: changed files first,

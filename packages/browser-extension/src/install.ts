@@ -202,19 +202,22 @@ function recoverExtensionSwap(root:string,relative:string):void {
 //   reports ESRCH; a live owner is busy;
 // - ambiguous legacy state (an ownerless directory, an empty or corrupt owner file) is never
 //   reclaimed by software and fails closed. An operator must confirm that no 0.3 command is
-//   running and then remove `.extension-install-lock` manually. No time grace or open-file
+//   running and then remove the exact entry named by the error. No time grace or open-file
 //   snapshot can make automatic removal safe against an old writer.
 // Older 0.3 helpers do not take the OS lock; their own pre-existing reclaim race remains
 // theirs, and participating-checkout guards (N9a-6) stop them before cutover.
-const installLockName='.extension-install-lock',installLockTemp=/^\.extension-install-lock\.[a-f0-9]{16}$/;
+const installLockName='.extension-install-lock';
+const installLockPublicationTemp=/^\.extension-install-lock\.new-[a-f0-9]{16}$/;
+const installLockMovedTemp=/^\.extension-install-lock\.moved-[a-f0-9]{16}$/;
+// Compatibility with pre-release 1.0 builds that did not distinguish their temp roles.
+const installLockUndifferentiatedTemp=/^\.extension-install-lock\.[a-f0-9]{16}$/;
 export type InstallLockState={kind:'absent'}|{kind:'held';pid:string}|{kind:'dead';pid:string}|{kind:'ambiguous'};
-const ambiguousInstallLockMessage='The install lock has no trustworthy owner. An operator must confirm that no 0.3 command is running, then remove .extension-install-lock manually.';
+function safePath(value:string):string{return JSON.stringify(value).replace(/[\p{Cc}\p{Cf}]/gu,character=>'\\u'+character.codePointAt(0)!.toString(16).padStart(4,'0'));}
 class AmbiguousInstallLockError extends BridgeError{
-  constructor(){super('BRIDGE_STATE_INVALID');this.message=ambiguousInstallLockMessage;}
+  constructor(readonly entry:string){super('BRIDGE_STATE_INVALID');this.message='The install lock entry '+safePath(entry)+' has no trustworthy owner. An operator must confirm that no 0.3 command is running, then remove that exact entry manually.';}
 }
-/** Allows the deliberate installer to preserve the actionable stale-lock result even
- * when the ambiguous state is a moved-aside legacy lock rather than the canonical path. */
-export function isAmbiguousInstallLockError(error:unknown):boolean{return error instanceof AmbiguousInstallLockError;}
+/** Allows the deliberate installer to preserve the actionable stale-lock path. */
+export function ambiguousInstallLockEntry(error:unknown):string|undefined{return error instanceof AmbiguousInstallLockError?error.entry:undefined;}
 function readLockOwner(dir:string):{kind:'pid';value:string}|{kind:'ambiguous'}{
   directory(dir);
   const file=path.join(dir,'owner');
@@ -289,33 +292,37 @@ async function withOsInstallLock<T>(root:string,work:()=>Promise<T>):Promise<T>{
     await finished;clearTimeout(timer);
   }
 }
-function inspectLockTemps(root:string):Array<{dir:string;owner:string}>{
-  // A temp can be either our interrupted publication or a canonical legacy lock moved
-  // aside during a collision. Classify every temp before any cleanup mutation so a live
-  // or ambiguous old writer makes the entire acquisition read-only.
+function removePublicationTemps(root:string):void{
+  // Only 1.0 creates `.new-*`, and only while holding this OS lock. Any one found here is
+  // our own crash leftover, including a crash before or during the owner write.
+  for(const name of fs.readdirSync(root))if(installLockPublicationTemp.test(name))fs.rmSync(path.join(root,name),{recursive:true,force:true});
+}
+function inspectMovedLocks(root:string):Array<{dir:string;owner:string}>{
+  // A moved entry can contain a canonical legacy lock displaced during a collision.
+  // Classify every one before further cleanup so a live or ambiguous old writer refuses.
   const removable:Array<{dir:string;owner:string}>=[];
-  for(const name of fs.readdirSync(root))if(installLockTemp.test(name)){
+  for(const name of fs.readdirSync(root))if(installLockMovedTemp.test(name)||installLockUndifferentiatedTemp.test(name)){
     const dir=path.join(root,name);
     try{
       const stat=fs.lstatSync(dir),entries=fs.readdirSync(dir);
-      if(!stat.isDirectory()||stat.isSymbolicLink()||entries.length!==1||entries[0]!=='owner')throw new AmbiguousInstallLockError();
+      if(!stat.isDirectory()||stat.isSymbolicLink()||entries.length!==1||entries[0]!=='owner')throw new AmbiguousInstallLockError(dir);
       const owner=readLockOwner(dir);
-      if(owner.kind!=='pid'||ownerAlive(owner.value))throw new AmbiguousInstallLockError();
+      if(owner.kind!=='pid'||ownerAlive(owner.value))throw new AmbiguousInstallLockError(dir);
       removable.push({dir,owner:owner.value});
-    }catch(error){if(error instanceof AmbiguousInstallLockError)throw error;throw new AmbiguousInstallLockError();}
+    }catch(error){if(error instanceof AmbiguousInstallLockError)throw error;throw new AmbiguousInstallLockError(dir);}
   }
   return removable;
 }
-function removeLockTemps(temps:ReadonlyArray<{dir:string;owner:string}>):void{
+function removeMovedLocks(temps:ReadonlyArray<{dir:string;owner:string}>):void{
   for(const temp of temps)try{
     const entries=fs.readdirSync(temp.dir),confirmed=readLockOwner(temp.dir);
-    if(entries.length!==1||entries[0]!=='owner'||confirmed.kind!=='pid'||confirmed.value!==temp.owner||ownerAlive(confirmed.value))throw new AmbiguousInstallLockError();
+    if(entries.length!==1||entries[0]!=='owner'||confirmed.kind!=='pid'||confirmed.value!==temp.owner||ownerAlive(confirmed.value))throw new AmbiguousInstallLockError(temp.dir);
     fs.rmSync(temp.dir,{recursive:true});
-  }catch(error){if(error instanceof AmbiguousInstallLockError)throw error;throw new AmbiguousInstallLockError();}
+  }catch(error){if(error instanceof AmbiguousInstallLockError)throw error;throw new AmbiguousInstallLockError(temp.dir);}
 }
 /** Move the canonical lock aside, delete it only if its owner is still `pid`, else restore it. */
 function removeOwnedLock(root:string,pid:string):boolean{
-  const lock=path.join(root,installLockName),tomb=path.join(root,installLockName+'.'+randomBytes(8).toString('hex'));
+  const lock=path.join(root,installLockName),tomb=path.join(root,installLockName+'.moved-'+randomBytes(8).toString('hex'));
   try{fs.renameSync(lock,tomb);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
   let owner:ReturnType<typeof readLockOwner>|undefined;
   try{owner=readLockOwner(tomb);}catch{owner=undefined;}
@@ -324,7 +331,7 @@ function removeOwnedLock(root:string,pid:string):boolean{
   return false;
 }
 function publishLock(root:string):boolean{
-  const lock=path.join(root,installLockName),temp=path.join(root,installLockName+'.'+randomBytes(8).toString('hex'));
+  const lock=path.join(root,installLockName),temp=path.join(root,installLockName+'.new-'+randomBytes(8).toString('hex'));
   fs.mkdirSync(temp,{mode:0o700});
   try{
     fs.chmodSync(temp,0o700);
@@ -352,28 +359,29 @@ async function queueInstallLock<T>(root:string,operation:()=>T,preflight?:()=>vo
 async function lockedOperation<T>(root:string,operation:()=>T,preflight?:()=>void|(()=>void)):Promise<T>{
   return withOsInstallLock(root,async()=>{
     const mine=String(process.pid);
-    // The caller owns preflight validation and its public error vocabulary. Run it under
-    // the OS lock, but do not translate its deliberately actionable refusal.
+    // Each caller translates its preflight filesystem failures into its own fixed error
+    // set; deliberate validation refusals therefore pass through unchanged.
     const prepare=preflight?.();
     let initial:InstallLockState;
-    let lockTemps:ReturnType<typeof inspectLockTemps>;
+    let movedLocks:ReturnType<typeof inspectMovedLocks>;
     try{
+      removePublicationTemps(root);
       initial=inspectInstallLock(root);
       if(initial.kind==='held')throw new BridgeError('PROFILE_BUSY');
-      if(initial.kind==='ambiguous')throw new AmbiguousInstallLockError();
-      lockTemps=inspectLockTemps(root);
+      if(initial.kind==='ambiguous')throw new AmbiguousInstallLockError(path.join(root,installLockName));
+      movedLocks=inspectMovedLocks(root);
     }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
     prepare?.();
     try{
-      removeLockTemps(lockTemps);
+      removeMovedLocks(movedLocks);
       if(initial.kind==='dead'&&!removeOwnedLock(root,initial.pid)){
         const changed=inspectInstallLock(root);
-        if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError();
+        if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError(path.join(root,installLockName));
         throw new BridgeError('PROFILE_BUSY');
       }
       if(!publishLock(root)){
         const changed=inspectInstallLock(root);
-        if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError();
+        if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError(path.join(root,installLockName));
         throw new BridgeError(changed.kind==='held'?'PROFILE_BUSY':'BRIDGE_STATE_INVALID');
       }
     }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
@@ -458,7 +466,8 @@ export async function install(root: string, source?: string, profile?: string, b
     // A present 1.0 transition marker, valid or malformed and in any phase, owns the
     // creation/publication decision. Refuse before the canonical mkdir lock or any other
     // filesystem mutation; the deliberate installer may then resume the transaction.
-    if(fs.lstatSync(marker,{throwIfNoEntry:false}))throw new BridgeError('BRIDGE_STATE_INVALID');
+    try{if(fs.lstatSync(marker,{throwIfNoEntry:false}))throw new BridgeError('BRIDGE_STATE_INVALID');}
+    catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
   });
   const {state,changed}=updated;
   const extension=extensionDirectory(root,state.extensionDirectory);

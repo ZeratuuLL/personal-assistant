@@ -16,6 +16,7 @@ import {connectorProtocol} from '../src/hotel/connector/contract.js';
 import {sessionCapabilities} from '../src/hotel/connector/transport/session.js';
 import type {Discovery} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorInstaller, releaseContents, type BrowserTransportConfiguration, type DiscoveryPublication, type InstallerOptions, type ProfileLock, type ReleaseArtifact} from '../src/hotel/connector/release/installer.js';
+import {ReleaseError} from '../src/hotel/connector/release/errors.js';
 import {selectOrdinaryPorts} from '../src/hotel/connector/release/sidecar.js';
 import {readTransition, transitionMarkerName, type InstallMode} from '../src/hotel/connector/release/transition.js';
 import {nativeConnectionCheck} from '../src/hotel/connector/release/native.js';
@@ -288,7 +289,7 @@ async function interruptionMatrix(t: test.TestContext, label: string, mode: Inst
         const recordBefore = mode === 'upgrade' ? sha256(path.join(f.bridge, 'connection.json')) : undefined;
         const before = preserved(f, mode === 'first-install'), state = recordingLock();
         let calls = 0;
-        const crash = (name: string) => { if (calls++ === k) throw Object.assign(new Error('synthetic crash at ' + name), {crash: true}); };
+        const crash = (name: string) => { if (calls++ === k) { const error = new ReleaseError('busy'); error.message = 'synthetic crash at ' + name; throw error; } };
         const where = label + ' @' + k + ' ' + names[k];
         let publish: DiscoveryPublication | undefined;
         try {
@@ -742,6 +743,16 @@ test('round 3: U+017F and fullwidth existing entries are refused before mutation
         await assert.rejects(installer.writeRelease(withScript), {code: 'extension-foreign-entry'});
         assert.deepEqual(snapshot(f.root), before);
     }
+    // Directionality and control characters are rendered as escapes, never as terminal
+    // controls that could disguise the offending entry named by the guidance.
+    {
+        const f = tree(t, await legacyTemplate()), installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        const name = 'report\u202Egpj.js'; fs.writeFileSync(path.join(f.extension, name), '// unsupported\n', {mode: 0o600});
+        const before = snapshot(f.root);
+        await assert.rejects(installer.writeRelease(release), error => (error as {code?: string}).code === 'extension-foreign-entry' &&
+            !String((error as Error).message).includes('\u202E') && String((error as Error).message).includes('\\u202e'));
+        assert.deepEqual(snapshot(f.root), before);
+    }
     // A fullwidth name is refused at each later mutation phase as well.
     for (const phase of ['release-written', 'discovery-published', 'protected'] as const) {
         const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge);
@@ -833,19 +844,19 @@ test('round 3: ambiguous legacy install-lock state is never deleted by software 
         () => installer.writeRelease(release),
         () => ConnectorInstaller.begin(options(f, 'upgrade', lock), release),
     ]) await assert.rejects(attempt(), error => (error as {code?: string}).code === 'install-lock-stale' &&
-        /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+        /confirm that no 0\.3 command is running/i.test(String((error as Error).message)) && String((error as Error).message).includes(stale));
     assert.equal(fs.statSync(stale).ino, inode);
     assert.deepEqual(snapshot(f.root), before, 'no refusal path deletes or changes the ambiguous lock');
     assert.equal('recoverInstallLock' in ConnectorInstaller, false, 'there is no software recovery API');
     fs.rmSync(stale, {recursive: true}); // Simulated operator action after checking old commands.
     for (const owner of ['', String(process.pid)]) {
-        const moved = path.join(f.bridge, '.extension-install-lock.0123456789abcdef');
+        const moved = path.join(f.bridge, '.extension-install-lock.moved-0123456789abcdef');
         const extensionTemp = path.join(f.extension, '.worker.js.install-0123456789abcdef');
         fs.mkdirSync(moved, {mode: 0o700}); fs.writeFileSync(path.join(moved, 'owner'), owner, {mode: 0o600});
         fs.writeFileSync(extensionTemp, 'keep', {mode: 0o600});
         const movedBefore = snapshot(f.root), movedInode = fs.statSync(moved).ino;
         await assert.rejects(installer.writeRelease(release), error => (error as {code?: string}).code === 'install-lock-stale' &&
-            /confirm that no 0\.3 command is running/i.test(String((error as Error).message)));
+            /confirm that no 0\.3 command is running/i.test(String((error as Error).message)) && String((error as Error).message).includes(moved));
         assert.equal(fs.statSync(moved).ino, movedInode); assert.deepEqual(snapshot(f.root), movedBefore);
         fs.rmSync(moved, {recursive: true}); fs.rmSync(extensionTemp); // Simulated operator action.
     }

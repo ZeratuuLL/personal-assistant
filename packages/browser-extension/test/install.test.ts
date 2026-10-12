@@ -1,6 +1,6 @@
 // HOME is replaced before any module derives a path from it (rule 11).
 import './fixtures/legacy-install/isolated-home.js';
-import test, {afterEach} from 'node:test';
+import test, {afterEach, mock} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -305,18 +305,47 @@ test('install lock: a process that exits after writing its owner but before publ
   assert.deepEqual(lockTemps(f.stateRoot),[]);assert.equal(fs.existsSync(f.lock),false);
  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
+test('install lock: real SIGKILL before and during publication owner write leaves recoverable .new temps',async()=>{
+ const f=await stateRootFixture();try{
+  const scripts=[
+   `import fs from 'node:fs';import path from 'node:path';const original=fs.mkdirSync.bind(fs);
+    fs.mkdirSync=(file,options)=>{const result=original(file,options);if(/^\\.extension-install-lock\\.new-[a-f0-9]{16}$/.test(path.basename(String(file))))process.kill(process.pid,'SIGKILL');return result;};`,
+   `import fs from 'node:fs';import path from 'node:path';const original=fs.writeFileSync.bind(fs);
+    fs.writeFileSync=(file,data,options)=>{if(path.basename(String(file))==='owner'&&/^\\.extension-install-lock\\.new-[a-f0-9]{16}$/.test(path.basename(path.dirname(String(file))))){const fd=fs.openSync(file,'wx',0o600);fs.writeSync(fd,String(data).slice(0,1));process.kill(process.pid,'SIGKILL');}return original(file,data,options);};`,
+  ];
+  for(const script of scripts){
+   const result=child(`${script}const m=await import(${JSON.stringify(installModule)});await m.withInstallLock(process.argv[1],()=>{});`,f.stateRoot);
+   assert.equal(result.signal,'SIGKILL',result.stderr);
+   const publications=fs.readdirSync(f.stateRoot).filter(name=>/^\.extension-install-lock\.new-[a-f0-9]{16}$/.test(name));
+   assert.equal(publications.length,1);assert.equal(fs.existsSync(f.lock),false);
+   let recovered=false;
+   for(let attempt=0;attempt<20&&!recovered;attempt++)try{assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);recovered=true;}
+   catch(error){if((error as {code?:string}).code!=='PROFILE_BUSY')throw error;await sleep(250);}
+   assert.ok(recovered);assert.deepEqual(lockTemps(f.stateRoot),[]);assert.equal(fs.existsSync(f.lock),false);
+  }
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
 test('install lock: ambiguous or live moved-aside locks are never recursively deleted',async()=>{
  const f=await stateRootFixture();try{
-  const temp=path.join(f.stateRoot,'.extension-install-lock.0123456789abcdef');
+  const temp=path.join(f.stateRoot,'.extension-install-lock.moved-0123456789abcdef');
   for(const owner of ['',String(process.pid)]){
    fs.mkdirSync(temp,{mode:0o700});fs.writeFileSync(path.join(temp,'owner'),owner,{mode:0o600});
    const inode=fs.statSync(temp).ino;
    await assert.rejects(withInstallLock(f.stateRoot,()=>assert.fail('moved lock must not be entered')),error=>(error as {code?:string;message?:string}).code==='BRIDGE_STATE_INVALID'&&
-    /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+    /confirm that no 0\.3 command is running/i.test(String((error as Error).message))&&String((error as Error).message).includes(temp));
    assert.equal(fs.statSync(temp).ino,inode);assert.equal(fs.readFileSync(path.join(temp,'owner'),'utf8'),owner);
    assert.equal(fs.existsSync(f.lock),false,'refusal creates no canonical lock');
    fs.rmSync(temp,{recursive:true});
   }
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
+test('install lock: raw preflight filesystem errors are translated to the fixed bridge error set',async()=>{
+ const f=await stateRootFixture();try{
+  const marker=path.join(f.stateRoot,'hotels-connector-transition.json'),before=fs.readdirSync(f.stateRoot).sort(),original=fs.lstatSync;
+  const spy=mock.method(fs,'lstatSync',((file:fs.PathLike,...args:unknown[])=>{if(String(file)===marker)throw Object.assign(new Error('synthetic fs failure'),{code:'EIO'});return (original as (...values:unknown[])=>unknown)(file,...args);}) as typeof fs.lstatSync);
+  try{await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'BRIDGE_STATE_INVALID'});}
+  finally{spy.mock.restore();}
+  assert.deepEqual(fs.readdirSync(f.stateRoot).sort(),before);assert.equal(fs.existsSync(f.lock),false);
  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
 test('install lock: a real SIGKILL while holding the locks releases the OS lock; the dead numeric owner is then reclaimed',async()=>{
