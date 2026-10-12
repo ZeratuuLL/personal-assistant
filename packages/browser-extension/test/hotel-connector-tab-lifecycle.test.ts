@@ -351,7 +351,13 @@ test('N2 expired and queued-out close latch creation stop before dispatch and ac
             f.setHook(point => point === 'get' ? wait : undefined);
             blocked = f.lifecycle.state(owner, tab.tab, within(1000));
         }
-        await assert.rejects(f.lifecycle.close(owner, tab.tab, queued ? within(15) : new LifecycleDeadline(Date.now() - 1)), {code: 'timeout'});
+        const deadline = queued ? within(15) : new LifecycleDeadline(Date.now() - 1);
+        await assert.rejects(f.lifecycle.close(owner, tab.tab, deadline), {code: 'timeout'});
+        // Node timers run on a monotonic clock and can fire ~1 ms before Date.now()
+        // reaches the deadline. Releasing then would let the queued close start inside
+        // its window and time out mid-write, which by design poisons the ledger
+        // (epoch-unknown). Release only once the deadline is expired by Date.now().
+        while (Date.now() < deadline.end) await new Promise(resolve => setTimeout(resolve, 1));
         release(); await blocked;
         f.setHook(() => {});
         assert.equal(await f.lifecycle.creationStopped(owner, within()), true);

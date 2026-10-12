@@ -14,19 +14,12 @@ import type {PairingOffer} from '../../browser-extension/src/hotel/connector/pai
 import {fileIdentityStore} from '../src/hotel-credential-channel/store.js';
 import {identityStore} from './fixtures/hotel-channel.js';
 
-test('G3 signed-worker pairing mode is credential-free and absent from ordinary recover arguments', {timeout: 15000}, async t => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'n5-pairing-')), directory = path.join(home, 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
-    const children: ReturnType<typeof spawn>[] = [];
-    t.after(async () => {
-        await Promise.all(children.map(async child => {
-            if (child.exitCode !== null || child.signalCode !== null) return;
-            const exited = once(child, 'exit'); child.kill(); await exited;
-        }));
-        fs.rmSync(home, {recursive: true, force: true});
-    });
-    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+/** Bundle the real worker entry once per test HOME, with Playwright replaced by a
+ * substitute that records any access. Each spawn then avoids a fresh tsx
+ * module-graph startup, which under root-suite load can exceed the test cap. */
+async function bundledPairingWorker(home: string, children: ReturnType<typeof spawn>[]) {
     // Compile the real entry once, as the packaged worker does, instead of charging
-    // four independent tsx module-graph startups to the unchanged 15-second test cap.
+    // independent tsx module-graph startups to the unchanged test caps.
     const entry = path.join(home, 'entry.mjs');
     const browserAccess = path.join(home, 'playwright-access.log'), playwright = path.join(home, 'playwright-substitute.mjs');
     // Any browser-object access must fail this test even if the worker catches the
@@ -51,6 +44,21 @@ export const chromium = new Proxy(unexpectedBrowserAccess, {
         const child = spawn(process.execPath, [entry, ...args], {env: {...process.env, HOME: home}, stdio: ['pipe', 'pipe', 'ignore']});
         children.push(child); return child;
     };
+    return {start, assertBrowserUntouched};
+}
+
+test('G3 signed-worker pairing mode is credential-free and absent from ordinary recover arguments', {timeout: 15000}, async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'n5-pairing-')), directory = path.join(home, 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
+    const children: ReturnType<typeof spawn>[] = [];
+    t.after(async () => {
+        await Promise.all(children.map(async child => {
+            if (child.exitCode !== null || child.signalCode !== null) return;
+            const exited = once(child, 'exit'); child.kill(); await exited;
+        }));
+        fs.rmSync(home, {recursive: true, force: true});
+    });
+    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    const {start, assertBrowserUntouched} = await bundledPairingWorker(home, children);
     const child = start(['--hotel-pairing']), lines = readline.createInterface({input: child.stdout})[Symbol.asyncIterator]();
     const read = async () => {const row = await lines.next(); assert.equal(row.done, false); return JSON.parse(row.value!);};
     const send = (value: unknown) => child.stdin.write(JSON.stringify(value) + '\n');
@@ -79,13 +87,23 @@ export const chromium = new Proxy(unexpectedBrowserAccess, {
 
 test('Ruling 6 pairing mode refuses 32-hex, uppercase and padded installation IDs before generating any worker identity', {timeout: 30000}, async t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'n9-iid-pairing-')), directory = path.join(home, 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
-    t.after(() => fs.rmSync(home, {recursive: true, force: true})); fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    const children: ReturnType<typeof spawn>[] = [];
+    t.after(async () => {
+        await Promise.all(children.map(async child => {
+            if (child.exitCode !== null || child.signalCode !== null) return;
+            const exited = once(child, 'exit'); child.kill(); await exited;
+        }));
+        fs.rmSync(home, {recursive: true, force: true});
+    });
+    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    const {start, assertBrowserUntouched} = await bundledPairingWorker(home, children);
     const id = randomHex(32);
     for (const installationId of [id.slice(0, 32), id.toUpperCase(), id + '0', id.slice(1), 7]) {
-        const child = spawn(process.execPath, ['--import', 'tsx', 'packages/credential-worker/src/entry.ts', '--hotel-pairing'], {env: {...process.env, HOME: home}, stdio: ['pipe', 'pipe', 'ignore']});
-        let output = ''; child.stdout.on('data', part => {output += part;});
-        child.stdin.end(JSON.stringify({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId}, bootstrapId: randomHex()}) + '\n');
+        const child = start(['--hotel-pairing']);
+        let output = ''; child.stdout!.on('data', part => {output += part;});
+        child.stdin!.end(JSON.stringify({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId}, bootstrapId: randomHex()}) + '\n');
         await once(child, 'exit');
         assert.equal(output, 'failed\n'); assert.deepEqual(fs.readdirSync(directory), []);
+        assertBrowserUntouched();
     }
 });
