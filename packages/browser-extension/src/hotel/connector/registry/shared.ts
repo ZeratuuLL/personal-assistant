@@ -132,6 +132,7 @@ export class RegistryOwnershipError extends Error {
     constructor(readonly table: string, readonly provider: Provider, readonly id: string, readonly rule: string) { super(`${table}: ${provider} registration ${JSON.stringify(id)} violates ${rule}`); }
 }
 const fail = (table: string, provider: Provider, id: string, rule: string): never => { throw new RegistryOwnershipError(table, provider, id, rule); };
+const reservedIds: ReadonlySet<string> = new Set(Object.getOwnPropertyNames(Object.prototype));
 
 /** Merges one table from each provider, in the fixed provider order. IDs must be
  * disjoint, carry the owning provider's prefix (unless the table is unprefixed,
@@ -140,12 +141,17 @@ const fail = (table: string, provider: Provider, id: string, rule: string): neve
 export function assemble<H, I, M>(table: string, parts: {readonly hilton: H; readonly ihg: I; readonly marriott: M}, options: {prefixed?: boolean; shared?: readonly string[]} = {}): H & I & M {
     const result: Record<string, unknown> = {}, shared = new Set(options.shared ?? []);
     for (const provider of providers) {
-        for (const [id, value] of Object.entries(parts[provider] as Record<string, unknown>)) {
+        const part = parts[provider] as Record<string, unknown>;
+        if (part === null || typeof part !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(part))) fail(table, provider, String(part), 'plain table');
+        for (const [id, value] of Object.entries(part)) {
+            // Object.prototype names (including __proto__) are never IDs: they would
+            // alias inherited properties in lookups that are not own-property checks.
+            if (reservedIds.has(id)) fail(table, provider, id, 'reserved ID');
             if (Object.hasOwn(result, id) || shared.has(id)) fail(table, provider, id, 'disjoint IDs');
             if (foreignOwner(provider, id)) fail(table, provider, id, 'provider prefix');
             if (options.prefixed !== false && !ownsId(provider, id)) fail(table, provider, id, 'provider prefix');
             if (value !== null && typeof value === 'object' && Object.hasOwn(value, 'provider') && (value as {provider: unknown}).provider !== provider) fail(table, provider, id, 'provider field');
-            result[id] = value;
+            Object.defineProperty(result, id, {value, enumerable: true, writable: true, configurable: true});
         }
     }
     return result as H & I & M;

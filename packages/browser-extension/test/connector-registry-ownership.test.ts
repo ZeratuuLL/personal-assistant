@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import {spawnSync} from 'node:child_process';
 import {origins, providers, type Provider} from '../src/hotel/connector/policy-schema.js';
 import {assemble, assembleList, assertProviderOwnership, ownsId, RegistryOwnershipError, sharedProbeFacts, type ProviderModule, type ProviderModules} from '../src/hotel/connector/registry/shared.js';
 import {hilton} from '../src/hotel/connector/registry/hilton.js';
@@ -92,6 +93,9 @@ test('assemblers export exactly the union of the provider modules', () => {
 
 const routeRule = (provider: Provider) => ({provider, path: '^/$', query: []});
 const seeded: [string, (m: {[P in Provider]: ProviderModule}) => void, string][] = [
+    ['the same __proto__ probe fact in two providers', m => { m.hilton = {...m.hilton, probeFacts: ['__proto__']}; m.ihg = {...m.ihg, probeFacts: [...m.ihg.probeFacts, '__proto__']}; }, 'reserved ID'],
+    ['an Object.prototype name as a predicate', m => { m.marriott = {...m.marriott, predicates: {...m.marriott.predicates, constructor: 'inherited'}}; }, 'reserved ID'],
+    ['a table whose prototype carries IDs', m => { m.hilton = {...m.hilton, routes: Object.assign(Object.create({'hilton.inherited': routeRule('hilton')}), m.hilton.routes)}; }, 'plain table'],
     ['another provider\'s route ID', m => { m.ihg = {...m.ihg, routes: {...m.ihg.routes, 'hilton.extra': routeRule('ihg')}}; }, 'provider prefix'],
     ['an unprefixed route ID', m => { m.hilton = {...m.hilton, routes: {...m.hilton.routes, 'extra': routeRule('hilton')}}; }, 'provider prefix'],
     ['a route whose provider field names another provider', m => { m.hilton = {...m.hilton, routes: {...m.hilton.routes, 'hilton.extra': routeRule('marriott')}}; }, 'provider field'],
@@ -174,4 +178,23 @@ test('contract provider lookups refuse missing or foreign owners', async () => {
         if (other === provider) assert.equal(result.ok, true, fact); else assert.deepEqual(result, {ok: false, code: other === 'marriott' || !registry.wireOwnership.contextProbeFacts.includes(fact) ? 'unauthorized-origin' : 'unauthorized-action'}, fact + ' ' + other);
     }
     for (const [source, rule] of Object.entries(urlObserveSources)) for (const other of providers.filter(p => p !== rule.provider)) assert.deepEqual(c.validateCommand(command('url.observe', {document: handle('document'), source, ...(source === 'ihg.redirect' ? {result: handle('private-result')} : {node: handle('node')})}), ctx('url.observe', other)), {ok: false, code: 'unauthorized-action'});
+});
+
+/** Seeds the real provider module objects in a fresh process, then loads the
+ * production assemblers exactly as the connector does. */
+function loadSeeded(seed: string): string {
+    const root = path.resolve('.'), mod = (f: string) => JSON.stringify(path.join(connector, f));
+    const script = `const {hilton} = await import(${mod('registry/hilton.ts')}); const {ihg} = await import(${mod('registry/ihg.ts')}); const {marriott} = await import(${mod('registry/marriott.ts')});
+${seed}
+try { await import(${mod('security-registry.ts')}); await import(${mod('graphql-registry.ts')}); await import(${mod('url-policy.ts')}); console.log('loaded'); }
+catch (error) { console.log(error?.name === 'RegistryOwnershipError' || error?.constructor?.name === 'RegistryOwnershipError' ? 'refused:' + error.rule : 'error:' + error); }`;
+    const run = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {cwd: root, encoding: 'utf8', timeout: 60000});
+    return (run.stdout.trim().split('\n').pop() ?? '') || 'stderr:' + run.stderr.slice(0, 400);
+}
+export const productionSeeds: [string, string, string][] = [
+    ['unmodified modules', '', 'loaded'],
+    ['__proto__ probe fact registered by two providers', "hilton.probeFacts = ['__proto__']; ihg.probeFacts = [...ihg.probeFacts, '__proto__'];", 'refused:reserved ID'],
+];
+test('the production assemblers refuse seeded provider modules', () => {
+    for (const [label, seed, expected] of productionSeeds) assert.equal(loadSeeded(seed), expected, label);
 });
