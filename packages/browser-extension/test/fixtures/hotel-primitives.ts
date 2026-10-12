@@ -52,7 +52,11 @@ export function attachPrimitiveFixture(dom:JSDOM,options:{provider?:Provider;ext
         if (script.target.documentIds && script.target.documentIds[0] !== chromeDocument) return [];
         const text = script.func.toString();
         let implementation = implementations.get(text);
-        if (!implementation) { implementation = win.eval('(' + text + ')') as (...args: any[]) => any; implementations.set(text, implementation); }
+        if (!implementation) {
+            // tsx keepNames output (__name) would not exist in a fresh Chrome world.
+            if (/\b__name\b/.test(text)) throw new Error('injected function is not self-contained: ' + script.func.name);
+            implementation = win.eval('(' + text + ')') as (...args: any[]) => any; implementations.set(text, implementation);
+        }
         // Chrome serializes both directions; no Node prototypes/closures survive.
         const args = win.JSON.parse(JSON.stringify(script.args));
         const result = await implementation(...args);
