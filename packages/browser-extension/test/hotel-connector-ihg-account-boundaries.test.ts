@@ -38,3 +38,12 @@ test('R2 IHG native sign-in handles preserve disabled state node identity and fr
  }
  const f=fixture('<header><a class="login-signin" aria-label="Account Home">'+'<span>'.repeat(66)+'Sign in'+'</span>'.repeat(66)+'</a></header>');try{const r=await f.execute('document.probe',{document:await f.pin(),facts:['ihg.header']});assert.equal(r.complete,false);assert.equal(r.limit,'nodes');assert.deepEqual(r.facts,[]);}finally{f.close();}
 });
+
+test('R2 IHG missing accounts and negative surfaces never read conditional document readiness',async()=>{
+ for(const kind of ['accounts','password','refusal']){
+  const f=fixture(kind==='password'?'<input type="password">':kind==='refusal'?'<h1>Access Denied</h1>':'');try{
+   const document=await f.pin();(f.win as any).gigya={accounts:{}};let reads=0;Object.defineProperty(f.win.document,'readyState',{get(){reads++;throw Error('PRIVATE_READY')}});
+   const r=await f.execute('sdk.read',{document,operation:'ihg.account',salt});assert.equal(reads,0);assert.ok(!r.facts.some((v:any)=>v.id==='document.ready'));assert.equal(r.complete,true);
+  }finally{f.close();}
+ }
+});

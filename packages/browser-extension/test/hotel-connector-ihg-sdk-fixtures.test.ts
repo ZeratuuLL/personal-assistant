@@ -24,7 +24,7 @@ test('N3b all original IHG account SDK header and sign-in fixtures use one live 
   return Reflect.get(target,key);
  }}),dispatch(name,args,_context,dom){
   assert.ok(dom,'the actual fresh source DOM is required');const win=dom.window;
-  const kernel=win.eval('('+source+')'),handle={kind:'document',id:'7'.repeat(32)};
+  const kernel=win.eval('('+source+')') as (...args:any[])=>any,handle={kind:'document',id:'7'.repeat(32)};
   // Preserve the source expected-href guard without granting an arbitrary URL
   // comparison method. This is the actual synchronous fixed document kernel.
   const base={owner:'fixture-owner',document:handle,href:args[0],origin:'https://www.ihg.com',deadline:Date.now()+30000,maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};

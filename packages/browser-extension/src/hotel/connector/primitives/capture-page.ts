@@ -238,7 +238,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                     fact('sdk.receiver-before-kind',sdk===undefined?'absent':sdk===null?'null':typeof sdk==='object'?'object':'other');
                     fact('sdk.method-before-kind',method===undefined?'absent':method===null?'null':typeof method==='function'?'callable':'other');
                     fact('sdk.present',truth(sdk!==undefined&&sdk!==null));fact('sdk.callable',truth(typeof method==='function'));
-                    if(method==null){fact('document.ready',document.readyState);return;}
+                    if(method==null){if(sdk==null)fact('document.ready',document.readyState);return;}
                     if(typeof method!=='function')return;
                     const expired=Symbol('callback-timeout');let callbackTimer:ReturnType<typeof setTimeout>|undefined;
                     try{
