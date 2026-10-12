@@ -349,7 +349,10 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 if (![brand, language, country].every(v => typeof v === 'string' && v.length > 0 && v.length <= 32 && /^[A-Za-z0-9_-]+$/.test(v)) || !(typeof locale === 'string' && (locale === 'us/en' && country === 'us' && language === 'en' || /^[A-Za-z0-9_-]{1,32}$/.test(locale)))) return fail('unauthorized-endpoint');
                 if (request.source === 'ihg.destinations' && input.chainCode !== brand || request.source === 'ihg.redirect' && (input.brandCode !== brand || input.localeCode !== language || input.regionCode !== country)) return fail('unauthorized-endpoint');
                 if(request.fetch.continuation){configuration={endpoint,key,brand,language,country,locale};if(new TextEncoder().encode(JSON.stringify(configuration)).length>4096)return fail('oversized');}
-                if (request.source === 'ihg.catalog') headers['ihg-language'] = language + '-' + country.toUpperCase();
+                if (request.source === 'ihg.catalog' || request.fetch.continuation === 'ihg.destinations-catalog') {
+                    headers['ihg-language'] = language + '-' + country.toUpperCase();
+                    headers['content-type'] = 'application/json; charset=UTF-8';
+                }
                 if (request.source === 'ihg.offers' && !(country === 'us' && language === 'en')) headers['ihg-language'] = locale;
             }
             if (rule.method === 'GET') for (const [key, v] of Object.entries(input)) url.searchParams.set(key, String(v));

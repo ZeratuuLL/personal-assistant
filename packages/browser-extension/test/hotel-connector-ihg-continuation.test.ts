@@ -17,7 +17,7 @@ test('R2 IHG one destinations-to-catalog continuation retains the original valid
     const f=setup();let calls=0;
     try {
         const document=await f.pin();f.win.fetch=async(url,init)=>{
-            calls++;assert.equal(new URL(String(url)).origin,'https://apis.ihg.com');assert.equal((init?.headers as any)['x-ihg-api-key'],'FIRST_PRIVATE_KEY');
+            calls++;assert.equal(new Headers(init?.headers).get('ihg-language'),'en-US');assert.equal(new Headers(init?.headers).get('content-type'),'application/json; charset=UTF-8');assert.equal(new URL(String(url)).origin,'https://apis.ihg.com');assert.equal((init?.headers as any)['x-ihg-api-key'],'FIRST_PRIVATE_KEY');
             if(calls===1){f.win.eval("window.APIGEE_ENDPOINT='https://other.example/';window.APIGEE_APIKEY_VALUE='LATER_PRIVATE_KEY'");return json([{clarifiedLocation:'Miami',searchContext:{documentId:'public-doc'}}]);}
             assert.deepEqual(JSON.parse(String(init?.body)).variables.detailsInput.destinationsSearchContext,{documentId:'public-doc'});return json({data:{getHotels:{hotelInfo:[]}}});
         };
