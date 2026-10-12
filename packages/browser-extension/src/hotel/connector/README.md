@@ -72,3 +72,32 @@ Synthetic regression tests are `hotel-connector-primitives.test.ts` and
 functions with synthetic DOM/network data and exercise N1's actual buffer hooks.
 They do not establish packaged Chrome, installed-provider, booking or credential
 submission acceptance.
+
+## Registry ownership
+
+Provider authority is registered in one module per provider:
+`registry/hilton.ts`, `registry/ihg.ts` and `registry/marriott.ts` hold that
+provider's routes, authorities and predicates, echoes, identities, SDK recipes,
+GraphQL documents, endpoints, private pairs, public-value guards, projection
+predicates and URL recipes. `registry/shared.ts` is core: shared types and
+helpers, the mandatory exclusions, generic predicates and probe facts, and the
+ownership checks. A provider module imports only that shared core and the pure
+schema/policy modules, and never names another provider.
+
+`security-registry.ts`, `graphql-registry.ts` and `url-policy.ts` are the core
+assemblers. Their exports keep their existing names and types; they merge the
+provider modules at load and fail closed if IDs collide, an ID lacks its
+provider's `<provider>.`/`<provider>-` prefix, or a module names a route,
+origin, endpoint, identity or document it does not own. `contract.ts` reads
+provider-specific rules (restricted probe facts, public context, url.observe
+sources, presentation keys, retained purposes) from those assemblies, so a
+provider change does not edit the contract. Its remaining provider literals are
+frozen wire-schema values.
+
+`registry/ownership.json` is the machine-readable table: each provider's
+module, origins, `test/connector-<provider>-*.test.ts` namespace and
+`test/fixtures/<provider>/` fixture directory, plus the exact provider literals
+each core file may still contain. Primitive files awaiting the C1b split are
+listed with their current literals, which may shrink but not grow.
+`test/connector-registry-ownership.test.ts` enforces the table and seeds
+violations to show the assemblers refuse them.

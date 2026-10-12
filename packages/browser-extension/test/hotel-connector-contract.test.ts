@@ -247,9 +247,10 @@ test('every provider injection is mapped to fixed primitives and registered auth
 
 test('connector contract modules have only pure dependencies and cannot install or dispatch the 0.3 extension', () => {
     const base=path.resolve('packages/browser-extension/src/hotel/connector');
-    for (const file of fs.readdirSync(base).filter(p=>p.endsWith('.ts'))) {
+    // C1a: assemblers may import their registry/ modules; registry modules import only sibling or parent pure modules.
+    for (const file of [...fs.readdirSync(base),...fs.readdirSync(path.join(base,'registry')).map(p=>'registry/'+p)].filter(p=>p.endsWith('.ts'))) {
         const text=fs.readFileSync(path.join(base,file),'utf8'),source=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
-        for (const statement of source.statements) if (ts.isImportDeclaration(statement)) assert.match((statement.moduleSpecifier as ts.StringLiteral).text,/^\.\/[a-z-]+\.js$/);
+        for (const statement of source.statements) if (ts.isImportDeclaration(statement)||ts.isExportDeclaration(statement)&&statement.moduleSpecifier) assert.match((statement.moduleSpecifier as ts.StringLiteral).text,file.startsWith('registry/')?/^\.\.?\/[a-z-]+\.js$/:/^\.\/(?:registry\/)?[a-z-]+\.js$/);
         const visit=(node:ts.Node) => {if(ts.isCallExpression(node)) assert.ok(!['fetch','eval','setTimeout','setInterval','executeScript','install'].includes(node.expression.getText(source)),file);ts.forEachChild(node,visit)};visit(source);
     }
     assert.doesNotMatch(fs.readFileSync('packages/browser-extension/src/hotel/worker.ts','utf8'),/connector\/contract/);
@@ -306,10 +307,9 @@ test('retained IHG references transfer only after proven same-epoch continuity a
 
 test('public URL and structured identifier values cannot export unregistered or private destinations', async () => {
     const {publicValueAllowed,projectionPredicates}=await import('../src/hotel/connector/security-registry.js');
-    assert.equal(publicValueAllowed('ihg.redirect',['redirectURL'],'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami'),true);
-    for(const url of ['https://evil.test/?token=private','https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?token=private','javascript:alert(1)']) assert.equal(publicValueAllowed('ihg.redirect',['redirectURL'],url),false);
-    assert.equal(publicValueAllowed('marriott.catalog',['href'],'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAJW'),true);
-    assert.equal(publicValueAllowed('marriott.catalog',['href'],'https://www.marriott.com/search/availabilityCalendar.mi?token=private'),false);
+    // C0b F6: redirect and rate URLs are private handles only; neither is a public cell or attribute.
+    assert.equal(publicPathAllowed(endpoints['ihg.redirect'].projection,['redirectURL']),false);
+    assert.ok(!(authorities['marriott.catalog'].attributes as readonly string[]).includes('href'));
     assert.equal(publicValueAllowed('marriott.property',['marshacode'],'member-account-1234'),false);
     assert.ok(projectionPredicates['ihg.offers'][0].require.includes('offer-rewardNights-absent'));
 });

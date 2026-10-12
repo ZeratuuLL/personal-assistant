@@ -2,8 +2,8 @@
  * pair, install or negotiate the current 0.3 runtime. N1/N3 implement these schemas.
  */
 import * as s from './schema.js';
-import {urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes} from './url-policy.js';
-import {authorities, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
+import {urlStay, urlComparisonRecipes, urlTransformRecipes, urlNavigationRecipes, urlObserveSources, urlPresentation} from './url-policy.js';
+import {authorities, configurationContinuations, credentialRecipes, echoControls, endpoints, identityPaths, privatePairs, probeFacts, publicValueAllowed, registeredFactIds, structuredAttributes, routeAllowed, routeClasses, sdkOperations, factValues, wireOwnership, type AuthorityId, type EndpointId, type RouteClass, type SdkOperation} from './security-registry.js';
 import {publicEvidenceValue, pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
 import {validateReadDocument, graphResponsePathAllowed} from './graphql-policy.js';
@@ -167,6 +167,11 @@ export const replySchema = s.bounded(s.union(
     s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), ok: s.literal(true), result: s.schema<unknown>(() => true)}),
     s.object({protocol: s.literal(1), requestId: s.id, owner: ownerSchema, method: keys(inputSchemas), ok: s.literal(false), error: errorSchema}),
 ), bounds.outboundBytes);
+/** Provider-scoped wire rules are registry data; the contract holds no provider checks. */
+const observeSource = (id: unknown) => typeof id === 'string' && Object.hasOwn(urlObserveSources, id) ? urlObserveSources[id as keyof typeof urlObserveSources] : undefined;
+const retainedPurposeOwner = (id: unknown) => typeof id === 'string' && Object.hasOwn(wireOwnership.retainedPurposes, id) ? wireOwnership.retainedPurposes[id] : undefined;
+const presentationValues = Object.values(urlPresentation).flatMap(values => Object.entries(values ?? {}));
+const observerFacts: readonly string[] = Object.values(endpoints).filter((rule: EndpointClass) => rule.mode === 'observe').flatMap((rule: EndpointClass) => [...rule.facts]);
 export interface ValidationContext {capabilities: readonly string[]; provider: 'hilton' | 'ihg' | 'marriott'; now: number; operationDeadline: number; owner: OperationOwner; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'}
 export type Validation = {ok: true; deadline: number} | {ok: false; code: ErrorCode};
 /** The operation deadline is fixed at admission, not renewed on socket reconnect,
@@ -184,14 +189,15 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (!context.capabilities.includes(policy.capability)) return fail('update-required');
     if (policy.lane !== context.lane || policy.lease === 'exclusive-auth' && context.lease !== 'exclusive-auth') return fail('unauthorized-action');
     if ((p.maxNodes > bounds.domDefaultNodes || p.observe?.maxNodes > bounds.domDefaultNodes) && !context.capabilities.includes(extendedCapabilities[0])) return fail('update-required');
-    if ((p.context || value.method === 'destination.observe') && context.provider !== 'marriott') return fail('unauthorized-action');
+    if (p.context && !wireOwnership.publicContext.includes(context.provider) || value.method === 'destination.observe' && !wireOwnership.destinationObserve.includes(context.provider)) return fail('unauthorized-action');
     if (value.method.startsWith('url.')) {
         const recipe = value.method === 'url.transform' ? urlTransformRecipes[p.recipe as keyof typeof urlTransformRecipes] : value.method === 'url.compare' ? urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes] : value.method === 'url.navigate' ? urlNavigationRecipes[p.recipe as keyof typeof urlNavigationRecipes] : null;
-        if (recipe && recipe.provider !== context.provider || p.source === 'ihg.redirect' && context.provider !== 'ihg' || p.source === 'marriott.rate-link' && context.provider !== 'marriott') return fail('unauthorized-action');
+        const source = observeSource(p.source);
+        if (recipe && recipe.provider !== context.provider || source && source.provider !== context.provider) return fail('unauthorized-action');
     }
     if (p.provider && p.provider !== context.provider) return fail('ownership-mismatch');
     if (p.route && (routeClasses[p.route as RouteClass].provider !== context.provider || !routeAllowed(p.route, p.href))) return fail('unauthorized-origin');
-    if (p.purpose === 'ihg-anchor' && context.provider !== 'ihg') return fail('unauthorized-action');
+    if (retainedPurposeOwner(p.purpose) && retainedPurposeOwner(p.purpose) !== context.provider) return fail('unauthorized-action');
     if (p.authority) {
         const rule = authorities[p.authority as AuthorityId];
         if (rule.provider !== context.provider) return fail('unauthorized-action');
@@ -204,16 +210,13 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (p.observe) { const rule = authorities[p.observe.authority as AuthorityId]; if (rule.provider !== context.provider || !(rule.reads as readonly string[]).includes('text')) return fail('unauthorized-projection'); }
     if (value.method === 'sdk.read' && sdkOperations[p.operation as SdkOperation].provider !== context.provider) return fail('unauthorized-origin');
     if(value.method==='document.probe'){
-        if(p.facts.some((id:string)=>id.startsWith('marriott.login-shape.'))&&context.provider!=='marriott')return fail('unauthorized-origin');
-        if(p.facts.includes('ihg.header')&&context.provider!=='ihg')return fail('unauthorized-origin');
-        const native=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status','marriott.results-state'].includes(id));
-        if(native&&context.provider!=='marriott')return fail('unauthorized-origin');
-        if(p.facts.includes('navigation.response-status')?!p.context:p.context!==undefined)return fail('invalid-input');
+        if(p.facts.some((id:string)=>Object.hasOwn(wireOwnership.probeFacts,id)&&wireOwnership.probeFacts[id]!==context.provider))return fail('unauthorized-origin');
+        if(p.facts.some((id:string)=>wireOwnership.contextProbeFacts.includes(id))?!p.context:p.context!==undefined)return fail('invalid-input');
     }
     if (value.method === 'fetch.read') {
         const rule: EndpointClass = endpoints[p.endpoint as EndpointId];
         if (rule.provider !== context.provider || rule.mode !== 'fetch') return fail('unauthorized-endpoint');
-        if (p.continuation && p.endpoint !== 'ihg.destinations' || p.configurationSource && p.endpoint !== 'ihg.catalog') return fail('unauthorized-endpoint');
+        if (p.continuation && configurationContinuations[p.continuation as keyof typeof configurationContinuations]?.source !== p.endpoint || p.configurationSource && !Object.values(configurationContinuations).some(c => c.sink === p.endpoint)) return fail('unauthorized-endpoint');
         if (!rule.input.check(p.input) || p.maxBodyBytes !== undefined && p.maxBodyBytes > rule.maxBodyBytes) return fail('invalid-input');
         if (p.maxBodyBytes > bounds.fetchDefaultBytes && !context.capabilities.includes(extendedCapabilities[1])) return fail('update-required');
         if (rule.graph ? !validateReadDocument(p.query ?? readDocuments[rule.graph as GraphOperation], readDocumentPolicies(rule.graph as GraphOperation)) : p.query !== undefined) return fail('graphql-rejected');
@@ -221,7 +224,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
         if (p.privateInputs?.some((binding: s.Infer<typeof privateInput>) => { const pair = privatePairs[binding.pair]; return !pair || pair.source.kind !== 'captured-result' || pair.sink.endpoint !== p.endpoint || pair.provider !== context.provider; })) return fail('unauthorized-endpoint');
         if (new Set(p.privateInputs?.map((b: s.Infer<typeof privateInput>) => b.pair) ?? []).size !== (p.privateInputs?.length ?? 0)) return fail('invalid-input');
     }
-    if (value.method === 'network.observe' && context.provider !== 'hilton') return fail('unauthorized-endpoint');
+    if (value.method === 'network.observe' && endpoints[p.endpoint as EndpointId].provider !== context.provider) return fail('unauthorized-endpoint');
     if (value.method === 'credentials.submit' && (credentialRecipes[context.provider].id !== p.recipe || p.expiresAt <= context.now || p.expiresAt > Math.min(context.operationDeadline, value.deadline))) return fail('invalid-input');
     const timeout = resolveLimits(value).timeoutMs;
     const deadline = resolveDeadline(value.method, context.now, context.operationDeadline, value.deadline, timeout);
@@ -273,10 +276,11 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     if (value.method === 'operation.open' && (result.owner.clientId !== command.owner.clientId || result.owner.operationId !== command.owner.operationId || result.owner.epoch !== command.owner.epoch || result.deadline > command.deadline)) return false;
     if (value.method === 'url.observe' || value.method === 'url.transform') {
         const rule = routeClasses[result.route as RouteClass];
-        const extra = result.route === 'marriott.search' ? ['deviceType', 'view'] : ['ihg.search', 'ihg.rooms'].includes(result.route) ? ['setPMCookies'] : [];
-        if (result.public.some((v: any) => v.key === 'deviceType' && v.value !== 'desktop-web' || v.key === 'view' && v.value !== 'list' || v.key === 'setPMCookies' && v.value !== 'true')) return false;
+        const extra = Object.keys(urlPresentation[result.route as RouteClass] ?? {});
+        if (result.public.some((v: any) => presentationValues.some(([key, fixed]) => v.key === key && v.value !== fixed))) return false;
         if (new Set(result.public.map((v: any) => v.key)).size !== result.public.length || result.public.some((v: any) => !(rule.query as readonly string[]).includes(v.key) && !extra.includes(v.key))) return false;
-        if (params.source === 'ihg.redirect' && result.route !== 'ihg.search' || params.source === 'marriott.rate-link' && result.route !== 'marriott.availability-calendar' || value.method === 'url.transform' && result.route !== 'marriott.search') return false;
+        const source = observeSource(params.source);
+        if (source && result.route !== source.route || value.method === 'url.transform' && !Object.values(urlTransformRecipes).some(r => r.route === result.route)) return false;
     }
     if (value.method === 'document.probe' && (result.visitedNodes > (params.maxNodes ?? bounds.domDefaultNodes) || result.facts.some((f: s.Infer<typeof fact>) => !params.facts.includes(f.id)))) return false;
     if (['document.extract', 'document.snapshot'].includes(value.method)) {
@@ -306,7 +310,7 @@ export function replyMatchesCommand(value: unknown, command: Command, capture?: 
     if (value.method === 'private.prove') {
         if (!capture || result.result.id !== params.result.id || result.result.id !== capture.result.id || result.salt !== capture.salt || !publicObservationValid(result, capture.projection, capture.identities, capture.facts) || capture.observation === undefined || JSON.stringify(result) !== JSON.stringify(capture.observation)) return false;
     }
-    if (value.method === 'network.read' && result.facts.some((f: s.Infer<typeof fact>) => !(endpoints['hilton.login-observer'].facts as readonly string[]).includes(f.id))) return false;
+    if (value.method === 'network.read' && result.facts.some((f: s.Infer<typeof fact>) => !observerFacts.includes(f.id))) return false;
     return true;
 }
 
@@ -334,5 +338,5 @@ export interface RetainedResourceBinding {
  * handles owned by the adopting operation. Never adopt old/unknown epochs or
  * infer continuity from a missing/delayed startup notification or a page marker. */
 export function retainedResourceAdmissible(binding: RetainedResourceBinding, installationId: string, epoch: string): boolean {
-    return handleSchema.check(binding.resource) && binding.resource.kind === 'retained-resource' && binding.installationId === installationId && binding.epoch === epoch && s.id.check(epoch) && binding.provider === 'ihg' && binding.purpose === 'ihg-anchor' && binding.state === 'retained' && binding.continuityProven && binding.previousLeaseEnded;
+    return handleSchema.check(binding.resource) && binding.resource.kind === 'retained-resource' && binding.installationId === installationId && binding.epoch === epoch && s.id.check(epoch) && retainedPurposeOwner(binding.purpose) !== undefined && retainedPurposeOwner(binding.purpose) === binding.provider && binding.state === 'retained' && binding.continuityProven && binding.previousLeaseEnded;
 }
