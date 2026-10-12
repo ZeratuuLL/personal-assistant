@@ -206,7 +206,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if(value.method==='document.probe'){
         if(p.facts.some((id:string)=>id.startsWith('marriott.login-shape.'))&&context.provider!=='marriott')return fail('unauthorized-origin');
         if(p.facts.includes('ihg.header')&&context.provider!=='ihg')return fail('unauthorized-origin');
-        const native=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
+        const native=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status','marriott.results-state'].includes(id));
         if(native&&context.provider!=='marriott')return fail('unauthorized-origin');
         if(p.facts.includes('navigation.response-status')?!p.context:p.context!==undefined)return fail('invalid-input');
     }

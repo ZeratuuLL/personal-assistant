@@ -25,7 +25,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
     // This read-only recipe is already registered for the pinned Marriott
     // results document. All decoded per-key value lists remain identical;
     // only its two exact presentation pairs and bounded numbered hash may vary.
-    const presentationRead=request.operation==='document.probe'&&request.params.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
+    const presentationRead=request.operation==='document.probe'&&request.params.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status','marriott.results-state'].includes(id));
     let checkedHref=request.href;
     const equivalentPresentation=(href:string)=>{
         try {
@@ -298,7 +298,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         if (request.operation === 'document.probe') {
             // Reviewed results-page.ts:230–239,552–573 (d30a7c4), r7/r10
             // fixtures: structural hints never inspect native values or text.
-            const nativeFacts=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
+            const nativeFacts=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status','marriott.results-state'].includes(id));
             const root=invocationRoot;
             if(nativeFacts&&(request.origin!=='https://www.marriott.com'||location.pathname!=='/search/findHotels.mi'))return fail('unauthorized-origin');
             const ready=()=>['interactive','complete'].includes(document.readyState)&&document.documentElement===root;
@@ -320,6 +320,25 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 try{u=new URL(raw,request.href)}catch{return false}
                 return u.origin===request.origin&&!u.username&&!u.password&&u.pathname==='/search/availabilityCalendar.mi'&&hintSafe(el);
             });
+            // Reviewed results-page.ts:240–266: exact public refusal markers,
+            // reduced to one fixed fact. No raw heading or new text authority.
+            const resultsState=()=>{
+                for(const el of all('h1,h2,h3,[role="alert"]')){
+                    if(!safe(el))continue;
+                    let value:string|null=null,named=false;
+                    for(const attr of ['aria-label','title']){
+                        const raw=el.getAttribute(attr);if(raw===null)continue;
+                        if(raw.length<=128&&clean(raw,128)&&!raw.trim())continue;
+                        named=true;value=raw.length<=8192&&clean(norm(raw),240)?norm(raw):null;break;
+                    }
+                    if(!named){const raw=text(el);value=raw!==null&&clean(raw,240)?raw:null;}
+                    if(!value)continue;
+                    if(/^(?:access denied|forbidden|request (?:was )?(?:blocked|rejected))[.!]?$/i.test(value))return 'denied';
+                    if(/^(?:verify (?:that )?you are (?:a )?human|security (?:check|verification)|checking your browser)[.!]?$/i.test(value))return 'challenge';
+                    if(/^(?:too many requests|rate limit(?:ed| exceeded)?)[.!]?$/i.test(value))return 'rate-limited';
+                }
+                return 'none';
+            };
             const responseStatus=()=>{
                 const q=p.context,u=new URL(request.href);if(!q||q.checkOut<=q.checkIn||!ready())return 'absent';
                 const date=(v:string)=>v.slice(5,7)+'/'+v.slice(8,10)+'/'+v.slice(0,4),place=(v:string)=>v.normalize('NFKC').replace(/(?:,|\s)\s*(?:United States|USA|US)\s*$/i,', USA').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
@@ -329,7 +348,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             };
             if(nativeFacts&&!ready())return fail('document-changed');
             const values: Record<string, () => unknown> = {'ihg.header':ihgHeader,'document.ready': () => document.readyState, 'document.same': () => 'true',
-                'marriott.destination-hint':()=>String(hintDestination()),'marriott.rate-hint':()=>String(hintRate()),'navigation.response-status':responseStatus,
+                'marriott.destination-hint':()=>String(hintDestination()),'marriott.rate-hint':()=>String(hintRate()),'navigation.response-status':responseStatus,'marriott.results-state':resultsState,
                 'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
                 'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
                 'page.challenge': () => all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
