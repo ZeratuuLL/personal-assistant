@@ -67,14 +67,17 @@ test('R2 Marriott partial depth evidence cannot authorize an effect',async t=>{
     }finally{f.close();}
 });
 
-test('R2 Marriott public descendant visibility and 64-level depth remain independently bounded',async()=>{
-    const f=fixture(native.card('Visible hotel')+native.card('Zero rectangle hotel'));
+test('R2 Marriott public descendant visibility and 64-level depth remain independently bounded',async t=>{
+    // The visibility and 64-level node caps are under test, not JSDOM wall-clock speed. Freeze Date and setTimeout in the
+    // executor and page realms so the command deadline cannot fire under CPU load; every cap assertion stays.
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+    const f=fixture(native.card('Visible hotel')+native.card('Zero rectangle hotel'));t.mock.method(f.win.Date,'now',()=>Date.now());
     try {
         Object.defineProperty(f.win.document.querySelectorAll('article')[1]!.querySelector('a')!,'getClientRects',{value:()=>[]});
         const result=await catalog(f);assert.ok(texts(result).includes('Zero rectangle hotel'));assert.equal(texts(result).filter((v:string)=>v==='401USD / Night').length,1);
     }finally{f.close();}
     for(const count of [58,59]) {
-        const f=fixture('<h2>Available hotels</h2>'+'<section>'.repeat(count)+native.card()+'</section>'.repeat(count));
+        const f=fixture('<h2>Available hotels</h2>'+'<section>'.repeat(count)+native.card()+'</section>'.repeat(count));t.mock.method(f.win.Date,'now',()=>Date.now());
         try{const result=await catalog(f,heavyTimeoutMs);assert.equal(texts(result).includes('JW Marriott Miami'),count===58);assert.equal(result.complete,false);assert.equal(result.limit,'nodes');assert.ok(!texts(result).includes('401USD / Night'));}finally{f.close();}
     }
 });
