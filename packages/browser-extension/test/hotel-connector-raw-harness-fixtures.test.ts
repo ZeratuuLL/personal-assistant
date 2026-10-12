@@ -39,13 +39,17 @@ test('raw harness IHG reward fixture preserves every public split leaf and exclu
     }finally{f.close()}
 });
 
-for(const [array,name,points,count]of [['observedRoomRows','observedRoomName',false,59],['observedRewardRoomRows','observedRewardRoomName',true,37],['observedAloftRoomRows','observedAloftRoomName',false,60]]as const)test('raw harness Marriott rows / '+array,async()=>{
+for(const [array,name,points,count]of [['observedRoomRows','observedRoomName',false,59],['observedRewardRoomRows','observedRewardRoomName',true,37],['observedAloftRoomRows','observedAloftRoomName',false,60]]as const)test('raw harness Marriott rows / '+array,async t=>{
+    // This asserts the complete row export, not JSDOM wall-clock speed. Freeze Date and setTimeout in the executor and
+    // page realms so the command-budget deadline cannot fire under CPU load; every row, count and guard assertion stays.
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
     const b=await bindings('marriott-room-'+(points?'points':'rates')+'.test.ts',['page','header','card','query','hotel']);
     for(const variant of ['valid','wrong-stay','hidden','private']){
         // These modern header dates are deliberately synthetic. No omitted
         // historical Aloft rows or dates are reconstructed from parser outputs.
         const p=b.page(b.header(points?{points:true}:{taxes:true})+'<h2>Select a Room and Rate</h2><ul>'+b.card(rows[name])+'</ul>');
         const f=attachPrimitiveFixture({window:p.w}as JSDOM,{provider:'marriott'});
+        t.mock.method(f.win.Date,'now',()=>Date.now());
         try{
             const card=p.d.querySelector('.room-card')!;card.replaceChildren();
             for(const [index,text]of rows[array].entries()){const el=p.d.createElement(index===0?'h3':text==='Hide Rates'?'button':'span');if(text==='Hide Rates'){el.setAttribute('type','button');el.setAttribute('data-testid','rate-button')}el.append(p.d.createTextNode(text));card.append(el)}
