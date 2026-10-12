@@ -73,6 +73,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         };
         // TreeWalker advances one node at a time. No querySelectorAll/textContent
         // over the unbounded document, even to decide whether a selector is safe.
+        const invocationRoot=document.documentElement;
         const walker = document.createTreeWalker(document, 0xffffffff);
         let next: Node | null;
         while ((next = walker.nextNode())) { touch(next); if (next.nodeType === 1) elements.push(next as Element); }
@@ -209,7 +210,33 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             return result('ambiguous',submit);
         };
         if (request.operation === 'document.probe') {
+            // Reviewed results-page.ts:230–239,552–573 (d30a7c4), r7/r10
+            // fixtures: structural hints never inspect native values or text.
+            const nativeFacts=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
+            const root=invocationRoot;
+            if(nativeFacts&&(request.origin!=='https://www.marriott.com'||location.pathname!=='/search/findHotels.mi'))return fail('unauthorized-origin');
+            const ready=()=>['interactive','complete'].includes(document.readyState)&&document.documentElement===root;
+            const hintDestination=()=>{
+                const landmarks=elements.filter(el=>['INPUT','SELECT','TEXTAREA','BUTTON'].includes(el.tagName)&&(el.id==='search-destination'||el.getAttribute('name')==='input-text-Destination'));
+                if(landmarks.length!==1)return false;
+                const el=landmarks[0]!;
+                return el.tagName==='INPUT'&&(el.getAttribute('type')??'text').toLowerCase()==='text'&&safe(el)&&
+                    (el.id==='search-destination'&&el.getAttribute('name')==='destinationAddress.destination'||el.getAttribute('name')==='input-text-Destination'&&el.getAttribute('role')==='textbox'&&el.getAttribute('autocomplete')==='off'&&/^destination-search-:[A-Za-z0-9]+:-input$/.test(el.id));
+            };
+            const hintRate=()=>elements.some(el=>{
+                if(el.tagName!=='A'||!el.hasAttribute('href')||!safe(el))return false;
+                try{const raw=el.getAttribute('href')!;if(raw.length>8192)return false;const u=new URL(raw,request.href);return u.origin===request.origin&&!u.username&&!u.password&&u.pathname==='/search/availabilityCalendar.mi'}catch{return false}
+            });
+            const responseStatus=()=>{
+                const q=p.context,u=new URL(request.href);if(!q||q.checkOut<=q.checkIn||!ready())return 'absent';
+                const date=(v:string)=>v.slice(5,7)+'/'+v.slice(8,10)+'/'+v.slice(0,4),place=(v:string)=>v.normalize('NFKC').replace(/(?:,|\s)\s*(?:United States|USA|US)\s*$/i,', USA').replace(/[^\p{L}\p{N}]/gu,'').toLowerCase();
+                const managed:Record<string,string>={fromDate:date(q.checkIn),fromDateDefaultFormat:date(q.checkIn),'t-start':date(q.checkIn),toDate:date(q.checkOut),toDateDefaultFormat:date(q.checkOut),fromToDate_submit:date(q.checkOut),'t-end':date(q.checkOut),lengthOfStay:String((Date.parse(q.checkOut)-Date.parse(q.checkIn))/86400000),roomCount:'1',numAdultsPerRoom:String(q.adults),childrenCount:'0',useRewardsPoints:'false'};
+                if(Object.entries(managed).some(([k,v])=>u.searchParams.getAll(k).length!==1||u.searchParams.get(k)!==v)||u.searchParams.getAll('destinationAddress.destination').length!==1||place(u.searchParams.get('destinationAddress.destination')!)!==place(q.destination))return 'absent';
+                try{const v=(performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined)?.responseStatus;return Number.isInteger(v)&&Number(v)>=100&&Number(v)<=599?Number(v):'absent'}catch{return 'absent'}
+            };
+            if(nativeFacts&&!ready())return fail('document-changed');
             const values: Record<string, () => unknown> = {'document.ready': () => document.readyState, 'document.same': () => 'true',
+                'marriott.destination-hint':()=>String(hintDestination()),'marriott.rate-hint':()=>String(hintRate()),'navigation.response-status':responseStatus,
                 'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
                 'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
                 'page.challenge': () => all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
@@ -218,7 +245,8 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 'native-config.kind': () => 'unsupported'};
             let login:ReturnType<typeof hiltonLoginFacts>|undefined;
             for(const [id,field]of [['login.shape','shape'],['login.submit','submit'],['login.settled','settled']]as const)values[id]=()=>{login??=hiltonLoginFacts();return field==='settled'?String(login.settled):login[field];};
-            return {ok: true, result: {document: request.document, facts: p.facts.map((id: string) => ({id, value: values[id]!()})), visitedNodes: visited, complete: true, limit: null}, handles: []};
+            const facts=p.facts.map((id: string) => ({id, value: values[id]!()}));check();if(nativeFacts&&!ready())return fail('document-changed');
+            return {ok: true, result: {document: request.document, facts, visitedNodes: visited, complete: true, limit: null}, handles: []};
         }
         const unique = (nodes: Element[], el?: Element) => nodes.length === 1 && (!el || nodes[0] === el);
         const publicInput = (el: Element) => el.tagName === 'INPUT' && (el.getAttribute('type') ?? 'text').toLowerCase() === 'text' && safe(el);

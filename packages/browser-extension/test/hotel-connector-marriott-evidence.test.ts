@@ -71,3 +71,52 @@ test('R2 Marriott public descendant visibility and 64-level depth remain indepen
         try{const result=await catalog(f);assert.equal(texts(result).includes('JW Marriott Miami'),count===58);assert.equal(result.complete,false);assert.equal(result.limit,'nodes');assert.ok(!texts(result).includes('401USD / Night'));}finally{f.close();}
     }
 });
+
+test('R2 Marriott fixed hint facts observe structural layout without native values text or public names',async()=>{
+    for(const kind of ['public','rate-hidden','rate-private','rate-form','field-hidden','field-unlaid','field-private','absent','wrong-shape']) {
+        const body=kind==='rate-form'?'<form>'+native.card()+'<input type="password"></form>':kind==='rate-hidden'?'<section hidden>'+native.card()+'</section>':kind==='rate-private'?'<section class="account">'+native.card()+'</section>':native.card();
+        const field=kind==='absent'?'':kind==='wrong-shape'?native.destination.replace('destinationAddress.destination','other'):kind==='field-hidden'?'<section hidden>'+native.destination+'</section>':kind==='field-private'?'<section class="account">'+native.destination+'</section>':native.destination;
+        const f=fixture(body,field);try {
+            const document=await f.pin();let values=0,text=0;
+            Object.defineProperty(f.win.HTMLInputElement.prototype,'value',{get(){values++;throw Error('no native values')}});
+            Object.defineProperty(f.win.Node.prototype,'textContent',{get(){text++;throw Error('no text')}});
+            if(kind==='field-unlaid')Object.defineProperty(f.win.document.getElementById('search-destination')!,'getClientRects',{value:()=>[]});
+            const r=await f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']});
+            assert.deepEqual(r.facts,[{id:'marriott.destination-hint',value:String(!['field-hidden','field-unlaid','field-private','absent','wrong-shape'].includes(kind))},{id:'marriott.rate-hint',value:String(!kind.startsWith('rate-'))}]);
+            assert.equal(values,0);assert.equal(text,0);assert.doesNotMatch(JSON.stringify(r),/Miami|401|P0001/);
+        }finally{f.close();}
+    }
+});
+
+test('R2 Marriott initial navigation metadata reads only bounded status after exact query guards',async()=>{
+    for(const status of [100,200,403,599,99,600,200.5,'200',null,undefined,NaN,Infinity]) {
+        const f=fixture();try {
+            const document=await f.pin();let reads=0;
+            Object.defineProperty(f.win.performance,'getEntriesByType',{value:(kind:string)=>{assert.equal(kind,'navigation');reads++;return [{responseStatus:status,get name(){throw Error('no URL read')}}]}});
+            const r=await f.execute('document.probe',{document,facts:['navigation.response-status'],context:{...native.q}});
+            assert.deepEqual(r.facts,[{id:'navigation.response-status',value:typeof status==='number'&&Number.isInteger(status)&&status>=100&&status<=599?status:'absent'}]);assert.equal(reads,1);
+        }finally{f.close();}
+    }
+    for(const kind of ['absent','call-error','getter-error','hints','query','no-context']) {
+        const f=fixture();try {
+            const document=await f.pin();let reads=0;
+            Object.defineProperty(f.win.performance,'getEntriesByType',{value:()=>{reads++;if(kind==='call-error')throw Error('PRIVATE');if(kind==='getter-error')return [{get responseStatus(){throw Error('PRIVATE')}}];return []}});
+            if(kind==='no-context')await assert.rejects(f.execute('document.probe',{document,facts:['navigation.response-status']}),(e:any)=>e.code==='invalid-input');
+            else {
+                const r=kind==='hints'?await f.execute('document.probe',{document,facts:['marriott.destination-hint']}):await f.execute('document.probe',{document,facts:['navigation.response-status'],context:kind==='query'?{...native.q,adults:1}:{...native.q}});
+                assert.doesNotMatch(JSON.stringify(r),/PRIVATE/);if(kind!=='hints')assert.equal(r.facts[0].value,'absent');
+            }
+            assert.equal(reads,['hints','query','no-context'].includes(kind)?0:1);
+        }finally{f.close();}
+    }
+});
+
+test('R2 Marriott structural probes reject mid-read root URL and readiness changes without returning stale facts',async()=>{
+    for(const kind of ['root','url','loading']) {
+        const f=fixture();try {
+            const document=await f.pin(),walk=f.win.document.createTreeWalker.bind(f.win.document);let changed=false;
+            f.win.document.createTreeWalker=((...args:any[])=>{const walker=(walk as any)(...args),next=walker.nextNode.bind(walker);walker.nextNode=()=>{if(!changed){changed=true;if(kind==='root')f.win.document.documentElement.replaceWith(f.win.document.createElement('html'));if(kind==='url')f.win.history.replaceState(null,'','/account');if(kind==='loading')Object.defineProperty(f.win.document,'readyState',{get:()=> 'loading'});}return next()};return walker}) as typeof walk;
+            await assert.rejects(f.execute('document.probe',{document,facts:['marriott.destination-hint','marriott.rate-hint']}),(e:any)=>e.code==='document-changed');
+        }finally{f.close();}
+    }
+});

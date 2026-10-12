@@ -87,7 +87,7 @@ export const inputSchemas = {
     'url.transform': s.object({document, url: privateUrl, recipe: keys(urlTransformRecipes), input: urlStay}),
     'url.compare': s.object({document, url: privateUrl, recipe: keys(urlComparisonRecipes)}),
     'url.navigate': s.object({document, url: privateUrl, tab, recipe: keys(urlNavigationRecipes), actionId: s.id}),
-    'document.probe': s.object({document, facts: s.array(s.enumeration(probeFacts), 16, 1), ...domLimits}),
+    'document.probe': s.object({document, facts: s.array(s.enumeration(probeFacts), 16, 1), context: s.optional(urlStay), ...domLimits}),
     'document.extract': s.object({...scopedRead, fields: s.array(s.enumeration(['text', 'attributes', 'node', 'echo']), 4, 1), structured: s.optional(keys(structuredAttributes))}),
     // A snapshot is a sanitized tree of the same public rows, never HTML, script, screenshot or a body dump.
     'document.snapshot': s.object(scopedRead),
@@ -203,6 +203,11 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (p.structured && structuredAttributes[p.structured as keyof typeof structuredAttributes].authority !== p.authority) return fail('unauthorized-projection');
     if (p.observe) { const rule = authorities[p.observe.authority as AuthorityId]; if (rule.provider !== context.provider || !(rule.reads as readonly string[]).includes('text')) return fail('unauthorized-projection'); }
     if (value.method === 'sdk.read' && sdkOperations[p.operation as SdkOperation].provider !== context.provider) return fail('unauthorized-origin');
+    if(value.method==='document.probe'){
+        const native=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
+        if(native&&context.provider!=='marriott')return fail('unauthorized-origin');
+        if(p.facts.includes('navigation.response-status')?!p.context:p.context!==undefined)return fail('invalid-input');
+    }
     if (value.method === 'fetch.read') {
         const rule: EndpointClass = endpoints[p.endpoint as EndpointId];
         if (rule.provider !== context.provider || rule.mode !== 'fetch') return fail('unauthorized-endpoint');
