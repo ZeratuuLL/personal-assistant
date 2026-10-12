@@ -123,3 +123,14 @@ test('R2 IHG private request keys remain excluded through display normalization 
         }finally{f.close();}
     }
 });
+
+
+test('R2 IHG exact effective HTTP header value stays private without display normalization',async()=>{
+    for(const key of [' k9q7  v2m4 ',' \u00a0k9q7  v2m4\u00a0 '])for(const embedded of [false,true]) {
+        const f=setup();try {
+            (f.win as any).APIGEE_APIKEY_VALUE=key;const document=await f.pin();let actual='';
+            f.win.fetch=async(_url,init)=>{actual=new Headers(init?.headers).get('x-ihg-api-key')!;return json([{clarifiedLocation:embedded?'Hotel '+actual+' Miami':actual}])};
+            const result=await destination(f,document);assert.equal(result.complete,false);assert.ok(!result.public.some((cell:any)=>typeof cell.value==='string'&&cell.value.includes(actual)));
+        }finally{f.close();}
+    }
+});

@@ -133,7 +133,7 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
     const privateValues = [...identityValues.values()].flat().filter(v => typeof v === 'string' || typeof v === 'number').map(String);
     // Exclusion-only normalization prevents response display cleaning or HTTP
     // header trimming from laundering a private request value into public text.
-    privateValues.push(...(capture.privateRequestValues??[]).flatMap(value=>[value,value.normalize('NFKC').replace(/\s+/g,' ').trim()]).filter(Boolean));
+    privateValues.push(...(capture.privateRequestValues??[]).flatMap(value=>[value,value.replace(/^ +| +$/g,''),value.normalize('NFKC').replace(/\s+/g,' ').trim()]).filter(Boolean));
     for (const leaf of observed.leaves) if (!publicPathAllowed(policy.projection, leaf.path) && (typeof leaf.value === 'string' || typeof leaf.value === 'number')) privateValues.push(String(leaf.value));
     const observation: {-readonly [K in keyof Observation]: Observation[K]} = {result, salt, capturedAt: capture.capturedAt, structure: observed.structure.filter(v => structuralPathAllowed(policy.projection, v.path)),
         public: [], identities: [], facts: capture.facts.filter(f => policy.facts.includes(f.id)), complete: capture.complete && !observed.exhausted, limit: observed.exhausted ? 'nodes' : capture.limit};
