@@ -13,7 +13,8 @@ export interface PageTrace {
     id:string; caseId:string; callId:number; name:string; contextId:number; fixtureInputs?:{binding:string;args:any[]}; args:unknown[]; href?:string; origin?:string; pathname?:string; html?:string; result?:any; error?:unknown;
     requests:RequestTrace[]; env?:unknown; ihg?:unknown; cookie?:string; afterHtml?:string; afterHref?:string;
 }
-export interface RequestTrace {id:string; url:string; init:any; status?:number; headers?:Record<string,string>; chunks:Uint8Array[]; text?:string; finished:boolean; redirected?:boolean; responseUrl?:string; error?:unknown; bodyState?:'unread'|'absent'|'complete'|'read-error'|'partial'; responseType?:string; afterCookie?:unknown; afterHref?:string; afterOrigin?:string; response?:Response; source?:{env?:unknown;ihg?:unknown;apigee?:unknown;key?:unknown;cookie?:unknown;cache?:unknown;uuid?:unknown}; reads?:{path:(string|number)[];value:unknown}[]}
+export interface EvidenceRead {path:(string|number)[];value:unknown;kind:'scalar'|'container'|'absent'|'length'|'presence';via:'parse'|'get'|'descriptor'|'length'|'has'}
+export interface RequestTrace {id:string; url:string; init:any; status?:number; headers?:Record<string,string>; chunks:Uint8Array[]; text?:string; finished:boolean; parseOutcome?:'valid'|'invalid'; redirected?:boolean; responseUrl?:string; error?:unknown; bodyState?:'unread'|'absent'|'complete'|'read-error'|'partial'; responseType?:string; afterCookie?:unknown; afterHref?:string; afterOrigin?:string; response?:Response; source?:{env?:unknown;ihg?:unknown;apigee?:unknown;key?:unknown;cookie?:unknown;cache?:unknown;uuid?:unknown}; reads?:EvidenceRead[]}
 export interface ReplayCase {id:string; name:string; options:TestOptions; run:(t:TestContext)=>unknown; traces:PageTrace[]}
 const known = new Set(['hiltonPage','hiltonLoginShape','hiltonNativeConfig','hiltonNativeAccount','hiltonCatalogPage','hiltonNativePrices','ihgAccountPage','ihgAccountDocument','ihgDestinationRedirectPage','ihgCatalogPage','ihgOffersPage','marriottAccountPage','marriottDestinationPage','marriottPublicPricePage','marriottPrepareResultsPage','marriottPaginationNext','marriottRoomPage','marriottRecoveryPage']);
 const nativeDom = new JSDOM('');
@@ -45,7 +46,7 @@ export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,a
 export async function originalProviderCases(file:URL, bindings?:{names:readonly string[]; into:Record<string,any>},driver?:FixtureDriver):Promise<ReplayCase[]> {
     const doms=new WeakMap<object,JSDOM>();
     const require=createRequire(file), cases:ReplayCase[]=[], active=new AsyncLocalStorage<PageTrace>(), owner=new AsyncLocalStorage<ReplayCase>(),fixtureInput=new AsyncLocalStorage<{binding:string;args:any[]}>();
-    const completed=new WeakMap<object,RequestTrace>(), parsed=new WeakMap<RequestTrace,Map<string,{path:(string|number)[];value:unknown}>>();
+    const completed=new WeakMap<object,Set<RequestTrace>>(), parsed=new WeakMap<RequestTrace,Map<string,EvidenceRead>>();
     const contexts=new WeakMap<object,any>(), ids=new WeakMap<object,number>(), reads=new WeakMap<object,Map<string,unknown>>();let nextId=0;const calls=new WeakMap<object,number>();
     const readReturn=(receiver:object,key:string,value:unknown)=>{
         const values=reads.get(receiver)??new Map();values.set(key,plain(value));reads.set(receiver,values);
@@ -76,12 +77,12 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
                     if(field==='getReader')return (...args:any[])=>{
                         const reader:any=Reflect.apply(stream.getReader,stream,args);
                         return new Proxy(reader,{get(r,part){
-                            if(part==='read')return (...args:any[])=>(Reflect.apply(r.read,r,args) as Promise<any>).then((chunk:any)=>{if(chunk.done){request.finished=true;request.bodyState='complete';completed.set(context,request);}else {request.chunks.push(new Uint8Array(chunk.value));request.bodyState='partial';}return chunk;},(error:unknown)=>{request.bodyState='read-error';throw error;});
+                            if(part==='read')return (...args:any[])=>(Reflect.apply(r.read,r,args) as Promise<any>).then((chunk:any)=>{if(chunk.done){request.finished=true;request.bodyState='complete';{const key=contexts.get(context)??context;const pending=completed.get(key)??new Set<RequestTrace>();pending.add(request);completed.set(key,pending);}}else {request.chunks.push(new Uint8Array(chunk.value));request.bodyState='partial';}return chunk;},(error:unknown)=>{request.bodyState='read-error';throw error;});
                             const value=Reflect.get(r,part,r);return typeof value==='function'?value.bind(r):value;
                         }});
                     };const value=Reflect.get(stream,field,stream);return typeof value==='function'?value.bind(stream):value;
                 }});}
-                if(key==='text')return (...args:any[])=>(Reflect.apply(target.text,target,args) as Promise<any>).then((text:string)=>{request.text=text;request.finished=true;request.bodyState='complete';completed.set(context,request);return text},(error:unknown)=>{request.bodyState='read-error';throw error});
+                if(key==='text')return (...args:any[])=>(Reflect.apply(target.text,target,args) as Promise<any>).then((text:string)=>{request.text=text;request.finished=true;request.bodyState='complete';{const key=contexts.get(context)??context;const pending=completed.get(key)??new Set<RequestTrace>();pending.add(request);completed.set(key,pending);}return text},(error:unknown)=>{request.bodyState='read-error';throw error});
                 const value=Reflect.get(target,key,target);return typeof value==='function'?value.bind(target):value;
             }});
         };
@@ -94,20 +95,37 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
         if(parsedContexts.has(context))return;parsedContexts.add(context);
         const json=vm.runInContext('JSON',context),parse=json.parse;
         json.parse=function(raw:string,...rest:any[]){
-            const value=Reflect.apply(parse,this,[raw,...rest]),trace=active.getStore();
-            const request=completed.get(context);
-            if(!request||!trace?.requests.includes(request)||(request.text??new TextDecoder().decode(Buffer.concat(request.chunks)))!==raw)return value;
-            const cells=parsed.get(request)??new Map<string,{path:(string|number)[];value:unknown}>();parsed.set(request,cells);request.reads??=[];
-            const capture=(v:any,path:(string|number)[]):any=>{
-                if(v===null||typeof v!=='object'){
-                    if(typeof v!=='function'){const key=JSON.stringify(path);if(!cells.has(key)){const cell={path,value:v};cells.set(key,cell);request.reads!.push(cell);}}
-                    return v;
-                }
-                return new Proxy(v,{
-                    get(target,key,receiver){const child=Reflect.get(target,key,receiver);return typeof key==='string'&&Object.hasOwn(target,key)&&key!=='length'?capture(child,[...path,Array.isArray(target)&&/^\d+$/.test(key)?Number(key):key]):child;},
-                    getOwnPropertyDescriptor(target,key){const d=Reflect.getOwnPropertyDescriptor(target,key);if(!d||typeof key!=='string'||key==='length'||!('value'in d))return d;return {...d,value:capture(d.value,[...path,Array.isArray(target)&&/^\d+$/.test(key)?Number(key):key])};}
-                });
-            };return capture(value,[]);
+            const trace=active.getStore(),pending=completed.get(contexts.get(context)??context);
+            const matches=[...(pending??[])].filter(request=>trace?.requests.includes(request)&&(request.text??new TextDecoder().decode(Buffer.concat(request.chunks)))===raw);
+            if(matches.length>1)throw Error('Ambiguous original JSON response attribution');
+            const request=matches[0];if(request)pending!.delete(request);
+            let value:any;try{value=Reflect.apply(parse,this,[raw,...rest]);if(request)request.parseOutcome='valid';}catch(error){if(request)request.parseOutcome='invalid';throw error;}if(!request)return value;
+            const cells=parsed.get(request)??new Map<string,EvidenceRead>();parsed.set(request,cells);request.reads??=[];
+            const proxies=new WeakMap<object,any>();
+            const record=(v:any,path:(string|number)[],kind:EvidenceRead['kind'],via:EvidenceRead['via'])=>{
+                const key=JSON.stringify([path,kind,via]);if(!cells.has(key)){const cell={path,value:v,kind,via};cells.set(key,cell);request.reads!.push(cell);}
+            };
+            const capture=(v:any,path:(string|number)[],via:EvidenceRead['via']):any=>{
+                const container=v!==null&&typeof v==='object';
+                if(typeof v!=='function')record(v,path,v===undefined?'absent':container?'container':'scalar',via);
+                if(!container)return v;const prior=proxies.get(v);if(prior)return prior;
+                const childPath=(key:string)=>[...path,Array.isArray(v)&&/^\d+$/.test(key)?Number(key):key];
+                const proxy=new Proxy(v,{
+                    get(target,key,receiver){
+                        const child=Reflect.get(target,key,receiver);if(typeof key!=='string')return child;
+                        if(Array.isArray(target)&&key==='length'){record(child,path,'length','length');return child;}
+                        if(Object.hasOwn(target,key)||!(key in target))return capture(child,childPath(key),'get');
+                        return child;
+                    },
+                    getOwnPropertyDescriptor(target,key){
+                        const d=Reflect.getOwnPropertyDescriptor(target,key);if(typeof key!=='string')return d;
+                        if(!d){record(undefined,childPath(key),'absent','descriptor');return d;}
+                        if(Array.isArray(target)&&key==='length'){record(d.value,path,'length','length');return d;}
+                        return 'value'in d?{...d,value:capture(d.value,childPath(key),'descriptor')}:d;
+                    },
+                    has(target,key){const present=Reflect.has(target,key);if(typeof key==='string')record(present,childPath(key),'presence','has');return present;}
+                });proxies.set(v,proxy);return proxy;
+            };return capture(value,[],'parse');
         };
     };
     const observedVm={...vm,
@@ -134,7 +152,7 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
     const loadedRequire=(id:string):any=>{
         if(id==='node:test')return register;if(id==='node:assert/strict'&&driver?.assertions)return driver.assertions(require(id));if(id==='node:vm')return observedVm;
         const value=require(id);
-        if(id==='jsdom')return {...value,JSDOM:new Proxy(value.JSDOM,{construct(target,args,newTarget){const dom:any=Reflect.construct(target,driver?[args[0],{...args[1],runScripts:'outside-only'}]:args,newTarget);doms.set(dom.window,dom);const original=dom.getInternalVMContext.bind(dom);dom.getInternalVMContext=()=>{const context=original();const d=Object.getOwnPropertyDescriptor(context,'fetch');if(d?.writable&&typeof d.value==='function')context.fetch=tapFetch(d.value,context);observeResponseReads(context);return context};return dom;}})};
+        if(id==='jsdom')return {...value,JSDOM:new Proxy(value.JSDOM,{construct(target,args,newTarget){const dom:any=Reflect.construct(target,driver?[args[0],{...args[1],runScripts:'outside-only'}]:args,newTarget);doms.set(dom.window,dom);const original=dom.getInternalVMContext.bind(dom);dom.getInternalVMContext=()=>{const context=original();contexts.set(context,dom.window);contexts.set(dom.window,dom.window);const d=Object.getOwnPropertyDescriptor(context,'fetch');if(d?.writable&&typeof d.value==='function')context.fetch=tapFetch(d.value,context);observeResponseReads(context);return context};return dom;}})};
         // Only these direct-call fixtures use globals rather than a page VM.
         const direct=file.pathname.endsWith('/hotel-page.test.ts')?['hiltonPage','hiltonLoginShape']:file.pathname.endsWith('/ihg-account-page.test.ts')?['ihgAccountPage','ihgAccountDocument']:[];
         if(direct.length&&id.includes('/providers/'))return Object.fromEntries(Object.entries(value).map(([name,fn])=>[name,typeof fn==='function'&&direct.includes(name)?observe(fn,name,globalThis):fn]));
