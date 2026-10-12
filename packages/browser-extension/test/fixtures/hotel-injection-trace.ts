@@ -22,10 +22,9 @@
 // Normalization (only explicitly identified nondeterminism): 32-hex opaque
 // handle/owner IDs are renamed by first occurrence within a test (`H1`, `H2`,
 // ...), randomUUID values likewise (`U1`, ...), the values of the timestamp
-// keys in TIME_KEYS are masked, a run of identical consecutive document.wait
-// polls is recorded once with its exact `polls` count, and for an injection
-// that returns `timeout` (deadline passed mid-scan) each DOM-read kind is kept
-// with its count masked.
+// keys in TIME_KEYS are masked, and a run of identical consecutive
+// document.wait polls is recorded once with its exact `polls` count. DOM-read
+// counts are never masked, including on injections that return `timeout`.
 // Identity relationships survive; security outcomes, action counts and
 // deadline behaviour are not masked.
 //
@@ -154,10 +153,6 @@ const CALLS: [string, string, 'set' | 'value'][] = [
 ];
 const EVENTS = ['click', 'dblclick', 'mousedown', 'mouseup', 'pointerdown', 'pointerup', 'focus', 'blur', 'focusin', 'focusout', 'keydown', 'keyup', 'keypress', 'beforeinput', 'input', 'change', 'submit', 'reset', 'scroll'];
 
-const expired = (outcome: Record<string, Json>) => {
-    const result = outcome.result as {ok?: unknown; code?: unknown} | null | undefined;
-    return !!result && typeof result === 'object' && result.ok === false && result.code === 'timeout';
-};
 const pages = new WeakMap<object, Page>();
 /** Instrument one page realm once. Wrappers forward `this` and arguments
  * unchanged and count only while an injection is running. */
@@ -273,10 +268,7 @@ export function fixtureTracer(win: any, injections: InjectionSet): FixtureTracer
                 const changed = snapshot !== lastState; lastState = snapshot;
                 const poll = (script.args?.[0] as {operation?: unknown} | undefined)?.operation === 'document.wait';
                 record('injection', {...fields, ...(poll ? {polls: 1} : {}), ...outcome,
-                    // An injection that returns `timeout` stopped when its page-side
-                    // Date.now() check passed the deadline, so how many reads of each kind
-                    // it did is wall-clock dependent: the kinds are kept, only counts masked.
-                    effects: {reads: Object.fromEntries(Object.entries(effects.reads).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, expired(outcome) ? '<timing>' : v])), calls: effects.calls, events: effects.events, mutations: effects.mutations, dropped: effects.dropped,
+                    effects: {reads: Object.fromEntries(Object.entries(effects.reads).sort(([a], [b]) => a < b ? -1 : 1)), calls: effects.calls, events: effects.events, mutations: effects.mutations, dropped: effects.dropped,
                         ...(before.href !== after.href ? {navigation: {from: n(before.href), to: n(after.href)}} : {}), ...(before.focus !== after.focus ? {focus: {from: before.focus, to: after.focus}} : {})},
                     state: changed ? JSON.parse(snapshot) as Json : '<unchanged>'});
                 if (failed) throw failure;
