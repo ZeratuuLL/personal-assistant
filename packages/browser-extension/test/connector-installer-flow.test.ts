@@ -37,8 +37,8 @@ function artifact(release = '1.0.0', marker = release): ReleaseArtifact {
 const transport: BrowserTransportConfiguration = {
     files: ({discovery}) => new Map([[configName, 'const HOTELS_CONNECTOR = ' + JSON.stringify({enabled: true, generation: discovery.generation}) + ';\n']]),
 };
-function publication(build: string, ordinaryPorts: number[], generation = 'f'.repeat(32)): DiscoveryPublication {
-    return {installationId: 'e'.repeat(32), connector: {release: '1.0.0', build, protocol: connectorProtocol, capabilities: sessionCapabilities, registryVersion: 1}, ordinaryPorts, generation};
+function publication(release: Pick<ReleaseArtifact, 'release' | 'build'>, ordinaryPorts: number[], generation = 'f'.repeat(32)): DiscoveryPublication {
+    return {installationId: 'e'.repeat(32), connector: {release: release.release, build: release.build, protocol: connectorProtocol, capabilities: sessionCapabilities, registryVersion: 1}, ordinaryPorts, generation};
 }
 /** In-process stand-in for the profile lock that records nesting; real Sessions.locked is used separately. */
 function recordingLock() {
@@ -138,7 +138,7 @@ test('HOME is isolated before installer modules are evaluated', () => { assert.e
 test('upgrade of a 0.3 tree: no new identity, exact v2 bytes, every I11 item preserved, verified sidecar, 0500/0400 extension only', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge);
     const recordDigest = sha256(path.join(f.bridge, 'connection.json')), before = preserved(f), {lock, state} = recordingLock();
-    const ports = await selectOrdinaryPorts(connection.port), release = artifact(), publish = publication(release.build, ports);
+    const ports = await selectOrdinaryPorts(connection.port), release = artifact(), publish = publication(release, ports);
     const seen: string[] = [];
     const installer = await ConnectorInstaller.begin(options(f, 'upgrade', lock, name => {
         assert.equal(state.depth, 1, name + ' runs under the profile lock');
@@ -165,7 +165,7 @@ test('upgrade of a 0.3 tree: no new identity, exact v2 bytes, every I11 item pre
 
 test('Q7 readers succeed on the installed 0500/0400 tree; legacy file readers keep exact 0600; 0.3 setup, install and activate change nothing', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge), {lock} = recordingLock();
-    const release = artifact(), publish = publication(release.build, await selectOrdinaryPorts(connection.port));
+    const release = artifact(), publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(await ConnectorInstaller.begin(options(f, 'upgrade', lock), release), release, publish);
     assert.deepEqual(readDeviceConnection(f.bridge), connection);
     assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
@@ -234,10 +234,11 @@ test('explicit first-install creates the private v2 record only for an absent ro
     const connection = readDeviceConnection(f.bridge);
     assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(path.join(f.bridge, 'connection.json'), 'utf8'))), ['version', 'token', 'port', 'publicKey', 'extensionId', 'extensionDirectory']);
     assert.equal(connection.extensionDirectory, 'extension');
-    assert.deepEqual(fs.readdirSync(f.directory).filter(name => name.includes('first-install')), []);
+    assert.deepEqual(fs.readdirSync(f.bridge).filter(name => name.includes('first-install')), []);
+    assert.equal(installer.transition.mode, 'first-install');
     // The deliberate entrypoint (N9a-4) writes settings with the existing helper; the core does not.
     writeHotelBrowserSettings(f.directory, {version: 2, source, profile});
-    const publish = publication(release.build, await selectOrdinaryPorts(connection.port));
+    const publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(installer, release, publish);
     await assertFinal(f, connection, release, publish);
     assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
@@ -271,7 +272,7 @@ async function interruptionMatrix(t: test.TestContext, label: string, mode: Inst
     const reference = tree(t, mode === 'upgrade' ? await legacyTemplate() : undefined); await prepare(reference);
     const names: string[] = [], {lock} = recordingLock();
     const referenceInstaller = await ConnectorInstaller.begin(options(reference, mode, lock, name => names.push(name)), release);
-    await drive(referenceInstaller, release, publication(release.build, await selectOrdinaryPorts(readDeviceConnection(reference.bridge).port)));
+    await drive(referenceInstaller, release, publication(release, await selectOrdinaryPorts(readDeviceConnection(reference.bridge).port)));
     assert.ok(names.length > 10, label);
     for (let k = 0; k < names.length; k++) {
         const f = tree(t, mode === 'upgrade' ? await legacyTemplate() : undefined); await prepare(f);
@@ -283,14 +284,19 @@ async function interruptionMatrix(t: test.TestContext, label: string, mode: Inst
         let publish: DiscoveryPublication | undefined;
         try {
             const installer = await ConnectorInstaller.begin(options(f, mode, state.lock, crash), release);
-            publish = publication(release.build, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port));
+            publish = publication(release, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port));
             await drive(installer, release, publish);
             assert.fail('expected a crash at ' + where);
         } catch (error) { assert.match(String((error as Error).message), /synthetic crash|state-invalid/, where); }
         // Interruption invariants.
         assert.equal(state.state.depth, 0, where);
         const rootPresent = !!fs.lstatSync(f.bridge, {throwIfNoEntry: false});
-        if (mode === 'upgrade' || rootPresent) {
+        const pendingIdentity = mode === 'first-install' && rootPresent && (!readTransition(f.bridge) || readTransition(f.bridge)?.phase === 'identity-pending');
+        if (pendingIdentity) {
+            // Before the record is published the root holds only this transaction's own entries.
+            assert.deepEqual(fs.readdirSync(f.bridge).filter(name => !['connection.json', 'extension', transitionMarkerName].includes(name)), [], where);
+            if (fs.existsSync(f.extension)) assert.deepEqual(fs.readdirSync(f.extension), [], where);
+        } else if (mode === 'upgrade' || rootPresent) {
             assert.ok(fs.lstatSync(f.extension).isDirectory(), where + ': extension directory present');
             assert.ok(permittedTree(f.extension), where + ': permitted modes');
             assert.deepEqual(fs.readdirSync(f.bridge).filter(name => swapName.test(name) || name === '.extension-install-lock'), [], where);
@@ -300,6 +306,16 @@ async function interruptionMatrix(t: test.TestContext, label: string, mode: Inst
         } else assert.deepEqual(fs.readdirSync(f.directory).filter(name => name.startsWith('.hotel-browser-bridge')), [], where + ': nothing published');
         if (recordBefore) assert.equal(sha256(path.join(f.bridge, 'connection.json')), recordBefore, where);
         assert.deepEqual(preserved(f, mode === 'first-install'), before, where);
+        if (mode === 'first-install' && rootPresent && !readTransition(f.bridge)) {
+            // Crash between the exclusive mkdir and the exclusive marker: an empty root is partial
+            // state and is refused, never treated as a new device.
+            assert.deepEqual(fs.readdirSync(f.bridge), [], where);
+            const partial = snapshot(f.root);
+            await assert.rejects(ConnectorInstaller.begin(options(f, mode, recordingLock().lock), release), {code: 'state-invalid'}, where);
+            await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), {code: 'setup-required'}, where);
+            assert.deepEqual(snapshot(f.root), partial, where);
+            continue;
+        }
         if (mode === 'first-install' && rootPresent && readTransition(f.bridge)?.phase === 'complete') {
             // A completed first-install is an installation, never a new device again.
             await assert.rejects(ConnectorInstaller.begin(options(f, mode, recordingLock().lock), release), {code: 'installation-present'}, where);
@@ -309,8 +325,8 @@ async function interruptionMatrix(t: test.TestContext, label: string, mode: Inst
         // Resume.
         const resumed = await ConnectorInstaller.begin(options(f, mode, recordingLock().lock), release);
         const connection = readDeviceConnection(f.bridge);
-        // A sidecar already published by the interrupted run stays authoritative for this transaction.
-        if (!['discovery-published', 'protecting', 'protected'].includes(resumed.phase) || !publish) publish = publication(release.build, await selectOrdinaryPorts(connection.port));
+        // A retry must reproduce the transaction's persisted publication identity.
+        if (!publish || !resumed.transition.publication) publish = publication(release, await selectOrdinaryPorts(connection.port));
         await drive(resumed, release, publish);
         await assertFinal(f, connection, release, publish);
         if (recordBefore) assert.equal(sha256(path.join(f.bridge, 'connection.json')), recordBefore, where);
@@ -329,7 +345,7 @@ test('recovery at every interruption boundary: re-upgrade of a protected 1.0 tre
     (second.files as Map<string, string>).delete('bridge-wakeup.html');
     const names = await interruptionMatrix(t, '1.0→1.0.1', 'upgrade', async f => {
         const connection = readDeviceConnection(f.bridge);
-        await drive(await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), first), first, publication(first.build, await selectOrdinaryPorts(connection.port)));
+        await drive(await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), first), first, publication(first, await selectOrdinaryPorts(connection.port)));
     }, second);
     const unprotects = names.filter(name => name.startsWith('unprotect:'));
     assert.equal(unprotects[0], 'unprotect:directory'); assert.ok(unprotects.length > 1);
@@ -339,27 +355,23 @@ test('recovery at every interruption boundary: re-upgrade of a protected 1.0 tre
 
 test('recovery at every interruption boundary: explicit first-install', testOptions, async t => {
     const names = await interruptionMatrix(t, 'first-install', 'first-install', async () => {}, artifact());
-    assert.deepEqual(names.slice(0, 2), ['first-install:staged', 'first-install:published']);
+    assert.deepEqual(names.slice(0, 2), ['first-install:root-created', 'marker:identity-pending']);
+    assert.ok(names.includes('first-install:connection-published') && names.indexOf('marker:prepared') > names.indexOf('first-install:connection-published'));
 });
 
-test('real crash leftovers (dead-pid lock, marker/sidecar/extension temps, first-install staging) are cleared by the next deliberate run', testOptions, async t => {
+test('real crash leftovers (dead-pid lock, marker/sidecar/extension temps) are cleared by the next deliberate run', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
     let calls = 0;
     await assert.rejects((async () => {
         const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock, () => { if (++calls === 5) throw new Error('crash'); }), release);
-        await drive(installer, release, publication(release.build, await selectOrdinaryPorts(connection.port)));
+        await drive(installer, release, publication(release, await selectOrdinaryPorts(connection.port)));
     })(), {code: 'state-invalid'});
     const lock = path.join(f.bridge, '.extension-install-lock'); fs.mkdirSync(lock, {mode: 0o700}); fs.writeFileSync(path.join(lock, 'owner'), '2147483647', {mode: 0o600});
     for (const name of ['.' + transitionMarkerName + '.0123456789abcdef', '.' + connectorSidecarName + '.0123456789abcdef']) fs.writeFileSync(path.join(f.bridge, name), '{', {mode: 0o600});
     fs.writeFileSync(path.join(f.extension, '.worker.js.install-0123456789abcdef'), 'partial', {mode: 0o600});
-    const publish = publication(release.build, await selectOrdinaryPorts(connection.port));
+    const publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), release, publish);
     await assertFinal(f, connection, release, publish);
-    // First-install staging leftovers beside an absent root are removed; the root is created fresh.
-    const g = tree(t);
-    const staged = path.join(g.directory, '.hotel-browser-bridge.first-install-0123456789abcdef'); fs.mkdirSync(staged, {mode: 0o700}); fs.writeFileSync(path.join(staged, 'connection.json'), '{}', {mode: 0o600});
-    await ConnectorInstaller.begin(options(g, 'first-install', recordingLock().lock), release);
-    assert.equal(fs.existsSync(staged), false); assert.ok(readDeviceConnection(g.bridge));
 });
 
 test('mutations hold the real profile lock and the install lock; both are free between steps; a concurrent 0.3 install is refused mid-step', testOptions, async t => {
@@ -380,7 +392,7 @@ test('mutations hold the real profile lock and the install lock; both are free b
     await between();
     await installer.writeRelease(release); await between();
     assert.ok(probed); await Promise.all(refused);
-    const publish = publication(release.build, await selectOrdinaryPorts(connection.port));
+    const publish = publication(release, await selectOrdinaryPorts(connection.port));
     await installer.publishDiscovery(publish, transport); await between();
     await installer.protect(); await between();
     await installer.complete(); await between();
@@ -393,7 +405,7 @@ test('swap names or changed state appearing during a wait stop the next step wit
     await installer.writeRelease(release);
     const backup = path.join(f.bridge, '.extension-backup-0123456789abcdef'); fs.mkdirSync(backup, {mode: 0o700});
     const before = snapshot(f.root);
-    const publish = publication(release.build, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port));
+    const publish = publication(release, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port));
     await assert.rejects(installer.publishDiscovery(publish, transport), {code: 'state-invalid'});
     assert.deepEqual(snapshot(f.root), before, 'the planted name is preserved, not deleted or renamed');
     fs.rmSync(backup, {recursive: true});
@@ -443,12 +455,175 @@ test('no fs call made by the installer ever names a legacy swap path or removes/
     const f = tree(t, await legacyTemplate()), g = tree(t), release = artifact();
     touched.length = 0;
     const upgrade = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
-    await drive(upgrade, release, publication(release.build, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port)));
+    await drive(upgrade, release, publication(release, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port)));
     const first = await ConnectorInstaller.begin(options(g, 'first-install', recordingLock().lock), release);
-    await drive(first, release, publication(release.build, await selectOrdinaryPorts(readDeviceConnection(g.bridge).port)));
+    await drive(first, release, publication(release, await selectOrdinaryPorts(readDeviceConnection(g.bridge).port)));
     assert.ok(touched.length > 20);
     assert.deepEqual(touched.filter(entry => /\.extension-(?:staging|backup)-/.test(entry)), []);
     for (const extension of [f.extension, g.extension]) {
         assert.deepEqual(touched.filter(entry => /^(?:rmSync|rmdirSync|unlinkSync|renameSync) /.test(entry) && entry.split(' ')[1] === extension), []);
+    }
+});
+
+// ---- Review fix round 1 regressions (n9a-3-r/verdict.md) ----
+
+test('finding 1: a connector hello for another release/build is refused before publication, and complete() rechecks the persisted discovery', testOptions, async t => {
+    const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge), {lock} = recordingLock();
+    const installer = await ConnectorInstaller.begin(options(f, 'upgrade', lock), release);
+    await installer.writeRelease(release);
+    const ports = await selectOrdinaryPorts(connection.port), before = snapshot(f.root);
+    for (const other of [{release: '9.9.9', build: 'c'.repeat(64)}, {release: '1.0.0', build: 'c'.repeat(64)}, {release: '9.9.9', build: release.build}]) {
+        await assert.rejects(installer.publishDiscovery(publication(other, ports), transport), {code: 'invalid-input'}, JSON.stringify(other));
+    }
+    assert.deepEqual(snapshot(f.root), before, 'nothing was signed or written');
+    assert.equal(installer.phase, 'release-written');
+    await installer.publishDiscovery(publication(release, ports), transport);
+    await installer.protect();
+    // Replace the persisted discovery with a correctly signed one for another target: completion refuses.
+    const {signDiscovery, writeSidecar} = await import('../src/hotel/connector/release/sidecar.js');
+    const original = fs.readFileSync(path.join(f.bridge, connectorSidecarName));
+    for (const change of [{release: '9.9.9', build: 'c'.repeat(64)}, {release: '1.0.0', build: 'c'.repeat(64)}]) {
+        const forged = await signDiscovery(connection, {...publication(change, ports), ordinaryPorts: ports, installationId: 'e'.repeat(32)});
+        writeSidecar(f.bridge, forged);
+        await assert.rejects(installer.complete(), {code: 'verification-failed'}, JSON.stringify(change));
+        assert.equal(readTransition(f.bridge)?.phase, 'protected');
+    }
+    // Same target but another generation or installation identity is also refused.
+    for (const change of [{generation: 'a'.repeat(32)}, {installationId: 'd'.repeat(32)}]) {
+        writeSidecar(f.bridge, await signDiscovery(connection, {...publication(release, ports), ordinaryPorts: ports, ...change}));
+        await assert.rejects(installer.complete(), {code: 'verification-failed'}, JSON.stringify(change));
+    }
+    fs.writeFileSync(path.join(f.bridge, connectorSidecarName), original, {mode: 0o600});
+    await installer.complete();
+    assert.equal(installer.phase, 'complete');
+});
+
+test('finding 2: configuration can never replace a release file, in any publication phase or retry', testOptions, async t => {
+    const release = artifact();
+    const hostile = (name: string): BrowserTransportConfiguration => ({files: () => new Map([[name, '// replaced executable\n']])});
+    for (const crashAt of [undefined, 'marker:discovery-publishing', 'sidecar:written', 'marker:discovery-published'] as const) {
+        const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge);
+        const ports = await selectOrdinaryPorts(connection.port), publish = publication(release, ports);
+        const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock, name => { if (name === crashAt) throw new Error('crash'); }), release);
+        await installer.writeRelease(release);
+        if (crashAt) await assert.rejects(installer.publishDiscovery(publish, transport));
+        const resumed = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        const label = String(crashAt ?? 'release-written') + ' → ' + resumed.phase;
+        const worker = readProtected(path.join(f.extension, 'worker.js'));
+        for (const name of ['worker.js', 'manifest.json', 'config.js', 'reload.js', 'bridge-wakeup.js']) {
+            await assert.rejects(resumed.publishDiscovery(publish, hostile(name)), {code: 'invalid-input'}, label + ' ' + name);
+        }
+        // A retry with a different configuration inventory, installation identity or ports is refused too.
+        if (resumed.transition.publication) {
+            await assert.rejects(resumed.publishDiscovery(publish, {files: () => new Map([['other-config.js', '//']])}), {code: 'invalid-input'}, label);
+            await assert.rejects(resumed.publishDiscovery({...publish, installationId: 'd'.repeat(32)}, transport), {code: 'invalid-input'}, label);
+            await assert.rejects(resumed.publishDiscovery({...publish, ordinaryPorts: [...ports].reverse()}, transport), {code: 'invalid-input'}, label);
+        }
+        assert.equal(readProtected(path.join(f.extension, 'worker.js')), worker, label);
+        await drive(resumed, release, publish);
+        await assertFinal(f, connection, release, publish);
+    }
+    // Bytes changed on disk after writing are caught before protection and at completion.
+    const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
+    const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+    await installer.writeRelease(release); await installer.publishDiscovery(publish, transport);
+    const worker = path.join(f.extension, 'worker.js'), approved = fs.readFileSync(worker);
+    fs.writeFileSync(worker, '// tampered\n');
+    await assert.rejects(installer.protect(), {code: 'verification-failed'});
+    fs.writeFileSync(path.join(f.extension, 'extra.js'), '//', {mode: 0o600});
+    fs.writeFileSync(worker, approved);
+    await assert.rejects(installer.protect(), {code: 'verification-failed'});
+    fs.rmSync(path.join(f.extension, 'extra.js'));
+    await installer.protect(); await installer.complete();
+});
+
+test('finding 3: a root created concurrently after the absence check is refused, never replaced; a record that appears first is never overwritten', testOptions, async t => {
+    const release = artifact();
+    // The reviewer's reproducer: an empty root appears between lstat and creation.
+    {
+        const f = tree(t), original = fs.mkdirSync;
+        const spy = mock.method(fs, 'mkdirSync', ((file: fs.PathLike, ...rest: unknown[]) => {
+            if (String(file) === f.bridge && !fs.existsSync(f.bridge)) original(f.bridge, {mode: 0o700});
+            return (original as (...args: unknown[]) => unknown)(file, ...rest);
+        }) as typeof fs.mkdirSync);
+        try { await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release), {code: 'state-invalid'}); }
+        finally { spy.mock.restore(); }
+        const inode = fs.statSync(f.bridge).ino;
+        assert.deepEqual(fs.readdirSync(f.bridge), [], 'the concurrent directory is untouched');
+        await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release), {code: 'state-invalid'});
+        assert.equal(fs.statSync(f.bridge).ino, inode); assert.deepEqual(fs.readdirSync(f.bridge), []);
+    }
+    // A competing writer publishes its own record inside the new root before our link: ours is never published.
+    {
+        const f = tree(t), original = fs.linkSync;
+        let competing: string | undefined;
+        const spy = mock.method(fs, 'linkSync', ((from: fs.PathLike, to: fs.PathLike) => {
+            if (String(to) === path.join(f.bridge, 'connection.json') && !competing) { competing = '{"competing":true}\n'; fs.writeFileSync(to, competing, {mode: 0o600}); }
+            return original(from, to);
+        }) as typeof fs.linkSync);
+        try { await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release), {code: 'state-invalid'}); }
+        finally { spy.mock.restore(); }
+        assert.equal(fs.readFileSync(path.join(f.bridge, 'connection.json'), 'utf8'), competing);
+        assert.equal(readTransition(f.bridge)?.phase, 'identity-pending');
+        const before = snapshot(f.root);
+        await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release), {code: 'state-invalid'});
+        await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), {code: 'transition-active'});
+        assert.deepEqual(snapshot(f.root), before);
+    }
+    // Foreign entries in an identity-pending root refuse resume.
+    {
+        const f = tree(t);
+        await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock, name => { if (name === 'marker:identity-pending') throw new Error('crash'); }), release));
+        fs.writeFileSync(path.join(f.bridge, 'hotel.json'), '{}', {mode: 0o600});
+        const before = snapshot(f.root);
+        await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release), {code: 'state-invalid'});
+        assert.deepEqual(snapshot(f.root), before);
+    }
+});
+
+test('finding 5: a symlinked or non-0700 root is refused before any lock creation or cleanup, including on resume', testOptions, async t => {
+    const release = artifact();
+    for (const mode of ['upgrade', 'first-install'] as const) {
+        const f = tree(t, await legacyTemplate()), target = path.join(f.root, 'elsewhere');
+        fs.mkdirSync(target, {mode: 0o700});
+        fs.writeFileSync(path.join(target, '.' + transitionMarkerName + '.0123456789abcdef'), 'keep', {mode: 0o600});
+        fs.writeFileSync(path.join(target, '.' + connectorSidecarName + '.0123456789abcdef'), 'keep', {mode: 0o600});
+        fs.cpSync(f.bridge, path.join(target, 'copy'), {recursive: true});
+        unprotect(f.bridge); fs.rmSync(f.bridge, {recursive: true}); fs.symlinkSync(target, f.bridge);
+        const before = snapshot(target);
+        await assert.rejects(ConnectorInstaller.begin(options(f, mode, recordingLock().lock), release), {code: 'state-invalid'}, mode);
+        assert.deepEqual(snapshot(target), before, mode + ': nothing inside the link target changed');
+        assert.equal(fs.existsSync(path.join(target, '.extension-install-lock')), false);
+    }
+    // Mid-transaction: the root is swapped for a link during a wait; the next step touches nothing.
+    const f = tree(t, await legacyTemplate());
+    const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+    const moved = path.join(f.root, 'moved-root'); fs.renameSync(f.bridge, moved);
+    fs.writeFileSync(path.join(moved, '.' + transitionMarkerName + '.0123456789abcdef'), 'keep', {mode: 0o600});
+    fs.symlinkSync(moved, f.bridge);
+    const before = snapshot(moved);
+    await assert.rejects(installer.writeRelease(release), {code: 'state-invalid'});
+    await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), {code: 'state-invalid'});
+    assert.deepEqual(snapshot(moved), before);
+    // Group/other bits or special bits on the root are refused as well.
+    fs.unlinkSync(f.bridge); fs.renameSync(moved, f.bridge);
+    for (const bad of [0o750, 0o2700]) {
+        fs.chmodSync(f.bridge, bad);
+        await assert.rejects(installer.writeRelease(release), {code: 'state-invalid'}, bad.toString(8));
+        assert.equal(fs.existsSync(path.join(f.bridge, '.extension-install-lock')), false);
+        fs.chmodSync(f.bridge, 0o700);
+    }
+    await installer.writeRelease(release);
+});
+
+test('rollback markers in any phase are not adopted by begin (N9a-7 defines the re-upgrade handoff)', testOptions, async t => {
+    const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge), release = artifact();
+    for (const phase of ['rollback-prepared', 'rollback-restoring', 'rollback-restored']) {
+        const {writeTransition} = await import('../src/hotel/connector/release/transition.js');
+        writeTransition(f.bridge, {version: 1, kind: 'rollback', mode: 'rollback', phase, transaction: 'c'.repeat(32), sequence: 1, target: {release: '0.3.16', build: 'a'.repeat(64)},
+            extensionId: connection.extensionId, connectionDigest: sha256(path.join(f.bridge, 'connection.json')), releaseInventory: null, configurationInventory: null, publication: null} as never);
+        const before = snapshot(f.root);
+        for (const mode of ['upgrade', 'first-install'] as const) await assert.rejects(ConnectorInstaller.begin(options(f, mode, recordingLock().lock), release), {code: 'transition-active'}, phase + ' ' + mode);
+        assert.deepEqual(snapshot(f.root), before);
     }
 });
