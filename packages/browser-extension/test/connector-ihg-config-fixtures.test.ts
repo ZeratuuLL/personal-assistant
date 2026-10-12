@@ -31,8 +31,18 @@ const driver:FixtureDriver & {wrapFetch:(fn:Function,scope:any)=>Function}={name
  })()}};
 assert.equal(createHash('sha256').update(readFileSync(source)).digest('hex'),'f0c57ca3948a97c7dcb50d46610b11376f89a1c297c7b033c36949fc3be71158');
 await originalProviderCases(source,{names:['page','response','configRun','configNames','query','resolved','resultsHref','catalogPayload','offersPayload','routeSource','catalogSource','offersSource','property','keyCanary'],into:native},driver);
-test('fresh delayed configuration and one private continuation preserve source closures',async()=>{
- const later='KEY_LATER_CHANGED_0123456789';const out=await native.configRun((f:any)=>{for(const n of configNames)delete f.w[n];setTimeout(()=>{Object.defineProperty(f.w,'IHG_Page',{value:{Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}},configurable:true});Object.defineProperty(f.w,'APIGEE_ENDPOINT',{value:'https://apis.ihg.com/',configurable:true});Object.defineProperty(f.w,'APIGEE_APIKEY_VALUE',{value:native.keyCanary,configurable:true})},600)},3000,(call:number,f:any)=>{if(call===1){Object.defineProperty(f.w,'APIGEE_APIKEY_VALUE',{value:later,configurable:true});Object.defineProperty(f.w,'APIGEE_ENDPOINT',{value:'https://other.example/',configurable:true});return native.response(200,[{clarifiedLocation:native.resolved,searchContext:{documentId:'public-doc'}}])}return native.response(200,native.catalogPayload())});assert.equal(out.result.kind,'ready');assert.ok(out.elapsed>=500);assert.equal(out.calls.length,2);for(const call of out.calls)assert.equal(call.init.headers['x-ihg-api-key'],native.keyCanary);assert.ok(records.at(-1).config.length>=3);
+test('fresh delayed configuration and one private continuation preserve source closures',async t=>{
+ // A busy host can run the 600ms configuration callback before a third real
+ // 250ms poll. Advance only after the driver schedules each poll, so the source
+ // callback, elapsed-time assertion and observation count share logical time.
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+ const schedule=setTimeout;
+ t.mock.method(globalThis,'setTimeout',(callback:(...args:any[])=>void,ms?:number,...args:any[])=>{
+  const timer=schedule(callback,ms,...args);
+  if(ms===250)queueMicrotask(()=>t.mock.timers.tick(250));
+  return timer;
+ });
+ const later='KEY_LATER_CHANGED_0123456789';const out=await native.configRun((f:any)=>{t.mock.method(f.w.Date,'now',()=>Date.now());for(const n of configNames)delete f.w[n];setTimeout(()=>{Object.defineProperty(f.w,'IHG_Page',{value:{Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}},configurable:true});Object.defineProperty(f.w,'APIGEE_ENDPOINT',{value:'https://apis.ihg.com/',configurable:true});Object.defineProperty(f.w,'APIGEE_APIKEY_VALUE',{value:native.keyCanary,configurable:true})},600)},3000,(call:number,f:any)=>{if(call===1){Object.defineProperty(f.w,'APIGEE_APIKEY_VALUE',{value:later,configurable:true});Object.defineProperty(f.w,'APIGEE_ENDPOINT',{value:'https://other.example/',configurable:true});return native.response(200,[{clarifiedLocation:native.resolved,searchContext:{documentId:'public-doc'}}])}return native.response(200,native.catalogPayload())});assert.equal(out.result.kind,'ready');assert.ok(out.elapsed>=500);assert.equal(out.calls.length,2);for(const call of out.calls)assert.equal(call.init.headers['x-ihg-api-key'],native.keyCanary);assert.ok(records.at(-1).config.length>=3);
 });
 test('fresh lexical absence and configuration-wait href mutation preserve timing',async()=>{
  for(const lexical of [false,true]){const out=await native.configRun((f:any)=>{for(const n of configNames)delete f.w[n];if(lexical)vm.runInContext('let APIGEE_APIKEY_VALUE="PRIVATE_LEXICAL_VALUE"',f.dom.getInternalVMContext())},400);assert.deepEqual(out.result,{kind:'pending',lexical});assert.equal(out.calls.length,0);assert.ok(out.elapsed>=350&&out.elapsed<2500)}

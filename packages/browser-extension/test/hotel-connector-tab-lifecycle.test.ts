@@ -200,18 +200,35 @@ test('N2 failed closure blocks another property, another intent, and creation af
     assert.equal(f.calls.filter(c => c.name === 'create').length, 1);
 });
 
-for (const nested of ['get', 'remove.before', 'local.set.before'] as const) test('N2 total cleanup deadline includes nested ' + nested + ' and no late continuation', async () => {
+// Controlled clock: Date and setTimeout advance together, so "the deadline has passed" has one
+// meaning. Real timers can fire up to 1 ms before Date.now() reaches the absolute end; a nested
+// call issued in that final millisecond is then still inside the deadline, yet lands after
+// close() has already rejected (observed under load: one extra remove after a 35 ms deadline).
+for (const nested of ['get', 'remove.before', 'local.set.before'] as const) test('N2 total cleanup deadline includes nested ' + nested + ' and no late continuation', async t => {
     const f = lifecycleFixture(), owner = await f.operation();
     const tab = await f.lifecycle.create(owner, createParams(), within());
-    let release!: () => void;
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
+    const flush = async () => { for (let i = 0; i < 50; i++) await new Promise<void>(resolve => setImmediate(resolve)); };
+    let release!: () => void, reached!: () => void;
     const delayed = new Promise<void>(resolve => { release = resolve; });
-    f.setHook(point => point === nested ? delayed : undefined);
+    const nestedCall = new Promise<void>(resolve => { reached = resolve; });
+    f.setHook(point => { if (point !== nested) return; reached(); return delayed; });
     const start = Date.now();
-    await assert.rejects(f.lifecycle.close(owner, tab.tab, within(35)));
-    assert.ok(Date.now() - start < 500, 'nested call uses remaining time, not a fresh 2s/5s');
+    let outcome: {error: unknown} | undefined;
+    const closing = f.lifecycle.close(owner, tab.tab, within(35)).then(() => { outcome = {error: undefined}; }, error => { outcome = {error}; });
+    await nestedCall;
+    t.mock.timers.tick(34);
+    await flush();
+    assert.equal(outcome, undefined, 'nested call uses the remaining time, not a fresh 2s/5s: still pending before the deadline');
+    t.mock.timers.tick(1);
+    await closing;
+    assert.equal(Date.now() - start, 35);
+    assert.ok(outcome!.error, 'close rejects once the total deadline passes');
     const count = f.calls.length;
     release();
-    await new Promise(resolve => setTimeout(resolve, 15));
+    await flush();
+    t.mock.timers.tick(15);
+    await flush();
     assert.equal(f.calls.length, count, 'no further Chrome call after deadline');
     f.setHook(() => {});
     await assert.rejects(f.lifecycle.create(owner, createParams(2), within()));
