@@ -82,8 +82,8 @@ const owners = (table: string, select: (provider: Provider) => readonly string[]
 };
 export const wireOwnership = {
     probeFacts: owners('probeFacts', p => modules[p].probeFacts, sharedProbeFacts),
-    contextProbeFacts: providers.flatMap(p => modules[p].wire.contextProbeFacts),
+    contextProbeFacts: providers.flatMap((p): readonly string[] => modules[p].wire.contextProbeFacts),
     retainedPurposes: owners('retainedPurposes', p => modules[p].wire.retainedPurposes),
-    publicContext: providers.filter(p => modules[p].wire.publicContext),
-    destinationObserve: providers.filter(p => modules[p].wire.destinationObserve),
+    publicContext: providers.filter(p => modules[p].wire.publicContext) as readonly Provider[],
+    destinationObserve: providers.filter(p => modules[p].wire.destinationObserve) as readonly Provider[],
 } as const;
