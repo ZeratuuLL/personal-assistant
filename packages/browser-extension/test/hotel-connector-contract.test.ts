@@ -247,9 +247,10 @@ test('every provider injection is mapped to fixed primitives and registered auth
 
 test('connector contract modules have only pure dependencies and cannot install or dispatch the 0.3 extension', () => {
     const base=path.resolve('packages/browser-extension/src/hotel/connector');
-    for (const file of fs.readdirSync(base).filter(p=>p.endsWith('.ts'))) {
+    // C1a: assemblers may import their registry/ modules; registry modules import only sibling or parent pure modules.
+    for (const file of [...fs.readdirSync(base),...fs.readdirSync(path.join(base,'registry')).map(p=>'registry/'+p)].filter(p=>p.endsWith('.ts'))) {
         const text=fs.readFileSync(path.join(base,file),'utf8'),source=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
-        for (const statement of source.statements) if (ts.isImportDeclaration(statement)) assert.match((statement.moduleSpecifier as ts.StringLiteral).text,/^\.\/[a-z-]+\.js$/);
+        for (const statement of source.statements) if (ts.isImportDeclaration(statement)||ts.isExportDeclaration(statement)&&statement.moduleSpecifier) assert.match((statement.moduleSpecifier as ts.StringLiteral).text,file.startsWith('registry/')?/^\.\.?\/[a-z-]+\.js$/:/^\.\/(?:registry\/)?[a-z-]+\.js$/);
         const visit=(node:ts.Node) => {if(ts.isCallExpression(node)) assert.ok(!['fetch','eval','setTimeout','setInterval','executeScript','install'].includes(node.expression.getText(source)),file);ts.forEachChild(node,visit)};visit(source);
     }
     assert.doesNotMatch(fs.readFileSync('packages/browser-extension/src/hotel/worker.ts','utf8'),/connector\/contract/);
