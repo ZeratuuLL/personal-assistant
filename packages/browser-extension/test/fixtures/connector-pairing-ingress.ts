@@ -11,7 +11,7 @@ import type {EndpointPin, PairingAcceptance, PairingOffer} from '../../src/hotel
 import {InstallationIngress, type IngressPort, type InstallationIngressOptions} from '../../src/hotel/connector/credentials/installation-ingress.js';
 import {installationCapabilityFile, installationPortName} from '../../src/hotel/connector/credentials/installation-constants.js';
 import {openPairingIngress, type PairingIngress, type PairingIngressOptions} from '../../src/hotel/connector/release/pairing-ingress.js';
-import {runInstallationPage, type PageSocket} from '../../src/hotel/connector/installation-page.js';
+import {runInstallationPage, type PageSocket} from '../../src/hotel/connector/credentials/installation-page.js';
 
 export const extensionId = 'abcdefghijklmnopabcdefghijklmnop';
 export const pageUrl = `chrome-extension://${extensionId}/install.html`;

@@ -10,7 +10,7 @@ import {installationStorageKey} from '../src/hotel/installation.js';
 import {InstallationIngress, registerInstallationIngress, type IngressPort} from '../src/hotel/connector/credentials/installation-ingress.js';
 import {maintenanceControls, validCapabilityConfig} from '../src/hotel/connector/credentials/installation-wire.js';
 import {openPairingIngress, PairingIngressError} from '../src/hotel/connector/release/pairing-ingress.js';
-import {runInstallationPage} from '../src/hotel/connector/installation-page.js';
+import {runInstallationPage} from '../src/hotel/connector/credentials/installation-page.js';
 import {methods} from '../src/hotel/connector/contract.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -21,10 +21,10 @@ async function bundle(entry: string) {
 const inputs = async (entry: string) => (await bundle(entry)).inputs;
 
 test('page bundle structure: the installation page imports only page-safe constants and never storage, identity or credential code', async () => {
-    const files = await inputs('src/hotel/connector/installation-page.ts');
-    assert.deepEqual(files.sort(), ['src/hotel/connector/credentials/installation-constants.ts', 'src/hotel/connector/installation-page.ts']);
+    const files = await inputs('src/hotel/connector/credentials/installation-page.ts');
+    assert.deepEqual(files.sort(), ['src/hotel/connector/credentials/installation-constants.ts', 'src/hotel/connector/credentials/installation-page.ts']);
     // The shipped page code (as built for install.js) contains no storage, identity or capability access.
-    const {text} = await bundle('src/hotel/connector/installation-page.ts');
+    const {text} = await bundle('src/hotel/connector/credentials/installation-page.ts');
     for (const needle of ['storage', 'hotelInstallationIdV1', 'installation-capability', 'hotel-credential', 'subtle', 'importScripts'])
         assert.ok(!text.includes(needle), needle);
     assert.ok(text.includes('installation-listener.json') && text.includes('hotels-installation-v1'));

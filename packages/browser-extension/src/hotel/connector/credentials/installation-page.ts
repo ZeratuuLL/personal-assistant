@@ -7,7 +7,7 @@
  * file, identity, pins or `hotelInstallationIdV1`, and never touches storage, so
  * first installation runs only in the one service-worker module instance. No
  * URL parameters are read; nothing is logged. */
-import {installationFrameBytes, installationListenerFile, installationPortName, installationSocketPath} from './credentials/installation-constants.js';
+import {installationFrameBytes, installationListenerFile, installationPortName, installationSocketPath} from './installation-constants.js';
 
 export interface PagePort {
     postMessage(message: unknown): void;

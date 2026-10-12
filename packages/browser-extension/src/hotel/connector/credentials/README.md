@@ -77,7 +77,7 @@ ingress. It has four parts:
 
 - `installation-ingress.ts`: the connector side, inside the service worker.
 - `../release/pairing-ingress.ts`: the installer's temporary listener, Node only.
-- `../installation-page.ts` with `install.html`: a relay page.
+- `installation-page.ts` with `install.html`: a relay page.
 - `installation-wire.ts`: the shared frames and authentication.
 
 **Per-installation files.** `openPairingIngress` listens on an ephemeral
