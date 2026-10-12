@@ -167,7 +167,11 @@ for (const [label, directoryMode, fileMode] of [['0500/0400', 0o500, 0o400], ['0
         assert.deepEqual(snapshot(f.bridge), without(before, [swapStaging, swapBackup]));
     });
 
-    test(`${label} extension: activate and every connection reader fail closed; Chrome is never opened`, testOptions, async t => {
+    // Ruling 5 Q7 + disposition N9a-3-1: the shared read-only reader accepts a 0500 extension directory, so the 0500
+    // rows record post-Q7 behaviour; the 0700/0400 row keeps its original title and expectations.
+    test(directoryMode === 0o500
+        ? `${label} extension (post-Ruling-5-Q7): every connection reader succeeds; ${fileMode === 0o400 ? 'activate fails closed and Chrome is never opened' : 'legacy activate opens only the reload page'}; no file changes`
+        : `${label} extension: activate and every connection reader fail closed; Chrome is never opened`, testOptions, async t => {
         const f = fixture(t); await f.setup(f.bundle('0.3.16'));
         const connection = readDeviceConnection(f.bridge);
         // Ruling 6: discovery carries the 64-hex hotelInstallationIdV1 (lease S-N9-installation-id-2.disposition).
@@ -178,15 +182,28 @@ for (const [label, directoryMode, fileMode] of [['0500/0400', 0o500, 0o400], ['0
         assert.equal((await readConnectorDiscovery(f.bridge)).discovery.generation, discovery.generation);
         protect(f.extension, directoryMode, fileMode);
         const before = snapshot(f.bridge), browser = opener();
-        assert.throws(() => readHotelActivationURL(source, profile, f.sessions), {code: 'HOTEL_BROWSER_STATE_INVALID'});
-        await assert.rejects(activateHotelBrowser(source, profile, f.sessions, browser.open), {code: 'HOTEL_BROWSER_STATE_INVALID'});
-        assert.deepEqual(browser.opened, []);
+        if (directoryMode === 0o500 && fileMode === 0o600) {
+            // Disposition N9a-3-1 (b): on a 0500/0600 tree (never produced by the 1.0 installer; N9a-6 guards
+            // must refuse it) legacy activate now passes the directory and manifest checks and opens only the
+            // reload page. It writes no file.
+            const url = readHotelActivationURL(source, profile, f.sessions);
+            assert.match(url, new RegExp('^chrome-extension://' + connection.extensionId + '/reload\\.html\\?version='));
+            assert.equal(await activateHotelBrowser(source, profile, f.sessions, browser.open), url);
+            assert.deepEqual(browser.opened, [url]);
+        } else {
+            assert.throws(() => readHotelActivationURL(source, profile, f.sessions), {code: 'HOTEL_BROWSER_STATE_INVALID'});
+            await assert.rejects(activateHotelBrowser(source, profile, f.sessions, browser.open), {code: 'HOTEL_BROWSER_STATE_INVALID'});
+            assert.deepEqual(browser.opened, []);
+        }
         if (directoryMode === 0o500) {
-            // Observed: every v2 reader validates the extension directory mode, so a 0500 directory
-            // also blocks 0.3 account/search reads and the 1.0 sidecar reader (map §2 L3 said otherwise).
-            assert.throws(() => readDeviceConnection(f.bridge), {code: 'BRIDGE_STATE_INVALID'});
-            assert.throws(() => readHotelConnection(f.directory, source, profile), {code: 'BRIDGE_STATE_INVALID'});
-            await assert.rejects(readConnectorDiscovery(f.bridge), {code: 'update-required'});
+            // Ruling 5 Q7 + disposition N9a-3-1 (a): the shared read-only reader accepts an installed extension
+            // directory at exactly 0700 or 0500, so 0.3 account/search reads and the 1.0 sidecar reader succeed
+            // (this replaces the pre-Q7 observation that a 0500 directory blocked every v2 reader).
+            assert.deepEqual(readDeviceConnection(f.bridge), connection);
+            assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
+            const read = await readConnectorDiscovery(f.bridge);
+            assert.deepEqual(read.connection, connection);
+            assert.equal(read.discovery.generation, discovery.generation);
         } else {
             assert.deepEqual(readDeviceConnection(f.bridge), connection);
             assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
