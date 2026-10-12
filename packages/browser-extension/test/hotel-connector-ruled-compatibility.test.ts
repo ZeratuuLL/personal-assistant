@@ -46,8 +46,8 @@ test('R1 Hilton registered login accessor retains receiver, native promise and t
         f.win.eval(`window.reads=0;window.calls=0;window.authClient={get getIsLoggedIn(){reads++;return function(){if(this!==authClient)throw Error('receiver');calls++;return ${String(truth)};};},guestInfoPromise:Promise.resolve({guest:{hhonors:{hhonorsNumber:'123456789'}}}),refreshGuestInfo(){throw Error('must not refresh')}}`);
         const r=await f.execute('sdk.read',{document,operation:'hilton.session',salt});
         assert.equal((f.win as any).reads,truth===true?2:1);assert.equal((f.win as any).calls,truth===true?2:1);
-        assert.equal(fact(r,'page.signin-visible'),'true');assert.equal(fact(r,'sdk.login-before'),String(truth===undefined?'absent':truth));
-        if(truth===true){assert.equal(fact(r,'sdk.method-same'),'true');assert.equal(r.identities[0].shape,'valid');}
+        assert.equal(fact(r,'page.signin-visible'),truth===true?undefined:'true');assert.equal(fact(r,'sdk.login-before'),String(truth===undefined?'absent':truth));
+        if(truth===true){assert.equal(fact(r,'sdk.method-same'),'false');assert.equal(r.identities[0].shape,'valid');}
         assert.doesNotMatch(JSON.stringify(r),/123456789/);
     }
     for(const html of ['<button hidden>Sign in</button>','<button>Sign in to account</button>','<main>Sign in</main>']) {

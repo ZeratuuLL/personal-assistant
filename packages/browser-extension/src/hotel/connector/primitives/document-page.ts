@@ -321,16 +321,18 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             };
         };
         if (request.operation === 'document.probe') {
-            const values: Record<string, any> = {'document.ready': document.readyState, 'document.same': 'true',
-                'page.password-visible': all('input[type="password"]').length > 0 ? 'true' : 'false',
-                'page.refusal': all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
-                'page.challenge': all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
-                'app-shell.present': elements.some(n => n.matches('script#__NEXT_DATA__,script[src*="/_next/static/"]')) ? 'true' : 'false',
-                'reference-page.present': document.title === 'Hilton Page Reference Code' ? 'true' : 'false',
-                'native-config.kind': 'unsupported', 'login.shape': 'ambiguous', 'login.submit': 'disabled'};
-            const passwords = all('input[type="password"]'), identifiers = all('input[type="email"],input[autocomplete="username"]');
-            values['login.shape'] = passwords.length === 1 && identifiers.length === 1 && associatedForm(passwords[0]!) === associatedForm(identifiers[0]!) && !!associatedForm(passwords[0]!) ? 'combined' : passwords.length === 1 && identifiers.length === 0 ? 'password-only' : identifiers.length === 1 && passwords.length === 0 ? 'identifier-only' : 'ambiguous';
-            return {ok: true, result: {document: request.document, facts: p.facts.map((id: string) => ({id, value: values[id]})), visitedNodes: visited, complete: true, limit: null}, handles: []};
+            const values: Record<string, () => unknown> = {'document.ready': () => document.readyState, 'document.same': () => 'true',
+                'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
+                'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
+                'page.challenge': () => all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
+                'app-shell.present': () => elements.some(n => n.matches('script#__NEXT_DATA__,script[src*="/_next/static/"]')) ? 'true' : 'false',
+                'reference-page.present': () => document.title === 'Hilton Page Reference Code' ? 'true' : 'false',
+                'native-config.kind': () => 'unsupported', 'login.submit': () => 'disabled',
+                'login.shape': () => {
+                    const passwords = all('input[type="password"]'), identifiers = all('input[type="email"],input[autocomplete="username"]');
+                    return passwords.length === 1 && identifiers.length === 1 && associatedForm(passwords[0]!) === associatedForm(identifiers[0]!) && !!associatedForm(passwords[0]!) ? 'combined' : passwords.length === 1 && identifiers.length === 0 ? 'password-only' : identifiers.length === 1 && passwords.length === 0 ? 'identifier-only' : 'ambiguous';
+                }};
+            return {ok: true, result: {document: request.document, facts: p.facts.map((id: string) => ({id, value: values[id]!()})), visitedNodes: visited, complete: true, limit: null}, handles: []};
         }
         if (request.operation === 'destination.observe') {
             const own = state.ownDestination;

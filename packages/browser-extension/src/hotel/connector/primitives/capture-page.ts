@@ -37,15 +37,6 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             catalog: base && app === 'dx_shop_search_app' && endpoint(own(env, 'BROWSER_DX_GQL_URI')),
             pricing: base && (own(env, 'APP_VER') === undefined || typeof own(env, 'APP_VER') === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}$/.test(own(env, 'APP_VER')))};
     };
-    const hiltonMethod = (receiver: unknown) => {
-        let holder = receiver;
-        for (let depth = 0; holder && typeof holder === 'object' && depth < 8; depth++, holder = Object.getPrototypeOf(holder)) {
-            const descriptor = Object.getOwnPropertyDescriptor(holder, 'getIsLoggedIn');
-            if (descriptor) return {holder, descriptor};
-        }
-        return undefined;
-    };
-    const readHiltonMethod = (receiver: unknown, method: ReturnType<typeof hiltonMethod>) => method && (Object.hasOwn(method.descriptor, 'value') ? method.descriptor.value : typeof method.descriptor.get === 'function' ? Reflect.apply(method.descriptor.get, receiver, []) : undefined);
     const originalDocument = document;
     const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
     const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code});
@@ -78,10 +69,10 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         finally { clearTimeout(timer); }
     };
     // Value-free visible facts use a bounded walk, never body textContent.
-    const pageFacts = () => {
+    const pageFacts = (mode: 'all' | 'refusal' | 'negative' | 'app' = 'all') => {
         const seen = new Set<Node>();
         const touch = (node: Node) => { if (Date.now() >= request.deadline) throw new Error('timeout'); if (!seen.has(node)) { if (seen.size >= 12000) throw new Error('incomplete'); seen.add(node); } };
-        let password = false, signin = false, signout = false, fallback = false, refusal = false, challenge = false;
+        let password = false, signin = false, signout = false, fallback = false, refusal = false, challenge = false, app = false;
         const rendered = (root: Element): string | null => {
             let value = '';
             const visit = (node: Node, depth: number): boolean => {
@@ -104,6 +95,9 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             touch(node);
             if (node.nodeType !== 1) continue;
             const el = node as Element;
+            if (mode === 'app') { app ||= el.matches('script#__NEXT_DATA__,script[src*="/_next/static/"]'); continue; }
+            if (mode === 'refusal' && !el.matches('h1,h2,[role="alert"]')) continue;
+            if (mode === 'negative' && !el.matches('input[type="password"],button,a,[role="button"]')) continue;
             let visible = el.getClientRects().length > 0, depth = 0;
             for (let p: Element | null = el; p && visible; p = p.parentElement) {
                 touch(p); if (++depth > 64) throw new Error('incomplete');
@@ -129,7 +123,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             refusal ||= el.matches('h1,h2,[role="alert"]') && /^(access denied|forbidden|something went wrong)$/i.test(text);
             challenge ||= el.matches('input[autocomplete="one-time-code"],iframe[title*="captcha" i],iframe[title*="challenge" i]') || el.matches('h1,h2,[role="alert"]') && /^(verify (?:your identity|you are human)|verification required)/i.test(text);
         }
-        return {password, signin, refusal, challenge, header: signout && (signin || fallback) ? 'conflict' : signout ? 'sign-out' : signin ? 'sign-in' : fallback ? 'fallback' : 'none'};
+        return {password, signin, refusal, challenge, app, header: signout && (signin || fallback) ? 'conflict' : signout ? 'sign-out' : signin ? 'sign-in' : fallback ? 'fallback' : 'none'};
     };
     const metadata = () => {
         const raw = document.cookie;
@@ -144,33 +138,82 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         let value: unknown, before: unknown, after: unknown, bytes = 0;
         let verifyPrivateSources = () => true;
         if (!request.fetch) {
-            const first = pageFacts();
             if (request.source === 'hilton.session') {
-                const client = own(window, 'authClient'), firstMethod = hiltonMethod(client), method = readHiltonMethod(client, firstMethod);
-                fact('sdk.present', truth(client !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
-                const loginBefore = typeof method === 'function' ? Reflect.apply(method, client, []) : undefined;
-                fact('sdk.login-before', truth(loginBefore));
-                // Match native early exits: no promise lookup/second login read
-                // unless the first truth value is exactly true and promise native.
-                const descriptor = loginBefore === true && client ? Object.getOwnPropertyDescriptor(client, 'guestInfoPromise') : undefined;
-                const promise = descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
-                fact('sdk.promise-own-data', truth(!!descriptor && Object.hasOwn(descriptor, 'value')));
-                const native = promise instanceof Promise && Object.getPrototypeOf(promise) === Promise.prototype;
-                fact('sdk.promise-native', truth(native));
-                if (native) {
-                    const raw = await wait(new Promise<unknown>((resolve, reject) => Promise.prototype.then.call(promise, resolve, reject)));
-                    value = copy({guest: {hhonors: {hhonorsNumber: path(raw, ['guest', 'hhonors', 'hhonorsNumber'])}}});
-                }
-                const sameReceiver = own(window, 'authClient') === client;
-                fact('sdk.receiver-same', truth(sameReceiver));
-                const lastMethod = native && sameReceiver ? hiltonMethod(client) : undefined;
-                const methodAfter = lastMethod ? readHiltonMethod(client, lastMethod) : undefined;
-                fact('sdk.method-same', truth(!!firstMethod && !!lastMethod && firstMethod.holder === lastMethod.holder && firstMethod.descriptor.get === lastMethod.descriptor.get && firstMethod.descriptor.value === lastMethod.descriptor.value));
-                const loginAfter = typeof methodAfter === 'function' ? Reflect.apply(methodAfter, client, []) : undefined;
-                fact('sdk.login-after', truth(loginAfter));
-                fact('sdk.promise-same', truth(loginAfter === true && !!descriptor && own(client, 'guestInfoPromise') === promise));
-                const last = pageFacts(); fact('page.password-visible', truth(first.password || last.password)); fact('page.signin-visible', truth(first.signin || last.signin));
+                // Ruling 2 / reviewed account-page: only these two ordinary
+                // lookups may invoke accessors. Do not reflect the method: a
+                // legacy Proxy permits reflection only for guestInfoPromise.
+                const negative = () => { const seen = pageFacts('negative'); fact('page.password-visible',truth(seen.password)); fact('page.signin-visible',truth(seen.signin)); return seen; };
+                const shape = (v: unknown) => v === undefined ? 'absent' : v === null ? 'null' : typeof v === 'function' ? 'callable' : typeof v === 'object' ? 'object' : 'other';
+                let phase = 'none';
+                const providerRead = <T>(at: string, read: () => T): {ok:true;value:T} | {ok:false} => {
+                    try { return {ok:true,value:read()}; } catch { phase=at;return {ok:false}; }
+                };
+                const descriptor = (client: unknown, when: 'before'|'after') => {
+                    const read=providerRead('descriptor-'+when,()=>Object.getOwnPropertyDescriptor(client,'guestInfoPromise'));
+                    if (!read.ok) return read;
+                    const d=read.value, data=!!d&&Object.hasOwn(d,'value');
+                    fact('sdk.promise-'+when+'-descriptor',!d?'absent':data?'data':'accessor');
+                    if (when==='before') fact('sdk.promise-own-data',truth(data));
+                    if (!data) return {ok:false as const};
+                    const value=d!.value;
+                    const nativeRead=providerRead('descriptor-'+when,()=>value instanceof Promise&&Object.getPrototypeOf(value)===Promise.prototype);
+                    if (!nativeRead.ok) return nativeRead;
+                    fact('sdk.promise-'+when+'-kind',value===undefined?'absent':value===null?'null':nativeRead.value?'native-promise':'other');
+                    if (when==='before') fact('sdk.promise-native',truth(nativeRead.value));
+                    return {ok:true as const,value,native:nativeRead.value};
+                };
+                const inspect = async () => {
+                    const refusal=pageFacts('refusal');fact('page.refusal',truth(refusal.refusal));
+                    if(refusal.refusal)return;
+                    const first=providerRead('receiver-before',()=>(window as unknown as {authClient?: any}).authClient);
+                    if(!first.ok)return;
+                    const client=first.value;
+                    fact('sdk.receiver-before-kind',shape(client));fact('sdk.present',truth(client!==undefined&&client!==null));
+                    const read=providerRead('method-before',()=>client?.getIsLoggedIn);
+                    if(!read.ok)return;
+                    const method=read.value;
+                    fact('sdk.method-before-kind',method==null?shape(method):typeof method==='function'?'callable':'other');fact('sdk.callable',truth(typeof method==='function'));
+                    if(method!=null&&typeof method!=='function')return;
+                    const called=providerRead('call-before',()=>method==null?undefined:Reflect.apply(method,client,[]));
+                    if(!called.ok)return;
+                    fact('sdk.login-before',truth(called.value));
+                    if(called.value!==true){
+                        negative();
+                        if(client==null){
+                            const title=document.title;
+                            fact('reference-page.present',truth(title==='Hilton Page Reference Code'));
+                            fact('login-title.present',truth(title==='Hilton Honors Login'));
+                            if(title!=='Hilton Page Reference Code')fact('app-shell.present',truth(pageFacts('app').app));
+                        }
+                        return;
+                    }
+                    const current=descriptor(client,'before');
+                    if(!current.ok||!current.native)return;
+                    let raw:unknown;
+                    try { raw=await wait(new Promise<unknown>((resolve,reject)=>Promise.prototype.then.call(current.value,resolve,reject)));fact('sdk.await','fulfilled'); }
+                    catch { if(Date.now()>=request.deadline)throw new Error('timeout');phase='await';fact('sdk.await','rejected');return; }
+                    if(window!==window.top||document!==originalDocument||location.origin!==request.origin)return;
+                    const next=providerRead('receiver-after',()=>(window as unknown as {authClient?: any}).authClient);
+                    if(!next.ok)return;
+                    fact('sdk.receiver-same',truth(next.value===client));if(next.value!==client)return;
+                    const afterMethod=providerRead('method-after',()=>client.getIsLoggedIn);
+                    if(!afterMethod.ok)return;
+                    fact('sdk.method-after-kind',afterMethod.value==null?shape(afterMethod.value):typeof afterMethod.value==='function'?'callable':'other');
+                    fact('sdk.method-same',truth(afterMethod.value===method));
+                    if(typeof afterMethod.value!=='function')return;
+                    const afterCall=providerRead('call-after',()=>Reflect.apply(afterMethod.value,client,[]));
+                    if(!afterCall.ok)return;
+                    fact('sdk.login-after',truth(afterCall.value));
+                    if(afterCall.value!==true){if(afterCall.value===false)negative();return;}
+                    const final=descriptor(client,'after');
+                    if(!final.ok)return;
+                    fact('sdk.promise-same',truth(final.value===current.value));if(final.value!==current.value)return;
+                    // Identity is observed only after the second original call.
+                    value=copy({guest:{hhonors:{hhonorsNumber:path(raw,['guest','hhonors','hhonorsNumber'])}}});
+                };
+                await inspect();fact('sdk.error-phase',phase);
             } else if (request.source === 'ihg.account') {
+                const first=pageFacts();
                 const sdk = first.password || first.refusal || first.challenge ? undefined : own(window, 'gigya'), receiver = own(sdk, 'accounts'), method = registeredMethod(receiver, 'getAccountInfo');
                 fact('sdk.present', truth(sdk !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
                 fact('header.before', first.header); fact('page.password-before', truth(first.password));
