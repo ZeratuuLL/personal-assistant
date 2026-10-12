@@ -337,9 +337,13 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 }
                 if(blank(endpoint)||blank(key))missing=true;
                 if(!blank(endpoint)&&endpoint!=='https://apis.ihg.com/')invalid=true;
-                if(!blank(key)&&(typeof key!=='string'||key.length<8||key.length>512||/[\x00-\x1f\x7f]/.test(key)))invalid=true;
+                const validKey=typeof key==='string'&&key.length>=8&&key.length<=512&&!/[\x00-\x1f\x7f]/.test(key)&&!blank(key);
+                if(!blank(key)&&!validKey)invalid=true;
                 if(typeof key==='string'&&key.length<=512)privateRequestValues.push(key);
-                value=copy({IHG_Page:{Data:fields}});
+                // A malformed private key cannot safely supply a bounded exclusion
+                // value. Suppress public fields instead of canonicalizing an
+                // unbounded value or reflecting it through configuration text.
+                value=copy({IHG_Page:{Data:key!=null&&!validKey?{}:fields}});
                 fact('config.present',truth(!!data));fact('config.own-data',truth(!!data));
                 fact('config.endpoint-valid',truth(endpoint==='https://apis.ihg.com/'));
                 fact('config.key-present',truth(typeof key==='string'));

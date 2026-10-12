@@ -115,3 +115,18 @@ test('fixed root continuity is scoped to root-route IHG destination and redirect
   try{f.win.fetch=async()=>{calls++;if(change)p.w.document.replaceChild(p.w.document.createElement('html'),p.w.document.documentElement);return new Response(JSON.stringify(endpoint==='ihg.redirect'?{redirectURL:native.resultsHref()}:[]),{headers:{'content-type':'application/json'}})};const r=await f.execute('fetch.read',{document:await f.pin(),endpoint,input:endpoint==='ihg.redirect'?input:{destination:'Miami',chainCode:'6c'},salt});assert.equal(calls,1);assert.equal(r.facts.find((v:any)=>v.id==='document.root-same')?.value,href==='https://www.ihg.com/'?change?'false':'true':undefined);assert.equal(r.facts.find((v:any)=>v.id==='document.same').value,'true');}finally{f.close()}
  }
 });
+
+
+test('malformed IHG keys suppress raw and canonical public configuration reflections',async()=>{
+ for(const [key,brand] of [
+  [' '.repeat(505)+'abcdefgh','abcdefgh'],
+  [' '.repeat(505)+'abcdefgh',' '.repeat(505)+'abcdefgh'],
+  [' '.repeat(505)+'ａｂｃｄｅｆｇｈ','abcdefgh'],
+  [12345678,'12345678'],
+  ['short','short'],
+  ['abcdefgh\n','abcdefgh'],
+ ] as const){
+  const p=native.page('<main></main>',native.resultsHref()),f=attachPrimitiveFixture(p.dom,{provider:'ihg'});
+  try{Object.defineProperty(p.w,'APIGEE_APIKEY_VALUE',{value:key,configurable:true});p.w.IHG_Page.Data.brand=brand;const r=await f.execute('sdk.read',{document:await f.pin(),operation:'ihg.configuration',salt});assert.equal(r.facts.find((v:any)=>v.id==='config.readiness').value,'invalid');assert.deepEqual(r.public,[]);assert.deepEqual(r.identities,[]);assert.ok(!JSON.stringify(r).includes(brand));}finally{f.close()}
+ }
+});
