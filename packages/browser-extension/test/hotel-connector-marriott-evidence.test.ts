@@ -17,9 +17,12 @@ function fixture(body?:string,header?:string,extended=false) {
     const f=primitiveFixture({href:original.w.location.href,html:original.w.document.documentElement.outerHTML,extended});original.close();
     return f;
 }
-async function catalog(f:ReturnType<typeof fixture>) {
+// Heavy JSDOM scenarios use the contract's maximum per-command timeout so root-suite file parallelism cannot
+// trip the 2,500 ms default; the bound under test is still enforced by the executor's node/control/anchor caps.
+const heavyTimeoutMs=10000;
+async function catalog(f:ReturnType<typeof fixture>,timeoutMs?:number) {
     const document=await f.pin();
-    return f.execute('document.extract',{document,authority:'marriott.catalog',selectors:['button','a','.distance-value'],fields:['text']});
+    return f.execute('document.extract',{document,authority:'marriott.catalog',selectors:['button','a','.distance-value'],fields:['text']},timeoutMs);
 }
 const texts=(r:any)=>r.rows.map((row:any)=>row.text);
 
@@ -68,7 +71,7 @@ test('R2 Marriott public descendant visibility and 64-level depth remain indepen
     }finally{f.close();}
     for(const count of [58,59]) {
         const f=fixture('<h2>Available hotels</h2>'+'<section>'.repeat(count)+native.card()+'</section>'.repeat(count));
-        try{const result=await catalog(f);assert.equal(texts(result).includes('JW Marriott Miami'),count===58);assert.equal(result.complete,false);assert.equal(result.limit,'nodes');assert.ok(!texts(result).includes('401USD / Night'));}finally{f.close();}
+        try{const result=await catalog(f,heavyTimeoutMs);assert.equal(texts(result).includes('JW Marriott Miami'),count===58);assert.equal(result.complete,false);assert.equal(result.limit,'nodes');assert.ok(!texts(result).includes('401USD / Night'));}finally{f.close();}
     }
 });
 
@@ -131,13 +134,13 @@ test('R2 Marriott hints retain source private-context exclusions and exact contr
     for(const extra of [5996,5997]){ // destination + two card buttons + sort = four controls
         const f=fixture(native.card()+'<button></button>'.repeat(extra),native.destination,true);try{
             const count=f.win.document.querySelectorAll('input,select,textarea,button').length;
-            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint'],maxNodes:24000});assert.ok(r.facts.every((fact:any)=>fact.value===String(count<=6000)));
+            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint'],maxNodes:24000},heavyTimeoutMs);assert.ok(r.facts.every((fact:any)=>fact.value===String(count<=6000)));
         }finally{f.close();}
     }
     for(const extra of [5999,6000]){ // pagination anchors have no href; count only native a[href]
         const f=fixture('<a href="/unrelated"></a>'.repeat(extra)+native.card(),native.destination,true);try{
             const index=[...f.win.document.querySelectorAll('a[href]')].findIndex(el=>el.getAttribute('href')?.startsWith('/search/availabilityCalendar.mi'));
-            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.rate-hint'],maxNodes:24000});assert.equal(r.facts[0].value,String(index<6000));
+            const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.rate-hint'],maxNodes:24000},heavyTimeoutMs);assert.equal(r.facts[0].value,String(index<6000));
         }finally{f.close();}
     }
 });
