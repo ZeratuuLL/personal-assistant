@@ -17,7 +17,8 @@ const inventory = JSON.parse(fs.readFileSync(path.join(packageDirectory, 'hotel-
 test('hotel-bundle.json carries the packaged injections script entry, built from the generated module', () => {
     assert.equal(inventory.scripts[packagedInjections.file], packagedInjections.source);
     assert.ok(!Object.hasOwn(inventory.assets, packagedInjections.file));
-    assert.deepEqual(Object.keys(inventory.scripts), ['worker.js', 'bridge-wakeup.js', 'bridge-wakeup-worker.js', packagedInjections.file]);
+    // S-N9-pairing-b: include the installation page script in the exact scripts inventory.
+    assert.deepEqual(Object.keys(inventory.scripts), ['worker.js', 'bridge-wakeup.js', 'bridge-wakeup-worker.js', packagedInjections.file, 'install.js']);
 });
 
 test('the worker loads it with one synchronous importScripts immediately after config.js', () => {
