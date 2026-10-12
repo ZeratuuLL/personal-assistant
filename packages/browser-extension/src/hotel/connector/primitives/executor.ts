@@ -20,7 +20,7 @@ import {ConnectorError} from '../transport/wire.js';
 const primitiveMethods = ['destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string}
-interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; bytes: number}
+interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; configurationConsumed?:boolean; bytes: number}
 interface PrivateUrl {document: string; value: ObservedUrl; source: string; sourceHref: string; node?: Handle; stay?: UrlStay; redirectInput?: Record<string, unknown>; consumed?: boolean}
 interface OperationState {owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
 interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt: number; key: string; bytes: number}
@@ -381,6 +381,15 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const graph = rule.graph ? validateReadDocument(query!, readDocumentPolicies(rule.graph as GraphOperation))! : undefined;
             const {input: _schema, projection: _projection, ...serializableRule} = rule;
             request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, originalOperationName: hiltonOriginalOperationNames[p.endpoint as keyof typeof hiltonOriginalOperationNames], maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
+            if(p.continuation)request.fetch.continuation=p.continuation;
+            if(p.configurationSource){
+                const capture=op.captures.get(p.configurationSource.id);
+                if(!capture||capture.document!==binding.handle.id||capture.source!=='ihg.destinations'||!capture.raw.configuration||capture.configurationConsumed||!capture.observation.complete||capture.raw.configurationExpiresAt!<=Date.now()||!capture.observation.facts.some(f=>f.id==='http.status'&&typeof f.value==='number'&&f.value>=200&&f.value<300))throw new PrimitiveError('unauthorized-endpoint');
+                // Consume before dispatch, including lost/error replies. A caller
+                // cannot turn a valid old snapshot into reusable config authority.
+                capture.configurationConsumed=true;
+                request.fetch.configuration=structuredClone(capture.raw.configuration);
+            }
             policy = {source: p.endpoint, projection: rule.projection, identities: rule.identities, facts: rule.facts, graph, publicPaths: p.publicPaths};
         } else {
             const rule = sdkOperations[p.operation as SdkOperation];

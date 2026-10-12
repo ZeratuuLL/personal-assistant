@@ -127,6 +127,13 @@ export const endpoints = {
     'marriott.identity': {...endpoint('marriott', origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), emptyProjection), maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'document.same', 'identity.status']},
 } as const satisfies Record<string, EndpointClass>;
 export type EndpointId = keyof typeof endpoints;
+// de7e97e catalog snapshot; ihg-public-contract-page.test.ts:169–177. The same
+// already-authorized own-data source/sinks continue once, without new lifetime.
+export const configurationContinuations = {
+    'ihg.destinations-catalog': {source:'ihg.destinations',sink:'ihg.catalog',maxBytes:4096,uses:1,
+        sources:['APIGEE_ENDPOINT','APIGEE_APIKEY_VALUE','IHG_Page.Data.brand','IHG_Page.Data.language','IHG_Page.Data.country','IHG_Page.Data.locale'],
+        sinks:['headers.x-ihg-api-key','validate-only-locale-brand-request-metadata'],continuity:'same-operation-epoch-tab-chrome-document-source-capture'},
+} as const;
 const pair = (provider: Provider, kind: PrivatePair['source']['kind'], id: string, paths: string[], maxBytes: number, endpoint: string, sinks: string[], required = true): PrivatePair => ({provider, source: {kind, id, paths, maxBytes}, sink: {endpoint, paths: sinks}, required, continuity: kind === 'captured-result' ? 'same-operation-document-capture' : 'same-document-before-after', fallback: 'none'});
 export const privatePairs: Readonly<Record<string, PrivatePair>> = {
     'hilton.catalog.metadata': pair('hilton', 'cookie', 'webGuestMetadata', ['guestId', 'webGuestTokenType', 'userRealm'], 8192, 'hilton.catalog', ['observation.metadata-facts']),

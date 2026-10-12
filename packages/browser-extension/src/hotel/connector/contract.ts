@@ -94,7 +94,7 @@ export const inputSchemas = {
     'document.scroll': s.object({document, context: publicContext, node, authority, actionId: s.id, block: s.enumeration(['start', 'center', 'end']), guards}),
     'document.wait': s.object({...scopedRead, state: s.enumeration(['present', 'absent', 'visible', 'enabled']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
     'sdk.read': s.object({...observationRequest, operation: sdk}),
-    'fetch.read': s.object({...observationRequest, endpoint, input: s.schema<unknown>(() => true), query: s.optional(s.text(49152, 1)), privateInputs: s.optional(s.array(privateInput, 8)), maxBodyBytes: s.optional(s.integer(1, bounds.ihgOffersMaxBytes)), publicPaths: s.optional(s.array(pathSchema, 256))}),
+    'fetch.read': s.object({...observationRequest, endpoint, input: s.schema<unknown>(() => true), query: s.optional(s.text(49152, 1)), privateInputs: s.optional(s.array(privateInput, 8)), continuation: s.optional(s.literal('ihg.destinations-catalog')), configurationSource: s.optional(privateResult), maxBodyBytes: s.optional(s.integer(1, bounds.ihgOffersMaxBytes)), publicPaths: s.optional(s.array(pathSchema, 256))}),
     'network.observe': s.object({document, endpoint: s.literal('hilton.login-observer'), durationMs: s.optional(s.integer(1, 30000))}),
     'network.read': s.object({observer: handle('observer')}),
     'network.stop': s.object({observer: handle('observer')}),
@@ -206,6 +206,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (value.method === 'fetch.read') {
         const rule: EndpointClass = endpoints[p.endpoint as EndpointId];
         if (rule.provider !== context.provider || rule.mode !== 'fetch') return fail('unauthorized-endpoint');
+        if (p.continuation && p.endpoint !== 'ihg.destinations' || p.configurationSource && p.endpoint !== 'ihg.catalog') return fail('unauthorized-endpoint');
         if (!rule.input.check(p.input) || p.maxBodyBytes !== undefined && p.maxBodyBytes > rule.maxBodyBytes) return fail('invalid-input');
         if (p.maxBodyBytes > bounds.fetchDefaultBytes && !context.capabilities.includes(extendedCapabilities[1])) return fail('update-required');
         if (rule.graph ? !validateReadDocument(p.query ?? readDocuments[rule.graph as GraphOperation], readDocumentPolicies(rule.graph as GraphOperation)) : p.query !== undefined) return fail('graphql-rejected');

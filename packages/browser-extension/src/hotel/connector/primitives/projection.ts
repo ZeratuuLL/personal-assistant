@@ -13,6 +13,9 @@ export interface CapturedRead {
     href?: string; // Private same-Document URL observation; never projected.
     before?: unknown;
     after?: unknown;
+    /** Only the registered single IHG destinations→catalog continuation. */
+    configuration?: {endpoint:string;key:string;brand:string;language:string;country:string;locale:string};
+    configurationExpiresAt?: number;
     facts: Observation['facts'];
     complete: boolean;
     limit: Observation['limit'];
