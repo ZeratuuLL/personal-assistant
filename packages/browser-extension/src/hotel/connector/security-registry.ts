@@ -255,12 +255,33 @@ export const schedulingDefaults = {ordinaryListenerSlots: 8, credentialLanes: 1,
 
 /** Additional public-value guards; source/path approval alone never approves an
  * arbitrary returned URL. N3 also applies the mandatory private-text exclusion. */
+// Hilton search-page at 27d525f: code():260 and publicText():280–286,
+// consumed at 580,665,674–712,756–777,856–909. These are response exclusions
+// on exact existing pricing paths, not a generic numeric-text prohibition.
+const hiltonPricingTextPaths:Readonly<Record<string,readonly string[]>>={
+    'hilton.availability':['data.hotel.shopAvail.roomTypes.*.roomTypeName'],
+    'hilton.rooms':prefix('data.hotel.shopAvail.roomTypes.*',[
+        'roomOnlyRates.*.ratePlan.ratePlanName','roomOnlyRates.*.hhonorsDiscountRate.ratePlan.ratePlanName',
+        'redemptionRoomRates.*.ratePlan.ratePlanName','redemptionRoomRates.*.ratePlan.redemptionType',
+    ]),
+    'hilton.payment':[
+        ...prefix('data.hotel.shopPaymentOptions.bookGuarantee',['cxlPolicyDesc','guarPolicyDesc']),
+        ...prefix('data.hotel.shopPaymentOptions.totals.roomRates.*',[
+            'guarantee.cxlPolicyDesc','guarantee.guarPolicyDesc','roomType.roomTypeName','ratePlan.ratePlanName',
+            'ratePlan.redemptionType','pamEligibleRoomRate.ratePlan.redemptionType','ratePlan.serviceChargePeriods.*.charges.*.description',
+        ]),
+    ],
+};
 export function publicValueAllowed(source: string, path: readonly (string | number)[], value: unknown): boolean {
     // Native pricing fixtures include malformed flags/currency strings. Their
     // structural kinds remain evidence; their arbitrary strings are not public
     // values. Null retains the provider's explicit unknown state.
     if (['hilton.availability', 'hilton.rooms', 'hilton.payment'].includes(source)) {
         const field = path[path.length - 1];
+        if(typeof value==='string'){
+            if((field==='ratePlanCode'||field==='roomTypeCode')&&/[0-9]{8,}/.test(value))return false;
+            if(hiltonPricingTextPaths[source]?.includes(path.map(v=>typeof v==='number'?'*':v).join('.'))&&/\b[0-9]{8,}\b/.test(value))return false;
+        }
         if (field === 'nonRefundable' || field === 'isAfterCxlDeadline' || field === 'confidentialRates') return value === null || typeof value === 'boolean';
         if (field === 'currencyCode') return value === null || typeof value === 'string' && /^[A-Z]{3}$/.test(value);
     }
