@@ -129,20 +129,26 @@ test('R2 Marriott structural probes reject mid-read root URL and readiness chang
 });
 
 
-test('R2 Marriott hints retain source private-context exclusions and exact control and anchor caps',async()=>{
+test('R2 Marriott hints retain source private-context exclusions and exact control and anchor caps',async t=>{
+    // The exact 6,000-control/anchor boundaries must not depend on JSDOM finishing
+    // within even the maximum command timeout. Freeze both realms, keeping every cap.
+    const now=Date.now();t.mock.method(Date,'now',()=>now);
     for(const shell of ['<footer>BODY</footer>','<form action="/account">BODY</form>','<section aria-label="Sign in">BODY</section>']){
         const f=fixture(shell.replace('BODY',native.card()),shell.replace('BODY',native.destination));try{
+            t.mock.method(f.win.Date,'now',()=>now);
             const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint']});assert.ok(r.facts.every((fact:any)=>fact.value==='false'));
         }finally{f.close();}
     }
     for(const extra of [5996,5997]){ // destination + two card buttons + sort = four controls
         const f=fixture(native.card()+'<button></button>'.repeat(extra),native.destination,true);try{
+            t.mock.method(f.win.Date,'now',()=>now);
             const count=f.win.document.querySelectorAll('input,select,textarea,button').length;
             const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint'],maxNodes:24000},heavyTimeoutMs);assert.ok(r.facts.every((fact:any)=>fact.value===String(count<=6000)));
         }finally{f.close();}
     }
     for(const extra of [5999,6000]){ // pagination anchors have no href; count only native a[href]
         const f=fixture('<a href="/unrelated"></a>'.repeat(extra)+native.card(),native.destination,true);try{
+            t.mock.method(f.win.Date,'now',()=>now);
             const index=[...f.win.document.querySelectorAll('a[href]')].findIndex(el=>el.getAttribute('href')?.startsWith('/search/availabilityCalendar.mi'));
             const r=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.rate-hint'],maxNodes:24000},heavyTimeoutMs);assert.equal(r.facts[0].value,String(index<6000));
         }finally{f.close();}
