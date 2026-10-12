@@ -292,14 +292,14 @@ test('G2 fixed fetch metadata preserves omit, private source-to-sink and GraphQL
     const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: ''}); t.after(f.close); const document = await f.pin();
     f.win.eval(`window.APIGEE_ENDPOINT='https://apis.ihg.com/'; window.APIGEE_APIKEY_VALUE='private-api-key'; window.IHG_Page={Data:{brand:'ihg', language:'en', country:'us', locale:'en_US'}};`);
     let supplied: any;
-    f.win.fetch = async (url, init) => { supplied = init; assert.match(String(url), /apis.ihg.com/); return new Response(JSON.stringify([{clarifiedLocation: 'Miami', latitude: 25, longitude: -80, searchContext: 'private-search-context'}]), {headers: {'content-type': 'application/json'}}); };
+    f.win.fetch = async (url, init) => { supplied = init; assert.match(String(url), /apis.ihg.com/); return new Response(JSON.stringify([{clarifiedLocation: 'Miami', latitude: 25, longitude: -80, searchContext: {cursor:'private-search-context'}}]), {headers: {'content-type': 'application/json'}}); };
     const destinations = await f.execute('fetch.read', {document, endpoint: 'ihg.destinations', input: {destination: 'Miami', chainCode: 'ihg'}, salt});
     assert.equal(supplied.credentials, 'omit'); assert.doesNotMatch(JSON.stringify(destinations), /private-search-context|private-api-key/);
     f.win.fetch = async (_url, init) => { supplied = JSON.parse(String(init?.body)); return new Response('{"data":{"getHotels":{"hotelInfo":[]}}}', {headers: {'content-type': 'application/json'}}); };
     await f.execute('fetch.read', {document, endpoint: 'ihg.catalog', input: {detailsInput: {rebrandStartDate: '2026-11-23', geoLocationDistance: {distanceType: 'STRAIGHT_LINE', distanceUnit: 'MI'}, size: 120, sortBy: 'DISTANCE'}}, privateInputs: [{pair: 'ihg.search-context', result: destinations.result, indices: [0]}], salt});
-    assert.equal(supplied.variables.detailsInput.destinationsSearchContext, 'private-search-context');
+    assert.deepEqual(supplied.variables.detailsInput.destinationsSearchContext, {cursor:'private-search-context'});
     const g = primitiveFixture({href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', provider: 'hilton', html: ''}); t.after(g.close); const gd = await g.pin();
-    g.win.eval(`window.__ENV={APP_NAME:'dx_guests_app',APP_VER:'1',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer'};`);
+    g.win.eval(`window.__ENV={APP_NAME:'dx_guests_app',DX_AUTH_APP_ID_OHW:'synthetic-app-id',APP_VER:'1',DX_GRAPHQL_CLIENT_URI:'https://www.hilton.com/graphql/customer'};`);
     g.win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '42', webGuestTokenType: 'user', userRealm: 'individual'}));
     g.win.fetch = async (_url, init) => { assert.equal(JSON.parse(String(init?.body)).variables.guestId, '42'); return new Response(JSON.stringify({data: {mine: {id: '42', loyalty: {number: '123456789'}}}}), {headers: {'content-type': 'application/json'}}); };
     const query = readDocuments['hilton.guest'].replace('guest(guestId:', 'mine: guest(guestId:').replace('{ guestId hhonors { hhonorsNumber } }', '{ id: guestId loyalty: hhonors { number: hhonorsNumber } }');

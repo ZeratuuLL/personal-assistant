@@ -10,8 +10,14 @@ export type Observation = Results<'fetch.read'>;
 export interface CapturedRead {
     /** Private connector-internal data. Never use as a wire result. */
     value: unknown;
+    href?: string; // Private same-Document URL observation; never projected.
     before?: unknown;
     after?: unknown;
+    /** Only the registered single IHG destinations→catalog continuation. */
+    configuration?: {endpoint:string;key:string;brand:string;language:string;country:string;locale:string};
+    configurationExpiresAt?: number;
+    /** Exact private values actually used by the fixed request recipe. */
+    privateRequestValues?: string[];
     facts: Observation['facts'];
     complete: boolean;
     limit: Observation['limit'];
@@ -58,6 +64,12 @@ function registeredLeaves(value: unknown, paths: readonly string[], graph: ReadD
             const visit = (v: unknown, index: number, path: DataPath, responsePath: DataPath, fieldIndex: number): void => {
                 if (exhausted || !put(v, path, responsePath)) return;
                 if (index === parts.length) { leaves.push({path, responsePath, value: v}); return; }
+                // de7e97e, ihg-public-contract-page list-cap fixtures: an empty
+                // offer is one observed object, not dozens of invented absent
+                // descendants. Its first missing ancestor proves that branch's
+                // absence; retain it without spending the frozen node budget on
+                // unreachable paths. Null/malformed ancestors retain their kind.
+                if (v === undefined || v === null || typeof v !== 'object') return;
                 const part = parts[index]!;
                 if (part === '*') {
                     if (!Array.isArray(v)) return;
@@ -75,9 +87,37 @@ function amountsPublic(value: unknown, path: DataPath): boolean {
     const plans = own(hotel, 'ratePlanDefinitions');
     if (!Array.isArray(plans) || plans.length > bounds.domMaxNodes) return false;
     const code = own(offer, 'ratePlanCode'), matches = plans.filter(p => own(p, 'code') === code);
-    return typeof code === 'string' && matches.length === 1 && own(offer, 'availableStatus') === 'AVAILABLE' &&
+    // ihg-public-contract-page:371 (8ba609c): repeated whole-identical JSON
+    // definitions are legitimate. Never choose the first conflicting definition.
+    let comparisons = 0;
+    const equalJson = (a: unknown, b: unknown, depth = 0): boolean => {
+        if (++comparisons > bounds.domMaxNodes || depth > 32) throw new PrimitiveError('incomplete');
+        if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+        if (Array.isArray(a) !== Array.isArray(b)) return false;
+        const ak = Object.keys(a), bk = Object.keys(b);
+        if (ak.length > bounds.domMaxNodes || bk.length > bounds.domMaxNodes) throw new PrimitiveError('incomplete');
+        return ak.length === bk.length && ak.every(k => {
+            const x = Object.getOwnPropertyDescriptor(a,k), y = Object.getOwnPropertyDescriptor(b,k);
+            return !!x && !!y && Object.hasOwn(x,'value') && Object.hasOwn(y,'value') && equalJson(x.value,y.value,depth+1);
+        });
+    };
+    return typeof code === 'string' && matches.length > 0 && matches.slice(1).every(plan => equalJson(matches[0],plan)) && own(offer, 'availableStatus') === 'AVAILABLE' &&
         own(matches[0], 'isRewardNight') !== true && own(matches[0], 'areAmountsConfidential') !== true && own(offer, 'rewardNights') === undefined;
 }
+
+// Exact clean() call sites in IHG search-page.ts at de7e97e: catalog 462–486;
+// offers 1033–1040,1088–1098,1154–1166,1241–1245,1287–1308. Correlation
+// codes/dates/currency and plan name/longRateName/providerDescription retain
+// their representation: source line 1004 consumes all three raw before clean().
+const ihgCleanPaths: Readonly<Record<string, readonly string[]>> = {
+    'ihg.catalog': ['profile.name','brandInfo.SPBrandName','brandInfo.brandName','address.street1','address.street2','address.street3','address.city','address.state.code','address.zip','address.country.name'].map(p=>'data.getHotels.hotelInfo.*.'+p),
+    'ihg.offers': [
+        'productDefinitions.*.inventoryTypeName','productDefinitions.*.description',
+        'rateDetails.offers.*.policies.cancellationNoShow.description','rateDetails.offers.*.policies.cancellationNoShow.deadline.dateTime',
+        'rateDetails.offers.*.rewardNights.pointsCash.nonRefundable','rateDetails.offers.*.rewardNights.pointsCash.options.*.consent',
+        ...['name','formattedDescription','chargeFrequency','chargeUnit','computationType','values.*.value'].map(p=>'rateDetails.feeTaxDefinitions.*.'+p),
+    ].map(p=>'hotels.*.'+p),
+};
 
 export async function projectCapture(capture: CapturedRead, policy: ProjectionPolicy, salt: string, result: Handle & {kind: 'private-result'}): Promise<{observation: Observation; policy: CapturedObservationPolicy}> {
     // Capture functions produce a detached, bounded own-data snapshot before this
@@ -97,6 +137,9 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
         identityValues.set(id, values);
     }
     const privateValues = [...identityValues.values()].flat().filter(v => typeof v === 'string' || typeof v === 'number').map(String);
+    // Exclusion-only normalization prevents response display cleaning or HTTP
+    // header trimming from laundering a private request value into public text.
+    privateValues.push(...(capture.privateRequestValues??[]).flatMap(value=>[value,value.replace(/^ +| +$/g,''),value.normalize('NFKC').replace(/\s+/g,' ').trim()]).filter(Boolean));
     for (const leaf of observed.leaves) if (!publicPathAllowed(policy.projection, leaf.path) && (typeof leaf.value === 'string' || typeof leaf.value === 'number')) privateValues.push(String(leaf.value));
     const observation: {-readonly [K in keyof Observation]: Observation[K]} = {result, salt, capturedAt: capture.capturedAt, structure: observed.structure.filter(v => structuralPathAllowed(policy.projection, v.path)),
         public: [], identities: [], facts: capture.facts.filter(f => policy.facts.includes(f.id)), complete: capture.complete && !observed.exhausted, limit: observed.exhausted ? 'nodes' : capture.limit};
@@ -114,7 +157,16 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
     for (const leaf of observed.leaves) {
         if (!publicPathAllowed(policy.projection, leaf.path) || leaf.value === undefined) continue;
         if (policy.publicPaths && !policy.publicPaths.some(path => JSON.stringify(path) === JSON.stringify(leaf.path))) continue;
+        if (policy.source === 'ihg.redirect' && leaf.path.join('.') === 'redirectURL') continue; // Read through url.observe only.
         if (policy.source === 'ihg.offers' && !amountsPublic(capture.value, leaf.path)) continue;
+        const rawValue=leaf.value;
+        if (typeof rawValue === 'string' && privateValues.some(value=>value.length>0&&rawValue.includes(value))) { observation.complete=false; observation.limit??='bytes'; continue; }
+        // Ruling 1: canonicalize registered IHG public text only, before privacy
+        // validation. Raw and normalized lengths are independently bounded.
+        if (ihgCleanPaths[policy.source]?.includes(leaf.path.map(p=>typeof p==='number'?'*':p).join('.')) && typeof leaf.value === 'string') {
+            if (leaf.value.length > policy.projection.maxTextLength) { observation.complete = false; observation.limit ??= 'bytes'; continue; }
+            leaf.value = leaf.value.normalize('NFKC').replace(/\s+/g, ' ').trim();
+        }
         if (!publicValue(leaf.value, privateValues) || typeof leaf.value === 'string' && leaf.value.length > policy.projection.maxTextLength || !publicValueAllowed(policy.source, leaf.path, leaf.value)) {
             observation.complete = false; observation.limit ??= 'bytes'; continue;
         }

@@ -66,6 +66,11 @@ export interface EndpointClass {
     readonly credentials: 'include' | 'same-origin' | 'omit';
     readonly redirect: 'error';
     readonly cache: 'no-store';
+    readonly responseMime?: 'json-or-absent';
+    /** Fixed native status gate; callers cannot request another body policy. */
+    readonly bodyStatus?: '200' | '2xx';
+    /** Reviewed native reader ignores the advertised size; actual bytes remain bounded. */
+    readonly contentLength?: 'streamed-only';
     readonly maxBodyBytes: number;
     readonly defaultBodyBytes: number;
     readonly timeoutMs: number;
@@ -118,3 +123,11 @@ export const publicSelector = s.schema<string>(value => {
     }
     return !expecting;
 });
+
+/** Public evidence can never carry a raw URL, even when it appears in rendered
+ * text. URL observations have their own private handle/projection boundary. */
+export function publicEvidenceValue(value: unknown, max = 8192): value is string | number | boolean | null {
+    if (value === null || typeof value === 'boolean') return true;
+    if (typeof value === 'number') return Number.isFinite(value);
+    return s.publicText(max).check(value) && !/https?:\/\/|\/(?:search|reservation|hotels)\/[^\s]*\?|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\b(?:member|account|consumer|guest|loyalty)[\s_-]*(?:id|number|no\.?)[\s:=#]+\S+|\b(?:token|secret|password|passcode|credential)\b|\b[A-Za-z0-9_-]{40,}\b/i.test(value);
+}

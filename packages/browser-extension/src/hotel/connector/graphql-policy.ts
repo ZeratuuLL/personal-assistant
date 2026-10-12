@@ -82,7 +82,11 @@ export function parseReadDocument(source: string): ReadDocument | null {
         return {operation, variables, fields};
     } catch { return null; }
 }
-export function validateReadDocument(source: string, registered: string): ReadDocument | null {
+export function validateReadDocument(source: string, registered: string | readonly string[]): ReadDocument | null {
+    if (typeof registered !== 'string') {
+        for (const policy of registered) { const result = validateReadDocument(source, policy); if (result) return result; }
+        return null;
+    }
     const request = parseReadDocument(source), policy = parseReadDocument(registered);
     if (!request || !policy || request.operation !== policy.operation) return null;
     if (Object.entries(request.variables).some(([key, type]) => policy.variables[key] !== type)) return null;

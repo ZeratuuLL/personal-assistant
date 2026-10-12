@@ -1,5 +1,5 @@
 import {bounds, type ErrorCode, type Handle, type OperationOwner} from '../contract.js';
-import {publicText} from '../schema.js';
+import {publicEvidenceValue} from '../policy-schema.js';
 import {ConnectorError} from '../transport/wire.js';
 
 /** No exception text from a page, Chrome, SDK or JSON parser crosses the wire. */
@@ -16,9 +16,7 @@ export const atPath = (value: unknown, path: readonly (string | number)[]): unkn
 export function publicValue(value: unknown, privateValues: readonly string[] = []): value is string | number | boolean | null {
     if (value === null || typeof value === 'boolean') return true;
     if (typeof value === 'number') return Number.isFinite(value) && !privateValues.includes(String(value));
-    return publicText(bounds.textLength).check(value) &&
-        !/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\b(?:member|account|consumer|guest|loyalty)[\s_-]*(?:id|number|no\.?)[\s:=#]+\S+|\b(?:token|secret|password|passcode|credential)\b|\b[A-Za-z0-9_-]{40,}\b/i.test(value) &&
-        !privateValues.some(v => v.length > 0 && value.includes(v));
+    return publicEvidenceValue(value, bounds.textLength) && typeof value === 'string' && !privateValues.some(v => v.length > 0 && value.includes(v));
 }
 export function checkDeadline(deadline: number, signal?: AbortSignal): void {
     if (signal?.aborted) throw new PrimitiveError('cancelled');

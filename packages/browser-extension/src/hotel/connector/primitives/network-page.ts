@@ -17,9 +17,11 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
         const walker = document.createTreeWalker(document, 0xffffffff), inputs: HTMLInputElement[] = [];
         let node: Node | null, count = 0;
         while ((node = walker.nextNode())) { if (++count > 12000) { state.limit = 'nodes'; return; } if (node.nodeType === 1 && (node as Element).tagName === 'INPUT') inputs.push(node as HTMLInputElement); }
-        const passwords = inputs.filter(n => n.type === 'password' && n.name === 'password');
+        // Native recovery-page requires one password in the entire document,
+        // including unnamed/other-named controls, before reading either value.
+        const passwords = inputs.filter(n => n.type === 'password');
         const users = inputs.filter(n => ['text', 'email'].includes(n.type) && (n.name === 'username' || n.autocomplete === 'username' || n.type === 'email' && n.name === 'email'));
-        if (passwords.length !== 1 || users.length !== 1 || !users[0]!.form || users[0]!.form !== passwords[0]!.form) { state.form = {reset: 'absent', invalid: 'absent'}; return; }
+        if (passwords.length !== 1 || passwords[0]!.name !== 'password' || users.length !== 1 || !users[0]!.form || users[0]!.form !== passwords[0]!.form) { state.form = {reset: 'absent', invalid: 'absent'}; return; }
         const getter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.get!;
         state.form = {reset: getter.call(users[0]) === '' || getter.call(passwords[0]) === '' ? 'true' : 'false', invalid: users[0]!.getAttribute('aria-invalid') === 'true' || passwords[0]!.getAttribute('aria-invalid') === 'true' ? 'true' : 'false'};
     };
@@ -29,6 +31,7 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
         if (states.size) return {ok: false, code: 'unauthorized-action'};
         const originalFetch = window.fetch, originalOpen = XMLHttpRequest.prototype.open, originalSend = XMLHttpRequest.prototype.send;
         const requests = new WeakMap<XMLHttpRequest, boolean>(), listeners = new Map<XMLHttpRequest, () => void>(), readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
+        const pendingParses = new Set<() => void>();
         const current: State = {href: location.href, expiresAt: request.expiresAt, count: 0, outcome: 'no-request-observed', limit: null, akamai: false, form: {reset: 'absent', invalid: 'absent'}, stop: () => {}};
         let stopped = false;
         const active = () => !stopped && Date.now() < current.expiresAt && location.href === current.href;
@@ -38,7 +41,11 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
             current.status = status;
             const error = own(own(value, 'error'), 'status'), member = own(own(own(value, 'data'), 'userInfo'), 'hhonorsNumber');
             const validMember = typeof member === 'string' && /^[0-9]{4,32}$/.test(member) || typeof member === 'number' && Number.isSafeInteger(member) && member > 0 && /^[0-9]{4,32}$/.test(String(member));
-            current.outcome = [403, 429].includes(status) ? 'denied' : [200, 400, 401].includes(status) && typeof error === 'string' && /^(invalid_credentials|invalid_password|incorrect_password|invalid_login|invalid_grant)$/.test(error) ? 'credential-rejected' : status === 200 && ['CHALLENGE', 'SOL'].includes(own(value, 'status')) ? 'challenge' : status === 200 && own(value, 'status') === 'CONTINUE' && validMember ? 'accepted' : 'request-observed';
+            // 27d525f recovery-page:342; hotel-recovery-page:265. Only the
+            // existing HTTP-equivalent codes, never raw errors or messages.
+            const errors=own(value,'errors');
+            const denied=Array.isArray(errors)&&errors.some(e=>[403,429,'403','429'].includes(own(own(e,'extensions'),'code')));
+            current.outcome = [403, 429].includes(status) || denied ? 'denied' : [200, 400, 401].includes(status) && typeof error === 'string' && /^(invalid_credentials|invalid_password|incorrect_password|invalid_login|invalid_grant)$/.test(error) ? 'credential-rejected' : status === 200 && ['CHALLENGE', 'SOL'].includes(own(value, 'status')) ? 'challenge' : status === 200 && own(value, 'status') === 'CONTINUE' && validMember ? 'accepted' : 'request-observed';
         };
         const responseFacts = async (response: Response, url: string) => {
             if (!active() || response.redirected || response.type === 'opaqueredirect' || !approved(response.url || url, 'POST')) return;
@@ -46,19 +53,25 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
             if (!response.body || !/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')) { classify(response.status, undefined); return; }
             const declared = response.headers.get('content-length');
             if (declared && (!/^[0-9]+$/.test(declared) || Number(declared) > 65536)) { current.limit = 'bytes'; return; }
-            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined, finished=false;
+            let cancel!:()=>void;
+            const interrupted=new Promise<void>(resolve=>{cancel=resolve;});
+            pendingParses.add(cancel);
+            const timer=setTimeout(cancel,Math.max(0,Math.min(3000,current.expiresAt-Date.now())));
             try {
                 reader = response.clone().body!.getReader(); readers.add(reader);
-                const decoder = new TextDecoder('utf-8', {fatal: true}); let bytes = 0, text = '';
-                while (active()) {
-                    const part = await reader.read(); if (!active()) return;
-                    if (part.done) { classify(response.status, JSON.parse(text + decoder.decode())); return; }
-                    bytes += part.value.byteLength;
-                    if (bytes > 65536) { current.limit = 'bytes'; return; }
-                    text += decoder.decode(part.value, {stream: true});
-                }
+                await Promise.race([interrupted,(async()=>{
+                    const decoder = new TextDecoder('utf-8', {fatal: true}); let bytes = 0, text = '';
+                    while (active()&&!finished) {
+                        const part = await reader!.read(); if (!active()||finished) return;
+                        if (part.done) { classify(response.status, JSON.parse(text + decoder.decode())); return; }
+                        bytes += part.value.byteLength;
+                        if (bytes > 65536) { current.limit = 'bytes'; return; }
+                        text += decoder.decode(part.value, {stream: true});
+                    }
+                })()]);
             } catch { if (active()) classify(response.status, undefined); }
-            finally { if (reader) { readers.delete(reader); void reader.cancel().catch(() => {}); } }
+            finally { finished=true;clearTimeout(timer);pendingParses.delete(cancel);if (reader) { readers.delete(reader); void reader.cancel().catch(() => {}); } }
         };
         const wrappedFetch: typeof fetch = function(this: Window, input, init) {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input instanceof Request ? input.url : undefined;
@@ -67,8 +80,10 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
             if (observe && current.count >= 64) { current.limit = 'rows'; observe = false; }
             if (observe) count();
             const result = Reflect.apply(originalFetch, this, [input, init]) as Promise<Response>;
-            if (observe) void result.then(response => responseFacts(response, url!), () => {}).catch(() => {});
-            return result;
+            // The site's continuation may replace the Document immediately.
+            // Complete only the bounded fixed classification first, returning
+            // the same Response and preserving the original rejection reason.
+            return observe?result.then(async response=>{try{await responseFacts(response,url!);}catch{/* no response data escapes */}return response;}):result;
         };
         const wrappedOpen = function(this: XMLHttpRequest, method: string, url: string | URL, ...rest: any[]) {
             requests.set(this, active() && approved(typeof url === 'string' ? url : url.href, method));
@@ -103,7 +118,7 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
             if (XMLHttpRequest.prototype.open === wrappedOpen) XMLHttpRequest.prototype.open = originalOpen;
             if (XMLHttpRequest.prototype.send === wrappedSend) XMLHttpRequest.prototype.send = originalSend;
             for (const [xhr, listener] of listeners) xhr.removeEventListener('loadend', listener);
-            listeners.clear(); for (const reader of readers) void reader.cancel().catch(() => {}); readers.clear();
+            listeners.clear();for(const cancel of pendingParses)cancel();pendingParses.clear();for (const reader of readers) void reader.cancel().catch(() => {}); readers.clear();
         };
         window.fetch = wrappedFetch; XMLHttpRequest.prototype.open = wrappedOpen; XMLHttpRequest.prototype.send = wrappedSend;
         timer = setTimeout(current.stop, Math.max(0, current.expiresAt - Date.now()));

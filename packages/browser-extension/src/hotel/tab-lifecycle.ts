@@ -5,6 +5,7 @@ import { origins, type Provider } from './connector/policy-schema.js';
 import { routeAllowed, routeClasses } from './connector/security-registry.js';
 import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
 import { record } from './connector/schema.js';
+import {observedRoute, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
 
 const stopped = (op: TabOperation) => op.stopped || op.ended || op.intents.some(i => !i.closed && (i.quarantined || i.closing || i.stage !== 'navigated'));
 export const stagingPath = 'staging.html';
@@ -199,6 +200,46 @@ export class HotelTabLifecycle {
             const item = this.intent(this.operation(state, owner), handle);
             try { await this.read(item, deadline); check(); return item.tabId!; }
             catch (error) { throw error instanceof TabLifecycleError ? error : new TabLifecycleError('stale-handle'); }
+        });
+    }
+    /** Trusted N3 recipe dispatch, never a wire navigation-by-handle API. N3
+     * consumes the action/URL and supplies its source-specific atomic dispatch.
+     * This ledger transaction owns the final removal/close/epoch checks. The
+     * dispatch must use the bound Chrome document directly, never reenter N2. */
+    navigateRegistered(owner: OperationOwner, handle: Handle,
+        target: {recipe: keyof typeof urlNavigationRecipes; href: string; sourceHref: string},
+        dispatch: (tabId: number) => Promise<void>, deadline: LifecycleDeadline): Promise<void> {
+        return this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, owner), item = this.intent(op, handle);
+            const recipe = urlNavigationRecipes[target.recipe];
+            if (!recipe || recipe.provider !== op.provider || !observedRoute(target.sourceHref, op.provider) ||
+                !parseObservedUrl(recipe.route, target.href) || target.href.includes('#')) throw new TabLifecycleError('unauthorized-origin');
+            if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
+            const current = await this.read(item, deadline);
+            if (current.pendingUrl || current.url !== target.sourceHref) throw new TabLifecycleError('document-changed');
+            check();
+            if (this.removed.has(item.tabId!) || this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
+            item.stage = 'ledger-recorded';
+            try {
+                await save(); // A crash/timeout cannot leave a replayable navigated intent.
+                // Storage is asynchronous: recheck the original source after it.
+                const latest = await this.read(item, deadline);
+                if (latest.pendingUrl || latest.url !== target.sourceHref) throw new TabLifecycleError('document-changed');
+                check();
+                if (this.removed.has(item.tabId!) || this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
+                // The fixed injection checks original document/node provenance
+                // and assigns the registered URL synchronously. A separate
+                // tabs.update after a node probe would create an unsafe gap.
+                await deadline.call(() => dispatch(item.tabId!));
+                check();
+                if (this.removed.has(item.tabId!) || this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
+                item.route = recipe.route; item.stage = 'navigated';
+                await save();
+            } catch {
+                op.stopped = true;
+                try { await save(); } catch { /* earlier checkpoint preserves uncertainty */ }
+                throw new TabLifecycleError('effect-unknown');
+            }
         });
     }
     state(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.state'>> {
