@@ -67,6 +67,8 @@ export interface EndpointClass {
     readonly redirect: 'error';
     readonly cache: 'no-store';
     readonly responseMime?: 'json-or-absent';
+    /** Fixed native status gate; callers cannot request another body policy. */
+    readonly bodyStatus?: '200' | '2xx';
     readonly maxBodyBytes: number;
     readonly defaultBodyBytes: number;
     readonly timeoutMs: number;

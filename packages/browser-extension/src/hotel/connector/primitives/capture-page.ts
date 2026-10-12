@@ -362,23 +362,34 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             const controller = new AbortController(), onHide = () => controller.abort();
             timer = setTimeout(() => controller.abort(), Math.max(0, request.deadline - Date.now()));
             addEventListener('pagehide', onHide, {once: true});
-            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined, response: Response | undefined;
+            let reader: ReadableStreamDefaultReader<Uint8Array> | undefined, response: Response | undefined, responseBody:ReadableStream<Uint8Array>|null|undefined, statusOnly=false;
             try {
                 response = await fetch(url.href, {method: rule.method, credentials: rule.credentials, cache: 'no-store', redirect: 'error', headers, signal: controller.signal,
                     ...(rule.method === 'POST' ? {body: JSON.stringify(query ? {query, operationName, variables: input} : input)} : {})});
                 if (response.redirected || response.type === 'opaqueredirect' || response.status >= 300 && response.status < 400 || response.url && response.url !== url.href) return fail('redirect-refused');
+                const status=response.status;
+                fact('http.status',status);
+                // Exact native endpoint status gates: no body/header inspection
+                // on statuses whose provider reader consumes only status. No
+                // response identity or request metadata proof is manufactured.
+                statusOnly=rule.bodyStatus==='200'?status!==200:rule.bodyStatus==='2xx'?(status<200||status>=300):false;
+                if(statusOnly){value=undefined;before=undefined;configuration=undefined;fact('response.json','absent');}
+                else {
                 const declared = response.headers.get('content-length');
                 if (declared && (!/^[0-9]+$/.test(declared) || Number(declared) > maxBytes)) { controller.abort(); return fail('oversized'); }
-                fact('http.status', response.status);
-                fact('response.complete', response.headers.get('dx-completeness') === '0' ? 'false' : 'true');
+                const completeness=response.headers.get('dx-completeness');
+                fact('response.complete',completeness==='0'?'false':'true');
+                if(rule.provider==='hilton'&&completeness==='0'){statusOnly=true;value=undefined;before=undefined;fact('response.json','absent');}
+                else {
                 const mime=response.headers.get('content-type');
                 // IHG's reviewed JSON readers accept absent MIME. This applies
                 // only to the four explicitly registered IHG endpoint recipes;
                 // body bytes still require fatal UTF-8 and strict JSON parsing.
-                if (!response.body || !/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(mime ?? '') && !(rule.responseMime==='json-or-absent'&&(mime===null||mime===''))) {
+                responseBody=response.body;
+                if (!responseBody || !/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(mime ?? '') && !(rule.responseMime==='json-or-absent'&&(mime===null||mime===''))) {
                     fact('response.json', 'false'); value = undefined;
                 } else {
-                    reader = response.body.getReader();
+                    reader = responseBody.getReader();
                     const decoder = new TextDecoder('utf-8', {fatal: true}); let text = '';
                     while (true) {
                         const part = await reader.read();
@@ -391,8 +402,10 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                     text += decoder.decode();
                     try { value = JSON.parse(text); fact('response.json', 'true'); } catch { fact('response.json', 'false'); }
                 }
-            } finally { clearTimeout(timer); controller.abort(); removeEventListener('pagehide', onHide); if (reader) void reader.cancel().catch(() => {}); else if (response?.body) void response.body.cancel().catch(() => {}); }
-            if (rule.provider === 'hilton') {
+                }
+                }
+            } finally { clearTimeout(timer); controller.abort(); removeEventListener('pagehide', onHide); if (reader) void reader.cancel().catch(() => {}); else if (responseBody) void responseBody.cancel().catch(() => {}); }
+            if (!statusOnly && rule.provider === 'hilton') {
                 after = {webGuestMetadata: metadata()};
                 const b = own(before, 'webGuestMetadata'), a = own(after, 'webGuestMetadata');
                 fact('metadata.before-after-equal', JSON.stringify(b) === JSON.stringify(a) ? 'equal' : 'different');
@@ -400,7 +413,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 fact('metadata.non-corporate', truth(own(b, 'userRealm') !== 'corp' && own(a, 'userRealm') !== 'corp'));
                 // GraphQL aliases are resolved by the worker's validated document.
             }
-            if (query) {
+            if (!statusOnly && query) {
                 const errors = own(value, 'errors'); fact('graphql.errors', truth(Array.isArray(errors) && errors.length > 0));
                 // Fixed envelope/HTTP-equivalent facts consumed by Hilton
                 // account-page:429 and search-page:487–504 (d30a7c4). Preserve
@@ -416,15 +429,15 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 const denied = Array.isArray(errors) && errors.slice(0, 64).some(e => ['UNAUTHENTICATED', 'FORBIDDEN', 'ACCESS_DENIED'].includes(path(e, ['extensions', 'code'])));
                 fact('graphql.denial', truth(denied));
             }
-            if (request.source === 'marriott.session') {
+            if (!statusOnly && request.source === 'marriott.session') {
                 fact('session.authenticated', truth(own(value, 'authenticated')));
                 for (const [id, keys] of [['session.data-mem-state', ['data', 'AriesCommon', 'memState']], ['session.cache-mem-state', ['cacheData', 'data', 'AriesCommon', 'memState']]] as const) {
-                    const v = path(value, [...keys]); fact(id, v === undefined ? 'absent' : v === 'authenticated' ? 'authenticated' : v === 'REMEMBERED_STATE' ? 'remembered' : v === 'UNAUTHENTICATED' ? 'unauthenticated' : 'other');
+                    const v = path(value, [...keys]); fact(id, v === undefined ? 'absent' : v === 'authenticated' ? 'authenticated' : v === 'REMEMBERED_STATE' || v === 'remembered' ? 'remembered' : v === 'UNAUTHENTICATED' || v === 'unauthenticated' ? 'unauthenticated' : 'other');
                 }
                 const a = path(value, ['data', 'consumerID']), b = path(value, ['cacheData', 'data', 'consumerID']);
                 fact('session.consumer-paths-equal', a === undefined || b === undefined ? 'absent' : a === b ? 'equal' : 'different');
             }
-            if (request.source === 'marriott.identity') { const status = own(value, 'status'); fact('identity.status', status === undefined ? 'absent' : typeof status === 'string' && status.toLowerCase() === 'success' ? 'success' : 'other'); }
+            if (!statusOnly && request.source === 'marriott.identity') { const status = own(value, 'status'); fact('identity.status', status === undefined ? 'absent' : typeof status === 'string' && status.toLowerCase() === 'success' ? 'success' : 'other'); }
         }
         if (window !== window.top || document !== originalDocument || location.origin !== request.origin || !verifyPrivateSources()) return fail('document-changed');
         if (Date.now() >= request.deadline) return fail('timeout');
