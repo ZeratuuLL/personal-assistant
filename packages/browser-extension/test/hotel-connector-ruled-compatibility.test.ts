@@ -163,7 +163,7 @@ test('R1 destination observations read once after click and never mistake invali
 });
 
 test('R1 native room observation carries stay guards across a click and reads the original card after its rate button disappears',async t=>{
-    // The click observation must not depend on JSDOM wall-clock speed. Date and setTimeout are mocked and time advances only
+    // The click observation must not depend on JSDOM wall-clock speed. Date (executor and page realms) and setTimeout are mocked and time advances only
     // when the executor schedules its 250ms observation pause, by exactly that pause. The waitMs/command deadlines still
     // apply in logical time; every assertion stays.
     t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
@@ -175,13 +175,13 @@ test('R1 native room observation carries stay guards across a click and reads th
     });
     const room=fixtureDeclarations(new URL('./marriott-room-rates.test.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
     const context={kind:'marriott-stay' as const,hotel:room.hotel,...room.query};
-    const f=primitiveFixture({href:room.href,html:'<main>'+room.header()+room.rooms()+'</main>'});t.after(f.close);const document=await f.pin();
+    const f=primitiveFixture({href:room.href,html:'<main>'+room.header()+room.rooms()+'</main>'});t.after(f.close);t.mock.method(f.win.Date,'now',()=>Date.now());const document=await f.pin();
     const root=nodeFrom(await f.execute('document.extract',{document,authority:'marriott.room-rates',selectors:['.room-card'],fields:['node'],context}));
     const node=nodeFrom(await f.execute('document.extract',{document,authority:'marriott.rate-expand',selectors:['button'],fields:['node'],context}));let clicks=0;
     f.win.document.querySelector('[data-testid="rate-button"]')!.addEventListener('click',event=>{clicks++;const button=event.target as Element;button.closest('.room-card')!.querySelector('p')!.textContent='USD 100 total';button.remove()});
     const result=await f.execute('public.click',{document,node,authority:'marriott.rate-expand',context,actionId:actionId(),guards:[],observe:{root,authority:'marriott.room-rates',selectors:['.room-card'],waitMs:1000}});
     assert.equal(clicks,1);assert.match(JSON.stringify(result.observation.after),/USD 100 total/);assert.equal(result.observation.after.complete,true);
-    const padded=primitiveFixture({href:room.href,html:('<main>'+room.header()+room.rooms()+'</main>').replace('Mon, Nov 23Thu, Nov 26','Mon, Nov 02Thu, Nov 05')});t.after(padded.close);const pd=await padded.pin();
+    const padded=primitiveFixture({href:room.href,html:('<main>'+room.header()+room.rooms()+'</main>').replace('Mon, Nov 23Thu, Nov 26','Mon, Nov 02Thu, Nov 05')});t.after(padded.close);t.mock.method(padded.win.Date,'now',()=>Date.now());const pd=await padded.pin();
     assert.equal((await padded.execute('document.extract',{document:pd,authority:'marriott.room-rates',selectors:['.room-card'],fields:['text'],context:{...context,checkIn:'2026-11-02',checkOut:'2026-11-05'}})).rows.length,2);
 });
 
