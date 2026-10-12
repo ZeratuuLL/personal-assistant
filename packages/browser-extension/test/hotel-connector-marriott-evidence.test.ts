@@ -153,3 +153,10 @@ test('R2 Marriott mid-read presentation uses only its registered URL equivalence
         }finally{f.close();}
     }
 });
+
+
+test('R2 Marriott hint ancestor exhaustion cannot become complete negative evidence',async()=>{
+    const f=fixture('<section>'.repeat(66)+native.card()+'</section>'.repeat(66),native.destination);try{
+        const result=await f.execute('document.probe',{document:await f.pin(),facts:['marriott.destination-hint','marriott.rate-hint']});assert.equal(result.complete,false);assert.equal(result.limit,'nodes');assert.deepEqual(result.facts,[]);
+    }finally{f.close();}
+});

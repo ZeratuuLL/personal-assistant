@@ -254,7 +254,9 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                     (el.id==='search-destination'&&el.getAttribute('name')==='destinationAddress.destination'||el.getAttribute('name')==='input-text-Destination'&&el.getAttribute('role')==='textbox'&&el.getAttribute('autocomplete')==='off'&&/^destination-search-:[A-Za-z0-9]+:-input$/.test(el.id));
             };
             const hintRate=()=>controls.length<=6000&&elements.filter(el=>el.tagName==='A'&&el.hasAttribute('href')).slice(0,6000).some(el=>{
-                try{const raw=el.getAttribute('href')!;if(raw.length>8192)return false;const u=new URL(raw,request.href);return u.origin===request.origin&&!u.username&&!u.password&&u.pathname==='/search/availabilityCalendar.mi'&&hintSafe(el)}catch{return false}
+                const raw=el.getAttribute('href')!;if(raw.length>8192)return false;let u:URL;
+                try{u=new URL(raw,request.href)}catch{return false}
+                return u.origin===request.origin&&!u.username&&!u.password&&u.pathname==='/search/availabilityCalendar.mi'&&hintSafe(el);
             });
             const responseStatus=()=>{
                 const q=p.context,u=new URL(request.href);if(!q||q.checkOut<=q.checkIn||!ready())return 'absent';
