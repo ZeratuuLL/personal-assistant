@@ -43,7 +43,7 @@ test('C1b-T a trace taken twice is byte-identical and normalizes only identified
     assert.equal(first.text, second.text);
     baseline = first.text;
     const {header, tests} = parseTrace(baseline);
-    assert.deepEqual(header.files, [scenario]);
+    assert.deepEqual(header.files, [scenario]); assert.equal(header.testStatus, 0);
     const records = [...tests.values()].flat();
     const injections = records.filter(r => r.type === 'injection');
     assert.deepEqual([...new Set(injections.map(r => r.kind))].sort(), ['capture', 'document', 'probe.href', 'probe.pin', 'probe.same']);
@@ -129,7 +129,7 @@ test('C1b-T expected-delta manifest entries are honoured and anything unlisted f
 });
 
 test('C1b-T compare aligns inserted and removed records instead of cascading', () => {
-    const header = JSON.stringify({format: 'hotel-injection-trace', version: 1, files: ['f']});
+    const header = JSON.stringify({format: 'hotel-injection-trace', version: 1, files: ['f'], testStatus: 0});
     const rec = (seq: number, kind: string, result: unknown) => JSON.stringify({file: 'f', test: 't', seq, type: 'injection', kind, result});
     const base = [header, rec(0, 'probe.pin', true), rec(1, 'document', 'a'), rec(2, 'document', 'b')].join('\n');
     const head = [header, rec(0, 'probe.pin', true), rec(1, 'capture', 'x'), rec(2, 'document', 'a'), rec(3, 'document', 'c')].join('\n');
@@ -138,4 +138,8 @@ test('C1b-T compare aligns inserted and removed records instead of cascading', (
     const allowed = compareTraces(base, head, {entries: [{id: 'x', category: 'D1-b', baseline: 'b', source: 's', provider: 'ihg', operation: 'o', fixture: 'f', explanation: 'e', tests: {positive: ['p'], negative: ['n']},
         deltas: [{file: 'f', test: 't', change: 'added', headSeq: 1}, {file: 'f', test: 't', change: 'modified', seq: 2, paths: ['result'], values: {result: {before: 'b', after: 'c'}}}]}]});
     assert.equal(allowed.ok, true);
+    // A trace recorded from a failing run is refused as a reference.
+    const failing = base.replace('"testStatus":0', '"testStatus":1');
+    assert.match(compareTraces(failing, failing).problems.join('\n'), /base trace .* exit status 1/);
+    assert.equal(compareTraces(failing, failing, undefined, {allowFailures: true}).ok, true);
 });

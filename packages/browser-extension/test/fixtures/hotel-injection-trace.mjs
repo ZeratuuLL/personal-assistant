@@ -1,19 +1,22 @@
 #!/usr/bin/env node
 // Differential injection trace tool (C1b-T; C1b-D map §6.3, Ruling 3 item 3).
 //
-//   record  --out <file> [--rev <git-rev> | --tree <dir>] [--files a.test.ts,b.test.ts] [--allow-failures]
+//   record  --out <file> [--rev <git-rev> | --tree <dir>] [--files a.test.ts,b.test.ts] [--concurrency n] [--allow-failures]
 //           Run the traced suites (default: the C1b primitive, lane and contract
 //           suites of map §6.4, which stay byte-identical across C1b) with
 //           HOTEL_INJECTION_TRACE in a temporary HOME, then merge the per-file
 //           shards into one canonical trace. --rev records an exported tree of a
 //           commit (git archive; the repository's worktrees are untouched), --tree
 //           an existing checkout; default is this checkout.
-//   merge   <shard-dir> --out <file>
-//   compare <base> <head> [--manifest <expected-deltas.json>] [--json]
+//   merge   <shard-dir> --out <file> [--status <test exit status>]
+//   compare <base> <head> [--manifest <expected-deltas.json>] [--json] [--strict-timing] [--allow-failures]
 //           Align each test's records, print every structured difference, and
 //           exit 1 unless every difference matches a declared manifest delta
 //           and every declared delta occurs. Differences inside the exactly named
 //           TIMING_DEPENDENT tests are reported as `timing`; --strict-timing fails them too.
+//           A trace whose header records a failing test run is refused unless
+//           --allow-failures. Deadline-bounded tests are load-sensitive: record
+//           on a quiet machine or with a low --concurrency.
 //
 // The manifest is Ruling 3's finite D1 delta manifest (see validateManifest).
 // It has no wildcards: every delta names its file, test and record.
@@ -40,9 +43,9 @@ export function defaultSuite(tree = repositoryRoot) {
 }
 
 /** Merge shards in file-name order into one canonical trace text. */
-export function mergeShards(directory, files) {
+export function mergeShards(directory, files, testStatus = null) {
     const shards = fs.existsSync(directory) ? fs.readdirSync(directory).filter(f => f.endsWith('.jsonl')).sort() : [];
-    const header = JSON.stringify({format: FORMAT, version: VERSION, files: [...files].sort()});
+    const header = JSON.stringify({format: FORMAT, version: VERSION, files: [...files].sort(), testStatus});
     const body = shards.map(f => fs.readFileSync(path.join(directory, f), 'utf8')).join('');
     return header + '\n' + body;
 }
@@ -62,7 +65,7 @@ export function linkModules(tree) {
 }
 
 /** Run the suites in `tree` with tracing; returns {text, status, output}. */
-export function recordTrace({tree = repositoryRoot, files = defaultSuite(tree), shards} = {}) {
+export function recordTrace({tree = repositoryRoot, files = defaultSuite(tree), shards, concurrency} = {}) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-trace-home-'));
     const directory = shards ?? fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-trace-shards-'));
     try {
@@ -70,8 +73,8 @@ export function recordTrace({tree = repositoryRoot, files = defaultSuite(tree), 
         delete env.FLIGHT_BROWSER_TEST; delete env.FLIGHT_TEST_CHROME; delete env.NODE_TEST_CONTEXT;
         const generate = spawnSync(process.execPath, ['packages/browser-extension/generate-hotel-primitives.mjs'], {cwd: tree, env, encoding: 'utf8'});
         if (generate.status !== 0) throw new Error('generate-hotel-primitives failed: ' + generate.stderr + generate.stdout);
-        const run = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...files], {cwd: tree, env, encoding: 'utf8', maxBuffer: 1 << 30});
-        return {text: mergeShards(directory, files), status: run.status, output: run.stdout + run.stderr};
+        const run = spawnSync(process.execPath, ['--import', 'tsx', '--test', ...(concurrency ? [`--test-concurrency=${concurrency}`] : []), ...files], {cwd: tree, env, encoding: 'utf8', maxBuffer: 1 << 30});
+        return {text: mergeShards(directory, files, run.status), status: run.status, output: run.stdout + run.stderr};
     } finally {
         fs.rmSync(home, {recursive: true, force: true});
         if (!shards) fs.rmSync(directory, {recursive: true, force: true});
@@ -198,10 +201,14 @@ function matches(delta, d) {
 }
 
 /** Compare two trace texts against an optional manifest. */
-export function compareTraces(baseText, headText, manifest, {strictTiming = false} = {}) {
+export function compareTraces(baseText, headText, manifest, {strictTiming = false, allowFailures = false} = {}) {
     const problems = manifest ? validateManifest(manifest) : [];
+    const base = parseTrace(baseText), head = parseTrace(headText);
+    // A run with failing tests (often a deadline missed under machine load) is
+    // not a valid behaviour reference: refuse it rather than diff around it.
+    if (!allowFailures) for (const [side, trace] of [['base', base], ['head', head]]) if (trace.header.testStatus !== 0) problems.push(`${side} trace was recorded from a run with test exit status ${trace.header.testStatus}; record it again`);
     if (problems.length) return {ok: false, problems, differences: [], unlisted: [], absent: [], timing: []};
-    const all = differences(parseTrace(baseText), parseTrace(headText));
+    const all = differences(base, head);
     const deltas = (manifest?.entries ?? []).flatMap(entry => entry.deltas.map(delta => ({entry: entry.id, delta, used: false})));
     const unlisted = [], timing = [];
     const classified = all.map(d => {
@@ -220,11 +227,11 @@ function flag(args, name) { const i = args.indexOf(name); if (i < 0) return fals
 function main(argv) {
     const [command, ...args] = argv;
     if (command === 'record') {
-        const out = argument(args, '--out'), rev = argument(args, '--rev'), treeArg = argument(args, '--tree'), files = argument(args, '--files'), allow = flag(args, '--allow-failures');
+        const out = argument(args, '--out'), rev = argument(args, '--rev'), treeArg = argument(args, '--tree'), files = argument(args, '--files'), allow = flag(args, '--allow-failures'), concurrency = argument(args, '--concurrency');
         if (!out || (rev && treeArg) || args.length) return usage();
         const tree = rev ? exportRevision(rev) : treeArg ? path.resolve(treeArg) : repositoryRoot;
         try {
-            const result = recordTrace({tree, ...(files ? {files: files.split(',').map(f => f.includes('/') ? f : `${testDirectory}/${f}`)} : {})});
+            const result = recordTrace({tree, ...(concurrency ? {concurrency: Number(concurrency)} : {}), ...(files ? {files: files.split(',').map(f => f.includes('/') ? f : `${testDirectory}/${f}`)} : {})});
             fs.writeFileSync(out, result.text);
             fs.writeFileSync(out + '.log', result.output);
             const records = result.text.split('\n').filter(Boolean).length - 1;
@@ -234,17 +241,17 @@ function main(argv) {
         } finally { if (rev) fs.rmSync(tree, {recursive: true, force: true}); }
     }
     if (command === 'merge') {
-        const out = argument(args, '--out');
+        const out = argument(args, '--out'), status = argument(args, '--status');
         if (!out || args.length !== 1) return usage();
         const files = [...new Set(fs.readdirSync(args[0]).filter(f => f.endsWith('.jsonl')).map(f => f.slice(0, -6).replaceAll('__', '/')))];
-        fs.writeFileSync(out, mergeShards(args[0], files));
+        fs.writeFileSync(out, mergeShards(args[0], files, status === undefined ? null : Number(status)));
         return 0;
     }
     if (command === 'compare') {
-        const manifestFile = argument(args, '--manifest'), json = flag(args, '--json'), strictTiming = flag(args, '--strict-timing');
+        const manifestFile = argument(args, '--manifest'), json = flag(args, '--json'), strictTiming = flag(args, '--strict-timing'), allowFailures = flag(args, '--allow-failures');
         if (args.length !== 2) return usage();
         const manifest = manifestFile ? JSON.parse(fs.readFileSync(manifestFile, 'utf8')) : undefined;
-        const result = compareTraces(fs.readFileSync(args[0], 'utf8'), fs.readFileSync(args[1], 'utf8'), manifest, {strictTiming});
+        const result = compareTraces(fs.readFileSync(args[0], 'utf8'), fs.readFileSync(args[1], 'utf8'), manifest, {strictTiming, allowFailures});
         if (json) console.log(JSON.stringify(result, null, 2));
         else {
             for (const p of result.problems) console.log(JSON.stringify({status: 'manifest-error', problem: p}));
@@ -257,7 +264,7 @@ function main(argv) {
     return usage();
 }
 function usage() {
-    console.error('usage: hotel-injection-trace.mjs record --out <file> [--rev <rev> | --tree <dir>] [--files a,b] [--allow-failures]\n       hotel-injection-trace.mjs merge <shard-dir> --out <file>\n       hotel-injection-trace.mjs compare <base> <head> [--manifest <file>] [--json] [--strict-timing]');
+    console.error('usage: hotel-injection-trace.mjs record --out <file> [--rev <rev> | --tree <dir>] [--files a,b] [--concurrency n] [--allow-failures]\n       hotel-injection-trace.mjs merge <shard-dir> --out <file> [--status n]\n       hotel-injection-trace.mjs compare <base> <head> [--manifest <file>] [--json] [--strict-timing] [--allow-failures]');
     return 2;
 }
 
