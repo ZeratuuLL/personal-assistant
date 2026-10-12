@@ -1,7 +1,7 @@
 import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageSender, pageUrl, pairThrough, portPair, settle, workerEndpoint, zero} from './fixtures/connector-pairing-ingress.js';
+import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageSender, pageUrl, pairThrough, portPair, settle, until, workerEndpoint, zero} from './fixtures/connector-pairing-ingress.js';
 import {InstallationIngress, consumedCapacity, consumedStorageKey} from '../src/hotel/connector/credentials/installation-ingress.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 
@@ -41,17 +41,17 @@ test('an exchange aborted by a concurrent connection cannot replace the pin, and
     const {h, p, finishing} = await suspendAtPinWrite('re-pair', seed);
     const intruder = portPair();
     h.ingress.handleConnect(intruder.worker);
-    await settle(50);
+    await until(() => !intruder.open, 'intruder refused');
     assert.equal(intruder.open, false);
     // The aborted exchange is still draining: a further attempt is refused rather than overlapping it.
     assert.equal(h.ingress.busy, true);
     const third = portPair();
     h.ingress.handleConnect(third.worker);
-    await settle(20);
+    await until(() => !third.open, 'third attempt refused');
     assert.equal(third.open, false);
     p.release();
     assert.notEqual(await finishing, 'completed');
-    await settle(50);
+    await until(() => !h.ingress.busy, 'aborted exchange settled');
     assert.deepEqual(p.store.pin, before, 'aborted exchange must not write the pin');
     assert.equal(h.ingress.busy, false);
 });
@@ -62,7 +62,7 @@ test('an exchange aborted by disconnect cannot write the first pin', async () =>
     await settle(50);
     assert.equal(h.ingress.busy, true);
     p.release();
-    await settle(50);
+    await until(() => !h.ingress.busy, 'aborted exchange settled');
     assert.equal(p.store.pin, undefined);
     assert.equal(h.ingress.busy, false);
     // Closing the tab would also close its socket; the fake page port does not, so end the listener here.
@@ -105,8 +105,7 @@ async function firstReply(ingress: InstallationIngress): Promise<unknown> {
     pair.page.onMessage.addListener(m => inbox.push(JSON.parse(m as string)));
     ingress.handleConnect(pair.worker);
     pair.page.postMessage(JSON.stringify({type: 'listener-hello', version: 1, nonce: 'f'.repeat(64)}));
-    const end = Date.now() + 3000;
-    while (!inbox.length && Date.now() < end) await settle(5);
+    await until(() => inbox.length > 0, 'first connector reply');
     pair.page.disconnect();
     await settle(5);
     return inbox[0];

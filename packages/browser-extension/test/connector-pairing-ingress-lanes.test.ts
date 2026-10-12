@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {build as esbuild} from 'esbuild';
-import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageUrl, pairThrough, portPair, settle, storedInstallationId, zero} from './fixtures/connector-pairing-ingress.js';
+import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageUrl, pairThrough, portPair, settle, storedInstallationId, until, zero} from './fixtures/connector-pairing-ingress.js';
 import {installationStorageKey} from '../src/hotel/installation.js';
 import {InstallationIngress, registerInstallationIngress, type IngressPort} from '../src/hotel/connector/credentials/installation-ingress.js';
 import {installationMac, installationTranscript, maintenanceControls, sealFrame, validCapabilityConfig, validControlRequest, validControlResult} from '../src/hotel/connector/credentials/installation-wire.js';
@@ -147,14 +147,14 @@ test('maintenance fields are an exact registry: unregistered, secret-shaped or g
     pair.page.onMessage.addListener(m => inbox.push(JSON.parse(m as string)));
     ingress.handleConnect(pair.worker);
     pair.page.postMessage(JSON.stringify({type: 'listener-hello', version: 1, nonce: 'f'.repeat(64)}));
-    while (!inbox.length) await settle(5);
+    await until(() => inbox.length > 0, 'connector hello');
     const hello = inbox.shift() as {nonce: string};
     const context = {extensionId, listenerPort: capability.listenerPort, transactionId: capability.transactionId, phase: capability.phase, installation: capability.installation,
         intent: capability.intent, targetArtifact: capability.targetArtifact, transitionMarker: capability.transitionMarker};
     const transcript = installationTranscript(context, build, 'f'.repeat(64), hello.nonce);
     pair.page.postMessage(JSON.stringify({type: 'listener-proof', proof: await installationMac(capability.capability, 'listener-proof', transcript)}));
     pair.page.postMessage(JSON.stringify(await sealFrame(capability.capability, transcript, 'listener-to-connector', 0, {kind: 'maintenance-control', name: 'quiescence', fields: {unregisteredField: 123}})));
-    while (!inbox.length) await settle(5);
+    await until(() => inbox.length > 0, 'connector refusal');
     assert.equal((inbox[0] as {body: {code: string}}).body.code, 'invalid-input');
     assert.equal(called, false);
 });
@@ -174,12 +174,22 @@ test('a maintenance handler result with unregistered fields is refused; the page
     assert.ok(statuses.every(s => s === 'Installation step failed. Return to the installer.'));
     const listener = await openPairingIngress({extensionId, expectedBuild: build, phase: 'pairing', installation: 'first-install', intent: 'pair', targetArtifact: build, transitionMarker: zero});
     const failed = listener.accept().catch((e: PairingIngressError) => e.code);
-    const big = new InstallationIngress({extensionId, pageUrl, build, storage: memoryStorage(), readConfig: async n => listener.files[n]!});
-    const pair = portPair();
+    // Storage slower than the 50 ms the original assertion slept (the root-1 load failure): the refusal must still arrive.
+    const fast = memoryStorage();
+    const slow = {get: async (k: string) => { await settle(60); return fast.get(k); }, set: async (i: Record<string, unknown>) => { await settle(60); return fast.set(i); }};
+    const big = new InstallationIngress({extensionId, pageUrl, build, storage: slow, readConfig: async n => listener.files[n]!});
+    const pair = portPair(), relayed: unknown[] = [];
+    let pageDisconnected = false;
+    pair.page.onMessage.addListener(m => relayed.push(m));
+    // Like Chrome, the fixture delivers frames posted before a disconnect ahead of the page's onDisconnect.
+    pair.page.onDisconnect.addListener(() => { pageDisconnected = true; });
     big.handleConnect(pair.worker);
     pair.page.postMessage('x'.repeat(20000));
-    await settle(50);
+    // The connector reads and durably consumes the capability before it parses any frame; wait for that, bounded.
+    await until(() => pageDisconnected && !big.busy, 'oversized frame refused');
     assert.equal(pair.open, false);
+    // Nothing unbounded is relayed back: only the fixed, unauthenticated refusal.
+    assert.deepEqual(relayed, [JSON.stringify({type: 'refused', code: 'invalid-input'})]);
     await listener.close();
     assert.equal(await failed, 'closed');
 });

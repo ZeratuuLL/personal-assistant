@@ -114,3 +114,13 @@ export async function pairThrough(h: Harness, workerStore = memoryIdentityStore(
     return {offer, worker, connectorSignature, workerAcceptance, connectorAcceptance};
 }
 export const settle = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms));
+/** Waits for state the ingress reaches asynchronously (consumption, WebCrypto and
+ * storage latency vary under load). Bounded: throws instead of hanging, and never
+ * replaces the assertion that follows it. */
+export async function until(predicate: () => boolean, label: string, timeoutMs = 15000): Promise<void> {
+    const end = Date.now() + timeoutMs;
+    while (!predicate()) {
+        if (Date.now() > end) throw new Error('timed out waiting for ' + label);
+        await settle(5);
+    }
+}
