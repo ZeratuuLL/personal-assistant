@@ -18,6 +18,7 @@ import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {primitiveFixture, salt, bundledPrimitiveRecords, bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
 import {bundleExecutor, observeBundledInjections, productionBuildOptions, type BundledInjection, type InlineProbe} from './fixtures/hotel-bundled-primitives.js';
 import ts from 'typescript';
+import {hotelBuildOptions} from '../hotel-build.mjs';
 import {transformSync} from 'esbuild';
 import {compareFunctionText, type ObservationPin, type ObservationSite} from './fixtures/hotel-function-equivalence.js';
 
@@ -137,9 +138,10 @@ const probeBaselines: Record<InlineProbe, string[]> = {pin: ['location', 'window
 test('artifact harness: the production-option executor bundle supplies one recorded entry per kind, provider and world', t => {
     // Guard: build-hotel.mjs builds with exactly these options (no minify, no keepNames).
     const script = fs.readFileSync(path.join(packageDirectory, 'build-hotel.mjs'), 'utf8');
-    assert.match(script, /await build\(\{entryPoints:\[path\.join\(directory,source\)\],outfile:path\.join\(output,name\),bundle:true,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent'\}\)/);
-    assert.doesNotMatch(script, /minify|keepNames|mangle|drop/);
+    assert.match(script, /fs\.writeFileSync\(path\.join\(output,name\),bundleHotelScript\(path\.join\(directory,source\)\)\.text\)/);
+    assert.doesNotMatch(script, /minify|keepNames|mangle|drop|esbuild/);
     assert.deepEqual(productionBuildOptions, {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent'});
+    assert.deepEqual(hotelBuildOptions, productionBuildOptions);
     const records = bundledPrimitiveRecords;
     for (const r of records) t.diagnostic(`${r.kind} ${r.provider} ${r.world} ${r.path} name=${r.func.name} bytes=${r.bytes} sha256=${r.digest}`);
     const paths = (kind: Kind, provider: Provider) => records.filter(r => r.kind === kind && r.provider === provider).map(r => `${r.path}:${r.world}`);
