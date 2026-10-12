@@ -54,8 +54,11 @@ test('fresh original hanging reply stops at fixed or operation budget',async t=>
  for(const [budget,tick,expected]of [[30000,20000,'unavailable'],[9000,9000,'timeout']] as const)await t.test(String(budget),async child=>{child.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-09-24T00:00:00Z')});prepare();const f=legacy.fixture([{status:200,body:{},hang:true}],legacy.href,{controlledTimers:true});try{const pending=f.run(legacy.href,legacy.salt,budget);await started;child.mock.timers.tick(tick);assert.deepEqual(await pending,{state:expected,candidate:null});assert.equal(issued,1)}finally{f.close()}})
 });
 
-test('fresh original preflight and remaining-budget negatives',async()=>{
+test('fresh original preflight and remaining-budget negatives',async t=>{
+ // Logical clock: Date and setTimeout are mocked, so the remaining-budget deadlines fire only when this test ticks them.
+ // The hanging second read still ends at the 1500ms budget, after exactly two requests, regardless of machine load.
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.parse('2026-09-24T00:00:00Z')});
  for(const args of [[legacy.href+'other',legacy.salt,24000],[legacy.href,'bad',24000],...[999,60001,1500.5,undefined,'24000'].map(b=>[legacy.href,legacy.salt,b])]){prepare();const f=legacy.fixture([]);try{assert.deepEqual(await f.run(...args),{state:'context-changed',candidate:null});assert.equal(issued,0)}finally{f.close()}}
- {prepare();const clock={at:1000000},f=legacy.fixture([{...legacy.session(false),after(){clock.at+=2500}}],legacy.href,{clock});try{assert.deepEqual(await f.run(legacy.href,legacy.salt,2000),{state:'timeout',candidate:null})}finally{f.close()}}
- {prepare();const f=legacy.fixture([legacy.session(true),{status:200,body:{},hang:true}]);try{assert.deepEqual(await f.run(legacy.href,legacy.salt,1500),{state:'timeout',candidate:null});assert.equal(issued,2)}finally{f.close()}}
+ {prepare();const clock={at:1000000},f=legacy.fixture([{...legacy.session(false),after(){clock.at+=2500}}],legacy.href,{clock,controlledTimers:true});try{assert.deepEqual(await f.run(legacy.href,legacy.salt,2000),{state:'timeout',candidate:null})}finally{f.close()}}
+ {prepare();const f=legacy.fixture([legacy.session(true),{status:200,body:{},hang:true}],legacy.href,{controlledTimers:true});try{const pending=f.run(legacy.href,legacy.salt,1500);while(issued<2)await new Promise(r=>setImmediate(r));t.mock.timers.tick(1500);assert.deepEqual(await pending,{state:'timeout',candidate:null});assert.equal(issued,2)}finally{f.close()}}
 });
