@@ -398,7 +398,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 statusOnly=rule.bodyStatus==='200'?status!==200:rule.bodyStatus==='2xx'?(status<200||status>=300):false;
                 if(statusOnly){value=undefined;before=undefined;configuration=undefined;fact('response.json','absent');}
                 else {
-                const declared = response.headers.get('content-length');
+                const declared = rule.contentLength === 'streamed-only' ? null : response.headers.get('content-length');
                 if (declared && (!/^[0-9]+$/.test(declared) || Number(declared) > maxBytes)) { controller.abort(); return fail('oversized'); }
                 const completeness=response.headers.get('dx-completeness');
                 fact('response.complete',completeness==='0'?'false':'true');

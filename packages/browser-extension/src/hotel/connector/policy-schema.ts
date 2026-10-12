@@ -69,6 +69,8 @@ export interface EndpointClass {
     readonly responseMime?: 'json-or-absent';
     /** Fixed native status gate; callers cannot request another body policy. */
     readonly bodyStatus?: '200' | '2xx';
+    /** Reviewed native reader ignores the advertised size; actual bytes remain bounded. */
+    readonly contentLength?: 'streamed-only';
     readonly maxBodyBytes: number;
     readonly defaultBodyBytes: number;
     readonly timeoutMs: number;

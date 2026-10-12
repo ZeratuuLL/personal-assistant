@@ -59,3 +59,16 @@ test('R2 Marriott shape retains independent diagnostic policies without exportin
   }finally{f.close();}
  }
 });
+
+test('R2 Marriott shape reports the exact submit-label byte boundary without inventing node exhaustion',async()=>{
+ for(const size of [8192,8193])for(const kind of ['button','input']){
+  const f=primitiveFixture({href,html});try{
+   const button=f.win.document.querySelector('button')!;
+   if(kind==='button')button.textContent='x'.repeat(size);
+   else button.outerHTML='<input type="submit" value="'+'x'.repeat(size)+'">';
+   const r=await f.execute('document.probe',{document:await f.pin(),facts});
+   if(size===8192){assert.equal(shape(r).reason,'submit-count');assert.equal(r.limit,null);}
+   else{assert.equal(r.complete,false);assert.equal(r.limit,'bytes');assert.deepEqual(r.facts,[]);assert.ok(r.visitedNodes>0&&r.visitedNodes<20);}
+  }finally{f.close();}
+ }
+});

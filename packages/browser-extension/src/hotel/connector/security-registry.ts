@@ -114,7 +114,7 @@ const offerPaths = [
     reward + '.pointsCash.nonRefundable', ...prefix(reward + '.pointsCash.options.*', ['depositId', 'consent', 'totalCash', 'averageDailyCash', 'totalPointsPurchased', 'totalPointsRedeemed', 'currency', 'totalPoints', 'averageDailyPoints', 'daily.*.stayDate', 'daily.*.points']),
 ];
 export const endpoints = {
-    'hilton.guest': {...hiltonGraph('hilton.guest', s.object({language: s.literal('en')})), identities: ['hilton.member-native', 'hilton.guest'], defaultBodyBytes: 262144, maxBodyBytes: 262144, facts: ['http.status', 'response.json', 'response.complete', 'graphql.errors', 'graphql.errors-shape', 'graphql.error-status', 'graphql.denial', 'document.same', 'metadata.before-after-equal', 'guest.request-response-equal', 'metadata.user-token', 'metadata.non-corporate']},
+    'hilton.guest': {...hiltonGraph('hilton.guest', s.object({language: s.literal('en')})), identities: ['hilton.member-native', 'hilton.guest'], contentLength: 'streamed-only', defaultBodyBytes: 262144, maxBodyBytes: 262144, facts: ['http.status', 'response.json', 'response.complete', 'graphql.errors', 'graphql.errors-shape', 'graphql.error-status', 'graphql.denial', 'document.same', 'metadata.before-after-equal', 'guest.request-response-equal', 'metadata.user-token', 'metadata.non-corporate']},
     'hilton.catalog': hiltonGraph('hilton.catalog', s.object({address: s.publicText(75, 1), language: s.literal('en'), placeId: s.literal(null), queryLimit: s.integer(1, 150)})),
     'hilton.availability': hiltonGraph('hilton.availability', hiltonShopInput),
     'hilton.rooms': hiltonGraph('hilton.rooms', hiltonShopInput),

@@ -51,6 +51,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             checkedHref=location.href;
         }
     };
+    let visited = 0, limit: 'nodes' | 'rows' | 'bytes' | 'time' | null = null;
     try {
         check();
         if (request.operation === 'release') { store.delete(key); return {ok: true, result: {}, handles: []}; }
@@ -89,7 +90,6 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const fingerprint = JSON.stringify([request.operation, p, authority]);
         const prior = effect ? state.actions.get(p.actionId) : undefined;
         if (prior && !afterFocus) return prior.fingerprint === fingerprint && prior.result ? {ok: true, result: prior.result, handles: []} : fail('effect-unknown');
-        let visited = 0, limit: 'nodes' | 'rows' | 'bytes' | 'time' | null = null;
         const elements: Element[] = [], seen = new Set<Node>();
         const touch = (node: Node) => {
             if (!seen.has(node)) { if (visited >= request.maxNodes) { limit = 'nodes'; throw 'incomplete'; } seen.add(node); visited++; }
@@ -722,8 +722,8 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         return {ok: true, result, handles};
     } catch (error) {
         if (error === 'incomplete' && ['document.probe', 'document.extract', 'document.snapshot', 'document.wait'].includes(request.operation)) {
-            const evidence = {complete: false, limit: 'nodes'};
-            return {ok: true, handles: [], result: request.operation === 'document.wait' ? {matched: false, ...evidence, signature: ''} : request.operation === 'document.probe' ? {document: request.document, facts: [], visitedNodes: request.maxNodes, ...evidence} : {document: request.document, rows: [], visitedNodes: request.maxNodes, ...evidence}};
+            const evidence = {complete: false, limit: limit ?? 'nodes'};
+            return {ok: true, handles: [], result: request.operation === 'document.wait' ? {matched: false, ...evidence, signature: ''} : request.operation === 'document.probe' ? {document: request.document, facts: [], visitedNodes: visited, ...evidence} : {document: request.document, rows: [], visitedNodes: visited, ...evidence}};
         }
         return fail(typeof error === 'string' && ['timeout', 'unauthorized-origin', 'document-changed', 'stale-handle', 'node-replaced', 'guard-failed', 'unauthorized-action', 'buffer-exhausted', 'invalid-input', 'incomplete'].includes(error) ? error as ErrorCode : 'internal-error');
     }
