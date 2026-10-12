@@ -15,7 +15,7 @@ export interface PageTrace {
 }
 export interface RequestTrace {id:string; url:string; init:any; status?:number; headers?:Record<string,string>; chunks:Uint8Array[]; text?:string; finished:boolean; redirected?:boolean; responseUrl?:string; error?:unknown; bodyState?:'unread'|'absent'|'complete'|'read-error'|'partial'; responseType?:string; afterCookie?:unknown; afterHref?:string; afterOrigin?:string; response?:Response; source?:{env?:unknown;ihg?:unknown;apigee?:unknown;key?:unknown;cookie?:unknown;cache?:unknown;uuid?:unknown}; reads?:{path:(string|number)[];value:unknown}[]}
 export interface ReplayCase {id:string; name:string; options:TestOptions; run:(t:TestContext)=>unknown; traces:PageTrace[]}
-const known = new Set(['hiltonPage','hiltonLoginShape','hiltonNativeConfig','hiltonNativeAccount','hiltonCatalogPage','hiltonNativePrices','ihgAccountPage','ihgAccountDocument','ihgDestinationRedirectPage','ihgCatalogPage','ihgOffersPage','marriottAccountPage','marriottDestinationPage','marriottPublicPricePage','marriottPrepareResultsPage','marriottPaginationNext','marriottRoomPage']);
+const known = new Set(['hiltonPage','hiltonLoginShape','hiltonNativeConfig','hiltonNativeAccount','hiltonCatalogPage','hiltonNativePrices','ihgAccountPage','ihgAccountDocument','ihgDestinationRedirectPage','ihgCatalogPage','ihgOffersPage','marriottAccountPage','marriottDestinationPage','marriottPublicPricePage','marriottPrepareResultsPage','marriottPaginationNext','marriottRoomPage','marriottRecoveryPage']);
 const nativeDom = new JSDOM('');
 const nativeQueryAll = nativeDom.window.Document.prototype.querySelectorAll;
 const nativeInputValue = Object.getOwnPropertyDescriptor(nativeDom.window.HTMLInputElement.prototype,'value')!.get!;
@@ -41,7 +41,7 @@ const html=(context:any):string|undefined=>{
     return copy.outerHTML;
 };
 
-export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,args:any[],context:any,dom:JSDOM|undefined)=>any; assertions?:(original:any)=>any}
+export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,args:any[],context:any,dom:JSDOM|undefined,original:()=>any)=>any; assertions?:(original:any)=>any}
 export async function originalProviderCases(file:URL, bindings?:{names:readonly string[]; into:Record<string,any>},driver?:FixtureDriver):Promise<ReplayCase[]> {
     const doms=new WeakMap<object,JSDOM>();
     const require=createRequire(file), cases:ReplayCase[]=[], active=new AsyncLocalStorage<PageTrace>(), owner=new AsyncLocalStorage<ReplayCase>(),fixtureInput=new AsyncLocalStorage<{binding:string;args:any[]}>();
@@ -60,7 +60,7 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
         const trace:PageTrace={id:current.id+'/'+ids.get(context)+'/'+callId,caseId:current.id,callId,name,contextId:ids.get(context)!,args:plain(args)??[],fixtureInputs:plain(fixtureInput.getStore()),html:markup,href:context?.location?.href,origin:context?.location?.origin,pathname:context?.location?.pathname,requests:[],env:plain(own(context,'__ENV')),ihg:plain(own(context,'IHG_Page'))};
         current.traces.push(trace);
         const finish=(result:any)=>{trace.result=plain(result);try{trace.afterHtml=html(context);trace.afterHref=context?.location?.href}catch{}return result};
-        return active.run(trace,()=>{try{const result=driver?.names.includes(name)?driver.dispatch(name,args,context,doms.get(context?.window??context)):Reflect.apply(target,self,args);if(result && typeof result.then==='function'){void result.then(finish,(error:unknown)=>{trace.error=error});return result;}return finish(result)}catch(error){trace.error=error;throw error}});
+        return active.run(trace,()=>{try{const result=driver?.names.includes(name)?driver.dispatch(name,args,context,doms.get(context?.window??context),()=>Reflect.apply(target,self,args)):Reflect.apply(target,self,args);if(result && typeof result.then==='function'){void result.then(finish,(error:unknown)=>{trace.error=error});return result;}return finish(result)}catch(error){trace.error=error;throw error}});
     }});
     const wrappedFetch=new WeakSet<Function>();
     const tapFetch=(fetch:Function,context?:any):Function=>{if(wrappedFetch.has(fetch))return fetch;const wrapped=function(this:unknown,...args:any[]){

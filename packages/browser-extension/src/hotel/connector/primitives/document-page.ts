@@ -260,6 +260,41 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             if(!enabledUsers.length&&users.length<=1&&passwords.length===1&&enabledPasswords.length===1)return result('password-only',submit,react);
             return result('ambiguous',submit);
         };
+        // 9e2e6b27 account-page:312–389; fixed diagnostic only. Its policy
+        // deliberately does not inherit N5 submission/enable-wait authority.
+        const marriottLoginShape=()=>{
+            const u=new URL(request.href);
+            if(u.origin!=='https://www.marriott.com'||u.pathname!=='/sign-in.mi'||u.search||u.hash||u.username||u.password)throw 'unauthorized-origin';
+            const shape:Record<string,string>={reason:'untrusted',forms:'none','username-text':'none','username-email':'none','username-other':'none',passwords:'none',submits:'none','sign-in-submits':'none','username-disabled':'false','password-disabled':'false','submit-disabled':'false','action-same-origin':'false','target-own':'false'};
+            const count=(n:number)=>n===0?'none':n===1?'one':'many',result=(reason:string)=>({...shape,reason});
+            const diagnosticText=(root:Element)=>{
+                let value='';const visit=(node:Node,depth:number):boolean=>{
+                    touch(node);if(depth>64){limit='nodes';throw 'incomplete';}
+                    if(node.nodeType===3){const part=node.nodeValue??'';if(value.length+part.length>8192){limit='bytes';throw 'incomplete';}value+=part;return true;}
+                    if(node.nodeType!==1)return true;const el=node as Element;
+                    if(!visible(el)||el.matches('script,style,template,noscript,input,textarea,select,iframe,svg'))return false;
+                    return [...el.childNodes].every(child=>visit(child,depth+1));
+                };return visit(root,0)?norm(value):'';
+            };
+            try{
+                const messages=all('h1,h2,[role="alert"]').map(diagnosticText);
+                if(messages.some(value=>/^(?:Access Denied|Forbidden|Request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i.test(value)||/^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are human)(?:[.!:]|$)/i.test(value)||/(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i.test(value))||all('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]').length)return result('notice');
+                const forms=all('form').filter(form=>all('input[type="password"]').some(el=>form.contains(el)));shape.forms=count(forms.length);
+                if(forms.length!==1)return result(forms.length?'forms-many':'forms-none');
+                const form=forms[0]!,inputs=all('input').filter(el=>form.contains(el)) as HTMLInputElement[];
+                const texts=inputs.filter(el=>el.matches('input[type="text"]')),emails=inputs.filter(el=>el.type==='email'),others=inputs.filter(el=>!el.matches('input[type="text"]')&&!['email','password','hidden','submit','button','checkbox','radio','image','reset','file'].includes(el.type));
+                const passwords=inputs.filter(el=>el.matches('input[type="password"]')),submits=all('button[type="submit"],input[type="submit"]').filter(el=>form.contains(el));
+                const signin=submits.filter(el=>{const raw=el.tagName==='INPUT'?nativeValue(el):diagnosticText(el);if(raw.length>8192){limit='bytes';throw 'incomplete';}return /^sign in$/i.test(norm(raw));});
+                Object.assign(shape,{'username-text':count(texts.length),'username-email':count(emails.length),'username-other':count(others.length),passwords:count(passwords.length),submits:count(submits.length),'sign-in-submits':count(signin.length)});
+                const sameOrigin=(raw:string|null)=>{try{return new URL(raw||location.href,document.baseURI).origin==='https://www.marriott.com'}catch{return false}},ownTarget=(raw:string|null)=>!raw||raw==='_self';
+                const username=texts.length===1?texts[0]:undefined,password=passwords.length===1?passwords[0]:undefined,button=signin.length===1?signin[0]:undefined;
+                shape['username-disabled']=String(!!username&&(username.disabled||username.readOnly||username.matches(':disabled')));shape['password-disabled']=String(!!password&&(password.disabled||password.readOnly||password.matches(':disabled')));shape['submit-disabled']=String(!!button&&button.matches(':disabled'));
+                shape['action-same-origin']=String(sameOrigin(form.getAttribute('action'))&&(!button||sameOrigin(button.getAttribute('formaction')||form.getAttribute('action'))));shape['target-own']=String(ownTarget(form.getAttribute('target'))&&(!button||ownTarget(button.getAttribute('formtarget'))));
+                if(!username)return result('username-count');if(!password)return result('password-count');if(!button)return result('submit-count');
+                if(!username.isConnected||!password.isConnected||!button.isConnected||username.form!==form||password.form!==form||(button as HTMLButtonElement).form!==form)return result('detached');
+                if(shape['username-disabled']==='true'||shape['password-disabled']==='true')return result('field-disabled');if(shape['submit-disabled']==='true')return result('submit-disabled');if(shape['action-same-origin']!=='true')return result('action-foreign');if(shape['target-own']!=='true')return result('target-foreign');return result('ready');
+            }catch(error){if(['incomplete','timeout','document-changed','unauthorized-origin'].includes(error as string))throw error;return result('read-failed');}
+        };
         if (request.operation === 'document.probe') {
             // Reviewed results-page.ts:230–239,552–573 (d30a7c4), r7/r10
             // fixtures: structural hints never inspect native values or text.
@@ -303,6 +338,8 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 'native-config.kind': () => 'unsupported'};
             let login:ReturnType<typeof hiltonLoginFacts>|undefined;
             for(const [id,field]of [['login.shape','shape'],['login.submit','submit'],['login.settled','settled']]as const)values[id]=()=>{login??=hiltonLoginFacts();return field==='settled'?String(login.settled):login[field];};
+            let marriottShape:Record<string,string>|undefined;
+            for(const id of p.facts)if(id.startsWith('marriott.login-shape.'))values[id]=()=>{marriottShape??=marriottLoginShape();return marriottShape[id.slice('marriott.login-shape.'.length)];};
             const facts=p.facts.map((id: string) => ({id, value: values[id]!()}));check();if(nativeFacts&&!ready())return fail('document-changed');
             return {ok: true, result: {document: request.document, facts, visitedNodes: visited, complete: true, limit: null}, handles: []};
         }
