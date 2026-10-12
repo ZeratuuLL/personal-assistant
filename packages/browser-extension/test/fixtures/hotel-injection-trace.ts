@@ -23,9 +23,9 @@
 // handle/owner IDs are renamed by first occurrence within a test (`H1`, `H2`,
 // ...), randomUUID values likewise (`U1`, ...), the values of the timestamp
 // keys in TIME_KEYS are masked, a run of identical consecutive document.wait
-// polls (real-time polling) is recorded once with `repeat`, and the DOM-read
-// counts of an injection that returns `timeout` (deadline expired mid-scan)
-// are masked while its outcome is kept.
+// polls is recorded once with its exact `polls` count, and for an injection
+// that returns `timeout` (deadline passed mid-scan) each DOM-read kind is kept
+// with its count masked.
 // Identity relationships survive; security outcomes, action counts and
 // deadline behaviour are not masked.
 //
@@ -46,11 +46,11 @@ const UUID = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const MAX_LIST = 200;
 
 type Json = null | boolean | number | string | Json[] | {[key: string]: Json};
-interface TestState {seq: number; handles: Map<string, string>; uuids: Map<string, string>; fixtures: number; last: string}
+interface TestState {seq: number; handles: Map<string, string>; uuids: Map<string, string>; fixtures: number; last: string; lastRecord?: Record<string, Json>}
 
 const relative = (file: string | undefined) => file ? path.relative(repositoryRoot, path.resolve(file.startsWith('file:') ? fileURLToPath(file) : file)).split(path.sep).join('/') : '(unknown)';
 const testFile = relative(process.argv[1]);
-const records: string[] = [];
+const records: Record<string, Json>[] = [];
 const tests = new Map<string, TestState>();
 const stack: string[] = [];
 let overlapping = false;
@@ -63,11 +63,14 @@ function state(test = currentTest()): TestState {
 }
 function emit(type: string, fields: Record<string, Json>, test = currentTest()): void {
     const s = state(test), body = JSON.stringify({type, ...fields});
-    // document.wait polls on real time, so the number of identical consecutive
-    // polls varies run to run: each such run is one record, marked repeated.
-    if (fields.repeat !== undefined && body === s.last) return;
+    // A run of identical consecutive document.wait polls is one record whose
+    // `polls` field keeps the exact number of injections (compared like any
+    // other value; nothing is deleted).
+    if (fields.polls !== undefined && body === s.last && s.lastRecord) { (s.lastRecord as {polls: number}).polls++; return; }
     s.last = body;
-    records.push(JSON.stringify({file: testFile, test, seq: s.seq++, type, ...fields}));
+    const record: Record<string, Json> = {file: testFile, test, seq: s.seq++, type, ...fields};
+    s.lastRecord = record;
+    records.push(record);
 }
 
 if (traceDirectory) {
@@ -80,7 +83,7 @@ if (traceDirectory) {
     process.on('exit', () => {
         if (!records.length) return;
         fs.mkdirSync(traceDirectory, {recursive: true});
-        fs.writeFileSync(path.join(traceDirectory, testFile.replaceAll('/', '__') + '.jsonl'), records.join('\n') + '\n');
+        fs.writeFileSync(path.join(traceDirectory, testFile.replaceAll('/', '__') + '.jsonl'), records.map(r => JSON.stringify(r)).join('\n') + '\n');
     });
 }
 
@@ -269,10 +272,11 @@ export function fixtureTracer(win: any, injections: InjectionSet): FixtureTracer
                 const snapshot = JSON.stringify(n(Object.fromEntries(stateKeys.map(k => [k, win[k]]))));
                 const changed = snapshot !== lastState; lastState = snapshot;
                 const poll = (script.args?.[0] as {operation?: unknown} | undefined)?.operation === 'document.wait';
-                record('injection', {...fields, ...(poll ? {repeat: '<timing>'} : {}), ...outcome,
-                    // An injection that expires its deadline mid-scan did a wall-clock-dependent
-                    // amount of reading; its outcome is kept, its read counts are masked.
-                    effects: {reads: expired(outcome) ? '<timing>' : Object.fromEntries(Object.entries(effects.reads).sort(([a], [b]) => a < b ? -1 : 1)), calls: effects.calls, events: effects.events, mutations: effects.mutations, dropped: effects.dropped,
+                record('injection', {...fields, ...(poll ? {polls: 1} : {}), ...outcome,
+                    // An injection that returns `timeout` stopped when its page-side
+                    // Date.now() check passed the deadline, so how many reads of each kind
+                    // it did is wall-clock dependent: the kinds are kept, only counts masked.
+                    effects: {reads: Object.fromEntries(Object.entries(effects.reads).sort(([a], [b]) => a < b ? -1 : 1).map(([k, v]) => [k, expired(outcome) ? '<timing>' : v])), calls: effects.calls, events: effects.events, mutations: effects.mutations, dropped: effects.dropped,
                         ...(before.href !== after.href ? {navigation: {from: n(before.href), to: n(after.href)}} : {}), ...(before.focus !== after.focus ? {focus: {from: before.focus, to: after.focus}} : {})},
                     state: changed ? JSON.parse(snapshot) as Json : '<unchanged>'});
                 if (failed) throw failure;
