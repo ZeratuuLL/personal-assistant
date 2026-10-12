@@ -141,6 +141,28 @@ test('manifests that would collapse under JSON round-trip are rejected', () => {
   assert.notEqual(digestWith('{"x":"\\ud800"}'), digestWith('{"x":"\\ufffd"}'));
 });
 
+test('swapping the self-digest with another 64-hex literal does not collide (verdict-3 regression)', () => {
+  const tail = 'globalThis.build=[x,y].find(v=>v!=="0".repeat(64));chrome.action.setBadgeText({text:x==="0".repeat(64)?"B":"A"});';
+  const withWorker = (worker: string) => {
+    const files = tree();
+    files.set('worker.js', Buffer.from(worker));
+    return files;
+  };
+  const a = (d: string) => withWorker(`const x=${JSON.stringify(d)},y=${JSON.stringify(zero)};${tail}`);
+  const b = (d: string) => withWorker(`const x=${JSON.stringify(zero)},y=${JSON.stringify(d)};${tail}`);
+  assert.notEqual(artifactDigest(a(embedded), embedded), artifactDigest(b(embedded), embedded));
+  // Self-consistent form: the stream does not depend on the embedded value, so
+  // A embedding its own digest is consistent and B embedding the same value is not.
+  const selfA = artifactDigest(a(embedded), embedded);
+  assert.equal(artifactDigest(a(selfA), selfA), selfA);
+  assert.notEqual(artifactDigest(b(selfA), selfA), selfA);
+  // Minimal forms: adjacent swap and a slot moved between placeholders.
+  const q = JSON.stringify(embedded);
+  const z = JSON.stringify(zero);
+  assert.notEqual(artifactDigest(withWorker(q + z), embedded), artifactDigest(withWorker(z + q), embedded));
+  assert.notEqual(artifactDigest(withWorker(`${q}${z}${z}`), embedded), artifactDigest(withWorker(`${z}${q}${z}`), embedded));
+});
+
 test('known-answer vector pins the format', () => {
   assert.match(KNOWN, /^[a-f0-9]{64}$/);
   assert.equal(artifactDigest(tree(), embedded), KNOWN);
@@ -164,5 +186,6 @@ test('the Node-only digest module is not reachable from browser bundle sources',
   assert.match(source, /from 'node:crypto'/);
 });
 
-// Computed independently from the documented stream: sorted names, JSON [name,length] line, then bytes.
-const KNOWN = '9a83b2a73345537b2f807bc9b0a82b8da690e6dddd9465e7571e048f5af9dbfd';
+// Computed independently (Python hashlib) from the documented stream: sorted names, a JSON
+// [name,length] line ([name,length,offset] for worker.js), then the normalized bytes.
+const KNOWN = '94822b53643bd0612a8330242381050732fa5cbc68d5c0f318e8ed753a84afd4';
