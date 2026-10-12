@@ -278,10 +278,8 @@ export function publicValueAllowed(source: string, path: readonly (string | numb
     // values. Null retains the provider's explicit unknown state.
     if (['hilton.availability', 'hilton.rooms', 'hilton.payment'].includes(source)) {
         const field = path[path.length - 1];
-        if(typeof value==='string'){
-            if((field==='ratePlanCode'||field==='roomTypeCode')&&/[0-9]{8,}/.test(value))return false;
-            if(hiltonPricingTextPaths[source]?.includes(path.map(v=>typeof v==='number'?'*':v).join('.'))&&/\b[0-9]{8,}\b/.test(value))return false;
-        }
+        if(field==='ratePlanCode'||field==='roomTypeCode')return value===null||typeof value==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(value)&&!/[0-9]{8,}/.test(value);
+        if(hiltonPricingTextPaths[source]?.includes(path.map(v=>typeof v==='number'?'*':v).join('.')))return value===null||typeof value==='string'&&!/\b[0-9]{8,}\b/.test(value);
         if (field === 'nonRefundable' || field === 'isAfterCxlDeadline' || field === 'confidentialRates') return value === null || typeof value === 'boolean';
         if (field === 'currencyCode') return value === null || typeof value === 'string' && /^[A-Z]{3}$/.test(value);
     }
