@@ -35,19 +35,31 @@ export function validCapabilityConfig(value: unknown): value is CapabilityConfig
     return capabilityConfigSchema.check(value) && (value.phase === 'pairing' ? value.intent !== 'maintenance' : value.intent === 'maintenance');
 }
 
-/** Registered control fields: public identifiers and value-free status facts only. */
-const fieldName = /^[a-z][a-zA-Z0-9]{0,31}$/;
-const fieldValue = s.union(s.digest, s.id, s.integer(0, Number.MAX_SAFE_INTEGER), s.boolean,
-    s.enumeration(['pending', 'settled', 'blocked', 'complete', 'refused', 'unknown']));
-export const controlFieldsSchema = s.schema<Record<string, string | number | boolean>>(v =>
-    s.record(v) && Reflect.ownKeys(v).length <= 16 && Reflect.ownKeys(v).every(k => typeof k === 'string' && fieldName.test(k) &&
-        Object.hasOwn(Object.getOwnPropertyDescriptor(v, k)!, 'value') && fieldValue.check(v[k])));
-export type ControlFields = s.Infer<typeof controlFieldsSchema>;
+/** The fixed maintenance control registry (Ruling 5 Q6): one exact request and
+ * one exact result schema per control. Only registered, value-free public facts:
+ * fixed status enumerations, bounded counts and the transaction's absolute
+ * maintenance deadline. No free text, no generic hex/number slots and no
+ * additional keys; anything else is refused. Transaction, phase, current build,
+ * target artifact and transition marker are bound by the authenticated
+ * transcript, not repeated here. S-N9-maintenance owns the semantics; changing
+ * this registry is a registry change under that owner's review. */
+const count = s.integer(0, 65535);
+export const controlSchemas = {
+    fence: {request: s.object({maintenanceDeadline: s.timestamp}), result: s.object({status: s.enumeration(['fenced', 'refused'])})},
+    quiescence: {request: s.object({}), result: s.object({status: s.enumeration(['settled', 'pending', 'blocked']), admittedOperations: count, pendingInjections: count, pendingCleanups: count})},
+    'settled-proof': {request: s.object({}), result: s.object({status: s.enumeration(['settled', 'blocked']), currentEpochRecords: count, unresolvedRecords: count, quarantinedRecords: count})},
+    abort: {request: s.object({}), result: s.object({status: s.enumeration(['aborted', 'refused'])})},
+    activation: {request: s.object({}), result: s.object({status: s.enumeration(['activating', 'refused'])})},
+} as const satisfies Record<MaintenanceControl, {request: s.Schema<unknown>; result: s.Schema<unknown>}>;
+export type ControlFields = Record<string, string | number>;
+export const controlFieldsSchema = s.schema<ControlFields>(v => s.record(v) && Reflect.ownKeys(v).length <= 8);
+export function validControlRequest(name: MaintenanceControl, fields: unknown): boolean { return controlSchemas[name]?.request.check(fields) === true; }
+export function validControlResult(name: MaintenanceControl, fields: unknown): boolean { return controlSchemas[name]?.result.check(fields) === true; }
 
 export const listenerHelloSchema = s.object({type: s.literal('listener-hello'), version: s.literal(1), nonce: s.digest});
 export const connectorHelloSchema = s.object({type: s.literal('connector-hello'), nonce: s.digest, build: s.digest, proof: s.digest});
 export const listenerProofSchema = s.object({type: s.literal('listener-proof'), proof: s.digest});
-export const refusalCodes = ['access-denied', 'unauthorized-action', 'invalid-input', 'pin-mismatch', 'pairing-required', 'timeout', 'internal-error'] as const;
+export const refusalCodes = ['access-denied', 'unauthorized-action', 'invalid-input', 'pin-mismatch', 'pairing-required', 'timeout', 'rate-limited', 'internal-error'] as const;
 export const refusedSchema = s.object({type: s.literal('refused'), code: s.enumeration(refusalCodes)});
 export const maxFrames = 8;
 export const frameSchema = s.object({type: s.literal('frame'), seq: s.integer(0, maxFrames - 1), body: s.schema<Record<string, unknown>>(s.record), mac: s.digest});

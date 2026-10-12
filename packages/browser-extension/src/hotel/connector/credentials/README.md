@@ -100,8 +100,11 @@ and origin, and the top frame of a tab.
 
 **Consumption.** The connector reads the capability file and refuses it if it is
 expired or more than 60 seconds out. It then durably records the capability's
-digest in `hotelsInstallationIngressConsumedV1`. This happens before any effect,
-so replay and worker restart cannot resurrect a capability.
+digest, with the capability's expiry, in `hotelsInstallationIngressConsumedV1`.
+This happens before any effect, so replay and worker restart cannot resurrect a
+capability. Every unexpired tombstone is kept, and only expired tombstones are
+evicted. With 64 unexpired tombstones present, new consumption is refused with
+`rate-limited`. A malformed record fails closed and is not repaired.
 
 **Handshake.** The connector and the listener run a mutual HMAC challenge-response
 keyed by the capability. It is domain-separated per role and frame, and it binds:
@@ -128,12 +131,25 @@ import that chain.
 
 **Maintenance.** A maintenance capability (`maintenance-<control>`) permits
 exactly one fixed control on the same authentication: fence, quiescence,
-settled-proof, abort or activation. It never permits pairing. Its fields are
-value-free and come from the registry. An unregistered handler is refused.
+settled-proof, abort or activation. It never permits pairing. Each control has
+an exact request schema and an exact result schema in `controlSchemas`. They
+contain only fixed status enumerations, bounded counts and fence's absolute
+`maintenanceDeadline`. Both ends refuse unknown fields and generic hex or number
+payloads. A control with no registered handler is refused. A handler receives
+`assertLive` and must call it immediately before each durable write.
 
 **Lifetime.** The listener accepts one connection. A second upgrade or a second
 page port aborts the exchange. Every exchange ends on completion, failure,
 disconnect, 60 seconds or worker restart.
+
+**Cancellation.** Each exchange owns a guard: a cancelled flag plus an absolute
+deadline. The guard wraps the storage and identity store passed to consumption,
+`readInstallationId`, `beginPairing` and `finishPairing`, and re-checks before
+every write. An aborted or expired exchange therefore cannot create an identity
+or write a pin, even from an operation already in flight. The ingress slot stays
+occupied until the aborted exchange's effect chain settles, so a new exchange
+never overlaps it. A stalled storage call keeps the slot occupied, which fails
+closed until the worker restarts.
 
 **Agreement.** The driver must check `pinsAgree(connectorAcceptance,
 workerAcceptance)` before publishing discovery. No recovery is enabled until

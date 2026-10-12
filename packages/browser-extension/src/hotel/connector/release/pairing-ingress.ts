@@ -22,7 +22,7 @@ import {canonical, validIdentity, verify} from '../credentials/crypto.js';
 import type {PairingAcceptance, PairingOffer} from '../pairing.js';
 import {installationCapabilityFile, installationExchangeMs, installationFrameBytes, installationListenerFile, installationSocketPath} from '../credentials/installation-constants.js';
 import {bodies, connectorHelloSchema, installationMac, installationTranscript, openFrame, pairingAcceptanceSchema, parseInstallationFrame, phaseControl,
-    refusedSchema, sealFrame, verifyInstallationMac, validCapabilityConfig, type CapabilityConfig, type ControlFields, type InstallationContext,
+    refusedSchema, sealFrame, validControlRequest, validControlResult, verifyInstallationMac, validCapabilityConfig, type CapabilityConfig, type ControlFields, type InstallationContext,
     type InstallationPhase, type MaintenanceControl} from '../credentials/installation-wire.js';
 
 export const ingressErrorCodes = ['invalid-input', 'access-denied', 'build-mismatch', 'identity-mismatch', 'concurrent-attempt', 'refused', 'timeout', 'closed', 'protocol'] as const;
@@ -202,9 +202,10 @@ export async function openPairingIngress(options: PairingIngressOptions): Promis
                 return a as PairingAcceptance;
             }),
             control: (name, fields) => guarded('control', async () => {
-                if (name !== phaseControl(o.phase) || !bodies.control.check({kind: 'maintenance-control', name, fields})) throw new PairingIngressError('invalid-input');
+                // Exact registry on both ends: unknown fields or generic payloads are never sent or accepted.
+                if (name !== phaseControl(o.phase) || !validControlRequest(name, fields)) throw new PairingIngressError('invalid-input');
                 const reply = await request({kind: 'maintenance-control', name, fields});
-                if (!bodies.result.check(reply) || reply.name !== name) throw new PairingIngressError('protocol');
+                if (!bodies.result.check(reply) || reply.name !== name || !validControlResult(name, reply.fields)) throw new PairingIngressError('protocol');
                 await shutdown(new PairingIngressError('closed'));
                 return reply.fields;
             }),

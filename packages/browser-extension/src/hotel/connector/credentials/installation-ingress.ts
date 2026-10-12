@@ -19,7 +19,14 @@
  * 5. Fixed bootstrap bodies (pairing phase) or exactly one fixed maintenance
  *    control (maintenance phases), in authenticated, ordered frames.
  * The exchange ends on completion, failure, disconnect, 60 s or worker restart
- * (state is in memory; consumption is durable). */
+ * (state is in memory; consumption is durable).
+ *
+ * Cancellation reaches every durable write: each exchange owns one guard
+ * (cancelled flag plus absolute deadline) that wraps the storage and identity
+ * store handed to consumption, `readInstallationId`, `beginPairing` and
+ * `finishPairing`, and is re-checked immediately before each write. The exchange
+ * slot stays occupied until the exchange's own effect chain has settled, so a
+ * new exchange never overlaps an aborted exchange's in-flight effects. */
 import * as s from '../schema.js';
 import {fixedError, ConnectorError, randomHex} from '../transport/wire.js';
 import {readInstallationId, type InstallationStorage} from '../../installation.js';
@@ -28,7 +35,7 @@ import {beginPairing, connectorIdentityStore, finishPairing, pairingSignature, t
 import {digest, type IdentityStore} from './crypto.js';
 import {installationCapabilityFile, installationConfigBytes, installationExchangeMs, installationFrameBytes, installationPagePath, installationPortName} from './installation-constants.js';
 import {bodies, connectorHelloSchema, installationMac, installationTranscript, listenerHelloSchema, listenerProofSchema, openFrame, parseInstallationFrame,
-    phaseControl, refusalCode, sealFrame, validCapabilityConfig, verifyInstallationMac,
+    controlSchemas, phaseControl, refusalCode, sealFrame, validCapabilityConfig, verifyInstallationMac,
     type CapabilityConfig, type ControlFields, type InstallationContext, type MaintenanceControl} from './installation-wire.js';
 
 export interface IngressPort {
@@ -40,7 +47,9 @@ export interface IngressPort {
     onDisconnect: {addListener(listener: () => void): void};
 }
 export interface MaintenanceContext {transactionId: string; phase: string; build: string; targetArtifact: string; transitionMarker: string}
-export type MaintenanceHandler = (fields: ControlFields, context: MaintenanceContext) => Promise<ControlFields>;
+/** `assertLive` throws once the exchange is cancelled or past its deadline;
+ * handlers must call it immediately before each durable write they make. */
+export type MaintenanceHandler = (fields: ControlFields, context: MaintenanceContext, assertLive: () => void) => Promise<ControlFields>;
 export interface InstallationIngressOptions {
     extensionId: string;
     /** `chrome.runtime.getURL('install.html')`; must equal the exact sender URL. */
@@ -60,24 +69,42 @@ export interface InstallationIngressOptions {
     now?: () => number;
 }
 export const consumedStorageKey = 'hotelsInstallationIngressConsumedV1';
-const consumedSchema = s.object({version: s.literal(1), consumed: s.array(s.digest, 64)});
+/** Tombstones are kept until their capability expires (at most 60 s after
+ * consumption); only expired tombstones are evicted. With `consumedCapacity`
+ * unexpired tombstones present, new consumption is refused (`rate-limited`), so
+ * no unexpired capability can ever be forgotten and replayed. */
+export const consumedCapacity = 64;
+const tombstoneSchema = s.object({marker: s.digest, expiresAt: s.timestamp});
+const consumedSchema = s.object({version: s.literal(2), consumed: s.array(tombstoneSchema, consumedCapacity)});
 let consumeQueue: Promise<unknown> = Promise.resolve();
 /** Serialized per JS context (one chain for every ingress instance), written and
- * re-read before returning. Malformed records fail closed and are not repaired. */
-async function consume(storage: InstallationStorage, capability: string): Promise<void> {
+ * re-read before returning. Malformed records (including the pre-review v1
+ * shape) fail closed and are not repaired. */
+async function consume(storage: InstallationStorage, capability: string, expiresAt: number, now: () => number): Promise<void> {
     const run = async () => {
         const marker = await digest({consumedInstallationCapability: capability});
         const saved = (await storage.get(consumedStorageKey))[consumedStorageKey];
         if (saved !== undefined && !consumedSchema.check(saved)) throw new ConnectorError('access-denied');
-        const consumed = saved?.consumed ?? [];
-        if (consumed.includes(marker)) throw new ConnectorError('access-denied');
-        await storage.set({[consumedStorageKey]: {version: 1, consumed: [...consumed, marker].slice(-64)}});
+        const all = saved?.consumed ?? [];
+        if (all.some(entry => entry.marker === marker)) throw new ConnectorError('access-denied');
+        const at = now(), unexpired = all.filter(entry => entry.expiresAt > at);
+        if (unexpired.length >= consumedCapacity) throw new ConnectorError('rate-limited');
+        await storage.set({[consumedStorageKey]: {version: 2, consumed: [...unexpired, {marker, expiresAt}]}});
         const committed = (await storage.get(consumedStorageKey))[consumedStorageKey];
-        if (!consumedSchema.check(committed) || !committed.consumed.includes(marker)) throw new ConnectorError('access-denied');
+        if (!consumedSchema.check(committed) || !committed.consumed.some(entry => entry.marker === marker)) throw new ConnectorError('access-denied');
     };
     const task = consumeQueue.then(run, run);
     consumeQueue = task.catch(() => undefined);
-    try { await task; } catch { throw new ConnectorError('access-denied'); }
+    try { await task; } catch (error) { throw new ConnectorError(error instanceof ConnectorError && ['rate-limited', 'cancelled', 'timeout'].includes(error.code) ? error.code : 'access-denied'); }
+}
+/** Per-exchange guard: every durable write re-checks cancellation and deadline immediately before it runs. */
+interface Guard {assertLive(): void; storage: InstallationStorage; store: IdentityStore}
+function guarded(assertLive: () => void, storage: InstallationStorage, store: IdentityStore): Guard {
+    return {assertLive,
+        storage: {get: key => storage.get(key), set: async items => { assertLive(); await storage.set(items); }},
+        store: {readIdentity: () => store.readIdentity(), readPin: () => store.readPin(),
+            writeIdentity: async value => { assertLive(); await store.writeIdentity(value); },
+            writePin: async value => { assertLive(); await store.writePin(value); }}};
 }
 interface Active {port: IngressPort; finish(code?: string): void}
 
@@ -106,14 +133,15 @@ export class InstallationIngress {
         if (port?.name !== installationPortName) return false;
         if (!this.validSender(port)) { port.disconnect(); return true; }
         if (this.active) {
-            // Concurrent attempts fail closed: refuse the newcomer and end the running exchange.
+            // Concurrent attempts fail closed: refuse the newcomer and end the running exchange. The slot
+            // stays occupied until that exchange's in-flight effects settle (or are refused by its guard).
             port.disconnect(); this.active.finish('access-denied'); return true;
         }
         this.run(port);
         return true;
     }
     private run(port: IngressPort): void {
-        let done = false, ending = false, session: {transcript: string; capability: string} | undefined, inbound = 0, outbound = 0;
+        let done = false, ending = false, deadline = this.now() + installationExchangeMs, session: {transcript: string; capability: string} | undefined, inbound = 0, outbound = 0;
         const send = (value: unknown) => { if (!done) { try { port.postMessage(JSON.stringify(value)); } catch { /* disconnect ends it */ } } };
         const active: Active = {port, finish: code => {
             if (done || ending) return;
@@ -126,13 +154,16 @@ export class InstallationIngress {
         }};
         const close = () => {
             if (done) return;
-            done = true; clearTimeout(timer);
-            if (this.active === active) this.active = undefined;
+            done = true; clearTimeout(timer); wake?.();
             try { port.disconnect(); } catch { /* already gone */ }
         };
         this.active = active;
         let timer = setTimeout(() => active.finish('timeout'), installationExchangeMs);
-        const live = () => { if (done) throw new ConnectorError('cancelled'); };
+        const live = () => {
+            if (done || ending) throw new ConnectorError('cancelled');
+            if (this.now() >= deadline) throw new ConnectorError('timeout');
+        };
+        const guard = guarded(live, this.options.storage, this.store);
         port.onDisconnect.addListener(close);
         const messages: unknown[] = [];
         let wake: (() => void) | undefined;
@@ -148,8 +179,9 @@ export class InstallationIngress {
             const remaining = config.expiresAt - this.now();
             live(); clearTimeout(timer);
             // Never renewed: the exchange ends at the earlier of 60 s from start and the capability expiry.
-            timer = setTimeout(() => active.finish('timeout'), Math.min(remaining, installationExchangeMs));
-            await consume(this.options.storage, config.capability);
+            deadline = Math.min(deadline, config.expiresAt);
+            timer = setTimeout(() => active.finish('timeout'), Math.max(0, Math.min(remaining, deadline - this.now())));
+            await consume(guard.storage, config.capability, config.expiresAt, this.now);
             live();
             const context: InstallationContext = {extensionId: this.options.extensionId, listenerPort: config.listenerPort, transactionId: config.transactionId,
                 phase: config.phase, installation: config.installation, intent: config.intent, targetArtifact: config.targetArtifact, transitionMarker: config.transitionMarker};
@@ -165,10 +197,13 @@ export class InstallationIngress {
             const maintenanceContext: MaintenanceContext = {transactionId: config.transactionId, phase: config.phase, build: this.options.build,
                 targetArtifact: config.targetArtifact, transitionMarker: config.transitionMarker};
             const control = phaseControl(config.phase);
-            if (control) await this.maintenance(control, maintenanceContext, receive, reply, live);
-            else await this.pairing(config, maintenanceContext, receive, reply, live);
+            if (control) await this.maintenance(control, maintenanceContext, receive, reply, guard);
+            else await this.pairing(config, maintenanceContext, receive, reply, guard);
             active.finish();
-        })().catch(error => active.finish(fixedError(error)));
+        })().catch(error => active.finish(fixedError(error))).finally(() => {
+            // Release the slot only once this exchange's own effect chain has settled.
+            if (this.active === active) this.active = undefined;
+        });
     }
     private async readCapability(): Promise<CapabilityConfig> {
         let value: unknown;
@@ -183,7 +218,8 @@ export class InstallationIngress {
         if (remaining > installationExchangeMs) throw new ConnectorError('access-denied');
         return value;
     }
-    private async pairing(config: CapabilityConfig, context: MaintenanceContext, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, live: () => void): Promise<void> {
+    private async pairing(config: CapabilityConfig, context: MaintenanceContext, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, guard: Guard): Promise<void> {
+        const live = guard.assertLive;
         const replacePin = config.intent === 're-pair';
         // Explicit re-pair intent alone is insufficient (Q6): require settlement before any effect and again before the pin write.
         const unsettled = async () => replacePin && (!this.options.pinReplacementSettled || await this.options.pinReplacementSettled(context) !== true);
@@ -192,11 +228,11 @@ export class InstallationIngress {
         if (!bodies.begin.check(begin)) throw new ConnectorError('access-denied');
         // Q11/Ruling 6: upgrade refuses missing/malformed identity; only explicit first-install may initialize it, once.
         let installationId: string;
-        try { installationId = await readInstallationId(this.options.storage, config.installation === 'first-install' ? 'first-install' : 'upgrade'); }
+        try { installationId = await readInstallationId(guard.storage, config.installation === 'first-install' ? 'first-install' : 'upgrade'); }
         catch { throw new ConnectorError('invalid-input'); }
         const authorization = {mode: 'trusted-deliberate-installation' as const, installationId};
         live();
-        const pairing: PairingSession = await beginPairing(this.store, 'connector', authorization, begin.bootstrapId);
+        const pairing: PairingSession = await beginPairing(guard.store, 'connector', authorization, begin.bootstrapId);
         await reply({kind: 'pairing-offer', offer: pairing.offer});
         const peer = await receive();
         if (!bodies.peer.check(peer) || peer.offer.bootstrapId !== begin.bootstrapId) throw new ConnectorError('access-denied');
@@ -206,19 +242,22 @@ export class InstallationIngress {
         if (!bodies.finish.check(finish)) throw new ConnectorError('access-denied');
         if (await unsettled()) throw new ConnectorError('unauthorized-action');
         live();
-        const acceptance = await finishPairing(this.store, pairing, peer.offer as PairingOffer, connectorSignature, finish.workerSignature, authorization, replacePin);
+        const acceptance = await finishPairing(guard.store, pairing, peer.offer as PairingOffer, connectorSignature, finish.workerSignature, authorization, replacePin);
         await reply({kind: 'pairing-complete', acceptance});
     }
-    private async maintenance(control: MaintenanceControl, context: MaintenanceContext, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, live: () => void): Promise<void> {
+    private async maintenance(control: MaintenanceControl, context: MaintenanceContext, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, guard: Guard): Promise<void> {
+        const live = guard.assertLive;
         const request = await receive();
         // One fixed control per capability; a maintenance capability can never reach pairing bodies.
         if (!bodies.control.check(request) || request.name !== control) throw new ConnectorError('unauthorized-action');
+        if (!controlSchemas[control].request.check(request.fields)) throw new ConnectorError('invalid-input');
         const handler = this.options.maintenance?.[control];
         if (!handler) throw new ConnectorError('unauthorized-action');
         live();
-        const fields = await handler(structuredClone(request.fields), structuredClone(context));
+        const fields = await handler(structuredClone(request.fields), structuredClone(context), live);
+        live();
         const result = {kind: 'maintenance-result' as const, name: control, fields};
-        if (!bodies.result.check(result)) throw new ConnectorError('invalid-input');
+        if (!bodies.result.check(result) || !controlSchemas[control].result.check(fields)) throw new ConnectorError('invalid-input');
         await reply(result);
     }
 }
