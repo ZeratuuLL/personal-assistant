@@ -160,3 +160,18 @@ test('core files gain no provider-specific literals', () => {
     for (const file of fs.readdirSync(connector).filter(f => f.endsWith('.ts')).map(f => 'src/hotel/connector/' + f)) if (!['src/hotel/connector/pairing.ts'].includes(file)) assert.ok(listed.has(file), 'unlisted core file ' + file);
     for (const file of fs.readdirSync(path.join(connector, 'primitives')).filter(f => f.endsWith('.ts'))) assert.ok(listed.has('src/hotel/connector/primitives/' + file), 'unlisted primitive ' + file);
 });
+
+test('contract provider lookups refuse missing or foreign owners', async () => {
+    const c = await import('../src/hotel/connector/contract.js');
+    const {owner, id, handle} = await import('./fixtures/hotel-connector-wire.js');
+    const binding = {resource: handle('retained-resource'), installationId: id, epoch: owner.epoch, provider: 'ihg', purpose: 'ihg-anchor', state: 'retained', continuityProven: true, previousLeaseEnded: true} as unknown as Parameters<typeof c.retainedResourceAdmissible>[0];
+    assert.equal(c.retainedResourceAdmissible(binding, id, owner.epoch), true);
+    for (const change of [{provider: undefined, purpose: undefined}, {provider: undefined, purpose: 'unregistered'}, {provider: 'marriott'}, {purpose: 'constructor', provider: undefined}]) assert.equal(c.retainedResourceAdmissible({...binding, ...change} as typeof binding, id, owner.epoch), false, JSON.stringify(change));
+    const ctx = (method: keyof typeof c.methods, provider: Provider) => ({capabilities: c.connectorCapabilities, provider, now: 10000, operationDeadline: 1000000, owner, lane: c.methods[method].lane, lease: c.methods[method].lease});
+    const command = (method: keyof typeof c.methods, params: unknown) => ({protocol: 1, requestId: id, owner, method, deadline: 1000000, params});
+    for (const [fact, provider] of Object.entries(registry.wireOwnership.probeFacts)) for (const other of providers) {
+        const result = c.validateCommand(command('document.probe', {document: handle('document'), facts: [fact], ...(registry.wireOwnership.contextProbeFacts.includes(fact) ? {context: {destination: 'Miami', checkIn: '2026-11-01', checkOut: '2026-11-03', adults: 2}} : {})}), ctx('document.probe', other));
+        if (other === provider) assert.equal(result.ok, true, fact); else assert.deepEqual(result, {ok: false, code: other === 'marriott' || !registry.wireOwnership.contextProbeFacts.includes(fact) ? 'unauthorized-origin' : 'unauthorized-action'}, fact + ' ' + other);
+    }
+    for (const [source, rule] of Object.entries(urlObserveSources)) for (const other of providers.filter(p => p !== rule.provider)) assert.deepEqual(c.validateCommand(command('url.observe', {document: handle('document'), source, ...(source === 'ihg.redirect' ? {result: handle('private-result')} : {node: handle('node')})}), ctx('url.observe', other)), {ok: false, code: 'unauthorized-action'});
+});

@@ -338,5 +338,5 @@ export interface RetainedResourceBinding {
  * handles owned by the adopting operation. Never adopt old/unknown epochs or
  * infer continuity from a missing/delayed startup notification or a page marker. */
 export function retainedResourceAdmissible(binding: RetainedResourceBinding, installationId: string, epoch: string): boolean {
-    return handleSchema.check(binding.resource) && binding.resource.kind === 'retained-resource' && binding.installationId === installationId && binding.epoch === epoch && s.id.check(epoch) && retainedPurposeOwner(binding.purpose) === binding.provider && binding.state === 'retained' && binding.continuityProven && binding.previousLeaseEnded;
+    return handleSchema.check(binding.resource) && binding.resource.kind === 'retained-resource' && binding.installationId === installationId && binding.epoch === epoch && s.id.check(epoch) && retainedPurposeOwner(binding.purpose) !== undefined && retainedPurposeOwner(binding.purpose) === binding.provider && binding.state === 'retained' && binding.continuityProven && binding.previousLeaseEnded;
 }
