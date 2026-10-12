@@ -81,12 +81,12 @@ test('R2 IHG continuation expiry survives a delayed injection and expires during
 });
 
 test('R2 IHG catalog snapshot enforces its source key length boundary before either request',async()=>{
-    for(const length of [7,8,512,513]) {
+    for(const key of ['k'.repeat(7),'k'.repeat(8),'k'.repeat(512),'k'.repeat(513),' '.repeat(8),'\u00a0'.repeat(8)]) {
         const f=setup();let calls=0;
         try {
-            (f.win as any).APIGEE_APIKEY_VALUE='k'.repeat(length);const document=await f.pin();
+            (f.win as any).APIGEE_APIKEY_VALUE=key;const document=await f.pin();
             f.win.fetch=async()=>{calls++;return json([{clarifiedLocation:'Miami'}])};
-            if(length===7||length===513){await assert.rejects(destination(f,document),(e:any)=>e.code==='unauthorized-endpoint');assert.equal(calls,0);}
+            if(key.length===7||key.length===513||!key.trim()){await assert.rejects(destination(f,document),(e:any)=>e.code==='unauthorized-endpoint');assert.equal(calls,0);}
             else{const source=await destination(f,document);await catalog(f,document,source.result);assert.equal(calls,2);}
         }finally{f.close();}
     }
@@ -104,6 +104,22 @@ test('R2 IHG request keys cannot be reflected through source or successor public
             f.win.fetch=async()=>json({data:{getHotels:{hotelInfo:[{profile:{name:label}}]}}});
             const next=continuation?await catalog(f,document,valid.result):await f.execute('fetch.read',{document,endpoint:'ihg.catalog',input,salt});
             assert.equal(next.complete,label==='Miami');assert.doesNotMatch(JSON.stringify(next),/k9q7v2m4/);
+        }finally{f.close();}
+    }
+});
+
+
+test('R2 IHG private request keys remain excluded through display normalization and header trimming',async()=>{
+    for(const key of ['k9q7v2m4 ','k9q7\u00a0v2m4'])for(const embedded of [false,true]) {
+        const f=setup();try {
+            (f.win as any).APIGEE_APIKEY_VALUE=key;const document=await f.pin();
+            const normalized=key.normalize('NFKC').replace(/\s+/g,' ').trim();
+            for(const reflected of [key,normalized]){
+                f.win.fetch=async()=>json([{clarifiedLocation:'Miami'}]);const source=await destination(f,document);
+                f.win.fetch=async()=>json({data:{getHotels:{hotelInfo:[{profile:{name:embedded?'Hotel '+reflected+' Miami':reflected}}]}}});
+                const result=await catalog(f,document,source.result);
+                assert.equal(result.complete,false);assert.ok(!result.public.some((cell:any)=>typeof cell.value==='string'&&cell.value.includes(normalized)));
+            }
         }finally{f.close();}
     }
 });

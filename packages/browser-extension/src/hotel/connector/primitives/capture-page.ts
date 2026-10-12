@@ -341,7 +341,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 if(retained&&request.source!=='ihg.catalog'||request.fetch.continuation&&request.source!=='ihg.destinations')return fail('unauthorized-endpoint');
                 const endpoint = retained?.endpoint??own(window, 'APIGEE_ENDPOINT'), key = retained?.key??own(window, 'APIGEE_APIKEY_VALUE'), data = retained??path(window, ['IHG_Page', 'Data']);
                 if (endpoint !== 'https://apis.ihg.com/' || typeof key !== 'string' || !key.length || key.length > 512 || /[\x00-\x1f\x7f]/.test(key)) return fail('unauthorized-endpoint');
-                if((retained||request.fetch.continuation)&&key.length<8)return fail('unauthorized-endpoint');
+                if((retained||request.fetch.continuation)&&(key.length<8||!key.trim()))return fail('unauthorized-endpoint');
                 privateRequestValues.push(key);
                 headers['x-ihg-api-key'] = key;
                 const brand = own(data, 'brand'), language = own(data, 'language'), country = own(data, 'country'), locale = own(data, 'locale');

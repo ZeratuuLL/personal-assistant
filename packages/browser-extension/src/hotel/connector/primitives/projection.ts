@@ -131,7 +131,9 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
         identityValues.set(id, values);
     }
     const privateValues = [...identityValues.values()].flat().filter(v => typeof v === 'string' || typeof v === 'number').map(String);
-    privateValues.push(...capture.privateRequestValues??[]);
+    // Exclusion-only normalization prevents response display cleaning or HTTP
+    // header trimming from laundering a private request value into public text.
+    privateValues.push(...(capture.privateRequestValues??[]).flatMap(value=>[value,value.normalize('NFKC').replace(/\s+/g,' ').trim()]).filter(Boolean));
     for (const leaf of observed.leaves) if (!publicPathAllowed(policy.projection, leaf.path) && (typeof leaf.value === 'string' || typeof leaf.value === 'number')) privateValues.push(String(leaf.value));
     const observation: {-readonly [K in keyof Observation]: Observation[K]} = {result, salt, capturedAt: capture.capturedAt, structure: observed.structure.filter(v => structuralPathAllowed(policy.projection, v.path)),
         public: [], identities: [], facts: capture.facts.filter(f => policy.facts.includes(f.id)), complete: capture.complete && !observed.exhausted, limit: observed.exhausted ? 'nodes' : capture.limit};
@@ -151,6 +153,8 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
         if (policy.publicPaths && !policy.publicPaths.some(path => JSON.stringify(path) === JSON.stringify(leaf.path))) continue;
         if (policy.source === 'ihg.redirect' && leaf.path.join('.') === 'redirectURL') continue; // Read through url.observe only.
         if (policy.source === 'ihg.offers' && !amountsPublic(capture.value, leaf.path)) continue;
+        const rawValue=leaf.value;
+        if (typeof rawValue === 'string' && privateValues.some(value=>value.length>0&&rawValue.includes(value))) { observation.complete=false; observation.limit??='bytes'; continue; }
         // Ruling 1: canonicalize registered IHG public text only, before privacy
         // validation. Raw and normalized lengths are independently bounded.
         if (ihgCleanPaths[policy.source]?.includes(leaf.path.map(p=>typeof p==='number'?'*':p).join('.')) && typeof leaf.value === 'string') {
