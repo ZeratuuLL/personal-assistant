@@ -104,6 +104,15 @@ const seeded: [string, (m: {[P in Provider]: ProviderModule}) => void, string][]
     ['another provider\'s probe fact', m => { m.hilton = {...m.hilton, probeFacts: ['ihg.header']}; }, 'provider prefix'],
 ];
 const crossSeeded: [string, (m: {[P in Provider]: ProviderModule}) => void, string][] = [
+    ['another provider\'s prefixed fact on an endpoint', m => { m.hilton = {...m.hilton, endpoints: {...m.hilton.endpoints, 'hilton.catalog': {...m.hilton.endpoints['hilton.catalog']!, facts: [...m.hilton.endpoints['hilton.catalog']!.facts, 'ihg.header']}}}; }, 'fact ownership'],
+    ['another provider\'s unprefixed restricted fact on an endpoint', m => { m.hilton = {...m.hilton, endpoints: {...m.hilton.endpoints, 'hilton.catalog': {...m.hilton.endpoints['hilton.catalog']!, facts: [...m.hilton.endpoints['hilton.catalog']!.facts, 'navigation.response-status']}}}; }, 'fact ownership'],
+    ['another provider\'s fact on an SDK recipe', m => { m.ihg = {...m.ihg, sdkOperations: {...m.ihg.sdkOperations, 'ihg.account': {...m.ihg.sdkOperations['ihg.account']!, facts: [...m.ihg.sdkOperations['ihg.account']!.facts, 'marriott.rate-hint']}}}; }, 'fact ownership'],
+    ['another provider\'s fact on a structured attribute', m => { m.marriott = {...m.marriott, structuredAttributes: {'marriott.property': {...m.marriott.structuredAttributes['marriott.property']!, facts: ['ihg.header']}}}; }, 'fact ownership'],
+    ['an identity whose embedded ID is another provider\'s', m => { m.hilton = {...m.hilton, identityPaths: {...m.hilton.identityPaths, 'hilton.guest': {...m.hilton.identityPaths['hilton.guest']!, id: 'ihg.uid'}}}; }, 'embedded ID'],
+    ['an identity whose embedded ID differs from its key', m => { m.hilton = {...m.hilton, identityPaths: {...m.hilton.identityPaths, 'hilton.guest': {...m.hilton.identityPaths['hilton.guest']!, id: 'hilton.other'}}}; }, 'embedded ID'],
+    ['a nested private-pair source naming another provider\'s ID', m => { m.hilton = {...m.hilton, privatePairs: {...m.hilton.privatePairs, 'hilton.guest-id': {...m.hilton.privatePairs['hilton.guest-id']!, source: {...m.hilton.privatePairs['hilton.guest-id']!.source, id: 'marriott.session'}}}}; }, 'foreign ID'],
+    ['a nested key carrying another provider\'s ID', m => { m.hilton = {...m.hilton, endpoints: {...m.hilton.endpoints, 'hilton.catalog': {...m.hilton.endpoints['hilton.catalog']!, fixedQuery: {'ihg.operation': 'x'}}}}; }, 'foreign ID'],
+    ['nested text naming another provider\'s origin', m => { m.marriott = {...m.marriott, readReacquisition: {'marriott-named-room-read-only': {...m.marriott.readReacquisition['marriott-named-room-read-only']!, purpose: 'reads https://www.hilton.com'}}}; }, 'origin ownership'],
     ['an authority on another provider\'s route', m => { m.marriott = {...m.marriott, authorities: {...m.marriott.authorities, 'marriott.catalog': {...m.marriott.authorities['marriott.catalog']!, routes: ['ihg.home']}}}; }, 'route ownership'],
     ['an authority without the mandatory exclusions', m => { m.ihg = {...m.ihg, authorities: {'ihg.sign-in-entry': {...m.ihg.authorities['ihg.sign-in-entry']!, exclusions: []}}}; }, 'mandatory exclusions'],
     ['an authority predicate the module does not define', m => { m.ihg = {...m.ihg, authorities: {'ihg.sign-in-entry': {...m.ihg.authorities['ihg.sign-in-entry']!, predicates: [...m.ihg.authorities['ihg.sign-in-entry']!.predicates, 'public-hotel-search-region']}}}; }, 'registered predicates'],
@@ -194,6 +203,11 @@ catch (error) { console.log(error?.name === 'RegistryOwnershipError' || error?.c
 export const productionSeeds: [string, string, string][] = [
     ['unmodified modules', '', 'loaded'],
     ['__proto__ probe fact registered by two providers', "hilton.probeFacts = ['__proto__']; ihg.probeFacts = [...ihg.probeFacts, '__proto__'];", 'refused:reserved ID'],
+    ['foreign fact on a Hilton endpoint', "hilton.endpoints['hilton.catalog'] = {...hilton.endpoints['hilton.catalog'], facts: [...hilton.endpoints['hilton.catalog'].facts, 'ihg.header']};", 'refused:fact ownership'],
+    ['foreign unprefixed fact on a Hilton SDK recipe', "hilton.sdkOperations['hilton.session'] = {...hilton.sdkOperations['hilton.session'], facts: [...hilton.sdkOperations['hilton.session'].facts, 'navigation.response-status']};", 'refused:fact ownership'],
+    ['Hilton identity with an IHG embedded ID', "hilton.identityPaths['hilton.guest'] = {...hilton.identityPaths['hilton.guest'], id: 'ihg.uid'};", 'refused:embedded ID'],
+    ['nested foreign ID in a Hilton private pair', "hilton.privatePairs['hilton.guest-id'] = {...hilton.privatePairs['hilton.guest-id'], source: {...hilton.privatePairs['hilton.guest-id'].source, id: 'marriott.session'}};", 'refused:foreign ID'],
+    ['Object.prototype name as a Marriott predicate', "marriott.predicates.constructor = 'inherited';", 'refused:reserved ID'],
 ];
 test('the production assemblers refuse seeded provider modules', () => {
     for (const [label, seed, expected] of productionSeeds) assert.equal(loadSeeded(seed), expected, label);

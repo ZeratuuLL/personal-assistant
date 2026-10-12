@@ -168,9 +168,17 @@ export function assembleList<const H extends readonly string[], const I extends 
  * and recipe a provider module names must belong to that same provider. Runs once
  * per assembler at module load; any violation fails the registry closed. */
 export function assertProviderOwnership(modules: ProviderModules): void {
-    const fetchOrigins = new Map<string, Provider>();
+    const fetchOrigins = new Map<string, Provider>(), restrictedFacts = new Map<string, Provider>();
+    for (const provider of providers) for (const id of modules[provider].probeFacts) if (!restrictedFacts.has(id)) restrictedFacts.set(id, provider);
     for (const provider of providers) {
         const m = modules[provider], owned = (table: string, id: string, rule = 'owned reference') => { if (!ownsId(provider, id)) fail(table, provider, id, rule); };
+        // Facts exported by an endpoint, SDK recipe or structured attribute may not be
+        // another provider's restricted (possibly unprefixed) probe fact.
+        for (const [table, rules] of [['endpoints', m.endpoints], ['sdkOperations', m.sdkOperations], ['structuredAttributes', m.structuredAttributes]] as const) for (const [id, rule] of Object.entries(rules)) for (const fact of rule.facts) {
+            if (restrictedFacts.has(fact) && restrictedFacts.get(fact) !== provider) fail(table, provider, id, 'fact ownership');
+        }
+        for (const id of m.probeFacts) if (reservedIds.has(id)) fail('probeFacts', provider, id, 'reserved ID'); else if (restrictedFacts.get(id) !== provider) fail('probeFacts', provider, id, 'disjoint IDs');
+        for (const [id, rule] of Object.entries(m.identityPaths)) if (rule.id !== id) fail('identityPaths', provider, id, 'embedded ID');
         const ownedRoute = (table: string, id: string) => { if (!Object.hasOwn(m.routes, id)) fail(table, provider, id, 'route ownership'); };
         if (m.provider !== provider) fail('module', provider, String(m.provider), 'provider field');
         if (!m.fetchOrigins.includes(origins[provider])) fail('fetchOrigins', provider, origins[provider], 'page origin ownership');
@@ -222,5 +230,23 @@ export function assertProviderOwnership(modules: ProviderModules): void {
         }
         for (const id of Object.keys(url.comparisonRules)) if (!Object.hasOwn(url.comparisonRecipes, id)) fail('comparisonRules', provider, id, 'comparison recipe');
         for (const [id, rule] of Object.entries(url.observeSources)) { ownedRoute('observeSources', rule.route); if (rule.provider !== provider) fail('observeSources', provider, id, 'provider field'); }
+    }
+    for (const provider of providers) {
+        const m = modules[provider];
+        // Nested IDs: no string anywhere in a module (keys or values, at any depth)
+        // may carry another provider's ID prefix or name another provider's origin.
+        const foreignOrigins = providers.filter(p => p !== provider).flatMap(p => [origins[p], ...modules[p].fetchOrigins]);
+        const seen = new Set<object>();
+        const walk = (value: unknown, at: string): void => {
+            if (typeof value === 'string') {
+                if (foreignOwner(provider, value)) fail('nested ' + at, provider, value, 'foreign ID');
+                if (foreignOrigins.some(origin => value.includes(origin))) fail('nested ' + at, provider, value, 'origin ownership');
+                return;
+            }
+            if (value === null || typeof value !== 'object' || value instanceof RegExp || seen.has(value)) return;
+            seen.add(value);
+            for (const [key, child] of Object.entries(value)) { walk(key, at + '.' + key); walk(child, at + '.' + key); }
+        };
+        walk(m, provider);
     }
 }
