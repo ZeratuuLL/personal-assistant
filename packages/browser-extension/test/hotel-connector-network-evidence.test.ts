@@ -74,6 +74,15 @@ test('R2 IHG canonicalizes only reviewed prose paths and never repairs correlati
     assert.equal((await project(catalog,'ihg.catalog')).public.find(c=>c.path.at(-1)==='name'&&c.path.includes('profile'))?.value,'Holiday Inn');
 });
 
+test('R2 IHG duplicate-definition comparison exhaustion cannot masquerade as complete evidence',async()=>{
+    for(const [kind,size,complete] of [['depth',30,true],['depth',33,false],['nodes',23994,true],['nodes',24001,false]] as const) {
+        const value=native.offersPayload(),plans=value.hotels[0].ratePlanDefinitions;
+        let extra:any='public';if(kind==='depth')for(let i=0;i<size;i++)extra={next:extra};else extra=Array(size).fill('public');
+        plans[0].extra=extra;plans.push(structuredClone(plans[0]));
+        const result=project(value);if(complete)assert.equal((await result).complete,true);else await assert.rejects(result,(e:any)=>e.code==='incomplete');
+    }
+});
+
 test('R2 IHG private context accepts only bounded source-shaped objects and fails before the catalog request',async()=>{
     for(const context of [{destinationsIndexVersion:'v2',documentId:'public-doc'},{},'invented-string',null,[],{cursor:'Bearer private-canary'},{cursor:'https://private.example/'},{cursor:'a'.repeat(16384)}]) {
         const f=primitiveFixture({provider:'ihg',href:'https://www.ihg.com/hotels/us/en/reservation',html:''});

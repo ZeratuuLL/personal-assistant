@@ -80,11 +80,12 @@ function amountsPublic(value: unknown, path: DataPath): boolean {
     // definitions are legitimate. Never choose the first conflicting definition.
     let comparisons = 0;
     const equalJson = (a: unknown, b: unknown, depth = 0): boolean => {
-        if (++comparisons > bounds.domMaxNodes || depth > 32) return false;
+        if (++comparisons > bounds.domMaxNodes || depth > 32) throw new PrimitiveError('incomplete');
         if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
         if (Array.isArray(a) !== Array.isArray(b)) return false;
         const ak = Object.keys(a), bk = Object.keys(b);
-        return ak.length === bk.length && ak.length <= bounds.domMaxNodes && ak.every(k => {
+        if (ak.length > bounds.domMaxNodes || bk.length > bounds.domMaxNodes) throw new PrimitiveError('incomplete');
+        return ak.length === bk.length && ak.every(k => {
             const x = Object.getOwnPropertyDescriptor(a,k), y = Object.getOwnPropertyDescriptor(b,k);
             return !!x && !!y && Object.hasOwn(x,'value') && Object.hasOwn(y,'value') && equalJson(x.value,y.value,depth+1);
         });
