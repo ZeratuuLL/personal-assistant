@@ -38,7 +38,8 @@ test('self-digest is normalized: digest is stable under the embedded value used'
 });
 
 test('config, build identity sidecar, manifest key and manifest formatting are excluded', () => {
-  assert.deepEqual([...artifactDigestExcludedFiles].sort(), ['build-identity.json', 'config.js']);
+  // S-N9-pairing (N9a-2 lease): per-installation pairing-ingress configuration files.
+  assert.deepEqual([...artifactDigestExcludedFiles].sort(), ['build-identity.json', 'config.js', 'installation-capability.json', 'installation-listener.json']);
   assert.deepEqual([...artifactDigestExcludedManifestKeys], ['key']);
   const files = tree();
   const digest = artifactDigest(files, embedded);
