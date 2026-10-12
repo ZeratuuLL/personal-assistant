@@ -50,7 +50,8 @@ test('L8 1.0 worker transport -> 0.3 host on the shared legacy port: refused bef
     const legacy = await createHotelHost({port: f.connection.port, token: f.connection.token, extensionId: f.connection.extensionId});
     t.after(() => legacy.close());
     const waited = legacy.wait(new AbortController().signal, 2500);
-    f.transport.wake();
+    // Ruling 6 point 2: wake() reads stored identity first (async); lease S-N9-installation-id-1.disposition.
+    await f.transport.wake();
     const credential = f.sockets.find(socket => socket.url === `ws://127.0.0.1:${f.connection.port}/hotels-connector-v1`);
     assert.ok(credential, 'the 1.0 transport dials the credential slot on the legacy port');
     const events: string[] = [];
@@ -66,7 +67,8 @@ test('L8 control: 1.0 transport -> 1.0 credential listener authenticates without
     const f = await transport(t);
     const host = await createConnectorHost({discovery: f.discovery, token: fixtureToken, slot: 8, hello: hello()});
     t.after(() => host.close());
-    f.transport.wake();
+    // Ruling 6 point 2: wake() reads stored identity first (async); lease S-N9-installation-id-1.disposition.
+    await f.transport.wake();
     await host.ready(Date.now() + 5000);
     assert.ok(f.frames.length >= 3);
     assert.ok(f.frames.every(frame => !frame.includes(fixtureToken) && !frame.includes('"token"')));

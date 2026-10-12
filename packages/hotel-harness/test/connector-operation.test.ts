@@ -126,6 +126,22 @@ test('G4 unresolved retained IHG references prohibit replacement creation and ca
         assert.equal(f.events.includes('tab.create'), false);
     } finally {await op.close();}
 });
+test('Ruling 6 retained-reference adoption requires the identical 64-hex installation value carried by discovery', async t => {
+    const f = await localFixture(t, 'ihg'), op = await f.open();
+    try {
+        const ref = await op.retain({kind: 'tab', id: 'a'.repeat(32)});
+        assert.equal(ref.installationId, f.discovery.installationId); assert.match(ref.installationId, /^[a-f0-9]{64}$/);
+        for (const installationId of [ref.installationId.slice(0, 32), ref.installationId.toUpperCase(), 'a'.repeat(64), ref.installationId + '0']) {
+            f.events.length = 0;
+            await assert.rejects(op.adopt({...ref, installationId}), {code: 'retained-resource-unresolved'});
+            assert.equal(f.events.includes('tab.adopt'), false);
+        }
+        f.events.length = 0;
+        await op.adopt(ref);
+        assert.equal(f.events.includes('tab.adopt'), true);
+    } finally {await op.close();}
+});
+
 test('N4 refuses checkout and symlinked-checkout private state before creating profiles', async t => {
     const f = await localFixture(t, 'hilton');
     const checkout = path.join(f.root, 'checkout'); fs.mkdirSync(checkout); fs.mkdirSync(path.join(checkout, '.git'));

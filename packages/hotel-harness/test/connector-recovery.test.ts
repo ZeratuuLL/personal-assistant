@@ -7,7 +7,9 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelRecoveryPolicy, type CredentialRecovery} from '../src/connector/recovery.js';
 import {ReceiptConsumer, type ReceiptAccess} from '../src/connector/receipts.js';
 import {HotelError} from '../src/errors.js';
-import {localFixture, identity} from './fixtures/connector-operation.js';
+import {localFixture, identity, legacyInstallationId} from './fixtures/connector-operation.js';
+import {ihgState} from '../../hotel-state/src/ihg.js';
+import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {marriottState} from '../../hotel-state/src/marriott.js';
 
 // Adapted policy regressions from a7b47ee/4c99e54; a9ad0ee's human wait is an
@@ -243,4 +245,76 @@ test('G6 search authority cannot create human recovery tabs or establish a new b
         await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: 'unauthorized-action'});
         assert.equal(f.events.includes('proof'), false); assert.equal(f.events.includes('human-tab'), false);
     } finally {await op.close();}
+});
+
+/** Every private state byte under the profile directory (bindings, suppression, routes). */
+function stateBytes(directory: string): Record<string, string> {
+    const out: Record<string, string> = {};
+    const walk = (dir: string) => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full); else if (entry.isFile()) out[path.relative(directory, full)] = fs.readFileSync(full, 'utf8');
+    } };
+    walk(directory); return out;
+}
+
+test('Ruling 6 IHG binding, discovery and observation alias carry one identical 64-hex installation value', async t => {
+    const f = await localFixture(t, 'ihg', {bound: false}), op = await f.open();
+    try {
+        assert.equal(op.installationId, legacyInstallationId); assert.equal(f.discovery.installationId, legacyInstallationId);
+        const result = await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => 'done');
+        assert.equal(result, 'done');
+        assert.equal(ihgState.readIhgBinding(f.directory, f.profile)?.installationId, legacyInstallationId);
+    } finally {await op.close();}
+});
+
+for (const [name, alias] of [['missing', undefined], ['32-hex', legacyInstallationId.slice(0, 32)], ['uppercase', legacyInstallationId.toUpperCase()], ['different', 'a'.repeat(64)]] as const)
+    for (const bound of [true, false]) test(`Ruling 6 IHG ${bound ? 'bound' : 'new-binding'} evidence with a ${name} installation alias fails closed without rebinding or clearing suppression`, async t => {
+        const f = await localFixture(t, 'ihg', {bound}); if (bound) await f.suppress();
+        const before = stateBytes(f.directory), op = await f.open(); let work = 0;
+        f.hooks.proof = async (operation, salt) => {
+            const {legacyInstallationId: _, ...rest} = f.authenticated(operation, salt) as Extract<ReturnType<typeof f.authenticated>, {status: 'authenticated'}>;
+            return alias === undefined ? rest : {...rest, legacyInstallationId: alias};
+        };
+        try {
+            const error = await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}).then(() => assert.fail('accepted'), (e: unknown) => e);
+            assert.ok(error instanceof HotelError); assert.equal(error.code, 'PROFILE_MISMATCH');
+            assert.ok(!String(error.message).includes(legacyInstallationId) && !String(error.stack).includes(legacyInstallationId));
+            assert.equal(work, 0); assert.equal(f.events.includes('consent.request'), false);
+            assert.deepEqual(stateBytes(f.directory), before);
+        } finally {await op.close(true);}
+    });
+
+test('Ruling 6 an IHG binding recorded under another installation value refuses before admission and preserves binding and suppression bytes', async t => {
+    const f = await localFixture(t, 'ihg'); await f.suppress();
+    for (const other of ['a'.repeat(64), legacyInstallationId.slice(0, 32) + legacyInstallationId.slice(0, 32).replace(/d/g, 'e')]) {
+        await f.writeDiscovery({...f.discovery, installationId: other});
+        const before = stateBytes(f.directory); f.events.length = 0;
+        await assert.rejects(f.open(), {code: 'PROFILE_MISMATCH'});
+        assert.deepEqual(f.events, [], 'no connect, admission or proof');
+        assert.deepEqual(stateBytes(f.directory), before);
+    }
+    // A sidecar claiming a 32-hex development value never validates at all.
+    await f.writeDiscovery({...f.discovery, installationId: legacyInstallationId.slice(0, 32)}).then(() => assert.fail('signed'), (e: unknown) => assert.equal((e as {code?: string}).code, 'invalid-input'));
+});
+
+test('Ruling 6 synthetic upgrade -> rollback -> re-upgrade preserves installation, IHG binding and suppression bytes; stale operations stay unusable', async t => {
+    const f = await localFixture(t, 'ihg'); await f.suppress();
+    const before = stateBytes(f.directory), first = await f.open();
+    assert.equal(first.installationId, legacyInstallationId);
+    // Rollback: discovery is retained as inactive metadata (here: removed from the reader's view), state untouched.
+    fs.renameSync(path.join(f.bridge, 'hotels-connector-v1.json'), path.join(f.bridge, 'hotels-connector-v1.inactive.json'));
+    await assert.rejects(first.revalidate());
+    await assert.rejects(f.open(), {code: 'update-required'});
+    assert.deepEqual(stateBytes(f.directory), before);
+    // Re-upgrade: a new generation with the SAME installation value; bindings need fresh proof, not reattachment.
+    await f.writeDiscovery({...f.discovery, generation: randomHex()});
+    await assert.rejects(first.revalidate(), {code: 'PROFILE_MISMATCH'});
+    const second = await f.open();
+    try {
+        assert.equal(second.installationId, legacyInstallationId);
+        assert.deepEqual(stateBytes(f.directory), before);
+        await new HotelRecoveryPolicy(second, f.driver, forbidden).run(async () => {});
+        const after = ihgState.readIhgBinding(f.directory, f.profile);
+        assert.equal(after?.installationId, legacyInstallationId); assert.equal(after?.identityDigest, identity.identityDigest);
+    } finally {await second.close(); await first.close(true).catch(() => undefined);}
 });

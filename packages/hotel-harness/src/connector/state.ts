@@ -139,6 +139,9 @@ export class LocalHotelState {
             check();
             if (!validProof(proof)) throw new HotelError('UNEXPECTED_RESPONSE');
             if (this.source === 'ihg' && !/^[a-f0-9]{64}$/.test(installationId)) throw new HotelError('PROFILE_MISMATCH');
+            // Ruling 6: an IHG binding is bound to the one installation value. A
+            // mismatch fails closed before any rebinding or suppression clearing.
+            if (this.source === 'ihg' && current.binding && (current.binding as IhgBinding).installationId !== installationId) throw new HotelError('PROFILE_MISMATCH');
             if (current.binding) {
                 if (proof.salt !== current.binding.salt || proof.identityDigest !== current.binding.identityDigest) throw new HotelError('IDENTITY_MISMATCH');
             } else {
