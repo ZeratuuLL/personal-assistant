@@ -114,7 +114,7 @@ function readLegacy(root: string, source: string, profile: string): LegacyConnec
   extensionDirectory(root,source+'/'+profile+'/extension');
   return value as unknown as LegacyConnection;
 }
-export function readDeviceConnectionRecord(root:string):Connection {
+function readDeviceConnectionRecord(root:string):Connection {
   const file=path.join(root,'connection.json');
   if (!exists(file)) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
   let value: unknown;
@@ -228,7 +228,7 @@ function writeExtension(root: string, state: Connection, bundle: ReturnType<type
   return changed;
 }
 // Publish a complete connection once, even if concurrent setup generated another candidate.
-export function publishConnection(root: string, state: Connection): boolean {
+function publishConnection(root: string, state: Connection): boolean {
   const target=path.join(root,'connection.json'), temp=target+'.'+randomBytes(8).toString('hex');
   try {
     fs.writeFileSync(temp,JSON.stringify(state)+'\n',{mode:0o600,flag:'wx'});
