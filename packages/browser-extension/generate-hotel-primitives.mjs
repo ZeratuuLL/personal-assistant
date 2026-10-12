@@ -12,10 +12,19 @@
 // with Object.defineProperty in the worker realm only); no minify and no
 // keepNames in any build that ships these functions.
 //
+// Ruling 7: the generated module, with the three fixed probes as entries, is
+// built alone into the separately packaged injections script (hotel-build.mjs
+// `packagedInjections`), which the worker loads with one synchronous
+// importScripts. That script defines one frozen, non-writable worker-global; the
+// executor's own bundle never contains the module or any entry text. Generation
+// builds the complete module through the shared production helper and refuses
+// unless every packaged function's text equals its reference byte-for-byte.
+//
 // Output: src/hotel/connector/primitives/generated/ (git-ignored). Run by the
 // root precheck/pretest/prebuild hooks, the package pretest hook and
 // build-hotel.mjs. `--check` fails when the files on disk are stale.
 import {buildSync, version as esbuildVersion} from 'esbuild';
+import {bundleHotelScript, loadHotelScript, packagedInjections, hotelBuildOptions} from './hotel-build.mjs';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,6 +33,7 @@ import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 
 const generatorFile = fileURLToPath(import.meta.url);
+const buildHelperFile = fileURLToPath(new URL('./hotel-build.mjs', import.meta.url));
 export const packageDirectory = path.dirname(generatorFile);
 export const primitivesDirectory = path.join(packageDirectory, 'src/hotel/connector/primitives');
 export const generatedDirectory = path.join(primitivesDirectory, 'generated');
@@ -31,7 +41,7 @@ export const distGeneratedDirectory = path.resolve(packageDirectory, '../../dist
 export const providers = Object.freeze(['hilton', 'ihg', 'marriott']);
 
 /** Same printing options as build-hotel.mjs (plus the extraction global). */
-export const serializeOptions = Object.freeze({bundle: true, write: false, platform: 'browser', format: 'iife', target: 'chrome120', keepNames: false, minify: false, globalName: 'kernel', logLevel: 'silent'});
+export const serializeOptions = Object.freeze({...hotelBuildOptions, write: false, keepNames: false, minify: false, globalName: 'kernel'});
 
 /** Global names each entry may read (TypeScript lib declarations or built-in
  * symbols), pinned at C1b-1 from the C1b-D §2 baselines (network adds
@@ -65,6 +75,15 @@ export const manifest = Object.freeze({
         entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/network-page.ts', export: 'hotelNetworkObservation'}},
         providers: {hilton: 'hotelNetworkObservation', ihg: 'hotelNetworkObservation', marriott: 'hotelNetworkObservation'}},
 });
+
+/** The fixed ISOLATED probes (Ruling 7 item 1): arrow entries in the same
+ * packaged boundary, one per dispatch site, with their global baselines. */
+export const probes = Object.freeze({
+    pin: {entry: 'documentPinProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['location', 'window']},
+    href: {entry: 'currentHrefProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['JSON', 'TextEncoder', 'location', 'top', 'window']},
+    same: {entry: 'sameDocumentProbe', world: 'ISOLATED', source: 'src/hotel/connector/primitives/probe-page.ts', globals: ['location', 'top', 'window']},
+});
+const probeNames = ['pin', 'href', 'same'];
 
 export class GenerationError extends Error {
     constructor(rule, detail) { super(`hotel primitive generation refused (${rule}): ${detail}`); this.name = 'GenerationError'; this.rule = rule; }
@@ -114,13 +133,16 @@ function draftEntry(name, spec, context) {
     return serializePart(spec, context);
 }
 
+/** Function entries are declarations (a `const x = function x` form would make
+ * esbuild rename the inner function name); probe entries are top-level arrows. */
+const shapeOf = (name, arrow) => arrow ? /^\((?:[A-Za-z_$][A-Za-z0-9_$]*)?\) => / : new RegExp(`^(?:async )?function ${name}\\(`);
+const declaration = (name, text, arrow) => arrow ? `export const ${name} = ${text};` : `export ${text}`;
+
 /** Print every draft once through esbuild in IIFE position, the position the
  * shipped bundle prints them in, and read back each function's text. */
-function canonicalize(drafts) {
-    // Declarations, as in the generated module: a `const x = function x` form
-    // would make esbuild rename the inner function name.
-    for (const [name, text] of Object.entries(drafts)) if (!new RegExp(`^(?:async )?function ${name}\\(`).test(text)) throw new GenerationError('entry shape', name);
-    const contents = Object.values(drafts).map(text => `export ${text}`).join('\n');
+function canonicalize(drafts, arrows) {
+    for (const [name, text] of Object.entries(drafts)) if (!shapeOf(name, arrows.has(name)).test(text)) throw new GenerationError('entry shape', name);
+    const contents = Object.entries(drafts).map(([name, text]) => declaration(name, text, arrows.has(name))).join('\n');
     return evaluate(bundleText({stdin: {contents, loader: 'js', resolveDir: packageDirectory, sourcefile: 'entries.js'}}).text, Object.keys(drafts));
 }
 
@@ -163,10 +185,10 @@ export function analyzeIdentifiers(texts) {
     return result;
 }
 
-function verifyEntries(kinds, entries) {
+function verifyEntries(kinds, probeSpecs, entries) {
     const analysis = analyzeIdentifiers(Object.fromEntries(Object.entries(entries).map(([name, entry]) => [name, entry.text])));
     for (const [name, entry] of Object.entries(entries)) {
-        const kind = kinds[entry.kind], {free, globals} = analysis[name];
+        const kind = entry.probe ? {freeAllowlist: [], globals: probeSpecs[entry.probe].globals} : kinds[entry.kind], {free, globals} = analysis[name];
         if (/\b__name\b|\b__defProp\b|\b__export\b|\b__toESM\b|\b__require\b/.test(entry.text)) throw new GenerationError('bundler helper', name);
         const unexpected = free.filter(id => !kind.freeAllowlist.includes(id));
         if (unexpected.length) throw new GenerationError('free identifier', `${name}: ${unexpected.join(', ')}`);
@@ -180,9 +202,10 @@ function verifyEntries(kinds, entries) {
  * Produce the generated files in memory. `verify` runs the TypeScript
  * identifier checks (skipped only for in-memory staleness comparisons).
  */
-export function generate({kinds = manifest, verify = true, overrides = {}} = {}) {
-    const inputs = [['generate-hotel-primitives.mjs', sha256(fs.readFileSync(generatorFile))], ['esbuild', esbuildVersion]];
-    const drafts = {}, owners = {};
+export function generate({kinds = manifest, probes: probeSpecs = probes, verify = true, overrides = {}} = {}) {
+    const inputs = [['generate-hotel-primitives.mjs', sha256(fs.readFileSync(generatorFile))], ['hotel-build.mjs', sha256(fs.readFileSync(buildHelperFile))], ['esbuild', esbuildVersion]];
+    const drafts = {}, owners = {}, probeOf = {}, arrows = new Set();
+    if (JSON.stringify(Object.keys(probeSpecs)) !== JSON.stringify(probeNames)) throw new GenerationError('probe map', Object.keys(probeSpecs).join(','));
     for (const [kindName, kind] of Object.entries(kinds)) {
         if (JSON.stringify(Object.keys(kind.providers).sort()) !== JSON.stringify([...providers])) throw new GenerationError('provider map', kindName);
         for (const [name, spec] of Object.entries(kind.entries)) {
@@ -191,30 +214,61 @@ export function generate({kinds = manifest, verify = true, overrides = {}} = {})
         }
         for (const [provider, name] of Object.entries(kind.providers)) if (!Object.hasOwn(kind.entries, name)) throw new GenerationError('provider entry', `${kindName}.${provider} -> ${name}`);
     }
-    const canonical = canonicalize(drafts), again = canonicalize(canonical);
+    for (const [probe, spec] of Object.entries(probeSpecs)) {
+        const name = spec.entry;
+        if (!identifier.test(name)) throw new GenerationError('entry name', name);
+        if (Object.hasOwn(drafts, name)) throw new GenerationError('duplicate entry name', name);
+        if (spec.world !== 'ISOLATED') throw new GenerationError('probe world', probe);
+        drafts[name] = serializePart({source: spec.source, export: name}, {inputs, overrides}); owners[name] = 'probe'; probeOf[name] = probe; arrows.add(name);
+    }
+    const canonical = canonicalize(drafts, arrows), again = canonicalize(canonical, arrows);
     const entries = {};
     for (const [name, text] of Object.entries(canonical)) {
         if (again[name] !== text) throw new GenerationError('canonical printing', `${name} is not a fixed point of esbuild IIFE printing`);
-        if (!new RegExp(`^(?:async )?function ${name}\\(`).test(text)) throw new GenerationError('entry shape', name);
-        entries[name] = {kind: owners[name], text, digest: sha256(text), bytes: Buffer.byteLength(text)};
+        if (!shapeOf(name, arrows.has(name)).test(text)) throw new GenerationError('entry shape', name);
+        entries[name] = {kind: owners[name], ...(probeOf[name] ? {probe: probeOf[name]} : {}), text, digest: sha256(text), bytes: Buffer.byteLength(text)};
     }
-    if (verify) verifyEntries(kinds, entries);
+    if (verify) verifyEntries(kinds, probeSpecs, entries);
     const inputDigest = sha256(JSON.stringify(inputs.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)));
     const header = '// GENERATED by packages/browser-extension/generate-hotel-primitives.mjs. Do not edit.\n// Regenerate: node packages/browser-extension/generate-hotel-primitives.mjs\n';
     let mjs = header + `export const inputDigest = ${JSON.stringify(inputDigest)};\n`;
     for (const [name, entry] of Object.entries(entries)) {
-        mjs += `export ${entry.text}\n`;
+        mjs += declaration(name, entry.text, arrows.has(name)) + '\n';
+        if (entry.probe) continue;
         const legacy = kinds[entry.kind].legacyName;
         if (name !== legacy) mjs += `Object.defineProperty(${name}, "name", {value: ${JSON.stringify(legacy)}});\n`;
     }
+    const global = JSON.stringify(packagedInjections.global);
     mjs += 'export const hotelPrimitiveInjections = Object.freeze({\n' + Object.entries(kinds).map(([kindName, kind]) =>
-        `  ${kindName}: Object.freeze({${providers.map(p => `${p}: ${kind.providers[p]}`).join(', ')}})`).join(',\n') + '\n});\n';
+        `  ${kindName}: Object.freeze({${providers.map(p => `${p}: ${kind.providers[p]}`).join(', ')}})`).join(',\n')
+        + `,\n  probes: Object.freeze({${probeNames.map(p => `${p}: ${probeSpecs[p].entry}`).join(', ')}})\n});\n`
+        + '// The packaged script (importScripts) defines the frozen set once as a non-writable, non-configurable worker-global.\n'
+        + `if (Object.hasOwn(globalThis, ${global})) throw new TypeError("hotel primitive injections are already loaded");\n`
+        + `Object.defineProperty(globalThis, ${global}, {value: hotelPrimitiveInjections, enumerable: false, writable: false, configurable: false});\n`;
+    checkPackaged(mjs, entries, kinds, probeSpecs);
     let dts = header + "import type {Provider} from '../../policy-schema.js';\n";
     for (const [kindName, kind] of Object.entries(kinds)) dts += `import type {${kind.type.export} as ${kindName}Source} from '${kind.type.module}';\n`;
+    dts += "import type * as probeSource from '../probe-page.js';\n";
     dts += 'export declare const inputDigest: string;\n';
-    for (const [name, entry] of Object.entries(entries)) dts += `export declare const ${name}: typeof ${entry.kind}Source;\n`;
-    dts += 'export declare const hotelPrimitiveInjections: {\n' + Object.keys(kinds).map(kindName => `  readonly ${kindName}: Readonly<Record<Provider, typeof ${kindName}Source>>;`).join('\n') + '\n};\n';
+    for (const [name, entry] of Object.entries(entries)) dts += entry.probe ? `export declare const ${name}: typeof probeSource.${name};\n` : `export declare const ${name}: typeof ${entry.kind}Source;\n`;
+    dts += 'export interface HotelPrimitiveInjections {\n' + Object.keys(kinds).map(kindName => `  readonly ${kindName}: Readonly<Record<Provider, typeof ${kindName}Source>>;`).join('\n')
+        + `\n  readonly probes: Readonly<{${probeNames.map(p => `${p}: typeof probeSource.${probeSpecs[p].entry}`).join('; ')}}>;\n}\n`;
+    dts += 'export declare const hotelPrimitiveInjections: HotelPrimitiveInjections;\n';
     return {inputDigest, entries, files: {'injections.mjs': mjs, 'injections.d.mts': dts}};
+}
+
+/** Build the complete generated module alone through the shared production
+ * helper, load it as importScripts would into an empty realm, and refuse unless
+ * every packaged function is the reference text byte-for-byte (catches, e.g., a
+ * top-level module binding that makes esbuild rename a nested local). */
+function checkPackaged(mjs, entries, kinds, probeSpecs) {
+    const {text} = bundleHotelScript({contents: mjs, resolveDir: generatedDirectory, sourcefile: 'injections.mjs'});
+    const realm = vm.createContext({});
+    try { loadHotelScript(realm, text); } catch (error) { throw new GenerationError('packaged evaluation', String(error?.message ?? error).slice(0, 200)); }
+    const set = vm.runInContext(`globalThis[${JSON.stringify(packagedInjections.global)}]`, realm);
+    const expected = [...Object.entries(kinds).flatMap(([kindName, kind]) => providers.map(p => [`${kindName}.${p}`, set?.[kindName]?.[p], kind.providers[p]])),
+        ...Object.entries(probeSpecs).map(([probe, spec]) => [`probes.${probe}`, set?.probes?.[probe], spec.entry])];
+    for (const [slot, fn, name] of expected) if (typeof fn !== 'function' || fn.toString() !== entries[name].text) throw new GenerationError('packaged text', `${slot} (${name}) differs from its reference in the packaged script`);
 }
 
 /** Names of the generated files that differ from (or are missing on) disk. */

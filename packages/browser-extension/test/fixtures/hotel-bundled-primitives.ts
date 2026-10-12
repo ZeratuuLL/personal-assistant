@@ -1,18 +1,22 @@
-// Ruling 4 artifact harness (pre-integration): bundle executor.ts from the
-// current dependency graph with the production build-hotel.mjs options, run the
-// bundle in its own realm with mocked browser APIs, drive its normal dispatch,
-// and record exactly the functions it supplies to chrome.scripting.executeScript.
-// The connector is not yet in hotel-bundle.json; N10b repeats this against the
-// untouched built worker artifact.
+// Ruling 7 artifact harness (pre-integration): build the packaged injections
+// script from the generated module alone and the executor bundle from its own
+// dependency graph, both through the shared production helper (hotel-build.mjs,
+// the build-hotel.mjs code path). Load the injections script into a fresh worker
+// realm as importScripts does, run the executor bundle there, construct the
+// executor with its production constructor wiring, drive its normal dispatch
+// with mocked browser APIs, and record exactly the functions it supplies to
+// chrome.scripting.executeScript. N10b repeats this against the untouched final
+// packaged worker and imported files.
 import vm from 'node:vm';
 import path from 'node:path';
 import {createHash, randomBytes, webcrypto} from 'node:crypto';
 import {buildSync, type BuildOptions} from 'esbuild';
-import {primitivesDirectory} from '../../generate-hotel-primitives.mjs';
+import {packageDirectory, primitivesDirectory} from '../../generate-hotel-primitives.mjs';
+import {bundleHotelScript, hotelBuildOptions, loadHotelScript, packagedInjections} from '../../hotel-build.mjs';
 import type {PrimitiveInjections} from '../../src/hotel/connector/primitives/executor.js';
 import type {Provider} from '../../src/hotel/connector/policy-schema.js';
 
-/** Exactly the build-hotel.mjs options (a test asserts its source still matches). */
+/** Independent copy of the production options (a test asserts hotel-build.mjs still matches). */
 export const productionBuildOptions: BuildOptions = {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent'};
 export type InjectedKind = 'document' | 'capture' | 'network' | 'inline';
 export type InlineProbe = 'pin' | 'href' | 'same';
@@ -28,16 +32,39 @@ const captures: Record<Provider, {method: 'sdk.read' | 'fetch.read'; params: Rec
     marriott: {method: 'fetch.read', params: {endpoint: 'marriott.session', input: {}, salt}},
 };
 
-export function bundleExecutor(options: BuildOptions = {}): string {
+export interface Bundle {text: string; inputs: string[]}
+/** The executor bundle from its actual dependency graph. `prefix` adds unrelated
+ * worker-side top-level bindings (tests); `options` are prohibited variants (tests). */
+export function bundleExecutor(options: BuildOptions = {}, prefix = ''): Bundle {
     // Only the executor's own exports: the harness adds no module to the graph.
-    const contents = `import {HotelPrimitives, primitiveCapabilities} from ${JSON.stringify(path.join(primitivesDirectory, 'executor.ts'))};\nglobalThis.__hotelBundle = {HotelPrimitives, primitiveCapabilities};`;
-    return buildSync({...productionBuildOptions, ...options, write: false, stdin: {contents, loader: 'js', resolveDir: primitivesDirectory, sourcefile: 'artifact-harness.js'}}).outputFiles[0]!.text;
+    const contents = `${prefix}import {HotelPrimitives, primitiveCapabilities} from ${JSON.stringify(path.join(primitivesDirectory, 'executor.ts'))};\nglobalThis.__hotelBundle = {HotelPrimitives, primitiveCapabilities};`;
+    const entry = {contents, loader: 'js' as const, resolveDir: primitivesDirectory, sourcefile: 'artifact-harness.js'};
+    if (!Object.keys(options).length) return bundleHotelScript(entry);
+    const result = buildSync({...hotelBuildOptions, ...options, write: false, metafile: true, stdin: entry});
+    return {text: result.outputFiles[0]!.text, inputs: Object.keys(result.metafile!.inputs)};
+}
+
+/** The packaged injections script, built from the generated module alone exactly
+ * as build-hotel.mjs builds its hotel-bundle.json entry. `contents` replaces the
+ * module text (stale or altered variants); `options` are prohibited variants. */
+export function bundleInjections({contents, options = {}}: {contents?: string; options?: BuildOptions} = {}): Bundle {
+    const source = path.join(packageDirectory, packagedInjections.source);
+    const entry = contents === undefined ? source : {contents, resolveDir: path.dirname(source), sourcefile: path.basename(source)};
+    if (!Object.keys(options).length) return bundleHotelScript(entry);
+    const result = buildSync({...hotelBuildOptions, ...options, write: false, metafile: true, ...(typeof entry === 'string' ? {entryPoints: [entry]} : {stdin: {loader: 'js', ...entry}})});
+    return {text: result.outputFiles[0]!.text, inputs: Object.keys(result.metafile!.inputs)};
+}
+
+/** A fresh worker realm with the packaged injections script loaded as importScripts does (`null`: not loaded). */
+export function workerRealm(injections: string | null = bundleInjections().text): vm.Context {
+    const realm = vm.createContext({URL, URLSearchParams, TextEncoder, TextDecoder, crypto: webcrypto, structuredClone, AbortController, setTimeout, clearTimeout, console});
+    if (injections !== null) loadHotelScript(realm, injections);
+    return realm;
 }
 
 /** Drive the bundled executor's own injection paths and record every func. */
-export async function observeBundledInjections(bundle = bundleExecutor()): Promise<{records: BundledInjection[]; mapping: Record<'document' | 'capture' | 'network', Record<Provider, unknown>>}> {
-    const realm = vm.createContext({URL, URLSearchParams, TextEncoder, TextDecoder, crypto: webcrypto, structuredClone, AbortController, setTimeout, clearTimeout, console});
-    vm.runInContext(bundle, realm);
+export async function observeBundledInjections({executor = bundleExecutor().text, realm = workerRealm()}: {executor?: string; realm?: vm.Context} = {}): Promise<{records: BundledInjection[]; mapping: Record<'document' | 'capture' | 'network', Record<Provider, unknown>>; packaged: unknown}> {
+    vm.runInContext(executor, realm);
     const {HotelPrimitives, primitiveCapabilities} = vm.runInContext('__hotelBundle', realm) as {HotelPrimitives: new (...args: any[]) => any; primitiveCapabilities: string[]};
     // Wire data is created in the bundle's realm, as Chrome/N1 would deliver it.
     const local = <T>(value: T): T => (vm.runInContext('JSON', realm) as JSON).parse(JSON.stringify(value));
@@ -57,6 +84,7 @@ export async function observeBundledInjections(bundle = bundleExecutor()): Promi
             if (probe === 'href') return [{documentId: 'harness-document', result: pages[provider]}];
             return [{documentId: 'harness-document', result: {ok: true, result: {}, handles: []}}];
         }}};
+        // Production constructor wiring: no injections argument, so the executor reads the packaged set.
         const primitive = new HotelPrimitives(api, {resolve: async () => 5}, primitiveCapabilities);
         mapping ??= primitive.injections; // structural cross-check only; acceptance inputs are the observed funcs
         const context = {owner: local(owner), provider, deadline: Date.now() + 60000, signal: new AbortController().signal, bindHandle() {}, capture() {}, retainPrivateBytes() {}, report429: async () => {}};
@@ -68,7 +96,7 @@ export async function observeBundledInjections(bundle = bundleExecutor()): Promi
         step = 'network.observe'; await execute('network.observe', {document, endpoint: 'hilton.login-observer', durationMs: 2000});
         step = 'settle'; await primitive.settle(owner, Date.now() + 1000);
     }
-    return {records, mapping: mapping!};
+    return {records, mapping: mapping!, packaged: vm.runInContext(`globalThis[${JSON.stringify(packagedInjections.global)}]`, realm)};
 }
 
 /** The bundled functions as constructor injections. Only Hilton has an observe
