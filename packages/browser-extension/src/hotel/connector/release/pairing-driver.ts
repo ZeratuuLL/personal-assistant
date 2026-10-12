@@ -10,8 +10,8 @@ import {canonical} from '../credentials/crypto.js';
 import type {PairingAcceptance} from '../pairing.js';
 import {ConnectorInstaller, type BrowserTransportConfiguration} from './installer.js';
 import {ReleaseError} from './errors.js';
-import {openPairingIngress, PairingIngressError} from './pairing-ingress.js';
-import {pairWithSignedWorker, PairingWorkerError} from './pairing-worker.js';
+import {PairingIngressError} from './pairing-ingress.js';
+import {openSignedWorkerPairingIngress, PairingWorkerError} from './pairing-worker.js';
 
 export type PairingDriverErrorCode = 'invalid-input' | 'cancelled' | 'timeout' | 'page-failed' | 'build-mismatch' | 'handshake-failed';
 export class PairingDriverError extends Error {
@@ -63,7 +63,7 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
         // A resumed marker owns any stale files. No replay of their capability.
         await installer.cleanupPairing();
         assertLive();
-        const listener = await openPairingIngress({extensionId: before.extensionId!, expectedBuild: target.build, targetArtifact: target.build,
+        const listener = await openSignedWorkerPairingIngress({extensionId: before.extensionId!, expectedBuild: target.build, targetArtifact: target.build,
             transactionId: installer.transaction, transitionMarker: installer.transitionDigest, phase: 'pairing', installation: before.mode, intent});
         const deadline = (JSON.parse(listener.files[installationCapabilityFile]!) as {expiresAt: number}).expiresAt;
         let rejectEnd!: (error: PairingDriverError) => void;
@@ -91,13 +91,13 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
                 if (error instanceof PairingDriverError || error instanceof PairingIngressError) throw error;
                 throw new PairingDriverError('page-failed');
             }
-            const exchange = await guard(() => accepted);
+            await guard(() => accepted);
             const installation = before.mode === 'upgrade'
                 ? {installation: 'upgrade' as const, expectedInstallationId: expectedInstallationId!}
                 : {installation: 'first-install' as const};
             // This awaits both acceptances and pinsAgree, including normal worker
             // termination, before any publication is permitted.
-            acceptance = await pairWithSignedWorker(exchange, {...selectedWorker, ...installation, deadline, signal: controller.signal, replacePin: intent === 're-pair'});
+            acceptance = await listener.pairWithSignedWorker({...selectedWorker, ...installation, deadline, signal: controller.signal});
             live();
         } finally {
             clearTimeout(timer); controller.signal.removeEventListener('abort', cancelled);

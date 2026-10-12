@@ -3,13 +3,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {createInterface} from 'node:readline';
 import {driverFixture, modeOf, target} from './fixtures/connector-pairing-driver.js';
 import {installationCapabilityFile, installationListenerFile} from '../src/hotel/connector/credentials/installation-constants.js';
 import {installationStorageKey} from '../src/hotel/installation.js';
 import {consumedStorageKey} from '../src/hotel/connector/credentials/installation-ingress.js';
 import {readTransition} from '../src/hotel/connector/release/transition.js';
 import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
-import {digest, loadPinned} from '../src/hotel/connector/credentials/crypto.js';
+import {digest, generateIdentity, loadPinned} from '../src/hotel/connector/credentials/crypto.js';
+import {openPairingIngress} from '../src/hotel/connector/release/pairing-ingress.js';
+import {randomHex} from '../src/hotel/connector/transport/wire.js';
 
 const testOptions = {timeout: 60000};
 function assertClean(f: Awaited<ReturnType<typeof driverFixture>>, published = false) {
@@ -134,10 +139,111 @@ test('expired capability and durably consumed replay refuse before worker effect
     });
 });
 
-test('re-pair without maintenance settlement is refused before signed-worker invocation', testOptions, async t => {
-    const f = await driverFixture(t); f.options.intent = 're-pair';
-    await assert.rejects(f.run(), {code: 'refused', connectorCode: 'unauthorized-action'});
-    assert.equal(f.verificationCalls, 0); assertClean(f);
+test('pair intent cannot replace the worker pin even with an obsolete replacement option', testOptions, async t => {
+    const f = await driverFixture(t), first = await f.run();
+    await f.upgrade(first.installationId);
+    const workerBefore = fs.readFileSync(path.join(f.workerDirectory, 'pin.json')), connectorBefore = structuredClone(f.connector.pin);
+    f.connector.identity = await generateIdentity('connector', first.installationId);
+    // JavaScript callers can supply excess fields despite the narrowed API.
+    Object.assign(f.options.worker, {replacePin: true});
+    await assert.rejects(f.run(), error => {
+        assert.ok(['worker-protocol', 'worker-exited'].includes((error as {code: string}).code)); return true;
+    });
+    assert.deepEqual(fs.readFileSync(path.join(f.workerDirectory, 'pin.json')), workerBefore);
+    assert.deepEqual(f.connector.pin, connectorBefore); assertClean(f, true);
+});
+
+test('re-pair commits the connector first; a refused write preserves the worker pin and retry succeeds', testOptions, async t => {
+    const f = await driverFixture(t), first = await f.run();
+    await f.upgrade(first.installationId); f.options.intent = 're-pair';
+    f.connector.identity = await generateIdentity('connector', first.installationId);
+    const workerBefore = fs.readFileSync(path.join(f.workerDirectory, 'pin.json')), connectorBefore = structuredClone(f.connector.pin);
+    const sidecarBefore = fs.readFileSync(path.join(f.root, 'hotels-connector-v1.json'));
+    const writePin = f.connector.writePin;
+    f.connector.writePin = async () => { f.connector.writePin = writePin; throw new Error('one-shot connector write failure'); };
+    await assert.rejects(f.run(), {code: 'refused', connectorCode: 'internal-error'});
+    assert.deepEqual(fs.readFileSync(path.join(f.workerDirectory, 'pin.json')), workerBefore);
+    assert.deepEqual(f.connector.pin, connectorBefore);
+    assert.deepEqual(fs.readFileSync(path.join(f.root, 'hotels-connector-v1.json')), sidecarBefore);
+    assert.equal(f.installer.phase, 'release-written'); assertClean(f, true);
+    const previousCapability = f.capability;
+    const recovered = await f.run(); // No pin edits, settlement, or installer reset.
+    assert.equal(recovered.installationId, first.installationId);
+    assert.equal(previousCapability === f.capability, false);
+    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(worker.pin.peer.keyId, f.connector.identity.identity.keyId);
+    assert.equal(worker.pin.pairingTranscriptDigest, f.connector.pin!.pairingTranscriptDigest); assertClean(f, true);
+});
+
+test('re-pair retries a worker failure after the connector commit without any repair step', testOptions, async t => {
+    const f = await driverFixture(t, `process.stdin.on('data', chunk => {
+        const flag = process.env.HOME + '/fail-finish-once';
+        if (String(chunk).includes('"action":"finish"') && fs.existsSync(flag)) { fs.unlinkSync(flag); process.exit(1); }
+    });`);
+    const first = await f.run(); await f.upgrade(first.installationId); f.options.intent = 're-pair';
+    f.connector.identity = await generateIdentity('connector', first.installationId);
+    const workerBefore = fs.readFileSync(path.join(f.workerDirectory, 'pin.json'));
+    const sidecarBefore = fs.readFileSync(path.join(f.root, 'hotels-connector-v1.json'));
+    fs.writeFileSync(path.join(f.home, 'worker-home/fail-finish-once'), '', {mode: 0o600});
+    await assert.rejects(f.run(), error => {
+        assert.ok(['worker-protocol', 'worker-exited'].includes((error as {code: string}).code)); return true;
+    });
+    assert.equal(f.connector.pin!.local.keyId, f.connector.identity.identity.keyId);
+    assert.deepEqual(fs.readFileSync(path.join(f.workerDirectory, 'pin.json')), workerBefore);
+    assert.deepEqual(fs.readFileSync(path.join(f.root, 'hotels-connector-v1.json')), sidecarBefore);
+    assert.equal(f.installer.phase, 'release-written'); assertClean(f, true);
+    await f.run();
+    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(worker.pin.peer.keyId, f.connector.identity.identity.keyId);
+    assert.equal(worker.pin.pairingTranscriptDigest, f.connector.pin!.pairingTranscriptDigest); assertClean(f, true);
+});
+
+test('re-pair converges retained worker-first pins from a failed earlier re-pair', testOptions, async t => {
+    const f = await driverFixture(t), first = await f.run();
+    await f.upgrade(first.installationId); f.options.intent = 're-pair';
+    f.connector.identity = await generateIdentity('connector', first.installationId);
+    const connectorBefore = structuredClone(f.connector.pin), sidecarBefore = fs.readFileSync(path.join(f.root, 'hotels-connector-v1.json'));
+    const writePin = f.connector.writePin;
+    f.connector.writePin = async () => { f.connector.writePin = writePin; throw new Error('one-shot connector write failure'); };
+    // Reproduce the previous driver's worker-first order with the real ingress
+    // and synthetic process. Its failure leaves exactly the state under review.
+    const listener = await openPairingIngress({extensionId: f.installer.transition.extensionId!, expectedBuild: target.build,
+        targetArtifact: target.build, transitionMarker: f.installer.transitionDigest, transactionId: f.installer.transaction,
+        phase: 'pairing', installation: 'upgrade', intent: 're-pair'});
+    const controller = new AbortController();
+    let child: ReturnType<typeof spawn> | undefined, closure: Promise<unknown> | undefined;
+    try {
+        await f.installer.provisionPairing(listener.files);
+        const accepted = listener.accept(controller.signal);
+        await f.options.openInstallationPage(`chrome-extension://${f.installer.transition.extensionId}/install.html`, controller.signal);
+        const exchange = await accepted, connector = await exchange.begin(randomHex(), first.installationId);
+        await f.options.worker.verifyExecutable(f.executable);
+        child = spawn(f.executable, ['--hotel-pairing'], {stdio: ['pipe', 'pipe', 'ignore']});
+        closure = once(child, 'close');
+        const lines = createInterface({input: child.stdout!})[Symbol.asyncIterator]();
+        const request = async (value: unknown) => {
+            child!.stdin!.write(JSON.stringify(value) + '\n');
+            const line = await lines.next(); assert.equal(line.done, false); return JSON.parse(line.value!);
+        };
+        const worker = await request({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId: first.installationId}, bootstrapId: connector.bootstrapId});
+        const signed = await request({action: 'sign', offer: connector}), connectorSignature = await exchange.sign(worker);
+        await request({action: 'finish', connectorSignature, workerSignature: signed.signature, replacePin: true});
+        await closure;
+        await assert.rejects(exchange.finish(signed.signature), {code: 'refused', connectorCode: 'internal-error'});
+    } finally {
+        if (child && child.exitCode === null) child.kill('SIGKILL');
+        if (closure) await closure;
+        controller.abort(); await listener.close(); await f.installer.cleanupPairing();
+    }
+    const partialWorker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(partialWorker.pin.peer.keyId, f.connector.identity.identity.keyId);
+    assert.deepEqual(f.connector.pin, connectorBefore);
+    assert.deepEqual(fs.readFileSync(path.join(f.root, 'hotels-connector-v1.json')), sidecarBefore);
+    assert.equal(f.installer.phase, 'release-written'); assertClean(f, true);
+    await f.run(); // Only a fresh deliberate re-pair is needed to converge.
+    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(worker.pin.peer.keyId, f.connector.pin!.local.keyId);
+    assert.equal(worker.pin.pairingTranscriptDigest, f.connector.pin!.pairingTranscriptDigest); assertClean(f, true);
 });
 
 test('cancellation during executable verification aborts without a late spawn and cleans files', testOptions, async t => {
