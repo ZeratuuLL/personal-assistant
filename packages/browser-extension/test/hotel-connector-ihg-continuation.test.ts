@@ -60,3 +60,22 @@ test('R2 IHG continuation never retains invalid or oversized initial configurati
         }finally{f.close();}
     }
 });
+
+test('R2 IHG continuation expiry survives a delayed injection and expires during the successor request',async()=>{
+    for(const phase of ['injection','response'] as const) {
+        const f=setup();let calls=0,expiry=0;
+        try {
+            const execute=f.api.scripting.executeScript.bind(f.api.scripting);
+            f.api.scripting.executeScript=(async(script:any)=>{
+                const request=script.args?.[0];if(script.func.name==='captureHotelRead'){
+                    if(request.source==='ihg.destinations')expiry=request.deadline;
+                    if(request.source==='ihg.catalog'){assert.equal(request.deadline,expiry);if(phase==='injection')Object.defineProperty(f.win.Date,'now',{value:()=>expiry+1});}
+                }
+                return execute(script);
+            }) as typeof f.api.scripting.executeScript;
+            f.win.fetch=async()=>{calls++;if(calls===2)Object.defineProperty(f.win.Date,'now',{value:()=>expiry+1});return json([{clarifiedLocation:'Miami'}])};
+            const document=await f.pin(),source=await destination(f,document);
+            await assert.rejects(catalog(f,document,source.result),(e:any)=>e.code==='timeout');assert.equal(calls,phase==='injection'?1:2);
+        }finally{f.close();}
+    }
+});

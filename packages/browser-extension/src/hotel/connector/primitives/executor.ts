@@ -389,6 +389,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // cannot turn a valid old snapshot into reusable config authority.
                 capture.configurationConsumed=true;
                 request.fetch.configuration=structuredClone(capture.raw.configuration);
+                request.deadline=Math.min(request.deadline,capture.raw.configurationExpiresAt!);
             }
             policy = {source: p.endpoint, projection: rule.projection, identities: rule.identities, facts: rule.facts, graph, publicPaths: p.publicPaths};
         } else {

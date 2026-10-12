@@ -352,6 +352,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             if (rule.method === 'GET') for (const [key, v] of Object.entries(input)) url.searchParams.set(key, String(v));
             if (url.origin !== rule.origin || url.pathname !== rule.path || url.username || url.password || url.hash || [...url.searchParams.keys()].some(k => !rule.queryKeys.includes(k))) return fail('unauthorized-endpoint');
             if (!pinned()) return fail('document-changed');
+            if(Date.now()>=request.deadline)return fail('timeout');
             const controller = new AbortController(), onHide = () => controller.abort();
             timer = setTimeout(() => controller.abort(), Math.max(0, request.deadline - Date.now()));
             addEventListener('pagehide', onHide, {once: true});
