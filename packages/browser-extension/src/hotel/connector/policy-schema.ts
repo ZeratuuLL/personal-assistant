@@ -66,6 +66,7 @@ export interface EndpointClass {
     readonly credentials: 'include' | 'same-origin' | 'omit';
     readonly redirect: 'error';
     readonly cache: 'no-store';
+    readonly responseMime?: 'json-or-absent';
     readonly maxBodyBytes: number;
     readonly defaultBodyBytes: number;
     readonly timeoutMs: number;

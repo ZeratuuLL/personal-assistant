@@ -360,7 +360,11 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 if (declared && (!/^[0-9]+$/.test(declared) || Number(declared) > maxBytes)) { controller.abort(); return fail('oversized'); }
                 fact('http.status', response.status);
                 fact('response.complete', response.headers.get('dx-completeness') === '0' ? 'false' : 'true');
-                if (!response.body || !/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(response.headers.get('content-type') ?? '')) {
+                const mime=response.headers.get('content-type');
+                // IHG's reviewed JSON readers accept absent MIME. This applies
+                // only to the four explicitly registered IHG endpoint recipes;
+                // body bytes still require fatal UTF-8 and strict JSON parsing.
+                if (!response.body || !/^application\/(?:[a-z0-9.+-]+\+)?json\b/i.test(mime ?? '') && !(rule.responseMime==='json-or-absent'&&(mime===null||mime===''))) {
                     fact('response.json', 'false'); value = undefined;
                 } else {
                     reader = response.body.getReader();

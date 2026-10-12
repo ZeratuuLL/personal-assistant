@@ -126,3 +126,38 @@ test('R2 privacy-constrained synthetic prose remains incomplete while equally lo
         assert.equal(r.complete,!privateRun);assert.equal(cell?.value,privateRun?undefined:prose.trim());
     }
 });
+
+test('R2 exact IHG endpoint JSON readers accept absent MIME while advertised non-JSON stays closed',async()=>{
+    // de7e97e search-page source readers and existing missing-MIME body/href
+    // fixtures. Source-shaped positives below preserve missing headers exactly.
+    const fixtures=fixtureDeclarations(new URL('./ihg-public-contract-page.test.ts',import.meta.url),['query','keyCanary','resolved','month','resultsHref','roomHref','property','page'],{JSDOM,vm,TextEncoder});
+    const requests:{url:string;init:any;value:unknown}[]=[];
+    for(const name of ['ihgDestinationRedirectPage','ihgCatalogPage','ihgOffersPage']) {
+        const source=serializeHotelPage(new URL('../src/hotel/providers/ihg/search-page.ts',import.meta.url),name);
+        const page=fixtures.page('<main></main>',name==='ihgDestinationRedirectPage'?'https://www.ihg.com/':fixtures.resultsHref());
+        try {
+            Object.defineProperty(page.w,'fetch',{value:async(url:string,init:any)=>{
+                const path=new URL(url).pathname,value=path.includes('destinations')?[{clarifiedLocation:fixtures.resolved,latitude:25.76,longitude:-80.19}]:path.includes('getRedirect')?{redirectURL:fixtures.resultsHref()}:path.includes('graphql')?native.catalogPayload():native.offersPayload();
+                requests.push({url,init,value});const response=new Response(JSON.stringify(value));response.headers.delete('content-type');return response;
+            }});
+            const args=name==='ihgDestinationRedirectPage'?[page.w.location.href,fixtures.query]:name==='ihgCatalogPage'?[page.w.location.href,fixtures.query,fixtures.resolved,'Holiday Inn',null,0]:[page.w.location.href,page.w.location.href,fixtures.query,fixtures.resolved,fixtures.property];
+            assert.equal((await page.fn(source)(...args)).status,'ready',name+' original absent-MIME JSON');
+        }finally{page.w.close();}
+    }
+    const seen=new Set<string>();
+    for(const request of requests) {
+        const url=new URL(request.url),entry=Object.entries(endpoints).find(([,r])=>r.origin===url.origin&&r.path===url.pathname)!;
+        const id=entry[0] as keyof typeof endpoints;if(seen.has(id))continue;seen.add(id);
+        const body=request.init.body?JSON.parse(request.init.body):undefined,input=body?.variables??body??Object.fromEntries(url.searchParams);
+        const f=primitiveFixture({provider:'ihg',href:'https://www.ihg.com/hotels/us/en/reservation',html:''});
+        try {
+            f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',country:'us',language:'en',locale:'us/en'}}");const document=await f.pin();
+            for(const mime of [null,'','application/json','text/html','text/plain','application/xhtml+xml']) {
+                f.win.fetch=async()=>{const response=new Response(JSON.stringify(request.value));if(mime===null)response.headers.delete('content-type');else response.headers.set('content-type',mime);return response};
+                const result=await f.execute('fetch.read',{document,endpoint:id,input,salt,...(body?.query?{query:body.query}:{})});
+                assert.equal(fact(result,'response.json'),mime===null||mime===''||mime==='application/json'?'true':'false',id+' '+mime);
+            }
+        }finally{f.close();}
+    }
+    assert.deepEqual([...seen].sort(),['ihg.catalog','ihg.destinations','ihg.offers','ihg.redirect']);
+});
