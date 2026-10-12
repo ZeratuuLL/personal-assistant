@@ -177,17 +177,80 @@ function recoverExtensionSwap(root:string,relative:string):void {
     for(const name of names){const candidate=path.join(parent,name);if(exists(candidate))fs.rmSync(candidate,{recursive:true});}
   }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
 }
-export function withInstallLock<T>(root:string,operation:()=>T):T{
-  const lock=path.join(root,'.extension-install-lock'),owner=path.join(lock,'owner');
-  const acquire=()=>{try{fs.mkdirSync(lock,{mode:0o700});fs.writeFileSync(owner,String(process.pid),{mode:0o600,flag:'wx'});return true;}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;return false;}};
-  if(!acquire()){
-    try{
-      directory(lock);const value=privateRead(owner,32);if(!/^[1-9]\d{0,9}$/.test(value))throw new BridgeError('BRIDGE_STATE_INVALID');
-      try{process.kill(Number(value),0);throw new BridgeError('PROFILE_BUSY');}catch(error){if(error instanceof BridgeError)throw error;if((error as NodeJS.ErrnoException).code!=='ESRCH')throw new BridgeError('PROFILE_BUSY');}
-      fs.rmSync(lock,{recursive:true});if(!acquire())throw new BridgeError('PROFILE_BUSY');
-    }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
+// Crash-recoverable install lock (N9a-3 fix 1, lease on acquisition only).
+// The lock directory and its owner file appear together: the owner is written inside
+// a private temp directory that is then renamed onto the lock path, so no writer using
+// this helper can leave an ownerless lock. Older helpers (mkdir, then write owner) can;
+// their leftovers are recovered without ever reclaiming a live contender:
+// - an empty lock directory is replaced by the rename itself (a live old-style contender
+//   then fails its exclusive owner write and reports busy);
+// - an empty owner file is reclaimed only after it has stayed empty for the grace period;
+// - a numeric owner is reclaimed only when kill(pid, 0) reports ESRCH.
+// Reclaim and release move the lock aside first and verify its owner before removal, so
+// a lock that changed hands meanwhile is put back, never deleted.
+const installLockName='.extension-install-lock',installLockTemp=/^\.extension-install-lock\.[a-f0-9]{16}$/;
+export const installLockGraceMs=2000;
+type LockOwner={kind:'pid';value:string}|{kind:'empty'}|{kind:'missing'};
+function readLockOwner(dir:string):LockOwner{
+  directory(dir);
+  const file=path.join(dir,'owner');
+  const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!stat)return {kind:'missing'};
+  if(stat.isFile()&&!stat.isSymbolicLink()&&stat.size===0&&(stat.mode&0o777)===0o600)return {kind:'empty'};
+  const value=privateRead(file,32);
+  if(!/^[1-9]\d{0,9}$/.test(value))throw new BridgeError('BRIDGE_STATE_INVALID');
+  return {kind:'pid',value};
+}
+const sameOwner=(a:LockOwner,b:LockOwner)=>a.kind===b.kind&&(a.kind!=='pid'||a.value===(b as {value:string}).value);
+function lockAge(dir:string,owner:LockOwner):number{
+  const file=owner.kind==='missing'?dir:path.join(dir,'owner');
+  return Date.now()-fs.lstatSync(file).mtimeMs;
+}
+function ownerAlive(value:string):boolean{
+  try{process.kill(Number(value),0);return true;}catch(error){return (error as NodeJS.ErrnoException).code!=='ESRCH';}
+}
+function reclaimable(dir:string,owner:LockOwner):boolean{
+  if(owner.kind==='pid')return !ownerAlive(owner.value);
+  return lockAge(dir,owner)>=installLockGraceMs;
+}
+/** Move `from` aside and delete it only if its owner is still `expected`; otherwise restore it. */
+function removeVerified(root:string,from:string,expected:LockOwner):boolean{
+  const tomb=path.join(root,installLockName+'.'+randomBytes(8).toString('hex'));
+  try{fs.renameSync(from,tomb);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}
+  let current:LockOwner|undefined;
+  try{current=readLockOwner(tomb);}catch{current=undefined;}
+  if(current&&sameOwner(current,expected)){fs.rmSync(tomb,{recursive:true});return true;}
+  try{fs.renameSync(tomb,from);}catch{/* the path was taken again; leave the moved lock for inspection */}
+  return false;
+}
+function removeStaleLockTemps(root:string):void{
+  for(const name of fs.readdirSync(root)){
+    if(!installLockTemp.test(name))continue;
+    const dir=path.join(root,name);
+    try{const owner=readLockOwner(dir);if(reclaimable(dir,owner))removeVerified(root,dir,owner);}catch{/* a malformed temp stays; it never blocks acquisition */}
   }
-  try{return operation();}finally{fs.rmSync(lock,{recursive:true,force:true});}
+}
+export function withInstallLock<T>(root:string,operation:()=>T):T{
+  const lock=path.join(root,installLockName),mine:LockOwner={kind:'pid',value:String(process.pid)};
+  const acquire=()=>{
+    const temp=path.join(root,installLockName+'.'+randomBytes(8).toString('hex'));
+    fs.mkdirSync(temp,{mode:0o700});
+    try{
+      fs.chmodSync(temp,0o700);
+      fs.writeFileSync(path.join(temp,'owner'),mine.value,{mode:0o600,flag:'wx'});
+      try{fs.renameSync(temp,lock);return true;}
+      catch(error){const code=(error as NodeJS.ErrnoException).code;if(code==='EEXIST'||code==='ENOTEMPTY'||code==='ENOTDIR'||code==='EISDIR')return false;throw error;}
+    }finally{fs.rmSync(temp,{recursive:true,force:true});}
+  };
+  try{
+    removeStaleLockTemps(root);
+    if(!acquire()){
+      const owner=readLockOwner(lock);
+      if(!reclaimable(lock,owner))throw new BridgeError('PROFILE_BUSY');
+      if(!removeVerified(root,lock,owner)||!acquire())throw new BridgeError('PROFILE_BUSY');
+    }
+  }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
+  try{return operation();}finally{try{removeVerified(root,lock,mine);}catch{/* never mask the operation result */}}
 }
 function writeExtension(root: string, state: Connection, bundle: ReturnType<typeof bundleFiles>, extraFiles=new Map<string,string>()): boolean {
   recoverExtensionSwap(root,state.extensionDirectory);
