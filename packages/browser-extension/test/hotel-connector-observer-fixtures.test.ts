@@ -1,11 +1,11 @@
 import test from 'node:test';import {readFileSync} from 'node:fs';import {createHash} from 'node:crypto';import assert from 'node:assert/strict';import vm from 'node:vm';
 
 import {originalProviderCases} from './fixtures/hotel-provider-replay.js';
-import {serializeHotelPage} from './fixtures/hotel-page.js';
+import {bundledPrimitiveRecords,bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
 import {HotelPrimitives,primitiveCapabilities} from '../src/hotel/connector/primitives/executor.js';
 import {opaqueHandle} from '../src/hotel/connector/primitives/common.js';
 const b:any={};const callbacks=await originalProviderCases(new URL('./hotel-recovery-page.test.ts',import.meta.url),{names:['observerFixture','endpoint','key'],into:b});
-const sources=new Map();for(const[file,name]of[['document-page','hotelDocumentPrimitive'],['network-page','hotelNetworkObservation']])sources.set(name!,serializeHotelPage(new URL('../src/hotel/connector/primitives/'+file+'.ts',import.meta.url),name!));
+const sources=new Map();for(const[file,name]of[['document-page','hotelDocumentPrimitive'],['network-page','hotelNetworkObservation']])sources.set(name!,bundledPrimitiveRecords.find(r=>r.kind===(file==='document-page'?'document':'network'))!.text);
 async function fixture(body:any={},status=200,mutate?:(n:any)=>void){
  const n=b.observerFixture(body,status);n.context.fetch=n.original;mutate?.(n);const w=n.context;Object.assign(w,{TextEncoder});
  // Original observerFixture is a synthetic DOM model. Add only the missing
@@ -18,7 +18,7 @@ async function fixture(body:any={},status=200,mutate?:(n:any)=>void){
  const owner={clientId:'1'.repeat(32),operationId:'2'.repeat(32),epoch:'3'.repeat(32)},tab=opaqueHandle('tab'),controller=new AbortController();let latestKey='';const injected:any[]=[];
  const context:any={owner,provider:'hilton',deadline:Date.now()+60000,signal:controller.signal,bindHandle(){},capture(){},retainPrivateBytes(){},report429:async()=>{}};
  const api:any={tabs:{get:async()=>({id:5,url:w.location.href})},scripting:{executeScript:async(s:any)=>{const fn=impls.get(s.func.name)??vm.runInContext('('+s.func.toString()+')',w);if(s.func.name==='hotelNetworkObservation'){latestKey=s.args[0].key;injected.push(s.args[0].action)}const args=vm.runInContext('JSON',w).parse(JSON.stringify(s.args));const result=await fn(...args);return[{documentId:'one',result:structuredClone(result)}]}}};
- const primitive=new HotelPrimitives(api,{resolve:async()=>5},primitiveCapabilities),document=await primitive.documentForTab(tab,context);
+ const primitive=new HotelPrimitives(api,{resolve:async()=>5},primitiveCapabilities,bundledPrimitiveInjections),document=await primitive.documentForTab(tab,context);
  const execute=async(method:string,params:any)=>primitive.execute({protocol:1,owner,requestId:opaqueHandle('node').id,method,params,deadline:context.deadline}as any,context);
  const observe=async(durationMs=5000)=>execute('network.observe',{document,endpoint:'hilton.login-observer',durationMs});
  const atSiteContinuation=()=>{const result=impls.get('hotelNetworkObservation')({action:'read',key:latestKey,href:w.location.href,expiresAt:Date.now()+2000});return structuredClone(result)};
