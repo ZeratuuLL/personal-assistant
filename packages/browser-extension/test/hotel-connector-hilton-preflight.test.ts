@@ -24,6 +24,19 @@ test('R2 Hilton observed opaque login query stays private and grants no comparis
     }finally{f.close();}
 });
 
+test('R2 exact observed Hilton Miami location page supports the registered search account read only',async()=>{
+    const href='https://www.hilton.com/en/locations/usa/florida/miami/';
+    const f=primitiveFixture({provider:'hilton',href,html:''});
+    try {
+        const document=await f.pin();f.win.eval("window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'private-app'}");
+        f.win.document.cookie=cookie({guestId:'42',webGuestTokenType:'user',userRealm:'guest'});
+        f.win.fetch=async()=>new Response('{"data":{"guest":{"guestId":"42","hhonors":{"hhonorsNumber":"12345678"}}}}',{headers:{'content-type':'application/json'}});
+        const r=await f.execute('fetch.read',{document,endpoint:'hilton.guest',input:{language:'en'},salt});assert.ok(r.identities.every((v:any)=>v.shape==='valid'));assert.doesNotMatch(JSON.stringify(r),/12345678|private-app/);
+        assert.equal(routeAllowed('hilton.search',href),false);
+        for(const bad of [href+'?query=Miami',href+'#',href.replace('miami/','orlando/'),href.replace('florida/miami/','new-york/new-york/'),href.replace('www.hilton.com','foreign.example')])assert.equal(parseObservedUrl('hilton.search',bad),null);
+    }finally{f.close();}
+});
+
 test('R2 Hilton no-request metadata distinguishes bounded envelopes fixed cookies token categories and invalid guest IDs',async t=>{
     const f=primitiveFixture({provider:'hilton',href,html:form});t.after(f.close);const document=await f.pin();let raw:unknown='',requests=0;
     Object.defineProperty(f.win.document,'cookie',{get:()=>raw});f.win.fetch=async()=>{requests++;throw Error('No request authorized')};

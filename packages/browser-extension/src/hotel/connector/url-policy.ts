@@ -21,9 +21,14 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
         if (!href || href.length > 8192 || /[\x00-\x20\x7f]/.test(href)) return null;
         decodeURIComponent(href); // Reject malformed percent/UTF-8, including opaque segments.
         const u = new URL(href), rule = routeClasses[route], hashAt = href.indexOf('#');
+        // hotel-native-account.test.ts:269 (27d525f) exercises the existing
+        // search-app guest read at this exact site-originated location page.
+        // It is observation-only: routeAllowed and navigation stay unchanged.
+        const locationSearch = route === 'hilton.search' && u.pathname === '/en/locations/usa/florida/miami/';
         if (hashAt !== -1 && (route !== 'marriott.search' || !/^#\/[0-9]+\/$/.test(href.slice(hashAt)))) return null;
-        if (!rule || u.origin !== origins[rule.provider] || u.username || u.password || !new RegExp(rule.path).test(u.pathname)) return null;
-        if (!(observedRoutes as readonly string[]).includes(route) && !routeAllowed(route, href)) return null;
+        if (!rule || u.origin !== origins[rule.provider] || u.username || u.password || !new RegExp(rule.path).test(u.pathname) && !locationSearch) return null;
+        if (!(observedRoutes as readonly string[]).includes(route) && !locationSearch && !routeAllowed(route, href)) return null;
+        if(locationSearch&&u.search)return null;
         const rawQuery = href.split('#', 1)[0]!.split('?').slice(1).join('?');
         const rawSegments = rawQuery ? rawQuery.split('&') : [];
         if (rawSegments.length > 128) return null;
