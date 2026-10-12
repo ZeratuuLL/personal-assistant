@@ -7,6 +7,8 @@ import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
 import test, {mock} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import {install, privateRead, readDeviceConnection, type Connection} from '../src/install.js';
@@ -20,7 +22,7 @@ import {nativeConnectionCheck} from '../src/hotel/connector/release/native.js';
 import {activateHotelBrowser, hotelConnectionRoot, readHotelConnection, setupHotelBrowser, writeHotelBrowserSettings} from '../../hotel-harness/src/browser-connection.js';
 import {connectorSidecarName, readConnectorDiscovery} from '../../hotel-harness/src/connector/client-discovery.js';
 import {Sessions} from '../../hotel-harness/src/session.js';
-import {inventoryNames, legacyFixture, profile, sha256, snapshot, source, unprotect, type Snapshot} from './fixtures/legacy-install/tree.js';
+import {inventoryNames, legacyFixture, profile, sha256, snapshot, source, unprotect, writeBundle, type Snapshot} from './fixtures/legacy-install/tree.js';
 
 const testOptions = {timeout: 600000};
 const configName = 'connector-config.js';
@@ -382,8 +384,12 @@ test('mutations hold the real profile lock and the install lock; both are free b
     const installer = await ConnectorInstaller.begin(options(f, 'upgrade', lock, name => {
         if (!name.startsWith('write:') || probed) return;
         probed = true;
-        // A legacy install racing this step cannot take the install lock and changes nothing.
-        refused.push(assert.rejects(install(f.bridge, undefined, undefined, f.bundle), {code: 'PROFILE_BUSY'}));
+        // A legacy install in another process racing this step cannot take the install lock.
+        const raced = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+            `const m = await import(${JSON.stringify(fileURLToPath(new URL('../src/install.ts', import.meta.url)))});
+             try { await m.install(process.argv[1], undefined, undefined, process.argv[2]); process.stdout.write('installed'); } catch (error) { process.stdout.write(String(error.code)); }`,
+            f.bridge, f.bundle], {encoding: 'utf8', timeout: 60000});
+        refused.push(Promise.resolve(assert.equal(raced.stdout, 'PROFILE_BUSY', raced.stderr)));
     }), release);
     const between = async () => {
         assert.equal(fs.existsSync(path.join(f.bridge, '.extension-install-lock')), false);
@@ -626,4 +632,90 @@ test('rollback markers in any phase are not adopted by begin (N9a-7 defines the 
         for (const mode of ['upgrade', 'first-install'] as const) await assert.rejects(ConnectorInstaller.begin(options(f, mode, recordingLock().lock), release), {code: 'transition-active'}, phase + ' ' + mode);
         assert.deepEqual(snapshot(f.root), before);
     }
+});
+
+// ---- Review fix round 2 regressions (n9a-3-r/verdict-2.md) ----
+
+test('fix 2 / finding 3: filesystem-equivalent aliases of release or reserved names are refused before any write, in every phase', testOptions, async t => {
+    const release = artifact();
+    const aliases = ['Worker.js', 'WORKER.JS', 'Manifest.json', 'CONFIG.JS', 'Reload.HTML', 'Bridge-Wakeup.js'];
+    for (const crashAt of [undefined, 'marker:discovery-publishing', 'marker:discovery-published'] as const) {
+        const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
+        const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock, name => { if (name === crashAt) throw new Error('crash'); }), release);
+        await installer.writeRelease(release);
+        if (crashAt) await assert.rejects(installer.publishDiscovery(publish, transport));
+        const resumed = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        const before = snapshot(f.root), label = String(crashAt ?? 'release-written');
+        for (const name of aliases) await assert.rejects(resumed.publishDiscovery(publish, {files: () => new Map([[name, '// alias\n']])}), {code: 'invalid-input'}, label + ' ' + name);
+        // Two configuration names that alias each other, and Unicode names in either normalization form.
+        await assert.rejects(resumed.publishDiscovery(publish, {files: () => new Map([['transport.js', '//'], ['Transport.js', '//']])}), {code: 'invalid-input'}, label);
+        for (const name of ['caf\u00e9.js', 'cafe\u0301.js']) await assert.rejects(resumed.publishDiscovery(publish, {files: () => new Map([[name, '//']])}), {code: 'invalid-input'}, label + ' unicode');
+        assert.deepEqual(snapshot(f.root), before, label + ': nothing changed');
+        await drive(resumed, release, publish);
+        await assertFinal(f, connection, release, publish);
+    }
+    // Artifacts whose own names alias each other, or alias config.js, are refused.
+    const connection = readDeviceConnection(tree(t, await legacyTemplate()).bridge);
+    for (const extra of ['Worker.js', 'Config.js', 'MANIFEST.json']) {
+        const files = new Map(release.files); files.set(extra, '//');
+        assert.throws(() => releaseContents({...release, files}, connection), {code: 'invalid-input'}, extra);
+    }
+});
+
+test('fix 2: an already-protected retry verifies bytes, not only modes', testOptions, async t => {
+    const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
+    const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+    await installer.writeRelease(release); await installer.publishDiscovery(publication(release, await selectOrdinaryPorts(connection.port)), transport);
+    await installer.protect();
+    const worker = path.join(f.extension, 'worker.js'), approved = readProtected(worker);
+    fs.chmodSync(f.extension, 0o700); fs.chmodSync(worker, 0o600); fs.writeFileSync(worker, '// tampered\n'); fs.chmodSync(worker, 0o400); fs.chmodSync(f.extension, 0o500);
+    await assert.rejects(installer.protect(), {code: 'verification-failed'});
+    await assert.rejects(installer.complete(), {code: 'verification-failed'});
+    fs.chmodSync(f.extension, 0o700); fs.chmodSync(worker, 0o600); fs.writeFileSync(worker, approved); fs.chmodSync(worker, 0o400); fs.chmodSync(f.extension, 0o500);
+    await installer.protect(); await installer.complete();
+});
+
+test('fix 2 / finding 4: interrupted at first-install:connection-published, every shared reader and install() refuse the root; resume completes', testOptions, async t => {
+    const f = tree(t), release = artifact();
+    await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock, name => { if (name === 'first-install:connection-published') throw new Error('crash'); }), release));
+    assert.equal(readTransition(f.bridge)?.phase, 'identity-pending');
+    assert.ok(fs.existsSync(path.join(f.bridge, 'connection.json')));
+    const withoutLocks = (value: Snapshot) => Object.fromEntries(Object.entries(value).filter(([name]) => !name.startsWith('browser-profiles/.locks')));
+    const before = withoutLocks(snapshot(f.root));
+    assert.throws(() => readDeviceConnection(f.bridge), {code: 'BRIDGE_STATE_INVALID'});
+    const {readConnection} = await import('../src/install.js');
+    assert.throws(() => readConnection(f.bridge, 'delta', 'any'), {code: 'BRIDGE_STATE_INVALID'});
+    assert.throws(() => readHotelConnection(f.directory, source, profile));
+    await assert.rejects(readConnectorDiscovery(f.bridge), {code: 'update-required'});
+    const legacyBundle = writeBundle(path.join(f.root, 'legacy-bundle'), '0.3.16');
+    await assert.rejects(install(f.bridge, undefined, undefined, legacyBundle), {code: 'BRIDGE_STATE_INVALID'});
+    await assert.rejects(setupHotelBrowser(source, profile, {sessions: f.sessions, bundleDirectory: legacyBundle}), {code: 'HOTEL_BROWSER_STATE_INVALID'});
+    const withoutBundle = (value: Snapshot) => Object.fromEntries(Object.entries(value).filter(([name]) => !name.startsWith('legacy-bundle')));
+    const after = withoutBundle(withoutLocks(snapshot(f.root))), expected = withoutBundle(before);
+    assert.deepEqual(after, expected, 'nothing was installed into the partial root');
+    assert.deepEqual(fs.readdirSync(f.extension), []);
+    const resumed = await ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release);
+    assert.equal(resumed.phase, 'prepared');
+    // The deliberate entrypoint writes settings once the identity is prepared (N9a-4).
+    writeHotelBrowserSettings(f.directory, {version: 2, source, profile});
+    const connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
+    await drive(resumed, release, publish);
+    await assertFinal(f, connection, release, publish);
+    assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
+});
+
+test('fix 2: ambiguous legacy install-lock state stops the installer with install-lock-stale until deliberately recovered', testOptions, async t => {
+    const f = tree(t, await legacyTemplate()), release = artifact(), {lock} = recordingLock();
+    const installer = await ConnectorInstaller.begin(options(f, 'upgrade', lock), release);
+    const stale = path.join(f.bridge, '.extension-install-lock');
+    fs.mkdirSync(stale, {mode: 0o700}); fs.writeFileSync(path.join(stale, 'owner'), '', {mode: 0o600});
+    await assert.rejects(installer.writeRelease(release), {code: 'install-lock-stale'});
+    await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', lock), release), {code: 'install-lock-stale'});
+    assert.equal(fs.existsSync(stale), true);
+    await assert.rejects(ConnectorInstaller.recoverInstallLock({root: f.bridge, profileLock: lock}, 'yes' as never), {code: 'invalid-input'});
+    assert.equal(await ConnectorInstaller.recoverInstallLock({root: f.bridge, profileLock: lock}, 'remove-ambiguous-install-lock'), true);
+    assert.equal(fs.existsSync(stale), false);
+    assert.equal(await ConnectorInstaller.recoverInstallLock({root: f.bridge, profileLock: lock}, 'remove-ambiguous-install-lock'), false, 'nothing ambiguous remains');
+    await installer.writeRelease(release);
+    assert.equal(installer.phase, 'release-written');
 });

@@ -3,7 +3,7 @@ import {BridgeError} from '../../../errors.js';
 
 export const releaseErrorCodes = [
     'invalid-input', 'setup-required', 'installation-present', 'state-invalid', 'transition-invalid',
-    'transition-active', 'transition-phase', 'busy', 'verification-failed',
+    'transition-active', 'transition-phase', 'busy', 'verification-failed', 'install-lock-stale',
 ] as const;
 export type ReleaseErrorCode = typeof releaseErrorCodes[number];
 export class ReleaseError extends Error {
