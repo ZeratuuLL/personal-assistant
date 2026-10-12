@@ -269,6 +269,13 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 if (value !== undefined) values.push(value);
             }
             if (values.length !== 1 || jsonBytes(values[0]) > rule.source.maxBytes) throw new PrimitiveError('unauthorized-endpoint');
+            if (input.pair === 'ihg.search-context') {
+                // Reviewed search-page.ts:379–402 (de7e97e). This private pair
+                // accepts a bounded JSON object, never an arbitrary scalar or
+                // credential-bearing context; no contents cross the wire.
+                const value = values[0], text = JSON.stringify(value);
+                if (!value || typeof value !== 'object' || Array.isArray(value) || text.length > 16384 || /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(text)) throw new PrimitiveError('unauthorized-endpoint');
+            }
             return rule.sink.paths.map(sink => ({sink, value: sink.endsWith('rateCategoryTokens') ? values : values[0]}));
         });
     }

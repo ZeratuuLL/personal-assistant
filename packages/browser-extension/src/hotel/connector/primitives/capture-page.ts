@@ -387,6 +387,17 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             }
             if (query) {
                 const errors = own(value, 'errors'); fact('graphql.errors', truth(Array.isArray(errors) && errors.length > 0));
+                // Fixed envelope/HTTP-equivalent facts consumed by Hilton
+                // account-page:429 and search-page:487–504 (d30a7c4). Preserve
+                // malformed envelopes and first-error order, never raw messages.
+                fact('graphql.errors-shape',errors===undefined?'absent':errors===null?'null':Array.isArray(errors)?'array':typeof errors);
+                if (Array.isArray(errors) && errors.length > 24000) return fail('incomplete');
+                let status: number | 'none' = 'none';
+                if (Array.isArray(errors)) for (const error of errors) {
+                    const code = path(error,['extensions','code']);
+                    if ([401,403,429,'401','403','429'].includes(code)) { status = Number(code); break; }
+                }
+                fact('graphql.error-status',status);
                 const denied = Array.isArray(errors) && errors.slice(0, 64).some(e => ['UNAUTHENTICATED', 'FORBIDDEN', 'ACCESS_DENIED'].includes(path(e, ['extensions', 'code'])));
                 fact('graphql.denial', truth(denied));
             }
