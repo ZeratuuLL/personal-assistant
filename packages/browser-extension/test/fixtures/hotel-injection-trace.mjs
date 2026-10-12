@@ -187,8 +187,10 @@ const signature = r => {
 };
 const body = r => { const {file, test, seq, ...rest} = r; return rest; };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-/** Align two record lists: a weighted LCS where an identical record scores 2
- * and an equal-signature record 1; unequal signatures never pair. */
+/** Align two record lists: a weighted LCS with a lexicographic objective.
+ * An identical record scores n+m+1 and an equal-signature (modified) record 1,
+ * so one exact match outweighs any number of modifications; unequal
+ * signatures never pair. With no identical bodies, pairing is positional. */
 function align(base, head) {
     const pairs = [];
     let start = 0;
@@ -198,8 +200,8 @@ function align(base, head) {
     while (endB > start && endH > start && same(body(base[endB - 1]), body(head[endH - 1]))) tail.unshift([base[--endB], head[--endH]]);
     const B = base.slice(start, endB), H = head.slice(start, endH);
     const sa = B.map(signature), sb = H.map(signature), ba = B.map(r => JSON.stringify(body(r))), bb = H.map(r => JSON.stringify(body(r)));
-    const n = B.length, m = H.length, w = m + 1, table = new Int32Array((n + 1) * w);
-    const score = (i, j) => sa[i] !== sb[j] ? 0 : ba[i] === bb[j] ? 2 : 1;
+    const n = B.length, m = H.length, w = m + 1, table = new Float64Array((n + 1) * w), exact = n + m + 1;
+    const score = (i, j) => sa[i] !== sb[j] ? 0 : ba[i] === bb[j] ? exact : 1;
     for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
         const s = score(i, j);
         table[i * w + j] = Math.max(table[(i + 1) * w + j], table[i * w + j + 1], s ? table[(i + 1) * w + j + 1] + s : 0);
@@ -312,14 +314,38 @@ export function validateManifest(manifest) {
 }
 
 /** Every refusal that makes a pair of traces unusable as acceptance evidence. */
+const HEX64 = /^[0-9a-f]{64}$/;
+/** Strict header shape: anything missing or malformed is refused, never compared. */
+export function headerProblems(header, side) {
+    const problems = [], nonEmpty = v => typeof v === 'string' && v.trim() !== '';
+    if (!Array.isArray(header.files) || !header.files.every(nonEmpty)) problems.push(`${side} header files must be a list of non-empty strings`);
+    if (!Number.isInteger(header.testStatus)) problems.push(`${side} header testStatus must be an integer`);
+    const tools = header.toolchain;
+    if (!tools || typeof tools !== 'object' || Array.isArray(tools)) problems.push(`${side} header toolchain is missing`);
+    else {
+        const keys = ['node', ...TOOLCHAIN_PACKAGES, 'lockfileSha256'];
+        if (JSON.stringify(Object.keys(tools)) !== JSON.stringify(keys)) problems.push(`${side} header toolchain must have exactly ${keys.join(', ')}`);
+        for (const key of ['node', ...TOOLCHAIN_PACKAGES]) if (!nonEmpty(tools[key])) problems.push(`${side} header toolchain.${key} must be a non-empty string`);
+        if (typeof tools.lockfileSha256 !== 'string' || !HEX64.test(tools.lockfileSha256)) problems.push(`${side} header toolchain.lockfileSha256 must be 64 lowercase hex digits`);
+    }
+    const install = header.install;
+    if (!install || typeof install !== 'object' || Array.isArray(install) || JSON.stringify(Object.keys(install)) !== JSON.stringify(['method', 'lockfileSha256'])) problems.push(`${side} header install must be {method, lockfileSha256}`);
+    else {
+        if (install.method !== INSTALL_METHOD) problems.push(`${side} trace was not recorded from a clean ${INSTALL_METHOD} (install.method ${JSON.stringify(install.method)})`);
+        if (typeof install.lockfileSha256 !== 'string' || !HEX64.test(install.lockfileSha256)) problems.push(`${side} header install.lockfileSha256 must be 64 lowercase hex digits`);
+        else if (install.lockfileSha256 !== tools?.lockfileSha256) problems.push(`${side} trace was not recorded from a clean ${INSTALL_METHOD} of its lockfile (digests differ)`);
+    }
+    return problems;
+}
+
 export function evidenceProblems(base, head) {
-    const problems = [];
+    const problems = [...headerProblems(base.header, 'base'), ...headerProblems(head.header, 'head')];
+    if (problems.length) return problems;
     if (!same(base.header.files, head.header.files)) problems.push('base and head declare different suite files');
     if (!same(base.header.toolchain, head.header.toolchain)) problems.push(`toolchains differ: base ${JSON.stringify(base.header.toolchain)}, head ${JSON.stringify(head.header.toolchain)}`);
     for (const [side, trace] of [['base', base], ['head', head]]) {
         if (!Array.isArray(trace.header.files) || !trace.header.files.length) problems.push(`${side} trace declares no suite files`);
         if (![...trace.tests.values()].some(list => list.length)) problems.push(`${side} trace has no records`);
-        if (trace.header.install?.method !== INSTALL_METHOD || trace.header.install?.lockfileSha256 !== trace.header.toolchain?.lockfileSha256) problems.push(`${side} trace was not recorded from a clean ${INSTALL_METHOD} of its lockfile`);
         if (trace.header.testStatus !== 0) problems.push(`${side} trace was recorded from a run with test exit status ${trace.header.testStatus}; record it again`);
         const seen = new Set([...trace.tests.values()].flatMap(list => list.map(r => r.file)));
         for (const file of trace.header.files ?? []) if (!seen.has(file)) problems.push(`${side} trace has no records for declared suite ${file}`);

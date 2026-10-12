@@ -26,5 +26,6 @@ export declare function recordTrace(options: {tree: string; files?: string[]; sh
 export declare function parseTrace(text: string): {header: TraceHeader; tests: Map<string, TraceRecord[]>};
 export declare function differences(base: ReturnType<typeof parseTrace>, head: ReturnType<typeof parseTrace>): Difference[];
 export declare function validateManifest(manifest: unknown): string[];
+export declare function headerProblems(header: unknown, side: string): string[];
 export declare function evidenceProblems(base: ReturnType<typeof parseTrace>, head: ReturnType<typeof parseTrace>): string[];
 export declare function compareTraces(baseText: string, headText: string, manifest?: Manifest): Comparison;
