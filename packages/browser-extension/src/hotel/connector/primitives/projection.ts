@@ -16,6 +16,8 @@ export interface CapturedRead {
     /** Only the registered single IHG destinations→catalog continuation. */
     configuration?: {endpoint:string;key:string;brand:string;language:string;country:string;locale:string};
     configurationExpiresAt?: number;
+    /** Exact private values actually used by the fixed request recipe. */
+    privateRequestValues?: string[];
     facts: Observation['facts'];
     complete: boolean;
     limit: Observation['limit'];
@@ -129,6 +131,7 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
         identityValues.set(id, values);
     }
     const privateValues = [...identityValues.values()].flat().filter(v => typeof v === 'string' || typeof v === 'number').map(String);
+    privateValues.push(...capture.privateRequestValues??[]);
     for (const leaf of observed.leaves) if (!publicPathAllowed(policy.projection, leaf.path) && (typeof leaf.value === 'string' || typeof leaf.value === 'number')) privateValues.push(String(leaf.value));
     const observation: {-readonly [K in keyof Observation]: Observation[K]} = {result, salt, capturedAt: capture.capturedAt, structure: observed.structure.filter(v => structuralPathAllowed(policy.projection, v.path)),
         public: [], identities: [], facts: capture.facts.filter(f => policy.facts.includes(f.id)), complete: capture.complete && !observed.exhausted, limit: observed.exhausted ? 'nodes' : capture.limit};

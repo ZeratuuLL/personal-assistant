@@ -91,3 +91,19 @@ test('R2 IHG catalog snapshot enforces its source key length boundary before eit
         }finally{f.close();}
     }
 });
+
+test('R2 IHG request keys cannot be reflected through source or successor public text',async()=>{
+    for(const continuation of [false,true])for(const label of ['k9q7v2m4','Hotel k9q7v2m4 Miami','Miami']) {
+        const f=setup();try {
+            (f.win as any).APIGEE_APIKEY_VALUE='k9q7v2m4';const document=await f.pin();
+            f.win.fetch=async()=>json([{clarifiedLocation:label}]);
+            const source=await destination(f,document,continuation);assert.equal(source.complete,label==='Miami');assert.doesNotMatch(JSON.stringify(source),/k9q7v2m4/);
+            // A fresh valid source provides the successor provenance. A rejected
+            // reflected source never gains continuation authority.
+            f.win.fetch=async()=>json([{clarifiedLocation:'Miami'}]);const valid=await destination(f,document,continuation);
+            f.win.fetch=async()=>json({data:{getHotels:{hotelInfo:[{profile:{name:label}}]}}});
+            const next=continuation?await catalog(f,document,valid.result):await f.execute('fetch.read',{document,endpoint:'ihg.catalog',input,salt});
+            assert.equal(next.complete,label==='Miami');assert.doesNotMatch(JSON.stringify(next),/k9q7v2m4/);
+        }finally{f.close();}
+    }
+});

@@ -44,6 +44,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
     if (Date.now() >= request.deadline) return fail('timeout');
     const facts: CapturedRead['facts'] = [];
     let configuration:CapturedRead['configuration'];
+    const privateRequestValues:string[]=[];
     const fact = (id: string, value: any) => facts.push({id, value});
     const truth = (v: unknown) => v === true ? 'true' : v === false ? 'false' : v === undefined ? 'absent' : 'other';
     // Copy only own data, with bounded recursion and bytes, before yielding control.
@@ -341,6 +342,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 const endpoint = retained?.endpoint??own(window, 'APIGEE_ENDPOINT'), key = retained?.key??own(window, 'APIGEE_APIKEY_VALUE'), data = retained??path(window, ['IHG_Page', 'Data']);
                 if (endpoint !== 'https://apis.ihg.com/' || typeof key !== 'string' || !key.length || key.length > 512 || /[\x00-\x1f\x7f]/.test(key)) return fail('unauthorized-endpoint');
                 if((retained||request.fetch.continuation)&&key.length<8)return fail('unauthorized-endpoint');
+                privateRequestValues.push(key);
                 headers['x-ihg-api-key'] = key;
                 const brand = own(data, 'brand'), language = own(data, 'language'), country = own(data, 'country'), locale = own(data, 'locale');
                 verifyPrivateSources = () => !!retained || request.fetch?.continuation==='ihg.destinations-catalog' || own(window, 'APIGEE_ENDPOINT') === endpoint && own(window, 'APIGEE_APIKEY_VALUE') === key && path(window, ['IHG_Page', 'Data']) === data && own(data, 'brand') === brand && own(data, 'language') === language && own(data, 'country') === country && own(data, 'locale') === locale;
@@ -425,7 +427,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         if (Date.now() >= request.deadline) return fail('timeout');
         if (location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return fail('oversized');
         fact('document.same', 'true');
-        return {ok: true, capture: {value, href: location.href, before, after, ...(configuration?{configuration,configurationExpiresAt:request.deadline}:{}), facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
+        return {ok: true, capture: {value, href: location.href, before, after, ...(configuration?{configuration,configurationExpiresAt:request.deadline}:{}), ...(privateRequestValues.length?{privateRequestValues}:{}), facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
     } catch (error) {
         // Only our fixed sentinel messages are interpreted; never serialize errors.
         if (Date.now() >= request.deadline) return fail('timeout');
