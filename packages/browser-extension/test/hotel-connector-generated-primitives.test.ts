@@ -115,11 +115,13 @@ test('every generated function is self-contained text: no __name under tsx, and 
     } finally { dom.window.close(); }
 });
 
-/** Scope report C1b-1-4 (pending ruling): MAIN-world functions whose text differs
- * by a renamed local and that our code hands to page script, so the page could
- * read their source. capture: the gigya getAccountInfo callback (own -> own2);
- * network: the XMLHttpRequest.prototype.send wrapper (text -> text2). Pinned so
- * any new exposure fails; the strict checker default refuses all of them. */
+/** Accepted residuals, C1b-1-4 disposition option (A) (scope-reports/C1b-1-4.disposition.md):
+ * exactly two MAIN-world functions whose source differs by a renamed local and
+ * that our code hands to page script, so page script could read their source.
+ * capture: the Gigya getAccountInfo callback (own -> own2); network: the
+ * XMLHttpRequest.prototype.send wrapper (text -> text2). No data flows through
+ * the names. The inventory is asserted exactly, so any new exposure fails, and
+ * the strict checker default (no pins) still refuses both. */
 const pageExposedEscapes: Record<Kind, string[]> = {
     document: [],
     capture: ['text-changed function PropertyAssignment: callback: (raw) => { if (called) return; called = true; callback = "fulf'],
