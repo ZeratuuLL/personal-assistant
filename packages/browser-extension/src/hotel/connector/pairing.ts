@@ -7,6 +7,7 @@ import type {Provider} from './policy-schema.js';
 export type EndpointRole = 'connector' | 'signed-worker';
 export interface EndpointIdentity<R extends EndpointRole = EndpointRole> {
     role: R;
+    /** The exact stored `hotelInstallationIdV1` (64 lowercase hex, Ruling 6). */
     installationId: string;
     signingPublicKey: string;
     sealingPublicKey: string;

@@ -6,7 +6,8 @@ import type {EndpointIdentity, EndpointPin, EndpointRole, PairingOffer, PairingA
 import {ConnectorError, randomHex} from '../transport/wire.js';
 import {canonical, digest, generateIdentity, identitySchema, localSchema, pinSchema, sign, validIdentity, verify, type IdentityStore, type LocalIdentity} from './crypto.js';
 export interface InstallationAuthorization {mode: 'trusted-deliberate-installation'; installationId: string}
-const authorizationSchema = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.id});
+// Ruling 6: the exact stored hotelInstallationIdV1; 32-hex development records are incompatible.
+const authorizationSchema = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.installationId});
 const offerSchema = s.object({mode: s.literal('credential-free-pairing'), version: s.literal(1), bootstrapId: s.id, endpoint: identitySchema, challenge: s.digest, expiresAt: s.timestamp});
 export interface PairingSession {offer: PairingOffer; local: LocalIdentity; consumed: boolean}
 export async function beginPairing(store: IdentityStore, role: EndpointRole, authorization: InstallationAuthorization, bootstrapId: string): Promise<PairingSession> {

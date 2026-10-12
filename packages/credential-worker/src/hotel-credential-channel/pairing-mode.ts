@@ -3,7 +3,7 @@ import {beginPairing, finishPairing, pairingSignature, type PairingSession} from
 import {identitySchema} from '../../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
 import {fileIdentityStore, workerIdentityDirectory} from './store.js';
-const authorization = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.id});
+const authorization = s.object({mode: s.literal('trusted-deliberate-installation'), installationId: s.installationId});
 const offer = s.object({mode: s.literal('credential-free-pairing'), version: s.literal(1), bootstrapId: s.id, endpoint: identitySchema, challenge: s.digest, expiresAt: s.timestamp});
 const start = s.object({action: s.literal('begin'), authorization, bootstrapId: s.id});
 const peer = s.object({action: s.literal('sign'), offer});

@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {paired, identityStore, ticket} from './fixtures/hotel-channel.js';
-import {beginPairing, finishPairing} from '../../browser-extension/src/hotel/connector/credentials/bootstrap.js';
-import {canonical, ephemeral, loadPinned, seal, sign, signReceipt, unseal, unsigned, verify, type CredentialHello, type CredentialKeyOffer} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {beginPairing, finishPairing, pairingSignature} from '../../browser-extension/src/hotel/connector/credentials/bootstrap.js';
+import {canonical, digest, ephemeral, generateIdentity, hex, loadPinned, validIdentity, seal, sign, signReceipt, unseal, unsigned, verify, type CredentialHello, type CredentialKeyOffer} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {fileIdentityStore, publishDispatch, takeDispatch, receiptAccess, writeSubmissionReceipt} from '../src/hotel-credential-channel/store.js';
 import {ReceiptConsumer} from '../../hotel-harness/src/connector/receipts.js';
@@ -109,4 +109,70 @@ test('G3 changed pins and replayed bootstrap signatures require deliberate re-pa
     const fresh = await offers();
     await finishPairing(p.connector, fresh.c, fresh.w.offer, fresh.cs, fresh.ws, p.authorization, true);
     assert.deepEqual((await loadPinned(p.connector, 'connector')).pin.peer, p.w.local.identity);
+});
+
+/** A pre-Ruling-6 development record: structurally valid keys and keyId, but a 32-hex installationId. */
+async function developmentIdentity(role: 'connector' | 'signed-worker', installationId = randomHex()) {
+    const signing = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
+    const sealing = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
+    const identity = {role, installationId, signingPublicKey: hex(await crypto.subtle.exportKey('raw', signing.publicKey)), sealingPublicKey: hex(await crypto.subtle.exportKey('raw', sealing.publicKey))};
+    return {identity: {...identity, keyId: await digest(identity)}, signingPrivateKey: hex(await crypto.subtle.exportKey('pkcs8', signing.privateKey)), sealingPrivateKey: hex(await crypto.subtle.exportKey('pkcs8', sealing.privateKey))};
+}
+
+test('Ruling 6 a stored 0.3 64-hex installation value pairs, pins and seals unchanged; malformed IDs never generate identities', async () => {
+    const stored = randomHex(32), p = await paired(stored);
+    for (const store of [p.connector, p.worker]) assert.equal((await store.readIdentity() as {identity: {installationId: string}}).identity.installationId, stored);
+    assert.equal(p.c.local.identity.installationId, stored); assert.equal(p.w.local.identity.installationId, stored);
+    assert.deepEqual((await loadPinned(p.connector, 'connector')).pin.peer, p.w.local.identity);
+    const x = await exchange(), envelope = await seal(x.w.local, x.worker.pin!, x.offer, {username: 'u', password: 'p'});
+    assert.deepEqual(await unseal(x.c.local, x.connector.pin!, x.offer, x.pair.privateKey, envelope), {username: 'u', password: 'p'});
+    for (const bad of [stored.slice(0, 32), stored.toUpperCase(), stored + '0', stored.slice(1), ' ' + stored.slice(1), 7, null]) {
+        const empty = identityStore();
+        await assert.rejects(beginPairing(empty, 'connector', {mode: 'trusted-deliberate-installation', installationId: bad} as never, randomHex()), {code: 'unauthorized-action'});
+        await assert.rejects(generateIdentity('connector', bad as never), {code: 'invalid-input'});
+        assert.equal(empty.identity, undefined); assert.equal(empty.pin, undefined);
+    }
+});
+
+test('Ruling 6 changing the installation value invalidates keyId, both pairing signatures and the pin check', async () => {
+    const p = await paired(), other = randomHex(32);
+    const moved = {...p.c.local.identity, installationId: other};
+    assert.equal(await validIdentity(p.c.local.identity), true); assert.equal(await validIdentity(moved), false);
+    // A peer offer from another installation cannot be signed or accepted.
+    const foreign = await paired(other), session = await beginPairing(identityStore(), 'connector', p.authorization, foreign.w.offer.bootstrapId);
+    await assert.rejects(pairingSignature(session, foreign.w.offer), {code: 'access-denied'});
+    const c = await beginPairing(identityStore(), 'connector', p.authorization, randomHex()), w = await beginPairing(identityStore(), 'signed-worker', p.authorization, c.offer.bootstrapId);
+    const cs = await pairingSignature(c, w.offer), ws = await pairingSignature(w, c.offer);
+    const rewritten = {...w.offer, endpoint: {...w.offer.endpoint, installationId: other}};
+    await assert.rejects(finishPairing(identityStore(), c, rewritten, cs, ws, p.authorization), {code: 'access-denied'});
+    const pinStore = identityStore(); pinStore.identity = structuredClone(p.connector.identity); pinStore.pin = structuredClone(p.connector.pin);
+    pinStore.pin!.peer = {...pinStore.pin!.peer, installationId: other};
+    await assert.rejects(loadPinned(pinStore, 'connector'), {code: 'pin-mismatch'});
+});
+
+test('Ruling 6 existing 32-hex development identity/pin records fail closed and are never padded, rewritten or regenerated', async t => {
+    const authorization = {mode: 'trusted-deliberate-installation' as const, installationId: randomHex(32)};
+    for (const role of ['connector', 'signed-worker'] as const) {
+        const store = identityStore(), old = await developmentIdentity(role, authorization.installationId.slice(0, 32));
+        store.identity = structuredClone(old);
+        const before = canonical(store.identity);
+        await assert.rejects(beginPairing(store, role, authorization, randomHex()), {code: 'pin-mismatch'});
+        // Re-pair intent cannot replace an identity either: beginPairing refuses first.
+        await assert.rejects(beginPairing(store, role, {...authorization, installationId: old.identity.installationId} as never, randomHex()), {code: 'unauthorized-action'});
+        assert.equal(canonical(store.identity), before); assert.equal(store.pin, undefined);
+        // Missing records retain their existing error; both present but incompatible -> pin-mismatch.
+        await assert.rejects(loadPinned(store, role), {code: 'pairing-required'});
+        const peer = await developmentIdentity(role === 'connector' ? 'signed-worker' : 'connector', old.identity.installationId);
+        store.pin = {version: 1, local: old.identity, peer: peer.identity, pairingTranscriptDigest: randomHex(32)};
+        const pinBefore = canonical(store.pin);
+        await assert.rejects(loadPinned(store, role), {code: 'pin-mismatch'});
+        assert.equal(canonical(store.identity), before); assert.equal(canonical(store.pin), pinBefore);
+    }
+    // Worker file store: write-once identity.json is never replaced or treated as absent.
+    const dir = scratch(t), files = fileIdentityStore(dir), old = await developmentIdentity('signed-worker');
+    fs.writeFileSync(path.join(dir, 'identity.json'), JSON.stringify(old) + '\n', {mode: 0o600});
+    const bytes = fs.readFileSync(path.join(dir, 'identity.json'), 'utf8');
+    await assert.rejects(beginPairing(files, 'signed-worker', authorization, randomHex()), {code: 'pin-mismatch'});
+    await assert.rejects(loadPinned(files, 'signed-worker'), {code: 'pairing-required'});
+    assert.equal(fs.readFileSync(path.join(dir, 'identity.json'), 'utf8'), bytes); assert.deepEqual(fs.readdirSync(dir), ['identity.json']);
 });
