@@ -115,6 +115,16 @@ test('every generated function is self-contained text: no __name under tsx, and 
     } finally { dom.window.close(); }
 });
 
+/** Scope report C1b-1-4 (pending ruling): MAIN-world functions whose text differs
+ * by a renamed local and that our code hands to page script, so the page could
+ * read their source. capture: the gigya getAccountInfo callback (own -> own2);
+ * network: the XMLHttpRequest.prototype.send wrapper (text -> text2). Pinned so
+ * any new exposure fails; the strict checker default refuses all of them. */
+const pageExposedEscapes: Record<Kind, string[]> = {
+    document: [],
+    capture: ['text-changed function PropertyAssignment: callback: (raw) => { if (called) return; called = true; callback = "fulf'],
+    network: ['tainted binding BinaryExpression: XMLHttpRequest.prototype.send = wrappedSend'],
+};
 const helperPattern = /\b__(?:name|defProp|export|toESM|require|commonJS|esm|copyProps|getOwnPropNames|publicField|async|spreadValues|objRest)\b|\brequire\(|\bmodule\.exports\b|\bexports\./;
 const entries = (records: BundledInjection[], kind: Kind) => records.filter(r => r.kind === kind);
 const probes = ['pin', 'href', 'same'] as const;
@@ -192,8 +202,10 @@ test('bundled entries pass the Ruling 4 equivalence and serialization checks on 
     try {
         for (const kind of kinds) {
             const text = texts[kind], reference = generated.hotelPrimitiveInjections[kind].hilton.toString();
-            const equivalence = compareFunctionText(reference, text);
+            const equivalence = compareFunctionText(reference, text, {escapes: pageExposedEscapes[kind]});
             assert.equal(equivalence.ok, true, `${kind}: ${equivalence.reason}`);
+            assert.deepEqual(equivalence.escapes, pageExposedEscapes[kind], `${kind}: exact escape inventory`);
+            assert.equal(compareFunctionText(reference, text).ok, pageExposedEscapes[kind].length === 0, `${kind}: strict default refuses any escape`);
             assert.ok(!equivalence.renames.some(r => allowedFree[kind].some(name => r.startsWith(name + '->'))), `${kind}: free identifiers are never renamed`);
             assert.deepEqual(analysis[kind]!.free, allowedFree[kind], `${kind}: approved free identifiers only`);
             assert.deepEqual(analysis[kind]!.globals.filter(name => !baselines[kind].includes(name)), [], `${kind}: no added global reference`);
@@ -272,7 +284,9 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     rejects('function f(o) { var a = 1; with (o) { return a; } }', 'function f(o) { var b = 1; with (o) { return b; } }', /with statement/);
     rejects('function f() { var a = 1; return eval("a"); }', 'function f() { var b = 1; return eval("a"); }', /eval reference/);
     // Review 2 (7406c3f) reproducers.
-    rejects('function f(a = () => a) { function b() { return 2; } return a() === a; }', 'function f(a = () => a) { function a() { return 2; } return a() === a; }', /non-injective name renaming/);
+    rejects('function f(a = () => a) { function b() { return 2; } return a() === a; }', 'function f(a = () => a) { function a() { return 2; } return a() === a; }', /non-injective name renaming|parameter redeclared in the body/);
+    // Same reproducer with the reference itself redeclaring: refused by the environment guard alone.
+    rejects('function f(a = () => a) { function a() { return 2; } return a() === a; }', 'function f(b = () => b) { function b() { return 2; } return b() === b; }', /parameter redeclared in the body/);
     rejects('function f() { const a = 1; return (eval)("typeof a"); }', 'function f() { const b = 1; return (eval)("typeof a"); }', /eval reference/);
     rejects('function f() { const a = 1; return (((eval)))("typeof a"); }', 'function f() { const b = 1; return (((eval)))("typeof a"); }', /eval reference/);
     rejects('function f() { const a = 1; return (0, eval)("typeof a"); }', 'function f() { const b = 1; return (0, eval)("typeof a"); }', /eval reference/);
@@ -284,6 +298,44 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     rejects('function f() { const e = 1; try { throw 2; } catch (c) { return e; } }', 'function f() { const e = 1; try { throw 2; } catch (e) { return e; } }', /non-injective name renaming/);
     rejects('function f() { const fs = []; for (let i = 0; i < 2; i++) { const j = i * 10; fs.push(() => i + j); } return fs; }', 'function f() { const fs = []; for (let i = 0; i < 2; i++) { const i2 = i * 10; fs.push(() => i + i); } return fs; }', /non-injective|inconsistent/);
     rejects('function f(a) { return function (b) { return a + b; }; }', 'function f(a) { return function (a) { return a + a; }; }', /non-injective name renaming/);
+    // C1b-1-3 disposition: renaming must not be observable through function/class names, source text or engine/stack text.
+    const named = (body: string, own = 'own') => `function f(x) { const ${own} = () => 1; ${body.replaceAll('OWN', own)} }`;
+    rejects(named('return OWN.name;'), named('return OWN.name;', 'own2'), /name observability/);
+    rejects(named('return OWN["name"];'), named('return OWN["name"];', 'own2'), /name observability/);
+    rejects(named('return String(OWN);'), named('return String(OWN);', 'own2'), /name observability/);
+    rejects(named('return `${OWN}`;'), named('return `${OWN}`;', 'own2'), /name observability/);
+    rejects(named('return OWN + "";'), named('return OWN + "";', 'own2'), /name observability/);
+    rejects(named('return OWN.toString();'), named('return OWN.toString();', 'own2'), /name observability/);
+    rejects(named('return OWN;'), named('return OWN;', 'own2'), /name observability/);
+    rejects(named('return [OWN];'), named('return [OWN];', 'own2'), /name observability/);
+    rejects(named('const g = (h) => h.name; return g(OWN);'), named('const g = (h) => h.name; return g(OWN);', 'own2'), /name observability/);
+    rejects(named('const o = { m: (h) => h.name }; return o.m(OWN);'), named('const o = { m: (h) => h.name }; return o.m(OWN);', 'own2'), /name observability/);
+    rejects(named('const g = OWN; return g.name;'), named('const g = OWN; return g.name;', 'own2'), /renamed\/text-changed function g/);
+    rejects('function f() { function g() {} return g.name; }', 'function f() { function g2() {} return g2.name; }', /name observability/);
+    rejects('function f() { class A {} return A.name; }', 'function f() { class A2 {} return A2.name; }', /name observability/);
+    rejects('function f() { const h = function g() { return 1; }; return h.name; }', 'function f() { const h = function g2() { return 1; }; return h.name; }', /name observability/);
+    rejects('function f() { let own; own = () => 1; return own.name; }', 'function f() { let own2; own2 = () => 1; return own2.name; }', /name observability/);
+    rejects('function f({ own = () => 1 }) { return own.name; }', 'function f({ own: own2 = () => 1 }) { return own2.name; }', /name observability/);
+    rejects(named('try { OWN(); null.x; } catch (e) { return e.stack; }'), named('try { OWN(); null.x; } catch (e) { return e.stack; }', 'own2'), /stack introspection/);
+    rejects(named('return arguments.callee.name;'), named('return arguments.callee.name;', 'own2'), /callee introspection/);
+    rejects(named('return Error.captureStackTrace;'), named('return Error.captureStackTrace;', 'own2'), /stack introspection/);
+    rejects(named('try { OWN(); } catch (e) { return String(e); }'), named('try { OWN(); } catch (e) { return String(e); }', 'own2'), /caught error e may expose engine text/);
+    rejects(named('try { OWN(); } catch (e) { return e.message; }'), named('try { OWN(); } catch (e) { return e.message; }', 'own2'), /caught error/);
+    rejects(named('try { OWN(); } catch (e) { return x || e; }'), named('try { OWN(); } catch (e) { return x || e; }', 'own2'), /caught error/);
+    rejects(named('return Promise.resolve().then(OWN).catch((e) => `${e}`);'), named('return Promise.resolve().then(OWN).catch((e) => `${e}`);', 'own2'), /caught error/);
+    // Escapes out of the text's own analysis are refused unless pinned.
+    rejects(named('window.fetch = OWN;'), named('window.fetch = OWN;', 'own2'), /unpinned escape tainted binding/);
+    rejects(named('XMLHttpRequest.prototype.send = function () { return OWN(); };'), named('XMLHttpRequest.prototype.send = function () { return OWN(); };', 'own2'), /unpinned escape text-changed function/);
+    rejects(named('return gigya.accounts.getAccountInfo({ callback: () => OWN() });'), named('return gigya.accounts.getAccountInfo({ callback: () => OWN() });', 'own2'), /unpinned escape text-changed function/);
+    rejects(named('const o = { k: OWN }; return Object.keys(o).length + o.k.name;'), named('const o = { k: OWN }; return Object.keys(o).length + o.k.name;', 'own2'), /unpinned escape/);
+    const pinned = compareFunctionText(named('window.fetch = OWN;'), named('window.fetch = OWN;', 'own2'), {escapes: ['tainted binding BinaryExpression: window.fetch = own']});
+    assert.equal(pinned.ok, true, pinned.reason); assert.deepEqual(pinned.escapes, ['tainted binding BinaryExpression: window.fetch = own']);
+    accepts(named('const values = { k: OWN }; values.j = () => OWN(); return values.k() + values[x]();'), named('const values = { k: OWN }; values.j = () => OWN(); return values.k() + values[x]();', 'own2'), ['own->own2']);
+    // Accepted controls: called only, passed to a platform method, errors compared or allowlisted.
+    accepts(named('return OWN() + [1].map(OWN).length;'), named('return OWN() + [1].map(OWN).length;', 'own2'), ['own->own2']);
+    accepts(named('try { OWN(); } catch (e) { if (e === "x" || (e instanceof Error && e.message === "oversized")) return 1; throw e; }'), named('try { OWN(); } catch (e) { if (e === "x" || (e instanceof Error && e.message === "oversized")) return 1; throw e; }', 'own2'), ['own->own2']);
+    accepts(named('try { OWN(); } catch (e) { return typeof e === "string" && ["a", "b"].includes(e) ? e : "internal"; }'), named('try { OWN(); } catch (e) { return typeof e === "string" && ["a", "b"].includes(e) ? e : "internal"; }', 'own2'), ['own->own2']);
+    rejects('function f(a = () => a) { var a = 1; return a; }', 'function f(b = () => b) { var b = 1; return b; }', /parameter redeclared in the body/);
     // Simultaneous injective renaming (esbuild chains such as text->text2, text2->text22) stays accepted; strict freshness refuses it.
     accepts('function f() { const text = 1, text2 = 2; return text - text2; }', 'function f() { const text2 = 1, text22 = 2; return text2 - text22; }', ['text->text2', 'text2->text22']);
     accepts('function f(a, b) { return a - b; }', 'function f(b, a) { return b - a; }', ['a->b', 'b->a']);
