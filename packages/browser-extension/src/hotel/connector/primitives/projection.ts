@@ -64,6 +64,12 @@ function registeredLeaves(value: unknown, paths: readonly string[], graph: ReadD
             const visit = (v: unknown, index: number, path: DataPath, responsePath: DataPath, fieldIndex: number): void => {
                 if (exhausted || !put(v, path, responsePath)) return;
                 if (index === parts.length) { leaves.push({path, responsePath, value: v}); return; }
+                // de7e97e, ihg-public-contract-page list-cap fixtures: an empty
+                // offer is one observed object, not dozens of invented absent
+                // descendants. Its first missing ancestor proves that branch's
+                // absence; retain it without spending the frozen node budget on
+                // unreachable paths. Null/malformed ancestors retain their kind.
+                if (v === undefined || v === null || typeof v !== 'object') return;
                 const part = parts[index]!;
                 if (part === '*') {
                     if (!Array.isArray(v)) return;
