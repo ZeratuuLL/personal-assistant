@@ -163,6 +163,16 @@ test('R1 destination observations read once after click and never mistake invali
 });
 
 test('R1 native room observation carries stay guards across a click and reads the original card after its rate button disappears',async t=>{
+    // The click observation must not depend on JSDOM wall-clock speed. Date and setTimeout are mocked and time advances only
+    // when the executor schedules its 250ms observation pause, by exactly that pause. The waitMs/command deadlines still
+    // apply in logical time; every assertion stays.
+    t.mock.timers.enable({apis:['Date','setTimeout'],now:Date.now()});
+    const schedule=setTimeout;
+    t.mock.method(globalThis,'setTimeout',(callback:(...args:any[])=>void,ms?:number,...args:any[])=>{
+        const timer=schedule(callback,ms,...args);
+        if(ms===250)queueMicrotask(()=>t.mock.timers.tick(250));
+        return timer;
+    });
     const room=fixtureDeclarations(new URL('./marriott-room-rates.test.ts',import.meta.url),['href','query','hotel','card','header','rooms']);
     const context={kind:'marriott-stay' as const,hotel:room.hotel,...room.query};
     const f=primitiveFixture({href:room.href,html:'<main>'+room.header()+room.rooms()+'</main>'});t.after(f.close);const document=await f.pin();
