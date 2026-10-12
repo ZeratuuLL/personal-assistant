@@ -347,9 +347,40 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const publicInput = (el: Element) => el.tagName === 'INPUT' && (el.getAttribute('type') ?? 'text').toLowerCase() === 'text' && safe(el);
         const destinations = all('input').filter(n => publicInput(n) && (n.getAttribute('name') === 'input-text-Destination' || /^(?:Destination|Destination:|Where to\?)$/i.test(label(n) ?? '') && /destination/i.test(metadata(n))) && enabled(n) && !n.hasAttribute('readonly'));
         const destination = destinations.length === 1 ? destinations[0]! : null;
+        // Native results-page.ts:99–104,269–304 at 8a662f7: correlation
+        // classifies the exact untouched echo before touching its native value.
+        // Ruling 1's flexible destination action input remains independent.
+        const resultsEcho=()=>{
+            if(new URL(request.href).pathname!=='/search/findHotels.mi')return destination;
+            const landmarks=all('input').filter(el=>el.id==='search-destination'||el.getAttribute('name')==='input-text-Destination');
+            // Retain the already-registered bounded search-form echo class.
+            if(!landmarks.length)return destination&&associatedForm(destination)?destination:null;
+            if(landmarks.length!==1)return null;
+            const el=landmarks[0]!;
+            if(!publicInput(el)||!(el.id==='search-destination'&&el.getAttribute('name')==='destinationAddress.destination'||el.getAttribute('name')==='input-text-Destination'&&el.getAttribute('role')==='textbox'&&el.getAttribute('autocomplete')==='off'&&/^destination-search-:[A-Za-z0-9]+:-input$/.test(el.id)))return null;
+            let name:string|null=null;
+            for(const attr of ['aria-label','placeholder','title']){const raw=el.getAttribute(attr);if(raw!==null&&raw.trim()!==''){name=clean(raw,160)?raw.trim():null;return name==='Destination'?el:null;}}
+            const labels=[...((el as HTMLInputElement).labels??[])];
+            if(labels.length<1||labels.length>4)return null;
+            const names=labels.map(n=>text(n)).filter(v=>v!==null);
+            return names.length===1&&names[0]==='Destination'?el:null;
+        };
+        const destinationEcho=resultsEcho();
+        // destination-page.ts r9 native button recipe: only this exact action
+        // admits bounded blank metadata fallback and implicit type outside forms.
+        const findHotelsLabel=(el:Element)=>{
+            if(el.tagName!=='BUTTON'||!safe(el))return null;
+            for(const attr of ['aria-label','placeholder','title']){
+                const raw=el.getAttribute(attr);if(raw===null)continue;
+                if(!raw.trim()){if(!clean(raw,128))return null;continue;}
+                return clean(raw,160)?norm(raw):null;
+            }
+            const value=text(el);return value!==null&&clean(value,160)?norm(value):null;
+        };
+
         const controlId = (el: Element): 'marriott.destination' | 'marriott.dates' | 'marriott.guests' | null => {
             if (request.origin !== 'https://www.marriott.com' || !safe(el)) return null;
-            if (el === destination) return 'marriott.destination';
+            if (el === destinationEcho) return 'marriott.destination';
             // Classify the exact control shape before any native value read.
             // A generic public-looking input is not an echo source.
             const inputShape = publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox';
@@ -374,7 +405,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const noSensitive = (root: Element) => elements.filter(n => contains(root, n)).every(n => !sensitive(n) && !privateRegion(n));
         const headers = all('header,[role="banner"],.search-header,[data-testid="search-header"]').filter(n => dates.some(d => contains(n, d)) && guests.some(g => contains(n, g)) && noSensitive(n));
         const searchForm = destination && associatedForm(destination);
-        const nativeRoot = destination?.getAttribute('name') === 'input-text-Destination' ? ancestors(destination).slice(1, 17).find(n => noSensitive(n) && elements.filter(el => contains(n,el) && el.matches('button') && label(el) === 'Find Hotels').length === 1) ?? destination.parentElement : null;
+        const nativeRoot = destination?.getAttribute('name') === 'input-text-Destination' ? ancestors(destination).slice(1, 17).find(n => noSensitive(n) && elements.filter(el => contains(n,el) && el.matches('button') && findHotelsLabel(el) === 'Find Hotels').length === 1) ?? destination.parentElement : null;
         const searchRoot = searchForm && formSafe(destination!) && noSensitive(searchForm) ? searchForm : headers.length === 1 ? headers[0]! : nativeRoot && noSensitive(nativeRoot) ? nativeRoot : null;
         const url = new URL(request.href);
         // Date spellings from the native query/header fixtures. Compare the
@@ -411,7 +442,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 const unpadded = (text:string) => text.replace(/(, [A-Z][a-z]{2} )0([1-9])(?=\D|$)/g,'$1$2');
                 return unpadded(v) === 'Stay Dates (' + (departure.getTime()-arrival.getTime())/86400000 + ' NIGHTS)' + display(arrival) + display(departure) || v === from + ' to ' + to || n.tagName === 'INPUT' && arrival.getUTCFullYear() === departure.getUTCFullYear() && v === range;
             })) && guests.some(n => echoId(n) === 'marriott.guests' && /^1\s+Room,\s+[1-3]\s+(?:Adults?|Guests?)$/i.test(echoValue(n)) && new RegExp('(?:^|\\D)' + adults + '\\s+(?:adult|guest)', 'i').test(echoValue(n))) &&
-                (!query.has('destinationAddress.destination') || !!destination && !state.written.has(destination) && !state.echoWrites.has('marriott.destination') && (()=>{const raw=nativeValue(destination),expected=query.get('destinationAddress.destination')!;return clean(raw,160)&&clean(expected,160)&&place(raw)===place(expected)})());
+                (!query.has('destinationAddress.destination') || !!destinationEcho && !state.written.has(destinationEcho) && !state.echoWrites.has('marriott.destination') && (()=>{const raw=nativeValue(destinationEcho),expected=query.get('destinationAddress.destination')!;return clean(raw,160)&&clean(expected,160)&&place(raw)===place(expected)})());
         })();
         const sensitiveCatalogControl=(el:Element)=>{
             if(!['INPUT','SELECT','TEXTAREA','BUTTON'].includes(el.tagName))return false;
@@ -455,14 +486,14 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const pagination = all('.shop-pagination').filter(safe);
         const activePages = all('.shop-pagination-item.active.t-label-s').filter(n => pagination.some(root => contains(root, n)));
         const nextPages = all('[aria-label="NextPage"]').filter(n => pagination.some(root => contains(root, n)) && enabled(n));
-        const findButtons = all('button').filter(n => safe(n) && label(n) === 'Find Hotels');
+        const findButtons = all('button').filter(n => findHotelsLabel(n) === 'Find Hotels');
         const declarations = destination ? [destination.getAttribute('aria-controls'),destination.getAttribute('aria-owns')].filter((v):v is string=>v!==null) : [];
         const declaredIds = declarations.flatMap(v=>v.trim().split(/\s+/));
         const invalidCatalog = declarations.some(v=>v.length>1031 || new Set(v.trim().split(/\s+/)).size!==v.trim().split(/\s+/).length) || declaredIds.length > 8 || declaredIds.some(v=>!v || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(v)) || declaredIds.some(id=>elements.filter(n=>n.id===id).length>1 || elements.some(n=>n.id===id && (n.getAttribute('role')!=='listbox' || ancestors(n).some(a=>sensitive(a)||privateRegion(a)) || !formSafe(n))));
         const listboxes = invalidCatalog ? [] : all('[role="listbox"]').filter(n=>declarations.length ? declaredIds.includes(n.id) : !!searchRoot && contains(searchRoot,n));
         const searchTarget = (el: Element) => {
             const form = associatedForm(el);
-            if (!form) return !!nativeRoot && contains(nativeRoot,el) && el.tagName === 'BUTTON' && el.getAttribute('type') === 'button' && !el.hasAttribute('formaction') && !el.hasAttribute('formtarget');
+            if (!form) return !!nativeRoot && contains(nativeRoot,el) && el.tagName === 'BUTTON' && (el.getAttribute('type')===null||el.getAttribute('type')==='button') && !el.hasAttribute('formaction') && !el.hasAttribute('formtarget');
             if (el.getAttribute('formtarget') && el.getAttribute('formtarget') !== '_self' || form.target && form.target !== '_self') return false;
             const target = new URL(el.getAttribute('formaction') ?? form.getAttribute('action') ?? request.href, document.baseURI);
             return target.origin === request.origin && target.pathname === '/search/findHotels.mi' && !target.username && !target.password && !target.hash;
