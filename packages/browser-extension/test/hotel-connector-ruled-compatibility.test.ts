@@ -33,7 +33,7 @@ test('R2 Hilton malformed pricing scalars retain structural distinctions without
 });
 
 test('R2 generic control identification never reads unregistered input values', async t => {
-    const f=primitiveFixture({html:'<main><input name="other"><input type="password"><input readonly role="textbox" aria-label="Other"><button>Unrelated</button></main>'});t.after(f.close);const document=await f.pin();
+    const f=primitiveFixture({html:'<main><input name="other"><input class="room-guest-header" name="other"><input class="rooms_and_guests_section" name="other"><input type="password"><input readonly role="textbox" aria-label="Other"><button>Unrelated</button></main>'});t.after(f.close);const document=await f.pin();
     let reads=0;const descriptor=Object.getOwnPropertyDescriptor(f.win.HTMLInputElement.prototype,'value')!;
     Object.defineProperty(f.win.HTMLInputElement.prototype,'value',{...descriptor,get(){reads++;throw Error('private input must not be read')}});
     const result=await f.execute('document.extract',{document,authority:'marriott.query-echo',selectors:['input','button'],fields:['echo']});

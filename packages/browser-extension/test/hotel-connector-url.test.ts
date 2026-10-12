@@ -80,7 +80,7 @@ test('4a equivalence recipes preserve ordered opaque multivalues and accept only
     const reversed = original.split('?')[0] + '?' + original.split('?')[1]!.split('&').filter(v => !v.startsWith('opaque=')).reverse().concat(['opaque=a', 'opaque=b']).join('&');
     assert.equal(equivalentObservedUrls(original, reversed + '&deviceType=desktop-web&view=list#/0/', 'marriott.search'), true);
     assert.equal(equivalentObservedUrls(original, original.replace('hello+there', 'hello%20there'), 'marriott.search'), true);
-    for (const bad of [original.replace('opaque=a&opaque=b', 'opaque=b&opaque=a'), original.replace('private-canary', 'changed'), original + '&other=a', original + original.replace('numAdultsPerRoom=2', 'numAdultsPerRoom=1')]) assert.equal(equivalentObservedUrls(original, bad, 'marriott.search'), false);
+    for (const bad of [original.replace('opaque=a&opaque=b', 'opaque=b&opaque=a'), original.replace('private-canary', 'changed'), original + '&other=a', original.replace('numAdultsPerRoom=2', 'numAdultsPerRoom=1')]) assert.equal(equivalentObservedUrls(original, bad, 'marriott.search'), false);
     const ihg = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&x=a&x=b';
     assert.equal(equivalentObservedUrls(ihg, ihg + '&setPMCookies=true', 'ihg.search'), true);
     assert.equal(equivalentObservedUrls(ihg + '&setPMCookies=true', ihg, 'ihg.search'), false);

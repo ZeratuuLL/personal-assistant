@@ -147,7 +147,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             // Classify the exact control shape before any native value read.
             // A generic public-looking input is not an echo source.
             const inputShape = publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox';
-            const guestShape = /(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) || el.matches('button#guests');
+            const guestShape = el.tagName === 'BUTTON' && (/(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) || el.id === 'guests');
             if (!inputShape && el.tagName !== 'BUTTON' && !guestShape) return null;
             const name = label(el) ?? (el.getAttribute('name') === 'input-text-Dates' ? 'Dates' : el.getAttribute('name') === 'input-text-Rooms & Guests' ? 'Rooms & Guests' : null);
             const dateShape = inputShape && name === 'Dates' || el.tagName === 'BUTTON' && /^(?:Stay Dates|Check-in|Check-out|CHECK IN|CHECK OUT)(?=$|[A-Z\s,(])/.test(name ?? '');
