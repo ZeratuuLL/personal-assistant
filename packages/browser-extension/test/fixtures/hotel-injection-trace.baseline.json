@@ -1,26 +1,10 @@
 {
-  "description": "C1b-T differential trace baseline (C1b-D map 6.3). The trace itself is not committed: it is ~104 MB and holds raw page arguments and capture results (synthetic fixture values, including deliberately private-marked ones) that should not be duplicated into Git. Regenerate it from the pinned revision instead; its production sources are byte-identical to 53b18fc (git diff 53b18fc..rev touches only the test files listed below).",
-  "rev": "2c9589b",
-  "productionEquals": "53b18fc",
-  "testOnlyFiles": [
-    "packages/browser-extension/test/fixtures/hotel-primitives.ts",
-    "packages/browser-extension/test/fixtures/hotel-injection-trace.ts",
-    "packages/browser-extension/test/fixtures/hotel-injection-trace.mjs",
-    "packages/browser-extension/test/fixtures/hotel-injection-trace.d.mts",
-    "packages/browser-extension/test/fixtures/hotel-injection-trace-scenario.ts",
-    "packages/browser-extension/test/fixtures/hotel-d1-delta-manifest.json",
-    "packages/browser-extension/test/hotel-injection-trace.test.ts"
-  ],
-  "record": "node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs record --rev 2c9589b --concurrency 4 --out <base.jsonl>",
-  "compare": "node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs record --rev <split-head> --concurrency 4 --out <head.jsonl> && node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs compare <base.jsonl> <head.jsonl> --manifest packages/browser-extension/test/fixtures/hotel-d1-delta-manifest.json",
-  "recorded": {
-    "sha256": "faa9fa786ffb3bc7f8135d80135cfa3888784ccf6b0db28a46aebb0e3ecb09d7",
-    "bytes": 104150036,
-    "records": 39606,
-    "injections": 7050,
-    "testStatus": 0,
-    "files": 38,
-    "runs": "two independent records at --concurrency 4 were byte-identical",
-    "environment": {"node": "v23.10.0", "esbuild": "0.28.2", "jsdom": "26.1.0", "tsx": "4.23.13", "platform": "darwin"}
-  }
+  "description": "C1b-T differential trace baseline (C1b-D map 6.3). NOT YET PINNED. Disposition C1b-T-1 (option a): the baseline is recorded and pinned at the integration head that contains both C1b-T and T-clock (which moves the wall-clock-driven IHG configRun and G8 stable-wait tests onto logical clocks). The earlier pin of 2c9589b (format v1, sha256 faa9fa78...) is superseded: format v2 adds toolchain pinning and exact poll counts. The trace itself is not committed (about 104 MB of raw synthetic page arguments and capture values).",
+  "rev": null,
+  "procedure": {
+    "record": "node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs record --rev <pinned integration head> --concurrency 4 --out <base.jsonl>  (twice, root-gate.lock absent; both must be byte-identical)",
+    "compare": "node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs record --rev <split-head> --concurrency 4 --out <head.jsonl> && node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs compare <base.jsonl> <head.jsonl> --manifest packages/browser-extension/test/fixtures/hotel-d1-delta-manifest.json",
+    "comparability": "the split head's harness files and map 6.4 test files must be byte-identical to the pinned revision; record refuses node_modules that differ from the revision's package-lock.json, and compare refuses differing toolchains."
+  },
+  "recorded": null
 }
