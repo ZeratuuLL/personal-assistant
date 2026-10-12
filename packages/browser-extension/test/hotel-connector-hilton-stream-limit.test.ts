@@ -26,7 +26,7 @@ test('R2 Hilton guest actual overflow cancels and aborts with no observation for
  for(const [max,size,split]of [[262144,262145,false],[262144,262145,true],[1024,1025,false],[1024,1025,true]] as const){
   const f=fixture();try{
    let cancelled=0,reads=0,signal:AbortSignal|undefined;const bytes=new TextEncoder().encode(payload+' '.repeat(size-payload.length));
-   f.win.fetch=async(_url,init)=>{signal=init?.signal??undefined;return {status:200,redirected:false,type:'basic',url:'',headers:new Headers({'content-type':'application/json','content-length':'1'}),body:{getReader(){return {read:async()=>{reads++;return {done:false,value:split?(reads===1?bytes.slice(0,max):bytes.slice(max)):bytes}},cancel:async()=>{cancelled++}}}} as Response};};
+   f.win.fetch=async(_url,init)=>{signal=init?.signal??undefined;return {status:200,redirected:false,type:'basic',url:'',headers:new Headers({'content-type':'application/json','content-length':'1'}),body:{getReader(){return {read:async()=>{reads++;return {done:false,value:split?(reads===1?bytes.slice(0,max):bytes.slice(max)):bytes}},cancel:async()=>{cancelled++}}}}} as unknown as Response;};
    await assert.rejects(f.execute('fetch.read',{document:await f.pin(),endpoint:'hilton.guest',input:{language:'en'},salt,maxBodyBytes:max}),(e:any)=>e.code==='oversized');assert.equal(signal?.aborted,true);assert.ok(cancelled>=1);assert.equal(reads,split?2:1);
   }finally{f.close();}
  }
