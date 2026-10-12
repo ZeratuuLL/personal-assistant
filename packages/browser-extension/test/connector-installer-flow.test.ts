@@ -48,7 +48,7 @@ const transport: BrowserTransportConfiguration = {
     files: ({discovery}) => new Map([[configName, 'const HOTELS_CONNECTOR = ' + JSON.stringify({enabled: true, generation: discovery.generation}) + ';\n']]),
 };
 function publication(release: Pick<ReleaseArtifact, 'release' | 'build'>, ordinaryPorts: number[], generation = 'f'.repeat(32)): DiscoveryPublication {
-    return {installationId: 'e'.repeat(32), connector: {release: release.release, build: release.build, protocol: connectorProtocol, capabilities: sessionCapabilities, registryVersion: 1}, ordinaryPorts, generation};
+    return {installationId: 'e'.repeat(64), connector: {release: release.release, build: release.build, protocol: connectorProtocol, capabilities: sessionCapabilities, registryVersion: 1}, ordinaryPorts, generation};
 }
 /** In-process stand-in for the profile lock that records nesting; real Sessions.locked is used separately. */
 function recordingLock() {
@@ -541,13 +541,13 @@ test('finding 1: a connector hello for another release/build is refused before p
     const {signDiscovery, writeSidecar} = await import('../src/hotel/connector/release/sidecar.js');
     const original = fs.readFileSync(path.join(f.bridge, connectorSidecarName));
     for (const change of [{release: '9.9.9', build: 'c'.repeat(64)}, {release: '1.0.0', build: 'c'.repeat(64)}]) {
-        const forged = await signDiscovery(connection, {...publication(change, ports), ordinaryPorts: ports, installationId: 'e'.repeat(32)});
+        const forged = await signDiscovery(connection, {...publication(change, ports), ordinaryPorts: ports, installationId: 'e'.repeat(64)});
         writeSidecar(f.bridge, forged);
         await assert.rejects(installer.complete(), {code: 'verification-failed'}, JSON.stringify(change));
         assert.equal(readTransition(f.bridge)?.phase, 'protected');
     }
     // Same target but another generation or installation identity is also refused.
-    for (const change of [{generation: 'a'.repeat(32)}, {installationId: 'd'.repeat(32)}]) {
+    for (const change of [{generation: 'a'.repeat(32)}, {installationId: 'd'.repeat(64)}]) {
         writeSidecar(f.bridge, await signDiscovery(connection, {...publication(release, ports), ordinaryPorts: ports, ...change}));
         await assert.rejects(installer.complete(), {code: 'verification-failed'}, JSON.stringify(change));
     }
@@ -574,7 +574,7 @@ test('finding 2: configuration can never replace a release file, in any publicat
         // A retry with a different configuration inventory, installation identity or ports is refused too.
         if (resumed.transition.publication) {
             await assert.rejects(resumed.publishDiscovery(publish, {files: () => new Map([['other-config.js', '//']])}), {code: 'invalid-input'}, label);
-            await assert.rejects(resumed.publishDiscovery({...publish, installationId: 'd'.repeat(32)}, transport), {code: 'invalid-input'}, label);
+            await assert.rejects(resumed.publishDiscovery({...publish, installationId: 'd'.repeat(64)}, transport), {code: 'invalid-input'}, label);
             await assert.rejects(resumed.publishDiscovery({...publish, ordinaryPorts: [...ports].reverse()}, transport), {code: 'invalid-input'}, label);
         }
         assert.equal(readProtected(path.join(f.extension, 'worker.js')), worker, label);

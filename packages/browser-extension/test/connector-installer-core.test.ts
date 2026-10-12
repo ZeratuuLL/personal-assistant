@@ -10,6 +10,7 @@ import {generateKeyPairSync} from 'node:crypto';
 import {extensionId, type Connection} from '../src/install.js';
 import {connectorProtocol} from '../src/hotel/connector/contract.js';
 import {sessionCapabilities} from '../src/hotel/connector/transport/session.js';
+import {installationStorageKey, readInstallationId} from '../src/hotel/installation.js';
 import {inspectExtension, protectExtension, readExtensionFile, unprotectExtension} from '../src/hotel/connector/release/modes.js';
 import {readTransition, removeTransitionTemps, transitionMarkerName, validTransition, writeTransition, type InstallTransition} from '../src/hotel/connector/release/transition.js';
 import {connectorSidecarName, selectOrdinaryPorts, signDiscovery, verifySidecar, writeSidecar} from '../src/hotel/connector/release/sidecar.js';
@@ -168,7 +169,7 @@ test('transition marker round-trips at exact 0600 and fails closed on any deviat
     fs.rmSync(file, {recursive: true});
     // Phase-dependent fields (review fix round 1).
     const inventory = [{name: 'manifest.json', sha256: '1'.repeat(64)}, {name: 'worker.js', sha256: '2'.repeat(64)}];
-    const publication = {installationId: 'e'.repeat(32), generation: 'f'.repeat(32), ordinaryPorts: [40001, 40002, 40003, 40004, 40005, 40006, 40007, 40008], connectorDigest: '3'.repeat(64)};
+    const publication = {installationId: 'e'.repeat(64), generation: 'f'.repeat(32), ordinaryPorts: [40001, 40002, 40003, 40004, 40005, 40006, 40007, 40008], connectorDigest: '3'.repeat(64)};
     const valid: unknown[] = [
         {...marker, mode: 'first-install', phase: 'identity-pending', extensionId: null, connectionDigest: null},
         {...marker, mode: 'first-install', phase: 'identity-pending'},
@@ -211,7 +212,7 @@ test('sidecar writer selects nine distinct ports with credential = legacy, and r
     assert.equal(connectorSidecarName, harnessSidecarName);
     const ports = await selectOrdinaryPorts(record.port);
     assert.equal(ports.length, 8); assert.equal(new Set([...ports, record.port]).size, 9);
-    const signed = await signDiscovery(record, {installationId: 'e'.repeat(32), connector: hello, ordinaryPorts: ports, generation: 'f'.repeat(32)});
+    const signed = await signDiscovery(record, {installationId: 'e'.repeat(64), connector: hello, ordinaryPorts: ports, generation: 'f'.repeat(32)});
     assert.equal(signed.discovery.credentialPort, record.port); assert.equal(signed.discovery.legacyPort, record.port);
     writeSidecar(root, signed);
     assert.equal(modeOf(path.join(root, connectorSidecarName)), 0o600); assert.equal(modeOf(root), 0o700);
@@ -221,8 +222,8 @@ test('sidecar writer selects nine distinct ports with credential = legacy, and r
     assert.ok(fs.readFileSync(path.join(root, 'connection.json')).equals(recordBytes), 'the v2 record bytes are unchanged');
     // Invalid inputs are refused before any write.
     for (const change of [{ordinaryPorts: [...ports.slice(0, 7), record.port]}, {ordinaryPorts: [...ports.slice(0, 7), ports[0]!]}, {ordinaryPorts: ports.slice(0, 7)},
-        {installationId: 'e'.repeat(64)}, {installationId: 'E'.repeat(32)}, {connector: {...hello, build: 'x'}}, {generation: 'g'}]) {
-        await assert.rejects(signDiscovery(record, {installationId: 'e'.repeat(32), connector: hello, ordinaryPorts: ports, ...change}), {code: 'invalid-input'}, JSON.stringify(change));
+        {installationId: 'e'.repeat(32)}, {installationId: 'E'.repeat(64)}, {connector: {...hello, build: 'x'}}, {generation: 'g'}]) {
+        await assert.rejects(signDiscovery(record, {installationId: 'e'.repeat(64), connector: hello, ordinaryPorts: ports, ...change}), {code: 'invalid-input'}, JSON.stringify(change));
     }
     // Tampering, another token, mode and link changes all fail verification.
     const file = path.join(root, connectorSidecarName), original = fs.readFileSync(file, 'utf8');
@@ -236,10 +237,16 @@ test('sidecar writer selects nine distinct ports with credential = legacy, and r
     await assert.rejects(verifySidecar(root, record), {code: 'verification-failed'});
 });
 
-test('the 0.3 installation identity (64 hex) does not fit the 1.0 discovery schema (scope report N9a-3-2)', async t => {
-    const root = temp(t); const record = connection(root);
+test('the preserved 0.3 64-hex installation identity is published and verified in 1.0 discovery', async t => {
+    const root = temp(t); extensionDir(root); const record = connection(root);
     const ports = await selectOrdinaryPorts(record.port);
-    await assert.rejects(signDiscovery(record, {installationId: 'a1'.repeat(32), connector: hello, ordinaryPorts: ports}), {code: 'invalid-input'});
+    const legacyInstallationId = 'a1'.repeat(32);
+    const storage = {get: async () => ({[installationStorageKey]: legacyInstallationId})};
+    const installationId = await readInstallationId(storage, 'upgrade');
+    const signed = await signDiscovery(record, {installationId, connector: hello, ordinaryPorts: ports});
+    writeSidecar(root, signed);
+    assert.equal((await readConnectorDiscovery(root)).discovery.installationId, legacyInstallationId);
+    assert.equal((await verifySidecar(root, record)).installationId, legacyInstallationId);
 });
 
 test('native mirror follows the Swift transport-state checks', t => {

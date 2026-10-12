@@ -50,7 +50,7 @@ const port = s.integer(1024, 65535);
 /** Exact installed file inventory: sorted unique names with sha256 of their bytes. */
 const inventory = s.array(s.object({name: s.text(64, 1, /^[a-z0-9][a-z0-9._-]{0,63}$/), sha256: s.digest}), 128);
 /** The publication identity a retry must reproduce exactly. */
-const publication = s.object({installationId: s.id, generation: s.id, ordinaryPorts: s.array(port, 8, 8), connectorDigest: s.digest});
+const publication = s.object({installationId: s.installationId, generation: s.id, ordinaryPorts: s.array(port, 8, 8), connectorDigest: s.digest});
 const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1, 2 ** 31 - 1), target,
     extensionId: s.nullable(s.text(32, 32, /^[a-p]{32}$/)), connectionDigest: s.nullable(s.digest),
     releaseInventory: s.nullable(inventory), configurationInventory: s.nullable(inventory), publication: s.nullable(publication)};
