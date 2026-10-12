@@ -451,7 +451,7 @@ export class ConnectorInstaller {
         });
     }
 
-    /** Installation-only provisioning, under both locks. The exact two registered
+    /** Release-internal provisioning, under both locks. The exact two registered
      * files are transient entries, never immutable release bytes. The marker is
      * persisted first so interrupted writes/removals can be cleaned up on resume.
      * Locks are released before the caller opens the installation page. */
@@ -499,6 +499,7 @@ export class ConnectorInstaller {
         try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
         this.advance('release-written', {pairingInventory: undefined});
     }
+    /** Release-internal counterpart to provisionPairing. */
     async cleanupPairing(): Promise<void> {
         await this.locked((_connection, boundary) => this.clearPairing(boundary));
     }
