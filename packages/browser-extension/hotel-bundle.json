@@ -3,9 +3,11 @@
     "worker.js": "src/hotel/worker.ts",
     "bridge-wakeup.js": "src/hotel/bridge-wakeup-page.ts",
     "bridge-wakeup-worker.js": "src/hotel/bridge-wakeup-worker.ts",
-    "hotel-injections.js": "src/hotel/connector/primitives/generated/injections.mjs"
+    "hotel-injections.js": "src/hotel/connector/primitives/generated/injections.mjs",
+    "install.js": "src/hotel/connector/credentials/installation-page.ts"
   },
   "assets": {
+    "install.html": "assets/hotel/install.html",
     "staging.html": "assets/hotel/staging.html",
     "manifest.json": "manifest.hotel.json",
     "connect.html": "assets/hotel/connect.html",
