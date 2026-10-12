@@ -1,0 +1,4 @@
+{
+  "description": "Ruling 3 D1 delta manifest for hotel-injection-trace.mjs compare --manifest. Empty until C1b-3 declares its D1-a/D1-b/D1-c deltas. Each entry: id, category (D1-a|D1-b|D1-c), baseline (pinned commit), source (computation), provider, operation, fixture, explanation (causal), tests {positive[], negative[]}, deltas[]. A delta is exactly one of: {file, test, change: 'modified', seq, headSeq, changes: [{path, before, after}]} with every path an exact leaf path and exact values; {file, test, change: 'added', headSeq, record} with the full head record body; {file, test, change: 'removed', seq, record} with the full base record body. No wildcards, no subtree coverage; every declared change must occur and every difference must be declared.",
+  "entries": []
+}
