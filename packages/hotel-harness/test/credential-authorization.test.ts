@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {hotelProtocolVersion} from '../../browser-extension/src/hotel/protocol-version.js';
-import {ihgWorkerExtensionMarker} from '../../browser-extension/src/hotel/ihg-worker-marker.js';
+import {hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,ihgWorkerExtensionMarker,hotelMarriottRecovery} from '../../browser-extension/src/hotel/compatibility.mjs';
 
 const cli=fileURLToPath(new URL('../src/cli.ts',import.meta.url));
 const clientModule=new URL('../../credential-client/src/client.ts',import.meta.url).href;
@@ -217,7 +216,7 @@ test('generated worker manifest is accepted by the client and stale contracts fa
  const built=spawnSync(process.execPath,['packages/credential-worker/build.mjs'],{encoding:'utf8',timeout:60000});
  assert.equal(built.error,undefined);assert.equal(built.status,0,built.stderr);
  const manifest=JSON.parse(fs.readFileSync(path.resolve('dist/credential-worker/manifest.json'),'utf8'));
- assert.deepEqual(manifest,{sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelProtocol:20,hotelHiltonRecovery:'ordinary-extension-v14',hotelIhgRecovery:'ordinary-extension-v2',hotelIhgAccount:'ihg-account-15',hotelMarriottRecovery:'ordinary-extension-v6',accessorProtocol:{minimum:3,maximum:3}});
+ assert.deepEqual(manifest,{sources:['alaska','delta','united','marriott','hilton','ihg'],recovery:['alaska','delta','united','hilton','ihg','marriott'],hotelCredentialChannel:1,hotelProtocol:hotelProtocolVersion,hotelHiltonRecovery,hotelIhgRecovery,hotelIhgAccount:ihgWorkerExtensionMarker,hotelMarriottRecovery,accessorProtocol:{minimum:3,maximum:3}});
  const fake=fixture(t,Array.from({length:3},()=>({output:'authenticated\n',exit:0})));
  const result=await fake.run(invokeScript(`
 import assert from 'node:assert/strict';
