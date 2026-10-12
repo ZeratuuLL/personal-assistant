@@ -1,0 +1,975 @@
+{
+ "about": "C1b-1 observation-site inventory (Ruling 4 item 2; C1b-1 fix round 3). Every observation site the equivalence checker reports when it compares a generated injected entry with the function the production-option executor bundle supplies to executeScript, described on the generated (pinned) text, each with the written reason that use cannot observe the renaming or reformatting in a way connector behaviour depends on. test/hotel-connector-generated-primitives.test.ts asserts that this table equals the sites found, exactly, and that the strict default (no pins) refuses every entry with a site.",
+ "pins": [
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const presentationRead = request.operation === \"document.probe\" && request.params.facts.some((id) => [\"marriott.destination-hint\", \"marriott.rate-hint\", \"navigation.response-status\", \"marriott.results-state\"].includes(id));",
+   "subject": "arrow#2",
+   "context": "argument 0 of request.params.facts.some(…)",
+   "occurrence": 1,
+   "justification": "`request.params.facts` is the probe's fact-id array, structured-cloned by executeScript into the ISOLATED world, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > computeVisible",
+   "statement": "const computeVisible = (el) => el.isConnected && el.ownerDocument === document && el.getClientRects().length > 0 && ancestors(el).every((node) => {\n        const style = getComputedStyle(node);\n        return !node.hasAttribute(\"hidden\") && !node.hasAttribute(\"inert\") && node.getAttribute(\"aria-hidden\") !== \"true\" && style.display !== \"none\" && ![\"hidden\", \"collapse\"].includes(style.visibility);\n      });",
+   "subject": "arrow#1",
+   "context": "argument 0 of ancestors(el).every(…)",
+   "occurrence": 1,
+   "justification": "`ancestors(el)` returns the local array `result2`, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > label",
+   "statement": "const labels = references.map((id) => elements.filter((n) => n.id === id));",
+   "subject": "arrow#1",
+   "context": "argument 0 of references.map(…)",
+   "occurrence": 1,
+   "justification": "`references` is `ids.split(/\\s+/)`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > label > arrow#1",
+   "statement": "const labels = references.map((id) => elements.filter((n) => n.id === id));",
+   "subject": "arrow#1",
+   "context": "argument 0 of elements.filter(…)",
+   "occurrence": 1,
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > label",
+   "statement": "const values = labels.map((list) => text(list[0]));",
+   "subject": "arrow#3",
+   "context": "argument 0 of labels.map(…)",
+   "occurrence": 1,
+   "justification": "`labels` is `references.map(…)`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > label",
+   "statement": "const values = labels.map((n) => text(n));",
+   "subject": "arrow#5",
+   "context": "argument 0 of labels.map(…)",
+   "occurrence": 1,
+   "justification": "`labels` is `[...el.labels ?? []]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > all",
+   "statement": "const all = (selector) => elements.filter((n) => n.matches(selector) && visible(n));",
+   "subject": "arrow#1",
+   "context": "argument 0 of elements.filter(…)",
+   "occurrence": 1,
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > marriottLoginShape",
+   "statement": "const messages = all('h1,h2,[role=\"alert\"]').map(diagnosticText);",
+   "subject": "binding diagnosticText",
+   "context": "argument 0 of all('h1,h2,[role=\"alert\"]').map(…)",
+   "occurrence": 1,
+   "justification": "`diagnosticText` (its source differs) is the mapper of `all(…).map`; the receiver is the array `all(…)` returns (`elements.filter(…)`), so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "error-text",
+   "chain": "hotelDocumentPrimitive > marriottLoginShape",
+   "statement": "if ([\"incomplete\", \"timeout\", \"document-changed\", \"unauthorized-origin\"].includes(error))",
+   "subject": "caught error",
+   "context": "argument 0 of [\"incomplete\", \"timeout\", \"document-changed\", \"unauthorized-origin\"].includes(…)",
+   "occurrence": 1,
+   "justification": "`error` is the catch parameter. `[string literals].includes(error)` (ISOLATED Array.prototype.includes, SameValueZero) reads nothing from the error and is true only for the connector's own thrown string codes, never for engine message text; the error is then rethrown unchanged."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const nativeFacts = p.facts.some((id) => [\"marriott.destination-hint\", \"marriott.rate-hint\", \"navigation.response-status\", \"marriott.results-state\"].includes(id));",
+   "subject": "arrow#31",
+   "context": "argument 0 of p.facts.some(…)",
+   "occurrence": 1,
+   "justification": "`p.facts` is the request's fact-id array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > hintSafe",
+   "statement": "const hintSafe = (el) => safe(el) && ancestors(el).every((node) => node.tagName !== \"FOOTER\" && [\"id\", \"name\", \"role\", \"aria-label\", \"data-testid\", \"autocomplete\", ...node.tagName === \"FORM\" ? [\"action\"] : []].every((attr) => {\n          const value = node.getAttribute(attr);\n          return value === null || value.length <= 512 && !nativePrivate.test(value) && !/recent|history|saved/i.test(value);\n        }) && !/\\b(?:account|profile|password|credential|login|signin|member|loyalty|payment|recent|history|saved)\\b/i.test((node.getAttribute(\"class\") ?? \"\").replace(/[_-]/g, \" \")));",
+   "subject": "arrow#1",
+   "context": "argument 0 of ancestors(el).every(…)",
+   "occurrence": 1,
+   "justification": "`ancestors(el)` returns the local array `result2`, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > hintSafe > arrow#1",
+   "statement": "const hintSafe = (el) => safe(el) && ancestors(el).every((node) => node.tagName !== \"FOOTER\" && [\"id\", \"name\", \"role\", \"aria-label\", \"data-testid\", \"autocomplete\", ...node.tagName === \"FORM\" ? [\"action\"] : []].every((attr) => {\n          const value = node.getAttribute(attr);\n          return value === null || value.length <= 512 && !nativePrivate.test(value) && !/recent|history|saved/i.test(value);\n        }) && !/\\b(?:account|profile|password|credential|login|signin|member|loyalty|payment|recent|history|saved)\\b/i.test((node.getAttribute(\"class\") ?? \"\").replace(/[_-]/g, \" \")));",
+   "subject": "arrow#1",
+   "context": "argument 0 of [\"id\", \"name\", \"role\", \"aria-label\", \"data-testid\", \"autocomplete\", ...node.tagName === \"FORM\" ? [\"action\"] : []].every(…)",
+   "occurrence": 1,
+   "justification": "the receiver is an array literal of attribute names, so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const values = {\n          \"ihg.header\": ihgHeader,\n          \"document.ready\": () => document.readyState,\n          \"document.same\": () => \"true\",\n          \"marriott.destination-hint\": () => String(hintDestination()),\n          \"marriott.rate-hint\": () => String(hintRate()),\n          \"navigation.response-status\": responseStatus,\n          \"marriott.results-state\": resultsState,\n          \"page.password-visible\": () => all('input[type=\"password\"]').length > 0 ? \"true\" : \"false\",\n          \"page.refusal\": () => all('h1,h2,[role=\"alert\"]').some((n) => /^(access denied|forbidden)$/i.test(text(n) ?? \"\")) ? \"true\" : \"false\",\n          \"page.challenge\": () => all('input[autocomplete=\"one-time-code\"],iframe[title*=\"captcha\" i]').length > 0 ? \"true\" : \"false\",\n          \"app-shell.present\": () => elements.some((n) => n.matches('script#__NEXT_DATA__,script[src*=\"/_next/static/\"]')) ? \"true\" : \"false\",\n          \"reference-page.present\": () => document.title === \"Hilton Page Reference Code\" ? \"true\" : \"false\",\n          \"native-config.kind\": () => \"unsupported\"\n        };",
+   "subject": "binding ihgHeader",
+   "context": "property \"ihg.header\" of object / initializer of values",
+   "occurrence": 1,
+   "justification": "`values` is a local object literal of fact readers in the document.probe branch. Its only uses are the writes `values[id] = …` and the call `values[id]()` in `p.facts.map(…)`; it is never passed, returned, spread or enumerated, and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const values = {\n          \"ihg.header\": ihgHeader,\n          \"document.ready\": () => document.readyState,\n          \"document.same\": () => \"true\",\n          \"marriott.destination-hint\": () => String(hintDestination()),\n          \"marriott.rate-hint\": () => String(hintRate()),\n          \"navigation.response-status\": responseStatus,\n          \"marriott.results-state\": resultsState,\n          \"page.password-visible\": () => all('input[type=\"password\"]').length > 0 ? \"true\" : \"false\",\n          \"page.refusal\": () => all('h1,h2,[role=\"alert\"]').some((n) => /^(access denied|forbidden)$/i.test(text(n) ?? \"\")) ? \"true\" : \"false\",\n          \"page.challenge\": () => all('input[autocomplete=\"one-time-code\"],iframe[title*=\"captcha\" i]').length > 0 ? \"true\" : \"false\",\n          \"app-shell.present\": () => elements.some((n) => n.matches('script#__NEXT_DATA__,script[src*=\"/_next/static/\"]')) ? \"true\" : \"false\",\n          \"reference-page.present\": () => document.title === \"Hilton Page Reference Code\" ? \"true\" : \"false\",\n          \"native-config.kind\": () => \"unsupported\"\n        };",
+   "subject": "binding responseStatus",
+   "context": "property \"navigation.response-status\" of object / initializer of values",
+   "occurrence": 1,
+   "justification": "`values` is a local object literal of fact readers in the document.probe branch. Its only uses are the writes `values[id] = …` and the call `values[id]()` in `p.facts.map(…)`; it is never passed, returned, spread or enumerated, and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const values = {\n          \"ihg.header\": ihgHeader,\n          \"document.ready\": () => document.readyState,\n          \"document.same\": () => \"true\",\n          \"marriott.destination-hint\": () => String(hintDestination()),\n          \"marriott.rate-hint\": () => String(hintRate()),\n          \"navigation.response-status\": responseStatus,\n          \"marriott.results-state\": resultsState,\n          \"page.password-visible\": () => all('input[type=\"password\"]').length > 0 ? \"true\" : \"false\",\n          \"page.refusal\": () => all('h1,h2,[role=\"alert\"]').some((n) => /^(access denied|forbidden)$/i.test(text(n) ?? \"\")) ? \"true\" : \"false\",\n          \"page.challenge\": () => all('input[autocomplete=\"one-time-code\"],iframe[title*=\"captcha\" i]').length > 0 ? \"true\" : \"false\",\n          \"app-shell.present\": () => elements.some((n) => n.matches('script#__NEXT_DATA__,script[src*=\"/_next/static/\"]')) ? \"true\" : \"false\",\n          \"reference-page.present\": () => document.title === \"Hilton Page Reference Code\" ? \"true\" : \"false\",\n          \"native-config.kind\": () => \"unsupported\"\n        };",
+   "subject": "binding resultsState",
+   "context": "property \"marriott.results-state\" of object / initializer of values",
+   "occurrence": 1,
+   "justification": "`values` is a local object literal of fact readers in the document.probe branch. Its only uses are the writes `values[id] = …` and the call `values[id]()` in `p.facts.map(…)`; it is never passed, returned, spread or enumerated, and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const values = {\n          \"ihg.header\": ihgHeader,\n          \"document.ready\": () => document.readyState,\n          \"document.same\": () => \"true\",\n          \"marriott.destination-hint\": () => String(hintDestination()),\n          \"marriott.rate-hint\": () => String(hintRate()),\n          \"navigation.response-status\": responseStatus,\n          \"marriott.results-state\": resultsState,\n          \"page.password-visible\": () => all('input[type=\"password\"]').length > 0 ? \"true\" : \"false\",\n          \"page.refusal\": () => all('h1,h2,[role=\"alert\"]').some((n) => /^(access denied|forbidden)$/i.test(text(n) ?? \"\")) ? \"true\" : \"false\",\n          \"page.challenge\": () => all('input[autocomplete=\"one-time-code\"],iframe[title*=\"captcha\" i]').length > 0 ? \"true\" : \"false\",\n          \"app-shell.present\": () => elements.some((n) => n.matches('script#__NEXT_DATA__,script[src*=\"/_next/static/\"]')) ? \"true\" : \"false\",\n          \"reference-page.present\": () => document.title === \"Hilton Page Reference Code\" ? \"true\" : \"false\",\n          \"native-config.kind\": () => \"unsupported\"\n        };",
+   "subject": "arrow \"page.refusal\"",
+   "context": "property \"page.refusal\" of object / initializer of values",
+   "occurrence": 1,
+   "justification": "`values` is a local object literal of fact readers in the document.probe branch. Its only uses are the writes `values[id] = …` and the call `values[id]()` in `p.facts.map(…)`; it is never passed, returned, spread or enumerated, and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > \"page.refusal\"",
+   "statement": "const values = {\n          \"ihg.header\": ihgHeader,\n          \"document.ready\": () => document.readyState,\n          \"document.same\": () => \"true\",\n          \"marriott.destination-hint\": () => String(hintDestination()),\n          \"marriott.rate-hint\": () => String(hintRate()),\n          \"navigation.response-status\": responseStatus,\n          \"marriott.results-state\": resultsState,\n          \"page.password-visible\": () => all('input[type=\"password\"]').length > 0 ? \"true\" : \"false\",\n          \"page.refusal\": () => all('h1,h2,[role=\"alert\"]').some((n) => /^(access denied|forbidden)$/i.test(text(n) ?? \"\")) ? \"true\" : \"false\",\n          \"page.challenge\": () => all('input[autocomplete=\"one-time-code\"],iframe[title*=\"captcha\" i]').length > 0 ? \"true\" : \"false\",\n          \"app-shell.present\": () => elements.some((n) => n.matches('script#__NEXT_DATA__,script[src*=\"/_next/static/\"]')) ? \"true\" : \"false\",\n          \"reference-page.present\": () => document.title === \"Hilton Page Reference Code\" ? \"true\" : \"false\",\n          \"native-config.kind\": () => \"unsupported\"\n        };",
+   "subject": "arrow#1",
+   "context": "argument 0 of all('h1,h2,[role=\"alert\"]').some(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "values[id] = () => {\n          marriottShape ??= marriottLoginShape();\n          return marriottShape[id.slice(\"marriott.login-shape.\".length)];\n        };",
+   "subject": "arrow#50",
+   "context": "assigned (=) to values[id]",
+   "occurrence": 1,
+   "justification": "`values` is a local object literal of fact readers in the document.probe branch. Its only uses are the writes `values[id] = …` and the call `values[id]()` in `p.facts.map(…)`; it is never passed, returned, spread or enumerated, and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const facts = p.facts.map((id) => ({ id, value: values[id]() }));",
+   "subject": "arrow#51",
+   "context": "argument 0 of p.facts.map(…)",
+   "occurrence": 1,
+   "justification": "`p.facts` is the request's fact-id array (structured-cloned), so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > resultsEcho",
+   "statement": "const names = labels.map((n) => text(n)).filter((v) => v !== null);",
+   "subject": "arrow#2",
+   "context": "argument 0 of labels.map(…)",
+   "occurrence": 1,
+   "justification": "`labels` is `[...el.labels ?? []]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > queryAgrees > arrow#1",
+   "statement": "return (separate || untouched.some((n) => {\n          const v = echoValue(n);\n          const unpadded = (text2) => text2.replace(/(, [A-Z][a-z]{2} )0([1-9])(?=\\D|$)/g, \"$1$2\");\n          return unpadded(v) === \"Stay Dates (\" + (departure.getTime() - arrival.getTime()) / 864e5 + \" NIGHTS)\" + display(arrival) + display(departure) || v === from + \" to \" + to || n.tagName === \"INPUT\" && arrival.getUTCFullYear() === departure.getUTCFullYear() && v === range;\n        })) && guests.some((n) => echoId(n) === \"marriott.guests\" && /^1\\s+Room,\\s+[1-3]\\s+(?:Adults?|Guests?)$/i.test(echoValue(n)) && new RegExp(\"(?:^|\\\\D)\" + adults + \"\\\\s+(?:adult|guest)\", \"i\").test(echoValue(n))) && (!query.has(\"destinationAddress.destination\") || !!destinationEcho && !state.written.has(destinationEcho) && !state.echoWrites.has(\"marriott.destination\") && (() => {\n          const raw = nativeValue(destinationEcho), expected = query.get(\"destinationAddress.destination\");\n          return clean(raw, 160) && clean(expected, 160) && place(raw) === place(expected);\n        })());",
+   "subject": "arrow#5",
+   "context": "argument 0 of untouched.some(…)",
+   "occurrence": 1,
+   "justification": "`untouched` is `dates.filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const registeredSummaries = all('.results-summary,[data-testid=\"results-summary\"],.results-count,.distance-sort').filter((n) => text(n) !== null);",
+   "subject": "arrow#72",
+   "context": "argument 0 of all('.results-summary,[data-testid=\"results-summary\"],.results-count,.distance-sort').filter(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const conflictingRange = all(\"span,div,p\").some((n) => !cards.some((card) => contains(card, n)) && /^\\d+\\s*[-–]\\s*\\d+\\s+of\\s+\\d+\\s+Results$/i.test(text(n) ?? \"\") && n.hasAttribute(\"aria-label\") && norm(n.getAttribute(\"aria-label\")) !== text(n));",
+   "subject": "arrow#73",
+   "context": "argument 0 of all(\"span,div,p\").some(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const ranges = all(\"span,div,p\").filter((n) => !cards.some((card) => contains(card, n)) && /^\\d+\\s*[-–]\\s*\\d+\\s+of\\s+\\d+\\s+Results$/i.test(text(n) ?? \"\") && (!n.hasAttribute(\"aria-label\") || norm(n.getAttribute(\"aria-label\")) === text(n)));",
+   "subject": "arrow#74",
+   "context": "argument 0 of all(\"span,div,p\").filter(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const rangeRoots = ranges.filter((n) => !ranges.some((other) => other !== n && contains(other, n) && text(other) === text(n)));",
+   "subject": "arrow#75",
+   "context": "argument 0 of ranges.filter(…)",
+   "occurrence": 1,
+   "justification": "`ranges` is `all(…).filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > arrow#75",
+   "statement": "const rangeRoots = ranges.filter((n) => !ranges.some((other) => other !== n && contains(other, n) && text(other) === text(n)));",
+   "subject": "arrow#1",
+   "context": "argument 0 of ranges.some(…)",
+   "occurrence": 1,
+   "justification": "`ranges` is `all(…).filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const sorts = all('button[aria-label=\"Sort by options: Distance dropdown\"]').filter((n) => safe(n) && n.getAttribute(\"type\") === \"button\" && text(n) === \"Distance\");",
+   "subject": "arrow#76",
+   "context": "argument 0 of all('button[aria-label=\"Sort by options: Distance dropdown\"]').filter(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const resultsRegion = url.pathname === \"/search/findHotels.mi\" && cards.length > 0 && (registeredSummaries.some((n) => /(?:\\d+\\s+(?:hotels|properties|results)|distance)/i.test(text(n) ?? \"\")) || !conflictingRange && rangeRoots.length === 1 && sorts.length === 1);",
+   "subject": "arrow#77",
+   "context": "argument 0 of registeredSummaries.some(…)",
+   "occurrence": 1,
+   "justification": "`registeredSummaries` is `all(…).filter(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const headings = all('h1,h2,h3,h4,h5,h6,[role=\"heading\"]').filter((n) => safe(n) && text(n) !== null);",
+   "subject": "arrow#78",
+   "context": "argument 0 of all('h1,h2,h3,h4,h5,h6,[role=\"heading\"]').filter(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const hotelHeadings = headings.filter((n) => p.context?.kind === \"marriott-stay\" ? text(n) === p.context.hotel : /hotel/i.test(metadata(n)) && (n.getAttribute(\"data-marsha\") ?? n.getAttribute(\"data-property-code\")) === url.searchParams.get(\"propertyCode\"));",
+   "subject": "arrow#79",
+   "context": "argument 0 of headings.filter(…)",
+   "occurrence": 1,
+   "justification": "`headings` is `all(…).filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > roomCard",
+   "statement": "const roomCard = (el) => ancestors(el).slice(0, 16).find((n) => /(?:room-card|room-details|room-type)/.test(metadata(n)) && (rateButtons.filter((b) => contains(n, b)).length === 1 || !effect && rateButtons.filter((b) => contains(n, b)).length === 0 && [...state.nodes.values()].some((ref) => ref.node === n && ref.authority === \"marriott.room-rates\" && ref.room?.armed && ref.room.name === roomName(n) && Date.now() - ref.room.capturedAt <= 8e3 && JSON.stringify(ref.context) === JSON.stringify(p.context))) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n)) ?? null;",
+   "subject": "arrow#1",
+   "context": "argument 0 of ancestors(el).slice(0, 16).find(…)",
+   "occurrence": 1,
+   "justification": "`ancestors(el).slice(0, 16)` is an array, so `find` is the ISOLATED world's Array.prototype.find, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const updates = all(\"button\").filter((n) => safe(n) && (n.getAttribute(\"data-testid\") === \"shop-FindBtn\" && label(n) === \"Update Search\" || !n.hasAttribute(\"data-testid\") && text(n) === \"Update\"));",
+   "subject": "arrow#82",
+   "context": "argument 0 of all(\"button\").filter(…)",
+   "occurrence": 1,
+   "justification": "the receiver is the array `all(…)` returns (`elements.filter(…)`), so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const invalidCatalog = declarations.some((v) => v.length > 1031 || new Set(v.trim().split(/\\s+/)).size !== v.trim().split(/\\s+/).length) || declaredIds.length > 8 || declaredIds.some((v) => !v || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(v)) || declaredIds.some((id) => elements.filter((n) => n.id === id).length > 1 || elements.some((n) => n.id === id && (n.getAttribute(\"role\") !== \"listbox\" || ancestors(n).some((a) => sensitive(a) || privateRegion(a)) || !formSafe(n))));",
+   "subject": "arrow#90",
+   "context": "argument 0 of declaredIds.some(…)",
+   "occurrence": 1,
+   "justification": "`declaredIds` is `declarations.flatMap(…)`, an array, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > arrow#90",
+   "statement": "const invalidCatalog = declarations.some((v) => v.length > 1031 || new Set(v.trim().split(/\\s+/)).size !== v.trim().split(/\\s+/).length) || declaredIds.length > 8 || declaredIds.some((v) => !v || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(v)) || declaredIds.some((id) => elements.filter((n) => n.id === id).length > 1 || elements.some((n) => n.id === id && (n.getAttribute(\"role\") !== \"listbox\" || ancestors(n).some((a) => sensitive(a) || privateRegion(a)) || !formSafe(n))));",
+   "subject": "arrow#1",
+   "context": "argument 0 of elements.filter(…)",
+   "occurrence": 1,
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > arrow#90",
+   "statement": "const invalidCatalog = declarations.some((v) => v.length > 1031 || new Set(v.trim().split(/\\s+/)).size !== v.trim().split(/\\s+/).length) || declaredIds.length > 8 || declaredIds.some((v) => !v || !/^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/.test(v)) || declaredIds.some((id) => elements.filter((n) => n.id === id).length > 1 || elements.some((n) => n.id === id && (n.getAttribute(\"role\") !== \"listbox\" || ancestors(n).some((a) => sensitive(a) || privateRegion(a)) || !formSafe(n))));",
+   "subject": "arrow#2",
+   "context": "argument 0 of elements.some(…)",
+   "occurrence": 1,
+   "justification": "`elements` is the local array of walked elements, so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > predicates",
+   "statement": "return {\n          \"bounded-public-property-rate-pair\": () => rateLinks.includes(el),\n          \"guarded-property-and-nightly-rate\": () => rateLinks.includes(el),\n          \"top-frame\": () => window === window.top,\n          \"owned-current-document\": () => state.document === document && state.href === location.href,\n          \"visible-connected\": () => visible(el),\n          \"visible-native-header\": () => ancestors(el).some((n) => n.matches('header,[role=\"banner\"]') && visible(n)),\n          \"hooked-signin-anchor\": () => el.matches(\"a.login-signin\") && !el.hasAttribute(\"disabled\") && el.getAttribute(\"aria-disabled\") !== \"true\",\n          \"exact-signin-or-account-home-fallback\": () => ihgSigninKind(el) !== \"none\",\n          \"outside-form\": () => !form && !el.hasAttribute(\"form\"),\n          \"self-target\": () => el.tagName === \"A\" && (!el.getAttribute(\"target\") || el.getAttribute(\"target\") === \"_self\") && (() => {\n            const u = new URL(el.getAttribute(\"href\") ?? \"\", document.baseURI);\n            return u.origin === request.origin && !u.username && !u.password && /^(?:\\/hotels\\/us\\/en\\/(?:reservation|login)|\\/rewardsclub\\/us\\/en\\/login)(?:[/?#]|$)/.test(u.pathname);\n          })(),\n          \"public-hotel-search-region\": () => !!searchRoot && (contains(searchRoot, el) || listboxes.some((n) => contains(n, el))) || authority === \"marriott.query-echo\" && url.pathname === \"/search/findHotels.mi\" && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,\n          \"unique-labelled-destination-textbox\": () => unique(destinations, el),\n          \"safe-associated-form\": () => formSafe(el),\n          \"no-sensitive-sibling-control\": () => !!searchRoot && noSensitive(searchRoot),\n          \"listbox-associated-with-destination\": () => unique(listboxes) && contains(listboxes[0], el),\n          \"public-place-option\": () => el.getAttribute(\"role\") === \"option\" && enabled(el) && text(el) !== null,\n          \"no-history-option\": () => !ancestors(el).some((n) => /recent|saved|history/i.test(metadata(n))),\n          \"unique-find-hotels-button\": () => unique(findButtons, el),\n          \"validated-search-only-controls\": () => !!searchForm && form === searchForm && dates.some((n) => contains(searchForm, n)) && guests.some((n) => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot, el) && noSensitive(nativeRoot),\n          \"same-origin-search-target\": () => searchTarget(el),\n          \"public-hotel-results-region\": () => resultsRegion,\n          \"property-card-or-results-summary\": () => cards.some((n) => contains(n, el)) || summaries.some((n) => contains(n, el)),\n          \"correlated-public-query\": () => queryAgrees(),\n          \"unique-native-pagination\": () => unique(pagination),\n          \"active-page-matches\": () => unique(activePages) && /^\\d+$/.test(text(activePages[0]) ?? \"\") && Number(text(activePages[0]) ?? \"\") === Number(url.searchParams.get(\"page\") ?? \"1\"),\n          \"unique-next-page-control\": () => unique(nextPages) && (el === nextPages[0] || !effect && pagination.some((n) => contains(n, el))) && (nextPages[0]?.tagName !== \"BUTTON\" || nextPages[0]?.getAttribute(\"type\") === \"button\") && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),\n          \"registered-echo-control\": () => echoId(el) !== null,\n          \"untouched-in-document\": () => !state.written.has(el),\n          \"public-room-rates-region\": () => roomRegion,\n          \"unique-matching-hotel-heading\": () => unique(hotelHeadings),\n          \"bounded-room-card\": () => !!card,\n          \"unique-rate-button\": () => !!card && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && el.getAttribute(\"data-testid\") === \"rate-button\" && exact(\"View Rates\") && enabled(el),\n          \"expands-rates-only\": () => !!card && (el.getAttribute(\"aria-expanded\") === null || el.getAttribute(\"aria-expanded\") === \"false\"),\n          \"no-booking-target\": () => noBooking(el),\n          \"unique-show-taxes-checkbox\": () => unique(tax, el) && (!effect || !nativeChecked(el)),\n          \"exact-show-with-taxes-and-fees-label\": () => exact(\"Show with taxes and fees\"),\n          \"unique-header-edit-button\": () => !!header && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && !el.hasAttribute(\"formaction\") && exact(\"Edit\") && enabled(el) && unique(all(\"button\").filter((n) => contains(header, n) && label(n) === \"Edit\")),\n          \"outside-room-cards\": () => !card,\n          \"unique-useRewardsPoints-checkbox\": () => unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),\n          \"unique-update-search-or-update-button\": () => unique(updates, el),\n          \"type-button\": () => el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\",\n          \"bounded-common-ancestor-of-points-and-guests\": () => unique(points) && ancestors(el).slice(0, 16).some((n) => contains(n, points[0]) && guests.some((g) => contains(n, g)) && !rateButtons.some((b) => contains(n, b)) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n))\n        };",
+   "subject": "arrow \"public-hotel-search-region\"",
+   "context": "property \"public-hotel-search-region\" of object / return",
+   "occurrence": 1,
+   "justification": "`predicates(el)` returns this object literal of predicate arrows to its only caller, `allowed`, which keeps it as `facts` and only calls `facts[id]?.()` for each `id` of `rule.predicates`; the object is never passed on, spread or enumerated and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > predicates",
+   "statement": "return {\n          \"bounded-public-property-rate-pair\": () => rateLinks.includes(el),\n          \"guarded-property-and-nightly-rate\": () => rateLinks.includes(el),\n          \"top-frame\": () => window === window.top,\n          \"owned-current-document\": () => state.document === document && state.href === location.href,\n          \"visible-connected\": () => visible(el),\n          \"visible-native-header\": () => ancestors(el).some((n) => n.matches('header,[role=\"banner\"]') && visible(n)),\n          \"hooked-signin-anchor\": () => el.matches(\"a.login-signin\") && !el.hasAttribute(\"disabled\") && el.getAttribute(\"aria-disabled\") !== \"true\",\n          \"exact-signin-or-account-home-fallback\": () => ihgSigninKind(el) !== \"none\",\n          \"outside-form\": () => !form && !el.hasAttribute(\"form\"),\n          \"self-target\": () => el.tagName === \"A\" && (!el.getAttribute(\"target\") || el.getAttribute(\"target\") === \"_self\") && (() => {\n            const u = new URL(el.getAttribute(\"href\") ?? \"\", document.baseURI);\n            return u.origin === request.origin && !u.username && !u.password && /^(?:\\/hotels\\/us\\/en\\/(?:reservation|login)|\\/rewardsclub\\/us\\/en\\/login)(?:[/?#]|$)/.test(u.pathname);\n          })(),\n          \"public-hotel-search-region\": () => !!searchRoot && (contains(searchRoot, el) || listboxes.some((n) => contains(n, el))) || authority === \"marriott.query-echo\" && url.pathname === \"/search/findHotels.mi\" && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,\n          \"unique-labelled-destination-textbox\": () => unique(destinations, el),\n          \"safe-associated-form\": () => formSafe(el),\n          \"no-sensitive-sibling-control\": () => !!searchRoot && noSensitive(searchRoot),\n          \"listbox-associated-with-destination\": () => unique(listboxes) && contains(listboxes[0], el),\n          \"public-place-option\": () => el.getAttribute(\"role\") === \"option\" && enabled(el) && text(el) !== null,\n          \"no-history-option\": () => !ancestors(el).some((n) => /recent|saved|history/i.test(metadata(n))),\n          \"unique-find-hotels-button\": () => unique(findButtons, el),\n          \"validated-search-only-controls\": () => !!searchForm && form === searchForm && dates.some((n) => contains(searchForm, n)) && guests.some((n) => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot, el) && noSensitive(nativeRoot),\n          \"same-origin-search-target\": () => searchTarget(el),\n          \"public-hotel-results-region\": () => resultsRegion,\n          \"property-card-or-results-summary\": () => cards.some((n) => contains(n, el)) || summaries.some((n) => contains(n, el)),\n          \"correlated-public-query\": () => queryAgrees(),\n          \"unique-native-pagination\": () => unique(pagination),\n          \"active-page-matches\": () => unique(activePages) && /^\\d+$/.test(text(activePages[0]) ?? \"\") && Number(text(activePages[0]) ?? \"\") === Number(url.searchParams.get(\"page\") ?? \"1\"),\n          \"unique-next-page-control\": () => unique(nextPages) && (el === nextPages[0] || !effect && pagination.some((n) => contains(n, el))) && (nextPages[0]?.tagName !== \"BUTTON\" || nextPages[0]?.getAttribute(\"type\") === \"button\") && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),\n          \"registered-echo-control\": () => echoId(el) !== null,\n          \"untouched-in-document\": () => !state.written.has(el),\n          \"public-room-rates-region\": () => roomRegion,\n          \"unique-matching-hotel-heading\": () => unique(hotelHeadings),\n          \"bounded-room-card\": () => !!card,\n          \"unique-rate-button\": () => !!card && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && el.getAttribute(\"data-testid\") === \"rate-button\" && exact(\"View Rates\") && enabled(el),\n          \"expands-rates-only\": () => !!card && (el.getAttribute(\"aria-expanded\") === null || el.getAttribute(\"aria-expanded\") === \"false\"),\n          \"no-booking-target\": () => noBooking(el),\n          \"unique-show-taxes-checkbox\": () => unique(tax, el) && (!effect || !nativeChecked(el)),\n          \"exact-show-with-taxes-and-fees-label\": () => exact(\"Show with taxes and fees\"),\n          \"unique-header-edit-button\": () => !!header && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && !el.hasAttribute(\"formaction\") && exact(\"Edit\") && enabled(el) && unique(all(\"button\").filter((n) => contains(header, n) && label(n) === \"Edit\")),\n          \"outside-room-cards\": () => !card,\n          \"unique-useRewardsPoints-checkbox\": () => unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),\n          \"unique-update-search-or-update-button\": () => unique(updates, el),\n          \"type-button\": () => el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\",\n          \"bounded-common-ancestor-of-points-and-guests\": () => unique(points) && ancestors(el).slice(0, 16).some((n) => contains(n, points[0]) && guests.some((g) => contains(n, g)) && !rateButtons.some((b) => contains(n, b)) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n))\n        };",
+   "subject": "arrow \"public-place-option\"",
+   "context": "property \"public-place-option\" of object / return",
+   "occurrence": 1,
+   "justification": "`predicates(el)` returns this object literal of predicate arrows to its only caller, `allowed`, which keeps it as `facts` and only calls `facts[id]?.()` for each `id` of `rule.predicates`; the object is never passed on, spread or enumerated and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > predicates",
+   "statement": "return {\n          \"bounded-public-property-rate-pair\": () => rateLinks.includes(el),\n          \"guarded-property-and-nightly-rate\": () => rateLinks.includes(el),\n          \"top-frame\": () => window === window.top,\n          \"owned-current-document\": () => state.document === document && state.href === location.href,\n          \"visible-connected\": () => visible(el),\n          \"visible-native-header\": () => ancestors(el).some((n) => n.matches('header,[role=\"banner\"]') && visible(n)),\n          \"hooked-signin-anchor\": () => el.matches(\"a.login-signin\") && !el.hasAttribute(\"disabled\") && el.getAttribute(\"aria-disabled\") !== \"true\",\n          \"exact-signin-or-account-home-fallback\": () => ihgSigninKind(el) !== \"none\",\n          \"outside-form\": () => !form && !el.hasAttribute(\"form\"),\n          \"self-target\": () => el.tagName === \"A\" && (!el.getAttribute(\"target\") || el.getAttribute(\"target\") === \"_self\") && (() => {\n            const u = new URL(el.getAttribute(\"href\") ?? \"\", document.baseURI);\n            return u.origin === request.origin && !u.username && !u.password && /^(?:\\/hotels\\/us\\/en\\/(?:reservation|login)|\\/rewardsclub\\/us\\/en\\/login)(?:[/?#]|$)/.test(u.pathname);\n          })(),\n          \"public-hotel-search-region\": () => !!searchRoot && (contains(searchRoot, el) || listboxes.some((n) => contains(n, el))) || authority === \"marriott.query-echo\" && url.pathname === \"/search/findHotels.mi\" && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,\n          \"unique-labelled-destination-textbox\": () => unique(destinations, el),\n          \"safe-associated-form\": () => formSafe(el),\n          \"no-sensitive-sibling-control\": () => !!searchRoot && noSensitive(searchRoot),\n          \"listbox-associated-with-destination\": () => unique(listboxes) && contains(listboxes[0], el),\n          \"public-place-option\": () => el.getAttribute(\"role\") === \"option\" && enabled(el) && text(el) !== null,\n          \"no-history-option\": () => !ancestors(el).some((n) => /recent|saved|history/i.test(metadata(n))),\n          \"unique-find-hotels-button\": () => unique(findButtons, el),\n          \"validated-search-only-controls\": () => !!searchForm && form === searchForm && dates.some((n) => contains(searchForm, n)) && guests.some((n) => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot, el) && noSensitive(nativeRoot),\n          \"same-origin-search-target\": () => searchTarget(el),\n          \"public-hotel-results-region\": () => resultsRegion,\n          \"property-card-or-results-summary\": () => cards.some((n) => contains(n, el)) || summaries.some((n) => contains(n, el)),\n          \"correlated-public-query\": () => queryAgrees(),\n          \"unique-native-pagination\": () => unique(pagination),\n          \"active-page-matches\": () => unique(activePages) && /^\\d+$/.test(text(activePages[0]) ?? \"\") && Number(text(activePages[0]) ?? \"\") === Number(url.searchParams.get(\"page\") ?? \"1\"),\n          \"unique-next-page-control\": () => unique(nextPages) && (el === nextPages[0] || !effect && pagination.some((n) => contains(n, el))) && (nextPages[0]?.tagName !== \"BUTTON\" || nextPages[0]?.getAttribute(\"type\") === \"button\") && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),\n          \"registered-echo-control\": () => echoId(el) !== null,\n          \"untouched-in-document\": () => !state.written.has(el),\n          \"public-room-rates-region\": () => roomRegion,\n          \"unique-matching-hotel-heading\": () => unique(hotelHeadings),\n          \"bounded-room-card\": () => !!card,\n          \"unique-rate-button\": () => !!card && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && el.getAttribute(\"data-testid\") === \"rate-button\" && exact(\"View Rates\") && enabled(el),\n          \"expands-rates-only\": () => !!card && (el.getAttribute(\"aria-expanded\") === null || el.getAttribute(\"aria-expanded\") === \"false\"),\n          \"no-booking-target\": () => noBooking(el),\n          \"unique-show-taxes-checkbox\": () => unique(tax, el) && (!effect || !nativeChecked(el)),\n          \"exact-show-with-taxes-and-fees-label\": () => exact(\"Show with taxes and fees\"),\n          \"unique-header-edit-button\": () => !!header && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && !el.hasAttribute(\"formaction\") && exact(\"Edit\") && enabled(el) && unique(all(\"button\").filter((n) => contains(header, n) && label(n) === \"Edit\")),\n          \"outside-room-cards\": () => !card,\n          \"unique-useRewardsPoints-checkbox\": () => unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),\n          \"unique-update-search-or-update-button\": () => unique(updates, el),\n          \"type-button\": () => el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\",\n          \"bounded-common-ancestor-of-points-and-guests\": () => unique(points) && ancestors(el).slice(0, 16).some((n) => contains(n, points[0]) && guests.some((g) => contains(n, g)) && !rateButtons.some((b) => contains(n, b)) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n))\n        };",
+   "subject": "arrow \"active-page-matches\"",
+   "context": "property \"active-page-matches\" of object / return",
+   "occurrence": 1,
+   "justification": "`predicates(el)` returns this object literal of predicate arrows to its only caller, `allowed`, which keeps it as `facts` and only calls `facts[id]?.()` for each `id` of `rule.predicates`; the object is never passed on, spread or enumerated and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > predicates",
+   "statement": "return {\n          \"bounded-public-property-rate-pair\": () => rateLinks.includes(el),\n          \"guarded-property-and-nightly-rate\": () => rateLinks.includes(el),\n          \"top-frame\": () => window === window.top,\n          \"owned-current-document\": () => state.document === document && state.href === location.href,\n          \"visible-connected\": () => visible(el),\n          \"visible-native-header\": () => ancestors(el).some((n) => n.matches('header,[role=\"banner\"]') && visible(n)),\n          \"hooked-signin-anchor\": () => el.matches(\"a.login-signin\") && !el.hasAttribute(\"disabled\") && el.getAttribute(\"aria-disabled\") !== \"true\",\n          \"exact-signin-or-account-home-fallback\": () => ihgSigninKind(el) !== \"none\",\n          \"outside-form\": () => !form && !el.hasAttribute(\"form\"),\n          \"self-target\": () => el.tagName === \"A\" && (!el.getAttribute(\"target\") || el.getAttribute(\"target\") === \"_self\") && (() => {\n            const u = new URL(el.getAttribute(\"href\") ?? \"\", document.baseURI);\n            return u.origin === request.origin && !u.username && !u.password && /^(?:\\/hotels\\/us\\/en\\/(?:reservation|login)|\\/rewardsclub\\/us\\/en\\/login)(?:[/?#]|$)/.test(u.pathname);\n          })(),\n          \"public-hotel-search-region\": () => !!searchRoot && (contains(searchRoot, el) || listboxes.some((n) => contains(n, el))) || authority === \"marriott.query-echo\" && url.pathname === \"/search/findHotels.mi\" && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,\n          \"unique-labelled-destination-textbox\": () => unique(destinations, el),\n          \"safe-associated-form\": () => formSafe(el),\n          \"no-sensitive-sibling-control\": () => !!searchRoot && noSensitive(searchRoot),\n          \"listbox-associated-with-destination\": () => unique(listboxes) && contains(listboxes[0], el),\n          \"public-place-option\": () => el.getAttribute(\"role\") === \"option\" && enabled(el) && text(el) !== null,\n          \"no-history-option\": () => !ancestors(el).some((n) => /recent|saved|history/i.test(metadata(n))),\n          \"unique-find-hotels-button\": () => unique(findButtons, el),\n          \"validated-search-only-controls\": () => !!searchForm && form === searchForm && dates.some((n) => contains(searchForm, n)) && guests.some((n) => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot, el) && noSensitive(nativeRoot),\n          \"same-origin-search-target\": () => searchTarget(el),\n          \"public-hotel-results-region\": () => resultsRegion,\n          \"property-card-or-results-summary\": () => cards.some((n) => contains(n, el)) || summaries.some((n) => contains(n, el)),\n          \"correlated-public-query\": () => queryAgrees(),\n          \"unique-native-pagination\": () => unique(pagination),\n          \"active-page-matches\": () => unique(activePages) && /^\\d+$/.test(text(activePages[0]) ?? \"\") && Number(text(activePages[0]) ?? \"\") === Number(url.searchParams.get(\"page\") ?? \"1\"),\n          \"unique-next-page-control\": () => unique(nextPages) && (el === nextPages[0] || !effect && pagination.some((n) => contains(n, el))) && (nextPages[0]?.tagName !== \"BUTTON\" || nextPages[0]?.getAttribute(\"type\") === \"button\") && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),\n          \"registered-echo-control\": () => echoId(el) !== null,\n          \"untouched-in-document\": () => !state.written.has(el),\n          \"public-room-rates-region\": () => roomRegion,\n          \"unique-matching-hotel-heading\": () => unique(hotelHeadings),\n          \"bounded-room-card\": () => !!card,\n          \"unique-rate-button\": () => !!card && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && el.getAttribute(\"data-testid\") === \"rate-button\" && exact(\"View Rates\") && enabled(el),\n          \"expands-rates-only\": () => !!card && (el.getAttribute(\"aria-expanded\") === null || el.getAttribute(\"aria-expanded\") === \"false\"),\n          \"no-booking-target\": () => noBooking(el),\n          \"unique-show-taxes-checkbox\": () => unique(tax, el) && (!effect || !nativeChecked(el)),\n          \"exact-show-with-taxes-and-fees-label\": () => exact(\"Show with taxes and fees\"),\n          \"unique-header-edit-button\": () => !!header && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && !el.hasAttribute(\"formaction\") && exact(\"Edit\") && enabled(el) && unique(all(\"button\").filter((n) => contains(header, n) && label(n) === \"Edit\")),\n          \"outside-room-cards\": () => !card,\n          \"unique-useRewardsPoints-checkbox\": () => unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),\n          \"unique-update-search-or-update-button\": () => unique(updates, el),\n          \"type-button\": () => el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\",\n          \"bounded-common-ancestor-of-points-and-guests\": () => unique(points) && ancestors(el).slice(0, 16).some((n) => contains(n, points[0]) && guests.some((g) => contains(n, g)) && !rateButtons.some((b) => contains(n, b)) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n))\n        };",
+   "subject": "arrow \"unique-next-page-control\"",
+   "context": "property \"unique-next-page-control\" of object / return",
+   "occurrence": 1,
+   "justification": "`predicates(el)` returns this object literal of predicate arrows to its only caller, `allowed`, which keeps it as `facts` and only calls `facts[id]?.()` for each `id` of `rule.predicates`; the object is never passed on, spread or enumerated and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > predicates",
+   "statement": "return {\n          \"bounded-public-property-rate-pair\": () => rateLinks.includes(el),\n          \"guarded-property-and-nightly-rate\": () => rateLinks.includes(el),\n          \"top-frame\": () => window === window.top,\n          \"owned-current-document\": () => state.document === document && state.href === location.href,\n          \"visible-connected\": () => visible(el),\n          \"visible-native-header\": () => ancestors(el).some((n) => n.matches('header,[role=\"banner\"]') && visible(n)),\n          \"hooked-signin-anchor\": () => el.matches(\"a.login-signin\") && !el.hasAttribute(\"disabled\") && el.getAttribute(\"aria-disabled\") !== \"true\",\n          \"exact-signin-or-account-home-fallback\": () => ihgSigninKind(el) !== \"none\",\n          \"outside-form\": () => !form && !el.hasAttribute(\"form\"),\n          \"self-target\": () => el.tagName === \"A\" && (!el.getAttribute(\"target\") || el.getAttribute(\"target\") === \"_self\") && (() => {\n            const u = new URL(el.getAttribute(\"href\") ?? \"\", document.baseURI);\n            return u.origin === request.origin && !u.username && !u.password && /^(?:\\/hotels\\/us\\/en\\/(?:reservation|login)|\\/rewardsclub\\/us\\/en\\/login)(?:[/?#]|$)/.test(u.pathname);\n          })(),\n          \"public-hotel-search-region\": () => !!searchRoot && (contains(searchRoot, el) || listboxes.some((n) => contains(n, el))) || authority === \"marriott.query-echo\" && url.pathname === \"/search/findHotels.mi\" && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,\n          \"unique-labelled-destination-textbox\": () => unique(destinations, el),\n          \"safe-associated-form\": () => formSafe(el),\n          \"no-sensitive-sibling-control\": () => !!searchRoot && noSensitive(searchRoot),\n          \"listbox-associated-with-destination\": () => unique(listboxes) && contains(listboxes[0], el),\n          \"public-place-option\": () => el.getAttribute(\"role\") === \"option\" && enabled(el) && text(el) !== null,\n          \"no-history-option\": () => !ancestors(el).some((n) => /recent|saved|history/i.test(metadata(n))),\n          \"unique-find-hotels-button\": () => unique(findButtons, el),\n          \"validated-search-only-controls\": () => !!searchForm && form === searchForm && dates.some((n) => contains(searchForm, n)) && guests.some((n) => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot, el) && noSensitive(nativeRoot),\n          \"same-origin-search-target\": () => searchTarget(el),\n          \"public-hotel-results-region\": () => resultsRegion,\n          \"property-card-or-results-summary\": () => cards.some((n) => contains(n, el)) || summaries.some((n) => contains(n, el)),\n          \"correlated-public-query\": () => queryAgrees(),\n          \"unique-native-pagination\": () => unique(pagination),\n          \"active-page-matches\": () => unique(activePages) && /^\\d+$/.test(text(activePages[0]) ?? \"\") && Number(text(activePages[0]) ?? \"\") === Number(url.searchParams.get(\"page\") ?? \"1\"),\n          \"unique-next-page-control\": () => unique(nextPages) && (el === nextPages[0] || !effect && pagination.some((n) => contains(n, el))) && (nextPages[0]?.tagName !== \"BUTTON\" || nextPages[0]?.getAttribute(\"type\") === \"button\") && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),\n          \"registered-echo-control\": () => echoId(el) !== null,\n          \"untouched-in-document\": () => !state.written.has(el),\n          \"public-room-rates-region\": () => roomRegion,\n          \"unique-matching-hotel-heading\": () => unique(hotelHeadings),\n          \"bounded-room-card\": () => !!card,\n          \"unique-rate-button\": () => !!card && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && el.getAttribute(\"data-testid\") === \"rate-button\" && exact(\"View Rates\") && enabled(el),\n          \"expands-rates-only\": () => !!card && (el.getAttribute(\"aria-expanded\") === null || el.getAttribute(\"aria-expanded\") === \"false\"),\n          \"no-booking-target\": () => noBooking(el),\n          \"unique-show-taxes-checkbox\": () => unique(tax, el) && (!effect || !nativeChecked(el)),\n          \"exact-show-with-taxes-and-fees-label\": () => exact(\"Show with taxes and fees\"),\n          \"unique-header-edit-button\": () => !!header && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && !el.hasAttribute(\"formaction\") && exact(\"Edit\") && enabled(el) && unique(all(\"button\").filter((n) => contains(header, n) && label(n) === \"Edit\")),\n          \"outside-room-cards\": () => !card,\n          \"unique-useRewardsPoints-checkbox\": () => unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),\n          \"unique-update-search-or-update-button\": () => unique(updates, el),\n          \"type-button\": () => el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\",\n          \"bounded-common-ancestor-of-points-and-guests\": () => unique(points) && ancestors(el).slice(0, 16).some((n) => contains(n, points[0]) && guests.some((g) => contains(n, g)) && !rateButtons.some((b) => contains(n, b)) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n))\n        };",
+   "subject": "arrow \"unique-show-taxes-checkbox\"",
+   "context": "property \"unique-show-taxes-checkbox\" of object / return",
+   "occurrence": 1,
+   "justification": "`predicates(el)` returns this object literal of predicate arrows to its only caller, `allowed`, which keeps it as `facts` and only calls `facts[id]?.()` for each `id` of `rule.predicates`; the object is never passed on, spread or enumerated and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > predicates",
+   "statement": "return {\n          \"bounded-public-property-rate-pair\": () => rateLinks.includes(el),\n          \"guarded-property-and-nightly-rate\": () => rateLinks.includes(el),\n          \"top-frame\": () => window === window.top,\n          \"owned-current-document\": () => state.document === document && state.href === location.href,\n          \"visible-connected\": () => visible(el),\n          \"visible-native-header\": () => ancestors(el).some((n) => n.matches('header,[role=\"banner\"]') && visible(n)),\n          \"hooked-signin-anchor\": () => el.matches(\"a.login-signin\") && !el.hasAttribute(\"disabled\") && el.getAttribute(\"aria-disabled\") !== \"true\",\n          \"exact-signin-or-account-home-fallback\": () => ihgSigninKind(el) !== \"none\",\n          \"outside-form\": () => !form && !el.hasAttribute(\"form\"),\n          \"self-target\": () => el.tagName === \"A\" && (!el.getAttribute(\"target\") || el.getAttribute(\"target\") === \"_self\") && (() => {\n            const u = new URL(el.getAttribute(\"href\") ?? \"\", document.baseURI);\n            return u.origin === request.origin && !u.username && !u.password && /^(?:\\/hotels\\/us\\/en\\/(?:reservation|login)|\\/rewardsclub\\/us\\/en\\/login)(?:[/?#]|$)/.test(u.pathname);\n          })(),\n          \"public-hotel-search-region\": () => !!searchRoot && (contains(searchRoot, el) || listboxes.some((n) => contains(n, el))) || authority === \"marriott.query-echo\" && url.pathname === \"/search/findHotels.mi\" && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null,\n          \"unique-labelled-destination-textbox\": () => unique(destinations, el),\n          \"safe-associated-form\": () => formSafe(el),\n          \"no-sensitive-sibling-control\": () => !!searchRoot && noSensitive(searchRoot),\n          \"listbox-associated-with-destination\": () => unique(listboxes) && contains(listboxes[0], el),\n          \"public-place-option\": () => el.getAttribute(\"role\") === \"option\" && enabled(el) && text(el) !== null,\n          \"no-history-option\": () => !ancestors(el).some((n) => /recent|saved|history/i.test(metadata(n))),\n          \"unique-find-hotels-button\": () => unique(findButtons, el),\n          \"validated-search-only-controls\": () => !!searchForm && form === searchForm && dates.some((n) => contains(searchForm, n)) && guests.some((n) => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot, el) && noSensitive(nativeRoot),\n          \"same-origin-search-target\": () => searchTarget(el),\n          \"public-hotel-results-region\": () => resultsRegion,\n          \"property-card-or-results-summary\": () => cards.some((n) => contains(n, el)) || summaries.some((n) => contains(n, el)),\n          \"correlated-public-query\": () => queryAgrees(),\n          \"unique-native-pagination\": () => unique(pagination),\n          \"active-page-matches\": () => unique(activePages) && /^\\d+$/.test(text(activePages[0]) ?? \"\") && Number(text(activePages[0]) ?? \"\") === Number(url.searchParams.get(\"page\") ?? \"1\"),\n          \"unique-next-page-control\": () => unique(nextPages) && (el === nextPages[0] || !effect && pagination.some((n) => contains(n, el))) && (nextPages[0]?.tagName !== \"BUTTON\" || nextPages[0]?.getAttribute(\"type\") === \"button\") && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0]),\n          \"registered-echo-control\": () => echoId(el) !== null,\n          \"untouched-in-document\": () => !state.written.has(el),\n          \"public-room-rates-region\": () => roomRegion,\n          \"unique-matching-hotel-heading\": () => unique(hotelHeadings),\n          \"bounded-room-card\": () => !!card,\n          \"unique-rate-button\": () => !!card && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && el.getAttribute(\"data-testid\") === \"rate-button\" && exact(\"View Rates\") && enabled(el),\n          \"expands-rates-only\": () => !!card && (el.getAttribute(\"aria-expanded\") === null || el.getAttribute(\"aria-expanded\") === \"false\"),\n          \"no-booking-target\": () => noBooking(el),\n          \"unique-show-taxes-checkbox\": () => unique(tax, el) && (!effect || !nativeChecked(el)),\n          \"exact-show-with-taxes-and-fees-label\": () => exact(\"Show with taxes and fees\"),\n          \"unique-header-edit-button\": () => !!header && el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\" && !el.hasAttribute(\"formaction\") && exact(\"Edit\") && enabled(el) && unique(all(\"button\").filter((n) => contains(header, n) && label(n) === \"Edit\")),\n          \"outside-room-cards\": () => !card,\n          \"unique-useRewardsPoints-checkbox\": () => unique(points, el) && (!effect || !nativeChecked(el)) && enabled(el),\n          \"unique-update-search-or-update-button\": () => unique(updates, el),\n          \"type-button\": () => el.tagName === \"BUTTON\" && el.getAttribute(\"type\") === \"button\",\n          \"bounded-common-ancestor-of-points-and-guests\": () => unique(points) && ancestors(el).slice(0, 16).some((n) => contains(n, points[0]) && guests.some((g) => contains(n, g)) && !rateButtons.some((b) => contains(n, b)) && !hotelHeadings.some((h) => contains(n, h)) && noSensitive(n))\n        };",
+   "subject": "arrow \"unique-useRewardsPoints-checkbox\"",
+   "context": "property \"unique-useRewardsPoints-checkbox\" of object / return",
+   "occurrence": 1,
+   "justification": "`predicates(el)` returns this object literal of predicate arrows to its only caller, `allowed`, which keeps it as `facts` and only calls `facts[id]?.()` for each `id` of `rule.predicates`; the object is never passed on, spread or enumerated and every entry is an arrow function (no usable `this`), so nothing reads an entry's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > allowed",
+   "statement": "return rule.predicates.length > 0 && rule.predicates.every((id) => facts[id]?.() === true);",
+   "subject": "arrow#1",
+   "context": "argument 0 of rule.predicates.every(…)",
+   "occurrence": 1,
+   "justification": "`rule.predicates` is the request rule's predicate-id array (structured-cloned), so `every` is the ISOLATED world's Array.prototype.every, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > handleFor",
+   "statement": "const detached = [...state.nodes.values()].filter((ref) => ref.authority === authority && !ref.node.isConnected);",
+   "subject": "arrow#1",
+   "context": "argument 0 of [...state.nodes.values()].filter(…)",
+   "occurrence": 1,
+   "justification": "the receiver is a fresh array spread from the `state.nodes` Map, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "const selected = p.selectors ? candidates.filter((el) => p.selectors.some((selector) => selectorMatch(el, selector))) : [];",
+   "subject": "arrow#107",
+   "context": "argument 0 of candidates.filter(…)",
+   "occurrence": 1,
+   "justification": "`candidates` is `elements.filter(…)`, an array, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive > arrow#107",
+   "statement": "const selected = p.selectors ? candidates.filter((el) => p.selectors.some((selector) => selectorMatch(el, selector))) : [];",
+   "subject": "arrow#1",
+   "context": "argument 0 of p.selectors.some(…)",
+   "occurrence": 1,
+   "justification": "`p.selectors` is the request's selector array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "if (authority === \"marriott.suggestions\" && elements.filter((el) => el.getAttribute(\"role\") === \"option\" && listboxes.some((box) => contains(box, el)) && safe(el) && text(el) === text(node)).length !== 1)",
+   "subject": "arrow#109",
+   "context": "argument 0 of elements.filter(…)",
+   "occurrence": 1,
+   "justification": "`elements` is the local array of walked elements, so `filter` is the ISOLATED world's Array.prototype.filter, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "if (authority === \"marriott.suggestions\" && !p.guards.some((g) => g.kind === \"text-equals\" && g.value === text(node)))",
+   "subject": "arrow#110",
+   "context": "argument 0 of p.guards.some(…)",
+   "occurrence": 1,
+   "justification": "`p.guards` is the request's guard array (structured-cloned), so `some` is the ISOLATED world's Array.prototype.some, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "reference",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "return { ok: true, result: { matched, complete: true, limit: null, signature: JSON.stringify(selected.map((n) => [handleFor(n).id, rule.reads.includes(\"text\") ? text(n) : null, enabled(n)])) }, handles };",
+   "subject": "arrow#112",
+   "context": "argument 0 of selected.map(…)",
+   "occurrence": 1,
+   "justification": "`selected` is `candidates.filter(…)` or `[]`, an array, so `map` is the ISOLATED world's Array.prototype.map, which page script cannot reach or replace (ISOLATED world); it only invokes the callback, and nothing reads the callback's name or source."
+  },
+  {
+   "entry": "document",
+   "rule": "error-text",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "return fail(typeof error === \"string\" && [\"timeout\", \"unauthorized-origin\", \"document-changed\", \"stale-handle\", \"node-replaced\", \"guard-failed\", \"unauthorized-action\", \"buffer-exhausted\", \"invalid-input\", \"incomplete\"].includes(error) ? error : \"internal-error\");",
+   "subject": "caught error",
+   "context": "argument 0 of [\"timeout\", \"unauthorized-origin\", \"document-changed\", \"stale-handle\", \"node-replaced\", \"guard-failed\", \"unauthorized-action\", \"buffer-exhausted\", \"invalid-input\", \"incomplete\"].includes(…)",
+   "occurrence": 1,
+   "justification": "`error` is the root catch parameter. `[string literals].includes(error)` (ISOLATED Array.prototype.includes, SameValueZero) reads nothing from the error and is true only for the connector's own thrown string codes, never for engine message text."
+  },
+  {
+   "entry": "document",
+   "rule": "error-text",
+   "chain": "hotelDocumentPrimitive",
+   "statement": "return fail(typeof error === \"string\" && [\"timeout\", \"unauthorized-origin\", \"document-changed\", \"stale-handle\", \"node-replaced\", \"guard-failed\", \"unauthorized-action\", \"buffer-exhausted\", \"invalid-input\", \"incomplete\"].includes(error) ? error : \"internal-error\");",
+   "subject": "caught error",
+   "context": "true branch of ?: / argument 0 of fail(…)",
+   "occurrence": 1,
+   "justification": "`typeof error === \"string\" && [codes].includes(error) ? error : \"internal-error\"` yields `error` only when it is one of the listed string literals, so `fail` receives one of those literals or \"internal-error\", never engine message or stack text."
+  },
+  {
+   "entry": "capture",
+   "rule": "reference",
+   "chain": "captureHotelRead > path",
+   "statement": "const path = (v, keys) => keys.reduce(own, v);",
+   "subject": "binding own",
+   "context": "argument 0 of keys.reduce(…)",
+   "occurrence": 1,
+   "justification": "`path` is only called with array literals the connector builds (`path(x, [\"…\", …])`, `path(value, [...keys])`), so `keys.reduce` is the page realm's Array.prototype.reduce, which only calls `own` as the reducer; the connector never reads `own`'s name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "reference",
+   "chain": "captureHotelRead > copy",
+   "statement": "return Array.from({ length: v.length }, (_, i) => copy(own(v, String(i)), depth + 1));",
+   "subject": "arrow#1",
+   "context": "argument 1 of Array.from(…)",
+   "occurrence": 1,
+   "justification": "`Array.from` is the page realm's global, which only calls the mapper with (undefined, index); the connector never reads the mapper's name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > copy",
+   "statement": "if (typeof key === \"string\" && /^[A-Za-z_][A-Za-z_0-9-]{0,95}$/.test(key) && ![\"__proto__\", \"constructor\", \"prototype\"].includes(key))",
+   "subject": "\"constructor\" literal",
+   "context": "element 1 of array / property .includes",
+   "occurrence": 1,
+   "justification": "A filter-list entry: `![\"__proto__\", \"constructor\", \"prototype\"].includes(key)` excludes these own keys of page data from the copy. The literal is only compared with `key` (SameValueZero) and is never used to read a property."
+  },
+  {
+   "entry": "capture",
+   "rule": "error-text",
+   "chain": "captureHotelRead > wait > arrow#1 > arrow#1",
+   "statement": "timer = setTimeout(() => reject(new Error(\"timeout\")), Math.max(0, request.deadline - Date.now()));",
+   "subject": "constructed Error",
+   "context": "argument 0 of reject(…)",
+   "occurrence": 1,
+   "justification": "`reject` belongs to the `new Promise` raced inside `wait`; the rejection reaches only `await Promise.race(…)` there and then the connector's own try blocks: the hilton.session caller discards it (`catch {}`) and the ihg.account caller lets it reach the root catch, which compares `error.message` with literals and never reads `stack`. Nothing reads this error's stack text, the only part that names functions, and its message is a literal. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > descriptor",
+   "statement": "if (when === \"before\" || value2 === original || value2 == null || ![\"object\", \"function\"].includes(typeof value2))",
+   "subject": "==",
+   "context": "value2 == null",
+   "occurrence": 1,
+   "justification": "`value2 == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `value2` is the guestInfoPromise descriptor value."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "fact(\"sdk.method-before-kind\", method == null ? shape(method) : typeof method === \"function\" ? \"callable\" : \"other\");",
+   "subject": "==",
+   "context": "method == null",
+   "occurrence": 1,
+   "justification": "`method == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `method` is the page SDK getIsLoggedIn value."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "if (method != null && typeof method !== \"function\")",
+   "subject": "!=",
+   "context": "method != null",
+   "occurrence": 1,
+   "justification": "`method != null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `method` is the page SDK getIsLoggedIn value."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect > arrow#3",
+   "statement": "const called = providerRead(\"call-before\", () => method == null ? void 0 : Reflect.apply(method, client, []));",
+   "subject": "==",
+   "context": "method == null",
+   "occurrence": 1,
+   "justification": "`method == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `method` is the page SDK getIsLoggedIn value, tested before Reflect.apply."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "if (client == null)",
+   "subject": "==",
+   "context": "client == null",
+   "occurrence": 1,
+   "justification": "`client == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `client` is window.authClient."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "fact(\"sdk.method-after-kind\", afterMethod.value == null ? shape(afterMethod.value) : typeof afterMethod.value === \"function\" ? \"callable\" : \"other\");",
+   "subject": "==",
+   "context": "afterMethod.value == null",
+   "occurrence": 1,
+   "justification": "`afterMethod.value == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `afterMethod.value` is the re-read getIsLoggedIn value."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "fact(\"sdk.member-nullish\", truth(member == null));",
+   "subject": "==",
+   "context": "member == null",
+   "occurrence": 1,
+   "justification": "`member == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `member` is the hhonorsNumber read through `path`."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "if (method == null)",
+   "subject": "==",
+   "context": "method == null",
+   "occurrence": 1,
+   "justification": "`method == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `method` is the Gigya getAccountInfo value from registeredMethod."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > inspect",
+   "statement": "if (sdk == null)",
+   "subject": "==",
+   "context": "sdk == null",
+   "occurrence": 1,
+   "justification": "`sdk == null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `sdk` is window.gigya."
+  },
+  {
+   "entry": "capture",
+   "rule": "reference",
+   "chain": "captureHotelRead > inspect",
+   "statement": "value = await wait(new Promise((resolve, reject) => {\n                let called = false;\n                callbackTimer = setTimeout(() => {\n                  if (!called) {\n                    called = true;\n                    resolve(expired);\n                  }\n                }, 1e4);\n                try {\n                  Reflect.apply(method, receiver, [{ callback: (raw) => {\n                    if (called) return;\n                    called = true;\n                    callback = \"fulfilled\";\n                    try {\n                      resolve(copy({ UID: own(raw, \"UID\"), isRegistered: own(raw, \"isRegistered\"), errorCode: own(raw, \"errorCode\") }));\n                    } catch (error) {\n                      reject(new Error(error instanceof Error && error.message === \"oversized\" ? \"oversized\" : \"incomplete\"));\n                    }\n                  } }]);\n                } catch {\n                  if (!called) {\n                    called = true;\n                    phase = \"call-before\";\n                    resolve(void 0);\n                  }\n                }\n              }));",
+   "subject": "arrow#1",
+   "context": "argument 0 of new Promise(…)",
+   "occurrence": 1,
+   "justification": "The executor arrow (its source contains the Gigya callback and so differs by `own`→`own2`) is passed to the page realm's Promise constructor, which calls it once, synchronously, with its resolving functions; the connector never reads its name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "reference",
+   "chain": "captureHotelRead > inspect > arrow#1",
+   "statement": "Reflect.apply(method, receiver, [{ callback: (raw) => {\n                    if (called) return;\n                    called = true;\n                    callback = \"fulfilled\";\n                    try {\n                      resolve(copy({ UID: own(raw, \"UID\"), isRegistered: own(raw, \"isRegistered\"), errorCode: own(raw, \"errorCode\") }));\n                    } catch (error) {\n                      reject(new Error(error instanceof Error && error.message === \"oversized\" ? \"oversized\" : \"incomplete\"));\n                    }\n                  } }]);",
+   "subject": "arrow callback",
+   "context": "property callback of object / element 0 of array / argument 2 of Reflect.apply(…)",
+   "occurrence": 1,
+   "justification": "Accepted residual, C1b-1-4 disposition option (A) (scope-reports/C1b-1-4.disposition.md): the `callback` option is handed to the page's Gigya accounts.getAccountInfo (`method`, read through registeredMethod and called by Reflect.apply), so page script can read its source, which differs by `own`→`own2`. No data flows through the local names and page-side reading does not feed back into connector behaviour; the connector itself never reads the callback."
+  },
+  {
+   "entry": "capture",
+   "rule": "error-text",
+   "chain": "captureHotelRead > inspect > arrow#1 > callback",
+   "statement": "reject(new Error(error instanceof Error && error.message === \"oversized\" ? \"oversized\" : \"incomplete\"));",
+   "subject": "constructed Error",
+   "context": "argument 0 of reject(…)",
+   "occurrence": 1,
+   "justification": "`reject` is the executor's reject function; the rejection reaches `await wait(…)` in this inspect, whose try … finally lets it propagate to the root catch, which compares `error.message` with literals and never reads `stack`. Nothing reads this error's stack text, the only part that names functions, and its message is a literal. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "error-text",
+   "chain": "captureHotelRead > inspect > arrow#1 > callback",
+   "statement": "reject(new Error(error instanceof Error && error.message === \"oversized\" ? \"oversized\" : \"incomplete\"));",
+   "subject": ".message",
+   "context": "on error / left operand of === with \"oversized\"",
+   "occurrence": 1,
+   "justification": "`error.message === \"oversized\"` in the callback's catch is compared with a literal: the connector's own bound errors carry exactly that message, and no engine message equals it (engine messages that embed identifier names always contain other text), so the comparison is the same under renaming; the message itself is never stored or returned. (The message chosen for the new Error is one of two literals.)"
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead",
+   "statement": "value = copy({ IHG_Page: { Data: key != null && !validKey ? {} : fields } });",
+   "subject": "!=",
+   "context": "key != null",
+   "occurrence": 1,
+   "justification": "`key != null` is IsLooselyEqual with the null literal: true only for undefined, null or document.all, and it never calls ToPrimitive, so no function name or source text is read and the result is the same under renaming. `key` is the window.APIGEE_APIKEY_VALUE value."
+  },
+  {
+   "entry": "capture",
+   "rule": "reflection",
+   "chain": "captureHotelRead > arrow#27",
+   "statement": "if (keys.shift() !== \"variables\" || keys.some((k) => [\"__proto__\", \"constructor\", \"prototype\"].includes(k)))",
+   "subject": "\"constructor\" literal",
+   "context": "element 1 of array / property .includes",
+   "occurrence": 1,
+   "justification": "A filter-list entry: `keys.some((k) => [\"__proto__\", \"constructor\", \"prototype\"].includes(k))` refuses binding sinks naming these keys. The literal is only compared with `k` (SameValueZero) and is never used to read a property."
+  },
+  {
+   "entry": "capture",
+   "rule": "reference",
+   "chain": "captureHotelRead",
+   "statement": "const configStamp = keys.map((key) => own(env, key));",
+   "subject": "arrow#28",
+   "context": "argument 0 of keys.map(…)",
+   "occurrence": 1,
+   "justification": "`keys` is a local array literal of configuration names, so `keys.map` is the page realm's Array.prototype.map, which only calls the callback; the connector never reads its name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "reference",
+   "chain": "captureHotelRead > verifyPrivateSources",
+   "statement": "verifyPrivateSources = () => own(window, \"__ENV\") === env && keys.every((key, i) => own(env, key) === configStamp[i]);",
+   "subject": "arrow#1",
+   "context": "argument 0 of keys.every(…)",
+   "occurrence": 1,
+   "justification": "`keys` is the same local array literal, so `keys.every` is the page realm's Array.prototype.every, which only calls the callback; the connector never reads its name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "capture",
+   "rule": "error-text",
+   "chain": "captureHotelRead",
+   "statement": "if (error instanceof Error && error.message === \"oversized\")",
+   "subject": ".message",
+   "context": "on error / left operand of === with \"oversized\"",
+   "occurrence": 1,
+   "justification": "`error.message === \"oversized\"` in the root catch is compared with a literal: the connector's own bound errors carry exactly that message, and no engine message equals it (engine messages that embed identifier names always contain other text), so the comparison is the same under renaming; the message itself is never stored or returned."
+  },
+  {
+   "entry": "capture",
+   "rule": "error-text",
+   "chain": "captureHotelRead",
+   "statement": "if (error instanceof Error && error.message === \"incomplete\")",
+   "subject": ".message",
+   "context": "on error / left operand of === with \"incomplete\"",
+   "occurrence": 1,
+   "justification": "`error.message === \"incomplete\"` in the root catch is compared with a literal: the connector's own bound errors carry exactly that message, and no engine message equals it (engine messages that embed identifier names always contain other text), so the comparison is the same under renaming; the message itself is never stored or returned."
+  },
+  {
+   "entry": "network",
+   "rule": "reference",
+   "chain": "hotelNetworkObservation > classify",
+   "statement": "const denied = Array.isArray(errors) && errors.some((e) => [403, 429, \"403\", \"429\"].includes(own(own(e, \"extensions\"), \"code\")));",
+   "subject": "arrow#1",
+   "context": "argument 0 of errors.some(…)",
+   "occurrence": 1,
+   "justification": "`errors` is `own(value, \"errors\")`, an own data property of the parsed JSON response, and `Array.isArray(errors)` is checked first, so `some` is the page realm's Array.prototype.some, which only calls the callback; the connector never reads the callback's name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedFetch",
+   "statement": "const result = Reflect.apply(originalFetch, this, [input, init]);",
+   "subject": "this",
+   "context": "argument 1 of Reflect.apply(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only forwarded as the receiver of the original fetch through Reflect.apply; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedOpen",
+   "statement": "requests.set(this, active() && approved(typeof url === \"string\" ? url : url.href, method));",
+   "subject": "this",
+   "context": "argument 0 of requests.set(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only a WeakMap key recording whether this request is observed; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedOpen",
+   "statement": "return Reflect.apply(originalOpen, this, [method, url, ...rest]);",
+   "subject": "this",
+   "context": "argument 1 of Reflect.apply(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only forwarded as the receiver of the original open through Reflect.apply; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "if (active() && requests.get(this) && current.count >= 64)",
+   "subject": "this",
+   "context": "argument 0 of requests.get(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only a WeakMap lookup key; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "if (active() && requests.get(this))",
+   "subject": "this",
+   "context": "argument 0 of requests.get(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only a WeakMap lookup key; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "listeners.delete(this);",
+   "subject": "this",
+   "context": "argument 0 of listeners.delete(…)",
+   "occurrence": 1,
+   "justification": "`this` (lexical in the arrow: the send receiver) is only a key of the local Map `listeners`; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "if (!active() || !approved(this.responseURL, \"POST\"))",
+   "subject": "this",
+   "context": "property .responseURL",
+   "occurrence": 1,
+   "justification": "`this` is the send receiver; `.responseURL` is read as data for `approved`, which accepts only one registered string URL. Function values have no responseURL property, so no name or source is read."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "if (![\"\", \"text\"].includes(this.responseType))",
+   "subject": "this",
+   "context": "property .responseType",
+   "occurrence": 1,
+   "justification": "`this` is the send receiver; `.responseType` is read as data and only compared with \"\" and \"text\". Function values have no responseType property, so no name or source is read."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "classify(this.status, void 0);",
+   "subject": "this",
+   "context": "property .status",
+   "occurrence": 1,
+   "justification": "`this` is the send receiver; `.status` is read as data and passed to `classify`, which only compares it with numbers. Function values have no status property, so no name or source is read."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "const text = this.responseText;",
+   "subject": "this",
+   "context": "property .responseText",
+   "occurrence": 1,
+   "justification": "`this` is the send receiver; `.responseText` is read as data, length-bounded and JSON-parsed. Function values have no responseText property, so no name or source is read."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "classify(this.status, JSON.parse(text));",
+   "subject": "this",
+   "context": "property .status",
+   "occurrence": 1,
+   "justification": "`this` is the send receiver; `.status` is read as data and passed to `classify`, which only compares it with numbers. Function values have no status property, so no name or source is read."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend > listener",
+   "statement": "classify(this.status, void 0);",
+   "subject": "this",
+   "context": "property .status",
+   "occurrence": 2,
+   "justification": "`this` is the send receiver; `.status` is read as data and passed to `classify`, which only compares it with numbers. Function values have no status property, so no name or source is read."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "listeners.set(this, listener);",
+   "subject": "this",
+   "context": "argument 0 of listeners.set(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only a key of the local Map `listeners`; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reference",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "listeners.set(this, listener);",
+   "subject": "binding listener",
+   "context": "argument 1 of listeners.set(…)",
+   "occurrence": 1,
+   "justification": "`listener` (its source differs by `text`→`text2`) is stored in the local Map `listeners`, which never leaves the function. It is read back only by `current.stop`, whose `for (const [xhr, listener] of listeners) xhr.removeEventListener(\"loadend\", listener)` hands it to the platform removeEventListener before `listeners.clear()`, and is deleted by `listeners.delete(this)` when loadend fires; nothing reads its name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "this.addEventListener(\"loadend\", listener, { once: true });",
+   "subject": "this",
+   "context": "property .addEventListener",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); reading its addEventListener method only registers the listener; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reference",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "this.addEventListener(\"loadend\", listener, { once: true });",
+   "subject": "binding listener",
+   "context": "argument 1 of this.addEventListener(…)",
+   "occurrence": 1,
+   "justification": "`listener` is registered for loadend on the page's XMLHttpRequest through EventTarget.prototype.addEventListener; the platform only invokes it, and page script cannot enumerate registered listeners, so nothing reads its name or source. Only page script that has replaced that builtin in the MAIN world could read the value; such a page already controls the builtin's result, so seeing renamed local names adds no reachable connector behaviour: a page-side fingerprint with no data in the names (the C1b-1-4 disposition's rationale)."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > wrappedSend",
+   "statement": "return Reflect.apply(originalSend, this, [body]);",
+   "subject": "this",
+   "context": "argument 1 of Reflect.apply(…)",
+   "occurrence": 1,
+   "justification": "`this` is the receiver page code used when calling our installed wrapper (normally the page's own window or XMLHttpRequest); it is only forwarded as the receiver of the original send through Reflect.apply; our code reads nothing from it that depends on a function's name or source."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > arrow#13",
+   "statement": "if (window.fetch === wrappedFetch)",
+   "subject": "binding wrappedFetch (function keyword: exposes caller/arguments)",
+   "context": "right operand of === with window.fetch",
+   "occurrence": 1,
+   "justification": "Strict identity comparison that restores window.fetch only while our wrapper is still installed; `===` never coerces or reads properties. wrappedFetch's own source and name are unchanged by the bundle, and the connector never reads its `caller` or `arguments`."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation > arrow#13",
+   "statement": "if (XMLHttpRequest.prototype.open === wrappedOpen)",
+   "subject": "binding wrappedOpen (function keyword: exposes caller/arguments)",
+   "context": "right operand of === with XMLHttpRequest.prototype.open",
+   "occurrence": 1,
+   "justification": "Strict identity comparison that restores open only while our wrapper is still installed; `===` never coerces or reads properties. wrappedOpen's own source and name are unchanged by the bundle, and the connector never reads its `caller` or `arguments`."
+  },
+  {
+   "entry": "network",
+   "rule": "reference",
+   "chain": "hotelNetworkObservation > arrow#13",
+   "statement": "if (XMLHttpRequest.prototype.send === wrappedSend)",
+   "subject": "binding wrappedSend",
+   "context": "right operand of === with XMLHttpRequest.prototype.send",
+   "occurrence": 1,
+   "justification": "Strict identity comparison that restores send only while our wrapper is still installed; `===` never coerces or reads a property of `wrappedSend`. It is a site only because the other operand is a property read rather than an identifier or literal."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation",
+   "statement": "window.fetch = wrappedFetch;",
+   "subject": "binding wrappedFetch (function keyword: exposes caller/arguments)",
+   "context": "assigned (=) to window.fetch",
+   "occurrence": 1,
+   "justification": "Installs the fetch wrapper for page code to call. Its source and name are unchanged by the bundle, so page-side reads see the reviewed reference text; its `caller`/`arguments` exist only while page code calls it and expose that call's caller and page arguments, and the connector never reads either."
+  },
+  {
+   "entry": "network",
+   "rule": "reflection",
+   "chain": "hotelNetworkObservation",
+   "statement": "XMLHttpRequest.prototype.open = wrappedOpen;",
+   "subject": "binding wrappedOpen (function keyword: exposes caller/arguments)",
+   "context": "assigned (=) to XMLHttpRequest.prototype.open",
+   "occurrence": 1,
+   "justification": "Installs the open wrapper for page code to call. Its source and name are unchanged by the bundle, so page-side reads see the reviewed reference text; its `caller`/`arguments` exist only while page code calls it and expose that call's caller and page arguments, and the connector never reads either."
+  },
+  {
+   "entry": "network",
+   "rule": "reference",
+   "chain": "hotelNetworkObservation",
+   "statement": "XMLHttpRequest.prototype.send = wrappedSend;",
+   "subject": "binding wrappedSend",
+   "context": "assigned (=) to XMLHttpRequest.prototype.send",
+   "occurrence": 1,
+   "justification": "Accepted residual, C1b-1-4 disposition option (A) (scope-reports/C1b-1-4.disposition.md): the XMLHttpRequest.prototype.send wrapper is installed where page script can read its source, which differs by `text`→`text2`. No data flows through the local names and page-side reading does not feed back into connector behaviour. Our own code reads XMLHttpRequest.prototype.send only before installing (as originalSend, while no observer of ours is active) and in the identity comparison at stop."
+  }
+ ]
+}

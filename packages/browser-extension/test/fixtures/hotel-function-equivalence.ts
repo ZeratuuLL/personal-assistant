@@ -2,18 +2,53 @@
 // formatting and verified, scope-consistent local-binding renaming, including
 // shorthand expansion that preserves property keys. Anything else, including
 // unsupported syntax or an unclassified difference, is a refusal.
+//
+// Observability (Ruling 4 item 2): function names, source text and engine
+// error/stack text can be observed, and equivalence proves nothing about them.
+// When the texts differ at all the checker refuses by default: every place where
+// a function whose text or name differs could be observed, every implicit route
+// to one, and every read of engine error or stack text is an observation site.
+// Only an exact inventory of pins, each with a written justification, accepts
+// sites (see ObservationSite).
 import ts from 'typescript';
 import path from 'node:path';
 
-export interface Equivalence {ok: boolean; reason?: string; renames: string[]; escapes?: string[]; /** renames x->y where y occurs in the reference or x in the candidate (informational) */ unfresh?: string[]}
+/**
+ * One observation site, described on the reference text. A pin matches a site
+ * only when every field is equal, so a pin names exactly one site:
+ * - rule: `reference` (a function or class whose source text or name differs,
+ *   or an alias or instance of one, used outside the allowed contexts),
+ *   `reflection` (an implicit route to such a value: this, arguments,
+ *   new.target, .constructor, == or !=, .caller/.callee, stack hooks), or
+ *   `error-text` (engine error or stack text: .message/.stack reads, caught,
+ *   rejected or constructed errors used outside the allowed contexts);
+ * - chain: the enclosing functions from the root, each by name or kind#index;
+ * - statement: the full text of the innermost enclosing statement, or the full
+ *   header of the innermost compound statement when the site is in its header;
+ * - subject: the value or construct;
+ * - context: the structural path outward to the callee (with argument index),
+ *   destination or property;
+ * - occurrence: 1-based position among sites whose other fields are all equal.
+ */
+export interface ObservationSite {rule: 'reference' | 'reflection' | 'error-text'; chain: string; statement: string; subject: string; context: string; occurrence: number}
+/** A pinned site and why that use cannot observe the change in a way connector behaviour depends on. */
+export interface ObservationPin extends ObservationSite {justification: string}
+export interface Equivalence {ok: boolean; reason?: string; renames: string[]; /** every observation site (reference text); none when the texts are identical */ sites?: ObservationSite[]; /** renames x->y where y occurs in the reference or x in the candidate (informational) */ unfresh?: string[]}
 
 const options: ts.CompilerOptions = {allowJs: true, noEmit: true, noResolve: true, target: ts.ScriptTarget.ES2022, lib: ['lib.es2023.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'], types: [], skipLibCheck: true};
+/** Library declarations are fixed inputs: parse them once per process. */
+const libraries = new Map<string, ts.SourceFile | undefined>();
 
 /** Parse both texts as one function expression each, bound by one checker. */
 function bind(reference: string, candidate: string) {
     const files = new Map([[path.resolve('/__equivalence__/reference.js'), `(${reference});\n`], [path.resolve('/__equivalence__/candidate.js'), `(${candidate});\n`]]);
     const host = ts.createCompilerHost(options), {getSourceFile, fileExists, readFile} = host;
-    host.getSourceFile = (file, language, ...rest) => files.has(path.resolve(file)) ? ts.createSourceFile(file, files.get(path.resolve(file))!, language, true, ts.ScriptKind.JS) : getSourceFile.call(host, file, language, ...rest);
+    host.getSourceFile = (file, language, ...rest) => {
+        const resolved = path.resolve(file);
+        if (files.has(resolved)) return ts.createSourceFile(file, files.get(resolved)!, language, true, ts.ScriptKind.JS);
+        if (!libraries.has(resolved)) libraries.set(resolved, getSourceFile.call(host, file, language, ...rest));
+        return libraries.get(resolved);
+    };
     host.fileExists = file => files.has(path.resolve(file)) || fileExists.call(host, file);
     host.readFile = file => files.get(path.resolve(file)) ?? readFile.call(host, file);
     const program = ts.createProgram([...files.keys()], options, host);
@@ -73,221 +108,415 @@ function unsupported(file: ts.SourceFile): string | undefined {
 }
 
 const unwrap = (node: ts.Expression): ts.Expression => ts.isParenthesizedExpression(node) ? unwrap(node.expression) : node;
-const functionLike = (node: ts.Node | undefined): boolean => !!node && ts.isExpression(node) && (n => ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isClassExpression(n))(unwrap(node));
-const comparison = (node: ts.Node): boolean => ts.isBinaryExpression(node.parent) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsToken].includes(node.parent.operatorToken.kind);
-const assignment = (node: ts.Node): node is ts.BinaryExpression => ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken].includes(node.operatorToken.kind);
+
+// ---------------------------------------------------------------------------
+// Observability inventory: refuse by default, accept by exact pins.
+
+type Rule = ObservationSite['rule'];
+interface RawSite {node: ts.Node; rule: Rule; category: string}
+
+/** Values that carry their own source text (Function.prototype.toString) and name. */
+const isFunctionValue = (node: ts.Node): boolean => ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node) || ts.isMethodDeclaration(node)
+    || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node);
+const rootFunction = (file: ts.SourceFile): ts.Node => ((file.statements[0] as ts.ExpressionStatement).expression as ts.ParenthesizedExpression).expression;
+const outer = (node: ts.Node): ts.Node => { while (node.parent && ts.isParenthesizedExpression(node.parent)) node = node.parent; return node; };
+const flat = (node: ts.Node) => node.getText().replace(/\s+/g, ' ');
+const keyText = (name: ts.PropertyName): string => ts.isIdentifier(name) || ts.isPrivateIdentifier(name) ? name.text : ts.isStringLiteral(name) || ts.isNumericLiteral(name) ? JSON.stringify(name.text) : flat(name);
+/** Assignments that store their right operand into an identifier (and evaluate to it). */
+const storing = new Set([ts.SyntaxKind.EqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken, ts.SyntaxKind.QuestionQuestionEqualsToken]);
+const assignmentOperator = (kind: ts.SyntaxKind) => kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+const strictEqualityOperators = new Set([ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken]);
+const literal = (node: ts.Node): boolean => ts.isStringLiteral(node) || ts.isNumericLiteral(node) || ts.isBigIntLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isRegularExpressionLiteral(node)
+    || node.kind === ts.SyntaxKind.NullKeyword || node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword;
+/** `===`/`!==` whose other operand is an identifier or a literal. */
+const strictComparison = (parent: ts.Node, position: ts.Node): boolean => ts.isBinaryExpression(parent) && strictEqualityOperators.has(parent.operatorToken.kind)
+    && (other => ts.isIdentifier(other) || literal(other))(unwrap(parent.left === position ? parent.right : parent.left));
+/** An initializer whose value is stored into a plain identifier binding. */
+const aliasInitializer = (parent: ts.Node, position: ts.Node): ts.Identifier | undefined =>
+    (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) && parent.initializer === position && ts.isIdentifier(parent.name) ? parent.name
+        : ts.isBinaryExpression(parent) && storing.has(parent.operatorToken.kind) && parent.right === position && ts.isIdentifier(unwrap(parent.left)) ? unwrap(parent.left) as ts.Identifier : undefined;
+const staticKey = (node: ts.Node): string | undefined => ts.isPropertyAccessExpression(node) ? node.name.text : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
+/** Object literals that are destructuring-assignment targets. */
+const assignmentPattern = (node: ts.Node): boolean => {
+    const position = outer(node), parent = position.parent;
+    if (!parent) return false;
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.left === position) return true;
+    if ((ts.isForOfStatement(parent) || ts.isForInStatement(parent)) && parent.initializer === position) return true;
+    if (ts.isArrayLiteralExpression(parent) || ts.isSpreadElement(parent)) return assignmentPattern(parent);
+    if ((ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isSpreadAssignment(parent)) && ts.isObjectLiteralExpression(parent.parent)) return assignmentPattern(parent.parent);
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right !== position) return assignmentPattern(parent);
+    return false;
+};
+/** The key a destructuring element reads. */
+const destructuredKey = (node: ts.Node): string | undefined => {
+    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) && !node.dotDotDotToken) {
+        const key = node.propertyName ?? node.name;
+        return ts.isIdentifier(key) || ts.isStringLiteral(key) ? key.text : undefined;
+    }
+    if ((ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && ts.isObjectLiteralExpression(node.parent) && assignmentPattern(node.parent))
+        return ts.isIdentifier(node.name) || ts.isStringLiteral(node.name) ? node.name.text : undefined;
+    return undefined;
+};
+const stackHooks = new Set(['captureStackTrace', 'prepareStackTrace', 'stackTraceLimit']);
+/** Keys whose read reaches a function value without naming it, or engine text. */
+const reflectiveKeys = new Set(['constructor', 'caller', 'callee', 'arguments']), errorKeys = new Set(['message', 'stack']);
+/** A string literal that may name a property at run time: any string literal
+ * except a static element-access key or a property name (reported as the read
+ * itself, or a definition rather than a read). */
+const keyLiteral = (node: ts.Node): string | undefined => {
+    if (!(ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node))) return undefined;
+    const parent = node.parent;
+    if (ts.isElementAccessExpression(parent) && parent.argumentExpression === node) return undefined;
+    if ((ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent)) && parent.name === node) return undefined;
+    if (ts.isBindingElement(parent) && parent.propertyName === node) return undefined;
+    return node.text;
+};
+const errorConstructors = new Set(['Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'EvalError', 'URIError', 'AggregateError', 'DOMException']);
+const errorEvents = new Set(['error', 'unhandledrejection', 'rejectionhandled', 'messageerror']);
+const errorEventHandlers = new Set(['onerror', 'onunhandledrejection', 'onrejectionhandled', 'onmessageerror']);
+
+/** Implicit routes from code to a function value without naming it (rule 3). */
+function reflectionConstruct(node: ts.Node): string | undefined {
+    if (node.kind === ts.SyntaxKind.ThisKeyword) return 'this';
+    if (ts.isMetaProperty(node) && node.keywordToken === ts.SyntaxKind.NewKeyword) return 'new.target';
+    if (ts.isIdentifier(node) && node.text === 'arguments' && !keyPosition(node)) return 'arguments';
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken) return '==';
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken) return '!=';
+    const key = staticKey(node) ?? destructuredKey(node);
+    if (key !== undefined && (reflectiveKeys.has(key) || stackHooks.has(key))) return '.' + key;
+    const literalKey = keyLiteral(node);
+    if (literalKey !== undefined && (reflectiveKeys.has(literalKey) || stackHooks.has(literalKey))) return `${JSON.stringify(literalKey)} literal`;
+    // Any other mention of a stack hook (a binding, a property definition); a member read is reported above.
+    if (ts.isIdentifier(node) && stackHooks.has(node.text) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) && !(ts.isBindingElement(node.parent) && node.parent.propertyName === node)) return node.text;
+    return undefined;
+}
+const containsReflection = (node: ts.Node): boolean => !!reflectionConstruct(node) || !!ts.forEachChild(node, child => containsReflection(child) || undefined);
+
+/** The name a function value has: its own name, a method key, or the name
+ * NamedEvaluation infers from the binding or key it is defined into. */
+function functionName(node: ts.Node): string {
+    if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassDeclaration(node) || ts.isClassExpression(node)) && node.name) return node.name.text;
+    if (ts.isMethodDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) return (ts.isGetAccessorDeclaration(node) ? 'get ' : ts.isSetAccessorDeclaration(node) ? 'set ' : '') + keyText(node.name);
+    const position = outer(node), parent = position.parent;
+    if (!parent) return '';
+    const alias = aliasInitializer(parent, position);
+    if (alias) return alias.text;
+    if (ts.isShorthandPropertyAssignment(parent) && parent.objectAssignmentInitializer === position) return parent.name.text;
+    if ((ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent)) && parent.initializer === position) return keyText(parent.name);
+    return '';
+}
+const kindOf = (node: ts.Node) => ts.isArrowFunction(node) ? 'arrow' : ts.isClassLike(node) ? 'class' : ts.isMethodDeclaration(node) ? 'method' : ts.isGetAccessorDeclaration(node) ? 'getter' : ts.isSetAccessorDeclaration(node) ? 'setter' : 'function';
+const enclosingFunction = (node: ts.Node): ts.Node | undefined => { for (let p = node.parent; p; p = p.parent) if (isFunctionValue(p)) return p; return undefined; };
+
+/** The full text of the innermost statement, or the header of the innermost
+ * compound statement when the node is in that header. */
+function statementText(node: ts.Node): string {
+    const text = node.getSourceFile().text;
+    const header = (start: ts.Node, end: number) => text.slice(start.getStart(), end).trimEnd();
+    for (let child = node, p = node.parent; p; child = p, p = p.parent) {
+        if (ts.isIfStatement(p) && child === p.expression) return header(p, p.thenStatement.getFullStart());
+        if (ts.isWhileStatement(p) && child === p.expression) return header(p, p.statement.getFullStart());
+        if (ts.isDoStatement(p) && child === p.expression) return text.slice(p.statement.end, p.end).trim();
+        if ((ts.isForStatement(p) || ts.isForOfStatement(p) || ts.isForInStatement(p)) && child !== p.statement) return header(p, p.statement.getFullStart());
+        if (ts.isSwitchStatement(p) && child === p.expression) return header(p, p.caseBlock.getFullStart());
+        if (ts.isCaseClause(p) && child === p.expression) return text.slice(p.getStart(), p.expression.end) + ':';
+        if (ts.isCatchClause(p) && child === p.variableDeclaration) return header(p, p.block.getFullStart());
+        if ((ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isArrowFunction(p) || ts.isMethodDeclaration(p)) && p.body && child !== p.body) return header(p, p.body.getFullStart());
+        if (ts.isClassElement(p) && !ts.isMethodDeclaration(p) && !ts.isGetAccessorDeclaration(p) && !ts.isSetAccessorDeclaration(p) && !ts.isConstructorDeclaration(p)) return p.getText();
+        if (ts.isClassLike(p) && ts.isClassElement(child)) return child.getText();
+        if (ts.isVariableStatement(p) || ts.isExpressionStatement(p) || ts.isReturnStatement(p) || ts.isThrowStatement(p) || ts.isBreakStatement(p) || ts.isContinueStatement(p)) return p.getText();
+    }
+    return node.getText();
+}
+
+/** The structural path from a node outward to its callee, destination or property. */
+function contextOf(node: ts.Node, label: (fn: ts.Node) => string): string {
+    const parts: string[] = [];
+    for (let at = node; ;) {
+        at = outer(at);
+        const p = at.parent;
+        if (!p) { parts.push('root'); break; }
+        if ((ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression !== at) { parts.push(`argument ${p.arguments!.indexOf(at as ts.Expression)} of ${ts.isNewExpression(p) ? 'new ' : ''}${flat(p.expression)}(…)`); break; }
+        if (ts.isCallExpression(p)) { parts.push('callee'); break; }
+        if (ts.isNewExpression(p)) { parts.push('constructor of new'); break; }
+        if (ts.isTaggedTemplateExpression(p)) { parts.push(p.tag === at ? 'template tag' : 'tagged template'); break; }
+        if (ts.isTemplateSpan(p)) { parts.push(`substitution ${p.parent.templateSpans.indexOf(p)} of template`); at = p.parent; continue; }
+        if (ts.isArrayLiteralExpression(p)) { parts.push(`element ${p.elements.indexOf(at as ts.Expression)} of array`); at = p; continue; }
+        if (ts.isSpreadElement(p)) { parts.push('spread'); at = p; continue; }
+        if (ts.isPropertyAssignment(p) && p.initializer === at) { parts.push(`property ${keyText(p.name)} of object`); at = p.parent; continue; }
+        if (ts.isShorthandPropertyAssignment(p) && p.name === at) { parts.push(`shorthand property ${p.name.text} of object`); at = p.parent; continue; }
+        if (ts.isSpreadAssignment(p)) { parts.push('spread into object'); at = p.parent; continue; }
+        if (ts.isObjectLiteralExpression(p)) { parts.push('member of object'); at = p; continue; }
+        if (ts.isClassLike(p)) { parts.push(`member of class ${label(p)}`); break; }
+        if (ts.isPropertyDeclaration(p) && p.initializer === at) { parts.push(`field ${keyText(p.name)} of class ${label(p.parent)}`); break; }
+        if (ts.isConditionalExpression(p)) {
+            if (p.condition === at) { parts.push('condition of ?:'); break; }
+            parts.push(`${p.whenTrue === at ? 'true' : 'false'} branch of ?:`); at = p; continue;
+        }
+        if (ts.isBinaryExpression(p)) {
+            const kind = p.operatorToken.kind, op = ts.tokenToString(kind) ?? ts.SyntaxKind[kind];
+            if (assignmentOperator(kind)) { parts.push(p.right === at ? `assigned (${op}) to ${flat(p.left)}` : `target of ${op}`); break; }
+            if ([ts.SyntaxKind.CommaToken, ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(kind)) { parts.push(`${p.left === at ? 'left' : 'right'} operand of ${op}`); at = p; continue; }
+            parts.push(`${p.left === at ? 'left' : 'right'} operand of ${op} with ${flat(p.left === at ? p.right : p.left)}`); break;
+        }
+        if (ts.isPropertyAccessExpression(p) && p.expression === at) { parts.push(`property .${p.name.text}`); break; }
+        if (ts.isElementAccessExpression(p)) { parts.push(p.expression === at ? `element [${flat(p.argumentExpression)}]` : `key of ${flat(p.expression)}[…]`); break; }
+        if (ts.isReturnStatement(p)) { parts.push('return'); break; }
+        if (ts.isArrowFunction(p) && p.body === at) { parts.push('arrow return'); break; }
+        if (ts.isThrowStatement(p)) { parts.push('throw'); break; }
+        if (ts.isAwaitExpression(p) || ts.isYieldExpression(p)) { parts.push(ts.isAwaitExpression(p) ? 'await' : 'yield'); at = p; continue; }
+        if (ts.isTypeOfExpression(p) || ts.isVoidExpression(p) || ts.isDeleteExpression(p) || ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) { parts.push(`operand of ${ts.SyntaxKind[p.kind]}`); break; }
+        if (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p)) { parts.push(`initializer of ${flat(p.name)}`); break; }
+        if (ts.isComputedPropertyName(p)) { parts.push('computed key'); break; }
+        if (ts.isForOfStatement(p) || ts.isForInStatement(p)) { parts.push(p.expression === at ? `iterated by ${ts.isForOfStatement(p) ? 'for-of' : 'for-in'}` : 'loop target'); break; }
+        if (ts.isHeritageClause(p) || ts.isExpressionWithTypeArguments(p)) { parts.push('extends'); break; }
+        parts.push(ts.SyntaxKind[p.kind]); break;
+    }
+    return parts.join(' / ');
+}
 
 /**
- * Renaming changes what `.name` (including inferred names), toString/String()/
- * template coercion of a local function, and engine error/stack text show. On one
- * text, with the set of names that are renamed, refuse if any of them may hold a
- * function or class and is used other than as a callee, as an argument to a
- * platform method/global (not a method the text defines), or as the source of a
- * function-valued alias; refuse any stack/callee introspection; and refuse any
- * use of a caught error other than comparison, instanceof, rethrow, platform-call
- * argument or a compared .message/.name/.code read. Page script that tampers with
- * MAIN-world builtins can still read callback names/text: that is the accepted
- * MAIN-world tampering class, and the names carry no data.
+ * The observation sites of one text. `tainted` says whether a function value's
+ * source text or name differs from its counterpart's (rule 1).
+ *
+ * Rule 2: a tainted value, an alias of one or an instance constructed from one
+ * is allowed without a pin only as a direct or optional callee, as the
+ * constructor of `new` when every constructor it may hold is reflection-free
+ * (the instance is then tracked, because its prototype chain reaches the
+ * constructor), in `===`/`!==` against an identifier or literal, as the target
+ * of `=`, or as the initializer of a plain identifier binding (tracked; an
+ * assignment's own value is tracked too and may be discarded by an expression
+ * statement). Every other context is a site, including any property read
+ * (.call/.apply too), argument, container entry, method, return and throw.
+ *
+ * Rule 3: inside a tainted function or class, or a method of an object or class
+ * holding a tainted entry, the implicit routes to a function value are sites:
+ * this, arguments, new.target, ==/!=, reads of constructor/caller/callee/
+ * arguments and the stack-trace hooks (as members, destructuring keys or string
+ * literals that may name a key at run time). `function`-keyword functions expose
+ * the caller and arguments of a running invocation, so their values are tracked
+ * like tainted ones, and their uses outside the allowed contexts are sites too.
+ * When anything differs the root is tainted, so in practice these sites cover
+ * the whole text.
+ *
+ * Rule 4: once the texts differ, engine error and stack text may differ too, in
+ * any try block or promise chain: a try block's dynamic extent includes every
+ * function it calls, so no syntactic restriction is sound. Every .message or
+ * .stack read is a site; caught errors, rejection-handler parameters and
+ * constructed errors are tracked like tainted values and allowed only in
+ * ===/!== against an identifier or literal, typeof, the left of instanceof,
+ * throw, as an `=` target or plain alias; error events and Promise.allSettled
+ * (which turn exceptions into ordinary values) are sites.
  */
-/** The condition (an && chain) contains `[string literals].includes(<symbol>)`. */
-function literalMember(condition: ts.Expression, symbol: ts.Symbol, checker: ts.TypeChecker): boolean {
-    const c = unwrap(condition);
-    if (ts.isBinaryExpression(c) && c.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) return literalMember(c.left, symbol, checker) || literalMember(c.right, symbol, checker);
-    return ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression) && c.expression.name.text === 'includes' && ts.isArrayLiteralExpression(unwrap(c.expression.expression))
-        && (unwrap(c.expression.expression) as ts.ArrayLiteralExpression).elements.every(e => ts.isStringLiteral(e)) && c.arguments.length === 1 && ts.isIdentifier(c.arguments[0]!) && checker.getSymbolAtLocation(c.arguments[0]!) === symbol;
-}
+function collectSites(file: ts.SourceFile, checker: ts.TypeChecker, tainted: (fn: ts.Node) => boolean): RawSite[] {
+    const sites: RawSite[] = [];
+    const site = (node: ts.Node, rule: Rule, category: string) => { sites.push({node, rule, category}); };
+    const symbols = new Map<ts.Identifier, ts.Symbol | undefined>();
+    const symbolOf = (id: ts.Identifier) => {
+        if (!symbols.has(id)) symbols.set(id, ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id));
+        return symbols.get(id);
+    };
+    const root = rootFunction(file), nodes: ts.Node[] = [];
+    (function visit(node: ts.Node) { nodes.push(node); ts.forEachChild(node, visit); })(root);
+    const reference = (node: ts.Node): node is ts.Identifier => ts.isIdentifier(node) && !keyPosition(node) && !declarationName(node);
+    const local = (id: ts.Identifier) => (symbolOf(id)?.declarations ?? []).some(d => d.getSourceFile() === file);
 
-export function observationHazard(file: ts.SourceFile, renamed: ReadonlySet<string>, checker: ts.TypeChecker): {hazard?: string; escapes: string[]} {
-    const escapes: string[] = [];
-    if (!renamed.size) return {escapes};
-    const describe = (parent: ts.Node) => `${ts.SyntaxKind[parent.kind]}: ${parent.getText().replace(/\s+/g, ' ').slice(0, 72)}`;
-    const definedKeys = new Set<string>(), functionValued = new Set<ts.Symbol>(), caught = new Set<ts.Symbol>();
-    const symbolOf = (id: ts.Identifier) => ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id ? checker.getShorthandAssignmentValueSymbol(id.parent) : checker.getSymbolAtLocation(id);
-    const mark = (id: ts.Identifier) => { const symbol = symbolOf(id); if (symbol) functionValued.add(symbol); };
-    // Unresolved names are treated as possibly function-valued.
-    const maybeFunction = (id: ts.Identifier) => { const symbol = symbolOf(id); return !symbol || functionValued.has(symbol); };
-    const all: ts.Identifier[] = [];
-    const collect = (node: ts.Node): void => {
-        if ((ts.isPropertyAssignment(node) || ts.isMethodDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node) || ts.isShorthandPropertyAssignment(node)) && node.name && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name))) definedKeys.add(node.name.text);
-        if (ts.isBinaryExpression(node) && assignment(node) && ts.isPropertyAccessExpression(node.left)) definedKeys.add(node.left.name.text);
-        if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isFunctionExpression(node) || ts.isClassExpression(node)) && node.name) mark(node.name);
-        if ((ts.isVariableDeclaration(node) || ts.isParameter(node) || ts.isBindingElement(node)) && ts.isIdentifier(node.name) && functionLike(node.initializer)) mark(node.name);
-        if (assignment(node) && ts.isIdentifier(node.left) && functionLike(node.right)) mark(node.left);
-        if (ts.isCatchClause(node) && node.variableDeclaration) { const names = (b: ts.BindingName): ts.Identifier[] => ts.isIdentifier(b) ? [b] : b.elements.flatMap(e => ts.isOmittedExpression(e) ? [] : names(e.name)); for (const id of names(node.variableDeclaration.name)) { const symbol = symbolOf(id); if (symbol) caught.add(symbol); } }
-        if (ts.isIdentifier(node) && !keyPosition(node)) all.push(node);
-        ts.forEachChild(node, collect);
+    // Rule 1-2: tainted function values, the bindings and expressions carrying them.
+    const taintedFunctions = new Set(nodes.filter(node => isFunctionValue(node) && tainted(node)));
+    if (!taintedFunctions.size) return sites;
+    const holding = new Map<ts.Symbol, Set<ts.Node>>(), carried = new Map<ts.Node, Set<ts.Node>>();
+    let grew = false;
+    const merge = <K>(map: Map<K, Set<ts.Node>>, key: K | undefined, values: Iterable<ts.Node>) => {
+        if (key === undefined) return;
+        let set = map.get(key);
+        if (!set) { map.set(key, set = new Set()); grew = true; }
+        for (const value of values) if (!set.has(value)) { set.add(value); grew = true; }
     };
-    collect(file);
-    // Promise rejection handlers receive errors too.
-    const visitHandlers = (node: ts.Node): void => {
-        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ['catch', 'then'].includes(node.expression.name.text))
-            for (const arg of node.arguments.slice(node.expression.name.text === 'then' ? 1 : 0)) { const f = unwrap(arg); if ((ts.isArrowFunction(f) || ts.isFunctionExpression(f)) && f.parameters[0] && ts.isIdentifier(f.parameters[0].name)) { const symbol = symbolOf(f.parameters[0].name); if (symbol) caught.add(symbol); } }
-        ts.forEachChild(node, visitHandlers);
-    };
-    visitHandlers(file);
-    let introspection: string | undefined;
-    const scan = (node: ts.Node): void => {
-        const key = ts.isPropertyAccessExpression(node) ? node.name.text : ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : undefined;
-        if (key && ['stack', 'callee', 'caller'].includes(key)) introspection ??= `${key === 'stack' ? 'stack' : key} introspection`;
-        if (ts.isIdentifier(node) && ['captureStackTrace', 'prepareStackTrace', 'stackTraceLimit'].includes(node.text)) introspection ??= 'stack introspection';
-        ts.forEachChild(node, scan);
-    };
-    scan(file);
-    if (introspection) return {hazard: introspection, escapes};
-    const platformArgument = (id: ts.Node): boolean => {
-        const call = id.parent;
-        if (!(ts.isCallExpression(call) || ts.isNewExpression(call)) || !call.arguments?.includes(id as ts.Expression)) return false;
-        const callee = unwrap(call.expression);
-        if (ts.isPropertyAccessExpression(callee)) return !definedKeys.has(callee.name.text);
-        // A free or platform-global callee (Promise, setTimeout, ...), never a local.
-        if (ts.isIdentifier(callee)) { const symbol = symbolOf(callee); return !symbol || !(symbol.declarations ?? []).some(d => d.getSourceFile() === file); }
-        return false;
-    };
-    // Aliases: `const g = f` makes g function-valued; iterate to a fixpoint.
-    for (let changed = true; changed;) {
-        changed = false;
-        for (const id of all) if (maybeFunction(id)) {
-            const parent = id.parent;
-            const target = ts.isVariableDeclaration(parent) && parent.initializer === id && ts.isIdentifier(parent.name) ? parent.name : assignment(parent) && parent.right === id && ts.isIdentifier(parent.left) ? parent.left : undefined;
-            const symbol = target && symbolOf(target);
-            if (symbol && !functionValued.has(symbol)) { functionValued.add(symbol); changed = true; }
-        }
+    const reflectionFree = (values: Set<ts.Node>) => values.size > 0 && [...values].every(value => !containsReflection(value));
+    // A `function`-keyword function exposes the caller and arguments of its
+    // running invocation (`f.caller`, `f[k]`, Reflect.get(f, k)), and the caller
+    // can be a tainted function: its value is tracked the same way, even when
+    // its own text is unchanged (rule 3 sites, not rule 2).
+    const sloppy = nodes.filter(node => ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node));
+    for (const fn of new Set([...taintedFunctions, ...sloppy])) {
+        if ((ts.isFunctionDeclaration(fn) || ts.isFunctionExpression(fn) || ts.isClassDeclaration(fn) || ts.isClassExpression(fn)) && fn.name) merge(holding, symbolOf(fn.name), [fn]);
+        if (ts.isFunctionExpression(fn) || ts.isArrowFunction(fn) || ts.isClassExpression(fn)) merge(carried, fn, [fn]);
     }
-    const declaration = (id: ts.Identifier) => { const p = id.parent as ts.Node & {name?: ts.Node}; return (ts.isVariableDeclaration(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isFunctionDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassDeclaration(p) || ts.isClassExpression(p)) && p.name === id; };
-    // Tainted: function-valued bindings whose value's name or text may change
-    // (a renamed binding, or anything aliased from one, renamed or not).
-    const tainted = new Set<ts.Symbol>();
-    let unresolvedRenamed = false;
-    for (const id of all) if (renamed.has(id.text) && maybeFunction(id)) { const symbol = symbolOf(id); if (symbol) tainted.add(symbol); else unresolvedRenamed = true; }
-    if (unresolvedRenamed) return {hazard: 'renamed name without a resolvable binding', escapes};
-    // Text-changed functions: any local function or class whose source text contains
-    // a renamed identifier (toString/String()/template would differ). The binding it
-    // is stored in is tainted; any other escape is refused.
-    const root = (file.statements[0] as ts.ExpressionStatement).expression as ts.ParenthesizedExpression;
-    const changedText = (node: ts.Node): boolean => (ts.isIdentifier(node) && !keyPosition(node) && renamed.has(node.text)) || !!ts.forEachChild(node, c => changedText(c) || undefined);
-    /** Every reference reads an entry only to call it, or writes an entry. */
-    const local = (symbol: ts.Symbol) => (symbol.declarations ?? []).length > 0 && symbol.declarations!.every(d => d.getSourceFile() === file);
-    const callOnly = (container: ts.Symbol): boolean => local(container) && all.filter(id => symbolOf(id) === container && !declaration(id)).every(id => entryCalled(id));
-    const entryCalled = (holder: ts.Node): boolean => {
-        const access = holder.parent;
-        if (!((ts.isElementAccessExpression(access) || ts.isPropertyAccessExpression(access)) && access.expression === holder)) return false;
-        if (assignment(access.parent) && access.parent.left === access) return true;
-        return ts.isCallExpression(access.parent) && access.parent.expression === access;
-    };
-    /** A value stored as an entry of an object that is only ever indexed to call
-     * an entry: `const values = {k: f}`, `values[k] = f`, or an object literal
-     * returned by a local function whose results are only used that way. */
-    const containerSafe = (position: ts.Node): boolean => {
-        const parent = position.parent;
-        if (assignment(parent) && parent.right === position && (ts.isElementAccessExpression(parent.left) || ts.isPropertyAccessExpression(parent.left)) && ts.isIdentifier(unwrap(parent.left.expression))) {
-            const symbol = symbolOf(unwrap(parent.left.expression) as ts.Identifier);
-            return !!symbol && callOnly(symbol);
+    do {
+        grew = false;
+        for (const node of nodes) if (reference(node)) { const symbol = symbolOf(node), values = symbol && holding.get(symbol); if (values) merge(carried, node, values); }
+        for (const [node, values] of [...carried]) {
+            const position = outer(node), parent = position.parent, alias = aliasInitializer(parent, position);
+            if (alias) { merge(holding, symbolOf(alias), values); if (ts.isBinaryExpression(parent)) merge(carried, parent, values); }
+            // An instance reaches its constructor through its prototype chain: it carries the constructor's values.
+            else if (ts.isNewExpression(parent) && parent.expression === position && reflectionFree(values)) merge(carried, parent, values);
         }
-        if (!((ts.isPropertyAssignment(parent) && parent.initializer === position) || (ts.isShorthandPropertyAssignment(parent) && parent.name === position))) return false;
-        let literal: ts.Node = parent.parent;
-        while (ts.isParenthesizedExpression(literal.parent)) literal = literal.parent;
-        const holder = literal.parent;
-        if (ts.isVariableDeclaration(holder) && holder.initializer === literal && ts.isIdentifier(holder.name)) { const symbol = symbolOf(holder.name); return !!symbol && callOnly(symbol); }
-        // Returned from a local function G (arrow body or return statement directly in G).
-        const fn = ts.isArrowFunction(holder) && holder.body === literal ? holder : ts.isReturnStatement(holder) ? ts.findAncestor(holder, ts.isFunctionLike) : undefined;
-        if (!fn) return false;
-        let at: ts.Node = fn;
-        while (ts.isParenthesizedExpression(at.parent)) at = at.parent;
-        const bound = ts.isVariableDeclaration(at.parent) && at.parent.initializer === at && ts.isIdentifier(at.parent.name) ? at.parent.name : ts.isFunctionDeclaration(fn) ? fn.name : undefined;
-        const g = bound && symbolOf(bound);
-        if (!g) return false;
-        return all.filter(id => symbolOf(id) === g && !declaration(id)).every(id => {
-            const call = id.parent;
-            if (!(ts.isCallExpression(call) && call.expression === id)) return false;
-            if (ts.isVariableDeclaration(call.parent) && call.parent.initializer === call && ts.isIdentifier(call.parent.name)) { const r = symbolOf(call.parent.name); return !!r && callOnly(r); }
-            return entryCalled(call);
-        });
+    } while (grew);
+    for (const [node, values] of carried) {
+        // The root's own position is the harness wrapper, not connector code: the
+        // executor hands the root to executeScript, whose serialized text is the
+        // artifact under test and whose name the dispatch tests pin separately.
+        // References to the root from inside its text are classified as usual.
+        if (node === root) continue;
+        const position = outer(node), parent = position.parent;
+        if (ts.isCallExpression(parent) && parent.expression === position) continue;
+        if (ts.isNewExpression(parent) && parent.expression === position && reflectionFree(values)) continue;
+        if (strictComparison(parent, position) || aliasInitializer(parent, position)) continue;
+        if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.left === position) continue;
+        if (ts.isExpressionStatement(parent) && (ts.isNewExpression(node) || ts.isBinaryExpression(node))) continue;
+        const category = ts.isIdentifier(node) ? 'binding' : ts.isNewExpression(node) ? 'instance' : ts.isBinaryExpression(node) ? 'assignment' : 'function';
+        if ([...values].some(value => taintedFunctions.has(value))) site(node, 'reference', category);
+        else site(node, 'reflection', 'sloppy ' + category);
+    }
+    for (const fn of taintedFunctions) if (ts.isMethodDeclaration(fn) || ts.isGetAccessorDeclaration(fn) || ts.isSetAccessorDeclaration(fn)) site(fn, 'reference', 'method');
+
+    // Rule 3: reflection-free bodies.
+    const holders = new Set<ts.Node>([...taintedFunctions].filter(fn => ts.isClassLike(fn)));
+    for (const {node} of sites) {
+        const parent = outer(node).parent;
+        if ((ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent) || ts.isSpreadAssignment(parent)) && ts.isObjectLiteralExpression(parent.parent)) holders.add(parent.parent);
+        if (ts.isPropertyDeclaration(parent) && ts.isClassLike(parent.parent)) holders.add(parent.parent);
+        if ((ts.isObjectLiteralExpression(node.parent) || ts.isClassLike(node.parent)) && isFunctionValue(node)) holders.add(node.parent);
+    }
+    const regions = new Set<ts.Node>(taintedFunctions);
+    for (const holder of holders) for (const member of ts.isObjectLiteralExpression(holder) ? holder.properties : (holder as ts.ClassLikeDeclaration).members) {
+        if (ts.isMethodDeclaration(member) || ts.isGetAccessorDeclaration(member) || ts.isSetAccessorDeclaration(member) || ts.isConstructorDeclaration(member) || ts.isClassStaticBlockDeclaration(member)) regions.add(member);
+        const value = (ts.isPropertyAssignment(member) || ts.isPropertyDeclaration(member)) && member.initializer ? unwrap(member.initializer) : undefined;
+        if (value && (ts.isFunctionExpression(value) || ts.isArrowFunction(value))) regions.add(value);
+    }
+    const inRegion = (node: ts.Node) => { for (let p: ts.Node | undefined = node; p; p = p.parent) if (regions.has(p)) return true; return false; };
+    for (const node of nodes) { const construct = reflectionConstruct(node); if (construct && inRegion(node)) site(node, 'reflection', construct); }
+
+    // Rule 4: engine error and stack text.
+    for (const node of nodes) {
+        const key = staticKey(node) ?? destructuredKey(node), literalKey = keyLiteral(node);
+        if (key !== undefined && errorKeys.has(key)) site(node, 'error-text', '.' + key);
+        else if (literalKey !== undefined && errorKeys.has(literalKey)) site(node, 'error-text', `${JSON.stringify(literalKey)} literal`);
+    }
+    // Error bindings and the origin of the error they may hold (caught covers catch and rejection-handler parameters).
+    const errors = new Map<ts.Symbol, 'caught' | 'constructed'>(), errorCarried = new Set<ts.Node>();
+    const caughtParameter = (declaration: ts.ParameterDeclaration | ts.VariableDeclaration | undefined) => {
+        if (!declaration) return;
+        if (ts.isIdentifier(declaration.name)) { const symbol = symbolOf(declaration.name); if (symbol) errors.set(symbol, 'caught'); }
+        else site(declaration, 'error-text', 'caught pattern');
     };
-    let hazardFound: string | undefined;
-    /** Direct reads of a function's name/source: property reads other than
-     * call/apply invocation, and string coercion. */
-    const observationSink = (node: ts.Node): string | undefined => {
-        const parent = node.parent;
-        if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === node) {
-            const key = ts.isPropertyAccessExpression(parent) ? parent.name.text : undefined;
-            if ((key === 'call' || key === 'apply') && ts.isCallExpression(parent.parent) && parent.parent.expression === parent) return undefined;
-            return 'property read';
-        }
-        if (ts.isTemplateSpan(parent) || (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken)) return 'string coercion';
-        if (ts.isCallExpression(parent) && parent.arguments.includes(node as ts.Expression) && ts.isIdentifier(unwrap(parent.expression)) && (unwrap(parent.expression) as ts.Identifier).text === 'String') return 'string coercion';
-        return undefined;
-    };
-    const visitFunctions = (node: ts.Node): void => {
-        const isFunction = (ts.isFunctionLike(node) || ts.isClassLike(node)) && node !== root.expression && !ts.isClassLike(node.parent);
-        if (isFunction && changedText(node)) {
-            let position: ts.Node = node;
-            while (ts.isParenthesizedExpression(position.parent)) position = position.parent;
-            const parent = position.parent;
-            const early = observationSink(position);
-            if (early) hazardFound ??= `${early} of a text-changed function (${describe(parent)})`;
-            const bound = (ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name ? node.name
-                : (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent)) && parent.initializer === position && ts.isIdentifier(parent.name) ? parent.name
-                : assignment(parent) && parent.right === position && ts.isIdentifier(parent.left) ? parent.left : undefined;
-            const symbol = bound && symbolOf(bound);
-            if (symbol) tainted.add(symbol);
-            else if (containerSafe(position)) { /* stored only in a container whose entries are only ever called */ }
-            else if (!(((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === position) || platformArgument(position)))
-            {
-                const sink = observationSink(position);
-                if (sink) { hazardFound ??= `${sink} of a text-changed function (${describe(parent)})`; }
-                else escapes.push('text-changed function ' + describe(parent));
+    for (const node of nodes) {
+        if (ts.isCatchClause(node)) caughtParameter(node.variableDeclaration);
+        const callee = ts.isCallExpression(node) || ts.isNewExpression(node) ? unwrap(node.expression) : undefined;
+        const calleeName = callee && (ts.isPropertyAccessExpression(callee) ? callee.name.text : ts.isIdentifier(callee) ? callee.text : undefined);
+        if (ts.isCallExpression(node) && callee && ts.isPropertyAccessExpression(callee)) {
+            const handler = calleeName === 'catch' ? node.arguments[0] : calleeName === 'then' ? node.arguments[1] : undefined;
+            if (handler) {
+                const fn = unwrap(handler);
+                if (ts.isArrowFunction(fn) || ts.isFunctionExpression(fn)) caughtParameter(fn.parameters[0]);
+                else site(handler, 'error-text', 'rejection handler');
             }
         }
-        ts.forEachChild(node, visitFunctions);
-    };
-    visitFunctions(root.expression);
-    if (hazardFound) return {hazard: hazardFound, escapes};
-    for (let changed = true; changed;) {
-        changed = false;
-        for (const id of all) { const source = symbolOf(id); if (!source || !tainted.has(source)) continue;
-            const parent = id.parent;
-            const target = ts.isVariableDeclaration(parent) && parent.initializer === id && ts.isIdentifier(parent.name) ? parent.name : assignment(parent) && parent.right === id && ts.isIdentifier(parent.left) ? parent.left : undefined;
-            const symbol = target && symbolOf(target);
-            if (symbol && !tainted.has(symbol)) { tainted.add(symbol); changed = true; } }
+        // A listener for error events (global or member addEventListener) receives exceptions as ordinary values.
+        if (ts.isCallExpression(node) && calleeName === 'addEventListener') {
+            const event = node.arguments[0] && unwrap(node.arguments[0]);
+            if (!event || !ts.isStringLiteralLike(event) || errorEvents.has(event.text)) site(node, 'error-text', 'error event');
+        }
+        if (ts.isIdentifier(node) && (errorEventHandlers.has(node.text) || node.text === 'allSettled')) site(node, 'error-text', node.text === 'allSettled' ? 'allSettled' : 'error event');
+        // Constructed errors carry stack text naming the functions on the stack: Error(…), new Error(…),
+        // new window.TypeError(…), Reflect.construct(Error, …), for any global error constructor.
+        const constructor = calleeName === 'construct' && callee && ts.isPropertyAccessExpression(callee) && ts.isCallExpression(node) && node.arguments[0] ? unwrap(node.arguments[0]) : callee;
+        const constructorName = constructor && (ts.isPropertyAccessExpression(constructor) ? constructor.name.text : ts.isIdentifier(constructor) ? constructor.text : undefined);
+        if (constructor && constructorName && errorConstructors.has(constructorName) && !(ts.isIdentifier(constructor) && local(constructor))) errorCarried.add(node);
     }
-    for (const id of all) {
-        const own = symbolOf(id);
-        if (!own || !tainted.has(own) || declaration(id)) continue;
-        const parent = id.parent;
-        const directSink = observationSink(id);
-        if (directSink) return {hazard: `${directSink} of renamed/text-changed function ${id.text} (${describe(parent)})`, escapes};
-        if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && unwrap(parent.expression) === id) continue;
-        if (ts.isParenthesizedExpression(parent) && (ts.isCallExpression(parent.parent) || ts.isNewExpression(parent.parent)) && unwrap(parent.parent.expression) === id) continue;
-        if (platformArgument(id) || comparison(id) || containerSafe(id) || (assignment(parent) && parent.left === id)) continue;
-        if ((ts.isVariableDeclaration(parent) && parent.initializer === id) || (assignment(parent) && parent.right === id && ts.isIdentifier(parent.left))) continue;
-        escapes.push('tainted binding ' + describe(parent));
+    do {
+        grew = false;
+        const add = (node: ts.Node) => { if (!errorCarried.has(node)) { errorCarried.add(node); grew = true; } };
+        for (const node of nodes) if (reference(node)) { const symbol = symbolOf(node); if (symbol && errors.has(symbol)) add(node); }
+        const origin = (node: ts.Node): 'caught' | 'constructed' => ts.isIdentifier(node) ? errors.get(symbolOf(node)!) ?? 'caught' : ts.isBinaryExpression(node) ? origin(unwrap(node.right)) : 'constructed';
+        for (const node of [...errorCarried]) {
+            const position = outer(node), parent = position.parent, alias = aliasInitializer(parent, position);
+            if (alias) { const symbol = symbolOf(alias); if (symbol && !errors.has(symbol)) { errors.set(symbol, origin(node)); grew = true; } if (ts.isBinaryExpression(parent)) add(parent); }
+        }
+    } while (grew);
+    for (const node of errorCarried) {
+        const position = outer(node), parent = position.parent;
+        if (strictComparison(parent, position) || aliasInitializer(parent, position) || ts.isTypeOfExpression(parent) || ts.isThrowStatement(parent)) continue;
+        if (ts.isBinaryExpression(parent) && parent.left === position && [ts.SyntaxKind.InstanceOfKeyword, ts.SyntaxKind.EqualsToken].includes(parent.operatorToken.kind)) continue;
+        if (ts.isExpressionStatement(parent) && ts.isBinaryExpression(node)) continue;
+        // Reported once, as the .message/.stack read itself.
+        if ((ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) && parent.expression === position && errorKeys.has(staticKey(parent) ?? '')) continue;
+        site(node, 'error-text', ts.isIdentifier(node) ? (errors.get(symbolOf(node)!) === 'constructed' ? 'constructed alias' : 'caught') : ts.isBinaryExpression(node) ? 'assignment' : 'constructed');
     }
-    for (const id of all) {
-        const symbol = symbolOf(id);
-        if (!symbol || !caught.has(symbol) || declaration(id)) continue;
-        const parent = id.parent;
-        // Membership tests only: no platform call that could stringify or forward it.
-        const membership = ts.isCallExpression(parent) && parent.arguments.includes(id) && ts.isPropertyAccessExpression(unwrap(parent.expression)) && ['includes', 'indexOf', 'has'].includes((unwrap(parent.expression) as ts.PropertyAccessExpression).name.text) && platformArgument(id);
-        if (comparison(id) || (ts.isBinaryExpression(parent) && parent.left === id && parent.operatorToken.kind === ts.SyntaxKind.InstanceOfKeyword) || ts.isThrowStatement(parent) || membership) continue;
-        if (ts.isPropertyAccessExpression(parent) && parent.expression === id && ['message', 'name', 'code'].includes(parent.name.text) && comparison(parent)) continue;
-        if (ts.isParameter(parent) || (ts.isArrowFunction(parent) && parent.parameters.some(p => p.name === id))) continue;
-        if (ts.isTypeOfExpression(parent)) continue;
-        // `cond && [literals].includes(e) ? e : x` yields only one of those literals.
-        if (ts.isConditionalExpression(parent) && parent.whenTrue === id && literalMember(parent.condition, symbol, checker)) continue;
-        return {hazard: `caught error ${id.text} may expose engine text (${describe(parent)})`, escapes};
-    }
-    return {escapes};
+    return sites;
 }
+
+/** Sites of both texts, structurally identical, described on the reference. */
+function observationInventory(a: ts.SourceFile, b: ts.SourceFile, counterpart: ReadonlyMap<ts.Node, ts.Node>, checker: ts.TypeChecker): ObservationSite[] | string {
+    const tainted = (fn: ts.Node) => { const other = counterpart.get(fn); return !other || fn.getText() !== other.getText() || functionName(fn) !== functionName(other); };
+    const [sa, sb] = [collectSites(a, checker, tainted), collectSites(b, checker, tainted)];
+    const identity = (s: RawSite, node: ts.Node | undefined) => node && `${s.rule}\0${s.category}\0${node.pos}\0${node.end}\0${node.kind}`;
+    const ka = sa.map(s => identity(s, s.node)).sort(), kb = sb.map(s => identity(s, counterpart.get(s.node))).sort();
+    if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return 'observation sites differ between the texts';
+    // Labels: a function's name, else its kind and 1-based index among the functions directly inside its parent function.
+    const root = rootFunction(a), children = new Map<ts.Node | undefined, ts.Node[]>();
+    (function visit(node: ts.Node) { if (isFunctionValue(node)) { const parent = node === root ? undefined : enclosingFunction(node); children.set(parent, [...children.get(parent) ?? [], node]); } ts.forEachChild(node, visit); })(root);
+    const label = (fn: ts.Node) => functionName(fn) || `${kindOf(fn)}#${(children.get(fn === root ? undefined : enclosingFunction(fn)) ?? []).indexOf(fn) + 1}`;
+    const chainOf = (node: ts.Node) => { const names: string[] = []; for (let fn = enclosingFunction(node); fn; fn = fn === root ? undefined : enclosingFunction(fn)) names.unshift(label(fn)); return names.join(' > '); };
+    const subjectOf = ({node, category}: RawSite): string => {
+        if (category.startsWith('sloppy ')) return `${subjectOf({node, category: category.slice(7), rule: 'reference'})} (function keyword: exposes caller/arguments)`;
+        switch (category) {
+            case 'binding': return `binding ${(node as ts.Identifier).text}`;
+            case 'function': case 'method': return functionName(node) ? `${kindOf(node)} ${label(node)}` : label(node);
+            case 'instance': return `instance of new ${flat((node as ts.NewExpression).expression)}`;
+            case 'assignment': return `value of assignment to ${flat((node as ts.BinaryExpression).left)}`;
+            case 'caught': return `caught ${(node as ts.Identifier).text}`;
+            case 'constructed alias': return `constructed-error alias ${(node as ts.Identifier).text}`;
+            case 'constructed': return `constructed ${flat((node as ts.NewExpression | ts.CallExpression).expression)}`;
+            default: return category;
+        }
+    };
+    const contextFor = ({node, category}: RawSite): string => {
+        if (category === '==' || category === '!=') return flat(node);
+        if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) return `on ${flat(node.expression)} / ${contextOf(node, label)}`;
+        if (ts.isBindingElement(node) || ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) return `destructuring ${flat(node.parent)}`;
+        return contextOf(node, label);
+    };
+    const order = (x: RawSite, y: RawSite) => x.node.getStart() - y.node.getStart() || x.node.end - y.node.end || x.rule.localeCompare(y.rule) || x.category.localeCompare(y.category);
+    const counts = new Map<string, number>();
+    return [...sa].sort(order).map(raw => {
+        const described = {rule: raw.rule, chain: chainOf(raw.node), statement: statementText(raw.node), subject: subjectOf(raw), context: contextFor(raw)};
+        const key = JSON.stringify(described), occurrence = (counts.get(key) ?? 0) + 1;
+        counts.set(key, occurrence);
+        return {...described, occurrence};
+    });
+}
+const siteKey = (s: ObservationSite) => JSON.stringify([s.rule, s.chain, s.statement, s.subject, s.context, s.occurrence]);
+const briefSite = (s: ObservationSite) => `${s.rule} ${s.subject} in ${s.chain || '(root)'} at ${JSON.stringify(s.statement.replace(/\s+/g, ' ').slice(0, 100))} (${s.context}) #${s.occurrence}`;
 
 const literalKinds = new Set([ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral, ts.SyntaxKind.RegularExpressionLiteral,
     ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.SyntaxKind.TemplateHead, ts.SyntaxKind.TemplateMiddle, ts.SyntaxKind.TemplateTail]);
 
 /** `fresh: true` additionally requires every rename x->y to be capture-free on
- * its own: y absent from the reference and x absent from the candidate. */
-/** `escapes`: the pinned inventory of places (described on the reference text)
- * where a function whose name or text changes leaves the text's own analysis
- * (stored in an opaque structure or handed to page/platform code). Default: none. */
-export function compareFunctionText(reference: string, candidate: string, {fresh = false, escapes: allowed = []}: {fresh?: boolean; escapes?: readonly string[]} = {}): Equivalence {
+ * its own: y absent from the reference and x absent from the candidate.
+ * `pins`: the exact inventory of accepted observation sites. Strict default:
+ * none, so any site refuses; a pin that matches no single site refuses too. */
+export function compareFunctionText(reference: string, candidate: string, {fresh = false, pins = []}: {fresh?: boolean; pins?: readonly ObservationSite[]} = {}): Equivalence {
+    const analysis = analyze(reference, candidate), renames = [...analysis.renames], unfresh = [...analysis.unfresh ?? []], sites = (analysis.sites ?? []).map(s => ({...s}));
+    if (!analysis.ok) return {ok: false, reason: analysis.reason, renames, unfresh, sites};
+    const found = new Set(sites.map(siteKey)), pinned = new Map<string, number>();
+    for (const pin of pins) pinned.set(siteKey(pin), (pinned.get(siteKey(pin)) ?? 0) + 1);
+    const unpinned = sites.filter(s => !pinned.has(siteKey(s))), stale = pins.filter(p => !found.has(siteKey(p)) || pinned.get(siteKey(p))! > 1);
+    if (unpinned.length) return {ok: false, reason: `observability: ${unpinned.length} unpinned observation site(s), first: ${briefSite(unpinned[0]!)}`, renames, unfresh, sites};
+    if (stale.length) return {ok: false, reason: `observability: ${stale.length} pin(s) match no single site, first: ${briefSite(stale[0]!)}`, renames, unfresh, sites};
+    if (fresh && unfresh.length) return {ok: false, reason: 'rename target not fresh: ' + unfresh.join(', '), renames, unfresh, sites};
+    return {ok: true, renames, unfresh, sites};
+}
+
+/** The pin-independent analysis is deterministic in the two texts: compute it once per pair. */
+type Analysis = {ok: boolean; reason?: string; renames: string[]; unfresh?: string[]; sites?: ObservationSite[]};
+const analyses = new Map<string, Analysis>();
+function analyze(reference: string, candidate: string) {
+    const memo = JSON.stringify([reference, candidate]);
+    if (!analyses.has(memo)) analyses.set(memo, analyzeTexts(reference, candidate));
+    return analyses.get(memo)!;
+}
+function analyzeTexts(reference: string, candidate: string): Analysis {
     const {program, checker, a, b} = bind(reference, candidate);
     const renames = new Set<string>();
     for (const file of [a, b]) {
@@ -301,6 +530,9 @@ export function compareFunctionText(reference: string, candidate: string, {fresh
         if (construct) return {ok: false, reason: 'unsupported construct: ' + construct, renames: []};
     }
     const forward = new Map<ts.Symbol, ts.Symbol>(), backward = new Map<ts.Symbol, ts.Symbol>();
+    /** Structural pairing of reference and candidate nodes (both directions), for the observability inventory. */
+    const counterpart = new Map<ts.Node, ts.Node>();
+    const pair = (x: ts.Node, y: ts.Node) => { counterpart.set(x, y); counterpart.set(y, x); };
     // Root-cause rule (review 2): renaming must be one simultaneous, injective
     // renaming of identifier *names* across the whole text (binding and reference
     // positions alike). Name resolution is by name equality within scopes, so an
@@ -327,6 +559,7 @@ export function compareFunctionText(reference: string, candidate: string, {fresh
     };
     /** Same binding: locals map bijectively; free and global names must be identical. */
     const sameBinding = (x: ts.Identifier, y: ts.Identifier): boolean => {
+        pair(x, y);
         if (!sameName(x, y)) return false;
         const bx = classify(x, a), by = classify(y, b);
         if (bx.kind !== by.kind) return fail(`binding class ${bx.kind} vs ${by.kind}`, y);
@@ -371,6 +604,7 @@ export function compareFunctionText(reference: string, candidate: string, {fresh
     // also a key: its local may not be renamed in place.
     const keyBinding = (node: ts.Node) => ts.isShorthandPropertyAssignment(node.parent) || (ts.isBindingElement(node.parent) && !node.parent.propertyName && ts.isObjectBindingPattern(node.parent.parent) && node.parent.name === node);
     const walk = (x: ts.Node, y: ts.Node): boolean => {
+        pair(x, y);
         if (ts.isIdentifier(x) && ts.isIdentifier(y) && keyBinding(x) && keyBinding(y) && x.text !== y.text) return fail('shorthand key renamed', y);
         const special = shorthand(x, y);
         if (special !== undefined) return special;
@@ -384,19 +618,14 @@ export function compareFunctionText(reference: string, candidate: string, {fresh
         for (let i = 0; i < cx.length; i++) if (!walk(cx[i]!, cy[i]!)) return false;
         return true;
     };
-    let ok = walk(a.statements[0]!, b.statements[0]!), escapesFound: string[] = [];
+    let ok = walk(a.statements[0]!, b.statements[0]!), sites: ObservationSite[] = [];
     if (ok) {
-        const moved = [...nameForward].filter(([x, y]) => x !== y);
-        const ra = observationHazard(a, new Set(moved.map(([x]) => x)), checker), rb = observationHazard(b, new Set(moved.map(([, y]) => y)), checker);
-        const hazard = ra.hazard ?? rb.hazard;
-        if (hazard) { ok = false; reason = 'name observability: ' + hazard; }
-        else if (ra.escapes.length !== rb.escapes.length) { ok = false; reason = 'name observability: escape sets differ between texts'; }
-        else { const unpinned = ra.escapes.filter(e => !allowed.includes(e)); if (unpinned.length) { ok = false; reason = 'name observability: unpinned escape ' + unpinned.join(' | '); } }
-        escapesFound = ra.escapes;
+        const inventory = observationInventory(a, b, counterpart, checker);
+        if (typeof inventory === 'string') { ok = false; reason = 'observability: ' + inventory; }
+        else sites = inventory;
     }
     const names = (file: ts.SourceFile) => { const found = new Set<string>(); const visit = (n: ts.Node): void => { if (ts.isIdentifier(n) && !keyPosition(n)) found.add(n.text); ts.forEachChild(n, visit); }; visit(file); return found; };
     const [inReference, inCandidate] = [names(a), names(b)];
     const unfresh = [...nameForward].filter(([x, y]) => x !== y && (inReference.has(y) || inCandidate.has(x))).map(([x, y]) => `${x}->${y}`).sort();
-    if (ok && fresh && unfresh.length) return {ok: false, reason: 'rename target not fresh: ' + unfresh.join(', '), renames: [...renames].sort(), unfresh};
-    return {ok, ...(ok ? {} : {reason}), renames: [...renames].sort(), unfresh, escapes: escapesFound};
+    return {ok, ...(ok ? {} : {reason}), renames: [...renames].sort(), unfresh, sites};
 }

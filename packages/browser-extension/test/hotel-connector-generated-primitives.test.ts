@@ -19,7 +19,7 @@ import {primitiveFixture, salt, bundledPrimitiveRecords, bundledPrimitiveInjecti
 import {bundleExecutor, observeBundledInjections, productionBuildOptions, type BundledInjection, type InlineProbe} from './fixtures/hotel-bundled-primitives.js';
 import ts from 'typescript';
 import {transformSync} from 'esbuild';
-import {compareFunctionText} from './fixtures/hotel-function-equivalence.js';
+import {compareFunctionText, type ObservationPin, type ObservationSite} from './fixtures/hotel-function-equivalence.js';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const kinds = ['document', 'capture', 'network'] as const;
@@ -115,18 +115,20 @@ test('every generated function is self-contained text: no __name under tsx, and 
     } finally { dom.window.close(); }
 });
 
-/** Accepted residuals, C1b-1-4 disposition option (A) (scope-reports/C1b-1-4.disposition.md):
- * exactly two MAIN-world functions whose source differs by a renamed local and
- * that our code hands to page script, so page script could read their source.
- * capture: the Gigya getAccountInfo callback (own -> own2); network: the
- * XMLHttpRequest.prototype.send wrapper (text -> text2). No data flows through
- * the names. The inventory is asserted exactly, so any new exposure fails, and
- * the strict checker default (no pins) still refuses both. */
-const pageExposedEscapes: Record<Kind, string[]> = {
-    document: [],
-    capture: ['text-changed function PropertyAssignment: callback: (raw) => { if (called) return; called = true; callback = "fulf'],
-    network: ['tainted binding BinaryExpression: XMLHttpRequest.prototype.send = wrappedSend'],
-};
+/** The observation-site inventory (Ruling 4 item 2): one table of exact pins,
+ * each with its written justification, for every site the checker reports on
+ * the real entries. The test asserts it equals the sites found, exactly, and the
+ * strict default (no pins) refuses. Two pins are the accepted page-visible
+ * residuals of the C1b-1-4 disposition option (A)
+ * (scope-reports/C1b-1-4.disposition.md), and their justification cites it:
+ * capture's Gigya getAccountInfo callback (own -> own2) and network's
+ * XMLHttpRequest.prototype.send wrapper (text -> text2). C1b-4 and N10b inherit
+ * the inventory and must keep it exact or shrink it. */
+type InventoryPin = ObservationPin & {entry: Kind};
+const inventory = (JSON.parse(fs.readFileSync(new URL('./hotel-connector-observation-inventory.json', import.meta.url), 'utf8')) as {pins: InventoryPin[]}).pins;
+const pinsFor = (kind: Kind): ObservationPin[] => inventory.filter(pin => pin.entry === kind).map(({entry: _entry, ...pin}) => pin);
+const siteOf = ({justification: _justification, ...site}: ObservationPin): ObservationSite => site;
+const residualCitation = 'Accepted residual, C1b-1-4 disposition option (A) (scope-reports/C1b-1-4.disposition.md)';
 const helperPattern = /\b__(?:name|defProp|export|toESM|require|commonJS|esm|copyProps|getOwnPropNames|publicField|async|spreadValues|objRest)\b|\brequire\(|\bmodule\.exports\b|\bexports\./;
 const entries = (records: BundledInjection[], kind: Kind) => records.filter(r => r.kind === kind);
 const probes = ['pin', 'href', 'same'] as const;
@@ -182,6 +184,7 @@ test('bundled inline probes pass the equivalence and serialization checks agains
         for (const probe of probes) {
             const equivalence = compareFunctionText(reference[probe], texts[probe]);
             assert.equal(equivalence.ok, true, `${probe}: ${equivalence.reason}`);
+            assert.deepEqual(equivalence.sites, [], `${probe}: no observation site (formatting-only differences, nothing renamed)`);
             assert.deepEqual(analysis[probe]!.free, [], `${probe}: no free identifiers`);
             assert.deepEqual(analysis[probe]!.globals.filter(name => !probeBaselines[probe].includes(name)), [], `${probe}: no added global reference`);
             assert.deepEqual(analysis[probe]!.globals, probeBaselines[probe], `${probe}: global set pinned`);
@@ -203,11 +206,15 @@ test('bundled entries pass the Ruling 4 equivalence and serialization checks on 
     const dom = new JSDOM('<p>public</p>', {url: 'https://www.hilton.com/en/', runScripts: 'outside-only'});
     try {
         for (const kind of kinds) {
-            const text = texts[kind], reference = generated.hotelPrimitiveInjections[kind].hilton.toString();
-            const equivalence = compareFunctionText(reference, text, {escapes: pageExposedEscapes[kind]});
+            const text = texts[kind], reference = generated.hotelPrimitiveInjections[kind].hilton.toString(), pins = pinsFor(kind);
+            assert.equal(sha256(reference), pinned[kind].digest, `${kind}: pins are described on the pinned reference text`);
+            const equivalence = compareFunctionText(reference, text, {pins});
             assert.equal(equivalence.ok, true, `${kind}: ${equivalence.reason}`);
-            assert.deepEqual(equivalence.escapes, pageExposedEscapes[kind], `${kind}: exact escape inventory`);
-            assert.equal(compareFunctionText(reference, text).ok, pageExposedEscapes[kind].length === 0, `${kind}: strict default refuses any escape`);
+            assert.deepEqual(equivalence.sites, pins.map(siteOf), `${kind}: the inventory equals the observation sites exactly (no extra, no missing)`);
+            const strict = compareFunctionText(reference, text);
+            assert.equal(strict.ok, pins.length === 0, `${kind}: strict default (no pins) refuses every site`);
+            if (pins.length) assert.match(strict.reason!, new RegExp(`^observability: ${pins.length} unpinned observation site`));
+            for (const pin of pins) assert.ok(pin.justification.trim().length > 40, `${kind}: every pin carries a written justification: ${JSON.stringify(pin)}`);
             assert.ok(!equivalence.renames.some(r => allowedFree[kind].some(name => r.startsWith(name + '->'))), `${kind}: free identifiers are never renamed`);
             assert.deepEqual(analysis[kind]!.free, allowedFree[kind], `${kind}: approved free identifiers only`);
             assert.deepEqual(analysis[kind]!.globals.filter(name => !baselines[kind].includes(name)), [], `${kind}: no added global reference`);
@@ -226,6 +233,20 @@ test('bundled entries pass the Ruling 4 equivalence and serialization checks on 
         assert.ok(captured instanceof dom.window.Promise, 'capture entry is async');
         assert.equal(((await captured) as {ok: unknown}).ok, false);
     } finally { dom.window.close(); }
+});
+
+test('the observation inventory is one exact table; only the two C1b-1-4 residuals cite that disposition', () => {
+    assert.deepEqual([...new Set(inventory.map(pin => pin.entry))].sort(), ['capture', 'document', 'network']);
+    const fields = ['entry', 'rule', 'chain', 'statement', 'subject', 'context', 'occurrence', 'justification'];
+    for (const pin of inventory) assert.deepEqual(Object.keys(pin), fields, 'every pin is a full structural path plus its justification');
+    const keys = inventory.map(pin => JSON.stringify(siteOf(pin)) + pin.entry);
+    assert.equal(new Set(keys).size, keys.length, 'no duplicate pin');
+    const residuals = inventory.filter(pin => pin.justification.startsWith(residualCitation)).map(pin => [pin.entry, pin.subject, pin.context]);
+    assert.deepEqual(residuals, [
+        ['capture', 'arrow callback', 'property callback of object / element 0 of array / argument 2 of Reflect.apply(…)'],
+        ['network', 'binding wrappedSend', 'assigned (=) to XMLHttpRequest.prototype.send'],
+    ]);
+    assert.ok(inventory.every(pin => pin.justification.includes(residualCitation) === pin.justification.startsWith(residualCitation)));
 });
 
 test('builds with minify or keepNames fail the equivalence and serialization checks', async () => {
@@ -300,43 +321,6 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     rejects('function f() { const e = 1; try { throw 2; } catch (c) { return e; } }', 'function f() { const e = 1; try { throw 2; } catch (e) { return e; } }', /non-injective name renaming/);
     rejects('function f() { const fs = []; for (let i = 0; i < 2; i++) { const j = i * 10; fs.push(() => i + j); } return fs; }', 'function f() { const fs = []; for (let i = 0; i < 2; i++) { const i2 = i * 10; fs.push(() => i + i); } return fs; }', /non-injective|inconsistent/);
     rejects('function f(a) { return function (b) { return a + b; }; }', 'function f(a) { return function (a) { return a + a; }; }', /non-injective name renaming/);
-    // C1b-1-3 disposition: renaming must not be observable through function/class names, source text or engine/stack text.
-    const named = (body: string, own = 'own') => `function f(x) { const ${own} = () => 1; ${body.replaceAll('OWN', own)} }`;
-    rejects(named('return OWN.name;'), named('return OWN.name;', 'own2'), /name observability/);
-    rejects(named('return OWN["name"];'), named('return OWN["name"];', 'own2'), /name observability/);
-    rejects(named('return String(OWN);'), named('return String(OWN);', 'own2'), /name observability/);
-    rejects(named('return `${OWN}`;'), named('return `${OWN}`;', 'own2'), /name observability/);
-    rejects(named('return OWN + "";'), named('return OWN + "";', 'own2'), /name observability/);
-    rejects(named('return OWN.toString();'), named('return OWN.toString();', 'own2'), /name observability/);
-    rejects(named('return OWN;'), named('return OWN;', 'own2'), /name observability/);
-    rejects(named('return [OWN];'), named('return [OWN];', 'own2'), /name observability/);
-    rejects(named('const g = (h) => h.name; return g(OWN);'), named('const g = (h) => h.name; return g(OWN);', 'own2'), /name observability/);
-    rejects(named('const o = { m: (h) => h.name }; return o.m(OWN);'), named('const o = { m: (h) => h.name }; return o.m(OWN);', 'own2'), /name observability/);
-    rejects(named('const g = OWN; return g.name;'), named('const g = OWN; return g.name;', 'own2'), /renamed\/text-changed function g/);
-    rejects('function f() { function g() {} return g.name; }', 'function f() { function g2() {} return g2.name; }', /name observability/);
-    rejects('function f() { class A {} return A.name; }', 'function f() { class A2 {} return A2.name; }', /name observability/);
-    rejects('function f() { const h = function g() { return 1; }; return h.name; }', 'function f() { const h = function g2() { return 1; }; return h.name; }', /name observability/);
-    rejects('function f() { let own; own = () => 1; return own.name; }', 'function f() { let own2; own2 = () => 1; return own2.name; }', /name observability/);
-    rejects('function f({ own = () => 1 }) { return own.name; }', 'function f({ own: own2 = () => 1 }) { return own2.name; }', /name observability/);
-    rejects(named('try { OWN(); null.x; } catch (e) { return e.stack; }'), named('try { OWN(); null.x; } catch (e) { return e.stack; }', 'own2'), /stack introspection/);
-    rejects(named('return arguments.callee.name;'), named('return arguments.callee.name;', 'own2'), /callee introspection/);
-    rejects(named('return Error.captureStackTrace;'), named('return Error.captureStackTrace;', 'own2'), /stack introspection/);
-    rejects(named('try { OWN(); } catch (e) { return String(e); }'), named('try { OWN(); } catch (e) { return String(e); }', 'own2'), /caught error e may expose engine text/);
-    rejects(named('try { OWN(); } catch (e) { return e.message; }'), named('try { OWN(); } catch (e) { return e.message; }', 'own2'), /caught error/);
-    rejects(named('try { OWN(); } catch (e) { return x || e; }'), named('try { OWN(); } catch (e) { return x || e; }', 'own2'), /caught error/);
-    rejects(named('return Promise.resolve().then(OWN).catch((e) => `${e}`);'), named('return Promise.resolve().then(OWN).catch((e) => `${e}`);', 'own2'), /caught error/);
-    // Escapes out of the text's own analysis are refused unless pinned.
-    rejects(named('window.fetch = OWN;'), named('window.fetch = OWN;', 'own2'), /unpinned escape tainted binding/);
-    rejects(named('XMLHttpRequest.prototype.send = function () { return OWN(); };'), named('XMLHttpRequest.prototype.send = function () { return OWN(); };', 'own2'), /unpinned escape text-changed function/);
-    rejects(named('return gigya.accounts.getAccountInfo({ callback: () => OWN() });'), named('return gigya.accounts.getAccountInfo({ callback: () => OWN() });', 'own2'), /unpinned escape text-changed function/);
-    rejects(named('const o = { k: OWN }; return Object.keys(o).length + o.k.name;'), named('const o = { k: OWN }; return Object.keys(o).length + o.k.name;', 'own2'), /unpinned escape/);
-    const pinned = compareFunctionText(named('window.fetch = OWN;'), named('window.fetch = OWN;', 'own2'), {escapes: ['tainted binding BinaryExpression: window.fetch = own']});
-    assert.equal(pinned.ok, true, pinned.reason); assert.deepEqual(pinned.escapes, ['tainted binding BinaryExpression: window.fetch = own']);
-    accepts(named('const values = { k: OWN }; values.j = () => OWN(); return values.k() + values[x]();'), named('const values = { k: OWN }; values.j = () => OWN(); return values.k() + values[x]();', 'own2'), ['own->own2']);
-    // Accepted controls: called only, passed to a platform method, errors compared or allowlisted.
-    accepts(named('return OWN() + [1].map(OWN).length;'), named('return OWN() + [1].map(OWN).length;', 'own2'), ['own->own2']);
-    accepts(named('try { OWN(); } catch (e) { if (e === "x" || (e instanceof Error && e.message === "oversized")) return 1; throw e; }'), named('try { OWN(); } catch (e) { if (e === "x" || (e instanceof Error && e.message === "oversized")) return 1; throw e; }', 'own2'), ['own->own2']);
-    accepts(named('try { OWN(); } catch (e) { return typeof e === "string" && ["a", "b"].includes(e) ? e : "internal"; }'), named('try { OWN(); } catch (e) { return typeof e === "string" && ["a", "b"].includes(e) ? e : "internal"; }', 'own2'), ['own->own2']);
     rejects('function f(a = () => a) { var a = 1; return a; }', 'function f(b = () => b) { var b = 1; return b; }', /parameter redeclared in the body/);
     // Simultaneous injective renaming (esbuild chains such as text->text2, text2->text22) stays accepted; strict freshness refuses it.
     accepts('function f() { const text = 1, text2 = 2; return text - text2; }', 'function f() { const text2 = 1, text22 = 2; return text2 - text22; }', ['text->text2', 'text2->text22']);
@@ -353,6 +337,106 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     // Unsupported syntax or shape.
     rejects('function f() { return 1; }', 'function f() { return 1; ', /unsupported syntax/);
     rejects('function f() { return 1; }', '1 + 1', /unsupported syntax|not a single function/);
+});
+
+test('observability: the checker refuses by default and accepts a site only through an exact pin', () => {
+    /** A real counterexample: the two texts produce different fresh-realm results. */
+    const observable = (reference: string, candidate: string, args: unknown[]) => {
+        const run = (text: string) => { try { return JSON.stringify(vm.runInNewContext(`(${text})`)(...args)); } catch (error) { return 'throws ' + String((error as Error)?.message); } };
+        assert.notEqual(run(reference), run(candidate), `${candidate}: the pair is observably different`);
+    };
+    /** Refused with at least one unpinned observation site (and optionally a specific site). */
+    const refused = (reference: string, candidate: string, {args, differs = true, site}: {args?: unknown[]; differs?: boolean; site?: RegExp} = {}) => {
+        if (differs) observable(reference, candidate, args ?? []);
+        const r = compareFunctionText(reference, candidate);
+        assert.equal(r.ok, false, candidate);
+        assert.match(r.reason!, /^observability: \d+ unpinned observation site/, candidate);
+        if (site) assert.ok(r.sites!.some(s => site.test(`${s.rule} ${s.subject} | ${s.context}`)), `${candidate}: expected site ${site} in ${JSON.stringify(r.sites)}`);
+        return r;
+    };
+    const accepted = (reference: string, candidate: string) => { const r = compareFunctionText(reference, candidate); assert.equal(r.ok, true, `${candidate}: ${r.reason}`); assert.deepEqual(r.sites, []); };
+    const pair = (text: string, from = 'own', to = 'own2'): [string, string] => [text, text.replace(new RegExp(`\\b${from}\\b`, 'g'), to)];
+
+    // Verdict 3 (b01e3c1), findings 1-5: each is refused with an unpinned site.
+    refused(...pair('function f() { const a = () => 1; return Object.getOwnPropertyDescriptor(a, "name").value; }', 'a', 'b'), {site: /^reference binding a \| argument 0 of Object\.getOwnPropertyDescriptor/});
+    refused(...pair('function f() { const a = () => 1; return Reflect.apply(Function.prototype.toString, a, []); }', 'a', 'b'), {differs: false, site: /^reference binding a \| argument 1 of Reflect\.apply/});
+    refused(...pair('function f() { const a = () => 1; const o = { ["m"]: (h) => h.name }; return o.m(a); }', 'a', 'b'), {site: /^reference binding a \| argument 0 of o\.m/});
+    refused(...pair('function f() { const a = () => 1; const o = { k: a, m() { return this.k.name; } }; return o.m(); }', 'a', 'b'), {site: /^reflection this \|/});
+    refused(...pair('function f() { class A { constructor() { this.n = this.constructor.name; } } return new A().n; }', 'A', 'B'), {site: /^reflection \.constructor \|/});
+    refused(...pair('function f() { class A { constructor() { this.n = new.target.name; } } return new A().n; }', 'A', 'B'), {site: /^reflection new\.target \|/});
+    refused('function f() { const a = () => a(); return a == "() => a()"; }', 'function f() { const b = () => b(); return b == "() => a()"; }', {site: /^reflection == \|/});
+    refused('function f() { const a = null; try { a(); } catch (e) { return e.message === "a is not a function"; } }', 'function f() { const b = null; try { b(); } catch (e) { return e.message === "a is not a function"; } }', {site: /^error-text \.message \|/});
+    refused(...pair('function f() { const a = 1; return f.toString(); }', 'a', 'b'), {site: /^reference binding f \| property \.toString/});
+    refused('function f() { const g = () => 1; return g.toString(); }', 'function f() { const g = () =>  1; return g.toString(); }', {site: /^reference binding g \| property \.toString/});
+    // Verdict 3 finding 6: an unrelated local observer does not match the real capture pin.
+    const capturePin = inventory.find(pin => pin.entry === 'capture' && pin.subject === 'arrow callback')!;
+    const attack = pair('function f() { const own = () => 1; let called = false, callback; const reader = { read(o) { return o.callback.toString(); } }; return reader.read({ callback: (raw) => { if (called) return; called = true; callback = "fulfilled"; return own(); } }); }');
+    observable(...attack, []);
+    const attacked = compareFunctionText(...attack, {pins: [siteOf(capturePin)]});
+    assert.equal(attacked.ok, false); assert.match(attacked.reason!, /^observability: 1 unpinned observation site/);
+    assert.deepEqual(attacked.sites!.map(s => [s.chain, s.subject, s.context]), [['f', 'arrow callback', 'property callback of object / argument 0 of reader.read(…)']]);
+    // Only the exact pin of a site accepts it: a truncated statement or any other changed field does not.
+    const [own] = attacked.sites!;
+    assert.equal(compareFunctionText(...attack, {pins: [own!]}).ok, true, 'the exact pin of the attack site would accept it');
+    for (const inexact of [{...own!, statement: own!.statement.slice(0, 60)}, {...own!, chain: 'g'}, {...own!, context: 'property callback of object'}, {...own!, occurrence: 2}, {...own!, subject: 'arrow#1'}, {...own!, rule: 'reflection' as const}])
+        assert.match(compareFunctionText(...attack, {pins: [inexact]}).reason!, /^observability: 1 unpinned observation site/);
+    assert.match(compareFunctionText(...attack, {pins: [own!, own!]}).reason!, /pin\(s\) match no single site/, 'a duplicate pin fails');
+    assert.match(compareFunctionText(...attack, {pins: [own!, siteOf(capturePin)]}).reason!, /pin\(s\) match no single site/, 'an extra pin fails');
+
+    // C1b-1-3 disposition reproducers: names, source text and engine/stack text.
+    const named = (body: string) => pair(`function f(x) { const own = () => 1; ${body} }`);
+    for (const body of ['return own.name;', 'return own["name"];', 'return String(own);', 'return `${own}`;', 'return own + "";', 'return own.toString();', 'return own;', 'return [own];',
+        'const g = (h) => h.name; return g(own);', 'const o = { m: (h) => h.name }; return o.m(own);', 'const g = own; return g.name;', 'return typeof own + own;', 'const { name } = own; return name;', 'return (x ? own : null).name;'])
+        refused(...named(body), {differs: false});
+    refused(...pair('function f() { function own() {} return own.name; }'), {site: /binding own \| property \.name/});
+    refused(...pair('function f() { class own {} return own.name; }'), {site: /binding own \| property \.name/});
+    refused(...pair('function f() { const h = function own() { return 1; }; return h.name; }'), {site: /binding h \| property \.name/});
+    refused(...pair('function f() { let own; own = () => 1; return own.name; }'), {site: /binding own \| property \.name/});
+    refused('function f({ own = () => 1 }) { return own.name; }', 'function f({ own: own2 = () => 1 }) { return own2.name; }', {args: [{}], site: /binding own \| property \.name/});
+    refused(...named('try { own(); null.x; } catch (e) { return e.stack; }'), {differs: false, site: /^error-text \.stack/});
+    refused(...pair('function f() { const own = function () { return arguments.callee.name; }; return own(); }'), {site: /^reflection arguments \|/});
+    refused(...named('return Error.captureStackTrace;'), {differs: false, site: /^reflection \.captureStackTrace/});
+    refused(...named('const prepareStackTrace = (e, frames) => frames; return prepareStackTrace;'), {differs: false, site: /^reflection prepareStackTrace/});
+    refused(...named('return Error["prepareStackTrace"];'), {differs: false, site: /^reflection \.prepareStackTrace/});
+    refused(...pair('function f() { const own = null; try { own(); } catch (e) { return String(e); } }'), {site: /^error-text caught e \| argument 0 of String/});
+    refused(...pair('function f(x) { const own = null; try { own(); } catch (e) { return `${x || e}`; } }'), {site: /^error-text caught e \| right operand of \|\|/});
+    refused(...pair('function f() { const own = null; return Promise.resolve().then(() => own()).catch((e) => `${e}`); }'), {differs: false, site: /^error-text caught e \| substitution 0 of template/});
+    // Implicit routes the rules must also close: sloppy caller, fresh stack text, try blocks without a renamed name, errors passed on, instances, members.
+    refused(...pair('function f() { const own = () => g(); function g() { return g.caller; } return own().name; }'), {site: /^reflection \.caller/});
+    refused(...pair('function f() { const own = () => g(); function g() { return Reflect.get(g, "caller"); } return own().name; }'), {site: /^reflection "caller" literal/});
+    refused(...pair('function f(k) { const own = () => g(); function g() { return h(g); } function h(fn) { return fn[k]; } return own().name; }'), {args: ['caller'], site: /^reflection binding g \(function keyword: exposes caller\/arguments\) \| argument 0 of h/});
+    refused(...pair('function f() { const own = () => new Error("x").stack.split("\\n")[1].trim().split(" ")[1]; return own(); }'), {site: /^error-text \.stack/});
+    refused(...pair('function f(k) { const own = () => { const e = new Error("x"); return String(e[k]).split("\\n")[1].trim().split(" ")[1]; }; return own(); }'), {args: ['stack'], site: /^error-text constructed-error alias e \| element \[k\]/});
+    refused(...pair('function f(k) { const own = () => { const e = new window.Error("x"); return String(e[k]).split("\\n")[1].trim().split(" ")[1]; }; return own(); }'), {differs: false, args: ['stack'], site: /^error-text constructed-error alias e \| element \[k\]/});
+    refused(...pair('function f(k) { const own = () => { const e = Reflect.construct(Error, ["x"]); return String(e[k]).split("\\n")[1].trim().split(" ")[1]; }; return own(); }'), {args: ['stack'], site: /^error-text constructed-error alias e \| element \[k\]/});
+    refused(...pair('function f() { const own = null; const g = () => own(); try { g(); } catch (e) { return e.message; } }'), {site: /^error-text \.message/});
+    refused(...pair('function f() { const own = null; const fail = (x) => String(x); try { own(); } catch (e) { return fail(e); } }'), {site: /^error-text caught e \| argument 0 of fail/});
+    refused(...pair('function f() { try { own; } catch (e) { return `${e}`; } const own = 1; }'), {site: /^error-text caught e \|/});
+    refused(...pair('function f(k) { const own = 1; class A { constructor() { own; } } const a = new A(); return a[k].toString(); }'), {args: ['constructor'], site: /^reference binding a \| element \[k\]/});
+    refused(...pair('function f() { const own = 1; const o = { m() { return own; } }; return o.m.toString(); }'), {site: /^reference method m \|/});
+    refused(...pair('function f() { const own = 1; const o = { get x() { return own; } }; return Object.getOwnPropertyDescriptor(o, "x").get.toString(); }'), {site: /^reference getter get x \|/});
+    refused(...pair('async function f() { const own = null; const [r] = await Promise.allSettled([(async () => own())()]); return String(r.reason); }'), {differs: false, site: /^error-text allSettled/});
+    refused(...pair('function f() { const own = null; return Promise.resolve().then(() => own()).then(null, (e) => e.message); }'), {differs: false, site: /^error-text \.message/});
+    refused(...pair('function f(h) { const own = null; return Promise.resolve().then(() => own()).catch(h); }'), {differs: false, site: /^error-text rejection handler/});
+    refused(...pair('function f() { const own = () => 1; addEventListener("error", (event) => event.message); return own(); }'), {differs: false, site: /^error-text error event/});
+    // Rule 3: inside a tainted body, == and != are sites even against null.
+    refused(...pair('function f(v) { const own = () => 1; return own() && v == null; }'), {differs: false, site: /^reflection == \| v == null/});
+
+    // Former heuristic "safe" contexts are sites now; only their exact pins accept them.
+    for (const body of ['return own() + [1].map(own).length;', 'const values = { k: own }; return values.k();',
+        'try { own(); } catch (e) { if (e instanceof Error && e.message === "oversized") return 1; throw e; }',
+        'try { own(); } catch (e) { return typeof e === "string" && ["a", "b"].includes(e) ? e : "internal"; }']) {
+        const texts = named(body), strict = refused(...texts, {differs: false});
+        assert.equal(compareFunctionText(...texts, {pins: strict.sites!}).ok, true, `${body}: accepted only with its exact pins`);
+    }
+    // Allowed without a pin: direct and optional calls, plain aliases, ===/!== against an identifier or
+    // literal, overwriting, reflection-free construction, caught errors compared, typeof, instanceof or rethrown.
+    accepted(...pair('function f(a) { const own = (v) => v.x; return own(a) + (own?.(a) ?? 0); }'));
+    accepted(...pair('function f() { const own = () => 1; const g = own; let h; h = own; return g() + h() + (g === own ? 1 : 0) + (h !== undefined ? 1 : 0); }'));
+    accepted(...pair('function f() { let own = () => 1; own = () => 2; return own(); }'));
+    accepted(...pair('function f() { const own = 1; function C() { own; } new C(); return 1; }'));
+    accepted(...pair('function f() { const own = () => { throw "x"; }; try { own(); } catch (e) { if (e === "x" || typeof e === "number" || e instanceof Error) return 1; throw e; } }'));
+    accepted('function f() {\n  const own = () => 1;\n  return own();\n}', 'function f() { const own = () => 1; return own(); }');
 });
 
 test('acceptance fixtures execute the bundled text through the executor injection path, selected by binding provider and world', async t => {
