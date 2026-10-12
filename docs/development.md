@@ -106,6 +106,28 @@ independent work and keep each file under one writer at a time. Verify integrate
 behavior and use a fresh end-to-end consumer rather than relying on worker reports
 alone.
 
+Break work down by claim rather than by size. Each node states one claim with an
+observable exit check, its inputs and outputs, owned files, and known unknowns.
+When the size of a node depends on evidence nobody has examined, first assign a
+read-only discovery node that enumerates the actual surface, then derive the
+implementation nodes from that enumeration.
+
+Workers never expand their scope. Within an assignment, a worker proceeds on
+detail inside its claim and reports when the same claim has more instances than
+expected. Before taking on a new claim, another owner's files, or new authority,
+data export or side effects, the worker stops that thread and reports to the
+orchestrator with the evidence, the proposed node change and its dependency
+impact; it continues only in-scope work meanwhile. Every assignment repeats this
+rule.
+
+The orchestrator keeps one current plan with node status and open scope reports.
+It applies local changes, such as adding, splitting or reordering nodes, and tells
+the affected workers. Changes to contracts, ownership or merged work go through
+the two-model replanning above. The same kind of scope report from two nodes, or
+an exit check that proves unreachable, means the decomposition is wrong. Judge
+progress by completed parts of a claim, each committed and reported; a node that
+completes nothing across several reports needs orchestrator review.
+
 ## Information ownership
 
 Each rule, public contract, durable decision, and current fact has one authoritative
