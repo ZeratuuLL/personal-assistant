@@ -102,6 +102,36 @@ test('invalid input is rejected', () => {
   assert.throws(() => artifactDigest(badJson, embedded));
 });
 
+test('distinct invalid bytes in worker.js do not collide', () => {
+  const a = tree();
+  const b = tree();
+  a.set('worker.js', Buffer.concat([a.get('worker.js')!, Buffer.from([0x80])]));
+  b.set('worker.js', Buffer.concat([b.get('worker.js')!, Buffer.from([0x81])]));
+  assert.notEqual(artifactDigest(a, embedded), artifactDigest(b, embedded));
+  const c = tree();
+  c.set('worker.js', Buffer.concat([Buffer.from([0xff]), c.get('worker.js')!]));
+  assert.notEqual(artifactDigest(c, embedded), artifactDigest(tree(), embedded));
+});
+
+test('manifests that would collapse under JSON round-trip are rejected', () => {
+  const digestWith = (manifest: string | Buffer) => {
+    const files = tree();
+    files.set('manifest.json', Buffer.from(manifest));
+    return artifactDigest(files, embedded);
+  };
+  assert.throws(() => digestWith('{"x":1e400}'), /Invalid artifact manifest/);
+  assert.throws(() => digestWith('{"x":-1e400}'), /Invalid artifact manifest/);
+  assert.throws(() => digestWith('{"a":[1e999]}'), /Invalid artifact manifest/);
+  assert.doesNotThrow(() => digestWith('{"x":null}'));
+  assert.throws(() => digestWith('{"x":-0}'), /Invalid artifact manifest/);
+  assert.throws(() => digestWith('{"a":1,"a":2}'), /Invalid artifact manifest/);
+  assert.throws(() => digestWith('{"o":{"a":1,"b":2,"a":3}}'), /Invalid artifact manifest/);
+  assert.throws(() => digestWith('{"a":1,"\\u0061":2}'), /Invalid artifact manifest/);
+  assert.doesNotThrow(() => digestWith('{"a":{"a":1},"b":{"a":2},"c":"a\\":1"}'));
+  assert.throws(() => digestWith(Buffer.from([0x7b, 0x22, 0x78, 0x22, 0x3a, 0x22, 0x80, 0x22, 0x7d])), /Invalid artifact manifest/);
+  assert.notEqual(digestWith('{"x":"\\ud800"}'), digestWith('{"x":"\\ufffd"}'));
+});
+
 test('known-answer vector pins the format', () => {
   assert.match(KNOWN, /^[a-f0-9]{64}$/);
   assert.equal(artifactDigest(tree(), embedded), KNOWN);

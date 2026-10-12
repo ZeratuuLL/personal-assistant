@@ -21,6 +21,46 @@ function canonical(value) {
   return value;
 }
 
+// JSON.parse/stringify would silently merge distinct manifests, so reject
+// anything that cannot round-trip: duplicate object keys (last-wins), non-finite
+// numbers (1e400 -> Infinity -> null) and negative zero (-0 -> 0).
+function assertDistinctKeys(text) {
+  const stack = [];
+  let i = 0;
+  const readString = () => {
+    const start = i++;
+    while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+    return JSON.parse(text.slice(start, ++i));
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '"') {
+      const value = readString();
+      const top = stack[stack.length - 1];
+      if (top && top.keys) {
+        let j = i;
+        while (/\s/.test(text[j] ?? '')) j++;
+        if (text[j] === ':') {
+          if (top.keys.has(value)) throw new Error('Invalid artifact manifest');
+          top.keys.add(value);
+        }
+      }
+      continue;
+    }
+    if (c === '{') stack.push({keys: new Set()});
+    else if (c === '[') stack.push({});
+    else if (c === '}' || c === ']') stack.pop();
+    i++;
+  }
+}
+
+function assertRepresentable(value) {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Object.is(value, -0)) throw new Error('Invalid artifact manifest');
+  } else if (Array.isArray(value)) value.forEach(assertRepresentable);
+  else if (value && typeof value === 'object') Object.values(value).forEach(assertRepresentable);
+}
+
 function toBytes(value) {
   return typeof value === 'string' ? Buffer.from(value, 'utf8') : Buffer.from(value);
 }
@@ -38,15 +78,24 @@ export function artifactDigest(files, embeddedDigest) {
     if (!namePattern.test(name)) throw new Error('Invalid artifact file name');
     let bytes = toBytes(files.get(name));
     if (name === 'manifest.json') {
-      const manifest = JSON.parse(bytes.toString('utf8'));
+      let text;
+      try {
+        text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+      } catch {
+        throw new Error('Invalid artifact manifest');
+      }
+      const manifest = JSON.parse(text);
       if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('Invalid artifact manifest');
+      assertDistinctKeys(text);
+      assertRepresentable(manifest);
       for (const key of artifactDigestExcludedManifestKeys) delete manifest[key];
       bytes = Buffer.from(JSON.stringify(canonical(manifest)));
     } else if (name === 'worker.js') {
-      const worker = bytes.toString('utf8');
-      const needle = JSON.stringify(embeddedDigest);
-      if (worker.split(needle).length !== 2) throw new Error('Invalid embedded artifact digest');
-      bytes = Buffer.from(worker.replace(needle, JSON.stringify(zeroDigest)));
+      // Operate on bytes: decoding would collapse distinct invalid sequences.
+      const needle = Buffer.from(JSON.stringify(embeddedDigest));
+      const at = bytes.indexOf(needle);
+      if (at < 0 || bytes.indexOf(needle, at + 1) >= 0) throw new Error('Invalid embedded artifact digest');
+      bytes = Buffer.concat([bytes.subarray(0, at), Buffer.from(JSON.stringify(zeroDigest)), bytes.subarray(at + needle.length)]);
     }
     hash.update(JSON.stringify([name, bytes.length]) + '\n');
     hash.update(bytes);
