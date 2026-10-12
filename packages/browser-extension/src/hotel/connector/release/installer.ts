@@ -22,6 +22,12 @@
  * (load/reload, pairing, build verification) happen without file locks. Each step is
  * idempotent from its marker phase.
  *
+ * Ambiguous legacy install-lock recovery is deliberately manual. On
+ * `install-lock-stale`, an operator must first confirm that no 0.3 command is running,
+ * then remove `<root>/.extension-install-lock` manually. No 1.0 software path removes an
+ * ownerless, empty-owner or corrupt-owner legacy lock because old writers cannot be
+ * coordinated with safely.
+ *
  * Integrity within a transaction: the marker persists the exact release inventory, the
  * configuration inventory and the publication identity (installation ID, generation,
  * ports, connector hello digest). Retries must reproduce them; configuration can never
@@ -41,7 +47,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
-import {atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, recoverAmbiguousInstallLock, unusedPort, withInstallLock, type Connection} from '../../../install.js';
+import {atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
 import {BridgeError} from '../../../errors.js';
 import type {ConnectorHello, Discovery} from '../transport/wire.js';
 import {ReleaseError, releaseError} from './errors.js';
@@ -79,17 +85,16 @@ export interface DiscoveryPublication {
 }
 
 const extensionName = 'extension';
-const fileName = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+const fileName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const reservedNames = new Set(['config.js', 'manifest.json']);
 const legacySwapName = /^\.extension-(?:staging|backup)-/;
-const extensionTemp = /^\..+\.install-[a-f0-9]{16}$/;
 const recordTemp = /^\.hotels-connector-first-install\.[a-f0-9]{16}$/;
 const lockNames = /^\.extension-install-lock(?:\.[a-f0-9]{16})?$/;
 const releasePattern = /^\d+(?:\.\d+){0,3}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
-/** Filesystem-equivalent name key: macOS volumes are case- and normalization-insensitive,
- * so two names that differ only in case or Unicode normalization address one file. */
-export const nameKey = (name: string) => name.normalize('NFD').toLowerCase().normalize('NFD');
+/** Collision key for already ASCII-validated names. Only ASCII A-Z are lowered; Unicode
+ * case folding and normalization are intentionally never used as filesystem semantics. */
+export const nameKey = (name: string) => name.replace(/[A-Z]/g, value => value.toLowerCase());
 const reservedKeys = new Set([...reservedNames].map(nameKey));
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 
@@ -123,12 +128,12 @@ function validArtifact(artifact: ReleaseArtifact): void {
         keys.add(key);
     }
 }
-/** Refuse before any write when a present entry aliases an expected name without being it. */
+/** Refuse unsupported existing names and aliases before any write. */
 function refuseAliases(extension: string, expected: Iterable<string>): void {
     const byKey = new Map([...expected].map(name => [nameKey(name), name]));
     const seen = new Set<string>();
     for (const name of fs.readdirSync(extension)) {
-        if (extensionTemp.test(name)) continue;
+        if (!fileName.test(name)) throw new ReleaseError('state-invalid');
         const key = nameKey(name), wanted = byKey.get(key);
         if ((wanted !== undefined && wanted !== name) || seen.has(key)) throw new ReleaseError('state-invalid');
         seen.add(key);
@@ -154,12 +159,13 @@ function ownedDirectory(file: string): boolean {
 function refuseLegacySwapNames(root: string): void {
     if (fs.readdirSync(root).some(name => legacySwapName.test(name))) throw new ReleaseError('state-invalid');
 }
-function removeExtensionTemps(extension: string): void {
-    for (const name of fs.readdirSync(extension)) if (extensionTemp.test(name)) {
-        const file = path.join(extension, name), stat = fs.lstatSync(file);
-        if (!stat.isFile()) throw new ReleaseError('state-invalid');
-        fs.unlinkSync(file);
-    }
+/** Every existing extension entry must have a portable lowercase ASCII name. This runs
+ * under the OS lock, before the canonical mkdir lock or any cleanup/write mutation. */
+function preflightExtensionNames(root: string): void {
+    const extension = path.join(root, extensionName), stat = fs.lstatSync(extension, {throwIfNoEntry: false});
+    if (!stat) return;
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ReleaseError('state-invalid');
+    for (const name of fs.readdirSync(extension)) if (!fileName.test(name)) throw new ReleaseError('state-invalid');
 }
 function sameFile(file: string, contents: string): boolean {
     if (!fs.lstatSync(file, {throwIfNoEntry: false})) return false;
@@ -174,7 +180,7 @@ function verifyInstalled(extension: string, release: Inventory, configuration: I
     const optional = new Set(partialConfiguration ? (configuration ?? []).map(entry => nameKey(entry.name)) : []);
     const present = new Set<string>();
     for (const name of fs.readdirSync(extension)) {
-        if (extensionTemp.test(name)) continue;
+        if (!fileName.test(name)) throw new ReleaseError('verification-failed');
         const key = nameKey(name), entry = expected.get(key);
         if (!entry || entry.name !== name || present.has(key) || sha256(readExtensionFile(path.join(extension, name))) !== entry.sha256) throw new ReleaseError('verification-failed');
         present.add(key);
@@ -235,7 +241,7 @@ export class ConnectorInstaller {
                         const installer = new ConnectorInstaller(options, marker);
                         installer.publishIdentity(candidate!);
                         return installer;
-                    });
+                    }, () => preflightExtensionNames(root));
                 }
                 requireRoot(root);
                 return withInstallLock(root, () => {
@@ -263,20 +269,9 @@ export class ConnectorInstaller {
                         connectionDigest: fileDigest(path.join(root, 'connection.json')), releaseInventory: null, configurationInventory: null, publication: null};
                     writeTransition(root, marker); boundary('marker:prepared');
                     return new ConnectorInstaller(options, marker);
-                });
+                }, () => preflightExtensionNames(root));
             });
         } catch (error) { throw lockAware(options.root, error); }
-    }
-
-    /** Deliberate recovery for N9a-4's operator entrypoint: removes ambiguous legacy
-     * install-lock state (ownerless directory, empty or corrupt owner) only with the explicit
-     * intent string, under the profile lock and the OS install lock, and only when no process
-     * has the lock open. Never reclaims a numeric owner (live or dead) and uses no time grace. */
-    static async recoverInstallLock(options: Pick<InstallerOptions, 'root' | 'profileLock'>, intent: 'remove-ambiguous-install-lock'): Promise<boolean> {
-        if (!options || typeof options.root !== 'string' || !path.isAbsolute(options.root) || typeof options.profileLock !== 'function' || intent !== 'remove-ambiguous-install-lock') throw new ReleaseError('invalid-input');
-        try {
-            return await options.profileLock(async () => { requireRoot(options.root); return recoverAmbiguousInstallLock(options.root, intent); });
-        } catch (error) { throw releaseError(error); }
     }
 
     /** Upgrade preconditions: an intact v2 record, an extension directory in a permitted
@@ -386,7 +381,7 @@ export class ConnectorInstaller {
                 return withInstallLock(this.options.root, () => {
                     removeTransitionTemps(this.options.root); removeSidecarTemps(this.options.root);
                     return work(this.validate(), this.boundary);
-                });
+                }, () => preflightExtensionNames(this.options.root));
             });
         } catch (error) { throw lockAware(this.options.root, error); }
     }
@@ -396,13 +391,13 @@ export class ConnectorInstaller {
     async writeRelease(artifact: ReleaseArtifact): Promise<void> {
         this.require('prepared', 'release-writing', 'release-written');
         if (artifact?.release !== this.marker.target.release || artifact.build !== this.marker.target.build) throw new ReleaseError('invalid-input');
+        validArtifact(artifact);
         await this.locked((connection, boundary) => {
             const expected = releaseContents(artifact, connection), inventory = inventoryOf(expected), extension = path.join(this.options.root, extensionName);
             if (this.marker.releaseInventory !== null && !sameJSON(this.marker.releaseInventory, inventory)) throw new ReleaseError('invalid-input');
             refuseAliases(extension, expected.keys());
             if (this.marker.phase === 'prepared') this.advance('release-writing', {releaseInventory: inventory});
             unprotectExtension(extension, boundary);
-            removeExtensionTemps(extension);
             for (const [name, contents] of expected) {
                 const file = path.join(extension, name);
                 if (name === 'manifest.json' || sameFile(file, contents)) continue;
@@ -455,7 +450,6 @@ export class ConnectorInstaller {
             if (!sameJSON(current, connection)) throw new ReleaseError('state-invalid');
             const extension = path.join(this.options.root, extensionName);
             if (inspectExtension(extension).state !== 'writable') throw new ReleaseError('state-invalid');
-            removeExtensionTemps(extension);
             refuseAliases(extension, [...this.marker.releaseInventory!, ...configurationInventory].map(entry => entry.name));
             verifyInstalled(extension, this.marker.releaseInventory!, this.marker.configurationInventory, true);
             if (this.marker.phase === 'release-written') this.advance('discovery-publishing', {publication, configurationInventory});
@@ -479,7 +473,6 @@ export class ConnectorInstaller {
         await this.locked((_connection, boundary) => {
             const extension = path.join(this.options.root, extensionName);
             // Bytes are verified on every call, including an already-protected retry.
-            if (this.marker.phase !== 'protected') removeExtensionTemps(extension);
             verifyInstalled(extension, this.marker.releaseInventory!, this.marker.configurationInventory, false);
             if (this.marker.phase === 'discovery-published') this.advance('protecting');
             if (this.marker.phase === 'protecting') {

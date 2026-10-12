@@ -361,7 +361,7 @@ test('recovery at every interruption boundary: explicit first-install', testOpti
     assert.ok(names.includes('first-install:connection-published') && names.indexOf('marker:prepared') > names.indexOf('first-install:connection-published'));
 });
 
-test('real crash leftovers (dead-pid lock, marker/sidecar/extension temps) are cleared by the next deliberate run', testOptions, async t => {
+test('real crash leftovers are recovered, but a non-ASCII extension entry is refused until manually removed', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
     let calls = 0;
     await assert.rejects((async () => {
@@ -370,8 +370,13 @@ test('real crash leftovers (dead-pid lock, marker/sidecar/extension temps) are c
     })(), {code: 'state-invalid'});
     const lock = path.join(f.bridge, '.extension-install-lock'); fs.mkdirSync(lock, {mode: 0o700}); fs.writeFileSync(path.join(lock, 'owner'), '2147483647', {mode: 0o600});
     for (const name of ['.' + transitionMarkerName + '.0123456789abcdef', '.' + connectorSidecarName + '.0123456789abcdef']) fs.writeFileSync(path.join(f.bridge, name), '{', {mode: 0o600});
-    fs.writeFileSync(path.join(f.extension, '.worker.js.install-0123456789abcdef'), 'partial', {mode: 0o600});
+    const invalid = path.join(f.extension, 'ｗorker.js');
+    fs.writeFileSync(invalid, 'partial', {mode: 0o600});
     const publish = publication(release, await selectOrdinaryPorts(connection.port));
+    const refused = snapshot(f.root);
+    await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), {code: 'state-invalid'});
+    assert.deepEqual(snapshot(f.root), refused, 'unsupported extension entry is refused before lock or cleanup mutation');
+    fs.rmSync(invalid); // Operator removes the unsupported foreign entry.
     await drive(await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), release, publish);
     await assertFinal(f, connection, release, publish);
 });
@@ -638,7 +643,7 @@ test('rollback markers in any phase are not adopted by begin (N9a-7 defines the 
 
 test('fix 2 / finding 3: filesystem-equivalent aliases of release or reserved names are refused before any write, in every phase', testOptions, async t => {
     const release = artifact();
-    const aliases = ['Worker.js', 'WORKER.JS', 'Manifest.json', 'CONFIG.JS', 'Reload.HTML', 'Bridge-Wakeup.js'];
+    const aliases = ['Worker.js', 'WORKER.JS', 'Manifest.json', 'CONFIG.JS', 'Reload.HTML', 'Bridge-Wakeup.js', 'ſcript.js', 'ｗorker.js'];
     for (const crashAt of [undefined, 'marker:discovery-publishing', 'marker:discovery-published'] as const) {
         const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
         const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock, name => { if (name === crashAt) throw new Error('crash'); }), release);
@@ -659,6 +664,38 @@ test('fix 2 / finding 3: filesystem-equivalent aliases of release or reserved na
     for (const extra of ['Worker.js', 'Config.js', 'MANIFEST.json']) {
         const files = new Map(release.files); files.set(extra, '//');
         assert.throws(() => releaseContents({...release, files}, connection), {code: 'invalid-input'}, extra);
+    }
+});
+
+test('round 3: U+017F and fullwidth existing entries are refused before mutation throughout the transition', testOptions, async t => {
+    const release = artifact(), withScript = {...release, files: new Map(release.files)};
+    withScript.files.set('script.js', '// approved script\n');
+    // The reviewer's U+017F reproduction occurs before release writing. Its bytes may even
+    // match the approved ASCII file; the unsupported directory entry is still refused.
+    {
+        const f = tree(t, await legacyTemplate());
+        const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), withScript);
+        fs.writeFileSync(path.join(f.extension, 'ſcript.js'), '// approved script\n', {mode: 0o600});
+        const before = snapshot(f.root);
+        await assert.rejects(installer.writeRelease(withScript), {code: 'state-invalid'});
+        assert.deepEqual(snapshot(f.root), before);
+    }
+    // A fullwidth name is refused at each later mutation phase as well.
+    for (const phase of ['release-written', 'discovery-published', 'protected'] as const) {
+        const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge);
+        const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        await installer.writeRelease(release);
+        const publish = publication(release, await selectOrdinaryPorts(connection.port));
+        if (phase !== 'release-written') await installer.publishDiscovery(publish, transport);
+        if (phase === 'protected') await installer.protect();
+        if (phase === 'protected') fs.chmodSync(f.extension, 0o700);
+        fs.writeFileSync(path.join(f.extension, 'ｗorker.js'), '// unsupported\n', {mode: phase === 'protected' ? 0o400 : 0o600});
+        if (phase === 'protected') fs.chmodSync(f.extension, 0o500);
+        const before = snapshot(f.root);
+        const attempt = phase === 'release-written' ? installer.publishDiscovery(publish, transport) :
+            phase === 'discovery-published' ? installer.protect() : installer.complete();
+        await assert.rejects(attempt, {code: 'state-invalid'}, phase);
+        assert.deepEqual(snapshot(f.root), before, phase + ': no mutation');
     }
 });
 
@@ -704,18 +741,41 @@ test('fix 2 / finding 4: interrupted at first-install:connection-published, ever
     assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
 });
 
-test('fix 2: ambiguous legacy install-lock state stops the installer with install-lock-stale until deliberately recovered', testOptions, async t => {
+test('round 3: install() cannot publish identity after first-install:extension-created; deliberate resume completes', testOptions, async t => {
+    const f = tree(t), release = artifact();
+    await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock, name => {
+        if (name === 'first-install:extension-created') throw new Error('crash');
+    }), release));
+    assert.equal(readTransition(f.bridge)?.phase, 'identity-pending');
+    assert.equal(fs.existsSync(path.join(f.bridge, 'connection.json')), false);
+    assert.deepEqual(fs.readdirSync(f.extension), []);
+    const legacyBundle = writeBundle(path.join(f.root, 'legacy-bundle-extension-created'), '0.3.16');
+    const before = snapshot(f.root);
+    await assert.rejects(install(f.bridge, undefined, undefined, legacyBundle), {code: 'BRIDGE_STATE_INVALID'});
+    assert.deepEqual(snapshot(f.root), before, 'shared install refuses before lock, identity or connection mutation');
+    const resumed = await ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release);
+    assert.equal(resumed.phase, 'prepared');
+    writeHotelBrowserSettings(f.directory, {version: 2, source, profile});
+    const connection = readDeviceConnection(f.bridge), publish = publication(release, await selectOrdinaryPorts(connection.port));
+    await drive(resumed, release, publish);
+    await assertFinal(f, connection, release, publish);
+});
+
+test('round 3: ambiguous legacy install-lock state is never deleted by software and requires manual removal', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), release = artifact(), {lock} = recordingLock();
     const installer = await ConnectorInstaller.begin(options(f, 'upgrade', lock), release);
     const stale = path.join(f.bridge, '.extension-install-lock');
     fs.mkdirSync(stale, {mode: 0o700}); fs.writeFileSync(path.join(stale, 'owner'), '', {mode: 0o600});
-    await assert.rejects(installer.writeRelease(release), {code: 'install-lock-stale'});
-    await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', lock), release), {code: 'install-lock-stale'});
-    assert.equal(fs.existsSync(stale), true);
-    await assert.rejects(ConnectorInstaller.recoverInstallLock({root: f.bridge, profileLock: lock}, 'yes' as never), {code: 'invalid-input'});
-    assert.equal(await ConnectorInstaller.recoverInstallLock({root: f.bridge, profileLock: lock}, 'remove-ambiguous-install-lock'), true);
-    assert.equal(fs.existsSync(stale), false);
-    assert.equal(await ConnectorInstaller.recoverInstallLock({root: f.bridge, profileLock: lock}, 'remove-ambiguous-install-lock'), false, 'nothing ambiguous remains');
+    const before = snapshot(f.root), inode = fs.statSync(stale).ino;
+    for (const attempt of [
+        () => installer.writeRelease(release),
+        () => ConnectorInstaller.begin(options(f, 'upgrade', lock), release),
+    ]) await assert.rejects(attempt(), error => (error as {code?: string}).code === 'install-lock-stale' &&
+        /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+    assert.equal(fs.statSync(stale).ino, inode);
+    assert.deepEqual(snapshot(f.root), before, 'no refusal path deletes or changes the ambiguous lock');
+    assert.equal('recoverInstallLock' in ConnectorInstaller, false, 'there is no software recovery API');
+    fs.rmSync(stale, {recursive: true}); // Simulated operator action after checking old commands.
     await installer.writeRelease(release);
     assert.equal(installer.phase, 'release-written');
 });

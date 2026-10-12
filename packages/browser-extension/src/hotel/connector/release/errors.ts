@@ -7,7 +7,11 @@ export const releaseErrorCodes = [
 ] as const;
 export type ReleaseErrorCode = typeof releaseErrorCodes[number];
 export class ReleaseError extends Error {
-    constructor(readonly code: ReleaseErrorCode) { super(code); }
+    constructor(readonly code: ReleaseErrorCode) {
+        super(code === 'install-lock-stale'
+            ? 'install-lock-stale: An operator must confirm that no 0.3 command is running, then remove .extension-install-lock manually.'
+            : code);
+    }
 }
 /** Translate a shared-installer helper failure to a fixed installer code. */
 export function releaseError(error: unknown): ReleaseError {

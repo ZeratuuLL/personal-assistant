@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {install,readConnection,readDeviceConnection,extensionId,privateRead,withInstallLock,inspectInstallLock,recoverAmbiguousInstallLock} from '../src/install.js';
+import {install,readConnection,readDeviceConnection,extensionId,privateRead,withInstallLock,inspectInstallLock} from '../src/install.js';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -259,10 +259,24 @@ test('Q7 the 0500 allowance applies only to the extension directory, not to lega
   fs.chmodSync(parent,0o500);assert.throws(()=>readDeviceConnection(root),{code:'BRIDGE_STATE_INVALID'});fs.chmodSync(parent,0o700);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+test('install refuses any 1.0 transition marker before lock, identity, connection or extension mutation',async()=>{
+ const f=await stateRootFixture();try{
+  const marker=path.join(f.stateRoot,'hotels-connector-transition.json');
+  for(const phase of ['identity-pending','prepared','release-writing','complete','malformed']){
+   fs.writeFileSync(marker,phase==='malformed'?'{':JSON.stringify({kind:'install',phase})+'\n',{mode:0o600});
+   const before=treeState(f.stateRoot);
+   await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'BRIDGE_STATE_INVALID'},phase);
+   assert.deepEqual(treeState(f.stateRoot),before,phase);
+   assert.equal(fs.existsSync(f.lock),false,phase+': canonical lock was never published');
+   assert.deepEqual(lockTemps(f.stateRoot),[],phase+': no temporary lock entry');
+   fs.rmSync(marker);
+  }
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
 
 // N9a-3 fixes 1-2: install-lock acquisition serialized by the crash-released OS lock;
 // numeric owners reclaimed only on ESRCH under it; ambiguous legacy state fails closed and
-// is removed only by deliberate recovery. Real child processes, real elapsed time.
+// requires manual operator removal. Real child processes, real elapsed time.
 const installModule=fileURLToPath(new URL('../src/install.ts',import.meta.url));
 const lockTemps=(root:string)=>fs.readdirSync(root).filter(name=>/^\.extension-install-lock\./.test(name));
 function child(script:string,root:string){
@@ -333,11 +347,11 @@ test('install lock: a paused old-style writer with an open empty owner is never 
   await writer.until('paused');
   await sleep(2600);
   for(let i=0;i<2;i++){
-   await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'BRIDGE_STATE_INVALID'});
+   await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),error=>(error as {code?:string;message?:string}).code==='BRIDGE_STATE_INVALID'&&
+    /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
    assert.equal(inspectInstallLock(f.stateRoot).kind,'ambiguous');
+   assert.deepEqual(lockTemps(f.stateRoot),[],'refusal creates no temporary root entries');
   }
-  await assert.rejects(recoverAmbiguousInstallLock(f.stateRoot,'wrong' as never),{code:'INVALID_INPUT'});
-  await assert.rejects(recoverAmbiguousInstallLock(f.stateRoot,'remove-ambiguous-install-lock'),{code:'PROFILE_BUSY'},'the open owner file proves a live writer');
   assert.equal(fs.existsSync(path.join(f.lock,'owner')),true);
   writer.proc.stdin.write('go\n');await writer.until('holding');
   assert.deepEqual(inspectInstallLock(f.stateRoot),{kind:'held',pid:String(writer.proc.pid)});
@@ -346,7 +360,7 @@ test('install lock: a paused old-style writer with an open empty owner is never 
   assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);
  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
-test('install lock: abandoned ambiguous legacy state fails closed until deliberately recovered; corrupt owners likewise',async()=>{
+test('install lock: no software path deletes abandoned ambiguous legacy state; manual removal is required',async()=>{
  const f=await stateRootFixture();try{
   const before=fs.readdirSync(f.stateRoot).sort();
   for(const plant of [
@@ -356,18 +370,36 @@ test('install lock: abandoned ambiguous legacy state fails closed until delibera
   ]){
    // A real child exit after the old-style mkdir is the first case.
    plant();
-   await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),{code:'BRIDGE_STATE_INVALID'});
-   assert.equal(fs.existsSync(f.lock),true,'never removed automatically');
-   assert.equal(await recoverAmbiguousInstallLock(f.stateRoot,'remove-ambiguous-install-lock'),true);
-   assert.equal(fs.existsSync(f.lock),false);
+   const inode=fs.statSync(f.lock).ino;
+   for(const attempt of [
+    ()=>install(f.stateRoot,undefined,undefined,f.bundle),
+    ()=>withInstallLock(f.stateRoot,()=>assert.fail('ambiguous lock must not be entered')),
+   ])await assert.rejects(attempt(),error=>(error as {code?:string;message?:string}).code==='BRIDGE_STATE_INVALID'&&
+    /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+   assert.equal(fs.statSync(f.lock).ino,inode,'ambiguous lock inode is preserved');
+   assert.deepEqual(lockTemps(f.stateRoot),[],'refusal creates no temporary root entries');
+   fs.rmSync(f.lock,{recursive:true}); // Simulated operator action after checking old commands.
    assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false);
   }
-  // Deliberate recovery never touches numeric owners, live or dead.
+  // Numeric dead owners retain the separate, OS-locked ESRCH reclaim path.
   fs.mkdirSync(f.lock,{mode:0o700});fs.writeFileSync(path.join(f.lock,'owner'),'2147483647',{mode:0o600});
-  assert.equal(await recoverAmbiguousInstallLock(f.stateRoot,'remove-ambiguous-install-lock'),false);
   assert.equal(fs.readFileSync(path.join(f.lock,'owner'),'utf8'),'2147483647');
   assert.equal((await install(f.stateRoot,undefined,undefined,f.bundle)).changed,false,'a dead numeric owner is reclaimed under the OS lock');
   assert.deepEqual(fs.readdirSync(f.stateRoot).sort().filter(name=>name!=='.locks'),before.filter(name=>name!=='.locks'));
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
+test('install lock: an async callback keeps the canonical lock until its promise settles',async()=>{
+ const f=await stateRootFixture();try{
+  let release!:()=>void;
+  const pending=new Promise<void>(resolve=>{release=resolve;});
+  let entered=false;
+  const held=withInstallLock(f.stateRoot,async()=>{entered=true;await pending;});
+  for(let attempt=0;attempt<100&&!entered;attempt++)await sleep(10);
+  assert.equal(entered,true);
+  assert.deepEqual(inspectInstallLock(f.stateRoot),{kind:'held',pid:String(process.pid)});
+  assert.equal(fs.existsSync(f.lock),true,'canonical lock remains while the callback promise is pending');
+  release();await held;
+  assert.equal(fs.existsSync(f.lock),false);
  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
 test('install lock: a live new-style holder is never reclaimed; release never deletes a lock that changed hands',async()=>{

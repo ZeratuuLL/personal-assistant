@@ -4,7 +4,7 @@ import path from 'node:path';
 import net from 'node:net';
 import {createHash, createPublicKey, generateKeyPairSync, randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {spawn, spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {BridgeError} from './errors.js';
 import {requestContext, exactKeys} from './protocol.js';
 export interface LegacyConnection {
@@ -201,12 +201,17 @@ function recoverExtensionSwap(root:string,relative:string):void {
 // - a canonical lock whose owner is a numeric PID is reclaimed only when kill(pid, 0)
 //   reports ESRCH; a live owner is busy;
 // - ambiguous legacy state (an ownerless directory, an empty or corrupt owner file) is never
-//   reclaimed automatically and fails closed; only `recoverAmbiguousInstallLock`, called
-//   deliberately, may remove it after proving no process holds it open. No time grace.
+//   reclaimed by software and fails closed. An operator must confirm that no 0.3 command is
+//   running and then remove `.extension-install-lock` manually. No time grace or open-file
+//   snapshot can make automatic removal safe against an old writer.
 // Older 0.3 helpers do not take the OS lock; their own pre-existing reclaim race remains
 // theirs, and participating-checkout guards (N9a-6) stop them before cutover.
 const installLockName='.extension-install-lock',installLockTemp=/^\.extension-install-lock\.[a-f0-9]{16}$/;
 export type InstallLockState={kind:'absent'}|{kind:'held';pid:string}|{kind:'dead';pid:string}|{kind:'ambiguous'};
+const ambiguousInstallLockMessage='The install lock has no trustworthy owner. An operator must confirm that no 0.3 command is running, then remove .extension-install-lock manually.';
+class AmbiguousInstallLockError extends BridgeError{
+  constructor(){super('BRIDGE_STATE_INVALID');this.message=ambiguousInstallLockMessage;}
+}
 function readLockOwner(dir:string):{kind:'pid';value:string}|{kind:'ambiguous'}{
   directory(dir);
   const file=path.join(dir,'owner');
@@ -313,58 +318,39 @@ function publishLock(root:string):boolean{
 // In-process callers queue per root (the former synchronous lock never overlapped within a
 // process); other processes are refused by the non-blocking OS lock as before.
 const installLockQueues=new Map<string,Promise<unknown>>();
-export async function withInstallLock<T>(root:string,operation:()=>T):Promise<T>{
+export async function withInstallLock<T>(root:string,operation:()=>T,preflight?:()=>void):Promise<T>{
+  return queueInstallLock(root,operation,preflight);
+}
+async function queueInstallLock<T>(root:string,operation:()=>T,preflight?:()=>void):Promise<T>{
   const key=path.resolve(root),previous=installLockQueues.get(key)??Promise.resolve();
-  const current=previous.catch(()=>{}).then(()=>lockedOperation(root,operation));
+  const current=previous.catch(()=>{}).then(()=>lockedOperation(root,operation,preflight));
   const settled=current.catch(()=>{});
   installLockQueues.set(key,settled);
   void settled.then(()=>{if(installLockQueues.get(key)===settled)installLockQueues.delete(key);});
   return current;
 }
-async function lockedOperation<T>(root:string,operation:()=>T):Promise<T>{
+async function lockedOperation<T>(root:string,operation:()=>T,preflight?:()=>void):Promise<T>{
   return withOsInstallLock(root,async()=>{
     const mine=String(process.pid);
     try{
+      preflight?.();
+      const initial=inspectInstallLock(root);
+      if(initial.kind==='held')throw new BridgeError('PROFILE_BUSY');
+      if(initial.kind==='ambiguous')throw new AmbiguousInstallLockError();
       removeLockTemps(root);
+      if(initial.kind==='dead'&&!removeOwnedLock(root,initial.pid)){
+        const changed=inspectInstallLock(root);
+        if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError();
+        throw new BridgeError('PROFILE_BUSY');
+      }
       if(!publishLock(root)){
-        const state=inspectInstallLock(root);
-        if(state.kind==='held')throw new BridgeError('PROFILE_BUSY');
-        if(state.kind!=='dead')throw new BridgeError('BRIDGE_STATE_INVALID');
-        if(!removeOwnedLock(root,state.pid)||!publishLock(root))throw new BridgeError('PROFILE_BUSY');
+        const changed=inspectInstallLock(root);
+        if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError();
+        throw new BridgeError(changed.kind==='held'?'PROFILE_BUSY':'BRIDGE_STATE_INVALID');
       }
     }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
-    try{return operation();}finally{try{removeOwnedLock(root,mine);}catch{/* never mask the operation result */}}
+    try{return await operation();}finally{try{removeOwnedLock(root,mine);}catch{/* never mask the operation result */}}
   });
-}
-/** Deliberate recovery of ambiguous legacy lock state (an ownerless lock directory, an
- * empty or corrupt owner). Requires the explicit intent string, holds the OS lock, and
- * removes the lock only when `lsof` proves no process has the lock directory or its owner
- * file open. Returns true when it removed the lock. */
-export async function recoverAmbiguousInstallLock(root:string,intent:'remove-ambiguous-install-lock',openers:(paths:string[])=>boolean=pathsOpen):Promise<boolean>{
-  if(intent!=='remove-ambiguous-install-lock')throw new BridgeError('INVALID_INPUT');
-  outsideCheckout(root);directory(root);
-  return withOsInstallLock(root,async()=>{
-    if(inspectInstallLock(root).kind!=='ambiguous')return false;
-    const lock=path.join(root,installLockName);
-    const stat=fs.lstatSync(lock);
-    if(!stat.isDirectory()||stat.isSymbolicLink())throw new BridgeError('BRIDGE_STATE_INVALID');
-    const entries=fs.readdirSync(lock);
-    if(entries.some(name=>name!=='owner'))throw new BridgeError('BRIDGE_STATE_INVALID');
-    if(openers([lock,...entries.map(name=>path.join(lock,name))]))throw new BridgeError('PROFILE_BUSY');
-    const tomb=path.join(root,installLockName+'.'+randomBytes(8).toString('hex'));
-    fs.renameSync(lock,tomb);fs.rmSync(tomb,{recursive:true});
-    return true;
-  });
-}
-/** True when any process has one of `paths` open (or as its cwd); fails closed if lsof is unusable. */
-function pathsOpen(paths:string[]):boolean{
-  // lsof exits 1 when any named path is unused even if it lists users of another, so any
-  // listed PID means open; any diagnostic output fails closed.
-  const result=spawnSync('/usr/sbin/lsof',['-w','-t','--',...paths],{encoding:'utf8',timeout:15000});
-  if(result.error||result.status===null)throw new BridgeError('BRIDGE_STATE_INVALID');
-  if(/^\d+$/m.test(result.stdout))return true;
-  if((result.status===0||result.status===1)&&!result.stdout.trim()&&!result.stderr.trim())return false;
-  throw new BridgeError('BRIDGE_STATE_INVALID');
 }
 function writeExtension(root: string, state: Connection, bundle: ReturnType<typeof bundleFiles>, extraFiles=new Map<string,string>()): boolean {
   recoverExtensionSwap(root,state.extensionDirectory);
@@ -417,28 +403,34 @@ export async function install(root: string, source?: string, profile?: string, b
   if (source !== undefined || profile !== undefined) requestContext(source ?? '',profile ?? '');
   outsideCheckout(root); const bundle=bundleFiles(bundleDir); directory(root,true);
   let created=false,migrated=false;
-  if (!exists(path.join(root,'connection.json'))) {
-    const candidates=source && profile ? [readLegacy(root,source,profile)] : legacyCandidates(root);
-    if (candidates.length > 1) throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
-    const legacy=candidates[0]; let next: Connection;
-    if (legacy) {
-      next={version:2,token:legacy.token,port:legacy.port,publicKey:legacy.publicKey,extensionId:legacy.extensionId,
-        extensionDirectory:legacy.source+'/'+legacy.profile+'/extension'};
-    } else {
-      const key=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}});
-      const publicKey=key.publicKey.toString('base64'); key.privateKey.fill(0);
-      next={version:2,token:randomBytes(32).toString('hex'),port:await unusedPort(),publicKey,
-        extensionId:extensionId(publicKey),extensionDirectory:'extension'};
+  const marker=path.join(root,transitionMarkerName);
+  const updated=await withInstallLock(root,async()=>{
+    if (!exists(path.join(root,'connection.json'))) {
+      const candidates=source && profile ? [readLegacy(root,source,profile)] : legacyCandidates(root);
+      if (candidates.length > 1) throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
+      const legacy=candidates[0]; let next: Connection;
+      if (legacy) {
+        next={version:2,token:legacy.token,port:legacy.port,publicKey:legacy.publicKey,extensionId:legacy.extensionId,
+          extensionDirectory:legacy.source+'/'+legacy.profile+'/extension'};
+      } else {
+        const key=generateKeyPairSync('rsa',{modulusLength:2048,publicKeyEncoding:{type:'spki',format:'der'},privateKeyEncoding:{type:'pkcs8',format:'der'}});
+        const publicKey=key.publicKey.toString('base64'); key.privateKey.fill(0);
+        next={version:2,token:randomBytes(32).toString('hex'),port:await unusedPort(),publicKey,
+          extensionId:extensionId(publicKey),extensionDirectory:'extension'};
+      }
+      extensionDirectory(root,next.extensionDirectory,true);
+      const published=publishConnection(root,next);
+      created=published && !legacy; migrated=published && !!legacy;
     }
-    extensionDirectory(root,next.extensionDirectory,true);
-    const published=publishConnection(root,next);
-    created=published && !legacy; migrated=published && !!legacy;
-  }
-  const updated=await withInstallLock(root,()=>{
     const pending=readDeviceConnectionRecord(root);recoverExtensionSwap(root,pending.extensionDirectory);
     const state=readDeviceConnection(root);
     if (source && profile && state.extensionDirectory !== source+'/'+profile+'/extension') throw new BridgeError('BRIDGE_MIGRATION_REQUIRED');
     return {state,changed:writeExtension(root,state,bundle,extraFiles)};
+  },()=>{
+    // A present 1.0 transition marker, valid or malformed and in any phase, owns the
+    // creation/publication decision. Refuse before the canonical mkdir lock or any other
+    // filesystem mutation; the deliberate installer may then resume the transaction.
+    if(fs.lstatSync(marker,{throwIfNoEntry:false}))throw new BridgeError('BRIDGE_STATE_INVALID');
   });
   const {state,changed}=updated;
   const extension=extensionDirectory(root,state.extensionDirectory);
