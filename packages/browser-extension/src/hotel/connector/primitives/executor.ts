@@ -26,14 +26,25 @@ interface PrivateUrl {document: string; value: ObservedUrl; source: string; sour
 interface PricingCacheSlot {href:string;scope:string;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
 interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
 interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt: number; key: string; bytes: number}
-/** Serialized page functions, per primitive and provider. The default is the
- * build-time generated set (generate-hotel-primitives.mjs); each is passed to
- * executeScript as-is, so it must be self-contained text. */
+/** Fixed inline ISOLATED probes (no provider semantics): document pinning,
+ * bounded current-href read and same-document check. Serialized alone. */
+const documentPinProbe = (expected: string) => window === window.top && location.href === expected;
+const currentHrefProbe = () => {
+    if (window !== top || location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return null;
+    return location.href;
+};
+const sameDocumentProbe = (href: string) => window === top && location.href === href;
+/** Serialized page functions, per primitive and provider, plus the inline
+ * probes. The default is the build-time generated set (generate-hotel-primitives.mjs)
+ * and the probes above; each is passed to executeScript as-is, so it must be
+ * self-contained text. */
 export interface PrimitiveInjections {
     readonly document: Readonly<Record<Provider, typeof hotelDocumentPrimitive>>;
     readonly capture: Readonly<Record<Provider, typeof captureHotelRead>>;
     readonly network: Readonly<Record<Provider, typeof hotelNetworkObservation>>;
+    readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe};
 }
+const defaultInjections: PrimitiveInjections = Object.freeze({...hotelPrimitiveInjections, probes: Object.freeze({pin: documentPinProbe, href: currentHrefProbe, same: sameDocumentProbe})});
 
 /** N3 implementation of N1's executor interface. N10 composes this with N2 tab
  * methods and N5 credentials. No 0.3 dispatch, provider engine or installer changes.
@@ -46,8 +57,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
     private readonly queues = new Map<number, Promise<unknown>>();
     private readonly inflight = new Map<number, Set<Promise<unknown>>>();
     constructor(private readonly api: HotelBrowserApi, private readonly tabs: Pick<HotelTabLifecycle, 'resolve'> & Partial<Pick<HotelTabLifecycle, 'navigateRegistered'>>,
-        capabilities: readonly string[] = primitiveCapabilities, private readonly injections: PrimitiveInjections = hotelPrimitiveInjections) {
+        capabilities: readonly string[] = primitiveCapabilities, private readonly injections: PrimitiveInjections = defaultInjections) {
         for (const kind of ['document', 'capture', 'network'] as const) for (const provider of providers) if (typeof injections[kind]?.[provider] !== 'function') throw new TypeError(`missing ${kind} injection`);
+        for (const probe of ['pin', 'href', 'same'] as const) if (typeof injections.probes?.[probe] !== 'function') throw new TypeError(`missing ${probe} probe`);
         this.capabilities = [...new Set(capabilities.filter(c => [...primitiveCapabilities, ...extendedCapabilities].includes(c) && (c !== methods['url.navigate'].capability || tabs.navigateRegistered)))];
     }
     private operation(context: ExecutionContext): OperationState {
@@ -82,7 +94,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const href = tabState.url;
             if (!href || tabState.pendingUrl || !observedRoute(href, context.provider)) throw new PrimitiveError('unauthorized-origin');
             const probe = await bounded(this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED',
-                func: (expected: string) => window === window.top && location.href === expected, args: [href]}), context.deadline, context.signal);
+                func: this.injections.probes.pin, args: [href]}), context.deadline, context.signal);
             if (probe.length !== 1 || probe[0]?.result !== true || !probe[0].documentId) throw new PrimitiveError('document-changed');
             const chromeDocument = probe[0].documentId;
             const previous = [...this.documents.values()].find(d => ownerKey(d.owner) === ownerKey(context.owner) && d.tab.id === tab.id && d.chromeDocument === chromeDocument);
@@ -298,10 +310,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             entry = op.urls.get(p.url.id);
             if (!entry || entry.document !== binding.handle.id) throw new PrimitiveError('ownership-mismatch');
         }
-        const currentHref = await this.inject(binding, context, 'ISOLATED', () => {
-            if (window !== top || location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return null;
-            return location.href;
-        }, []);
+        const currentHref = await this.inject(binding, context, 'ISOLATED', this.injections.probes.href, []);
         if (currentHref === null) throw new PrimitiveError('oversized');
         if (command.method === 'url.compare') {
             const recipe = urlComparisonRecipes[p.recipe as keyof typeof urlComparisonRecipes];
@@ -316,7 +325,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (entry!.source !== 'current-document' || !equivalentObservedUrls(entry!.value.href, binding.href, entry!.value.route)) throw new PrimitiveError('guard-failed');
             value = transformMarriottStay(entry!.value, p.input);
         } else if (p.source === 'current-document') {
-            const same = await this.inject(binding, context, 'ISOLATED', (href: string) => window === top && location.href === href, [binding.href]);
+            const same = await this.inject(binding, context, 'ISOLATED', this.injections.probes.same, [binding.href]);
             if (!same) throw new PrimitiveError('document-changed');
             const route = observedRoute(binding.href, binding.provider);
             value = route ? parseObservedUrl(route, binding.href) : null;

@@ -16,7 +16,9 @@ import {HotelPrimitives, primitiveCapabilities, type PrimitiveInjections} from '
 import {providers, type Provider} from '../src/hotel/connector/policy-schema.js';
 import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {primitiveFixture, salt, bundledPrimitiveRecords, bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
-import {bundleExecutor, observeBundledInjections, productionBuildOptions, type BundledInjection} from './fixtures/hotel-bundled-primitives.js';
+import {bundleExecutor, observeBundledInjections, productionBuildOptions, type BundledInjection, type InlineProbe} from './fixtures/hotel-bundled-primitives.js';
+import ts from 'typescript';
+import {transformSync} from 'esbuild';
 import {compareFunctionText} from './fixtures/hotel-function-equivalence.js';
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -115,6 +117,8 @@ test('every generated function is self-contained text: no __name under tsx, and 
 
 const helperPattern = /\b__(?:name|defProp|export|toESM|require|commonJS|esm|copyProps|getOwnPropNames|publicField|async|spreadValues|objRest)\b|\brequire\(|\bmodule\.exports\b|\bexports\./;
 const entries = (records: BundledInjection[], kind: Kind) => records.filter(r => r.kind === kind);
+const probes = ['pin', 'href', 'same'] as const;
+const probeBaselines: Record<InlineProbe, string[]> = {pin: ['location', 'window'], href: ['JSON', 'TextEncoder', 'location', 'top', 'window'], same: ['location', 'top', 'window']};
 
 test('artifact harness: the production-option executor bundle supplies one recorded entry per kind, provider and world', t => {
     // Guard: build-hotel.mjs builds with exactly these options (no minify, no keepNames).
@@ -138,6 +142,47 @@ test('artifact harness: the production-option executor bundle supplies one recor
         assert.equal(entries(records, kind)[0]!.func.name, legacy[kind][1], `${kind}: dispatch-visible name`);
         for (const provider of providers) assert.equal(bundledPrimitiveInjections[kind][provider], [...funcs][0]);
     }
+    for (const probe of probes) {
+        const observed = records.filter(r => r.kind === 'inline' && r.probe === probe);
+        assert.deepEqual(observed.map(r => `${r.provider}:${r.path}:${r.world}`), providers.map(p => `${p}:${probe === 'pin' ? 'documentForTab' : 'url'}:ISOLATED`), probe);
+        assert.equal(new Set(observed.map(r => r.func)).size, 1, `${probe}: one bundled probe`);
+        assert.equal(bundledPrimitiveInjections.probes[probe], observed[0]!.func);
+    }
+    assert.deepEqual(records.filter(r => r.kind === 'inline' && !r.probe), [], 'every inline injection is classified');
+});
+
+/** Reviewed inline probe source in executor.ts, printed by esbuild (types stripped). */
+function sourceProbes(): Record<InlineProbe, string> {
+    const file = path.join(primitivesDirectory, 'executor.ts'), source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+    const names: Record<InlineProbe, string> = {pin: 'documentPinProbe', href: 'currentHrefProbe', same: 'sameDocumentProbe'}, found: Partial<Record<InlineProbe, string>> = {};
+    for (const statement of source.statements) if (ts.isVariableStatement(statement)) for (const d of statement.declarationList.declarations)
+        for (const probe of probes) if (ts.isIdentifier(d.name) && d.name.text === names[probe] && d.initializer && ts.isArrowFunction(d.initializer))
+            found[probe] = transformSync(d.initializer.getText(source), {loader: 'ts', target: 'chrome120'}).code.replace(/;\s*$/, '');
+    assert.deepEqual(Object.keys(found).sort(), [...probes].sort());
+    return found as Record<InlineProbe, string>;
+}
+
+test('bundled inline probes pass the equivalence and serialization checks against the reviewed executor source', () => {
+    const texts = Object.fromEntries(probes.map(probe => [probe, bundledPrimitiveRecords.find(r => r.probe === probe)!.text])) as Record<InlineProbe, string>;
+    const reference = sourceProbes(), analysis = analyzeIdentifiers(texts);
+    const dom = new JSDOM('<p>public</p>', {url: 'https://www.marriott.com/search/findHotels.mi?x=1', runScripts: 'outside-only'});
+    try {
+        for (const probe of probes) {
+            const equivalence = compareFunctionText(reference[probe], texts[probe]);
+            assert.equal(equivalence.ok, true, `${probe}: ${equivalence.reason}`);
+            assert.deepEqual(analysis[probe]!.free, [], `${probe}: no free identifiers`);
+            assert.deepEqual(analysis[probe]!.globals.filter(name => !probeBaselines[probe].includes(name)), [], `${probe}: no added global reference`);
+            assert.deepEqual(analysis[probe]!.globals, probeBaselines[probe], `${probe}: global set pinned`);
+            assert.doesNotMatch(texts[probe], helperPattern);
+            assert.match(texts[probe], /^\([a-z]*\) => /, `${probe}: arrow entry`);
+            assert.equal(vm.runInContext('(' + texts[probe] + ')', vm.createContext({})).toString(), texts[probe]);
+        }
+        Object.assign(dom.window, {TextEncoder}); // as the primitives fixture provides
+        const run = (probe: InlineProbe) => dom.window.eval('(' + texts[probe] + ')') as (...args: unknown[]) => unknown;
+        assert.equal(run('pin')(dom.window.location.href), true); assert.equal(run('pin')('https://www.marriott.com/other'), false);
+        assert.equal(run('href')(), dom.window.location.href);
+        assert.equal(run('same')(dom.window.location.href), true); assert.equal(run('same')('https://www.marriott.com/'), false);
+    } finally { dom.window.close(); }
 });
 
 test('bundled entries pass the Ruling 4 equivalence and serialization checks on their own text', async () => {
@@ -217,6 +262,21 @@ test('the equivalence checker accepts only formatting and scope-consistent local
     rejects('function f(a) { return a; }', 'function f(a) { return Object.freeze(a); }', /syntax|shape/);
     rejects('function f(a) { return a; }', 'function f(a) { return __name(a, "a"); }', /syntax|shape/);
     rejects('function f() { const g = () => 1; return g; }', 'function f() { const g = __name(() => 1, "g"); return g; }', /syntax|shape/);
+    // Review C1b-1 (131a934) reproducers: binder-unsound constructs are refused, not guessed.
+    rejects('function f() { try { throw 1; } catch (a) { var b = 2; } return b; }', 'function f() { try { throw 1; } catch (a) { var a = 2; } return a; }', /var redeclares a catch parameter/);
+    rejects('function f() { try { throw 1; } catch (a) { var a = 2; } return a; }', 'function f() { try { throw 1; } catch (a) { var a = 2; } return a; }', /var redeclares a catch parameter/);
+    rejects('function f() { var a; return a; }', 'function f() { var arguments; return arguments; }', /binding named arguments|arguments\/eval/);
+    rejects('function f() { return arguments; }', 'function f() { return arguments2; }', /arguments\/eval|free\/global|binding class/);
+    rejects('function f() { var a = 1; return a; }', 'function f() { var eval = 1; return eval; }', /binding named eval|arguments\/eval/);
+    rejects('function f(o) { var a = 1; with (o) { return a; } }', 'function f(o) { var b = 1; with (o) { return b; } }', /with statement/);
+    rejects('function f() { var a = 1; return eval("a"); }', 'function f() { var b = 1; return eval("a"); }', /direct eval/);
+    rejects('function f() { { function g() { return 1; } } return g; }', 'function f() { { function g2() { return 1; } } return g2; }', /block-level function declaration/);
+    // {__proto__} (own property) vs {__proto__: v} (sets the prototype), both directions, and destructuring.
+    rejects('function f(x) { const __proto__ = x; return { __proto__ }; }', 'function f(x) { const p = x; return { __proto__: p }; }', /__proto__/);
+    rejects('function f(x) { const p = x; return { __proto__: p }; }', 'function f(x) { const __proto__ = x; return { __proto__ }; }', /__proto__/);
+    rejects('function f(o) { const { __proto__ } = o; return __proto__; }', 'function f(o) { const { __proto__: p } = o; return p; }', /__proto__/);
+    rejects('function f(x) { return { __proto__: x }; }', 'function f(x) { return { "__proto__": x }; }', /syntax|literal|key/);
+    rejects('function f(x) { return { __proto__: x }; }', 'function f(x) { return { ["__proto__"]: x }; }', /syntax|shape/);
     // Unsupported syntax or shape.
     rejects('function f() { return 1; }', 'function f() { return 1; ', /unsupported syntax/);
     rejects('function f() { return 1; }', '1 + 1', /unsupported syntax|not a single function/);
@@ -235,20 +295,25 @@ test('acceptance fixtures execute the bundled text through the executor injectio
     marriott.win.fetch = async () => new Response(JSON.stringify({authenticated: false}), {headers: {'content-type': 'application/json'}});
     await marriott.execute('fetch.read', {document, endpoint: 'marriott.session', input: {}, salt}).catch(() => undefined);
     assert.equal(await marriott.primitive.settle(marriott.context.owner, Date.now() + 1000), true);
-    const bundledSet = new Set<unknown>(kinds.flatMap(kind => providers.map(p => bundledPrimitiveInjections[kind][p])));
+    const bundledSet = new Set<unknown>([...kinds.flatMap(kind => providers.map(p => bundledPrimitiveInjections[kind][p])), ...probes.map(probe => bundledPrimitiveInjections.probes[probe])]);
     const generatedSet = new Set<unknown>(kinds.flatMap(kind => providers.map(p => generated.hotelPrimitiveInjections[kind][p])));
-    const copies = Object.fromEntries(kinds.map(kind => [kind, Object.freeze(Object.fromEntries(providers.map(p => [p, vm.runInContext('(' + bundledPrimitiveInjections[kind][p].toString() + ')', vm.createContext({}))])))])) as unknown as PrimitiveInjections;
-    const copySet = new Set<unknown>(kinds.flatMap(kind => providers.map(p => copies[kind][p])));
-    const named = (calls: typeof marriottCalls) => calls.filter(c => bundledSet.has(c.func) || copySet.has(c.func));
+    const fresh = (fn: (...args: any[]) => unknown) => vm.runInContext('(' + fn.toString() + ')', vm.createContext({}));
+    const copies = {...Object.fromEntries(kinds.map(kind => [kind, Object.freeze(Object.fromEntries(providers.map(p => [p, fresh(bundledPrimitiveInjections[kind][p])])))])),
+        probes: Object.freeze(Object.fromEntries(probes.map(probe => [probe, fresh(bundledPrimitiveInjections.probes[probe])])))} as unknown as PrimitiveInjections;
+    const copySet = new Set<unknown>([...kinds.flatMap(kind => providers.map(p => copies[kind][p])), ...probes.map(probe => copies.probes[probe])]);
+    const probeSet = new Set<unknown>(probes.flatMap(probe => [bundledPrimitiveInjections.probes[probe], copies.probes[probe]]));
+    const named = (calls: typeof marriottCalls) => calls.filter(c => (bundledSet.has(c.func) || copySet.has(c.func)) && !probeSet.has(c.func));
     assert.deepEqual(named(marriottCalls).map(c => [c.func, c.world]), [
         [bundledPrimitiveInjections.document.marriott, 'ISOLATED'], [bundledPrimitiveInjections.capture.marriott, 'MAIN'], [bundledPrimitiveInjections.document.marriott, 'ISOLATED']]);
     const recordedTexts = new Set(bundledPrimitiveRecords.map(r => r.text));
     for (const call of marriottCalls) {
         assert.ok(!generatedSet.has(call.func), 'no generated-source substitution');
         assert.doesNotMatch(call.func.toString(), /__name/);
-        if (bundledSet.has(call.func)) assert.ok(recordedTexts.has(call.func.toString()), 'injected text is the recorded bundled text');
-        else assert.equal(call.world, 'ISOLATED', 'inline probes are ISOLATED');
+        assert.ok(bundledSet.has(call.func), 'every injection, inline probes included, is an observed bundled entry');
+        assert.ok(recordedTexts.has(call.func.toString()), 'injected text is the recorded bundled text');
+        if (probeSet.has(call.func)) assert.equal(call.world, 'ISOLATED', 'inline probes are ISOLATED');
     }
+    assert.equal(marriottCalls.filter(c => c.func === bundledPrimitiveInjections.probes.pin).length, 1, 'pinning probe is the bundled one');
 
     // Constructor injection: distinct per-provider copies of the bundled text; each binding selects its own provider's.
     for (const [provider, href] of [['hilton', 'https://www.hilton.com/en/hilton-honors/login/'], ['ihg', 'https://www.ihg.com/hotels/us/en/reservation']] as const) {
@@ -266,6 +331,7 @@ test('acceptance fixtures execute the bundled text through the executor injectio
             ? [[copies.document.hilton, 'ISOLATED'], [copies.network.hilton, 'MAIN'], [copies.network.hilton, 'MAIN'], [copies.document.hilton, 'ISOLATED']]
             : [[copies.document.ihg, 'ISOLATED'], [copies.document.ihg, 'ISOLATED']];
         assert.deepEqual(named(calls).map(c => [c.func, c.world]), expected, provider);
+        assert.ok(calls.every(c => copySet.has(c.func)), `${provider}: every injection comes from the injected map`);
     }
     assert.throws(() => new HotelPrimitives(marriott.api, {resolve: async () => 5}, primitiveCapabilities, {...copies, capture: {hilton: copies.capture.hilton}} as unknown as PrimitiveInjections), /missing capture injection/);
 });

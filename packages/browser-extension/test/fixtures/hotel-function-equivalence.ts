@@ -30,6 +30,35 @@ function keyPosition(node: ts.Identifier): boolean {
         || (ts.isLabeledStatement(parent) && parent.label === node) || ((ts.isBreakStatement(parent) || ts.isContinueStatement(parent)) && parent.label === node);
 }
 
+const reserved = new Set(['arguments', 'eval']);
+const boundNames = (name: ts.BindingName): string[] => ts.isIdentifier(name) ? [name.text] : name.elements.flatMap(e => ts.isOmittedExpression(e) ? [] : boundNames(e.name));
+const declarationName = (node: ts.Identifier): boolean => {
+    const parent = node.parent as ts.Node & {name?: ts.Node};
+    return (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent) || ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent)
+        || ts.isClassDeclaration(parent) || ts.isClassExpression(parent)) && parent.name === node;
+};
+/** Constructs whose binding semantics the TypeScript binder does not model the
+ * way sloppy-mode JavaScript runs them. The checker refuses rather than guesses. */
+function unsupported(file: ts.SourceFile): string | undefined {
+    let found: string | undefined;
+    const visit = (node: ts.Node): void => {
+        if (found) return;
+        if (ts.isWithStatement(node)) found = 'with statement';
+        else if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'eval') found = 'direct eval';
+        else if (ts.isFunctionDeclaration(node) && !(ts.isBlock(node.parent) && ts.isFunctionLike(node.parent.parent))) found = 'block-level function declaration';
+        else if (ts.isIdentifier(node) && reserved.has(node.text) && declarationName(node)) found = `binding named ${node.text}`;
+        else if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+            // Annex B: `var x` inside `catch (x)` initializes the catch binding, not the hoisted var.
+            for (const declaration of node.declarations) for (const name of boundNames(declaration.name))
+                for (let p: ts.Node | undefined = node.parent; p && !ts.isFunctionLike(p); p = p.parent)
+                    if (ts.isCatchClause(p) && p.variableDeclaration && boundNames(p.variableDeclaration.name).includes(name)) found = 'var redeclares a catch parameter';
+        }
+        ts.forEachChild(node, visit);
+    };
+    visit(file);
+    return found;
+}
+
 const literalKinds = new Set([ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral, ts.SyntaxKind.RegularExpressionLiteral,
     ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.SyntaxKind.TemplateHead, ts.SyntaxKind.TemplateMiddle, ts.SyntaxKind.TemplateTail]);
 
@@ -40,7 +69,11 @@ export function compareFunctionText(reference: string, candidate: string): Equiv
         const diagnostics = program.getSyntacticDiagnostics(file);
         if (diagnostics.length) return {ok: false, reason: 'unsupported syntax: ' + ts.flattenDiagnosticMessageText(diagnostics[0]!.messageText, ' '), renames: []};
         const statement = file.statements[0];
-        if (file.statements.length !== 1 || !statement || !ts.isExpressionStatement(statement) || !ts.isParenthesizedExpression(statement.expression) || !ts.isFunctionExpression(statement.expression.expression)) return {ok: false, reason: 'not a single function', renames: []};
+        if (file.statements.length !== 1 || !statement || !ts.isExpressionStatement(statement) || !ts.isParenthesizedExpression(statement.expression) || !(ts.isFunctionExpression(statement.expression.expression) || ts.isArrowFunction(statement.expression.expression))) return {ok: false, reason: 'not a single function', renames: []};
+        const semantic = program.getSemanticDiagnostics(file);
+        if (semantic.length) return {ok: false, reason: 'invalid program: ' + ts.flattenDiagnosticMessageText(semantic[0]!.messageText, ' '), renames: []};
+        const construct = unsupported(file);
+        if (construct) return {ok: false, reason: 'unsupported construct: ' + construct, renames: []};
     }
     const forward = new Map<ts.Symbol, ts.Symbol>(), backward = new Map<ts.Symbol, ts.Symbol>();
     let reason = '';
@@ -58,6 +91,7 @@ export function compareFunctionText(reference: string, candidate: string): Equiv
     const sameBinding = (x: ts.Identifier, y: ts.Identifier): boolean => {
         const bx = classify(x, a), by = classify(y, b);
         if (bx.kind !== by.kind) return fail(`binding class ${bx.kind} vs ${by.kind}`, y);
+        if (x.text !== y.text && (reserved.has(x.text) || reserved.has(y.text))) return fail('rename to or from arguments/eval', y);
         if (bx.kind !== 'local' || by.kind !== 'local') return (bx as {name: string}).name === (by as {name: string}).name && !(bx as {name: string}).name.startsWith('\0') || fail('free/global identifier renamed', y);
         const mapped = forward.get(bx.symbol), reverse = backward.get(by.symbol);
         if ((mapped && mapped !== by.symbol) || (reverse && reverse !== bx.symbol)) return fail('inconsistent local binding', y);
@@ -73,6 +107,9 @@ export function compareFunctionText(reference: string, candidate: string): Equiv
     };
     // Key-preserving shorthand expansion: {k} ~ {k: k2}; destructuring {k} ~ {k: k2}.
     const shorthand = (x: ts.Node, y: ts.Node): boolean | undefined => {
+        // {__proto__} defines an own property; {__proto__: v} sets the prototype.
+        const protoKey = (n: ts.Node) => (ts.isShorthandPropertyAssignment(n) || ts.isPropertyAssignment(n) || ts.isBindingElement(n)) && [n.name, (n as ts.BindingElement).propertyName].some(k => k && (ts.isIdentifier(k) || ts.isStringLiteral(k)) && k.text === '__proto__');
+        if ((x.kind !== y.kind || (ts.isBindingElement(x) && ts.isBindingElement(y) && !!x.propertyName !== !!y.propertyName)) && (protoKey(x) || protoKey(y))) return fail('__proto__ shorthand expansion or contraction', y);
         if (ts.isShorthandPropertyAssignment(x) && ts.isPropertyAssignment(y)) {
             if (x.objectAssignmentInitializer || !ts.isIdentifier(y.name) || !ts.isIdentifier(y.initializer)) return fail('unclassified shorthand expansion', y);
             return (y.name.text === x.name.text || fail('shorthand key changed', y)) && sameBinding(x.name, y.initializer);
