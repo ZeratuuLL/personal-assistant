@@ -23,7 +23,9 @@ function canonical(value) {
 
 // JSON.parse/stringify would silently merge distinct manifests, so reject
 // anything that cannot round-trip: duplicate object keys (last-wins), non-finite
-// numbers (1e400 -> Infinity -> null) and negative zero (-0 -> 0).
+// numbers (1e400 -> Infinity -> null), negative zero (-0 -> 0) and any number
+// spelling that is not its own canonical form.
+const numberToken = /-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 function assertDistinctKeys(text) {
   const stack = [];
   let i = 0;
@@ -45,6 +47,15 @@ function assertDistinctKeys(text) {
           top.keys.add(value);
         }
       }
+      continue;
+    }
+    if (c === '-' || (c >= '0' && c <= '9')) {
+      // Number tokens must be canonical so distinct spellings (3 vs 3.0 vs
+      // 3.0000000000000001, 1e2 vs 100, -0) can never share a digest.
+      numberToken.lastIndex = i;
+      const lexeme = numberToken.exec(text)?.[0];
+      if (!lexeme || lexeme !== String(Number(lexeme))) throw new Error('Invalid artifact manifest');
+      i += lexeme.length;
       continue;
     }
     if (c === '{') stack.push({keys: new Set()});
@@ -80,7 +91,7 @@ export function artifactDigest(files, embeddedDigest) {
     if (name === 'manifest.json') {
       let text;
       try {
-        text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+        text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
       } catch {
         throw new Error('Invalid artifact manifest');
       }

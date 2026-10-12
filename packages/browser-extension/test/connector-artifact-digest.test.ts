@@ -123,6 +123,15 @@ test('manifests that would collapse under JSON round-trip are rejected', () => {
   assert.throws(() => digestWith('{"x":-1e400}'), /Invalid artifact manifest/);
   assert.throws(() => digestWith('{"a":[1e999]}'), /Invalid artifact manifest/);
   assert.doesNotThrow(() => digestWith('{"x":null}'));
+  assert.throws(() => digestWith('{"manifest_version":3.0000000000000001}'), /Invalid artifact manifest/);
+  for (const spelling of ['3.0', '1e2', '1E2', '1e+2', '0.10', '100e-2', '-0.0', '12345678901234567890', '1.5e0']) {
+    assert.throws(() => digestWith(`{"x":${spelling}}`), /Invalid artifact manifest/, spelling);
+  }
+  for (const spelling of ['3', '-1', '0.5', '0', '1e+21', '1.5e-7', '1e-7', '[1,2.5]']) {
+    assert.doesNotThrow(() => digestWith(`{"x":${spelling}}`), spelling);
+  }
+  assert.notEqual(digestWith('{"manifest_version":3}'), digestWith('{"manifest_version":4}'));
+  assert.throws(() => digestWith(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"x":1}')])), /Invalid artifact manifest|JSON/);
   assert.throws(() => digestWith('{"x":-0}'), /Invalid artifact manifest/);
   assert.throws(() => digestWith('{"a":1,"a":2}'), /Invalid artifact manifest/);
   assert.throws(() => digestWith('{"o":{"a":1,"b":2,"a":3}}'), /Invalid artifact manifest/);
