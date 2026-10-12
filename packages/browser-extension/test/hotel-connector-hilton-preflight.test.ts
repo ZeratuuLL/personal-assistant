@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {primitiveFixture,salt,actionId} from './fixtures/hotel-primitives.js';
+import {parseObservedUrl,equivalentObservedUrls} from '../src/hotel/connector/url-policy.js';
+import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 
 // Reviewed 27d525f account-page.ts native metadata preflight and login shape;
 // source-shaped inputs from hotel-native-account.test.ts and hotel-page.test.ts.
@@ -8,6 +10,19 @@ const href='https://www.hilton.com/en/hilton-honors/login/';
 const form='<form><input type="email" name="email" autocomplete="username" value="PRIVATE"><input type="password" value="PRIVATE"><button type="submit">Sign in</button></form>';
 const fact=(r:any,id:string)=>r.facts.find((f:any)=>f.id===id)?.value;
 const cookie=(v:unknown)=>'webGuestMetadata='+encodeURIComponent(JSON.stringify(v));
+
+test('R2 Hilton observed opaque login query stays private and grants no comparison or navigation recipe',async()=>{
+    // Reviewed 27d525f login shape; original hotel-page.test.ts:165 input.
+    const url=href+'?opaque=PRIVATE';const f=primitiveFixture({provider:'hilton',href:url,html:'<script id="__NEXT_DATA__"></script>'+form});
+    try {
+        const document=await f.pin(),observed=await f.execute('url.observe',{document,source:'current-document'});
+        assert.deepEqual(observed.public,[]);assert.doesNotMatch(JSON.stringify(observed),/PRIVATE|opaque|https/);
+        const r=await f.execute('document.probe',{document,facts:['login.shape']});assert.equal(fact(r,'login.shape'),'combined');
+        assert.equal(routeAllowed('hilton.login',url),false);
+        assert.equal(equivalentObservedUrls(url,url+'&x=1','hilton.login'),false);
+        for(const invalid of [url+'#',url+'#/0/',url.replace('www.hilton.com','foreign.example'),url+'&bad=%ZZ',url+'x'.repeat(8192),url.replace('/login/','/guest/my-account/')])assert.equal(parseObservedUrl('hilton.login',invalid),null);
+    }finally{f.close();}
+});
 
 test('R2 Hilton no-request metadata distinguishes bounded envelopes fixed cookies token categories and invalid guest IDs',async t=>{
     const f=primitiveFixture({provider:'hilton',href,html:form});t.after(f.close);const document=await f.pin();let raw:unknown='',requests=0;

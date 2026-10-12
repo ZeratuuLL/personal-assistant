@@ -4,7 +4,9 @@ import {origins} from './policy-schema.js';
 import {routeAllowed, routeClasses, type RouteClass} from './security-registry.js';
 import * as s from './schema.js';
 
-const observedRoutes = ['marriott.search', 'marriott.availability-calendar', 'marriott.rooms', 'ihg.search', 'ihg.rooms'] as const;
+// hotel-page.test.ts:165 uses the exact Hilton login path with a private opaque
+// query. It adds no projection, equivalence recipe or navigation authority.
+const observedRoutes = ['hilton.login', 'marriott.search', 'marriott.availability-calendar', 'marriott.rooms', 'ihg.search', 'ihg.rooms'] as const;
 const presentation: Partial<Record<RouteClass, Record<string, string>>> = {
     'marriott.search': {deviceType: 'desktop-web', view: 'list'},
     'ihg.search': {setPMCookies: 'true'}, 'ihg.rooms': {setPMCookies: 'true'},
