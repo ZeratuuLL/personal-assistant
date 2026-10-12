@@ -85,7 +85,10 @@ export function removeSidecarTemps(root: string): void {
     }
 }
 
-/** The same checks as `readConnectorDiscovery`, against an already validated connection:
+/** Note: the sidecar is read with the shared `privateRead` (exact 0600 under its `0o777`
+ * convention), exactly as `readConnectorDiscovery` reads it.
+ *
+ * The same checks as `readConnectorDiscovery`, against an already validated connection:
  * exact-0600 private read, schema, nine distinct ports with credential = legacy,
  * extension ID and legacy port binding, and the HMAC proof. */
 export async function verifySidecar(root: string, connection: Pick<Connection, 'token' | 'extensionId' | 'port'>): Promise<Discovery> {

@@ -103,6 +103,25 @@ test('inspection refuses 0500/0600 and every other unpermitted extension tree wi
     for (const operation of [inspectExtension, protectExtension, unprotectExtension]) assert.throws(() => operation(linked), {code: 'state-invalid'});
 });
 
+test('exact modes include special bits: 01500, 04400 and 02700 trees and 04600 files are refused (review Low finding)', t => {
+    const root = temp(t);
+    const cases: Array<[string, (d: string) => void]> = [
+        ['01500', d => { for (const n of fs.readdirSync(d)) fs.chmodSync(path.join(d, n), 0o400); fs.chmodSync(d, 0o1500); }],
+        ['04400 file', d => { for (const n of fs.readdirSync(d)) fs.chmodSync(path.join(d, n), 0o400); fs.chmodSync(path.join(d, 'worker.js'), 0o4400); fs.chmodSync(d, 0o500); }],
+        ['02700', d => fs.chmodSync(d, 0o2700)],
+        ['04600 file', d => fs.chmodSync(path.join(d, 'worker.js'), 0o4600)],
+    ];
+    for (const [label, mutate] of cases) {
+        const base = path.join(root, 'case' + label.replace(/\W/g, '')); fs.mkdirSync(base, {mode: 0o700});
+        const directory = extensionDir(base); mutate(directory);
+        const before = treeModes(directory);
+        for (const operation of [inspectExtension, protectExtension, unprotectExtension]) assert.throws(() => operation(directory), {code: 'state-invalid'}, label);
+        assert.equal(treeModes(directory), before, label);
+    }
+    fs.mkdirSync(path.join(root, 'reader'), {mode: 0o700}); const file = path.join(extensionDir(path.join(root, 'reader')), 'worker.js');
+    for (const mode of [0o4400, 0o2600, 0o1600]) { fs.chmodSync(file, mode); assert.throws(() => readExtensionFile(file), {code: 'state-invalid'}, mode.toString(8)); }
+});
+
 test('N9a reader accepts owned regular 0400 and 0600 extension files only', t => {
     const root = temp(t), directory = extensionDir(root), file = path.join(directory, 'worker.js');
     for (const mode of [0o400, 0o600]) { fs.chmodSync(file, mode); assert.equal(readExtensionFile(file).toString(), '// worker.js\n'); }
@@ -116,7 +135,8 @@ test('N9a reader accepts owned regular 0400 and 0600 extension files only', t =>
 test('transition marker round-trips at exact 0600 and fails closed on any deviation', t => {
     const root = temp(t);
     const marker: InstallTransition = {version: 1, kind: 'install', mode: 'upgrade', transaction: 'c'.repeat(32), sequence: 1, phase: 'prepared',
-        target: {release: '1.0.0', build: 'b'.repeat(64)}, extensionId: 'a'.repeat(32), connectionDigest: 'd'.repeat(64)};
+        target: {release: '1.0.0', build: 'b'.repeat(64)}, extensionId: 'a'.repeat(32), connectionDigest: 'd'.repeat(64),
+        releaseInventory: null, configurationInventory: null, publication: null};
     assert.equal(readTransition(root), undefined);
     writeTransition(root, marker);
     assert.deepEqual(readTransition(root), marker);
@@ -136,11 +156,37 @@ test('transition marker round-trips at exact 0600 and fails closed on any deviat
     }
     for (const text of ['', '{', original + 'x']) { fs.writeFileSync(file, text); assert.throws(() => readTransition(root), {code: 'transition-invalid'}); }
     fs.writeFileSync(file, original); fs.chmodSync(file, 0o644); assert.throws(() => readTransition(root), {code: 'transition-invalid'});
-    fs.chmodSync(file, 0o600); fs.writeFileSync(file, original + ' '.repeat(5000)); assert.throws(() => readTransition(root), {code: 'transition-invalid'});
+    fs.chmodSync(file, 0o600); fs.writeFileSync(file, original + ' '.repeat(17000)); assert.throws(() => readTransition(root), {code: 'transition-invalid'});
     fs.rmSync(file); fs.symlinkSync(path.join(root, 'elsewhere'), file); assert.throws(() => readTransition(root), {code: 'transition-invalid'});
     fs.unlinkSync(file); fs.mkdirSync(file); assert.throws(() => readTransition(root), {code: 'transition-invalid'});
     assert.throws(() => writeTransition(root, marker), {code: 'transition-invalid'});
     fs.rmSync(file, {recursive: true});
+    // Phase-dependent fields (review fix round 1).
+    const inventory = [{name: 'manifest.json', sha256: '1'.repeat(64)}, {name: 'worker.js', sha256: '2'.repeat(64)}];
+    const publication = {installationId: 'e'.repeat(32), generation: 'f'.repeat(32), ordinaryPorts: [40001, 40002, 40003, 40004, 40005, 40006, 40007, 40008], connectorDigest: '3'.repeat(64)};
+    const valid: unknown[] = [
+        {...marker, mode: 'first-install', phase: 'identity-pending', extensionId: null, connectionDigest: null},
+        {...marker, mode: 'first-install', phase: 'identity-pending'},
+        {...marker, phase: 'release-writing', releaseInventory: inventory},
+        {...marker, phase: 'discovery-publishing', releaseInventory: inventory, configurationInventory: [{name: 'transport.js', sha256: '4'.repeat(64)}], publication},
+    ];
+    for (const value of valid) assert.equal(validTransition(value), true, JSON.stringify(value).slice(0, 120));
+    const invalid: unknown[] = [
+        {...marker, phase: 'identity-pending', extensionId: null, connectionDigest: null},
+        {...marker, mode: 'first-install', phase: 'identity-pending', extensionId: null},
+        {...marker, extensionId: null},
+        {...marker, phase: 'release-writing'},
+        {...marker, releaseInventory: inventory},
+        {...marker, phase: 'release-writing', releaseInventory: [...inventory].reverse()},
+        {...marker, phase: 'release-writing', releaseInventory: [inventory[0], inventory[0]]},
+        {...marker, phase: 'discovery-publishing', releaseInventory: inventory, configurationInventory: [], publication: null},
+        {...marker, phase: 'discovery-publishing', releaseInventory: inventory, configurationInventory: null, publication},
+        {...marker, phase: 'discovery-publishing', releaseInventory: inventory, configurationInventory: [{name: 'worker.js', sha256: '4'.repeat(64)}], publication},
+        {...marker, phase: 'discovery-publishing', releaseInventory: inventory, configurationInventory: [], publication: {...publication, ordinaryPorts: [1]}},
+    ];
+    for (const value of invalid) assert.equal(validTransition(value), false, JSON.stringify(value).slice(0, 160));
+    // Special bits are not exact 0600.
+    writeTransition(root, marker); fs.chmodSync(file, 0o4600); assert.throws(() => readTransition(root), {code: 'transition-invalid'}); fs.rmSync(file);
     // Reserved rollback phases parse; their writer belongs to N9a-7.
     const rollback = {...marker, kind: 'rollback', mode: 'rollback', phase: 'rollback-prepared'};
     assert.equal(validTransition(rollback), true);

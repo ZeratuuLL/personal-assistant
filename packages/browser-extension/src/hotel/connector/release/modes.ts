@@ -20,7 +20,10 @@ export interface ExtensionTree {state: ExtensionTreeState; directoryMode: number
 export type Boundary = (name: string) => void;
 
 const uid = () => process.getuid?.();
-const permission = (stat: fs.Stats) => stat.mode & 0o777;
+/** Exact modes include special bits: 01500, 04400 and similar are refused (and every
+ * chmod here writes the exact value, clearing them). The shared install.ts predicate keeps
+ * its `0o777` convention unchanged. */
+const permission = (stat: fs.Stats) => stat.mode & 0o7777;
 
 /** N9a's own reader for 1.0 extension files: owned regular file, no symlink, exact 0400
  * (protected) or exact 0600 (writable), bounded. Legacy `privateRead` keeps exact 0600. */

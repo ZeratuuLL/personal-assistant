@@ -10,6 +10,20 @@
  * - fail closed on any marker that does not parse exactly (`readTransition` throws);
  * - also refuse when the authenticated sidecar exists, or when the extension tree is in
  *   any protected or partial mode, including 0500 with 0600 files (disposition N9a-3-1).
+ *
+ * A root whose marker is `identity-pending` (an explicit first-install in progress), or a
+ * root holding no marker at all, is never a completed 1.0 installation: the installer
+ * treats it as partial (resume in first-install mode, or refuse) and never as a new device.
+ *
+ * Rollback handoff (narrower option, review fix round 1): `ConnectorInstaller.begin`
+ * rejects every rollback marker, including `rollback-restored`, with `transition-active`.
+ * N9a-7 must define, and have reviewed, the conditions under which a restored root may
+ * start a new install transaction; nothing in N9a-3 infers that permission from a phase.
+ * Maintenance authorization is never inferred from any filesystem phase.
+ *
+ * Modes: these files require exact 0600 including special bits (`mode & 0o7777`), as do
+ * the extension modes in modes.ts. The shared install.ts predicate keeps its `0o777`
+ * convention unchanged.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,10 +32,11 @@ import * as s from '../schema.js';
 import {ReleaseError} from './errors.js';
 
 export const transitionMarkerName = 'hotels-connector-transition.json';
-export const transitionMarkerLimit = 4096;
-/** Installer phases in order. A first-install root appears atomically already in
- * `prepared` (marker, v2 record and empty extension directory together). */
-export const installPhases = ['prepared', 'release-writing', 'release-written',
+export const transitionMarkerLimit = 16384;
+/** Installer phases in order. `identity-pending` occurs only in explicit first-install
+ * mode: the root was created exclusively and holds an exclusively created marker, but
+ * the v2 record may not be published yet. */
+export const installPhases = ['identity-pending', 'prepared', 'release-writing', 'release-written',
     'discovery-publishing', 'discovery-published', 'protecting', 'protected', 'complete'] as const;
 /** Reserved for the reviewed rollback (N9a-7); no writer exists in N9a-3. */
 export const rollbackPhases = ['rollback-prepared', 'rollback-restoring', 'rollback-restored'] as const;
@@ -31,15 +46,39 @@ export type InstallMode = 'upgrade' | 'first-install';
 
 const release = s.text(32, 1, /^\d+(?:\.\d+){0,3}$/);
 const target = s.object({release, build: s.digest});
-const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1, 2 ** 31 - 1), target, extensionId: s.text(32, 32, /^[a-p]{32}$/), connectionDigest: s.digest};
+const port = s.integer(1024, 65535);
+/** Exact installed file inventory: sorted unique names with sha256 of their bytes. */
+const inventory = s.array(s.object({name: s.text(64, 1, /^[a-z0-9][a-z0-9._-]{0,63}$/i), sha256: s.digest}), 128);
+/** The publication identity a retry must reproduce exactly. */
+const publication = s.object({installationId: s.id, generation: s.id, ordinaryPorts: s.array(port, 8, 8), connectorDigest: s.digest});
+const common = {version: s.literal(1), transaction: s.id, sequence: s.integer(1, 2 ** 31 - 1), target,
+    extensionId: s.nullable(s.text(32, 32, /^[a-p]{32}$/)), connectionDigest: s.nullable(s.digest),
+    releaseInventory: s.nullable(inventory), configurationInventory: s.nullable(inventory), publication: s.nullable(publication)};
 const installSchema = s.object({...common, kind: s.literal('install'), mode: s.enumeration(['upgrade', 'first-install']), phase: s.enumeration([...installPhases])});
 const rollbackSchema = s.object({...common, kind: s.literal('rollback'), mode: s.literal('rollback'), phase: s.enumeration([...rollbackPhases])});
 export type InstallTransition = s.Infer<typeof installSchema>;
 export type RollbackTransition = s.Infer<typeof rollbackSchema>;
 export type Transition = InstallTransition | RollbackTransition;
+export type Inventory = s.Infer<typeof inventory>;
+export type Publication = s.Infer<typeof publication>;
 
+function sortedUnique(value: Inventory | null): boolean {
+    return value === null || value.every((entry, i) => i === 0 || value[i - 1]!.name < entry.name);
+}
 export function validTransition(value: unknown): value is Transition {
-    return installSchema.check(value) || rollbackSchema.check(value);
+    if (installSchema.check(value)) {
+        const index = installPhases.indexOf(value.phase);
+        const identity = value.phase === 'identity-pending'
+            ? value.mode === 'first-install' && (value.extensionId === null) === (value.connectionDigest === null)
+            : value.extensionId !== null && value.connectionDigest !== null;
+        const released = (value.releaseInventory !== null) === (index >= installPhases.indexOf('release-writing'));
+        const published = (value.publication !== null) === (index >= installPhases.indexOf('discovery-publishing')) &&
+            (value.configurationInventory !== null) === (value.publication !== null);
+        return identity && released && published && sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory) &&
+            (value.releaseInventory ?? []).every(entry => !(value.configurationInventory ?? []).some(other => other.name === entry.name));
+    }
+    return rollbackSchema.check(value) && value.extensionId !== null && value.connectionDigest !== null &&
+        sortedUnique(value.releaseInventory) && sortedUnique(value.configurationInventory);
 }
 export function phaseIndex(phase: InstallPhase): number { return installPhases.indexOf(phase); }
 
@@ -58,7 +97,7 @@ export function readTransition(root: string): Transition | undefined {
         if (stat.isSymbolicLink()) throw Error();
         fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
         const opened = fs.fstatSync(fd);
-        if (!opened.isFile() || opened.size > transitionMarkerLimit || (process.getuid && opened.uid !== process.getuid()) || (opened.mode & 0o777) !== 0o600) throw Error();
+        if (!opened.isFile() || opened.size > transitionMarkerLimit || (process.getuid && opened.uid !== process.getuid()) || (opened.mode & 0o7777) !== 0o600) throw Error();
         const value: unknown = JSON.parse(fs.readFileSync(fd, 'utf8'));
         if (!validTransition(value)) throw Error();
         return value;
@@ -84,6 +123,21 @@ export function writeTransition(root: string, value: Transition): void {
         if (fd !== undefined) fs.closeSync(fd);
         fs.rmSync(temp, {force: true});
     }
+}
+/** Exclusive creation (O_EXCL) of the first marker in a freshly created first-install root. */
+export function createTransition(root: string, value: InstallTransition): void {
+    if (!validTransition(value) || value.phase !== 'identity-pending') throw new ReleaseError('invalid-input');
+    const file = markerFile(root);
+    let fd: number | undefined;
+    try {
+        fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+        fs.writeFileSync(fd, JSON.stringify(value) + '\n'); fs.fsyncSync(fd);
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new ReleaseError('state-invalid');
+        throw error;
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+    const directory = fs.openSync(root, fs.constants.O_RDONLY);
+    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
 }
 /** Remove marker temp files left by an interrupted write (exact own pattern only). */
 export function removeTransitionTemps(root: string): void {
