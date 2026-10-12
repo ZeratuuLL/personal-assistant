@@ -163,6 +163,56 @@ test('swapping the self-digest with another 64-hex literal does not collide (ver
   assert.notEqual(artifactDigest(withWorker(`${q}${z}${z}`), embedded), artifactDigest(withWorker(`${z}${q}${z}`), embedded));
 });
 
+test('attacks on the injectivity argument: each normalization step resists collisions', () => {
+  const base = artifactDigest(tree(), embedded);
+  const withFiles = (mutate: (m: Map<string, Buffer | string>) => void) => {
+    const files: Map<string, Buffer | string> = tree();
+    mutate(files);
+    return artifactDigest(files, embedded);
+  };
+  // S1: only the exact excluded names are dropped; case variants are hashed.
+  assert.notEqual(withFiles(m => m.set('Config.js', Buffer.from('x'))), base);
+  assert.notEqual(withFiles(m => m.set('build-identity.json.bak', Buffer.from('x'))), base);
+  assert.throws(() => artifactDigest(new Map<unknown, Buffer>([...tree(), [123, Buffer.from('x')]]) as Map<string, Buffer>, embedded), /Invalid artifact file name/);
+  // S2: content forging the next header cannot merge or split files.
+  const forged = withFiles(m => m.set('a.txt', Buffer.from(`x\n["b.txt",1]\ny`)));
+  assert.notEqual(forged, withFiles(m => { m.set('a.txt', Buffer.from('x')); m.set('b.txt', Buffer.from('y')); }));
+  assert.notEqual(withFiles(m => m.set('a.txt', Buffer.alloc(0))), base);
+  // S3: a lone surrogate would encode as U+FFFD; it is rejected instead.
+  assert.throws(() => withFiles(m => m.set('a.txt', 'x\ud800')), /Invalid artifact file content/);
+  assert.doesNotThrow(() => withFiles(m => m.set('a.txt', 'x�')));
+  assert.equal(withFiles(m => m.set('a.txt', 'é')), withFiles(m => m.set('a.txt', Buffer.from([0xc3, 0xa9]))));
+  assert.throws(() => withFiles(m => m.set('a.txt', [1, 2] as unknown as Buffer)), /Invalid artifact file content/);
+  // S4: the slot literal must be the quoted embedded value; unquoted or
+  // single-quoted copies elsewhere stay in the hashed bytes.
+  const worker = (src: string) => withFiles(m => m.set('worker.js', Buffer.from(src)));
+  assert.notEqual(worker(`a=${JSON.stringify(embedded)};b='${embedded}'`), worker(`a=${JSON.stringify(embedded)};b='${'b'.repeat(64)}'`));
+  assert.notEqual(worker(`${JSON.stringify(embedded)} `), worker(` ${JSON.stringify(embedded)}`));
+  // S5: equivalences Chromium also treats as equal are accepted ...
+  const manifest = (text: string) => withFiles(m => m.set('manifest.json', Buffer.from(text)));
+  assert.equal(manifest('{"a":"\\u0061","b":[1, 2]}'), manifest('{ "b" : [1,2] , "a" : "a" }'));
+  assert.equal(manifest('{"10":0,"9":0,"a":0}'), manifest('{"a":0,"9":0,"10":0}'));
+  // ... and everything that is a different value is not.
+  assert.notEqual(manifest('{"x":"1"}'), manifest('{"x":1}'));
+  assert.notEqual(manifest('{"x":"true"}'), manifest('{"x":true}'));
+  assert.notEqual(manifest('{"x":null}'), manifest('{}'));
+  assert.notEqual(manifest('{"x":[]}'), manifest('{"x":{}}'));
+  assert.notEqual(manifest('{"x":[[1],2]}'), manifest('{"x":[1,[2]]}'));
+  assert.notEqual(manifest('{"x":"a\\"b"}'), manifest('{"x":"a"}'));
+  assert.notEqual(manifest('{"__proto__":1}'), manifest('{}'));
+  assert.notEqual(manifest('{"o":{"key":1}}'), manifest('{"o":{}}'));
+  assert.equal(manifest('{"key":"k1","x":1}'), manifest('{"x":1,"key":"k2"}'));
+  assert.notEqual(manifest('{"x":"\\u0000"}'), manifest('{"x":""}'));
+  assert.notEqual(manifest('{"x":0.1}'), manifest('{"x":0.10000000000000002}'));
+  for (const spelling of ['00', '01', '+1', '.5', '1.', '0x10', 'NaN', 'Infinity', '1e400', '-0', '-0e0']) {
+    assert.throws(() => manifest(`{"x":${spelling}}`), /Invalid artifact manifest/, spelling);
+  }
+  assert.throws(() => manifest('{"x":1}\u0000'), /Invalid artifact manifest/);
+  assert.throws(() => manifest('{"a":{"b":1},"a":{"b":1}}'), /Invalid artifact manifest/);
+  assert.throws(() => manifest('{"key":1,"key":2}'), /Invalid artifact manifest/);
+  assert.throws(() => manifest('{"x":"a"}﻿'), /Invalid artifact manifest/);
+});
+
 test('known-answer vector pins the format', () => {
   assert.match(KNOWN, /^[a-f0-9]{64}$/);
   assert.equal(artifactDigest(tree(), embedded), KNOWN);

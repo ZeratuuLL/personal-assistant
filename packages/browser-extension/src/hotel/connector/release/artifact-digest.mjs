@@ -61,7 +61,9 @@
 //         JSON.stringify for strings, numbers, booleans and null. It is a
 //         valid JSON text that JSON.parse maps back to the same value (string
 //         escaping is lossless for any JS string, numbers are finite and not
-//         negative zero), so serialize is injective on parsed values.
+//         negative zero), so serialize is injective on parsed values. Its
+//         output is well-formed (JSON.stringify escapes lone surrogates), so
+//         the final UTF-8 encoding is injective too.
 //   S6 other files are hashed byte for byte.
 // The embedded digest D is only an input to S4, so the stream as a whole is
 // injective modulo E1-E4.
