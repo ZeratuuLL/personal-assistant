@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
@@ -15,6 +16,13 @@ export interface PageTrace {
 }
 export interface EvidenceRead {path:(string|number)[];value:unknown;kind:'scalar'|'container'|'absent'|'length'|'presence';via:'parse'|'get'|'descriptor'|'length'|'has'}
 export interface RequestTrace {id:string; url:string; init:any; status?:number; headers?:Record<string,string>; chunks:Uint8Array[]; text?:string; finished:boolean; parseOutcome?:'valid'|'invalid'; redirected?:boolean; responseUrl?:string; error?:unknown; bodyState?:'unread'|'absent'|'complete'|'read-error'|'partial'; responseType?:string; afterCookie?:unknown; afterHref?:string; afterOrigin?:string; response?:Response; source?:{env?:unknown;ihg?:unknown;apigee?:unknown;key?:unknown;cookie?:unknown;cache?:unknown;uuid?:unknown}; reads?:EvidenceRead[]}
+/** Frozen fixture witness metadata contains kinds/access paths, never raw bodies
+ * or scalar values. A missing observer, parse or read therefore fails the gate. */
+export function responseWitness(request:RequestTrace){
+    const kind=(v:unknown)=>v===undefined?'absent':v===null?'null':Array.isArray(v)?'array':typeof v;
+    const rows=(request.reads??[]).map(r=>[r.path,r.via,r.kind,kind(r.value),...(['length','presence'].includes(r.kind)?[r.value]:[])]).sort((a,b)=>{const left=JSON.stringify(a),right=JSON.stringify(b);return left<right?-1:left>right?1:0});
+    return {body:request.bodyState??'unread',parse:request.parseOutcome??'unattempted',reads:rows.length,sha256:createHash('sha256').update(JSON.stringify(rows)).digest('hex')};
+}
 export interface ReplayCase {id:string; name:string; options:TestOptions; run:(t:TestContext)=>unknown; traces:PageTrace[]}
 const known = new Set(['hiltonPage','hiltonLoginShape','hiltonNativeConfig','hiltonNativeAccount','hiltonCatalogPage','hiltonNativePrices','ihgAccountPage','ihgAccountDocument','ihgDestinationRedirectPage','ihgCatalogPage','ihgOffersPage','marriottAccountPage','marriottDestinationPage','marriottPublicPricePage','marriottPrepareResultsPage','marriottPaginationNext','marriottRoomPage','marriottRecoveryPage']);
 const nativeDom = new JSDOM('');
