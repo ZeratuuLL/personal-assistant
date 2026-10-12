@@ -127,7 +127,7 @@ export async function assertFetchTrace(trace:PageTrace) {
             const query=id==='hilton.guest'?readDocuments['hilton.guest']:body?.query;
             let calls=0, callbackError:unknown,replayStatus:number|undefined,replayRedirected:boolean|undefined,replayType:string|undefined,replayUrl:string|undefined;
             f.win.fetch=async(url,init)=>{
-                calls++;try{if(provider==='hilton')assert.equal(String(url),request.url,id+' exact request URL');else{const actualUrl=new URL(String(url)),expectedUrl=new URL(request.url);assert.equal(actualUrl.origin+actualUrl.pathname,expectedUrl.origin+expectedUrl.pathname);assert.deepEqual([...actualUrl.searchParams].sort(),[...expectedUrl.searchParams].sort(),id+' exact query pairs');}assert.equal(init?.method,rule.method);assert.equal(init?.credentials,request.init.credentials);assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
+                calls++;try{if(provider==='hilton')assert.equal(String(url),request.url,id+' exact request URL');else{const actualUrl=new URL(String(url)),expectedUrl=new URL(request.url);assert.equal(actualUrl.origin+actualUrl.pathname,expectedUrl.origin+expectedUrl.pathname);assert.deepEqual([...actualUrl.searchParams].sort(),[...expectedUrl.searchParams].sort(),id+' exact query pairs');}assert.equal(init?.method,request.init.method??'GET',id+' exact original method');assert.equal(init?.credentials,request.init.credentials);assert.equal(init?.redirect,'error');assert.equal(init?.cache,'no-store');
                 assertRequestEnvelope(id,request,init!,query);
                 if(Object.hasOwn(request,'afterCookie'))cookie=request.afterCookie;
                 if(request.afterHref&&request.afterHref!==f.win.location.href)f.dom.reconfigure({url:request.afterHref});
@@ -169,7 +169,7 @@ export async function assertFetchTrace(trace:PageTrace) {
             assert.equal(fact(r,'http.status'),request.status??replayStatus,id+' status');
             const observedStatus=request.status??replayStatus;
             const statusOnly=(provider==='ihg'?observedStatus!<200||observedStatus!>=300:observedStatus!==200)||provider==='hilton'&&request.headers?.['dx-completeness']==='0';
-            if(statusOnly){assert.equal(fact(r,'response.json'),'absent');assert.deepEqual(r.public,[]);assert.ok(r.identities.every((i:any)=>i.shape==='absent'&&i.digest===null));assert.ok(!r.facts.some((f:any)=>/^(graphql\.|session\.|identity\.|metadata\.)/.test(f.id)));continue;}
+            if(statusOnly){assert.equal(r.complete,true);assert.equal(r.limit,null);assert.equal(fact(r,'response.json'),'absent');assert.deepEqual(r.public,[]);assert.ok(r.identities.every((i:any)=>i.shape==='absent'&&i.digest===null));assert.ok(!r.facts.some((f:any)=>/^(graphql\.|session\.|identity\.|metadata\.)/.test(f.id)));continue;}
             if('response.complete'in Object.fromEntries(rule.facts.map(k=>[k,true])))assert.equal(fact(r,'response.complete'),request.headers?.['dx-completeness']==='0'?'false':'true');
             let value:any;try{value=JSON.parse(rawText(request))}catch{/* invalid JSON is observed mechanically */}
             if(request.finished&&value!==undefined) {

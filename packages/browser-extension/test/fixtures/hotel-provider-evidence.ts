@@ -42,6 +42,7 @@ export async function assertRequestEvidence(trace:PageTrace,request:RequestTrace
  request={...request,url:new URL(request.url,trace.href).href};
  const id=endpointFor(request),rule=endpoints[id],input=publicInput(id,request);
  assert.equal(rule.input.check(input),true,`${trace.name}: ${id} input`);
+ assert.equal(request.init.method??'GET',rule.method,id+' original method');
  assert.equal(request.init.credentials,rule.credentials,id+' credentials');assert.equal(request.init.redirect,'error',id+' redirect refusal');
  const body=request.init?.body?JSON.parse(request.init.body):undefined;
  const graph='graph'in rule?rule.graph as GraphOperation:undefined;
