@@ -38,7 +38,7 @@ for (const delivery of ['receipt', 'lost-ack'] as const) test(`G3/G6 reserved se
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'n5-receipt-')), pinDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'n5-pin-'));
     t.after(() => {fs.rmSync(directory, {recursive: true, force: true}); fs.rmSync(pinDirectory, {recursive: true, force: true});});
     const pins = fileIdentityStore(pinDirectory); await pins.writeIdentity(p.w.local); await pins.writePin(p.worker.pin!);
-    const transport = new ConnectorTransport({enabled: true, discovery: f.discovery, token: f.connection.token}, f.sessions, f.factory, (peer, value) => channel.handle(f.sessions, peer, value));
+    const transport = new ConnectorTransport({enabled: true, discovery: f.discovery, token: f.connection.token}, f.sessions, f.installation, f.factory, (peer, value) => channel.handle(f.sessions, peer, value));
     const client = hello(), host = await createConnectorHost({discovery: f.discovery, token: f.connection.token, slot: 0, hello: client});
     try {
         transport.wake(); const challenge = await host.ready(Date.now() + 3000);

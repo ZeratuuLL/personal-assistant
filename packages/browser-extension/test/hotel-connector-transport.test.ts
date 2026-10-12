@@ -11,7 +11,10 @@ import {ConnectorSessions} from '../src/hotel/connector/transport/session.js';
 import {ConnectorTransport} from '../src/hotel/connector/transport/worker.js';
 import {parseFrame, prove, randomHex, socketPath, transcript, verify, type Challenge, type ClientProof} from '../src/hotel/connector/transport/wire.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
-import {command, emptyExecutor, fixture, fixtureToken, hello} from './fixtures/hotel-connector-transport.js';
+import {command, emptyExecutor, fixture, fixtureToken, hello, installationStore, open} from './fixtures/hotel-connector-transport.js';
+import {installationStorageKey} from '../src/hotel/installation.js';
+import {readConnectorDiscovery, signConnectorDiscovery, connectorSidecarName} from '../../hotel-harness/src/connector/client-discovery.js';
+import {validDiscovery} from '../src/hotel/connector/transport/wire.js';
 
 test('G3 ordinary bridge rejects non-loopback, invalid Host/Origin, duplicate headers and wrong path', async () => {
     const f = await fixture(); const h = hello();
@@ -101,7 +104,7 @@ test('G4 real sockets reconnect to the same operation; worker restart fails old 
         const resumed = await client.resume(op); assert.equal(resumed.state, 'active'); assert.equal(resumed.deadline, op.deadline);
         f.transport.stop(); await delay(20);
         const scheduler = await ConnectorScheduler.create(f.store, 0), sessions = new ConnectorSessions(scheduler, emptyExecutor);
-        restarted = new ConnectorTransport({enabled: true, discovery: f.discovery, token: fixtureToken}, sessions, f.factory); restarted.wake();
+        restarted = new ConnectorTransport({enabled: true, discovery: f.discovery, token: fixtureToken}, sessions, f.installation, f.factory); await restarted.wake();
         await assert.rejects(client.resume(op), {code: 'effect-unknown'});
         await assert.rejects(client.open({provider: 'marriott', purpose: 'authentication', admissionMs: 50}), {code: 'admission-timeout'});
         assert.equal(await scheduler.settleRecovered('marriott', async () => true), true);
@@ -195,5 +198,99 @@ test('G3/G4 wrong-operation replies cannot cross boundaries or erase action unce
             socket.send(JSON.stringify({protocol: 1, requestId: c.requestId, owner: {...owner, operationId: randomHex()}, method, ok: false, error: {code: 'internal-error'}}));
             await result; await closed;
         }
+    } finally {await host.close(); await f.close();}
+});
+
+const badInstallations = (current: string): [string, unknown][] => [
+    ['32-hex development value', current.slice(0, 32)], ['uppercase', current.toUpperCase()], ['padded', current + '0'], ['truncated', current.slice(1)],
+    ['whitespace', ' ' + current.slice(1)], ['non-string', [current]], ['null', null], ['different value', randomHex(32)],
+];
+
+test('Ruling 6 discovery carries exactly the 64-hex installation value and rejects 32-hex, uppercase, padded and coerced IDs', async () => {
+    const f = await fixture();
+    try {
+        assert.match(f.discovery.installationId, /^[a-f0-9]{64}$/);
+        assert.equal(validDiscovery(f.discovery), true);
+        for (const [, value] of badInstallations(f.discovery.installationId).filter(([name]) => name !== 'different value')) {
+            assert.equal(validDiscovery({...f.discovery, installationId: value}), false);
+            assert.throws(() => new ConnectorTransport({enabled: true, discovery: {...f.discovery, installationId: value} as never, token: fixtureToken}, f.sessions, f.installation, f.factory), {code: 'invalid-input'});
+        }
+        assert.throws(() => new ConnectorTransport({enabled: true, discovery: f.discovery, token: fixtureToken}, f.sessions, undefined as never, f.factory), {code: 'invalid-input'});
+        // Discovery readback is unchanged; the sidecar proof covers the complete value.
+        assert.deepEqual((await readConnectorDiscovery(f.root)).discovery, f.discovery);
+        const changed = {...f.discovery, installationId: randomHex(32)}, signed = await signConnectorDiscovery(f.discovery, f.connection);
+        fs.writeFileSync(f.root + '/' + connectorSidecarName, JSON.stringify({discovery: changed, proof: signed.proof}), {mode: 0o600});
+        await assert.rejects(readConnectorDiscovery(f.root), {code: 'access-denied'});
+    } finally {await f.close();}
+});
+
+test('Ruling 6 bridge transcript binds the complete installation value; frames never carry it', async () => {
+    const f = await fixture(), h = hello(), host = await createConnectorHost({discovery: f.discovery, token: fixtureToken, slot: 0, hello: h});
+    try {
+        await f.transport.wake(); await host.ready(Date.now() + 4000);
+        const challenge = JSON.parse(f.frames.find(t => t.includes('connector-challenge'))!) as Challenge;
+        const client = JSON.parse(f.frames.find(t => t.includes('client-proof'))!) as ClientProof;
+        assert.equal(await verify(fixtureToken, 'client', transcript(f.discovery, challenge, client), client.proof), true);
+        const id = f.discovery.installationId;
+        for (const other of [randomHex(32), id.slice(0, 63) + (id.endsWith('0') ? '1' : '0')])
+            assert.equal(await verify(fixtureToken, 'client', transcript({...f.discovery, installationId: other}, challenge, client), client.proof), false);
+        assert.ok(f.frames.every(frame => !frame.includes(id)));
+    } finally {await host.close(); await f.close();}
+});
+
+test('Ruling 6 wake refuses absent, malformed, unequal or unreadable stored identity: no socket, no generation, admission stopped', async () => {
+    const cases: [string, (s: ReturnType<typeof installationStore>, id: string) => void][] = [
+        ['absent', s => { delete s.values[installationStorageKey]; }], ['unreadable', s => { s.fail = true; }],
+        ...badInstallations('0'.repeat(64)).map(([name]) => [name, (s: ReturnType<typeof installationStore>, id: string) => { s.values[installationStorageKey] = Object.fromEntries(badInstallations(id))[name]; }] as [string, (s: ReturnType<typeof installationStore>, id: string) => void]),
+    ];
+    for (const [name, mutate] of cases) {
+        const f = await fixture();
+        let sockets = 0;
+        try {
+            mutate(f.installation, f.discovery.installationId);
+            const before = structuredClone(f.installation.values);
+            for (const transport of [f.transport, new ConnectorTransport({enabled: true, discovery: f.discovery, token: fixtureToken},
+                new ConnectorSessions(await ConnectorScheduler.create(f.store, 0), emptyExecutor), f.installation, url => { sockets++; return f.factory(url); })]) {
+                // First start and after an MV3 restart (fresh instance) both refuse.
+                await assert.rejects(transport.wake(), {code: 'invalid-input'}, name);
+                await assert.rejects(transport.wake(), {code: 'invalid-input'}, name);
+                transport.stop();
+            }
+            assert.equal(f.sockets.length + sockets, 0, name);
+            assert.deepEqual(f.installation.values, before, name);
+            const peer = {id: randomHex(), clientId: randomHex(), lane: 'ordinary' as const};
+            await assert.rejects(open(f.sessions, peer), /effect-unknown/, name);
+        } finally {await f.close();}
+    }
+});
+
+test('Ruling 6 automatic reconnect re-reads storage; a failed check stops every socket and retry timer and opens nothing', async () => {
+    const f = await fixture(), h = hello(), host = await createConnectorHost({discovery: f.discovery, token: fixtureToken, slot: 0, hello: h});
+    try {
+        await f.transport.wake(); await host.ready(Date.now() + 4000);
+        const readsAtStart = f.installation.reads;
+        await delay(1300); // unlistened slots retry, each retry passes the same check
+        assert.ok(f.installation.reads > readsAtStart);
+        f.installation.values[installationStorageKey] = randomHex(32);
+        await delay(1300);
+        const settled = f.sockets.length;
+        await delay(2200);
+        assert.equal(f.sockets.length, settled, 'no new connector WebSocket after a failed reconnect check');
+        assert.ok(f.sockets.every(socket => socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING));
+        await assert.rejects(f.transport.wake(), {code: 'invalid-input'});
+        await assert.rejects(open(f.sessions, {id: randomHex(), clientId: randomHex(), lane: 'ordinary'}), /effect-unknown/);
+    } finally {await host.close(); await f.close();}
+});
+
+test('Ruling 6 a running transport that loses its stored identity refuses reconnect even when the socket that dropped was authenticated', async () => {
+    const f = await fixture(), h = hello();
+    let host = await createConnectorHost({discovery: f.discovery, token: fixtureToken, slot: 0, hello: h});
+    try {
+        await f.transport.wake(); await host.ready(Date.now() + 4000);
+        delete f.installation.values[installationStorageKey];
+        await host.close();
+        host = await createConnectorHost({discovery: f.discovery, token: fixtureToken, slot: 0, hello: h});
+        await assert.rejects(host.ready(Date.now() + 2500), {code: 'admission-timeout'});
+        assert.equal(Object.hasOwn(f.installation.values, installationStorageKey), false, 'nothing generated');
     } finally {await host.close(); await f.close();}
 });

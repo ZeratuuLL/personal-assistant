@@ -32,6 +32,8 @@
     "note": "Exact set of provider-specific string literals each core file may contain (module specifiers excluded). Assemblers and the shared registry hold none; contract.ts keeps only frozen N0 wire-schema/type literals; policy-schema.ts is the provider enumeration.",
     "files": {
       "src/hotel/connector/registry/shared.ts": [],
+      "src/hotel/connector/primitives/probe-page.ts": [],
+      "src/hotel/connector/primitives/packaged-injections.ts": [],
       "src/hotel/connector/security-registry.ts": [],
       "src/hotel/connector/graphql-registry.ts": [],
       "src/hotel/connector/url-policy.ts": [],

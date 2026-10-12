@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { bounds, outputSchemas } from '../src/hotel/connector/contract.js';
 import { LifecycleDeadline } from '../src/hotel/tab-lifecycle-deadline.js';
-import { ownedTabLedgerKey, type TabLedgerState } from '../src/hotel/owned-tab-ledger.js';
-import { lifecycleFixture, fixtureId, createParams, within } from './fixtures/hotel-lifecycle.js';
+import { HotelTabLedger, ownedTabLedgerKey, ownedTabSessionKey, type TabLedgerState } from '../src/hotel/owned-tab-ledger.js';
+import { lifecycleFixture, fixtureId, fixtureInstallationId, createParams, within } from './fixtures/hotel-lifecycle.js';
 
 test('R2 registered navigation journals before atomic dispatch and preserves ownership and target guards', async () => {
     const f=lifecycleFixture(), owner=await f.operation();
@@ -351,7 +351,13 @@ test('N2 expired and queued-out close latch creation stop before dispatch and ac
             f.setHook(point => point === 'get' ? wait : undefined);
             blocked = f.lifecycle.state(owner, tab.tab, within(1000));
         }
-        await assert.rejects(f.lifecycle.close(owner, tab.tab, queued ? within(15) : new LifecycleDeadline(Date.now() - 1)), {code: 'timeout'});
+        const deadline = queued ? within(15) : new LifecycleDeadline(Date.now() - 1);
+        await assert.rejects(f.lifecycle.close(owner, tab.tab, deadline), {code: 'timeout'});
+        // Node timers run on a monotonic clock and can fire ~1 ms before Date.now()
+        // reaches the deadline. Releasing then would let the queued close start inside
+        // its window and time out mid-write, which by design poisons the ledger
+        // (epoch-unknown). Release only once the deadline is expired by Date.now().
+        while (Date.now() < deadline.end) await new Promise(resolve => setTimeout(resolve, 1));
         release(); await blocked;
         f.setHook(() => {});
         assert.equal(await f.lifecycle.creationStopped(owner, within()), true);
@@ -537,4 +543,79 @@ for (const duringQuery of [false, true]) test('N2 a reused retained root grants 
     assert.deepEqual([...f.tabs.keys()], [10, 99]);
     assert.equal(f.saved.operations[0]!.intents.length, 1);
     assert.ok(!f.calls.some(c => c.name === 'remove'));
+});
+
+/** Retained IHG anchor recorded and lease ended, ready for adoption under positive continuity. */
+async function retainedAnchor() {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'ihg');
+    const first = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const {resource} = await f.lifecycle.retain(owner, first.tab, within());
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    return {f, resource};
+}
+
+test('Ruling 6 the ledger accepts only the exact 64-hex installation value', () => {
+    const f = lifecycleFixture();
+    for (const bad of [fixtureId(999), fixtureInstallationId.toUpperCase(), fixtureInstallationId + '0', fixtureInstallationId.slice(1), 7])
+        assert.throws(() => new HotelTabLedger(f.api, bad as never), {code: 'invalid-input'});
+    assert.match(f.lifecycle.ledger.installationId, /^[a-f0-9]{64}$/);
+});
+
+test('Ruling 6 persisted ledger or anchor under a 32-hex or different installation value is epoch-unknown, untouched and never adopted', async () => {
+    const other = 'a7'.repeat(32);
+    const mutations: [string, (s: TabLedgerState) => void, string?][] = [
+        ['32-hex ledger', s => { s.installationId = fixtureId(999); if (s.anchor) s.anchor.installationId = fixtureId(999); }],
+        ['32-hex anchor', s => { s.anchor!.installationId = fixtureId(999); }],
+        ['different anchor', s => { s.anchor!.installationId = other; }],
+        ['different ledger', () => {}, other],
+    ];
+    for (const [name, mutate, reloadAs] of mutations) {
+        const {f, resource} = await retainedAnchor();
+        const state = f.saved; mutate(state); f.local[ownedTabLedgerKey] = state;
+        const bytes = JSON.stringify(f.local[ownedTabLedgerKey]), marker = JSON.stringify(f.session[ownedTabSessionKey]);
+        f.calls.length = 0;
+        await assert.rejects(f.reload(false, reloadAs), {code: 'epoch-unknown'}, name);
+        const next = {clientId: fixtureId(100), operationId: fixtureId(3), epoch: fixtureId(1)};
+        await assert.rejects(f.lifecycle.register(next, 'ihg', within()), {code: 'epoch-unknown'}, name);
+        await assert.rejects(f.lifecycle.adopt(next, resource, within()), name);
+        assert.equal(JSON.stringify(f.local[ownedTabLedgerKey]), bytes, name);
+        assert.equal(JSON.stringify(f.session[ownedTabSessionKey]), marker, name);
+        assert.deepEqual(f.calls, [], name);
+    }
+});
+
+test('Ruling 6 missing, malformed or mismatched session markers advance the epoch and quarantine records and anchor without changing the installation', async () => {
+    const markers: [string, (m: {installationId: string; epoch: string}) => unknown][] = [
+        ['missing', () => undefined], ['32-hex', m => ({...m, installationId: fixtureId(999)})], ['uppercase', m => ({...m, installationId: m.installationId.toUpperCase()})],
+        ['different installation', m => ({...m, installationId: 'a7'.repeat(32)})], ['different epoch', m => ({...m, epoch: fixtureId(77)})], ['extra key', m => ({...m, extra: true})],
+    ];
+    for (const [name, change] of markers) {
+        const {f, resource} = await retainedAnchor();
+        const before = f.saved, marker = f.session[ownedTabSessionKey] as {installationId: string; epoch: string};
+        const replaced = change(marker);
+        if (replaced === undefined) delete f.session[ownedTabSessionKey]; else f.session[ownedTabSessionKey] = replaced;
+        f.calls.length = 0;
+        await f.reload(false);
+        const after = f.saved;
+        assert.notEqual(after.epoch, before.epoch, name);
+        assert.equal(after.installationId, fixtureInstallationId, name);
+        assert.equal(after.anchor?.installationId, fixtureInstallationId, name);
+        assert.equal(after.anchor?.state, 'quarantined', name); assert.equal(after.anchor?.continuityProven, false, name);
+        assert.ok(after.operations.every(op => op.stopped && op.intents.every(i => i.closed || i.quarantined)), name);
+        assert.deepEqual(f.session[ownedTabSessionKey], {installationId: fixtureInstallationId, epoch: after.epoch}, name);
+        const next = await f.operation(3, 'ihg');
+        await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'}, name);
+        assert.deepEqual(f.calls, [], name);
+    }
+});
+
+test('Ruling 6 retained-anchor adoption succeeds when ledger, marker and anchor carry the identical 64-hex value', async () => {
+    const {f, resource} = await retainedAnchor();
+    assert.equal(f.saved.anchor?.installationId, fixtureInstallationId);
+    await f.reload(false);
+    const next = await f.operation(3, 'ihg');
+    const adopted = await f.lifecycle.adopt(next, resource, within());
+    assert.equal(adopted.tab.kind, 'tab');
+    assert.equal(f.saved.installationId, fixtureInstallationId);
+    assert.ok(!JSON.stringify(adopted).includes(fixtureInstallationId));
 });

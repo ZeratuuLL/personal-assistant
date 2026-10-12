@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {JSDOM} from 'jsdom';
 import {originalProviderCases,type FixtureDriver} from './fixtures/hotel-provider-replay.js';
-import {serializeHotelPage} from './fixtures/hotel-page.js';
+import {bundledPrimitiveRecords} from './fixtures/hotel-primitives.js';
 import {projectCapture} from '../src/hotel/connector/primitives/projection.js';
 import {sdkOperations} from '../src/hotel/connector/security-registry.js';
 import {bounds} from '../src/hotel/connector/contract.js';
@@ -12,9 +12,9 @@ const salt='a'.repeat(64), url='https://www.hilton.com/en/hilton-honors/login/';
 // The source fixture creates HOST-native promises before inspect(). Start the
 // fixed serialized kernel synchronously, before those microtasks mutate its
 // original globals. This tests capture + projection; executor gates cover routing.
-const captureSource=serializeHotelPage(new URL('../src/hotel/connector/primitives/capture-page.ts',import.meta.url),'captureHotelRead');
+const captureSource=bundledPrimitiveRecords.find(r=>r.kind==='capture')!.text;
 const capture=new Function('return ('+captureSource+')')() as (request:any)=>Promise<any>;
-const documentSource=serializeHotelPage(new URL('../src/hotel/connector/primitives/document-page.ts',import.meta.url),'hotelDocumentPrimitive');
+const documentSource=bundledPrimitiveRecords.find(r=>r.kind==='document')!.text;
 const seen=new WeakSet(),hash=(x:string)=>createHash('sha256').update(salt+'\0'+x).digest('hex');let sdk=0,shapeCalls=0;
 const answer=(state:string,stage?:string,identity?:string)=>{const r={state,...(stage?{stage}:{}),...(identity?{identity}:{})};seen.add(r);return r};
 const driver:FixtureDriver={names:['hiltonPage','hiltonLoginShape'],assertions:original=>new Proxy(original,{get(target,key){if(key==='deepEqual')return(actual:any,expected:any,...rest:any[])=>target.deepEqual(actual,seen.has(actual)&&expected?.identity?{...expected,identity:hash(expected.identity)}:expected,...rest);return Reflect.get(target,key)}}),dispatch(name,args,context,dom,original,input){

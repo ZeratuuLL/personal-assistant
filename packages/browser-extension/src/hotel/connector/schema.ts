@@ -28,6 +28,9 @@ export function jsonBytes(value: unknown): number {
 }
 export function bounded<T>(s: Schema<T>, bytes: number): Schema<T> { return schema(v => s.check(v) && jsonBytes(v) <= bytes); }
 export const id = text(32, 32, /^[a-f0-9]{32}$/);
+/** Ruling 6: the exact stored `hotelInstallationIdV1` (32 random bytes as 64
+ * lowercase hex). Distinct from `id`; never padded, truncated or coerced. */
+export const installationId = text(64, 64, /^[a-f0-9]{64}$/);
 export const digest = text(64, 64, /^[a-f0-9]{64}$/);
 export const timestamp = integer(1, Number.MAX_SAFE_INTEGER);
 export const cleanText = (max: number, min = 0) => text(max, min, /^[^\x00-\x1f\x7f]*$/);

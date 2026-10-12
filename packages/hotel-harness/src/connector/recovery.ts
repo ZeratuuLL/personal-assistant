@@ -16,8 +16,10 @@ import {ReceiptConsumer} from './receipts.js';
 export type AccountObservation = {status: 'signed-out' | 'unavailable' | 'context-changed'} |
     {status: 'authenticated'; owner: OperationOwner; proof: AccountProof; capturedAt: number;
         candidate: Handle & {kind: 'private-result'};
-        /** IHG's existing 64-hex provider installation identity, not the N1
-         * sidecar's 32-hex connector namespace. Preserve the old binding format. */
+        /** Ruling 6: an explicitly equal alias of the operation's
+         * `installationId` (the stored 64-hex `hotelInstallationIdV1`), never a
+         * second identity. IHG evidence must carry it; any value present must be
+         * identical. Bindings are written from the operation's value only. */
         legacyInstallationId?: string};
 type Authenticated = Extract<AccountObservation, {status: 'authenticated'}>;
 export interface AccountDriver {
@@ -53,8 +55,10 @@ export class HotelRecoveryPolicy {
                 !handleSchema.check(evidence.candidate) || evidence.candidate.kind !== 'private-result') throw new HotelError('UNEXPECTED_RESPONSE');
             const binding = this.operation.snapshot.binding;
             if (binding && evidence.proof.identityDigest !== binding.identityDigest) throw new HotelError('IDENTITY_MISMATCH');
-            if (this.operation.snapshot.source === 'ihg' && (!/^[a-f0-9]{64}$/.test(evidence.legacyInstallationId ?? '') ||
-                binding && binding.source === 'ihg' && binding.installationId !== evidence.legacyInstallationId)) throw new HotelError('PROFILE_MISMATCH');
+            const installationId = this.operation.installationId;
+            if (!/^[a-f0-9]{64}$/.test(installationId) || evidence.legacyInstallationId !== undefined && evidence.legacyInstallationId !== installationId ||
+                this.operation.snapshot.source === 'ihg' && (evidence.legacyInstallationId !== installationId ||
+                binding && binding.source === 'ihg' && binding.installationId !== installationId)) throw new HotelError('PROFILE_MISMATCH');
         } else if (!['signed-out', 'unavailable', 'context-changed'].includes(evidence.status)) throw new HotelError('UNEXPECTED_RESPONSE');
         return immutableAccountSnapshot(evidence);
     }
@@ -115,7 +119,7 @@ export class HotelRecoveryPolicy {
             confirmed = true;
         }
         await this.operation.outsideLocks(() => this.driver.settle(this.operation));
-        await this.operation.commitVerified(verified.proof, verified.legacyInstallationId ?? '', confirmed);
+        await this.operation.commitVerified(verified.proof, confirmed);
         // No catch around original work or final proof: neither can enter recovery.
         // Cache reuse belongs inside work, after suppressed resolution, and has
         // no suppression-clearing method or authentication claim of its own.

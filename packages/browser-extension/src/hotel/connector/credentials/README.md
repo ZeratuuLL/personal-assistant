@@ -69,3 +69,95 @@ Synthetic gates are in `hotel-sealed-channel`, `hotel-credential-transport`,
 tests. The native fixture compiles unchanged accessor Core and uses ad-hoc signed
 temporary bundles with synthetic stdin data. It does not read Keychain, validate
 a production signing identity, install anything or establish live hotel acceptance.
+
+## Installation-only pairing ingress (Ruling 5 Q1/Q6/Q11)
+
+The installer reaches `bootstrap.ts` inside the extension only through this
+ingress. It has four parts:
+
+- `installation-ingress.ts`: the connector side, inside the service worker.
+- `../release/pairing-ingress.ts`: the installer's temporary listener, Node only.
+- `installation-page.ts` with `install.html`: a relay page.
+- `installation-wire.ts`: the shared frames and authentication.
+
+**Per-installation files.** `openPairingIngress` listens on an ephemeral
+`127.0.0.1` port, generates a fresh 256-bit single-use capability, and returns
+the contents of two per-installation files, `files`:
+
+- `installation-listener.json` holds the port, and is the only file the page reads.
+- `installation-capability.json` holds the capability, transaction, phase, mode,
+  intent, target artifact, transition marker and a 60-second expiry. Only the
+  connector reads it.
+
+Both files follow the `config.js` treatment. They are excluded from the artifact
+digest, are never in the release, and only the deliberate installer writes,
+re-protects and removes or rotates them. Never print `files`.
+
+**Sender.** The driver opens `chrome-extension://<id>/install.html`, with no URL
+parameters. The page connects the fixed runtime port `hotels-installation-v1`.
+The connector accepts that port only from the exact page URL, the extension's ID
+and origin, and the top frame of a tab.
+
+**Consumption.** The connector reads the capability file and refuses it if it is
+expired or more than 60 seconds out. It then durably records the capability's
+digest, with the capability's expiry, in `hotelsInstallationIngressConsumedV1`.
+This happens before any effect, so replay and worker restart cannot resurrect a
+capability. Every unexpired tombstone is kept, and only expired tombstones are
+evicted. With 64 unexpired tombstones present, new consumption is refused with
+`rate-limited`. A malformed record fails closed and is not repaired.
+
+**Handshake.** The connector and the listener run a mutual HMAC challenge-response
+keyed by the capability. It is domain-separated per role and frame, and it binds:
+
+- the extension ID;
+- the exact listener host, port and path;
+- the transaction, phase, mode and intent;
+- the connector's embedded build;
+- the target artifact and transition marker;
+- both nonces.
+
+The listener refuses any build other than the one it expects before proving back.
+
+**Frames.** Later frames are MAC'd with direction and sequence, so they are
+ordered and replay-protected. The fixed bodies carry only public pairing
+material: begin, offer, peer, signature, finish and complete. `installationId`
+leaves the connector only inside its authenticated offer (Q11). Upgrade mode
+refuses a missing or malformed identity. First-install initializes it once,
+through `readInstallationId`'s single module-level chain. The page bundle cannot
+import that chain.
+
+**Pins.** Pin replacement requires `re-pair` intent in the capability **and**
+`pinReplacementSettled` (S-N9-maintenance). Without both it is refused.
+
+**Maintenance.** A maintenance capability (`maintenance-<control>`) permits
+exactly one fixed control on the same authentication: fence, quiescence,
+settled-proof, abort or activation. It never permits pairing. Each control has
+an exact request schema and an exact result schema in `controlSchemas`. They
+contain only fixed status enumerations, bounded counts and fence's absolute
+`maintenanceDeadline`. Both ends refuse unknown fields and generic hex or number
+payloads. A control with no registered handler is refused. A handler receives
+`assertLive` and must call it immediately before each durable write.
+
+**Lifetime.** The listener accepts one connection. A second upgrade or a second
+page port aborts the exchange. Every exchange ends on completion, failure,
+disconnect, 60 seconds or worker restart.
+
+**Cancellation.** Each exchange owns a guard: a cancelled flag plus an absolute
+deadline. The guard wraps the storage and identity store passed to consumption,
+`readInstallationId`, `beginPairing` and `finishPairing`, and re-checks before
+every write. An aborted or expired exchange therefore cannot create an identity
+or write a pin, even from an operation already in flight. The ingress slot stays
+occupied until the aborted exchange's effect chain settles, so a new exchange
+never overlaps it. A stalled storage call keeps the slot occupied, which fails
+closed until the worker restarts.
+
+**Agreement.** The driver must check `pinsAgree(connectorAcceptance,
+workerAcceptance)` before publishing discovery. No recovery is enabled until
+both pins agree. Ordinary and credential lanes do not import any of these
+modules, and no contract method reaches them.
+
+**Composition (N10b).** Call `registerInstallationIngress(chrome, {build, storage:
+chrome.storage.local, pinReplacementSettled, maintenance})` synchronously at
+worker start. N9b packages `install.js`, built from `installation-page.ts`, and
+`install.html`. No manifest change is needed: the page stays out of
+`web_accessible_resources`.

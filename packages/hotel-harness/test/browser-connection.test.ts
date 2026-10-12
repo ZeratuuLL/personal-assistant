@@ -35,6 +35,8 @@ function fixture(t: TestContext) {
   'bridge-wakeup.html':'<script src="bridge-wakeup.js"></script>',
   'bridge-wakeup.js':'// synthetic wakeup page','bridge-wakeup-worker.js':'// synthetic wakeup worker',
   'reload.html':'<script src="reload.js"></script>','reload.js':'// synthetic safe reload page',
+  'hotel-injections.js':'// synthetic packaged injections', // C1b-1 lease (Ruling 7 item 5): new inventory name only.
+  'install.html':'<script src="install.js"></script>','install.js':'// synthetic installation page', // S-N9-pairing-b: include both installation inventory names.
  })) fs.writeFileSync(path.join(bundle, name), contents, {mode: 0o600});
  return {root, sessions, directory, bridge, bundle, bindingFile: path.join(bridge, 'account.json'), settingsFile: path.join(bridge, 'hotel.json'),
   setup: (browserDirectory?: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory: bundle, ...(browserDirectory !== undefined ? {browserDirectory} : {})})};
@@ -103,7 +105,8 @@ test('setup creates one private connection, reuses its identity and updates only
  t.mock.restoreAll();
  assert.equal(instructionWrites,1,'hotel instructions are published once');
  assert.equal(fs.readFileSync(first.instructions,'utf8'),first.instructionsText);
- assert.deepEqual(fs.readdirSync(first.extension).sort(),['bridge-wakeup-worker.js','bridge-wakeup.html','bridge-wakeup.js','config.js','connect.html','connect.js','manifest.json','reload.html','reload.js','sites.html','sites.js','staging.html','worker.js'].sort());
+ // S-N9-pairing-b: include both installation inventory names in the installed file list.
+ assert.deepEqual(fs.readdirSync(first.extension).sort(),['bridge-wakeup-worker.js','bridge-wakeup.html','bridge-wakeup.js','config.js','connect.html','connect.js','hotel-injections.js','install.html','install.js','manifest.json','reload.html','reload.js','sites.html','sites.js','staging.html','worker.js'].sort());
  const original = readDeviceConnection(f.bridge);
  for(const name of ['bridge-wakeup.html','bridge-wakeup.js','bridge-wakeup-worker.js']) {
   assert.equal(fs.readFileSync(path.join(first.extension,name),'utf8'),fs.readFileSync(path.join(f.bundle,name),'utf8'));

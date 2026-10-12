@@ -1,4 +1,5 @@
 import {bounds, negotiate} from '../contract.js';
+import {readInstallationId, type InstallationStorage} from '../../installation.js';
 import {ConnectorSessions, type Peer} from './session.js';
 import {ConnectorError, clientProofSchema, heartbeatSchema, handshakeMs, parseFrame, prove, randomHex, slotLane,
     slotPort, socketPath, transcript, validDiscovery, verify, type Challenge, type Discovery} from './wire.js';
@@ -7,20 +8,49 @@ export interface ConnectorTransportConfig {enabled: true; discovery: Discovery; 
 /** Explicit feature boundary: the 0.3 worker never imports or starts this class.
  * N9 supplies deliberate-install configuration; N10 wires the entry point.
  * Wake/alarm calls reuse this instance; an MV3 restart creates a fresh session
- * epoch and first loads the durable scheduler journal. */
+ * epoch and first loads the durable scheduler journal.
+ *
+ * Ruling 6: before each wake() and each automatic reconnect, the authoritative
+ * `hotelInstallationIdV1` is read through the read-only `ordinary` mode and must
+ * equal `config.discovery.installationId`. Unreadable, absent, malformed or
+ * unequal storage refuses with `invalid-input`, stops admission, every socket and
+ * retry timer, and opens no socket. Storage is read-only here: nothing is generated. */
 export class ConnectorTransport {
     private readonly sockets = new Map<number, WebSocket>();
     private readonly timers = new Set<ReturnType<typeof setTimeout>>();
     private stopped = false;
+    private refused = false;
     constructor(private readonly config: ConnectorTransportConfig, private readonly sessions: ConnectorSessions,
+        private readonly installation: Pick<InstallationStorage, 'get'>,
         private readonly socketFactory: (url: string) => WebSocket = url => new WebSocket(url),
         private readonly credentialChannel?: (peer: Peer, value: unknown) => Promise<unknown>) {
         if (config.enabled !== true || !validDiscovery(config.discovery) || !/^[a-f0-9]{64}$/.test(config.token) ||
             config.discovery.connector.capabilities.some(c => !sessions.capabilities.includes(c)) ||
-            sessions.capabilities.some(c => !config.discovery.connector.capabilities.includes(c))) throw new ConnectorError('invalid-input');
+            sessions.capabilities.some(c => !config.discovery.connector.capabilities.includes(c)) ||
+            typeof installation?.get !== 'function') throw new ConnectorError('invalid-input');
         this.config = structuredClone(config);
     }
-    wake(): void { for (let slot = 0; slot < bounds.ordinarySlots + bounds.reservedCredentialSlots; slot++) this.connect(slot); }
+    async wake(): Promise<void> {
+        if (this.refused) throw new ConnectorError('invalid-input');
+        if (this.stopped) return;
+        if (!await this.installationMatches()) { this.refuse(); throw new ConnectorError('invalid-input'); }
+        if (this.refused) throw new ConnectorError('invalid-input');
+        for (let slot = 0; slot < bounds.ordinarySlots + bounds.reservedCredentialSlots; slot++) this.connect(slot);
+    }
+    private async installationMatches(): Promise<boolean> {
+        try { return await readInstallationId(this.installation, 'ordinary') === this.config.discovery.installationId; }
+        catch { return false; }
+    }
+    private refuse(): void {
+        if (this.refused) return;
+        this.refused = true;
+        this.stop();
+    }
+    private async reconnect(slot: number): Promise<void> {
+        if (this.stopped || this.sockets.has(slot)) return;
+        if (!await this.installationMatches()) { this.refuse(); return; }
+        this.connect(slot);
+    }
     private connect(slot: number): void {
         if (this.stopped || this.sockets.has(slot)) return;
         const {discovery, token} = this.config;
@@ -45,7 +75,7 @@ export class ConnectorTransport {
             if (this.sockets.get(slot) !== socket) return;
             this.sockets.delete(slot);
             if (!this.stopped) {
-                const retry = setTimeout(() => { this.timers.delete(retry); this.connect(slot); }, 1000);
+                const retry = setTimeout(() => { this.timers.delete(retry); void this.reconnect(slot); }, 1000);
                 this.timers.add(retry);
             }
         });
