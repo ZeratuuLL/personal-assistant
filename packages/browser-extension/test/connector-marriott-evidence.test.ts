@@ -52,8 +52,12 @@ test('R2 Marriott catalog country aliases correlate while mismatched untouched d
     }
 });
 
-test('R2 Marriott partial depth evidence cannot authorize an effect',async()=>{
+test('R2 Marriott partial depth evidence cannot authorize an effect',async t=>{
+    // This exercises the depth cap and effect refusal, not JSDOM wall-clock speed.
+    // Keep the executor and serialized page on the same instant under CPU load.
+    const now=Date.now();t.mock.method(Date,'now',()=>now);
     const f=primitiveFixture({href:'https://www.marriott.com/',html:'<main><input name="input-text-Destination"><button type="button">Find Hotels</button></main>'+'<section>'.repeat(66)+'<button>Unrelated</button>'+'</section>'.repeat(66)});
+    t.mock.method(f.win.Date,'now',()=>now);
     try {
         const document=await f.pin();let clicks=0;f.win.document.querySelector('button')!.addEventListener('click',()=>clicks++);
         const r=await f.execute('document.extract',{document,authority:'marriott.find-hotels',selectors:['button'],fields:['node']});
