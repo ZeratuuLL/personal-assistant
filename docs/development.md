@@ -58,12 +58,14 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    merges do not require pull requests.
 
    Select worker model and effort according to ambiguity, risk, and the result of
-   earlier attempts. Consider Claude Code Sonnet or Opus first for implementation;
-   Codex Sol is also an appropriate worker, especially when a complementary
-   provider or retry is useful. Prefer Sonnet or Sol at a proportionate effort for
-   bounded work and Opus or a stronger effort for difficult reasoning. A failed
-   attempt is evidence: diagnose it, sharpen the assignment or DAG, and, when the
-   task still appears feasible, retry with a stronger model or effort. After
+   earlier attempts. Implement with Claude Code by default: Sonnet for bounded
+   work and Opus for difficult or security-sensitive reasoning. Reserve Codex
+   Astra at extra-high effort for planning and design rounds, some independent
+   critique or review, and additional capacity when more than three workers would
+   otherwise run in parallel. A failed attempt is evidence: diagnose it, sharpen
+   the assignment or DAG, and, when the task still appears feasible, retry along
+   this ladder: Claude at a stronger model or effort, then Codex Sol, then Codex
+   Astra at extra-high effort. After
    repeated execution failures or evidence that the decomposition is wrong, pause
    execution and have two models discuss and explicitly agree on an updated plan
    before reassigning nodes. Do not count unavailable models, fixed retry limits,
