@@ -39,6 +39,8 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             pricing: base && (own(env, 'APP_VER') === undefined || typeof own(env, 'APP_VER') === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:+-]{0,95}$/.test(own(env, 'APP_VER')))};
     };
     const originalDocument = document;
+    const checkRoot=!!request.fetch&&request.href==='https://www.ihg.com/'&&['ihg.destinations','ihg.redirect'].includes(request.source);
+    const originalRoot=checkRoot?document.documentElement:undefined;
     const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
     let pricingCache:PricingCacheSelection|undefined;
     const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code, ...(pricingCache?{pricingCache}:{})});
@@ -305,11 +307,43 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 fact('native-config.kind', profiles.auth ? 'auth' : profiles.guests ? 'guests' : profiles.search ? 'search' : 'unsupported');
                 for (const [profile, valid] of Object.entries(profiles)) fact('config.profile-' + profile, truth(valid));
             } else if (request.source === 'ihg.configuration') {
-                const data = path(window, ['IHG_Page', 'Data']);
-                value = copy({IHG_Page: {Data: {brand: own(data, 'brand'), language: own(data, 'language'), country: own(data, 'country'), locale: own(data, 'locale')}}});
-                fact('config.present', truth(!!data)); fact('config.own-data', truth(!!data));
-                fact('config.endpoint-valid', truth(own(window, 'APIGEE_ENDPOINT') === 'https://apis.ihg.com/'));
-                fact('config.key-present', truth(typeof own(window, 'APIGEE_APIKEY_VALUE') === 'string'));
+                // de7e97e search-page:160–209; original catalog config fixtures
+                // distinguish missing readiness from malformed own descriptors.
+                // One descriptor snapshot, no getter or private-key export.
+                const slot=(owner:unknown,key:string)=>owner&&['object','function'].includes(typeof owner)?Object.getOwnPropertyDescriptor(owner,key):undefined;
+                const raw=(descriptor:PropertyDescriptor|undefined)=>descriptor&&Object.hasOwn(descriptor,'value')?descriptor.value:undefined;
+                const accessor=(descriptor:PropertyDescriptor|undefined)=>!!descriptor&&!Object.hasOwn(descriptor,'value');
+                const blank=(v:unknown)=>v===undefined||v===null||typeof v==='string'&&v.trim()==='';
+                const pageSlot=slot(window,'IHG_Page'),endpointSlot=slot(window,'APIGEE_ENDPOINT'),keySlot=slot(window,'APIGEE_APIKEY_VALUE');
+                const page=raw(pageSlot),endpoint=raw(endpointSlot),key=raw(keySlot),fields:Record<string,unknown>={};
+                let invalid=[pageSlot,endpointSlot,keySlot].some(accessor),missing=false,data:unknown;
+                if(!invalid){
+                    if(blank(page))missing=true;
+                    else if(!['object','function'].includes(typeof page))invalid=true;
+                    else{
+                        const descriptor=slot(page,'Data');data=raw(descriptor);
+                        if(accessor(descriptor))invalid=true;
+                        else if(blank(data))missing=true;
+                        else if(!['object','function'].includes(typeof data))invalid=true;
+                        else for(const [name,max]of [['brand',32],['language',16],['country',16],['locale',32]]as const){
+                            const descriptor=slot(data,name),v=raw(descriptor);fields[name]=v&&typeof v==='object'?(Array.isArray(v)?[]:{}):typeof v==='function'?undefined:v;
+                            if(accessor(descriptor)){invalid=true;break;}
+                            if(blank(v)){missing=true;continue;}
+                            if(typeof v!=='string'||v.length>8192){invalid=true;break;}
+                            const normalized=v.normalize('NFKC').replace(/\s+/g,' ').trim();
+                            if(!normalized||normalized.length>max||/[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(normalized)){invalid=true;break;}
+                        }
+                    }
+                }
+                if(blank(endpoint)||blank(key))missing=true;
+                if(!blank(endpoint)&&endpoint!=='https://apis.ihg.com/')invalid=true;
+                if(!blank(key)&&(typeof key!=='string'||key.length<8||key.length>512||/[\x00-\x1f\x7f]/.test(key)))invalid=true;
+                if(typeof key==='string'&&key.length<=512)privateRequestValues.push(key);
+                value=copy({IHG_Page:{Data:fields}});
+                fact('config.present',truth(!!data));fact('config.own-data',truth(!!data));
+                fact('config.endpoint-valid',truth(endpoint==='https://apis.ihg.com/'));
+                fact('config.key-present',truth(typeof key==='string'));
+                fact('config.readiness',invalid?'invalid':missing?'pending':'ready');
                 let lexical = false;
                 try { lexical = !('APIGEE_ENDPOINT' in window) && typeof APIGEE_ENDPOINT !== 'undefined' || !('APIGEE_APIKEY_VALUE' in window) && typeof APIGEE_APIKEY_VALUE !== 'undefined'; } catch { /* lexical TDZ is not an available binding */ }
                 fact('config.lexical-only', truth(lexical));
@@ -477,6 +511,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         if (window !== window.top || document !== originalDocument || location.origin !== request.origin || !verifyPrivateSources()) return fail('document-changed');
         if (Date.now() >= request.deadline) return fail('timeout');
         if (location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return fail('oversized');
+        if(checkRoot)fact('document.root-same',document.documentElement===originalRoot?'true':'false');
         fact('document.same', 'true');
         return {ok: true, ...(pricingCache?{pricingCache}:{}), capture: {value, href: location.href, before, after, ...(configuration?{configuration,configurationExpiresAt:request.deadline}:{}), ...(privateRequestValues.length?{privateRequestValues}:{}), facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
     } catch (error) {

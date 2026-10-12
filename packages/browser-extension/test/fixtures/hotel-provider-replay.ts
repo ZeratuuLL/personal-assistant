@@ -50,7 +50,7 @@ const html=(context:any):string|undefined=>{
     return copy.outerHTML;
 };
 
-export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,args:any[],context:any,dom:JSDOM|undefined,original:()=>any,input?:{binding:string;args:any[]})=>any; assertions?:(original:any)=>any}
+export interface FixtureDriver {names:readonly string[]; dispatch:(name:string,args:any[],context:any,dom:JSDOM|undefined,original:()=>any,input?:{binding:string;args:any[]})=>any; assertions?:(original:any)=>any; wrapFetch?:(original:Function,scope:any)=>Function}
 export async function originalProviderCases(file:URL, bindings?:{names:readonly string[]; into:Record<string,any>},driver?:FixtureDriver):Promise<ReplayCase[]> {
     const doms=new WeakMap<object,JSDOM>();
     const require=createRequire(file), cases:ReplayCase[]=[], active=new AsyncLocalStorage<PageTrace>(), owner=new AsyncLocalStorage<ReplayCase>(),fixtureInput=new AsyncLocalStorage<{binding:string;args:any[]}>();
@@ -101,7 +101,7 @@ export async function originalProviderCases(file:URL, bindings?:{names:readonly 
         const result=Reflect.apply(fetch,this,args);
         return result.then(tap,(error:unknown)=>{request.error=error;throw error});
     };wrappedFetch.add(wrapped);return wrapped;};
-    const fixtureDefineProperty=(target:any,key:PropertyKey,descriptor:PropertyDescriptor)=>Object.defineProperty(target,key,key==='fetch'&&typeof descriptor.value==='function'?{...descriptor,value:tapFetch(descriptor.value,target)}:descriptor);
+    const fixtureDefineProperty=(target:any,key:PropertyKey,descriptor:PropertyDescriptor)=>Object.defineProperty(target,key,key==='fetch'&&typeof descriptor.value==='function'?{...descriptor,value:tapFetch(driver?.wrapFetch?.(descriptor.value,target)??descriptor.value,target)}:descriptor);
     const parsedContexts=new WeakSet<object>();
     const observeResponseReads=(context:any)=>{
         if(parsedContexts.has(context))return;parsedContexts.add(context);
