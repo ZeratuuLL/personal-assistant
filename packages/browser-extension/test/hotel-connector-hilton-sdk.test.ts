@@ -66,6 +66,7 @@ test('R2 Hilton post-await source mutations preserve original early exits and ne
     for(const [name,[mutation,id,expected]]of Object.entries(scenarios)){
         const {result}=await inspect(t,`const client={getIsLoggedIn:()=>true};window.authClient=client;client.guestInfoPromise=Promise.resolve().then(()=>{${mutation};return ${guest}})`);
         assert.equal(fact(result,id),expected,name);assert.equal(result.identities[0].shape,'absent',name);
+        if(name==='promiseChanged'||name==='promiseProxy')assert.equal(fact(result,'sdk.promise-after-kind'),undefined);
     }
     for(const truth of ['undefined','null',"'true'",'Promise.resolve(true)','false']){
         const {result}=await inspect(t,`const client={getIsLoggedIn:()=>true};window.authClient=client;client.guestInfoPromise=Promise.resolve().then(()=>{client.getIsLoggedIn=()=>${truth};return ${guest}})`,'<button>Sign in</button>');

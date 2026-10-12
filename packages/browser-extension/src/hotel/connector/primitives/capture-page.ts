@@ -166,7 +166,9 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                     // inspect a replacement promise/Proxy or invoke its traps.
                     const nativeRead=when==='after'?{ok:true as const,value:value===original}:providerRead('descriptor-'+when,()=>value instanceof Promise&&Object.getPrototypeOf(value)===Promise.prototype);
                     if (!nativeRead.ok) return nativeRead;
-                    fact('sdk.promise-'+when+'-kind',value===undefined?'absent':value===null?'null':nativeRead.value?'native-promise':'other');
+                    // A changed object was deliberately not inspected. Omit its
+                    // kind rather than claiming it is non-native.
+                    if(when==='before'||value===original||value==null||!['object','function'].includes(typeof value))fact('sdk.promise-'+when+'-kind',value===undefined?'absent':value===null?'null':nativeRead.value?'native-promise':'other');
                     if (when==='before') fact('sdk.promise-native',truth(nativeRead.value));
                     return {ok:true as const,value,native:nativeRead.value};
                 };
