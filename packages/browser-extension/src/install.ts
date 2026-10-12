@@ -37,13 +37,17 @@ function outsideCheckout(root: string): void {
     const parent = path.dirname(current); if (parent === current) break; current = parent;
   }
 }
-function directory(file: string, create = false): void {
+function directory(file: string, create = false, modes: readonly number[] = [0o700]): void {
   if (create) fs.mkdirSync(file, {recursive:true, mode:0o700});
   const stat = fs.lstatSync(file, {throwIfNoEntry:false});
   if (!stat) throw new BridgeError('BRIDGE_SETUP_REQUIRED');
   if (!stat.isDirectory() || stat.isSymbolicLink() || (process.getuid && stat.uid !== process.getuid()) ||
-      (process.platform !== 'win32' && (stat.mode & 0o777) !== 0o700)) throw new BridgeError('BRIDGE_STATE_INVALID');
+      (process.platform !== 'win32' && !modes.includes(stat.mode & 0o777))) throw new BridgeError('BRIDGE_STATE_INVALID');
 }
+/** Read-only readers accept an installed extension directory at exactly 0700 or
+ * exactly 0500 (clause 16 protection, Ruling 5 Q7). Every create, pre-write and
+ * write path keeps exact 0700. */
+export const installedExtensionDirectoryModes: readonly number[] = Object.freeze([0o700, 0o500]);
 export function privateRead(file: string, limit = 32768): string {
   let fd: number | undefined;
   try {
@@ -87,10 +91,15 @@ function validIdentity(value: Record<string, unknown>): boolean {
     value.extensionId === extensionId(value.publicKey);
 }
 function exists(file: string): boolean { return !!fs.lstatSync(file,{throwIfNoEntry:false}); }
-function extensionDirectory(root: string, relative: string, create = false): string {
+function extensionDirectory(root: string, relative: string, create = false, installed = false): string {
   if (!/^(?:extension|delta\/[a-z0-9_-]{1,32}\/extension)$/.test(relative)) throw new BridgeError('BRIDGE_STATE_INVALID');
+  if (create && installed) throw new BridgeError('BRIDGE_STATE_INVALID');
   let current = root;
-  for (const component of relative.split('/')) { current = path.join(current,component); directory(current,create); }
+  const components = relative.split('/');
+  components.forEach((component, index) => {
+    current = path.join(current,component);
+    directory(current,create,installed && index === components.length - 1 ? installedExtensionDirectoryModes : undefined);
+  });
   return current;
 }
 function readLegacy(root: string, source: string, profile: string): LegacyConnection {
@@ -116,7 +125,7 @@ function readDeviceConnectionRecord(root:string):Connection {
 }
 export function readDeviceConnection(root: string): Connection {
   outsideCheckout(root); directory(root);const value=readDeviceConnectionRecord(root);
-  extensionDirectory(root,value.extensionDirectory);return value;
+  extensionDirectory(root,value.extensionDirectory,false,true);return value;
 }
 export function readConnection(root: string, source: string, profile: string): Connection | LegacyConnection {
   requestContext(source,profile); outsideCheckout(root); directory(root);

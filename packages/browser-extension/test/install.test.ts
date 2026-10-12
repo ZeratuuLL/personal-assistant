@@ -1,9 +1,12 @@
+// HOME is replaced before any module derives a path from it (rule 11).
+import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {install,readConnection,readDeviceConnection,extensionId} from '../src/install.js';
+import {install,readConnection,readDeviceConnection,extensionId,privateRead} from '../src/install.js';
+import {createHash} from 'node:crypto';
 import {parseArgs} from '../src/cli.js';
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'extension-install-test-'));
@@ -177,4 +180,80 @@ test('setup is device-wide; operations still require explicit supported source a
  assert.equal(parseArgs(['setup']).kind,'setup');
  assert.equal(parseArgs(['setup','--source','delta','--profile','old']).kind,'setup');
  for(const args of [['check'],['check','--source','delta'],['check','--profile','one'],['setup','--source','united','--profile','one'],['setup','--profile','one']])assert.throws(()=>parseArgs(args),{code:'INVALID_INPUT'});
+});
+
+// Ruling 5 Q7: the shared read-only reader accepts an installed extension directory at
+// exactly 0700 or exactly 0500; every create/pre-write/write path keeps exact 0700.
+function treeState(dir:string):Record<string,string>{
+ const out:Record<string,string>={};
+ const walk=(d:string,prefix:string)=>{for(const name of fs.readdirSync(d).sort()){
+  const file=path.join(d,name),rel=prefix+name,stat=fs.lstatSync(file),mode=(stat.mode&0o7777).toString(8);
+  if(stat.isSymbolicLink())out[rel]='link '+fs.readlinkSync(file);
+  else if(stat.isDirectory()){out[rel]='dir '+mode;const readable=(stat.mode&0o500)===0o500;if(!readable)fs.chmodSync(file,0o700);try{walk(file,rel+'/');}finally{if(!readable)fs.chmodSync(file,stat.mode&0o7777);}}
+  else{const readable=(stat.mode&0o400)!==0;if(!readable)fs.chmodSync(file,0o600);try{out[rel]='file '+mode+' '+createHash('sha256').update(fs.readFileSync(file)).digest('hex');}finally{if(!readable)fs.chmodSync(file,stat.mode&0o7777);}}
+ }};
+ walk(dir,'');return out;
+}
+function protectTree(extension:string,directoryMode=0o500,fileMode=0o400){for(const name of fs.readdirSync(extension))fs.chmodSync(path.join(extension,name),fileMode);fs.chmodSync(extension,directoryMode);}
+function unprotectTree(extension:string){if(!fs.existsSync(extension)||fs.lstatSync(extension).isSymbolicLink())return;fs.chmodSync(extension,0o700);for(const name of fs.readdirSync(extension))fs.chmodSync(path.join(extension,name),0o600);}
+test('Q7 read-only connection readers accept an installed extension directory at exactly 0700 or 0500 and nothing else',async()=>{
+ const {root,setup}=fixture();try{
+  const stateRoot=path.join(root,'state'),result=await setup(stateRoot),original=readDeviceConnection(stateRoot);
+  for(const mode of [0o700,0o500]){
+   protectTree(result.extension,mode,mode===0o500?0o400:0o600);
+   assert.deepEqual(readDeviceConnection(stateRoot),original,mode.toString(8));
+   assert.deepEqual(readConnection(stateRoot,'delta','any'),original,mode.toString(8));
+   unprotectTree(result.extension);
+  }
+  for(const mode of [0o750,0o555,0o705,0o755,0o600,0o400,0o000,0o550,0o501]){
+   fs.chmodSync(result.extension,mode);
+   assert.throws(()=>readDeviceConnection(stateRoot),{code:'BRIDGE_STATE_INVALID'},mode.toString(8));
+   assert.throws(()=>readConnection(stateRoot,'delta','any'),{code:'BRIDGE_STATE_INVALID'},mode.toString(8));
+   fs.chmodSync(result.extension,0o700);
+  }
+  // A symlinked extension directory is rejected even when its target is a valid 0500 or 0700 directory.
+  const moved=path.join(root,'moved-extension');fs.renameSync(result.extension,moved);fs.symlinkSync(moved,result.extension);
+  for(const mode of [0o700,0o500]){fs.chmodSync(moved,mode);assert.throws(()=>readDeviceConnection(stateRoot),{code:'BRIDGE_STATE_INVALID'});fs.chmodSync(moved,0o700);}
+  fs.unlinkSync(result.extension);fs.renameSync(moved,result.extension);
+  assert.deepEqual(readDeviceConnection(stateRoot),original);
+  // Ownership, type and ancestor checks are unchanged: the connection root itself keeps exact 0700.
+  for(const mode of [0o500,0o750]){fs.chmodSync(stateRoot,mode);assert.throws(()=>readDeviceConnection(stateRoot),{code:'BRIDGE_STATE_INVALID'},'root '+mode.toString(8));fs.chmodSync(stateRoot,0o700);}
+  fs.rmSync(result.extension,{recursive:true});fs.writeFileSync(result.extension,'',{mode:0o600});
+  assert.throws(()=>readDeviceConnection(stateRoot),{code:'BRIDGE_STATE_INVALID'});
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('Q7 privateRead keeps its exact-0600 rule for files inside a protected extension directory',async()=>{
+ const {root,setup}=fixture();try{
+  const stateRoot=path.join(root,'state'),result=await setup(stateRoot);
+  protectTree(result.extension);
+  for(const name of fs.readdirSync(result.extension))assert.throws(()=>privateRead(path.join(result.extension,name),2*1024*1024),{code:'BRIDGE_STATE_INVALID'},name);
+  assert.equal(JSON.parse(privateRead(path.join(stateRoot,'connection.json'))).version,2);
+  unprotectTree(result.extension);
+ }finally{unprotectTree(path.join(root,'state','extension'));fs.rmSync(root,{recursive:true,force:true});}
+});
+test('Q7 install refuses a protected extension tree before changing any file in it and creates no swap names',async()=>{
+ const {root,bundle,setup}=fixture();try{
+  const stateRoot=path.join(root,'state'),result=await setup(stateRoot);
+  fs.writeFileSync(path.join(bundle,'worker.js'),'// changed fixture');
+  for(const [directoryMode,fileMode] of [[0o500,0o400],[0o500,0o600],[0o700,0o400]] as const){
+   protectTree(result.extension,directoryMode,fileMode);
+   const before=treeState(stateRoot);
+   await assert.rejects(install(stateRoot,undefined,undefined,bundle),{code:'BRIDGE_STATE_INVALID'},directoryMode.toString(8)+'/'+fileMode.toString(8));
+   assert.deepEqual(treeState(stateRoot),before,directoryMode.toString(8)+'/'+fileMode.toString(8));
+   assert.deepEqual(fs.readdirSync(stateRoot).filter(name=>/^\.extension-(?:staging|backup)-/.test(name)),[]);
+   unprotectTree(result.extension);
+  }
+  // Flights-style installs stay 0700/0600 and still update in place once unprotected.
+  assert.equal((await install(stateRoot,undefined,undefined,bundle)).changed,true);
+  assert.equal(fs.statSync(result.extension).mode&0o777,0o700);
+  for(const name of fs.readdirSync(result.extension))assert.equal(fs.statSync(path.join(result.extension,name)).mode&0o777,0o600);
+ }finally{unprotectTree(path.join(root,'state','extension'));fs.rmSync(root,{recursive:true,force:true});}
+});
+test('Q7 the 0500 allowance applies only to the extension directory, not to legacy delta ancestors',async()=>{
+ const {root,bundle}=fixture();try{
+  const {extension}=await legacy(root,bundle,'old');await install(root,'delta','old',bundle);
+  const parent=path.dirname(extension);
+  fs.chmodSync(extension,0o500);assert.equal(readDeviceConnection(root).extensionDirectory,'delta/old/extension');fs.chmodSync(extension,0o700);
+  fs.chmodSync(parent,0o500);assert.throws(()=>readDeviceConnection(root),{code:'BRIDGE_STATE_INVALID'});fs.chmodSync(parent,0o700);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
