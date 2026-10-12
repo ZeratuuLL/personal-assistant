@@ -1,10 +1,10 @@
 {
-  "description": "C1b-T differential trace baseline (C1b-D map 6.3). NOT YET PINNED. Disposition C1b-T-1 (option a): the baseline is recorded and pinned at the integration head that contains both C1b-T and T-clock (which moves the wall-clock-driven IHG configRun and G8 stable-wait tests onto logical clocks). The earlier pin of 2c9589b (format v1, sha256 faa9fa78...) is superseded: format v2 adds toolchain pinning and exact poll counts. The trace itself is not committed (about 104 MB of raw synthetic page arguments and capture values).",
+  "description": "C1b-T differential trace baseline (C1b-D map 6.3). NOT YET PINNED. Disposition C1b-T-1 (option a): the baseline is recorded and pinned at the integration head that contains both C1b-T and T-clock (which moves the wall-clock-driven IHG configRun and G8 stable-wait tests onto logical clocks). The earlier pin of 2c9589b (format v1, sha256 faa9fa78...) is superseded: format v3 adds toolchain and install pinning, exact poll counts and unmasked read counts. The trace itself is not committed (about 104 MB of raw synthetic page arguments and capture values).",
   "rev": null,
   "procedure": {
     "record": "node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs record --rev <pinned integration head> --concurrency 4 --out <base.jsonl>  (twice, root-gate.lock absent; both must be byte-identical)",
     "compare": "node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs record --rev <split-head> --concurrency 4 --out <head.jsonl> && node packages/browser-extension/test/fixtures/hotel-injection-trace.mjs compare <base.jsonl> <head.jsonl> --manifest packages/browser-extension/test/fixtures/hotel-d1-delta-manifest.json",
-    "comparability": "the split head's harness files and map 6.4 test files must be byte-identical to the pinned revision; record refuses node_modules that differ from the revision's package-lock.json, and compare refuses differing toolchains."
+    "comparability": "the split head's harness files and map 6.4 test files must be byte-identical to the pinned revision; record exports each revision and installs it with a clean npm ci --offline from a private cache seeded with that lockfile's integrity-addressed tarballs (refusing on any missing or mismatched content), and compare refuses traces with differing toolchains or without that install."
   },
   "recorded": null
 }
