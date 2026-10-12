@@ -391,7 +391,7 @@ test('install lock: a paused old-style writer with an open empty owner is never 
   await sleep(2600);
   for(let i=0;i<2;i++){
    await assert.rejects(install(f.stateRoot,undefined,undefined,f.bundle),error=>(error as {code?:string;message?:string}).code==='BRIDGE_STATE_INVALID'&&
-    /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+    /confirm that no 0\.3 command is running/i.test(String((error as Error).message))&&String((error as Error).message).includes(f.lock));
    assert.equal(inspectInstallLock(f.stateRoot).kind,'ambiguous');
    assert.deepEqual(lockTemps(f.stateRoot),[],'refusal creates no temporary root entries');
   }
@@ -418,7 +418,7 @@ test('install lock: no software path deletes abandoned ambiguous legacy state; m
     ()=>install(f.stateRoot,undefined,undefined,f.bundle),
     ()=>withInstallLock(f.stateRoot,()=>assert.fail('ambiguous lock must not be entered')),
    ])await assert.rejects(attempt(),error=>(error as {code?:string;message?:string}).code==='BRIDGE_STATE_INVALID'&&
-    /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+    /confirm that no 0\.3 command is running/i.test(String((error as Error).message))&&String((error as Error).message).includes(f.lock));
    assert.equal(fs.statSync(f.lock).ino,inode,'ambiguous lock inode is preserved');
    assert.deepEqual(lockTemps(f.stateRoot),[],'refusal creates no temporary root entries');
    fs.rmSync(f.lock,{recursive:true}); // Simulated operator action after checking old commands.
