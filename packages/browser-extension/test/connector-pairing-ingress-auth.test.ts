@@ -2,7 +2,7 @@ import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {WebSocket} from 'ws';
-import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageSender, pageUrl, pairThrough, portPair, settle, storedInstallationId, zero} from './fixtures/connector-pairing-ingress.js';
+import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageSender, pageUrl, pairThrough, portPair, settle, storedInstallationId, until, zero} from './fixtures/connector-pairing-ingress.js';
 import {InstallationIngress, consumedStorageKey} from '../src/hotel/connector/credentials/installation-ingress.js';
 import {installationCapabilityFile, installationListenerFile, installationPortName} from '../src/hotel/connector/credentials/installation-constants.js';
 import {installationMac, installationTranscript, sealFrame, type CapabilityConfig} from '../src/hotel/connector/credentials/installation-wire.js';
@@ -26,11 +26,10 @@ function fakeListener(ingress: InstallationIngress, sender = pageSender()) {
         get disconnected() { return disconnected; },
         send: (value: unknown) => pair.page.postMessage(typeof value === 'string' ? value : JSON.stringify(value)),
         recv: async (): Promise<unknown> => {
-            const end = Date.now() + 3000;
-            while (!inbox.length && !disconnected && Date.now() < end) await new Promise<void>(r => { waiting = r; setTimeout(r, 50); });
+            await until(() => inbox.length > 0 || disconnected, 'connector frame or disconnect');
             return inbox.shift();
         },
-        closed: async () => { const end = Date.now() + 3000; while (!disconnected && Date.now() < end) await settle(10); return disconnected; },
+        closed: async () => { await until(() => disconnected, 'connector disconnect'); return disconnected; },
     };
 }
 async function standalone(config: Partial<CapabilityConfig> = {}, now?: () => number) {
@@ -131,7 +130,7 @@ test('forged endpoint: a page relayed to a listener with a different capability 
     const accepted = h.listener.accept().catch((e: PairingIngressError) => e.code);
     await h.page();
     assert.equal(await accepted, 'access-denied');
-    await settle(50);
+    await until(() => !h.ingress.busy, 'ingress settled');
     assert.equal(h.connector.identity, undefined);
     assert.equal(h.ingress.busy, false);
     await real.close();
@@ -143,7 +142,7 @@ test('concurrent attempts fail closed: a second page port or a second socket end
     const first = await h.page();
     const second = portPair();
     h.ingress.handleConnect(second.worker);
-    await settle(50);
+    await until(() => !second.open && !first.open && !h.ingress.busy, 'both ports closed and slot released');
     assert.equal(second.open, false);
     assert.equal(first.open, false);
     assert.equal(h.ingress.busy, false);
@@ -218,11 +217,13 @@ test('expiry: expired, over-long and timed-out capabilities fail closed and are 
     const tooLong = await standalone({expiresAt: base + 61000});
     assert.deepEqual(await fakeListener(tooLong.ingress).recv(), {type: 'refused', code: 'access-denied'});
     // 80 ms of lifetime left: the exchange ends on its own even while the listener keeps talking.
-    const short = await standalone({}, () => Date.now() + 60000 - 80);
+    // Frozen clock: exactly 80 ms of lifetime remain however slowly the config is read under load.
+    const expiresAt = Date.now() + 60000;
+    const short = await standalone({expiresAt}, () => expiresAt - 80);
     const l = fakeListener(short.ingress);
     l.send({type: 'listener-hello', version: 1, nonce: 'f'.repeat(64)});
-    await l.recv();
-    await settle(150);
+    assert.equal((await l.recv() as {type: string}).type, 'connector-hello');
+    await until(() => l.disconnected && !short.ingress.busy, 'exchange expiry');
     assert.equal(l.disconnected, true);
     assert.equal(short.ingress.busy, false);
     assert.ok(Array.isArray((short.storage.data[consumedStorageKey] as {consumed: unknown[]}).consumed));

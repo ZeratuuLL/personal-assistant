@@ -1,7 +1,7 @@
 import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {build, harness, memoryIdentityStore, memoryStorage, pairThrough, settle, storedInstallationId, workerEndpoint} from './fixtures/connector-pairing-ingress.js';
+import {build, harness, memoryIdentityStore, memoryStorage, pairThrough, storedInstallationId, until, workerEndpoint} from './fixtures/connector-pairing-ingress.js';
 import {installationStorageKey} from '../src/hotel/installation.js';
 import {loadPinned} from '../src/hotel/connector/credentials/crypto.js';
 import {pinsAgree} from '../src/hotel/connector/release/pairing-ingress.js';
@@ -163,7 +163,7 @@ test('wrong loaded build: the listener refuses before granting authority; no ide
     const accepted = h.listener.accept();
     await h.page();
     await assert.rejects(accepted, {code: 'build-mismatch'});
-    await settle();
+    await until(() => !h.ingress.busy, 'ingress settled');
     assert.equal(h.connector.identity, undefined);
     assert.equal(storedInstallationId(h.storage), undefined);
     assert.equal(h.ingress.busy, false);
