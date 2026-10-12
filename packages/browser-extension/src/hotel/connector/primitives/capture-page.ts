@@ -69,8 +69,8 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         finally { clearTimeout(timer); }
     };
     // Value-free visible facts use a bounded walk, never body textContent.
-    const pageFacts = (mode: 'all' | 'refusal' | 'negative' | 'app' = 'all') => {
-        const seen = new Set<Node>();
+    const pageFacts = (mode: 'all' | 'refusal' | 'negative' | 'app' | 'form' = 'all') => {
+        const seen = new Set<Node>(), formNodes: Element[] = [];
         const touch = (node: Node) => { if (Date.now() >= request.deadline) throw new Error('timeout'); if (!seen.has(node)) { if (seen.size >= 12000) throw new Error('incomplete'); seen.add(node); } };
         let password = false, signin = false, signout = false, fallback = false, refusal = false, challenge = false, app = false;
         const rendered = (root: Element): string | null => {
@@ -105,6 +105,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 if (p.hasAttribute('hidden') || p.hasAttribute('inert') || p.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden') visible = false;
             }
             if (!visible) continue;
+            if (mode === 'form') { formNodes.push(el); continue; }
             let text = '';
             for (const child of el.childNodes) { touch(child); if (child.nodeType === 3) { const value = child.nodeValue ?? ''; if (value.length + text.length > 512) { text = ''; break; } text += value; } }
             text = text.trim();
@@ -123,7 +124,12 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
             refusal ||= el.matches('h1,h2,[role="alert"]') && /^(access denied|forbidden|something went wrong)$/i.test(text);
             challenge ||= el.matches('input[autocomplete="one-time-code"],iframe[title*="captcha" i],iframe[title*="challenge" i]') || el.matches('h1,h2,[role="alert"]') && /^(verify (?:your identity|you are human)|verification required)/i.test(text);
         }
-        return {password, signin, refusal, challenge, app, header: signout && (signin || fallback) ? 'conflict' : signout ? 'sign-out' : signin ? 'sign-in' : fallback ? 'fallback' : 'none'};
+        const negativeForm = mode === 'form' && location.pathname === '/en/hilton-honors/login/' && formNodes.some(password => {
+            if (!password.matches('input[type="password"]')) return false;
+            const form=password.closest('form');
+            return !!form && formNodes.some(el=>form.contains(el)&&el.matches('input[type="text"],input[type="email"]')) && formNodes.some(el=>form.contains(el)&&(el.matches('input[type="submit"]')||el.tagName==='BUTTON'&&/^sign in$/i.test(rendered(el)??'')));
+        });
+        return {password, signin, refusal, challenge, app, negativeForm, header: signout && (signin || fallback) ? 'conflict' : signout ? 'sign-out' : signin ? 'sign-in' : fallback ? 'fallback' : 'none'};
     };
     const metadata = () => {
         const raw = document.cookie;
@@ -148,7 +154,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 const providerRead = <T>(at: string, read: () => T): {ok:true;value:T} | {ok:false} => {
                     try { return {ok:true,value:read()}; } catch { phase=at;return {ok:false}; }
                 };
-                const descriptor = (client: unknown, when: 'before'|'after') => {
+                const descriptor = (client: unknown, when: 'before'|'after', original?: unknown) => {
                     const read=providerRead('descriptor-'+when,()=>Object.getOwnPropertyDescriptor(client,'guestInfoPromise'));
                     if (!read.ok) return read;
                     const d=read.value, data=!!d&&Object.hasOwn(d,'value');
@@ -156,7 +162,9 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                     if (when==='before') fact('sdk.promise-own-data',truth(data));
                     if (!data) return {ok:false as const};
                     const value=d!.value;
-                    const nativeRead=providerRead('descriptor-'+when,()=>value instanceof Promise&&Object.getPrototypeOf(value)===Promise.prototype);
+                    // After awaiting, legacy compares the own-data value only. Never
+                    // inspect a replacement promise/Proxy or invoke its traps.
+                    const nativeRead=when==='after'?{ok:true as const,value:value===original}:providerRead('descriptor-'+when,()=>value instanceof Promise&&Object.getPrototypeOf(value)===Promise.prototype);
                     if (!nativeRead.ok) return nativeRead;
                     fact('sdk.promise-'+when+'-kind',value===undefined?'absent':value===null?'null':nativeRead.value?'native-promise':'other');
                     if (when==='before') fact('sdk.promise-native',truth(nativeRead.value));
@@ -205,7 +213,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                     if(!afterCall.ok)return;
                     fact('sdk.login-after',truth(afterCall.value));
                     if(afterCall.value!==true){if(afterCall.value===false)negative();return;}
-                    const final=descriptor(client,'after');
+                    const final=descriptor(client,'after',current.value);
                     if(!final.ok)return;
                     fact('sdk.promise-same',truth(final.value===current.value));if(final.value!==current.value)return;
                     // Identity is observed only after the second original call.
@@ -233,6 +241,36 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 fact('sdk.registered', truth(own(value, 'isRegistered')));
                 fact('header.after', last.header); fact('page.password-after', truth(last.password));
                 fact('page.refusal', truth(first.refusal || last.refusal)); fact('page.challenge', truth(first.challenge || last.challenge));
+            } else if (request.source === 'hilton.native-metadata') {
+                // account-page.ts native preflight at 27d525f. Inspect only the
+                // three registered cookie names; values never enter the capture.
+                const observe = () => {
+                    const reference=document.title==='Hilton Page Reference Code';fact('reference-page.present',truth(reference));
+                    if(reference)return;
+                    const page=pageFacts('refusal');fact('page.refusal',truth(page.refusal));fact('page.challenge',truth(page.challenge));
+                    if(page.refusal||page.challenge)return;
+                    let raw:unknown;try{raw=document.cookie}catch{fact('metadata.envelope','error');return;}
+                    if(typeof raw!=='string'){fact('metadata.envelope','invalid');return;}
+                    if(raw.length>65536){fact('metadata.envelope','over-limit');return;}
+                    const matches:string[]=[];let authentication=false,wso2=false;
+                    for(const part of raw.split(';')){
+                        const at=part.indexOf('=');if(at<0)continue;const name=part.slice(0,at).trim();
+                        if(name==='webGuestMetadata')matches.push(part.slice(at+1).trim());
+                        if(name==='authentication')authentication=true;if(name==='wso2AuthToken')wso2=true;
+                    }
+                    fact('metadata.authentication-present',truth(authentication));fact('metadata.wso2-present',truth(wso2));
+                    if(!matches.length){fact('metadata.envelope','absent');return;}
+                    if(matches.length!==1){fact('metadata.envelope','invalid');return;}
+                    if(matches[0]!.length>8192){fact('metadata.envelope','over-limit');return;}
+                    let data:unknown;try{data=JSON.parse(decodeURIComponent(matches[0]!))}catch{fact('metadata.envelope','invalid');return;}
+                    if(!data||typeof data!=='object'||Array.isArray(data)){fact('metadata.envelope','invalid');return;}
+                    fact('metadata.envelope','valid');
+                    const token=own(data,'webGuestTokenType'),id=own(data,'guestId'),realm=own(data,'userRealm');
+                    const valid=typeof id==='string'&&/^[1-9][0-9]{0,31}$/.test(id)||typeof id==='number'&&Number.isSafeInteger(id)&&id>0;
+                    fact('metadata.token-kind',['user','app','tempLogin'].includes(token)?token:'other');fact('metadata.corporate',truth(realm==='corp'));fact('metadata.guest-valid',truth(valid));
+                    if(token!=='user'||realm==='corp'||!valid)fact('metadata.negative-form',truth(pageFacts('form').negativeForm));
+                };
+                observe();
             } else if (request.source === 'hilton.configuration') {
                 const env = own(window, '__ENV'), profiles = hiltonProfiles(env), name = own(env, 'APP_NAME');
                 value = copy({APP_NAME: ['dx_auth2_app', 'dx_guests_app', 'dx_shop_search_app', 'dx-res-ui'].includes(name) ? name : undefined, APP_VER: own(env, 'APP_VER')});

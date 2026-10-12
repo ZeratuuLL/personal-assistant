@@ -61,6 +61,7 @@ test('R2 Hilton post-await source mutations preserve original early exits and ne
         promiseMissing:["delete client.guestInfoPromise",'sdk.promise-after-descriptor','absent'],
         promiseAccessor:["Object.defineProperty(client,'guestInfoPromise',{get(){throw Error('PRIVATE')}})",'sdk.promise-after-descriptor','accessor'],
         promiseChanged:[`client.guestInfoPromise=Promise.resolve(${guest})`,'sdk.promise-same','false'],
+        promiseProxy:["client.guestInfoPromise=new Proxy({},{getPrototypeOf(){throw Error('PRIVATE')}})",'sdk.promise-same','false'],
     };
     for(const [name,[mutation,id,expected]]of Object.entries(scenarios)){
         const {result}=await inspect(t,`const client={getIsLoggedIn:()=>true};window.authClient=client;client.guestInfoPromise=Promise.resolve().then(()=>{${mutation};return ${guest}})`);
@@ -111,5 +112,16 @@ test('R2 own-data configuration observations do not scan unrelated page controls
         const f=primitiveFixture({provider,href:provider==='hilton'?'https://www.hilton.com/en/hilton-honors/login/':'https://www.ihg.com/hotels/us/en/reservation',html:''});t.after(f.close);const document=await f.pin();
         f.win.document.createTreeWalker=()=>{throw Error('Unrelated page scan')};
         const result=await f.execute('sdk.read',{document,operation:provider==='hilton'?'hilton.configuration':'ihg.configuration',salt});assert.equal(result.complete,true);
+    }
+});
+
+test('R2 readiness and non-echo probes never inspect foreign or Marriott input values',async t=>{
+    for(const provider of ['hilton','ihg','marriott']as const){
+        const href=provider==='hilton'?'https://www.hilton.com/en/hilton-honors/login/':provider==='ihg'?'https://www.ihg.com/hotels/us/en/reservation':'https://www.marriott.com/search/findHotels.mi';
+        const f=primitiveFixture({provider,href,html:'<input type="text" readonly role="textbox" aria-label="Dates"><input type="text" readonly role="textbox" aria-label="Rooms &amp; Guests">'});t.after(f.close);const document=await f.pin();
+        let reads=0;const descriptor=Object.getOwnPropertyDescriptor(f.win.HTMLInputElement.prototype,'value')!;
+        Object.defineProperty(f.win.HTMLInputElement.prototype,'value',{...descriptor,get(){reads++;throw Error('PRIVATE')}});
+        for(const facts of [['document.ready'],['document.same','page.refusal','page.challenge','page.password-visible']]as const)assert.equal((await f.execute('document.probe',{document,facts:[...facts]})).complete,true);
+        assert.equal(reads,0);
     }
 });

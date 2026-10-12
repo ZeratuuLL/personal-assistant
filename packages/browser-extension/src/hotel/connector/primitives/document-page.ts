@@ -149,12 +149,80 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const nativeChecked = (el: Element) => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')!.get!.call(el) as boolean;
         const enabled = (el: Element) => !(el as HTMLInputElement).disabled && el.getAttribute('aria-disabled') !== 'true' && !ancestors(el).some(n => n.tagName === 'FIELDSET' && n.hasAttribute('disabled'));
         const all = (selector: string) => elements.filter(n => n.matches(selector) && visible(n));
+        // Ruling 2: closed diagnostic facts for the existing Hilton form reader.
+        // This private classifier grants no generic extraction/fill/submit right.
+        const hiltonLoginFacts = () => {
+            const result=(shape:string,submit='none',settled=true)=>({shape,submit,settled});
+            if(location.origin!=='https://www.hilton.com')return result('none');
+            if(document.readyState!=='complete')return result('none','none',false);
+            const diagnosticText=(root:Element):string|null=>{
+                let value='';
+                const visit=(node:Node,depth:number):boolean=>{
+                    touch(node);if(depth>64)throw 'incomplete';
+                    if(node.nodeType===3){value+=node.nodeValue??'';return value.length<=512;}
+                    if(node.nodeType!==1)return true;
+                    const el=node as Element;if(!visible(el)||el.matches('script,style,input,textarea,select,iframe,svg'))return false;
+                    return [...el.childNodes].every(n=>visit(n,depth+1));
+                };
+                return visit(root,0)?norm(value):null;
+            };
+            if(elements.some(el=>visible(el)&&el.matches('h1,h2,[role="alert"]')&&/^(Access Denied|SOMETHING WENT WRONG)$/i.test(diagnosticText(el)??'')))return result('denied');
+            if(elements.some(el=>visible(el)&&(el.tagName==='INPUT'&&(/one-time-code/i.test(el.getAttribute('autocomplete')??'')||/(otp|verification|security)[-_ ]?code/i.test((el.getAttribute('name')??'')+' '+el.id))||/(captcha|challenge|recaptcha|hcaptcha)/i.test((el.getAttribute('src')??'')+' '+el.id+' '+el.getAttribute('class')))))return result('challenge');
+            if(location.origin!=='https://www.hilton.com'||location.pathname!=='/en/hilton-honors/login/'||!elements.some(el=>el.matches('script#__NEXT_DATA__,script[src*="/_next/static/"]')))return result('none');
+            const userSelector='input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]';
+            const forms=elements.filter(form=>form.tagName==='FORM'&&visible(form)&&elements.some(el=>form.contains(el)&&(el.matches(userSelector)&&visible(el)||el.matches('input[type="password"]'))));
+            if(!forms.length)return result('none');if(forms.length!==1)return result('ambiguous','multiple');
+            const form=forms[0]!, inside=elements.filter(el=>form.contains(el)),controls=inside.filter(el=>el.matches('button[type="submit"],input[type="submit"]')&&visible(el));
+            const names=Object.getOwnPropertyNames(form);if(names.length>1024)throw 'incomplete';
+            const react=names.some(key=>{
+                if(!key.startsWith('__reactProps$'))return false;
+                const d=Object.getOwnPropertyDescriptor(form,key);if(!d||!Object.hasOwn(d,'value')||!d.value||typeof d.value!=='object')return false;
+                const submit=Object.getOwnPropertyDescriptor(d.value,'onSubmit');return !!submit&&Object.hasOwn(submit,'value')&&typeof submit.value==='function';
+            });
+            const sameOrigin=(raw:string|null)=>{try{const u=new URL(raw||location.href,document.baseURI);return u.origin==='https://www.hilton.com'&&!u.username&&!u.password}catch{return false}};
+            const ownTarget=(raw:string|null)=>!raw||raw==='_self';
+            let submit='none';
+            if(controls.length>1)submit='multiple';
+            else if(controls.length===1){
+                const control=controls[0]!;
+                // Only the exact native submit control can be classified; its
+                // label is never returned and grants no action authority.
+                const raw=control.tagName==='INPUT'?nativeValue(control):diagnosticText(control);
+                const label=raw!==null&&raw.length<=512?norm(raw):'';
+                submit=!enabled(control)?'disabled':/^sign in$/i.test(label)?'sign-in':/^continue$/i.test(label)?'continue':/^next$/i.test(label)?'next':'other';
+                if(!sameOrigin(control.getAttribute('formaction')||form.getAttribute('action'))||!ownTarget(control.getAttribute('formtarget')))return result('ambiguous',submit);
+            }
+            if(!sameOrigin(form.getAttribute('action'))||!ownTarget(form.getAttribute('target'))||!form.getAttribute('target')&&elements.some(el=>el.matches('base[target]')&&!ownTarget(el.getAttribute('target'))))return result('ambiguous',submit);
+            if(!['sign-in','continue','next'].includes(submit))return result('ambiguous',submit);
+            const users=inside.filter(el=>el.matches(userSelector)&&visible(el)),enabledUsers=users.filter(el=>enabled(el)&&!el.hasAttribute('readonly'));
+            const texts=inside.filter(el=>el.matches('input[type="text"],input[type="email"]')&&visible(el)),passwords=inside.filter(el=>el.matches('input[type="password"]'));
+            const visiblePasswords=passwords.filter(visible),enabledPasswords=visiblePasswords.filter(el=>enabled(el)&&!el.hasAttribute('readonly'));
+            if(users.length!==texts.length||users.length>1||enabledUsers.length>1||visiblePasswords.length>1||enabledPasswords.length>1)return result('ambiguous',submit);
+            const allowed=new Set([...users,...visiblePasswords,...controls]);
+            if(inside.some(el=>el.matches('input,select,textarea')&&visible(el)&&el.hasAttribute('required')&&!allowed.has(el)&&!el.matches('input[type="checkbox"]')))return result('ambiguous',submit);
+            if(enabledUsers.length===1&&!passwords.length)return result('identifier-only',submit,react);
+            if(enabledUsers.length===1&&passwords.length===1&&enabledPasswords.length===1)return result('combined',submit,react);
+            if(!enabledUsers.length&&users.length<=1&&passwords.length===1&&enabledPasswords.length===1)return result('password-only',submit,react);
+            return result('ambiguous',submit);
+        };
+        if (request.operation === 'document.probe') {
+            const values: Record<string, () => unknown> = {'document.ready': () => document.readyState, 'document.same': () => 'true',
+                'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
+                'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
+                'page.challenge': () => all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
+                'app-shell.present': () => elements.some(n => n.matches('script#__NEXT_DATA__,script[src*="/_next/static/"]')) ? 'true' : 'false',
+                'reference-page.present': () => document.title === 'Hilton Page Reference Code' ? 'true' : 'false',
+                'native-config.kind': () => 'unsupported'};
+            let login:ReturnType<typeof hiltonLoginFacts>|undefined;
+            for(const [id,field]of [['login.shape','shape'],['login.submit','submit'],['login.settled','settled']]as const)values[id]=()=>{login??=hiltonLoginFacts();return field==='settled'?String(login.settled):login[field];};
+            return {ok: true, result: {document: request.document, facts: p.facts.map((id: string) => ({id, value: values[id]!()})), visitedNodes: visited, complete: true, limit: null}, handles: []};
+        }
         const unique = (nodes: Element[], el?: Element) => nodes.length === 1 && (!el || nodes[0] === el);
         const publicInput = (el: Element) => el.tagName === 'INPUT' && (el.getAttribute('type') ?? 'text').toLowerCase() === 'text' && safe(el);
         const destinations = all('input').filter(n => publicInput(n) && (n.getAttribute('name') === 'input-text-Destination' || /^(?:Destination|Destination:|Where to\?)$/i.test(label(n) ?? '') && /destination/i.test(metadata(n))) && enabled(n) && !n.hasAttribute('readonly'));
         const destination = destinations.length === 1 ? destinations[0]! : null;
         const controlId = (el: Element): 'marriott.destination' | 'marriott.dates' | 'marriott.guests' | null => {
-            if (!safe(el)) return null;
+            if (request.origin !== 'https://www.marriott.com' || !safe(el)) return null;
             if (el === destination) return 'marriott.destination';
             // Classify the exact control shape before any native value read.
             // A generic public-looking input is not an echo source.
@@ -320,20 +388,6 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 'bounded-common-ancestor-of-points-and-guests': unique(points) && ancestors(el).slice(0, 16).some(n => contains(n, points[0]!) && guests.some(g => contains(n, g)) && !rateButtons.some(b => contains(n, b)) && !hotelHeadings.some(h => contains(n, h)) && noSensitive(n)),
             };
         };
-        if (request.operation === 'document.probe') {
-            const values: Record<string, () => unknown> = {'document.ready': () => document.readyState, 'document.same': () => 'true',
-                'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
-                'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
-                'page.challenge': () => all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
-                'app-shell.present': () => elements.some(n => n.matches('script#__NEXT_DATA__,script[src*="/_next/static/"]')) ? 'true' : 'false',
-                'reference-page.present': () => document.title === 'Hilton Page Reference Code' ? 'true' : 'false',
-                'native-config.kind': () => 'unsupported', 'login.submit': () => 'disabled',
-                'login.shape': () => {
-                    const passwords = all('input[type="password"]'), identifiers = all('input[type="email"],input[autocomplete="username"]');
-                    return passwords.length === 1 && identifiers.length === 1 && associatedForm(passwords[0]!) === associatedForm(identifiers[0]!) && !!associatedForm(passwords[0]!) ? 'combined' : passwords.length === 1 && identifiers.length === 0 ? 'password-only' : identifiers.length === 1 && passwords.length === 0 ? 'identifier-only' : 'ambiguous';
-                }};
-            return {ok: true, result: {document: request.document, facts: p.facts.map((id: string) => ({id, value: values[id]!()})), visitedNodes: visited, complete: true, limit: null}, handles: []};
-        }
         if (request.operation === 'destination.observe') {
             const own = state.ownDestination;
             if (!own?.clicked || !own.selected || !destination || !safe(destination) || !formSafe(destination)) return fail('guard-failed');
