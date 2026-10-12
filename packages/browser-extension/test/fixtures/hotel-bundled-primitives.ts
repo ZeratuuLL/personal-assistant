@@ -12,12 +12,12 @@ import path from 'node:path';
 import {createHash, randomBytes, webcrypto} from 'node:crypto';
 import {buildSync, type BuildOptions} from 'esbuild';
 import {packageDirectory, primitivesDirectory} from '../../generate-hotel-primitives.mjs';
-import {bundleHotelScript, hotelBuildOptions, loadHotelScript, packagedInjections} from '../../hotel-build.mjs';
+import {bundleHotelScript, hotelBuildOptions, loadHotelScript, packagedInjections, repositoryRoot} from '../../hotel-build.mjs';
 import type {PrimitiveInjections} from '../../src/hotel/connector/primitives/executor.js';
 import type {Provider} from '../../src/hotel/connector/policy-schema.js';
 
 /** Independent copy of the production options (a test asserts hotel-build.mjs still matches). */
-export const productionBuildOptions: BuildOptions = {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent'};
+export const productionBuildOptions: BuildOptions = {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent', absWorkingDir: repositoryRoot};
 export type InjectedKind = 'document' | 'capture' | 'network' | 'inline';
 export type InlineProbe = 'pin' | 'href' | 'same';
 export interface BundledInjection {kind: InjectedKind; probe?: InlineProbe; provider: Provider; world: 'MAIN' | 'ISOLATED'; path: string; func: (...args: any[]) => any; text: string; digest: string; bytes: number}
@@ -41,7 +41,7 @@ export function bundleExecutor(options: BuildOptions = {}, prefix = ''): Bundle 
     const entry = {contents, loader: 'js' as const, resolveDir: primitivesDirectory, sourcefile: 'artifact-harness.js'};
     if (!Object.keys(options).length) return bundleHotelScript(entry);
     const result = buildSync({...hotelBuildOptions, ...options, write: false, metafile: true, stdin: entry});
-    return {text: result.outputFiles[0]!.text, inputs: Object.keys(result.metafile!.inputs)};
+    return {text: result.outputFiles[0]!.text, inputs: Object.keys(result.metafile!.inputs).map(file => file === '<stdin>' ? file : path.resolve(repositoryRoot, file))};
 }
 
 /** The packaged injections script, built from the generated module alone exactly
@@ -52,7 +52,7 @@ export function bundleInjections({contents, options = {}}: {contents?: string; o
     const entry = contents === undefined ? source : {contents, resolveDir: path.dirname(source), sourcefile: path.basename(source)};
     if (!Object.keys(options).length) return bundleHotelScript(entry);
     const result = buildSync({...hotelBuildOptions, ...options, write: false, metafile: true, ...(typeof entry === 'string' ? {entryPoints: [entry]} : {stdin: {loader: 'js', ...entry}})});
-    return {text: result.outputFiles[0]!.text, inputs: Object.keys(result.metafile!.inputs)};
+    return {text: result.outputFiles[0]!.text, inputs: Object.keys(result.metafile!.inputs).map(file => file === '<stdin>' ? file : path.resolve(repositoryRoot, file))};
 }
 
 /** A fresh worker realm with the packaged injections script loaded as importScripts does (`null`: not loaded). */

@@ -24,7 +24,7 @@
 // root precheck/pretest/prebuild hooks, the package pretest hook and
 // build-hotel.mjs. `--check` fails when the files on disk are stale.
 import {buildSync, version as esbuildVersion} from 'esbuild';
-import {bundleHotelScript, loadHotelScript, packagedInjections, hotelBuildOptions} from './hotel-build.mjs';
+import {bundleHotelScript, loadHotelScript, packagedInjections, hotelBuildOptions, repositoryRoot} from './hotel-build.mjs';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -94,7 +94,7 @@ const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 function bundleText(build) {
     const result = buildSync({...serializeOptions, metafile: true, ...build});
-    return {text: result.outputFiles[0].text, inputs: Object.keys(result.metafile.inputs)};
+    return {text: result.outputFiles[0].text, inputs: Object.keys(result.metafile.inputs).map(file => file === '<stdin>' ? file : path.resolve(repositoryRoot, file))};
 }
 function evaluate(text, names) {
     const context = vm.createContext({});

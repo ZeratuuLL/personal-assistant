@@ -160,6 +160,7 @@ test('packaged injections script: flat name, under 2 MiB, built alone from the g
     assert.ok(built.text.length > 65536, 'exceeds the legacy 65,536-character asset cap: legacy ordinary setup refuses the 1.0 inventory (Ruling 7 item 5)');
     const inputs = built.inputs.map(file => path.relative(packageDirectory, path.resolve(file)).split(path.sep).join('/'));
     assert.deepEqual(inputs, [packagedInjections.source], 'built from the generated module alone');
+    assert.ok(built.text.includes(`// packages/browser-extension/${packagedInjections.source}\n`), 'esbuild path comments are repository-relative, independent of the caller cwd');
     assert.doesNotMatch(built.text, /\b__name\b/);
     for (const entry of Object.values(verified.entries)) assert.ok(built.text.includes(entry.text), 'each reference text appears verbatim');
     // Loaded as importScripts does: one frozen, non-writable, non-configurable, non-enumerable global.
@@ -298,7 +299,7 @@ test('prohibited build options and compiler helpers fail identity; production bu
     assert.match(script, /fs\.writeFileSync\(path\.join\(output,name\),bundleHotelScript\(path\.join\(directory,source\)\)\.text\)/);
     assert.doesNotMatch(script, /minify|keepNames|mangle|drop|esbuild/);
     assert.doesNotMatch(helper.replace(/^\s*(?:\/\/|\/\*\*|\*).*$/gm, ''), /minify|keepNames|mangle|drop/);
-    assert.deepEqual(productionBuildOptions, {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent'});
+    assert.deepEqual(productionBuildOptions, {bundle: true, platform: 'browser', format: 'iife', target: 'chrome120', logLevel: 'silent', absWorkingDir: path.resolve(packageDirectory, '../..')});
     assert.deepEqual({...hotelBuildOptions}, productionBuildOptions); assert.ok(Object.isFrozen(hotelBuildOptions));
 });
 
