@@ -47,7 +47,7 @@ const lineLimit = 8192, outputLimit = 24576;
  * only afterward, then verify the real 1.0 hello before ordinary admission.
  */
 export async function pairWithSignedWorker(exchange: IngressExchange, options: PairingWorkerOptions): Promise<PairingAcceptance> {
-    if (!options || !path.isAbsolute(options.executable ?? '') || typeof options.verifyExecutable !== 'function' ||
+    if (!options || typeof options.executable !== 'string' || !path.isAbsolute(options.executable) || typeof options.verifyExecutable !== 'function' ||
         !s.timestamp.check(options.deadline) || !['first-install', 'upgrade'].includes(options.installation) ||
         (options.replacePin !== undefined && typeof options.replacePin !== 'boolean') ||
         (options.installation === 'upgrade' ? !s.installationId.check(options.expectedInstallationId) : options.expectedInstallationId !== undefined)) {

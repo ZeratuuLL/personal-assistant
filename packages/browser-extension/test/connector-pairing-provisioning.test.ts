@@ -41,7 +41,7 @@ for (const boundary of ['marker:release-written', 'pairing:installation-capabili
         assert.equal(fs.existsSync(path.join(f.root, 'hotels-connector-v1.json')), false);
         // A fresh exchange has a distinct capability; the old one is never replayed.
         const next = await listener(t, resumed);
-        assert.notEqual(JSON.parse(next.files[installationCapabilityFile]!).capability, JSON.parse(ingress.files[installationCapabilityFile]!).capability);
+        assert.ok(JSON.parse(next.files[installationCapabilityFile]!).capability !== JSON.parse(ingress.files[installationCapabilityFile]!).capability, 'fresh capability must differ');
         await resumed.provisionPairing(next.files); await resumed.cleanupPairing(); assertRemoved(f.extension, resumed);
     });
 }
