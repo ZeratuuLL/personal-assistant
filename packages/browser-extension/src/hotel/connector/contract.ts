@@ -325,6 +325,9 @@ export type Reply<M extends Method = Method> = {[K in M]: {protocol: 1; requestI
 export interface TabCreationIntent {intentId: string; owner: OperationOwner; provider: 'hilton' | 'ihg' | 'marriott'; route: RouteClass; stage: 'intent-recorded' | 'staging-created' | 'ledger-recorded' | 'navigated'; tab: Handle | null}
 export interface RetainedResourceBinding {
     resource: Handle & {kind: 'retained-resource'};
+    /** Ruling 6: the exact stored `hotelInstallationIdV1` (64 lowercase hex,
+     * `s.installationId`), identical to discovery's and the ledger's value. It is
+     * neither a connector namespace nor a key ID; never emitted in results or logs. */
     installationId: string;
     epoch: string;
     provider: 'ihg';

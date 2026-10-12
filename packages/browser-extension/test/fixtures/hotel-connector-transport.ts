@@ -11,7 +11,19 @@ import {ConnectorSessions, type Peer, type PrimitiveExecutor, sessionCapabilitie
 import {ConnectorTransport} from '../../src/hotel/connector/transport/worker.js';
 import {randomHex, type Discovery, type ClientHello} from '../../src/hotel/connector/transport/wire.js';
 import {connectorSidecarName, signConnectorDiscovery} from '../../../hotel-harness/src/connector/client-discovery.js';
+import {installationStorageKey} from '../../src/hotel/installation.js';
 export const fixtureToken = 'a'.repeat(64);
+/** Synthetic chrome.storage.local holding only `hotelInstallationIdV1` (0.3 format:
+ * 64 lowercase hex). Absent keys are omitted like Chrome; `fail` simulates unreadable storage. */
+export function installationStore(value: unknown = randomHex(32)) {
+    const store = {values: {[installationStorageKey]: value} as Record<string, unknown>, reads: 0, fail: false,
+        async get(key: string): Promise<Record<string, unknown>> {
+            store.reads++;
+            if (store.fail) throw Error('storage unavailable');
+            return Object.hasOwn(store.values, key) ? structuredClone({[key]: store.values[key]}) : {};
+        }};
+    return store;
+}
 export function memoryStore(): LeaseStore & {value: LeaseJournal | undefined} {
     return {value: undefined, async read() {return structuredClone(this.value);}, async write(value) {this.value = structuredClone(value);}};
 }
@@ -45,7 +57,8 @@ export async function fixture(executor: PrimitiveExecutor = emptyExecutor) {
     const allPorts = await ports();
     const connection: Connection = {version: 2, port: allPorts[8]!, token: fixtureToken, publicKey, extensionId: extensionId(publicKey), extensionDirectory: 'extension'};
     const store = memoryStore(), scheduler = await ConnectorScheduler.create(store, 0), sessions = new ConnectorSessions(scheduler, executor);
-    const discovery: Discovery = {version: 1, generation: randomHex(), installationId: randomHex(), extensionId: connection.extensionId, legacyPort: connection.port,
+    const installation = installationStore();
+    const discovery: Discovery = {version: 1, generation: randomHex(), installationId: installation.values[installationStorageKey] as string, extensionId: connection.extensionId, legacyPort: connection.port,
         ordinaryPorts: allPorts.slice(0, 8), credentialPort: connection.port,
         connector: {release: '1.0.0', build: 'b'.repeat(64), protocol: connectorProtocol, capabilities: sessions.capabilities, registryVersion: 1}};
     const original = JSON.stringify(connection) + '\n';
@@ -60,8 +73,8 @@ export async function fixture(executor: PrimitiveExecutor = emptyExecutor) {
         ws.on('message', data => frames.push(data.toString()));
         return ws as unknown as globalThis.WebSocket;
     };
-    const transport = new ConnectorTransport({enabled: true, discovery, token: connection.token}, sessions, factory);
-    return {root, original, connection, discovery, store, scheduler, sessions, transport, factory, frames, sockets,
+    const transport = new ConnectorTransport({enabled: true, discovery, token: connection.token}, sessions, installation, factory);
+    return {root, original, connection, discovery, installation, store, scheduler, sessions, transport, factory, frames, sockets,
         async close() {transport.stop(); for (const socket of sockets) {if(socket.readyState === WebSocket.OPEN) socket.terminate();} fs.rmSync(root, {recursive: true, force: true});}};
 }
 export function deferred<T>() {let resolve!: (v: T) => void; let reject!: (e: unknown) => void; const promise = new Promise<T>((a, b) => {resolve = a; reject = b;}); return {promise, resolve, reject};}
