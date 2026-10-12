@@ -212,6 +212,9 @@ const ambiguousInstallLockMessage='The install lock has no trustworthy owner. An
 class AmbiguousInstallLockError extends BridgeError{
   constructor(){super('BRIDGE_STATE_INVALID');this.message=ambiguousInstallLockMessage;}
 }
+/** Allows the deliberate installer to preserve the actionable stale-lock result even
+ * when the ambiguous state is a moved-aside legacy lock rather than the canonical path. */
+export function isAmbiguousInstallLockError(error:unknown):boolean{return error instanceof AmbiguousInstallLockError;}
 function readLockOwner(dir:string):{kind:'pid';value:string}|{kind:'ambiguous'}{
   directory(dir);
   const file=path.join(dir,'owner');
@@ -266,7 +269,7 @@ async function withOsInstallLock<T>(root:string,work:()=>Promise<T>):Promise<T>{
   });
   try{
     await new Promise<void>((resolve,reject)=>{
-      const timer=setTimeout(()=>done(new BridgeError('BRIDGE_STATE_INVALID')),15000);
+      const timer=setTimeout(()=>done(new BridgeError('PROFILE_BUSY')),15000);
       let output='';
       function done(error?:BridgeError){clearTimeout(timer);child.stdout.off('data',read);error?reject(error):resolve();}
       function read(chunk:Buffer){
@@ -286,12 +289,29 @@ async function withOsInstallLock<T>(root:string,work:()=>Promise<T>):Promise<T>{
     await finished;clearTimeout(timer);
   }
 }
-function removeLockTemps(root:string):void{
-  // Under the OS lock no other new-style acquirer exists, so every own temp is a crash leftover.
+function inspectLockTemps(root:string):Array<{dir:string;owner:string}>{
+  // A temp can be either our interrupted publication or a canonical legacy lock moved
+  // aside during a collision. Classify every temp before any cleanup mutation so a live
+  // or ambiguous old writer makes the entire acquisition read-only.
+  const removable:Array<{dir:string;owner:string}>=[];
   for(const name of fs.readdirSync(root))if(installLockTemp.test(name)){
-    const dir=path.join(root,name),stat=fs.lstatSync(dir);
-    if(stat.isDirectory()&&!stat.isSymbolicLink())fs.rmSync(dir,{recursive:true});
+    const dir=path.join(root,name);
+    try{
+      const stat=fs.lstatSync(dir),entries=fs.readdirSync(dir);
+      if(!stat.isDirectory()||stat.isSymbolicLink()||entries.length!==1||entries[0]!=='owner')throw new AmbiguousInstallLockError();
+      const owner=readLockOwner(dir);
+      if(owner.kind!=='pid'||ownerAlive(owner.value))throw new AmbiguousInstallLockError();
+      removable.push({dir,owner:owner.value});
+    }catch(error){if(error instanceof AmbiguousInstallLockError)throw error;throw new AmbiguousInstallLockError();}
   }
+  return removable;
+}
+function removeLockTemps(temps:ReadonlyArray<{dir:string;owner:string}>):void{
+  for(const temp of temps)try{
+    const entries=fs.readdirSync(temp.dir),confirmed=readLockOwner(temp.dir);
+    if(entries.length!==1||entries[0]!=='owner'||confirmed.kind!=='pid'||confirmed.value!==temp.owner||ownerAlive(confirmed.value))throw new AmbiguousInstallLockError();
+    fs.rmSync(temp.dir,{recursive:true});
+  }catch(error){if(error instanceof AmbiguousInstallLockError)throw error;throw new AmbiguousInstallLockError();}
 }
 /** Move the canonical lock aside, delete it only if its owner is still `pid`, else restore it. */
 function removeOwnedLock(root:string,pid:string):boolean{
@@ -318,10 +338,10 @@ function publishLock(root:string):boolean{
 // In-process callers queue per root (the former synchronous lock never overlapped within a
 // process); other processes are refused by the non-blocking OS lock as before.
 const installLockQueues=new Map<string,Promise<unknown>>();
-export async function withInstallLock<T>(root:string,operation:()=>T,preflight?:()=>void):Promise<T>{
+export async function withInstallLock<T>(root:string,operation:()=>T,preflight?:()=>void|(()=>void)):Promise<T>{
   return queueInstallLock(root,operation,preflight);
 }
-async function queueInstallLock<T>(root:string,operation:()=>T,preflight?:()=>void):Promise<T>{
+async function queueInstallLock<T>(root:string,operation:()=>T,preflight?:()=>void|(()=>void)):Promise<T>{
   const key=path.resolve(root),previous=installLockQueues.get(key)??Promise.resolve();
   const current=previous.catch(()=>{}).then(()=>lockedOperation(root,operation,preflight));
   const settled=current.catch(()=>{});
@@ -329,15 +349,23 @@ async function queueInstallLock<T>(root:string,operation:()=>T,preflight?:()=>vo
   void settled.then(()=>{if(installLockQueues.get(key)===settled)installLockQueues.delete(key);});
   return current;
 }
-async function lockedOperation<T>(root:string,operation:()=>T,preflight?:()=>void):Promise<T>{
+async function lockedOperation<T>(root:string,operation:()=>T,preflight?:()=>void|(()=>void)):Promise<T>{
   return withOsInstallLock(root,async()=>{
     const mine=String(process.pid);
+    // The caller owns preflight validation and its public error vocabulary. Run it under
+    // the OS lock, but do not translate its deliberately actionable refusal.
+    const prepare=preflight?.();
+    let initial:InstallLockState;
+    let lockTemps:ReturnType<typeof inspectLockTemps>;
     try{
-      preflight?.();
-      const initial=inspectInstallLock(root);
+      initial=inspectInstallLock(root);
       if(initial.kind==='held')throw new BridgeError('PROFILE_BUSY');
       if(initial.kind==='ambiguous')throw new AmbiguousInstallLockError();
-      removeLockTemps(root);
+      lockTemps=inspectLockTemps(root);
+    }catch(error){if(error instanceof BridgeError)throw error;throw new BridgeError('BRIDGE_STATE_INVALID');}
+    prepare?.();
+    try{
+      removeLockTemps(lockTemps);
       if(initial.kind==='dead'&&!removeOwnedLock(root,initial.pid)){
         const changed=inspectInstallLock(root);
         if(changed.kind==='ambiguous')throw new AmbiguousInstallLockError();

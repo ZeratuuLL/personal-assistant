@@ -305,6 +305,20 @@ test('install lock: a process that exits after writing its owner but before publ
   assert.deepEqual(lockTemps(f.stateRoot),[]);assert.equal(fs.existsSync(f.lock),false);
  }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });
+test('install lock: ambiguous or live moved-aside locks are never recursively deleted',async()=>{
+ const f=await stateRootFixture();try{
+  const temp=path.join(f.stateRoot,'.extension-install-lock.0123456789abcdef');
+  for(const owner of ['',String(process.pid)]){
+   fs.mkdirSync(temp,{mode:0o700});fs.writeFileSync(path.join(temp,'owner'),owner,{mode:0o600});
+   const inode=fs.statSync(temp).ino;
+   await assert.rejects(withInstallLock(f.stateRoot,()=>assert.fail('moved lock must not be entered')),error=>(error as {code?:string;message?:string}).code==='BRIDGE_STATE_INVALID'&&
+    /confirm that no 0\.3 command is running.*remove \.extension-install-lock manually/i.test(String((error as Error).message)));
+   assert.equal(fs.statSync(temp).ino,inode);assert.equal(fs.readFileSync(path.join(temp,'owner'),'utf8'),owner);
+   assert.equal(fs.existsSync(f.lock),false,'refusal creates no canonical lock');
+   fs.rmSync(temp,{recursive:true});
+  }
+ }finally{fs.rmSync(f.root,{recursive:true,force:true});}
+});
 test('install lock: a real SIGKILL while holding the locks releases the OS lock; the dead numeric owner is then reclaimed',async()=>{
  const f=await stateRootFixture();try{
   const result=child(`const m=await import(${JSON.stringify(installModule)});

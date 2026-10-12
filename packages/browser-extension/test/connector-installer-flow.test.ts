@@ -28,6 +28,13 @@ const testOptions = {timeout: 600000};
 const configName = 'connector-config.js';
 const swapName = /^\.extension-(?:staging|backup)-/;
 const modeOf = (file: string) => fs.lstatSync(file).mode & 0o777;
+const installerModule = fileURLToPath(new URL('../src/hotel/connector/release/installer.ts', import.meta.url));
+const installModule = fileURLToPath(new URL('../src/install.ts', import.meta.url));
+function chmodSpecial(file: string, mode: number): void {
+    if (process.getuid && process.getgid) fs.chownSync(file, process.getuid(), process.getgid());
+    fs.chmodSync(file, mode);
+    assert.equal(fs.lstatSync(file).mode & (mode & 0o7000), mode & 0o7000, 'special-bit test precondition');
+}
 
 function artifact(release = '1.0.0', marker = release): ReleaseArtifact {
     const files = new Map<string, string>();
@@ -289,7 +296,7 @@ async function interruptionMatrix(t: test.TestContext, label: string, mode: Inst
             publish = publication(release, await selectOrdinaryPorts(readDeviceConnection(f.bridge).port));
             await drive(installer, release, publish);
             assert.fail('expected a crash at ' + where);
-        } catch (error) { assert.match(String((error as Error).message), /synthetic crash|state-invalid/, where); }
+        } catch (error) { assert.match(String((error as Error).message), /^synthetic crash at /, where); }
         // Interruption invariants.
         assert.equal(state.state.depth, 0, where);
         const rootPresent = !!fs.lstatSync(f.bridge, {throwIfNoEntry: false});
@@ -361,7 +368,7 @@ test('recovery at every interruption boundary: explicit first-install', testOpti
     assert.ok(names.includes('first-install:connection-published') && names.indexOf('marker:prepared') > names.indexOf('first-install:connection-published'));
 });
 
-test('real crash leftovers are recovered, but a non-ASCII extension entry is refused until manually removed', testOptions, async t => {
+test('crash leftovers are recovered, but a foreign extension entry is actionable and untouched', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
     let calls = 0;
     await assert.rejects((async () => {
@@ -370,15 +377,54 @@ test('real crash leftovers are recovered, but a non-ASCII extension entry is ref
     })(), {code: 'state-invalid'});
     const lock = path.join(f.bridge, '.extension-install-lock'); fs.mkdirSync(lock, {mode: 0o700}); fs.writeFileSync(path.join(lock, 'owner'), '2147483647', {mode: 0o600});
     for (const name of ['.' + transitionMarkerName + '.0123456789abcdef', '.' + connectorSidecarName + '.0123456789abcdef']) fs.writeFileSync(path.join(f.bridge, name), '{', {mode: 0o600});
-    const invalid = path.join(f.extension, 'ｗorker.js');
+    const extensionTemp = path.join(f.extension, '.manifest.json.install-0123456789abcdef');
+    fs.writeFileSync(extensionTemp, 'partial', {mode: 0o600});
+    const invalid = path.join(f.extension, '.DS_Store');
     fs.writeFileSync(invalid, 'partial', {mode: 0o600});
     const publish = publication(release, await selectOrdinaryPorts(connection.port));
     const refused = snapshot(f.root);
-    await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), {code: 'state-invalid'});
-    assert.deepEqual(snapshot(f.root), refused, 'unsupported extension entry is refused before lock or cleanup mutation');
+    await assert.rejects(ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), error =>
+        (error as {code?: string}).code === 'extension-foreign-entry' && String((error as Error).message).includes('.DS_Store'));
+    assert.deepEqual(snapshot(f.root), refused, 'foreign entry is refused before lock or temp cleanup mutation');
     fs.rmSync(invalid); // Operator removes the unsupported foreign entry.
     await drive(await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release), release, publish);
+    assert.equal(fs.existsSync(extensionTemp), false, 'validated atomic-write temp is recovered on 0.3 upgrade');
     await assertFinal(f, connection, release, publish);
+});
+
+test('real SIGKILL between atomic temp open and rename permits transition resume and fresh 0.3 upgrade', testOptions, async t => {
+    const crashRename = `import fs from 'node:fs';import path from 'node:path';
+      const rename=fs.renameSync.bind(fs);fs.renameSync=(from,to)=>{
+        if(path.dirname(String(from))===path.join(process.argv[1],'extension')&&/^\\.[a-z0-9][a-z0-9._-]{0,63}\\.install-[a-f0-9]{16}$/.test(path.basename(String(from))))process.kill(process.pid,'SIGKILL');
+        return rename(from,to);};`;
+    // Resume an already-prepared 1.0 transition after the writing process is killed.
+    {
+        const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
+        await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        const killed = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+            `${crashRename}const m=await import(${JSON.stringify(installerModule)});const files=new Map(JSON.parse(process.argv[2]));
+             const lock=async work=>work();const i=await m.ConnectorInstaller.begin({root:process.argv[1],mode:'upgrade',profileLock:lock},{release:'${release.release}',build:'${release.build}'});
+             await i.writeRelease({release:'${release.release}',build:'${release.build}',files});`,
+            f.bridge, JSON.stringify([...release.files])], {encoding: 'utf8', timeout: 60000});
+        assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+        const leftovers = fs.readdirSync(f.extension).filter(name => /^\..+\.install-[a-f0-9]{16}$/.test(name));
+        assert.equal(leftovers.length, 1); assert.ok(fs.lstatSync(path.join(f.extension, leftovers[0]!)).isFile());
+        const resumed = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        const publish = publication(release, await selectOrdinaryPorts(connection.port));
+        await drive(resumed, release, publish); await assertFinal(f, connection, release, publish);
+    }
+    // A killed 0.3 writer leaves the same temp shape; a fresh deliberate upgrade cleans it.
+    {
+        const f = tree(t, await legacyTemplate()), release = artifact(), connection = readDeviceConnection(f.bridge);
+        const killed = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+            `${crashRename}const m=await import(${JSON.stringify(installModule)});await m.install(process.argv[1],undefined,undefined,process.argv[2]);`,
+            f.bridge, f.bundle], {encoding: 'utf8', timeout: 60000});
+        assert.equal(killed.signal, 'SIGKILL', killed.stderr);
+        assert.equal(fs.readdirSync(f.extension).filter(name => /^\..+\.install-[a-f0-9]{16}$/.test(name)).length, 1);
+        const fresh = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
+        const publish = publication(release, await selectOrdinaryPorts(connection.port));
+        await drive(fresh, release, publish); await assertFinal(f, connection, release, publish);
+    }
 });
 
 test('mutations hold the real profile lock and the install lock; both are free between steps; a concurrent 0.3 install is refused mid-step', testOptions, async t => {
@@ -564,6 +610,22 @@ test('finding 3: a root created concurrently after the absence check is refused,
         await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock), release), {code: 'state-invalid'});
         assert.equal(fs.statSync(f.bridge).ino, inode); assert.deepEqual(fs.readdirSync(f.bridge), []);
     }
+    // A shared 0.3 install wins after root creation but before the OS lock. It remains a
+    // valid installation and no 1.0 marker is created alongside it.
+    {
+        const f = tree(t), bundle = writeBundle(path.join(f.root, 'concurrent-bundle'), '0.3.16');
+        let installed: Snapshot | undefined;
+        await assert.rejects(ConnectorInstaller.begin(options(f, 'first-install', recordingLock().lock, name => {
+            if (name !== 'first-install:root-created') return;
+            const raced = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e',
+                `const m=await import(${JSON.stringify(installModule)});await m.install(process.argv[1],undefined,undefined,process.argv[2]);`,
+                f.bridge, bundle], {encoding: 'utf8', timeout: 60000});
+            assert.equal(raced.status, 0, raced.stderr); installed = snapshot(f.root);
+        }), release), {code: 'state-invalid'});
+        assert.equal(fs.existsSync(path.join(f.bridge, transitionMarkerName)), false);
+        assert.deepEqual(snapshot(f.root), installed, 'refusal before createTransition leaves the winning install intact');
+        readDeviceConnection(f.bridge);
+    }
     // A competing writer publishes its own record inside the new root before our link: ours is never published.
     {
         const f = tree(t), original = fs.linkSync;
@@ -619,7 +681,7 @@ test('finding 5: a symlinked or non-0700 root is refused before any lock creatio
     // Group/other bits or special bits on the root are refused as well.
     fs.unlinkSync(f.bridge); fs.renameSync(moved, f.bridge);
     for (const bad of [0o750, 0o2700]) {
-        fs.chmodSync(f.bridge, bad);
+        if (bad & 0o7000) chmodSpecial(f.bridge, bad); else fs.chmodSync(f.bridge, bad);
         await assert.rejects(installer.writeRelease(release), {code: 'state-invalid'}, bad.toString(8));
         assert.equal(fs.existsSync(path.join(f.bridge, '.extension-install-lock')), false);
         fs.chmodSync(f.bridge, 0o700);
@@ -677,7 +739,7 @@ test('round 3: U+017F and fullwidth existing entries are refused before mutation
         const installer = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), withScript);
         fs.writeFileSync(path.join(f.extension, 'ſcript.js'), '// approved script\n', {mode: 0o600});
         const before = snapshot(f.root);
-        await assert.rejects(installer.writeRelease(withScript), {code: 'state-invalid'});
+        await assert.rejects(installer.writeRelease(withScript), {code: 'extension-foreign-entry'});
         assert.deepEqual(snapshot(f.root), before);
     }
     // A fullwidth name is refused at each later mutation phase as well.
@@ -694,7 +756,7 @@ test('round 3: U+017F and fullwidth existing entries are refused before mutation
         const before = snapshot(f.root);
         const attempt = phase === 'release-written' ? installer.publishDiscovery(publish, transport) :
             phase === 'discovery-published' ? installer.protect() : installer.complete();
-        await assert.rejects(attempt, {code: 'state-invalid'}, phase);
+        await assert.rejects(attempt, {code: 'extension-foreign-entry'}, phase);
         assert.deepEqual(snapshot(f.root), before, phase + ': no mutation');
     }
 });
@@ -776,6 +838,17 @@ test('round 3: ambiguous legacy install-lock state is never deleted by software 
     assert.deepEqual(snapshot(f.root), before, 'no refusal path deletes or changes the ambiguous lock');
     assert.equal('recoverInstallLock' in ConnectorInstaller, false, 'there is no software recovery API');
     fs.rmSync(stale, {recursive: true}); // Simulated operator action after checking old commands.
+    for (const owner of ['', String(process.pid)]) {
+        const moved = path.join(f.bridge, '.extension-install-lock.0123456789abcdef');
+        const extensionTemp = path.join(f.extension, '.worker.js.install-0123456789abcdef');
+        fs.mkdirSync(moved, {mode: 0o700}); fs.writeFileSync(path.join(moved, 'owner'), owner, {mode: 0o600});
+        fs.writeFileSync(extensionTemp, 'keep', {mode: 0o600});
+        const movedBefore = snapshot(f.root), movedInode = fs.statSync(moved).ino;
+        await assert.rejects(installer.writeRelease(release), error => (error as {code?: string}).code === 'install-lock-stale' &&
+            /confirm that no 0\.3 command is running/i.test(String((error as Error).message)));
+        assert.equal(fs.statSync(moved).ino, movedInode); assert.deepEqual(snapshot(f.root), movedBefore);
+        fs.rmSync(moved, {recursive: true}); fs.rmSync(extensionTemp); // Simulated operator action.
+    }
     await installer.writeRelease(release);
     assert.equal(installer.phase, 'release-written');
 });

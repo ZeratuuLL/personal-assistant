@@ -47,7 +47,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash, generateKeyPairSync, randomBytes} from 'node:crypto';
-import {atomicExtensionWrite, extensionId, inspectInstallLock, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
+import {atomicExtensionWrite, extensionId, inspectInstallLock, isAmbiguousInstallLockError, outsideCheckout, readDeviceConnection, readDeviceConnectionRecord, unusedPort, withInstallLock, type Connection} from '../../../install.js';
 import {BridgeError} from '../../../errors.js';
 import type {ConnectorHello, Discovery} from '../transport/wire.js';
 import {ReleaseError, releaseError} from './errors.js';
@@ -86,6 +86,7 @@ export interface DiscoveryPublication {
 
 const extensionName = 'extension';
 const fileName = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const extensionWriteTemp = /^\.[a-z0-9][a-z0-9._-]{0,63}\.install-[a-f0-9]{16}$/;
 const reservedNames = new Set(['config.js', 'manifest.json']);
 const legacySwapName = /^\.extension-(?:staging|backup)-/;
 const recordTemp = /^\.hotels-connector-first-install\.[a-f0-9]{16}$/;
@@ -133,7 +134,7 @@ function refuseAliases(extension: string, expected: Iterable<string>): void {
     const byKey = new Map([...expected].map(name => [nameKey(name), name]));
     const seen = new Set<string>();
     for (const name of fs.readdirSync(extension)) {
-        if (!fileName.test(name)) throw new ReleaseError('state-invalid');
+        if (!fileName.test(name)) throw new ReleaseError('extension-foreign-entry', name);
         const key = nameKey(name), wanted = byKey.get(key);
         if ((wanted !== undefined && wanted !== name) || seen.has(key)) throw new ReleaseError('state-invalid');
         seen.add(key);
@@ -159,13 +160,30 @@ function ownedDirectory(file: string): boolean {
 function refuseLegacySwapNames(root: string): void {
     if (fs.readdirSync(root).some(name => legacySwapName.test(name))) throw new ReleaseError('state-invalid');
 }
-/** Every existing extension entry must have a portable lowercase ASCII name. This runs
- * under the OS lock, before the canonical mkdir lock or any cleanup/write mutation. */
-function preflightExtensionNames(root: string): void {
+/** Every existing extension entry must have a portable lowercase ASCII name. The only
+ * exception is an exact regular, non-link atomic-write temp. Validation runs first under
+ * the OS lock; its returned cleanup runs only after a legacy lock is known not to be live
+ * or ambiguous, and before the canonical lock is published or any installer work begins. */
+function preflightExtensionNames(root: string): void | (() => void) {
     const extension = path.join(root, extensionName), stat = fs.lstatSync(extension, {throwIfNoEntry: false});
     if (!stat) return;
     if (!stat.isDirectory() || stat.isSymbolicLink()) throw new ReleaseError('state-invalid');
-    for (const name of fs.readdirSync(extension)) if (!fileName.test(name)) throw new ReleaseError('state-invalid');
+    const temps: Array<{name: string; dev: number; ino: number}> = [];
+    for (const name of fs.readdirSync(extension)) {
+        if (fileName.test(name)) continue;
+        const file = path.join(extension, name), entry = fs.lstatSync(file);
+        if (!extensionWriteTemp.test(name) || !entry.isFile() || entry.isSymbolicLink()) throw new ReleaseError('extension-foreign-entry', name);
+        temps.push({name, dev: entry.dev, ino: entry.ino});
+    }
+    if (!temps.length) return;
+    return () => {
+        for (const temp of temps) {
+            const file = path.join(extension, temp.name), entry = fs.lstatSync(file, {throwIfNoEntry: false});
+            if (!entry) continue;
+            if (!entry.isFile() || entry.isSymbolicLink() || entry.dev !== temp.dev || entry.ino !== temp.ino) throw new ReleaseError('extension-foreign-entry', temp.name);
+            fs.unlinkSync(file);
+        }
+    };
 }
 function sameFile(file: string, contents: string): boolean {
     if (!fs.lstatSync(file, {throwIfNoEntry: false})) return false;
@@ -190,10 +208,14 @@ function verifyInstalled(extension: string, release: Inventory, configuration: I
 
 /** Ambiguous legacy lock state surfaces as its own fixed, actionable code. */
 function lockAware(root: string, error: unknown): ReleaseError {
+    if (isAmbiguousInstallLockError(error)) return new ReleaseError('install-lock-stale');
     if (error instanceof BridgeError && error.code === 'BRIDGE_STATE_INVALID') {
         try { if (inspectInstallLock(root).kind === 'ambiguous') return new ReleaseError('install-lock-stale'); } catch { /* fall through */ }
     }
     return releaseError(error);
+}
+function isSimulatedCrash(error: unknown): boolean {
+    return !!error && typeof error === 'object' && (error as {crash?: unknown}).crash === true;
 }
 /** A candidate v2 identity, generated exactly as the shared installer does. */
 async function candidateIdentity(): Promise<Connection> {
@@ -234,6 +256,7 @@ export class ConnectorInstaller {
                     boundary('first-install:root-created');
                     requireRoot(root);
                     return withInstallLock(root, () => {
+                        if (fs.readdirSync(root).some(name => !lockNames.test(name))) throw new ReleaseError('state-invalid');
                         const marker: InstallTransition = {version: 1, kind: 'install', mode: 'first-install', transaction: newTransaction(), sequence: 1,
                             phase: 'identity-pending', target: {release: target.release, build: target.build}, extensionId: null, connectionDigest: null,
                             releaseInventory: null, configurationInventory: null, publication: null};
@@ -271,7 +294,7 @@ export class ConnectorInstaller {
                     return new ConnectorInstaller(options, marker);
                 }, () => preflightExtensionNames(root));
             });
-        } catch (error) { throw lockAware(options.root, error); }
+        } catch (error) { if (isSimulatedCrash(error)) throw error; throw lockAware(options.root, error); }
     }
 
     /** Upgrade preconditions: an intact v2 record, an extension directory in a permitted
@@ -383,7 +406,7 @@ export class ConnectorInstaller {
                     return work(this.validate(), this.boundary);
                 }, () => preflightExtensionNames(this.options.root));
             });
-        } catch (error) { throw lockAware(this.options.root, error); }
+        } catch (error) { if (isSimulatedCrash(error)) throw error; throw lockAware(this.options.root, error); }
     }
 
     /** Make the extension writable and write the release in place: changed files first,

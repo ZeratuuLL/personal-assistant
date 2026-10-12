@@ -24,6 +24,11 @@ function temp(t: test.TestContext): string {
     return root;
 }
 const modeOf = (file: string) => fs.lstatSync(file).mode & 0o777;
+function chmodSpecial(file: string, mode: number): void {
+    if (process.getuid && process.getgid) fs.chownSync(file, process.getuid(), process.getgid());
+    fs.chmodSync(file, mode);
+    assert.equal(fs.lstatSync(file).mode & (mode & 0o7000), mode & 0o7000, 'special-bit test precondition');
+}
 function treeModes(directory: string): string {
     return modeOf(directory).toString(8) + ':' + fs.readdirSync(directory).sort().map(name => modeOf(path.join(directory, name)).toString(8)).join(',');
 }
@@ -106,10 +111,10 @@ test('inspection refuses 0500/0600 and every other unpermitted extension tree wi
 test('exact modes include special bits: 01500, 04400 and 02700 trees and 04600 files are refused (review Low finding)', t => {
     const root = temp(t);
     const cases: Array<[string, (d: string) => void]> = [
-        ['01500', d => { for (const n of fs.readdirSync(d)) fs.chmodSync(path.join(d, n), 0o400); fs.chmodSync(d, 0o1500); }],
-        ['04400 file', d => { for (const n of fs.readdirSync(d)) fs.chmodSync(path.join(d, n), 0o400); fs.chmodSync(path.join(d, 'worker.js'), 0o4400); fs.chmodSync(d, 0o500); }],
-        ['02700', d => fs.chmodSync(d, 0o2700)],
-        ['04600 file', d => fs.chmodSync(path.join(d, 'worker.js'), 0o4600)],
+        ['01500', d => { for (const n of fs.readdirSync(d)) fs.chmodSync(path.join(d, n), 0o400); chmodSpecial(d, 0o1500); }],
+        ['04400 file', d => { for (const n of fs.readdirSync(d)) fs.chmodSync(path.join(d, n), 0o400); chmodSpecial(path.join(d, 'worker.js'), 0o4400); fs.chmodSync(d, 0o500); }],
+        ['02700', d => chmodSpecial(d, 0o2700)],
+        ['04600 file', d => chmodSpecial(path.join(d, 'worker.js'), 0o4600)],
     ];
     for (const [label, mutate] of cases) {
         const base = path.join(root, 'case' + label.replace(/\W/g, '')); fs.mkdirSync(base, {mode: 0o700});
@@ -119,7 +124,7 @@ test('exact modes include special bits: 01500, 04400 and 02700 trees and 04600 f
         assert.equal(treeModes(directory), before, label);
     }
     fs.mkdirSync(path.join(root, 'reader'), {mode: 0o700}); const file = path.join(extensionDir(path.join(root, 'reader')), 'worker.js');
-    for (const mode of [0o4400, 0o2600, 0o1600]) { fs.chmodSync(file, mode); assert.throws(() => readExtensionFile(file), {code: 'state-invalid'}, mode.toString(8)); }
+    for (const mode of [0o4400, 0o2600, 0o1600]) { chmodSpecial(file, mode); assert.throws(() => readExtensionFile(file), {code: 'state-invalid'}, mode.toString(8)); }
 });
 
 test('N9a reader accepts owned regular 0400 and 0600 extension files only', t => {
