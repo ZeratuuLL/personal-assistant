@@ -95,3 +95,14 @@ export const urlNavigationRecipes = {
     'marriott.selected-rate': {provider: 'marriott', source: 'marriott.rate-link', route: 'marriott.availability-calendar'},
     'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'ihg.search'},
 } as const;
+
+/** Reviewed IHG search-page redirect proof: preserve the request's destination,
+ * stay and occupancy before allowing this one registered result to navigate.
+ * Reading a malformed redirect as evidence does not grant navigation authority. */
+export function ihgRedirectMatches(url: ObservedUrl, input: Record<string, unknown>): boolean {
+    if (url.route !== 'ihg.search' || url.href.length > 4096 || url.fragment || url.pathname !== '/hotels/us/en/find-hotels/hotel-search') return false;
+    const get = (key: string) => url.public.find(v => v.key === key)?.value;
+    const equal: Record<string, string> = {qDest:'destination',qCiMy:'checkInMonthYear',qCoMy:'checkOutMonthYear',qAdlt:'numberOfAdults',qRms:'numberOfRooms',qChld:'numberOfChildren',qRtP:'qRtP'};
+    if (Object.entries(equal).some(([key, source]) => get(key) !== input[source])) return false;
+    return [['qCiD','checkInDate'],['qCoD','checkOutDate']].every(([key, source]) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(get(key!) ?? '') && Number(get(key!)) === Number(input[source!]));
+}

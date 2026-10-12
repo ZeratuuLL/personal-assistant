@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseObservedUrl, equivalentObservedUrls, transformMarriottStay} from '../src/hotel/connector/url-policy.js';
+import {parseObservedUrl, equivalentObservedUrls, transformMarriottStay, ihgRedirectMatches} from '../src/hotel/connector/url-policy.js';
 import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 import {primitiveFixture, searchURL, searchForm, salt, nodeFrom, actionId} from './fixtures/hotel-primitives.js';
 import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
@@ -8,6 +8,94 @@ import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
 const query = {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2};
 const href = 'https://www.marriott.com/search/findHotels.mi?' + new URLSearchParams({'destinationAddress.destination': query.destination, ...marriottManagedValues(query)});
 const opaque = '&opaque=a&opaque=b&encoded=hello+there&empty=&odd.name=%74oken%3Dprivate-canary';
+
+// JSDOM has no navigation implementation. Replace only its Location backend;
+// the actual serialized primitive still calls the ordinary Location API.
+function navigationFixture(options: Parameters<typeof primitiveFixture>[0] = {}) {
+    let hook = async () => {}, dispatches=0;
+    const f=primitiveFixture({...options,navigate:async(_owner,tab,target,dispatch,deadline)=>{
+        assert.equal(tab.id,f.tab.id);assert.equal(target.sourceHref,f.win.location.href);
+        deadline.check();await hook();deadline.check();await dispatch(5);deadline.check();
+    }});
+    const destinations:string[]=[];
+    const impl=Object.getOwnPropertySymbols(f.win.location).map(s=>(f.win.location as any)[s]).find(v=>v&&typeof v.assign==='function');
+    assert.ok(impl);impl.assign=(value:string)=>{dispatches++;destinations.push(value);f.dom.reconfigure({url:value});};
+    return {...f,setHook:(fn:()=>Promise<void>)=>{hook=fn},destinations,get dispatches(){return dispatches}};
+}
+
+test('R2 managed navigation consumes provenance once and replays only the original action acknowledgment', async t => {
+    const f=navigationFixture({href:href+opaque});t.after(f.close);const document=await f.pin();
+    const source=await f.execute('url.observe',{document,source:'current-document'});
+    const target=await f.execute('url.transform',{document,url:source.url,recipe:'marriott.requested-stay',input:{...query,adults:3}});
+    const params={document,url:target.url,tab:f.tab,recipe:'marriott.requested-results' as const,actionId:actionId()};
+    await assert.rejects(f.execute('url.navigate',{...params,url:source.url}),(e:any)=>e.code==='unauthorized-action');
+    await assert.rejects(f.execute('url.navigate',{...params,tab:f.addTab()}),(e:any)=>e.code==='unauthorized-action');
+    const result=await f.execute('url.navigate',params);assert.equal(result.effect,'performed');
+    assert.deepEqual(await f.execute('url.navigate',params),result);assert.equal(f.dispatches,1);
+    assert.ok(f.destinations[0]!.endsWith(opaque));assert.equal(new URL(f.destinations[0]!).searchParams.get('numAdultsPerRoom'),'3');
+    assert.doesNotMatch(JSON.stringify(result),/opaque|private-canary|https?:/);
+    await assert.rejects(f.execute('url.navigate',{...params,actionId:actionId()}));
+    await assert.rejects(f.execute('url.navigate',{...params,url:source.url}),(e:any)=>e.code==='effect-unknown');assert.equal(f.dispatches,1);
+});
+
+test('R2 navigation lost acknowledgment and cancellation cannot replay a consumed URL', async t => {
+    for(const scenario of ['lost','cancelled']as const){
+        let dispatches=0;
+        const f=primitiveFixture({href,navigate:async(_o,_t,_target,dispatch,deadline)=>{
+            if(scenario==='cancelled'){f.controller.abort();deadline.check();}
+            await dispatch(5);throw Error('private lost acknowledgment');
+        }});t.after(f.close);const document=await f.pin();
+        const impl=Object.getOwnPropertySymbols(f.win.location).map(s=>(f.win.location as any)[s]).find(v=>v&&typeof v.assign==='function');
+        impl.assign=()=>{dispatches++}; // browser retains source during an in-flight navigation
+        const source=await f.execute('url.observe',{document,source:'current-document'});
+        const target=await f.execute('url.transform',{document,url:source.url,recipe:'marriott.requested-stay',input:{...query,adults:3}});
+        const params={document,url:target.url,tab:f.tab,recipe:'marriott.requested-results' as const,actionId:actionId()};
+        await assert.rejects(f.execute('url.navigate',params),(e:any)=>e.code==='effect-unknown');
+        await assert.rejects(f.execute('url.navigate',params));
+        await assert.rejects(f.execute('url.navigate',{...params,actionId:actionId()}));
+        assert.equal(dispatches,scenario==='lost'?1:0);
+    }
+});
+
+test('R2 selected-link navigation rechecks the original node href pairing and private context atomically', async t => {
+    const link='https://www.marriott.com/search/availabilityCalendar.mi?opaque=a&opaque=b';
+    for(const change of ['none','remount','href','name','private','history','form','document','source']as const){
+        const f=navigationFixture({href,html:'<article><button>JW Marriott Miami</button><a href="'+link+'">237 USD / Night</a></article>'});t.after(f.close);const document=await f.pin();
+        const read=await f.execute('document.extract',{document,authority:'marriott.rate-link',selectors:['a'],fields:['node'],context:{kind:'marriott-rate',hotel:'JW Marriott Miami',amount:237}});
+        const target=await f.execute('url.observe',{document,source:'marriott.rate-link',node:nodeFrom(read)});
+        f.setHook(async()=>{
+            const anchor=f.win.document.querySelector('a')!;
+            if(change==='remount')anchor.replaceWith(anchor.cloneNode(true));
+            if(change==='href')anchor.setAttribute('href',link+'&changed=1');
+            if(change==='name')f.win.document.querySelector('button')!.textContent='Other Hotel';
+            if(change==='private')anchor.className='member-offer';
+            if(change==='history')anchor.setAttribute('data-testid','recent-stays');
+            if(change==='form')f.win.document.querySelector('article')!.outerHTML='<form>'+f.win.document.querySelector('article')!.innerHTML+'</form>';
+            if(change==='document')f.replaceDocument();
+            if(change==='source')f.win.history.replaceState(null,'',href+'&opaque=changed');
+        });
+        const run=f.execute('url.navigate',{document,url:target.url,tab:f.tab,recipe:'marriott.selected-rate',actionId:actionId()});
+        if(change==='none'){assert.equal((await run).effect,'performed');assert.deepEqual(f.destinations,[link]);}
+        else{await assert.rejects(run,(e:any)=>e.code==='effect-unknown');assert.equal(f.dispatches,0,change);}
+    }
+});
+
+const redirectInput={path:'hotelsearchresults',destination:'Miami',localeCode:'en',regionCode:'us',brandCode:'6c',checkInDate:'3',checkInMonthYear:'102026',checkOutDate:'5',checkOutMonthYear:'102026',numberOfAdults:'2',numberOfChildren:'0',numberOfRooms:'1',rateCode:'6CBARC',qRtP:'6CBARC',corporateNumber:'',_pmid:'',radius:'30',brands:'',sortOrder:''};
+const redirectHref='https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&qCiD=03&qCoD=5&qCiMy=102026&qCoMy=102026&qAdlt=2&qChld=0&qRms=1&qRtP=6CBARC&opaque=a&opaque=b';
+test('R2 IHG redirect navigation requires every original request guard and preserves opaque segments', async t => {
+    assert.equal(ihgRedirectMatches(parseObservedUrl('ihg.search',redirectHref)!,redirectInput),true);
+    for(const key of ['qDest','qCiD','qCoD','qCiMy','qCoMy','qAdlt','qChld','qRms','qRtP'])for(const mode of ['missing','changed','duplicate']){
+        const bad=new URL(redirectHref);if(mode==='missing')bad.searchParams.delete(key);if(mode==='changed')bad.searchParams.set(key,'wrong');if(mode==='duplicate')bad.searchParams.append(key,bad.searchParams.get(key)!);
+        const parsed=parseObservedUrl('ihg.search',bad.href);assert.equal(parsed&&ihgRedirectMatches(parsed,redirectInput)||false,false,key+' '+mode);
+    }
+    for(const bad of [redirectHref.replace('qCiD=03','qCiD=003'),redirectHref+'&extra='+'a'.repeat(4096)])assert.equal(ihgRedirectMatches(parseObservedUrl('ihg.search',bad)!,redirectInput),false);
+    const f=navigationFixture({provider:'ihg',href:'https://www.ihg.com/',html:''});t.after(f.close);const document=await f.pin();
+    f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}}");
+    f.win.fetch=async()=>new Response(JSON.stringify({redirectURL:redirectHref}),{headers:{'content-type':'application/json'}});
+    const capture=await f.execute('fetch.read',{document,endpoint:'ihg.redirect',input:redirectInput,salt});
+    const target=await f.execute('url.observe',{document,source:'ihg.redirect',result:capture.result});
+    await f.execute('url.navigate',{document,url:target.url,tab:f.tab,recipe:'ihg.redirect-results',actionId:actionId()});assert.deepEqual(f.destinations,[redirectHref]);
+});
 
 // Reviewed provider source d30a7c4: query.ts and results-page.ts accept the
 // numbered presentation. Expectations here are independent of those helpers.

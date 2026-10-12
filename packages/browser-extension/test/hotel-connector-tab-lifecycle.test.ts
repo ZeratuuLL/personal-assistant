@@ -6,6 +6,51 @@ import { LifecycleDeadline } from '../src/hotel/tab-lifecycle-deadline.js';
 import { ownedTabLedgerKey, type TabLedgerState } from '../src/hotel/owned-tab-ledger.js';
 import { lifecycleFixture, fixtureId, createParams, within } from './fixtures/hotel-lifecycle.js';
 
+test('R2 registered navigation journals before atomic dispatch and preserves ownership and target guards', async () => {
+    const f=lifecycleFixture(), owner=await f.operation();
+    const {tab}=await f.lifecycle.create(owner,createParams(),within());
+    const target={recipe:'marriott.selected-rate' as const,sourceHref:createParams().href,href:'https://www.marriott.com/search/availabilityCalendar.mi?propertyCode=MIAAA&opaque=private'};
+    let dispatches=0;
+    const dispatch=async(id:number)=>{assert.equal(id,10);assert.equal(f.saved.operations[0]!.intents[0]!.stage,'ledger-recorded');dispatches++;f.tabs.get(id)!.url=target.href;};
+    for(const bad of [{...target,href:target.href+'#/1/'},{...target,href:'https://evil.example/search/availabilityCalendar.mi'},{...target,recipe:'ihg.redirect-results' as const}])await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,bad,dispatch,within()),{code:'unauthorized-origin'});
+    const foreign=await f.operation(2);await assert.rejects(f.lifecycle.navigateRegistered(foreign,tab,target,dispatch,within()),{code:'ownership-mismatch'});
+    await f.lifecycle.navigateRegistered(owner,tab,target,dispatch,within());
+    assert.equal(dispatches,1);assert.equal(f.saved.operations[0]!.intents[0]!.stage,'navigated');assert.equal(f.saved.operations[0]!.intents[0]!.route,'marriott.availability-calendar');
+    assert.doesNotMatch(JSON.stringify(f.saved),/opaque|private/);
+    await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,target,dispatch,within()),{code:'document-changed'});
+    assert.equal(dispatches,1);
+});
+
+test('R2 navigation stops on lost dispatch acknowledgment and worker restart never replays it', async () => {
+    const f=lifecycleFixture(),owner=await f.operation();const {tab}=await f.lifecycle.create(owner,createParams(),within());
+    const target={recipe:'marriott.requested-results' as const,sourceHref:createParams().href,href:createParams().href+'?fromDate=11%2F23%2F2026'};
+    let dispatches=0;const lost=async()=>{dispatches++;throw Error('lost private acknowledgment')};
+    await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,target,lost,within()),{code:'effect-unknown'});
+    assert.equal(f.saved.operations[0]!.stopped,true);assert.equal(f.saved.operations[0]!.intents[0]!.stage,'ledger-recorded');
+    await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,target,lost,within()),{code:'cleanup-unconfirmed'});
+    await f.reload();await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,target,lost,within()),{code:'cleanup-unconfirmed'});assert.equal(dispatches,1);
+});
+
+test('R2 navigation rechecks source removal close epoch and deadline after the durable checkpoint', async () => {
+    for(const race of ['source','removed','close','epoch','deadline','storage']as const){
+        const f=lifecycleFixture(),owner=await f.operation();const {tab}=await f.lifecycle.create(owner,createParams(),within());
+        const target={recipe:'marriott.requested-results' as const,sourceHref:createParams().href,href:createParams().href+'?fromDate=11%2F23%2F2026'};
+        let dispatches=0,triggered=false;const deadline=within();let late:Promise<unknown>|undefined;
+        f.setHook((point,value)=>{
+            if(triggered||point!=='local.set.after'||(value as any)?.[ownedTabLedgerKey]?.operations[0]?.intents[0]?.stage!=='ledger-recorded')return;
+            triggered=true;
+            if(race==='source')f.tabs.get(10)!.url=target.sourceHref+'?changed=1';
+            if(race==='removed'){for(const listener of f.removed)listener(10);f.tabs.set(10,{id:10,url:target.sourceHref});}
+            if(race==='close')late=f.lifecycle.close(owner,tab,within());
+            if(race==='epoch')late=f.lifecycle.ledger.startup();
+            if(race==='deadline')deadline.tighten(Date.now());
+            if(race==='storage')throw Error('storage interrupted');
+        });
+        await assert.rejects(f.lifecycle.navigateRegistered(owner,tab,target,async()=>{dispatches++},deadline));
+        f.setHook(()=>{});await late?.catch(()=>{});assert.equal(triggered,true);assert.equal(dispatches,0,race);
+    }
+});
+
 test('N2 staging, intent and ledger precede provider navigation without page markers', async () => {
     const f = lifecycleFixture(), owner = await f.operation();
     const stages: string[] = [];

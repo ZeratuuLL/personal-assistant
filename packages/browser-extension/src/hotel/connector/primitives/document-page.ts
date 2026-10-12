@@ -3,7 +3,7 @@ import type {AuthorityId} from '../security-registry.js';
 import type {ErrorCode, Handle, Results} from '../contract.js';
 
 export interface DocumentRequest {
-    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'destination.observe' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
+    operation: 'pin' | 'rebase' | 'release' | 'url.link' | 'url.navigate' | 'destination.observe' | 'document.probe' | 'document.extract' | 'document.snapshot' | 'document.wait' | 'public.click' | 'public.fill' | 'document.scroll';
     owner: string; document: Handle & {kind: 'document'}; href: string; origin: string; deadline: number;
     authority?: AuthorityId; rule?: AuthorityClass; observeRule?: AuthorityClass; allowRoomReacquisition?: boolean;
     params: Record<string, any>;
@@ -44,7 +44,19 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         }
         if (state.href !== location.href) return fail('document-changed');
         const p = {...request.params}, rule = request.rule, authority = request.authority;
-        if (request.operation === 'url.link') {
+        const navigate = () => {
+            // Private N3/N2 handoff only: no caller URL or code enters this
+            // operation. The worker validated the recipe and consumed its handle.
+            const target = new URL(p.href);
+            if (p.href.length > 8192 || target.origin !== request.origin || target.username || target.password || p.href.includes('#')) throw 'guard-failed';
+            check();
+            if (state.actions.has(p.actionId)) throw 'effect-unknown';
+            state.actions.set(p.actionId, {fingerprint: JSON.stringify(['url.navigate', p])});
+            location.assign(p.href);
+            return {ok:true as const,handles:[],result:{actionId:p.actionId,effect:'performed',document:request.document}};
+        };
+        if (request.operation === 'url.navigate' && !p.node) return navigate();
+        if (request.operation === 'url.link' || request.operation === 'url.navigate') {
             const ref = state.nodes.get(p.node?.id);
             if (!ref || ref.authority !== 'marriott.rate-link') return fail('stale-handle');
             p.context = ref.context;
@@ -383,11 +395,15 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             const name = authority === 'marriott.room-rates' ? roomName(el) : null;
             state.nodes.set(handle.id, {node: el, authority, context:p.context, ...(name ? {room: {name, outside: rateButtons.filter(b => !contains(el, b)).length, capturedAt: Date.now(), armed: false, taxes: tax.length === 1 ? nativeChecked(tax[0]!) : null, points: points.length === 1 ? nativeChecked(points[0]!) : null}} : {})}); handles.push(handle); return handle;
         };
-        if (request.operation === 'url.link') {
+        if (request.operation === 'url.link' || request.operation === 'url.navigate') {
             const node = resolveNode(p.node);
             if (!allowed(node, 'node') || node.tagName !== 'A') return fail('unauthorized-action');
             const href = new URL(node.getAttribute('href') ?? '', document.baseURI).href;
             if (href.length > 8192 || new TextEncoder().encode(JSON.stringify(href)).length > 32768) return fail('oversized');
+            if (request.operation === 'url.navigate') {
+                if (href !== p.href) return fail('guard-failed');
+                return navigate();
+            }
             return {ok:true,handles:[],result:{href}}; // Private worker handoff only.
         }
         const root = p.root ? resolveNode(p.root) : null;
