@@ -19,9 +19,8 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
         if (!href || href.length > 8192 || /[\x00-\x20\x7f]/.test(href)) return null;
         decodeURIComponent(href); // Reject malformed percent/UTF-8, including opaque segments.
         const u = new URL(href), rule = routeClasses[route], hashAt = href.indexOf('#');
-        if (hashAt !== -1 && (route !== 'marriott.search' || href.slice(hashAt) !== '#/0/')) return null;
-        if (!rule || u.origin !== origins[rule.provider] || u.username || u.password || !new RegExp(rule.path).test(u.pathname) ||
-            (u.hash !== '' && !(route === 'marriott.search' && u.hash === '#/0/'))) return null;
+        if (hashAt !== -1 && (route !== 'marriott.search' || !/^#\/[0-9]+\/$/.test(href.slice(hashAt)))) return null;
+        if (!rule || u.origin !== origins[rule.provider] || u.username || u.password || !new RegExp(rule.path).test(u.pathname)) return null;
         if (!(observedRoutes as readonly string[]).includes(route) && !routeAllowed(route, href)) return null;
         const rawQuery = href.split('#', 1)[0]!.split('?').slice(1).join('?');
         const rawSegments = rawQuery ? rawQuery.split('&') : [];
@@ -79,7 +78,9 @@ export const urlTransformRecipes = {'marriott.requested-stay': {provider: 'marri
 /** Each untouched segment, including duplicates and its spelling, survives.
  * No URLSearchParams serialization: equivalent is not permission to rewrite. */
 export function transformMarriottStay(source: ObservedUrl, q: UrlStay): ObservedUrl | null {
-    if (source.route !== 'marriott.search' || !urlStay.check(q) || q.checkOut <= q.checkIn) return null;
+    // Ruling 2: numbered fragments are observed presentation only. A managed
+    // transformation must not construct or edit one, even if the URL is valid.
+    if (source.fragment || source.route !== 'marriott.search' || !urlStay.check(q) || q.checkOut <= q.checkIn) return null;
     const get = (key: string) => source.public.find(p => p.key === key)?.value;
     if (normalizeUrlPlace(get('destinationAddress.destination') ?? '') !== normalizeUrlPlace(q.destination)) return null;
     const isoDate = (v: string | undefined) => v && /^\d\d\/\d\d\/\d{4}$/.test(v) ? v.slice(6) + '-' + v.slice(0, 2) + '-' + v.slice(3, 5) : '';

@@ -3,11 +3,42 @@ import assert from 'node:assert/strict';
 import {primitiveFixture, nodeFrom, actionId, salt} from './fixtures/hotel-primitives.js';
 import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
 import {endpoints} from '../src/hotel/connector/security-registry.js';
+import {projectCapture} from '../src/hotel/connector/primitives/projection.js';
 import {marriottManagedValues, buildMarriottDirectResultsUrl} from '../src/hotel/providers/marriott/query.js';
 
 const rejects = (p:Promise<unknown>,code:string) => assert.rejects(p,(e:any)=>e.code===code);
 const fact = (r:any,id:string)=>r.facts.find((v:any)=>v.id===id)?.value;
 const config = (w:any)=>w.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='private-key';window.IHG_Page={Data:{brand:'6c',country:'us',language:'en',locale:'us/en'}};");
+
+test('R2 Hilton malformed pricing scalars retain structural distinctions without exporting arbitrary values', async () => {
+    // Source-shaped rooms/payment guarantees and currency in hilton-native-pricing
+    // fixtures; local validation still receives absent/null/malformed kinds.
+    for (const endpoint of ['hilton.rooms', 'hilton.payment'] as const) {
+        const branch = endpoint === 'hilton.rooms' ? 'shopAvail' : 'shopPaymentOptions';
+        const currencyPath = ['data','hotel',branch,...(endpoint === 'hilton.rooms' ? [] : ['totals']),'currencyCode'];
+        const flagPath = ['data','hotel',branch,...(endpoint === 'hilton.rooms' ? ['roomTypes',0,'roomOnlyRates',0,'guarantee'] : ['bookGuarantee']),'nonRefundable'];
+        for (const [flag, currency, accepted] of [[true,'CLF',true],[false,'USD',true],[null,null,true],[undefined,undefined,true],['arbitrary-canary','arbitrary-canary',false],[1,'usd',false],[{},123,false]] as const) {
+            const value = {data:{hotel:{[branch]:endpoint === 'hilton.rooms' ? {currencyCode:currency,roomTypes:[{roomOnlyRates:[{guarantee:{nonRefundable:flag}}]}]} : {totals:{currencyCode:currency},bookGuarantee:{nonRefundable:flag}}}}};
+            const rule = endpoints[endpoint];
+            const {observation:r} = await projectCapture({value,facts:[],complete:true,limit:null,capturedAt:Date.now(),bytes:200}, {source:endpoint,projection:rule.projection,identities:rule.identities,facts:rule.facts}, salt, {kind:'private-result',id:actionId()});
+            const cell = (path:unknown[]) => r.public.find(v => JSON.stringify(v.path) === JSON.stringify(path));
+            const kind = (path:unknown[]) => r.structure.find(v => JSON.stringify(v.path) === JSON.stringify(path))?.kind;
+            for (const [path,raw] of [[flagPath,flag],[currencyPath,currency]] as const) {
+                assert.equal(kind(path),raw === undefined ? 'absent' : raw === null ? 'null' : typeof raw);
+                assert.equal(cell(path)?.value,accepted ? raw : undefined);
+            }
+            assert.equal(r.complete,accepted); assert.doesNotMatch(JSON.stringify(r),/arbitrary-canary/);
+        }
+    }
+});
+
+test('R2 generic control identification never reads unregistered input values', async t => {
+    const f=primitiveFixture({html:'<main><input name="other"><input type="password"><input readonly role="textbox" aria-label="Other"><button>Unrelated</button></main>'});t.after(f.close);const document=await f.pin();
+    let reads=0;const descriptor=Object.getOwnPropertyDescriptor(f.win.HTMLInputElement.prototype,'value')!;
+    Object.defineProperty(f.win.HTMLInputElement.prototype,'value',{...descriptor,get(){reads++;throw Error('private input must not be read')}});
+    const result=await f.execute('document.extract',{document,authority:'marriott.query-echo',selectors:['input','button'],fields:['echo']});
+    assert.equal(result.rows.length,0);assert.equal(reads,0);
+});
 
 test('R1 Hilton registered login accessor retains receiver, native promise and two-read bounds with early exits',async t=>{
     for(const truth of [true,false,undefined]) {

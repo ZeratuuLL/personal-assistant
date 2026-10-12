@@ -144,11 +144,19 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const controlId = (el: Element): 'marriott.destination' | 'marriott.dates' | 'marriott.guests' | null => {
             if (!safe(el)) return null;
             if (el === destination) return 'marriott.destination';
-            const name = label(el) ?? (el.getAttribute('name') === 'input-text-Dates' ? 'Dates' : el.getAttribute('name') === 'input-text-Rooms & Guests' ? 'Rooms & Guests' : null), value = el.tagName === 'INPUT' && publicInput(el) ? nativeValue(el) : text(el);
+            // Classify the exact control shape before any native value read.
+            // A generic public-looking input is not an echo source.
+            const inputShape = publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox';
+            const guestShape = /(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) || el.matches('button#guests');
+            if (!inputShape && el.tagName !== 'BUTTON' && !guestShape) return null;
+            const name = label(el) ?? (el.getAttribute('name') === 'input-text-Dates' ? 'Dates' : el.getAttribute('name') === 'input-text-Rooms & Guests' ? 'Rooms & Guests' : null);
+            const dateShape = inputShape && name === 'Dates' || el.tagName === 'BUTTON' && /^(?:Stay Dates|Check-in|Check-out|CHECK IN|CHECK OUT)(?=$|[A-Z\s,(])/.test(name ?? '');
+            const guestsShape = inputShape && name === 'Rooms & Guests' || guestShape;
+            if (!dateShape && !guestsShape) return null;
+            const value = el.tagName === 'INPUT' ? nativeValue(el) : text(el);
             if (value === null || !clean(value, 160)) return null;
-            if (el === destination && /(?:legacy-destination|current-destination|destination)/i.test(metadata(el))) return 'marriott.destination';
-            if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Dates' || el.tagName === 'BUTTON' && /^(?:Stay Dates|Check-in|Check-out|CHECK IN|CHECK OUT)(?=$|[A-Z\s,(])/.test(name ?? '')) return 'marriott.dates';
-            if (publicInput(el) && el.hasAttribute('readonly') && el.getAttribute('role') === 'textbox' && name === 'Rooms & Guests' || (/(?:rooms_and_guests_section|room-guest-header)/.test(metadata(el)) || el.matches('button#guests')) && /\d+\s+(?:Room|Guest|Adult)/i.test(value)) return 'marriott.guests';
+            if (dateShape) return 'marriott.dates';
+            if (guestsShape && /\d+\s+(?:Room|Guest|Adult)/i.test(value)) return 'marriott.guests';
             return null;
         };
         const echoId = (el: Element) => {

@@ -9,12 +9,56 @@ const query = {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-2
 const href = 'https://www.marriott.com/search/findHotels.mi?' + new URLSearchParams({'destinationAddress.destination': query.destination, ...marriottManagedValues(query)});
 const opaque = '&opaque=a&opaque=b&encoded=hello+there&empty=&odd.name=%74oken%3Dprivate-canary';
 
+// Reviewed provider source d30a7c4: query.ts and results-page.ts accept the
+// numbered presentation. Expectations here are independent of those helpers.
+test('R2 observed Marriott numbered fragments are bounded presentation, never constructed URL authority', () => {
+    for (const [before, after] of [['', '#/1/'], ['#/1/', ''], ['#/1/', '#/1/'], ['#/12/', '#/345/'], ['', '#/0001/'], ['', '#/12345678901234567890/']]) {
+        assert.ok(parseObservedUrl('marriott.search', href + before));
+        assert.ok(parseObservedUrl('marriott.search', href + after));
+        assert.equal(equivalentObservedUrls(href + before, href + after, 'marriott.search'), true);
+    }
+    for (const fragment of ['#/0/', '#/1/', '#/0001/', '#/12345678901234567890/']) {
+        assert.equal(routeAllowed('marriott.search', href + fragment), false);
+        assert.equal(transformMarriottStay(parseObservedUrl('marriott.search', href + fragment)!, query), null);
+    }
+    for (const fragment of ['#', '#/', '#//', '#/1', '#1/', '#/-1/', '#/+1/', '#/１/', '#/١/', '#/%31/', '#%2F1%2F', '#/1//', '#/1/x', '#/1/?x=1', '#/1/#']) {
+        assert.equal(parseObservedUrl('marriott.search', href + fragment), null, fragment);
+        assert.equal(equivalentObservedUrls(href + fragment, href + fragment, 'marriott.search'), false, fragment);
+    }
+    const atBound = href + '#/' + '0'.repeat(8192 - href.length - 3) + '/';
+    assert.equal(atBound.length, 8192); assert.ok(parseObservedUrl('marriott.search', atBound));
+    assert.equal(equivalentObservedUrls(href, atBound, 'marriott.search'), true);
+    assert.equal(parseObservedUrl('marriott.search', atBound.replace('#/', '#/0')), null);
+    for (const bad of [href.replace('www.marriott.com', 'other.example'), href.replace('findHotels', 'other'), href + '&fromDate=x', href + '&opaque=changed']) {
+        assert.equal(equivalentObservedUrls(href, bad + '#/1/', 'marriott.search'), false);
+    }
+    for (const [route, url] of [['marriott.rooms', 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAAA'], ['ihg.search', 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search'] ] as const) {
+        assert.equal(parseObservedUrl(route, url + '#/1/'), null);
+    }
+});
+
+test('R2 numbered fragment pin preservation requires the same Chrome document and every URL guard', async t => {
+    const f = primitiveFixture({href}); t.after(f.close); const document = await f.pin();
+    const observed = await f.execute('url.observe', {document, source:'current-document'});
+    for (const fragment of ['#/1/', '#/002/', '#/12345678901234567890/', '']) {
+        f.win.history.replaceState(null, '', href + fragment);
+        assert.deepEqual(await f.pin(), document);
+        const read = await f.execute('url.observe', {document, source:'current-document'});
+        assert.doesNotMatch(JSON.stringify(read), /#|12345678901234567890/);
+    }
+    f.win.history.replaceState(null, '', href + '#/1/'); f.replaceDocument();
+    await assert.rejects(f.execute('url.compare', {document, url:observed.url, recipe:'marriott.results-presentation'}), (e:any) => e.code === 'document-changed');
+    const g = primitiveFixture({href}); t.after(g.close); const gd = await g.pin();
+    g.win.history.replaceState(null, '', href + '&fromDate=x#/1/');
+    await assert.rejects(g.execute('document.probe', {document:gd, facts:['document.ready']}), (e:any) => e.code === 'document-changed');
+});
+
 test('4a observed URL authority preserves opaque duplicate segments but never widens constructed requests', () => {
     const value = parseObservedUrl('marriott.search', href + opaque)!;
     assert.ok(value); assert.equal(routeAllowed('marriott.search', href + opaque), false);
     assert.deepEqual(value.segments.filter(v => !v.public).map(v => v.raw), opaque.slice(1).split('&'));
     assert.doesNotMatch(JSON.stringify(value.public), /opaque|encoded|empty|odd.name|private-canary/);
-    for (const suffix of ['&fromDate=x', '&%66romDate=x', '&view=list&view=list', '&view=grid', '#/1/', '#', '#fragment', '&bad=%FF', '&bad=%']) assert.equal(parseObservedUrl('marriott.search', href + suffix), null, suffix);
+    for (const suffix of ['&fromDate=x', '&%66romDate=x', '&view=list&view=list', '&view=grid', '#', '#fragment', '&bad=%FF', '&bad=%']) assert.equal(parseObservedUrl('marriott.search', href + suffix), null, suffix);
     for (const target of [href.replace('www.marriott.com', 'evil.example'), href.replace('www.marriott.com', 'user:password@www.marriott.com'), href.replace('findHotels', 'other'), href + '&x=' + 'a'.repeat(8192)]) assert.equal(parseObservedUrl('marriott.search', target), null);
     assert.ok(parseObservedUrl('marriott.search', 'https://www.marriott.com/search/findHotels.mi?' + Array.from({length: 128}, () => 'x=a').join('&')));
     assert.equal(parseObservedUrl('marriott.search', 'https://www.marriott.com/search/findHotels.mi?' + Array.from({length: 129}, () => 'x=a').join('&')), null);
@@ -36,7 +80,7 @@ test('4a equivalence recipes preserve ordered opaque multivalues and accept only
     const reversed = original.split('?')[0] + '?' + original.split('?')[1]!.split('&').filter(v => !v.startsWith('opaque=')).reverse().concat(['opaque=a', 'opaque=b']).join('&');
     assert.equal(equivalentObservedUrls(original, reversed + '&deviceType=desktop-web&view=list#/0/', 'marriott.search'), true);
     assert.equal(equivalentObservedUrls(original, original.replace('hello+there', 'hello%20there'), 'marriott.search'), true);
-    for (const bad of [original.replace('opaque=a&opaque=b', 'opaque=b&opaque=a'), original.replace('private-canary', 'changed'), original + '&other=a', original + '#/1/', original.replace('numAdultsPerRoom=2', 'numAdultsPerRoom=1')]) assert.equal(equivalentObservedUrls(original, bad, 'marriott.search'), false);
+    for (const bad of [original.replace('opaque=a&opaque=b', 'opaque=b&opaque=a'), original.replace('private-canary', 'changed'), original + '&other=a', original + original.replace('numAdultsPerRoom=2', 'numAdultsPerRoom=1')]) assert.equal(equivalentObservedUrls(original, bad, 'marriott.search'), false);
     const ihg = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&x=a&x=b';
     assert.equal(equivalentObservedUrls(ihg, ihg + '&setPMCookies=true', 'ihg.search'), true);
     assert.equal(equivalentObservedUrls(ihg + '&setPMCookies=true', ihg, 'ihg.search'), false);

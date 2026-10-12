@@ -30,7 +30,7 @@ export const routeClasses = {
 } as const;
 export type RouteClass = keyof typeof routeClasses;
 export function routeAllowed(route: RouteClass, href: string): boolean {
-    try { const rule = routeClasses[route], u = new URL(href); return href.length <= 8192 && u.origin === origins[rule.provider] && !u.username && !u.password && (!u.hash || route === 'marriott.search' && u.hash === '#/0/') && new RegExp(rule.path).test(u.pathname) && [...u.searchParams].every(([k, v]) => (rule.query as readonly string[]).includes(k) && u.searchParams.getAll(k).length === 1 && s.publicText(512).check(v)); } catch { return false; }
+    try { const rule = routeClasses[route], u = new URL(href); return href.length <= 8192 && u.origin === origins[rule.provider] && !u.username && !u.password && !href.includes('#') && new RegExp(rule.path).test(u.pathname) && [...u.searchParams].every(([k, v]) => (rule.query as readonly string[]).includes(k) && u.searchParams.getAll(k).length === 1 && s.publicText(512).check(v)); } catch { return false; }
 }
 const authority = (provider: Provider, routes: string[], predicates: string[], reads: AuthorityClass['reads'], actions: AuthorityClass['actions'] = [], attributes: string[] = []): AuthorityClass => ({provider, routes, predicates: ['top-frame', 'owned-current-document', 'visible-connected', ...predicates], exclusions, reads, actions, attributes, reacquisition: 'never'});
 export const authorities = {
@@ -240,6 +240,14 @@ export const schedulingDefaults = {ordinaryListenerSlots: 8, credentialLanes: 1,
 /** Additional public-value guards; source/path approval alone never approves an
  * arbitrary returned URL. N3 also applies the mandatory private-text exclusion. */
 export function publicValueAllowed(source: string, path: readonly (string | number)[], value: unknown): boolean {
+    // Native pricing fixtures include malformed flags/currency strings. Their
+    // structural kinds remain evidence; their arbitrary strings are not public
+    // values. Null retains the provider's explicit unknown state.
+    if (['hilton.availability', 'hilton.rooms', 'hilton.payment'].includes(source)) {
+        const field = path[path.length - 1];
+        if (field === 'nonRefundable' || field === 'isAfterCxlDeadline' || field === 'confidentialRates') return value === null || typeof value === 'boolean';
+        if (field === 'currencyCode') return value === null || typeof value === 'string' && /^[A-Z]{3}$/.test(value);
+    }
     if (source === 'ihg.redirect' && path.join('.') === 'redirectURL') return typeof value === 'string' && routeAllowed('ihg.search', value);
     if (source === 'marriott.catalog' && path.join('.') === 'href') return typeof value === 'string' && routeAllowed('marriott.availability-calendar', value);
     if (source === 'marriott.catalog' && path.join('.') === 'data-marsha' || source === 'marriott.property' && path.join('.') === 'marshacode') return typeof value === 'string' && /^[A-Z0-9]{3,10}$/.test(value);
