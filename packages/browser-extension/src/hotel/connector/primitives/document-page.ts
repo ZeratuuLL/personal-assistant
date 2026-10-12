@@ -91,7 +91,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             return !node.hasAttribute('hidden') && !node.hasAttribute('inert') && node.getAttribute('aria-hidden') !== 'true' && style.display !== 'none' && !['hidden', 'collapse'].includes(style.visibility);
         });
         const visible = (el: Element): boolean => {
-            if (!visibility.has(el)) { try { visibility.set(el, computeVisible(el)); } catch(error) { if(error!=='incomplete')throw error;visibility.set(el,false); } }
+            if (!visibility.has(el)) { try { visibility.set(el, computeVisible(el)); } catch(error) { if(error!=='incomplete'||!['document.extract','document.snapshot'].includes(request.operation))throw error;visibility.set(el,false); } }
             return visibility.get(el)!;
         };
         const metadataRaw = (el: Element) => ['id', 'class', 'name', 'autocomplete', 'aria-label', 'role', 'data-testid'].map(k => el.getAttribute(k) ?? '').join(' ');
@@ -288,9 +288,14 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 const unpadded = (text:string) => text.replace(/(, [A-Z][a-z]{2} )0([1-9])(?=\D|$)/g,'$1$2');
                 return unpadded(v) === 'Stay Dates (' + (departure.getTime()-arrival.getTime())/86400000 + ' NIGHTS)' + display(arrival) + display(departure) || v === from + ' to ' + to || n.tagName === 'INPUT' && arrival.getUTCFullYear() === departure.getUTCFullYear() && v === range;
             })) && guests.some(n => echoId(n) === 'marriott.guests' && /^1\s+Room,\s+[1-3]\s+(?:Adults?|Guests?)$/i.test(echoValue(n)) && new RegExp('(?:^|\\D)' + adults + '\\s+(?:adult|guest)', 'i').test(echoValue(n))) &&
-                (!query.has('destinationAddress.destination') || !!destination && !state.written.has(destination) && !state.echoWrites.has('marriott.destination') && place(nativeValue(destination)) === place(query.get('destinationAddress.destination')!));
+                (!query.has('destinationAddress.destination') || !!destination && !state.written.has(destination) && !state.echoWrites.has('marriott.destination') && (()=>{const raw=nativeValue(destination),expected=query.get('destinationAddress.destination')!;return clean(raw,160)&&clean(expected,160)&&place(raw)===place(expected)})());
         })();
-        const cards = all('.property-card').filter(card=>safe(card)&&!elements.some(el=>contains(card,el)&&el.matches('input[type="password"],input[type="email"]')));
+        const sensitiveCatalogControl=(el:Element)=>{
+            if(!['INPUT','SELECT','TEXTAREA','BUTTON'].includes(el.tagName))return false;
+            const autocomplete=el.getAttribute('autocomplete')??'';
+            return ['password','email'].includes((el.getAttribute('type')??'').toLowerCase())||autocomplete.length>256||autocomplete.split(/\s+/).some(token=>/^(?:cc-.*|current-password|new-password|one-time-code|username|email)$/i.test(token));
+        };
+        const cards = all('.property-card').filter(card=>safe(card)&&!elements.some(el=>contains(card,el)&&sensitiveCatalogControl(el)));
         // Reviewed results-page.ts public names/rate labels. This is not a
         // generic accessible-name projection: only these two catalog leaves,
         // inside an already guarded property card, may use the fixed attributes.

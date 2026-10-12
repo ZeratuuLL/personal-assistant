@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
 import {fixtureDeclarations} from './fixtures/hotel-provider-compatibility.js';
-import {primitiveFixture} from './fixtures/hotel-primitives.js';
+import {primitiveFixture,actionId} from './fixtures/hotel-primitives.js';
 import {marriottManagedValues} from '../src/hotel/providers/marriott/query.js';
 
 // Ruling 2: reuse the actual reviewed fixture constructor, including its nested
@@ -36,13 +36,28 @@ test('R2 Marriott catalog projects only registered accessible name and rate leav
     for(const body of [native.card('JW Marriott Miami','401USD / Night','<input type="password">'),native.card('JW Marriott Miami','401USD / Night','<input type="email">'),'<section class="account">'+native.card()+'</section>',native.card().replace('>JW Marriott Miami</button>',' aria-label="Bearer private-canary">JW Marriott Miami</button>')]) {
         const f=fixture(body);try{assert.ok(!texts(await catalog(f)).includes('JW Marriott Miami'));}finally{f.close();}
     }
+    for(const tag of ['input','select','textarea','button'])for(const autocomplete of ['username','EMAIL','current-password','new-password','one-time-code','section-billing cc-number','x'.repeat(257)]) {
+        const f=fixture(`<article><button aria-label="JW Marriott Miami"></button><${tag} autocomplete="${autocomplete}"></${tag}>${native.rate()}</article>`);
+        try{assert.ok(!texts(await catalog(f)).includes('JW Marriott Miami'),tag+' '+autocomplete);}finally{f.close();}
+    }
 });
 
 test('R2 Marriott catalog country aliases correlate while mismatched untouched destination fails closed',async()=>{
-    for(const [place,allowed] of [['Miami FL United States',true],['Miami, FL, US',true],['MiamiFL, USA',true],['Miami Beach FL USA',false]] as const) {
+    for(const [place,allowed] of [['Miami FL United States',true],['Miami, FL, US',true],['MiamiFL, USA',true],['Miami Beach FL USA',false],['MiamiFLUSA'+'!'.repeat(8192),false],['Miami FL USA\t',false],['Miami FL USA Bearer private-canary',false]] as const) {
         const f=fixture(undefined,native.header.replace('value="Miami, FL, USA"',`value="${place}"`));
         try{assert.equal(texts(await catalog(f)).includes('JW Marriott Miami'),allowed);}finally{f.close();}
     }
+});
+
+test('R2 Marriott partial depth evidence cannot authorize an effect',async()=>{
+    const f=primitiveFixture({href:'https://www.marriott.com/',html:'<main><input name="input-text-Destination"><button type="button">Find Hotels</button></main>'+'<section>'.repeat(66)+'<button>Unrelated</button>'+'</section>'.repeat(66)});
+    try {
+        const document=await f.pin();let clicks=0;f.win.document.querySelector('button')!.addEventListener('click',()=>clicks++);
+        const r=await f.execute('document.extract',{document,authority:'marriott.find-hotels',selectors:['button'],fields:['node']});
+        assert.equal(r.complete,false);assert.equal(r.limit,'nodes');assert.ok(r.rows[0]?.node);
+        await assert.rejects(f.execute('public.click',{document,node:r.rows[0].node,authority:'marriott.find-hotels',actionId:actionId(),guards:[]}),(e:any)=>e.code==='incomplete');
+        assert.equal(clicks,0);
+    }finally{f.close();}
 });
 
 test('R2 Marriott public descendant visibility and 64-level depth remain independently bounded',async()=>{
