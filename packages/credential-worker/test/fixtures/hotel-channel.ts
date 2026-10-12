@@ -6,7 +6,7 @@ export function identityStore(): IdentityStore & {identity?: LocalIdentity; pin?
     return {readIdentity: async function() {return structuredClone(this.identity);}, readPin: async function() {return structuredClone(this.pin);},
         writeIdentity: async function(value) {this.identity = structuredClone(value);}, writePin: async function(value) {this.pin = structuredClone(value);}};
 }
-export async function paired(installationId = randomHex()) {
+export async function paired(installationId = randomHex(32)) {
     const connector = identityStore(), worker = identityStore(), authorization = {mode: 'trusted-deliberate-installation' as const, installationId};
     const bootstrapId = randomHex();
     const c = await beginPairing(connector, 'connector', authorization, bootstrapId), w = await beginPairing(worker, 'signed-worker', authorization, bootstrapId);

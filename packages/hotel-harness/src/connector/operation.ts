@@ -21,6 +21,8 @@ export interface LocalOperationOptions {
     connect?: (options: Parameters<typeof HotelConnectorClient.connect>[0]) => Promise<OperationClient>;
 }
 export interface RetainedReference {
+    /** Ruling 6: the operation's discovery installationId, i.e. the exact stored
+     * 64-hex `hotelInstallationIdV1`; adoption requires identical equality. */
     installationId: string;
     epoch: string;
     provider: 'ihg';
@@ -68,6 +70,9 @@ export class LocalHotelOperation {
             const read = await readConnectorDiscovery(op.current.connectionRoot);
             if (!isDeepStrictEqual(read.connection, op.current.connection)) throw new HotelError('PROFILE_MISMATCH');
             op.discovery = immutableAccountSnapshot(read.discovery);
+            // Ruling 6: one identity. An existing IHG binding must carry exactly
+            // the discovery installation value; mismatch never rebinds.
+            if (op.current.source === 'ihg' && op.current.binding && op.current.binding.source === 'ihg' && op.current.binding.installationId !== read.discovery.installationId) throw new HotelError('PROFILE_MISMATCH');
             const compatible = negotiate(op.hello, read.discovery.connector);
             if (!compatible.ok) throw new ConnectorError(compatible.code);
             op.check();
@@ -182,9 +187,10 @@ export class LocalHotelOperation {
         this.current = await this.options.state.arm(this.current, salt);
         this.check();
     }
-    async commitVerified(proof: Parameters<LocalHotelState['verified']>[1], legacyInstallationId: string, confirmed: boolean): Promise<void> {
+    /** Binds/verifies with this operation's discovery installationId only. */
+    async commitVerified(proof: Parameters<LocalHotelState['verified']>[1], confirmed: boolean): Promise<void> {
         await this.revalidate();
-        this.current = await this.options.state.verified(this.current, proof, legacyInstallationId, confirmed, () => this.check());
+        this.current = await this.options.state.verified(this.current, proof, this.installationId, confirmed, () => this.check());
         this.check();
     }
     /** Explicit listener replacement retains owner, deadline and human window.

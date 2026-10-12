@@ -58,7 +58,7 @@ test('G6 unchanged native accessor ABI runs the signed submission worker and N4 
     write(path.join(workerFiles, 'package.json'), {type: 'module'});
     for (const dependency of ['playwright-core', 'ws']) fs.cpSync(path.join('node_modules', dependency), path.join(workerFiles, 'node_modules', dependency), {recursive: true});
     for (const app of [worker, accessor]) execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', app], {stdio: 'pipe'});
-    const transport = new ConnectorTransport({enabled: true, discovery: f.discovery, token: f.connection.token}, f.sessions, f.factory, (peer, input) => channel.handle(f.sessions, peer, input));
+    const transport = new ConnectorTransport({enabled: true, discovery: f.discovery, token: f.connection.token}, f.sessions, f.installation, f.factory, (peer, input) => channel.handle(f.sessions, peer, input));
     t.after(() => transport.stop());
     const client = hello(), host = await createConnectorHost({discovery: f.discovery, token: f.connection.token, slot: 0, hello: client});
     t.after(() => host.close()); transport.wake();

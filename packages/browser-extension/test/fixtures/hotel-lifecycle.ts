@@ -6,6 +6,8 @@ import type { OperationOwner, Params } from '../../src/hotel/connector/contract.
 import type { Provider } from '../../src/hotel/connector/policy-schema.js';
 
 export const fixtureId = (n: number) => n.toString(16).padStart(32, '0');
+/** Ruling 6: the ledger is bound to the stored 64-hex hotelInstallationIdV1. */
+export const fixtureInstallationId = 'e9'.repeat(32);
 export const within = (ms = 2000) => new LifecycleDeadline(Date.now() + ms);
 export const createParams = (n = 1, provider: Provider = 'marriott'): Params<'tab.create'> => ({
     intentId: fixtureId(n), route: provider === 'marriott' ? 'marriott.search' : provider === 'ihg' ? 'ihg.home' : 'hilton.login',
@@ -13,7 +15,7 @@ export const createParams = (n = 1, provider: Provider = 'marriott'): Params<'ta
 });
 /** Entirely synthetic Chrome: storage copies values, worker reload keeps session,
  * browser restart drops session, and fault hooks can crash at either side of an API. */
-export function lifecycleFixture() {
+export function lifecycleFixture(installationId = fixtureInstallationId) {
     const local: Record<string, unknown> = {}, session: Record<string, unknown> = {};
     const tabs = new Map<number, HotelTab>();
     const created = new Set<(tab: HotelTab) => void>(), removed = new Set<(id: number) => void>();
@@ -62,16 +64,16 @@ export function lifecycleFixture() {
         scripting: {executeScript: async () => { throw Error('Lifecycle must not inject page markers'); }},
         runtime: {id: 'synthetic', getURL: path => 'chrome-extension://synthetic/' + path, onMessage: {addListener: () => {}, removeListener: () => {}}},
     };
-    let lifecycle = new HotelTabLifecycle(api, fixtureId(999));
+    let lifecycle = new HotelTabLifecycle(api, installationId);
     return {
         api, local, session, tabs, calls, removed, created,
         get lifecycle() { return lifecycle; },
         get saved() { return structuredClone(local[ownedTabLedgerKey]) as TabLedgerState; },
         setHook(fn: typeof hook) { hook = fn; },
-        async reload(clearSession = false) {
+        async reload(clearSession = false, nextInstallationId = installationId) {
             lifecycle.dispose();
             if (clearSession) for (const key of Object.keys(session)) delete session[key];
-            lifecycle = new HotelTabLifecycle(api, fixtureId(999)); await lifecycle.ledger.ready; return lifecycle;
+            lifecycle = new HotelTabLifecycle(api, nextInstallationId); await lifecycle.ledger.ready; return lifecycle;
         },
         async operation(n = 1, provider: Provider = 'marriott'): Promise<OperationOwner> {
             await lifecycle.ledger.ready;

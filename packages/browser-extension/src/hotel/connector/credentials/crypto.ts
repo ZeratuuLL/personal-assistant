@@ -8,7 +8,8 @@ import {ConnectorError, randomHex} from '../transport/wire.js';
 export const hex = (bytes: ArrayBuffer | Uint8Array): string => Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');
 export const unhex = (value: string): Uint8Array<ArrayBuffer> => Uint8Array.from(value.match(/../g) ?? [], n => parseInt(n, 16));
 const key = s.text(64, 64, /^[a-f0-9]{64}$/), signature = s.text(128, 128, /^[a-f0-9]{128}$/);
-export const identitySchema = s.object({role: s.enumeration(['connector', 'signed-worker']), installationId: s.id, signingPublicKey: key, sealingPublicKey: key, keyId: s.digest});
+/** installationId is the stored 64-hex hotelInstallationIdV1 (Ruling 6), bound into keyId. */
+export const identitySchema = s.object({role: s.enumeration(['connector', 'signed-worker']), installationId: s.installationId, signingPublicKey: key, sealingPublicKey: key, keyId: s.digest});
 export const pinSchema = s.object({version: s.literal(1), local: identitySchema, peer: identitySchema, pairingTranscriptDigest: s.digest});
 export const ticketSchema = s.object({version: s.literal(1), ticket: s.object({kind: s.literal('credential-ticket'), id: s.id}), owner: ownerSchema,
     provider: s.enumeration(['hilton', 'ihg', 'marriott']), actionId: s.id, correlationId: s.id, expiresAt: s.timestamp});
@@ -50,7 +51,7 @@ export async function validIdentity(value: unknown): Promise<boolean> {
     return keyId === await digest(rest);
 }
 export async function generateIdentity(role: EndpointRole, installationId: string): Promise<LocalIdentity> {
-    if (!s.id.check(installationId)) throw new ConnectorError('invalid-input');
+    if (!s.installationId.check(installationId)) throw new ConnectorError('invalid-input');
     const signing = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']) as CryptoKeyPair;
     const sealing = await crypto.subtle.generateKey('X25519', true, ['deriveBits']) as CryptoKeyPair;
     const identity = {role, installationId, signingPublicKey: hex(await crypto.subtle.exportKey('raw', signing.publicKey)), sealingPublicKey: hex(await crypto.subtle.exportKey('raw', sealing.publicKey))};

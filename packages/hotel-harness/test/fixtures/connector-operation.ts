@@ -17,6 +17,8 @@ import type {AccountDriver, AccountObservation} from '../../src/connector/recove
 import {hotelConnectionFixture, writePrivateJSON} from './host.js';
 
 export const identity = {salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)};
+/** Ruling 6: the one stored 64-hex installation value, shared by discovery, IHG
+ * binding and the observation alias. */
 export const legacyInstallationId = 'd'.repeat(64);
 export class TrackedSessions extends Sessions {
     readonly held: string[] = [];
@@ -44,7 +46,7 @@ export async function localFixture(t: TestContext, source: HotelSource, options:
         if (bound) marriottState.establish(directory, profile, marriottState.read(directory, profile), identity);
     }
     const state = new LocalHotelState(source, profile, f.sessions);
-    const discovery: Discovery = {version: 1, generation: randomHex(), installationId: randomHex(), extensionId: f.connection.extensionId, legacyPort: f.connection.port,
+    const discovery: Discovery = {version: 1, generation: randomHex(), installationId: legacyInstallationId, extensionId: f.connection.extensionId, legacyPort: f.connection.port,
         credentialPort: f.connection.port, ordinaryPorts: Array.from({length: 8}, (_, i) => f.connection.port + i + 1),
         connector: {release: '1.0.0', build: 'e'.repeat(64), protocol: connectorProtocol, capabilities: connectorCapabilities, registryVersion: 1}};
     const writeDiscovery = async (value = discovery) => writePrivateJSON(path.join(f.bridge, connectorSidecarName), await signConnectorDiscovery(value, f.connection));

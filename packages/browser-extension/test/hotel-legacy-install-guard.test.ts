@@ -170,7 +170,8 @@ for (const [label, directoryMode, fileMode] of [['0500/0400', 0o500, 0o400], ['0
     test(`${label} extension: activate and every connection reader fail closed; Chrome is never opened`, testOptions, async t => {
         const f = fixture(t); await f.setup(f.bundle('0.3.16'));
         const connection = readDeviceConnection(f.bridge);
-        const discovery: Discovery = {version: 1, generation: 'c'.repeat(32), installationId: 'd'.repeat(32), extensionId: connection.extensionId,
+        // Ruling 6: discovery carries the 64-hex hotelInstallationIdV1 (lease S-N9-installation-id-2.disposition).
+        const discovery: Discovery = {version: 1, generation: 'c'.repeat(32), installationId: 'd'.repeat(64), extensionId: connection.extensionId,
             legacyPort: connection.port, ordinaryPorts: [40001, 40002, 40003, 40004, 40005, 40006, 40007, 40008], credentialPort: connection.port,
             connector: {release: '1.0.0', build: 'b'.repeat(64), protocol: connectorProtocol, capabilities: sessionCapabilities, registryVersion: 1}};
         fs.writeFileSync(path.join(f.bridge, connectorSidecarName), JSON.stringify(await signConnectorDiscovery(discovery, connection)), {mode: 0o600});

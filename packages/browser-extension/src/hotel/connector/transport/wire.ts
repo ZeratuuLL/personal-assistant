@@ -12,7 +12,7 @@ export type ClientHello = s.Infer<typeof clientHelloSchema>;
 export type ConnectorHello = s.Infer<typeof connectorHelloSchema>;
 const port = s.integer(1024, 65535);
 export const discoverySchema = s.object({
-    version: s.literal(1), generation: s.id, installationId: s.id,
+    version: s.literal(1), generation: s.id, installationId: s.installationId,
     extensionId: s.text(32, 32, /^[a-p]{32}$/), legacyPort: port,
     ordinaryPorts: s.array(port, bounds.ordinarySlots, bounds.ordinarySlots), credentialPort: port,
     connector: connectorHelloSchema,

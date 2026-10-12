@@ -54,7 +54,7 @@ export const chromium = new Proxy(unexpectedBrowserAccess, {
     const child = start(['--hotel-pairing']), lines = readline.createInterface({input: child.stdout})[Symbol.asyncIterator]();
     const read = async () => {const row = await lines.next(); assert.equal(row.done, false); return JSON.parse(row.value!);};
     const send = (value: unknown) => child.stdin.write(JSON.stringify(value) + '\n');
-    const connector = identityStore(), authorization = {mode: 'trusted-deliberate-installation' as const, installationId: randomHex()}, bootstrapId = randomHex();
+    const connector = identityStore(), authorization = {mode: 'trusted-deliberate-installation' as const, installationId: randomHex(32)}, bootstrapId = randomHex();
     const local = await beginPairing(connector, 'connector', authorization, bootstrapId);
     send({action: 'begin', authorization, bootstrapId}); const offer = await read() as PairingOffer;
     assert.equal(offer.endpoint.role, 'signed-worker'); assert.ok(!JSON.stringify(offer).includes('PrivateKey'));
@@ -75,4 +75,17 @@ export const chromium = new Proxy(unexpectedBrowserAccess, {
     invalid.stdin.end(JSON.stringify({action: 'begin', authorization, bootstrapId: randomHex(), credential: {username: 'sentinel-user', password: 'sentinel-password'}}) + '\n');
     await once(invalid, 'exit'); assert.equal(output, 'failed\n'); assert.equal(fs.readFileSync(path.join(directory, 'pin.json'), 'utf8'), before);
     assertBrowserUntouched();
+});
+
+test('Ruling 6 pairing mode refuses 32-hex, uppercase and padded installation IDs before generating any worker identity', {timeout: 30000}, async t => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'n9-iid-pairing-')), directory = path.join(home, 'Library', 'Application Support', 'Personal Assistant', 'hotel-credential-worker');
+    t.after(() => fs.rmSync(home, {recursive: true, force: true})); fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    const id = randomHex(32);
+    for (const installationId of [id.slice(0, 32), id.toUpperCase(), id + '0', id.slice(1), 7]) {
+        const child = spawn(process.execPath, ['--import', 'tsx', 'packages/credential-worker/src/entry.ts', '--hotel-pairing'], {env: {...process.env, HOME: home}, stdio: ['pipe', 'pipe', 'ignore']});
+        let output = ''; child.stdout.on('data', part => {output += part;});
+        child.stdin.end(JSON.stringify({action: 'begin', authorization: {mode: 'trusted-deliberate-installation', installationId}, bootstrapId: randomHex()}) + '\n');
+        await once(child, 'exit');
+        assert.equal(output, 'failed\n'); assert.deepEqual(fs.readdirSync(directory), []);
+    }
 });
