@@ -76,3 +76,19 @@ test('R2 Marriott source session literals retain exact contradiction and remembe
   }
  }finally{f.close();}
 });
+
+test('R2 Marriott native diagnostic classes distinguish empty invalid and exact literals without changing identity proofs',async()=>{
+ const f=fixture('marriott.session');try{
+  const document=await f.pin();
+  for(const prefix of ['data','cache'])for(const [value,kind]of [[undefined,'absent'],[null,'null'],['','empty'],[' ','string'],['x'.repeat(64),'string'],['x'.repeat(65),'other'],['PRIVATE\nVALUE','other'],[12345,'number'],[{},'other'],[[],'other'],[false,'other']] as const){
+   const data={consumerID:value};f.win.fetch=async()=>new Response(JSON.stringify(prefix==='data'?{data}:{cacheData:{data}}),{headers:{'content-type':'application/json'}});
+   const r=await f.execute('fetch.read',{document,endpoint:'marriott.session',input:{},salt});
+   assert.equal(r.facts.find((v:any)=>v.id===`session.${prefix}-consumer-class`).value,kind);
+   assert.equal(r.identities[0].shape,kind==='absent'?'absent':kind==='string'?'valid':'invalid');assert.deepEqual(r.public,[]);assert.doesNotMatch(JSON.stringify(r),/PRIVATE|12345|xxxxxxxx/);
+  }
+  for(const prefix of ['data','cache'])for(const value of [undefined,null,'authenticated','remembered','unauthenticated','REMEMBERED_STATE','UNAUTHENTICATED','Authenticated','PRIVATE',1,{}]){
+   const data={AriesCommon:{memState:value}};f.win.fetch=async()=>new Response(JSON.stringify(prefix==='data'?{data}:{cacheData:{data}}),{headers:{'content-type':'application/json'}});
+   const r=await f.execute('fetch.read',{document,endpoint:'marriott.session',input:{},salt});assert.equal(r.facts.find((v:any)=>v.id===`session.${prefix}-mem-state-exact`).value,value===undefined?'absent':['authenticated','remembered','unauthenticated'].includes(value as any)?value:'other');assert.doesNotMatch(JSON.stringify(r),/PRIVATE/);assert.deepEqual(r.public,[]);
+  }
+ }finally{f.close();}
+});

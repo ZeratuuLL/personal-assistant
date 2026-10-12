@@ -95,6 +95,7 @@ test('R2 missing Hilton SDK title and app facts are exact and lazy, and ready pr
 test('R2 Hilton identity missing and malformed source leaves never gain a digest',async t=>{
     for(const raw of ['undefined','null',"''",'true','{}',"'•••• 6789'","'123'","'123456789@example.com'"]){
         const {result}=await inspect(t,`window.authClient={getIsLoggedIn:()=>true,guestInfoPromise:Promise.resolve({guest:{hhonors:{hhonorsNumber:${raw}}}})}`);
+        assert.equal(result.facts.find((v:any)=>v.id==='sdk.member-nullish')?.value,['undefined','null'].includes(raw)?'true':'false');
         assert.equal(result.identities[0].digest,null);assert.notEqual(result.identities[0].shape,'valid',raw);
         assert.equal(fact(result,'sdk.promise-same'),'true');
     }

@@ -223,7 +223,11 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                     if(!final.ok)return;
                     fact('sdk.promise-same',truth(final.value===current.value));if(final.value!==current.value)return;
                     // Identity is observed only after the second original call.
-                    value=copy({guest:{hhonors:{hhonorsNumber:path(raw,['guest','hhonors','hhonorsNumber'])}}});
+                    // hotel-page.test.ts missing/null identity fixtures (27d525f).
+                    // This finite distinction does not change the identity proof.
+                    const member=path(raw,['guest','hhonors','hhonorsNumber']);
+                    fact('sdk.member-nullish',truth(member==null));
+                    value=copy({guest:{hhonors:{hhonorsNumber:member}}});
                 };
                 await inspect();fact('sdk.error-phase',phase);
             } else if (request.source === 'ihg.account') {
@@ -456,6 +460,14 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 fact('session.authenticated', truth(own(value, 'authenticated')));
                 for (const [id, keys] of [['session.data-mem-state', ['data', 'AriesCommon', 'memState']], ['session.cache-mem-state', ['cacheData', 'data', 'AriesCommon', 'memState']]] as const) {
                     const v = path(value, [...keys]); fact(id, v === undefined ? 'absent' : v === 'authenticated' ? 'authenticated' : v === 'REMEMBERED_STATE' || v === 'remembered' ? 'remembered' : v === 'UNAUTHENTICATED' || v === 'unauthenticated' ? 'unauthenticated' : 'other');
+                }
+                // Native unavailable diagnostics: account-page:195–204 at
+                // 27d525f. Only these two already-read paths, fixed classes,
+                // no values or additional identity comparison authority.
+                for(const [prefix,keys] of [['data',['data']],['cache',['cacheData','data']]] as const){
+                    const consumer=path(value,[...keys,'consumerID']),mem=path(value,[...keys,'AriesCommon','memState']);
+                    fact('session.'+prefix+'-consumer-class',consumer===undefined?'absent':consumer===null?'null':typeof consumer==='string'?consumer===''?'empty':consumer.length<=64&&!/[\x00-\x1f\x7f]/.test(consumer)?'string':'other':typeof consumer==='number'?'number':'other');
+                    fact('session.'+prefix+'-mem-state-exact',mem===undefined?'absent':['authenticated','remembered','unauthenticated'].includes(mem)?mem:'other');
                 }
                 const a = path(value, ['data', 'consumerID']), b = path(value, ['cacheData', 'data', 'consumerID']);
                 fact('session.consumer-paths-equal', a === undefined || b === undefined ? 'absent' : a === b ? 'equal' : 'different');
