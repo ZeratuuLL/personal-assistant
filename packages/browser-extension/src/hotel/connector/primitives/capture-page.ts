@@ -227,26 +227,43 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 };
                 await inspect();fact('sdk.error-phase',phase);
             } else if (request.source === 'ihg.account') {
+                // de7e97e account-page:45–225, original account fixture matrix.
+                // Fixed own-data lookups only; no new accessor authority.
                 const first=pageFacts();
-                const sdk = first.password || first.refusal || first.challenge ? undefined : own(window, 'gigya'), receiver = own(sdk, 'accounts'), method = registeredMethod(receiver, 'getAccountInfo');
-                fact('sdk.present', truth(sdk !== undefined)); fact('sdk.callable', truth(typeof method === 'function'));
-                fact('header.before', first.header); fact('page.password-before', truth(first.password));
-                if (typeof method === 'function') {
-                    value = await wait(new Promise<unknown>((resolve, reject) => {
-                        let called = false;
-                        Reflect.apply(method, receiver, [{callback: (raw: unknown) => {
-                            if (called) return; called = true;
-                            try { resolve(copy({UID: own(raw, 'UID'), isRegistered: own(raw, 'isRegistered'), errorCode: own(raw, 'errorCode')})); } catch (error) { reject(new Error(error instanceof Error && error.message === 'oversized' ? 'oversized' : 'incomplete')); }
-                        }}]);
-                    }));
-                }
-                const last = pageFacts();
-                fact('sdk.receiver-same', truth(own(window, 'gigya') === sdk && own(sdk, 'accounts') === receiver));
-                fact('sdk.method-same', truth(registeredMethod(receiver, 'getAccountInfo') === method));
-                fact('sdk.error-code', own(value, 'errorCode') === 0 ? 'zero' : own(value, 'errorCode') === 403005 ? 'unauthorized' : 'other');
-                fact('sdk.registered', truth(own(value, 'isRegistered')));
-                fact('header.after', last.header); fact('page.password-after', truth(last.password));
-                fact('page.refusal', truth(first.refusal || last.refusal)); fact('page.challenge', truth(first.challenge || last.challenge));
+                fact('header.before',first.header);fact('page.password-before',truth(first.password));
+                let phase='none',callback='absent',sdk:any,receiver:any,method:any;
+                const inspect=async()=>{
+                    if(first.refusal||first.challenge||first.password)return;
+                    try{sdk=own(window,'gigya');receiver=own(sdk,'accounts');method=registeredMethod(receiver,'getAccountInfo');}catch{phase='receiver-before';return;}
+                    fact('sdk.receiver-before-kind',sdk===undefined?'absent':sdk===null?'null':typeof sdk==='object'?'object':'other');
+                    fact('sdk.method-before-kind',method===undefined?'absent':method===null?'null':typeof method==='function'?'callable':'other');
+                    fact('sdk.present',truth(sdk!==undefined&&sdk!==null));fact('sdk.callable',truth(typeof method==='function'));
+                    if(method==null){fact('document.ready',document.readyState);return;}
+                    if(typeof method!=='function')return;
+                    const expired=Symbol('callback-timeout');let callbackTimer:ReturnType<typeof setTimeout>|undefined;
+                    try{
+                        value=await wait(new Promise<unknown>((resolve,reject)=>{
+                            let called=false;
+                            callbackTimer=setTimeout(()=>{if(!called){called=true;resolve(expired);}},10000);
+                            try{Reflect.apply(method,receiver,[{callback:(raw:unknown)=>{
+                                if(called)return;called=true;callback='fulfilled';
+                                try{resolve(copy({UID:own(raw,'UID'),isRegistered:own(raw,'isRegistered'),errorCode:own(raw,'errorCode')}));}
+                                catch(error){reject(new Error(error instanceof Error&&error.message==='oversized'?'oversized':'incomplete'));}
+                            }}]);}catch{if(!called){called=true;phase='call-before';resolve(undefined);}}
+                        }));
+                    }finally{clearTimeout(callbackTimer);}
+                    if(value===expired){value=undefined;callback='callback-timeout';}
+                    const last=pageFacts();
+                    fact('header.after',last.header);fact('page.password-after',truth(last.password));
+                    fact('page.refusal',truth(last.refusal));fact('page.challenge',truth(last.challenge));
+                    if(last.refusal||last.challenge||last.password)return;
+                    try{const same=own(window,'gigya')===sdk&&own(sdk,'accounts')===receiver;fact('sdk.receiver-same',truth(same));if(same)fact('sdk.method-same',truth(registeredMethod(receiver,'getAccountInfo')===method));}catch{phase='receiver-after';}
+                };
+                await inspect();
+                if(!facts.some(f=>f.id==='page.refusal'))fact('page.refusal',truth(first.refusal));
+                if(!facts.some(f=>f.id==='page.challenge'))fact('page.challenge',truth(first.challenge));
+                fact('sdk.error-phase',phase);fact('sdk.callback',callback);
+                fact('sdk.error-code',own(value,'errorCode')===0?'zero':own(value,'errorCode')===403005?'unauthorized':'other');fact('sdk.registered',truth(own(value,'isRegistered')));
             } else if (request.source === 'hilton.native-metadata') {
                 // account-page.ts native preflight at 27d525f. Inspect only the
                 // three registered cookie names; values never enter the capture.

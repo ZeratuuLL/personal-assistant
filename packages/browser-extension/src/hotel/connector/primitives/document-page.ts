@@ -177,6 +177,33 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const nativeChecked = (el: Element) => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')!.get!.call(el) as boolean;
         const enabled = (el: Element) => !(el as HTMLInputElement).disabled && el.getAttribute('aria-disabled') !== 'true' && !ancestors(el).some(n => n.tagName === 'FIELDSET' && n.hasAttribute('disabled'));
         const all = (selector: string) => elements.filter(n => n.matches(selector) && visible(n));
+        // Exact native IHG fallback: rendered Sign In may contain hidden
+        // duplicate/private spans. This boolean never exports their contents.
+        const ihgSigninKind=(el:Element):'sign-in'|'fallback'|'none'=>{
+            const name=el.getAttribute('aria-label');if(name!==null&&name.length>256)return 'none';
+            if(/^sign in(?: \/ join for free)?$/i.test(name===null?(text(el)??''):norm(name)))return 'sign-in';
+            if(name===null||norm(name)!=='Account Home')return 'none';
+            let rendered='';
+            const walk=(node:Node,depth:number):boolean=>{
+                touch(node);if(depth>64){limit='nodes';throw 'incomplete';}
+                if(node.nodeType===3){const part=node.nodeValue??'';if(rendered.length+part.length>512){limit='bytes';throw 'incomplete';}rendered+=part+' ';return true;}
+                if(node.nodeType!==1)return true;const n=node as Element,style=getComputedStyle(n);
+                if(n.hasAttribute('hidden')||n.hasAttribute('inert')||n.getAttribute('aria-hidden')==='true'||style.display==='none'||['hidden','collapse'].includes(style.visibility))return true;
+                if(n.matches('script,style,template,noscript,input,textarea,select,iframe,svg'))return false;
+                for(const child of n.childNodes)if(!walk(child,depth+1))return false;return true;
+            };
+            return walk(el,0)&&/^sign in(?: \/ join for free)?$/i.test(norm(rendered))?'fallback':'none';
+        };
+        const ihgHeader=()=>{
+            if(request.origin!=='https://www.ihg.com'||location.pathname!=='/hotels/us/en/reservation')throw 'unauthorized-origin';
+            let signin=false,fallback=false,signout=false;
+            for(const el of all('a.login-signin,a.login-signout')){
+                if(!ancestors(el).some(n=>n.matches('header,[role="banner"]')&&visible(n)))continue;
+                if(el.matches('a.login-signin')){const kind=ihgSigninKind(el);signin||=kind==='sign-in';fallback||=kind==='fallback';}
+                if(el.matches('a.login-signout')){const name=el.getAttribute('aria-label');if(name===null||name.length<=256)signout||=/^(sign out|log out)$/i.test(norm(name??text(el)??''));}
+            }
+            return signout&&(signin||fallback)?'conflict':signout?'sign-out':signin?'sign-in':fallback?'fallback':'none';
+        };
         // Ruling 2: closed diagnostic facts for the existing Hilton form reader.
         // This private classifier grants no generic extraction/fill/submit right.
         const hiltonLoginFacts = () => {
@@ -266,7 +293,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
                 try{const v=(performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined)?.responseStatus;return Number.isInteger(v)&&Number(v)>=100&&Number(v)<=599?Number(v):'absent'}catch{return 'absent'}
             };
             if(nativeFacts&&!ready())return fail('document-changed');
-            const values: Record<string, () => unknown> = {'document.ready': () => document.readyState, 'document.same': () => 'true',
+            const values: Record<string, () => unknown> = {'ihg.header':ihgHeader,'document.ready': () => document.readyState, 'document.same': () => 'true',
                 'marriott.destination-hint':()=>String(hintDestination()),'marriott.rate-hint':()=>String(hintRate()),'navigation.response-status':responseStatus,
                 'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
                 'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
@@ -451,8 +478,8 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
             return {
                 'bounded-public-property-rate-pair': () => (rateLinks.includes(el)), 'guarded-property-and-nightly-rate': () => (rateLinks.includes(el)),
                 'top-frame': () => (window === window.top), 'owned-current-document': () => (state.document === document && state.href === location.href), 'visible-connected': () => (visible(el)),
-                'visible-native-header': () => (ancestors(el).some(n => n.matches('header,[role="banner"]') && visible(n))), 'hooked-signin-anchor': () => (el.matches('a.login-signin')),
-                'exact-signin-or-account-home-fallback': () => (/^(Sign In|Sign In \/ Join for Free)$/i.test(label(el) ?? '') || exact('Account Home') && /^(Sign In|Sign In \/ Join for Free)$/i.test(text(el) ?? '')),
+                'visible-native-header': () => (ancestors(el).some(n => n.matches('header,[role="banner"]') && visible(n))), 'hooked-signin-anchor': () => (el.matches('a.login-signin')&&!el.hasAttribute('disabled')&&el.getAttribute('aria-disabled')!=='true'),
+                'exact-signin-or-account-home-fallback': () => ihgSigninKind(el)!=='none',
                 'outside-form': () => (!form && !el.hasAttribute('form')), 'self-target': () => (el.tagName === 'A' && (!el.getAttribute('target') || el.getAttribute('target') === '_self') && (() => { const u = new URL(el.getAttribute('href') ?? '', document.baseURI); return u.origin === request.origin && !u.username && !u.password && /^(?:\/hotels\/us\/en\/(?:reservation|login)|\/rewardsclub\/us\/en\/login)(?:[/?#]|$)/.test(u.pathname); })()),
                 'public-hotel-search-region': () => (!!searchRoot && (contains(searchRoot, el) || listboxes.some(n => contains(n, el))) || authority === 'marriott.query-echo' && url.pathname === '/search/findHotels.mi' && !!destination && dates.length > 0 && guests.length === 1 && controlId(el) !== null),
                 'unique-labelled-destination-textbox': () => (unique(destinations, el)), 'safe-associated-form': () => (formSafe(el)), 'no-sensitive-sibling-control': () => (!!searchRoot && noSensitive(searchRoot)),
@@ -551,6 +578,7 @@ export function hotelDocumentPrimitive(request: DocumentRequest, afterFocus = fa
         const fields: string[] = request.operation === 'document.snapshot' ? ['text', ...(rule.reads.includes('node') ? ['node'] : [])] : p.fields ?? ['node'];
         const candidates = elements.filter(el => (!root || contains(root, el)) && fields.every(f => allowed(el, f)));
         const selected = p.selectors ? candidates.filter(el => p.selectors.some((selector: string) => selectorMatch(el, selector))) : [];
+        if(authority==='ihg.sign-in-entry')selected.sort((a,b)=>Number(ihgSigninKind(a)==='fallback')-Number(ihgSigninKind(b)==='fallback'));
         if (effect) {
             const node = resolveNode(p.node), intent = request.operation === 'public.fill' ? 'fill' : request.operation === 'document.scroll' ? 'scroll' : 'click';
             if (!allowed(node, intent) || !enabled(node)) return fail('unauthorized-action');

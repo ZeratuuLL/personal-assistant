@@ -1,0 +1,2414 @@
+{
+  "browser": {
+    "hotel-page.test.ts": {
+      "sha256": "996b3d0e7311a360d24f355a33b970209fc44248b1ae406974e2ab430ac24b55",
+      "cases": [
+        {
+          "name": "missing SDK, absent optional method and unresolved SDK state remain distinct pending checks",
+          "functions": {
+            "hiltonPage": 9
+          },
+          "requests": 0
+        },
+        {
+          "name": "noncallable methods and thrown login checks retain terminal failures without exporting exception text",
+          "functions": {
+            "hiltonPage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "guest inspection distinguishes absent, accessor, non-native and pending promises without invoking helpers",
+          "functions": {
+            "hiltonPage": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "full identity proof still uses only the current native promise and two original method calls",
+          "functions": {
+            "hiltonPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "missing and malformed identities cannot weaken the full account proof",
+          "functions": {
+            "hiltonPage": 8
+          },
+          "requests": 0
+        },
+        {
+          "name": "post-await origin, SDK, promise and optional-call checks retain their original outcomes",
+          "functions": {
+            "hiltonPage": 18
+          },
+          "requests": 0
+        },
+        {
+          "name": "a post-guest true-to-false read reports the same named negative branch as the first read",
+          "functions": {
+            "hiltonPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "a failed existing post-await promise descriptor read cannot be mislabeled as a login-method error",
+          "functions": {
+            "hiltonPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "missing SDK reports fixed document classifications without treating a login control as authentication",
+          "functions": {
+            "hiltonPage": 16
+          },
+          "requests": 0
+        },
+        {
+          "name": "document evidence is never read when the SDK or an untrusted origin already explains the result",
+          "functions": {
+            "hiltonPage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "login shape evidence is closed, value-free, and distinguishes staged forms with terminal priority",
+          "functions": {
+            "hiltonLoginShape": 16
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "hotel-native-account.test.ts": {
+      "sha256": "74741179c4fa84a92ea2df087bfa51d9b7864055650a6a223df5042018a81494",
+      "cases": [
+        {
+          "name": "native functions compile to independently serializable functions",
+          "functions": {
+            "hiltonNativeConfig": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "config accepts only the observed same-origin customer endpoint and supported auth app",
+          "functions": {
+            "hiltonNativeConfig": 32
+          },
+          "requests": 0
+        },
+        {
+          "name": "missing or non-plain configuration stays pending and own-property getters never run",
+          "functions": {
+            "hiltonNativeConfig": 10
+          },
+          "requests": 0
+        },
+        {
+          "name": "search config requires its observed app name, bounded app ID and both customer endpoints",
+          "functions": {
+            "hiltonNativeConfig": 47
+          },
+          "requests": 0
+        },
+        {
+          "name": "mixed app fields cannot substitute for search requirements or change legacy auth rules",
+          "functions": {
+            "hiltonNativeConfig": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "search required fields reject accessors and inherited values without invoking them",
+          "functions": {
+            "hiltonNativeConfig": 9
+          },
+          "requests": 0
+        },
+        {
+          "name": "missing and unknown native app selectors reject before cookie access, network or timers",
+          "functions": {
+            "hiltonNativeAccount": 14
+          },
+          "requests": 0
+        },
+        {
+          "name": "origin, reference page and visible denial stop before metadata and before any request",
+          "functions": {
+            "hiltonNativeAccount": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "hidden headings and ordinary surrounding text are not access-refusal evidence",
+          "functions": {
+            "hiltonNativeAccount": 3
+          },
+          "requests": 3
+        },
+        {
+          "name": "missing, malformed, duplicate, oversized and legacy metadata never become signed out from a form alone",
+          "functions": {
+            "hiltonNativeAccount": 12
+          },
+          "requests": 0
+        },
+        {
+          "name": "only supported app/tempLogin metadata plus a complete visible sign-in form establishes signed out",
+          "functions": {
+            "hiltonNativeAccount": 47
+          },
+          "requests": 0
+        },
+        {
+          "name": "user metadata with invalid guest ID or corporate realm is unsupported before a request",
+          "functions": {
+            "hiltonNativeAccount": 17
+          },
+          "requests": 0
+        },
+        {
+          "name": "hidden successful account read has one exact native request and exports only the member identity",
+          "functions": {
+            "hiltonNativeAccount": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "search selects its exact compiled URL and sends the byte-identical observed auth guest body",
+          "functions": {
+            "hiltonNativeAccount": 3
+          },
+          "requests": 3
+        },
+        {
+          "name": "search preserves missing-session, identity, account-change and refusal boundaries",
+          "functions": {
+            "hiltonNativeAccount": 8
+          },
+          "requests": 5
+        },
+        {
+          "name": "native guest-ID string/number type is preserved, including long strings and safe numeric maximum",
+          "functions": {
+            "hiltonNativeAccount": 6
+          },
+          "requests": 6
+        },
+        {
+          "name": "401, 403 and other HTTP failures each terminate one request without reading its body or retrying",
+          "functions": {
+            "hiltonNativeAccount": 5
+          },
+          "requests": 5
+        },
+        {
+          "name": "fetch and stream failures return a fixed terminal error without exporting exception text",
+          "functions": {
+            "hiltonNativeAccount": 2
+          },
+          "requests": 2
+        },
+        {
+          "name": "native timeout is 15 seconds, aborts once, clears its timer and never retries",
+          "functions": {
+            "hiltonNativeAccount": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "missing body, non-JSON media and incomplete response are rejected before streaming",
+          "functions": {
+            "hiltonNativeAccount": 7
+          },
+          "requests": 7
+        },
+        {
+          "name": "malformed JSON, malformed UTF-8 and invalid GraphQL envelopes cannot authenticate",
+          "functions": {
+            "hiltonNativeAccount": 12
+          },
+          "requests": 12
+        },
+        {
+          "name": "256 KiB limit is enforced on streamed bytes, cancels overflow and allows exact-boundary valid JSON",
+          "functions": {
+            "hiltonNativeAccount": 3
+          },
+          "requests": 3
+        },
+        {
+          "name": "fragmented UTF-8 JSON is assembled before decoding and does not export private fields",
+          "functions": {
+            "hiltonNativeAccount": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "guest mismatch and invalid guest proof are distinct from invalid member identity",
+          "functions": {
+            "hiltonNativeAccount": 25
+          },
+          "requests": 25
+        },
+        {
+          "name": "post-response origin, account, token, realm and invalid metadata changes reject the identity",
+          "functions": {
+            "hiltonNativeAccount": 9
+          },
+          "requests": 9
+        },
+        {
+          "name": "unchanged validated account metadata may retain its identity despite unrelated cookie-field changes",
+          "functions": {
+            "hiltonNativeAccount": 1
+          },
+          "requests": 1
+        }
+      ]
+    },
+    "hotel-native-catalog.test.ts": {
+      "sha256": "eeab5e9afc4dd0e9e2c346022215125937b0ad615852ba33c419ed6dfb3cd1e0",
+      "cases": [
+        {
+          "name": "native catalog uses actual address contract and exports no lead rates or private fields",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "explicit country disagreement retains resolved destination but no hotels",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "HTTP 401 returns once without retry",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "HTTP 403 returns once without retry",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "HTTP 429 returns once without retry",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "closed progress distinguishes fetch rejection from an HTTP response",
+          "functions": {
+            "hiltonCatalogPage": 2
+          },
+          "requests": 2
+        },
+        {
+          "name": "GraphQL errors export only fixed failure",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "session continuity change discards catalog",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "foreign endpoint performs no request",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "oversized body is discarded",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "HTML response is not parsed as a normal catalog",
+          "functions": {
+            "hiltonCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "staged catalog is single-flight, returns only the normalized result and stops cleanly",
+          "functions": {
+            "hiltonCatalogPage": 5
+          },
+          "requests": 1
+        },
+        {
+          "name": "staged catalog rejects another key and stop aborts one in-flight request without replay",
+          "functions": {
+            "hiltonCatalogPage": 4
+          },
+          "requests": 1
+        }
+      ]
+    },
+    "hotel-native-prices.test.ts": {
+      "sha256": "dafee242426854f853827020b75d3784fc3b20ba8e82d9dd91686c31740a56ed",
+      "cases": [
+        {
+          "name": "serialized function has no runtime imports or closure and returns all native strategies",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        },
+        {
+          "name": "native transport retains exact metadata and query variables without private response selections",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        },
+        {
+          "name": "mixed-only and cash-plus-mixed keep the internal pure award quote private",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 14
+        },
+        {
+          "name": "Honors child cannot inherit the parent refundable classification",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 6
+        },
+        {
+          "name": "request tuple, currency and full-stay major/minor mismatches never yield quotes",
+          "functions": {
+            "hiltonNativePrices": 9
+          },
+          "requests": 27
+        },
+        {
+          "name": "unknown fee-period scope stays unverified while numeric native totals survive",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 3
+        },
+        {
+          "name": "service-charge inclusion is exported only from an explicit true rate-plan flag",
+          "functions": {
+            "hiltonNativePrices": 6
+          },
+          "requests": 18
+        },
+        {
+          "name": "missing PAM increments remain separate from a valid pure award",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 3
+        },
+        {
+          "name": "non-optional request failures are terminal and discard previous prices",
+          "functions": {
+            "hiltonNativePrices": 8
+          },
+          "requests": 20
+        },
+        {
+          "name": "session and document continuity are checked after every request",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 8
+        },
+        {
+          "name": "ordinary timeout can preserve only a previously completed quote",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 4
+        },
+        {
+          "name": "visible refusal, configuration failures and unsupported children do no requests",
+          "functions": {
+            "hiltonNativePrices": 8
+          },
+          "requests": 3
+        },
+        {
+          "name": "memory-only cache fallback and four-digit currency exponent follow native construction",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 6
+        },
+        {
+          "name": "response body bound terminates at two MiB without exporting body or errors",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "positive result boundary rejects private extras, wrong occupancy and contradictory totals",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        },
+        {
+          "name": "bounds reject invalid caller data and unsupported occupancy before I/O",
+          "functions": {
+            "hiltonNativePrices": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "allowlisted codes and public text cannot expose long numeric identities",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 6
+        },
+        {
+          "name": "confidential award inventory can publish only an exactly zero cash total",
+          "functions": {
+            "hiltonNativePrices": 9
+          },
+          "requests": 33
+        },
+        {
+          "name": "cash and native mixed prices retain their final confidential-rate guard",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        },
+        {
+          "name": "unknown final cancellation remains unverified coverage, not unavailable inventory",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 6
+        },
+        {
+          "name": "optional mixed response contract failures retain requested completed cash and points with a finite reason",
+          "functions": {
+            "hiltonNativePrices": 9
+          },
+          "requests": 90
+        },
+        {
+          "name": "mixed-only contract failure never exports the internal award or demotes without an earlier requested quote",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 12
+        },
+        {
+          "name": "non-mixed contract failure remains terminal even when an earlier requested cash quote exists",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 6
+        },
+        {
+          "name": "HTTP and native GraphQL denial codes stay fatal at the optional mixed request",
+          "functions": {
+            "hiltonNativePrices": 9
+          },
+          "requests": 90
+        },
+        {
+          "name": "mixed oversized, session/document changes and unknown internal reasons cannot be demoted",
+          "functions": {
+            "hiltonNativePrices": 6
+          },
+          "requests": 60
+        },
+        {
+          "name": "mixed contract reasons are strict partial coverage metadata and fatal reasons cannot carry quotes",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        },
+        {
+          "name": "normalization reports the first rejected guard without changing malformed-input acceptance",
+          "functions": {
+            "hiltonNativePrices": 22
+          },
+          "requests": 82
+        },
+        {
+          "name": "earlier normalization reasons and completed quotes survive an ordinary later timeout",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 11
+        },
+        {
+          "name": "terminal and oversized results strip earlier normalization reasons along with quotes",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 8
+        },
+        {
+          "name": "validation reasons allow zero-quote partial and timeout but reject unknown or misplaced fields",
+          "functions": {
+            "hiltonNativePrices": 3
+          },
+          "requests": 23
+        },
+        {
+          "name": "mutually exclusive rejection stages and a validated base award cannot contradict diagnostic coverage",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        },
+        {
+          "name": "earlier evidence survives a later timeout and is stripped on fatal and response-size failures",
+          "functions": {
+            "hiltonNativePrices": 3
+          },
+          "requests": 12
+        },
+        {
+          "name": "one-room refundable cash falls back to a later fit room type when the first has none",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 7
+        },
+        {
+          "name": "a strategy is unavailable only after every fit room type was examined",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 6
+        },
+        {
+          "name": "at most three fit room types are tried; remaining types leave the strategy unverified",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 7
+        },
+        {
+          "name": "one-room points fall back to a later fit room type with an award",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 4
+        },
+        {
+          "name": "an unknown candidate contradicted by its final guarantee is replaced by the next candidate in the same room",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 7
+        },
+        {
+          "name": "after the same room has no untried candidate the next fit room type is read",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 8
+        },
+        {
+          "name": "at most three payment attempts per cash strategy; a still-contradicted strategy stays unverified",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 8
+        },
+        {
+          "name": "a known candidate or a non-cancellation rejection is never retried",
+          "functions": {
+            "hiltonNativePrices": 2
+          },
+          "requests": 12
+        },
+        {
+          "name": "a hard failure on a fallback payment read stays terminal and discards prices",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 4
+        },
+        {
+          "name": "single-room selection evidence rejects mismatched tuples and redacts malformed codes",
+          "functions": {
+            "hiltonNativePrices": 4
+          },
+          "requests": 12
+        },
+        {
+          "name": "single-room cancellation evidence preserves unknown flags and rejects contradictory scope",
+          "functions": {
+            "hiltonNativePrices": 5
+          },
+          "requests": 30
+        },
+        {
+          "name": "one-room linked cash substitution permits one explicit full-points correction",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 4
+        },
+        {
+          "name": "one-room correction refuses unlinked codes, nonzero confidential-award cash and changed selected points",
+          "functions": {
+            "hiltonNativePrices": 3
+          },
+          "requests": 11
+        },
+        {
+          "name": "mixed cash-only rows retain provenance, overflow and rejection priority without a payment retry",
+          "functions": {
+            "hiltonNativePrices": 6
+          },
+          "requests": 18
+        },
+        {
+          "name": "availability response gates report distinct finite reasons without response values",
+          "functions": {
+            "hiltonNativePrices": 11
+          },
+          "requests": 11
+        },
+        {
+          "name": "availability gates keep their order when several defects coexist",
+          "functions": {
+            "hiltonNativePrices": 4
+          },
+          "requests": 4
+        },
+        {
+          "name": "an exact empty availability list is unavailable even when its unused currency is omitted",
+          "functions": {
+            "hiltonNativePrices": 4
+          },
+          "requests": 7
+        },
+        {
+          "name": "availability may defer an omitted currency only until a later correlated currency proof",
+          "functions": {
+            "hiltonNativePrices": 7
+          },
+          "requests": 17
+        },
+        {
+          "name": "room-rate response gates report distinct finite reasons for cash and points",
+          "functions": {
+            "hiltonNativePrices": 28
+          },
+          "requests": 56
+        },
+        {
+          "name": "only the allowlisted structural reasons validate, and only in the phase that reads them",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "structural reasons never validate as payment coverage metadata",
+          "functions": {
+            "hiltonNativePrices": 1
+          },
+          "requests": 10
+        }
+      ]
+    },
+    "ihg-account-page.test.ts": {
+      "sha256": "d336731e8e82f4a1dc6f7ce11dba0401dcda141d37cd77736e5b58f2f9c10ead",
+      "cases": [
+        {
+          "name": "password forms are a named negative while a sign-in shell waits for registered SDK state",
+          "functions": {
+            "ihgAccountPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "a missing SDK is pending with a fixed stage whatever sign-in or sign-out controls are visible",
+          "functions": {
+            "ihgAccountPage": 15
+          },
+          "requests": 0
+        },
+        {
+          "name": "a registered SDK identity is a site session only with the stable visible native header sign-out and no native Sign In",
+          "functions": {
+            "ihgAccountPage": 19
+          },
+          "requests": 0
+        },
+        {
+          "name": "native controls that appear, disappear or change around the SDK read stay pending",
+          "functions": {
+            "ihgAccountPage": 8
+          },
+          "requests": 0
+        },
+        {
+          "name": "the rendered fallback Sign In corroborates SDK anonymous and SDK-only answers and never authenticates",
+          "functions": {
+            "ihgAccountPage": 26
+          },
+          "requests": 0
+        },
+        {
+          "name": "login opens the rendered fallback anchor once (strict first) and keeps every guard",
+          "functions": {
+            "ihgAccountPage": 8
+          },
+          "requests": 0
+        },
+        {
+          "name": "the SDK-only identity is valid only on its own signed-out stage and only for inspect",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "implicit or unregistered Gigya identities never authenticate; only explicit false is signed-out",
+          "functions": {
+            "ihgAccountPage": 8
+          },
+          "requests": 0
+        },
+        {
+          "name": "Gigya anonymous response is signed out only with the corroborating stable native Sign In",
+          "functions": {
+            "ihgAccountPage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "wrong origin or changed full href and visible challenges refuse both SDK reads and sign-in activation",
+          "functions": {
+            "ihgAccountPage": 10
+          },
+          "requests": 0
+        },
+        {
+          "name": "the asynchronous identity result cannot survive changed controls, SDK, document URL or challenge",
+          "functions": {
+            "ihgAccountPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "SDK errors, malformed identities and bounded callback timeout expose only fixed failures",
+          "functions": {
+            "ihgAccountPage": 8
+          },
+          "requests": 0
+        },
+        {
+          "name": "login activates only the native header Sign In once and never touches form submission or password values",
+          "functions": {
+            "ihgAccountPage": 14
+          },
+          "requests": 0
+        },
+        {
+          "name": "document guards and exact result validation cannot admit untrusted extra fields",
+          "functions": {
+            "ihgAccountDocument": 2
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "ihg-public-contract-page.test.ts": {
+      "sha256": "f0c57ca3948a97c7dcb50d46610b11376f89a1c297c7b033c36949fc3be71158",
+      "cases": [
+        {
+          "name": "MAIN route issues exactly one clarify and redirect request, omits credentials, and never exports the page key",
+          "functions": {
+            "ihgDestinationRedirectPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "route config getters that throw give input-config with no request and no exception text",
+          "functions": {
+            "ihgDestinationRedirectPage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "route MAIN-world state aliases stay identical to the audited exported table",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "route resolves only closed US aliases and retains the provider canonical destination",
+          "functions": {
+            "ihgDestinationRedirectPage": 13
+          },
+          "requests": 20
+        },
+        {
+          "name": "route ambiguity, HTTP refusal, changed document and bad redirect are terminal without retry",
+          "functions": {
+            "ihgDestinationRedirectPage": 4
+          },
+          "requests": 5
+        },
+        {
+          "name": "route response failures expose only their closed response phase",
+          "functions": {
+            "ihgDestinationRedirectPage": 8
+          },
+          "requests": 12
+        },
+        {
+          "name": "MAIN catalog uses the route-resolved destination among multiple rows and returns only a closed hotel projection",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "catalog tolerates same-document root replacement and query-equivalent href rewrites",
+          "functions": {
+            "ihgCatalogPage": 3
+          },
+          "requests": 6
+        },
+        {
+          "name": "catalog rejects query or path drift after the results request with a closed href phase",
+          "functions": {
+            "ihgCatalogPage": 3
+          },
+          "requests": 6
+        },
+        {
+          "name": "catalog checks href continuity again after reading the results response body",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "catalog prefers explicit coordinates so the requested radius governs extent even when opaque context is present",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "catalog keeps opaque destination context in-page and rejects unsafe content before GraphQL",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "catalog destination lookup failures report closed catalog phases with unchanged statuses and no GraphQL request",
+          "functions": {
+            "ihgCatalogPage": 24
+          },
+          "requests": 13
+        },
+        {
+          "name": "catalog waits for delayed public configuration, then makes exactly one destinations GET and one GraphQL request from one snapshot",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "catalog configuration that never becomes ready makes no request and names the missing part within the bound",
+          "functions": {
+            "ihgCatalogPage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "malformed configuration, accessors and throwing reads fail at once without waiting or requesting",
+          "functions": {
+            "ihgCatalogPage": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "a document or href move during the configuration wait stops it with no request",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "the configuration wait bound is a closed input",
+          "functions": {
+            "ihgCatalogPage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "MAIN offers request is a single session-preserving POST with bounded cash, fee, tax and cancellation projection",
+          "functions": {
+            "ihgOffersPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "MAIN offers singleton envelope keeps the proven one-mnemonic provider request",
+          "functions": {
+            "ihgOffersPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "MAIN offers rejects multiple mnemonics before a provider request",
+          "functions": {
+            "ihgOffersPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "offers tolerate same-document root replacement and query-equivalent href rewrites",
+          "functions": {
+            "ihgOffersPage": 2
+          },
+          "requests": 2
+        },
+        {
+          "name": "offers reject query or path drift after fetch with a closed href phase",
+          "functions": {
+            "ihgOffersPage": 3
+          },
+          "requests": 3
+        },
+        {
+          "name": "offers mismatch, refusal and canary in a selected field fail closed with one request",
+          "functions": {
+            "ihgOffersPage": 4
+          },
+          "requests": 4
+        },
+        {
+          "name": "offers projection reports a distinct value-free phase for each currency gate",
+          "functions": {
+            "ihgOffersPage": 7
+          },
+          "requests": 7
+        },
+        {
+          "name": "offers projection reports a distinct value-free phase for each definitions and offers list gate",
+          "functions": {
+            "ihgOffersPage": 23
+          },
+          "requests": 23
+        },
+        {
+          "name": "offers projection accepts each list exactly at its cap with unchanged cash parsing",
+          "functions": {
+            "ihgOffersPage": 4
+          },
+          "requests": 4
+        },
+        {
+          "name": "offers projection gates run in a fixed order: currency, products, rate plans, offers",
+          "functions": {
+            "ihgOffersPage": 3
+          },
+          "requests": 3
+        },
+        {
+          "name": "offers page validator allows each projection phase only with its own status",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "cash parser excludes cheaper breakfast and package plans",
+          "functions": {
+            "ihgOffersPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "cash parser refuses occupancy, period, confidential plan and fee-group inconsistencies",
+          "functions": {
+            "ihgOffersPage": 4
+          },
+          "requests": 4
+        },
+        {
+          "name": "cash parser derives absent fee-inclusive average only from usable subtotals",
+          "functions": {
+            "ihgOffersPage": 2
+          },
+          "requests": 2
+        },
+        {
+          "name": "offers response failures expose only their closed response stage",
+          "functions": {
+            "ihgOffersPage": 7
+          },
+          "requests": 7
+        },
+        {
+          "name": "ordinary prepayment cancellation text is retained without weakening credential canaries",
+          "functions": {
+            "ihgOffersPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "closed validators reject extra fields and key canaries",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "reward pass projects the observed pure points and every Points & Cash split without the confidential totalRate",
+          "functions": {
+            "ihgOffersPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "cash quote values and order are identical whether or not rewards are requested; unrequested cash is never projected",
+          "functions": {
+            "ihgOffersPage": 3
+          },
+          "requests": 3
+        },
+        {
+          "name": "uncorrelated or absent reward data gives an unavailable reward request a closed reason",
+          "functions": {
+            "ihgOffersPage": 7
+          },
+          "requests": 7
+        },
+        {
+          "name": "a malformed Points & Cash block keeps pure points and cash and is marked invalid",
+          "functions": {
+            "ihgOffersPage": 4
+          },
+          "requests": 4
+        },
+        {
+          "name": "the reward budget drops Points & Cash first, then every reward offer, and never touches cash",
+          "functions": {
+            "ihgOffersPage": 4
+          },
+          "requests": 4
+        },
+        {
+          "name": "reward cancellation terms keep up to 8192 characters intact and are never truncated",
+          "functions": {
+            "ihgOffersPage": 2
+          },
+          "requests": 2
+        },
+        {
+          "name": "page literals retain the provider-response and reward budgets independently of the aggregate result budget",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "missing requested reward data is uncorrelated rather than captured",
+          "functions": {
+            "ihgOffersPage": 2
+          },
+          "requests": 2
+        },
+        {
+          "name": "an empty mixed-only block is missing reward data, not a captured invalid quote",
+          "functions": {
+            "ihgOffersPage": 2
+          },
+          "requests": 2
+        }
+      ]
+    },
+    "ihg-distance-catalog.test.ts": {
+      "sha256": "db5937c45978eb1295dacf98b5b3e890f8535daab24cb7258252880e49379890",
+      "cases": [
+        {
+          "name": "catalog prefers kilometers, converts miles, cross-checks dual fields, and includes the boundary",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "catalog retains all 27 matching in-range candidates and sorts distance then code deterministically",
+          "functions": {
+            "ihgCatalogPage": 1
+          },
+          "requests": 2
+        },
+        {
+          "name": "catalog requests the complete distance boundary in miles and discloses the 120-row provider cap",
+          "functions": {
+            "ihgCatalogPage": 2
+          },
+          "requests": 4
+        },
+        {
+          "name": "catalog applies name and brand before distance, then keeps every in-bound property",
+          "functions": {
+            "ihgCatalogPage": 2
+          },
+          "requests": 4
+        },
+        {
+          "name": "catalog and validator reject oversized, private, malformed, and non-closed projections without leaking values",
+          "functions": {
+            "ihgCatalogPage": 3
+          },
+          "requests": 6
+        },
+        {
+          "name": "catalog closes request bounds before any provider request",
+          "functions": {
+            "ihgCatalogPage": 3
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-account-page.test.ts": {
+      "sha256": "3d6ab982c5cd06ebf0ff1e5f95a6684a47f022f1bd8e588ce6b6278c4e2dfde5",
+      "cases": [
+        {
+          "name": "session, identity and session are read in order and release only a salted digest",
+          "functions": {
+            "marriottAccountPage": 1
+          },
+          "requests": 3
+        },
+        {
+          "name": "remembered member data cannot prove an unauthenticated or changed session",
+          "functions": {
+            "marriottAccountPage": 2
+          },
+          "requests": 4
+        },
+        {
+          "name": "each signed-out branch names its fixed read, and other states carry no reason",
+          "functions": {
+            "marriottAccountPage": 8
+          },
+          "requests": 15
+        },
+        {
+          "name": "fixed response origin, JSON media type and bounded body are mandatory",
+          "functions": {
+            "marriottAccountPage": 7
+          },
+          "requests": 8
+        },
+        {
+          "name": "each unavailable answer names its fixed read and failure class without values",
+          "functions": {
+            "marriottAccountPage": 19
+          },
+          "requests": 28
+        },
+        {
+          "name": "an unavailable detail carries the finite shape of the bodies read before the failure",
+          "functions": {
+            "marriottAccountPage": 8
+          },
+          "requests": 12
+        },
+        {
+          "name": "the observed live shape authenticates with the real salted hash of the session consumerID",
+          "functions": {
+            "marriottAccountPage": 4
+          },
+          "requests": 12
+        },
+        {
+          "name": "remembered-only, failed status, contradictory identifiers and an unauthenticated memState never authenticate",
+          "functions": {
+            "marriottAccountPage": 11
+          },
+          "requests": 20
+        },
+        {
+          "name": "route, salt and same-document stability are pinned around every asynchronous read",
+          "functions": {
+            "marriottAccountPage": 3
+          },
+          "requests": 1
+        },
+        {
+          "name": "the page budget is validated and bounds every fixed read as a finite timeout",
+          "functions": {
+            "marriottAccountPage": 6
+          },
+          "requests": 2
+        },
+        {
+          "name": "the fixed read allowance accepts a response after 8s but before 20s",
+          "functions": {
+            "marriottAccountPage": 1
+          },
+          "requests": 3
+        },
+        {
+          "name": "the fixed 20s read allowance still aborts a stalled endpoint as unavailable",
+          "functions": {
+            "marriottAccountPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "the overall page deadline always wins over the fixed read allowance",
+          "functions": {
+            "marriottAccountPage": 1
+          },
+          "requests": 1
+        },
+        {
+          "name": "a response or digest finishing past the page budget is timeout with no candidate",
+          "functions": {
+            "marriottAccountPage": 6
+          },
+          "requests": 13
+        },
+        {
+          "name": "localized fixed home redirect remains eligible without broadening to sign-in or query routes",
+          "functions": {
+            "marriottAccountPage": 1
+          },
+          "requests": 3
+        }
+      ]
+    },
+    "marriott-native-search-page.test.ts": {
+      "sha256": "7c8e92af71b5bd870714f20723a45ba9e9c24c876e711be8bb42e5f9f5d91e98",
+      "cases": [
+        {
+          "name": "serialized exact fresh choice is clicked once and own-filled field comparison exports no value or IDs",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "ambiguous labels, unknown exact label, stale duplicate ID and disabled option do not click",
+          "functions": {
+            "marriottDestinationPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "one click with unchanged own-filled value is unverified and never repeated",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "a visible remounted declared catalog cannot prove dismissal when pre-click input already matches label",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "public form rerender reacquires the field for verification without a second fill",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "submit rechecks selected field, uses one native click, and does not fill or export values",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "readonly and aria-disabled destination inputs remain terminal diagnostics in select and submit modes",
+          "functions": {
+            "marriottDestinationPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "submit rejects private, ambiguous, disabled and foreign/native form actions without clicking",
+          "functions": {
+            "marriottDestinationPage": 9
+          },
+          "requests": 0
+        },
+        {
+          "name": "refusal precedes actions and sensitive catalog scope never exports or selects",
+          "functions": {
+            "marriottDestinationPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 default entries wait under the existing catalog deadline until the exact target, with one fill/event/click",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 no exact target waits only the original ten-second or operation deadline, without clicking or reading field values",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 persistent catalogs and duplicate exact matches are ambiguous; exact disabled option is unusable",
+          "functions": {
+            "marriottDestinationPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 post-click ambiguity and unchanged field report post-click with exactly one action",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 pin/input/refusal changes during exact-label wait fail with null reason and no click",
+          "functions": {
+            "marriottDestinationPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 a late timer callback or fresh option checks crossing the catalog deadline cannot click",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 transient initial multi-catalog readiness can resolve to one and select once, while persistent ambiguity waits to the same deadline",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r8 a temporarily missing accepted input recovers within the original two-second post-click budget without refilling",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "r8 accepted input absence expires at the same budget; terminal private input stops without a value read",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r8 malformed catalog is irrelevant for a changed matching value, but fails when required dismissal is invalid",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r8 a matched own-filled value with an unchanged visible catalog reports catalog-not-dismissed",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "r8 mismatch exports only the bounded safe existing own-filled getter value and redacts privacy/history/oversize text",
+          "functions": {
+            "marriottDestinationPage": 16
+          },
+          "requests": 0
+        },
+        {
+          "name": "r9 benign blank public metadata falls through and whitespace Find Hotels labels normalize for one submit",
+          "functions": {
+            "marriottDestinationPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "r9 nonempty unsafe or oversized blank metadata does not fall through to public button text",
+          "functions": {
+            "marriottDestinationPage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "r9 transient missing/hidden/disabled/empty input and missing/disabled button become ready within the same two-second budget",
+          "functions": {
+            "marriottDestinationPage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "r9 readiness/operation budget expires without a click, including late callback and synchronous public-label work",
+          "functions": {
+            "marriottDestinationPage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "r9 terminal nonempty mismatch, visible disabled ambiguity and known form-action/privacy rejection never wait or click",
+          "functions": {
+            "marriottDestinationPage": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "r9 hidden responsive copy is ignored, while pin/refusal changes during wait stop before any click",
+          "functions": {
+            "marriottDestinationPage": 3
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-public-price-page.test.ts": {
+      "sha256": "feb612903343a1cb16fe8f5b29632b240d466c0edb316079bc46e47b2f539671",
+      "cases": [
+        {
+          "name": "r10 initial navigation responseStatus is bounded optional metadata and failed metadata never invalidates prices",
+          "functions": {
+            "marriottPublicPricePage": 15
+          },
+          "requests": 0
+        },
+        {
+          "name": "r10 metadata read stays inside URL/query guards and is absent from hints and later snapshots",
+          "functions": {
+            "marriottPublicPricePage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "four-argument listing calls retain snapshot defaults and normalize rate labels before their bound",
+          "functions": {
+            "marriottPublicPricePage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "one requested URL preserves every untouched encoded segment and changes only observed managed values",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "serialized nested reader pairs actual name with rate, exports only validated bare references, and keeps nightly amounts",
+          "functions": {
+            "marriottPublicPricePage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "accessible labels, benign empty label fallback and ordinary numeric/Bonvoy metadata do not exclude public cards",
+          "functions": {
+            "marriottPublicPricePage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "duplicate responsive rates collapse only exact label/href agreement; hidden cards and foreign links are ignored",
+          "functions": {
+            "marriottPublicPricePage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "strict property identity rejects conflicting products and private controls",
+          "functions": {
+            "marriottPublicPricePage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "unparseable/ambiguous nightly labels are finite failures, and partial capture/limit coverage remain bounded",
+          "functions": {
+            "marriottPublicPricePage": 7
+          },
+          "requests": 0
+        },
+        {
+          "name": "URL and rendered header both must echo all requested dates and guests",
+          "functions": {
+            "marriottPublicPricePage": 12
+          },
+          "requests": 0
+        },
+        {
+          "name": "refusal and document origin checks precede quote export; global DOM bound remains finite",
+          "functions": {
+            "marriottPublicPricePage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "fixed public-select resolves trailing country synonyms in existing one-fill loop and returns real ambiguous choices",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "public-select never clicks a readonly destination opener or acquires its exact chooser field",
+          "functions": {
+            "marriottDestinationPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "bare city returns last safe actual coherent-catalog suggestions at original deadline with zero option clicks; anomalies clear them",
+          "functions": {
+            "marriottDestinationPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "r3 public-select fills the first full city phrase once, exact-matches the full request, and verifies exact changed field despite irrelevant malformed relation",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r3 first-component autocomplete cannot select a Miami Beach prefix or accept a mismatched post-click field",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "r3 degenerate first-component fallback keeps full fill text and strict same-value catalog dismissal",
+          "functions": {
+            "marriottDestinationPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "direct URL contains only the observed explicit query fields and encodes full public place text",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "serialized results destination proof is independent of a correct URL and no value escapes",
+          "functions": {
+            "marriottPublicPricePage": 12
+          },
+          "requests": 0
+        },
+        {
+          "name": "current public result controls preserve exact destination, date and guest echoes for one and two adults",
+          "functions": {
+            "marriottPublicPricePage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "current result controls fail closed on changed shape, ambiguity, private context and echo mismatch",
+          "functions": {
+            "marriottPublicPricePage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "private, hidden, ambiguous and unsafe-label results fields never invoke the native value getter",
+          "functions": {
+            "marriottPublicPricePage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "direct-r4 closed readiness and parsed-count contract rejects stale or contradictory pages",
+          "functions": {
+            "marriottPublicPricePage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "direct-r10 helper and serialized opening checks share the same presentation and fragment corpus",
+          "functions": {
+            "marriottPublicPricePage": 187
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 synchronous snapshot returns each initial state with inert timers and one full collection",
+          "functions": {
+            "marriottPublicPricePage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 hint snapshots never read input values, price text or property names and retain visibility/privacy guards",
+          "functions": {
+            "marriottPublicPricePage": 9
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 both modes enforce readyState, document and URL before and after synchronous work",
+          "functions": {
+            "marriottPublicPricePage": 10
+          },
+          "requests": 0
+        },
+        {
+          "name": "r7 hints protocol is closed and context-changed cannot claim structural readiness",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "ancestor visibility changes are reflected between reads",
+          "functions": {
+            "marriottPublicPricePage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "warmed ancestors never replace each descendant rectangle check",
+          "functions": {
+            "marriottPublicPricePage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "warmed ancestor predicates retain the full 64-level depth boundary",
+          "functions": {
+            "marriottPublicPricePage": 2
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-distance-catalog.test.ts": {
+      "sha256": "c8a8448d4930ce5397207137e55344bed1005aba0dfc4b517bbdd37db0f9e90e",
+      "cases": [
+        {
+          "name": "Marriott v37 request is distance-only and has no count limit",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "strict provider distance/code evidence selects every observed in-boundary property and counts unknown distance",
+          "functions": {
+            "marriottPublicPricePage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "property identity disagreement fails closed and pagination issues exactly one native next action",
+          "functions": {
+            "marriottPublicPricePage": 1,
+            "marriottPaginationNext": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "an empty filtered first page remains ready so a matching second page can be reached",
+          "functions": {
+            "marriottPublicPricePage": 2
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-rate-link.test.ts": {
+      "sha256": "466ee4651b1026f2d58b4e61dac7358c8db2f98fe5b868575a6a5c6b396c41a5",
+      "cases": [
+        {
+          "name": "the serialized reader returns only the exact verified hotel card own View Rates link",
+          "functions": {
+            "marriottPublicPricePage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "doubled, hidden, private, foreign or unpaired links are never followed",
+          "functions": {
+            "marriottPublicPricePage": 13
+          },
+          "requests": 0
+        },
+        {
+          "name": "the verified nightly price anchor is the card rate link when View Rates is missing or unusable",
+          "functions": {
+            "marriottPublicPricePage": 26
+          },
+          "requests": 0
+        },
+        {
+          "name": "rate-link reader recognizes a cash hotel name supplied by title",
+          "functions": {
+            "marriottPublicPricePage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "rate-link accessible labels retain their raw 256-character bound",
+          "functions": {
+            "marriottPublicPricePage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "one exact site-link navigation reaches a settled landing that is captured read-only, never exposing the link",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "downstream guest and payment pages are never captured",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "a missing, doubled or changed link never navigates; navigation failure is finite and never repeated",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "a foreign, sign-in, unsettled or absent landing is finite, uncaptured, and the budget is never extended",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "room step waits for document completion without repeating tax or expand actions",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "a persistently loading room stays bounded and performs no actions",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "a changed room context while loading stops instead of retrying it",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "cancellation during room loading does not issue an action",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "room step: verified header, one tax click, then one expand injection returns the selected card as unparsed evidence",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "room step stops with a finite reason and never repeats an action",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "protocol: room evidence rides on rates-unparsed (changed) or expand-unverified (unchanged/unstable) only and is closed",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "cancellation is the only error the rate landing step throws",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "protocol: rates ride on either action without points, need ready cash, and expose only finite landing classes",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "room stability resets after a loading read and never combines matching payloads across documents",
+          "functions": {},
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-room-rates.test.ts": {
+      "sha256": "50e457b7f54f8b15ec32f30542ed3776cd7f30532e5bda905c548513d199851a",
+      "cases": [
+        {
+          "name": "loading is retryable only for a read-only inspection of the same room URL",
+          "functions": {
+            "marriottRoomPage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "taxes are shown with one click only when unchecked; expand needs shown taxes and never clicks first",
+          "functions": {
+            "marriottRoomPage": 5
+          },
+          "requests": 0
+        },
+        {
+          "name": "in-place expansion with the same row count but changed text is read from the selected card only",
+          "functions": {
+            "marriottRoomPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "a relabel-only button change is changed card text, never a price, and a static card times out unchanged",
+          "functions": {
+            "marriottRoomPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "a hidden mobile copy of the room buttons does not shrink the visible card",
+          "functions": {
+            "marriottRoomPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "a replaced card is found again only by its unique heading; otherwise room-replaced",
+          "functions": {
+            "marriottRoomPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "newly hidden or newly private card content is never read",
+          "functions": {
+            "marriottRoomPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "a query, header or address change while awaiting returns no card output",
+          "functions": {
+            "marriottRoomPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "room boundaries: disabled visible buttons still separate rooms, wrappers and gated headers never click",
+          "functions": {
+            "marriottRoomPage": 14
+          },
+          "requests": 0
+        },
+        {
+          "name": "a long selected card is read whole up to 120 rows and the byte cap; beyond either it is counted as omitted",
+          "functions": {
+            "marriottRoomPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "page results are closed per mode",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "cash inspection accepts matching one/three-adult headers and rejects points-only headers",
+          "functions": {
+            "marriottRoomPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "single-digit stay dates accept one leading zero while exact stay checks remain enforced",
+          "functions": {
+            "marriottRoomPage": 10
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-room-points.test.ts": {
+      "sha256": "4d47e4e10f1928521bbb349f8dbd0986a45385293cd0600262dcb70f2f3784fe",
+      "cases": [
+        {
+          "name": "select-points clicks only the one visible public unchecked box once, and only with the search form open",
+          "functions": {
+            "marriottRoomPage": 17
+          },
+          "requests": 0
+        },
+        {
+          "name": "both known header forms verify the stay; a wrong or partial date header is refused",
+          "functions": {
+            "marriottRoomPage": 9
+          },
+          "requests": 0
+        },
+        {
+          "name": "open-search clicks only the header Edit outside every bounded room card, once, and never when the form is open or points are on",
+          "functions": {
+            "marriottRoomPage": 11
+          },
+          "requests": 0
+        },
+        {
+          "name": "submit-points clicks only the one public enabled Update Search button, and only after the box is checked",
+          "functions": {
+            "marriottRoomPage": 13
+          },
+          "requests": 0
+        },
+        {
+          "name": "v30 the room page search form \"Update\" is the one submit only when unique and structurally bound to the verified box and guests",
+          "functions": {
+            "marriottRoomPage": 54
+          },
+          "requests": 0
+        },
+        {
+          "name": "v31 Update binds through the lowest common ancestor of it, the box and a verified guests button, with the same exclusions",
+          "functions": {
+            "marriottRoomPage": 22
+          },
+          "requests": 0
+        },
+        {
+          "name": "v31 a disabled or aria-disabled Update identifies the form but is clicked only once enabled; the box must be enabled at its own click",
+          "functions": {
+            "marriottRoomPage": 27
+          },
+          "requests": 0
+        },
+        {
+          "name": "read prefers the proven cash room, otherwise the first named reward room, clicking View Rates once and never Select",
+          "functions": {
+            "marriottRoomPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "an already open card is never collapsed and its unchanged cash text is never promoted",
+          "functions": {
+            "marriottRoomPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "while observing: unchecked points, header or address changes and replaced or private cards stop without output",
+          "functions": {
+            "marriottRoomPage": 6
+          },
+          "requests": 0
+        },
+        {
+          "name": "page results are closed per mode",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: box, confirm, one Update Search, then one read only on the new site-driven room page",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: no usable Edit or no form submit control after it never touches the points box",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: a form that never opens ends finitely with no box click; parts and page results stay closed",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "the element limit and a common ancestor beyond sixteen levels are plain control refusals",
+          "functions": {
+            "marriottRoomPage": 3
+          },
+          "requests": 0
+        },
+        {
+          "name": "v30: every control failure is a plain finite part with no probe and no page capture",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: a checked box on the unchanged original document is never points mode; a missing Update Search stops finitely",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: foreign, wrong path, changing documents, unexplained points and time limits give one finite reason",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: an inspect pin racing site navigation is observed without a second click",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: the page stops polling 1500ms inside the unchanged read budget; a read timeout or too little time is finite",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "read returns its final verified evidence before the deadline even when background timers overshoot",
+          "functions": {
+            "marriottRoomPage": 1
+          },
+          "requests": 0
+        },
+        {
+          "name": "read waits through headline hydration for a complete expanded plan and never selects it",
+          "functions": {
+            "marriottRoomPage": 4
+          },
+          "requests": 0
+        },
+        {
+          "name": "flow: points waits for complete on the authorized new document without replaying clicks",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: interrupted checked-state confirmation resets before the single points submit",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "flow: matching inspection payload on a changed document cannot authorize points actions",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "points inspection accepts matching one/three-adult expanded headers without taxes",
+          "functions": {
+            "marriottRoomPage": 2
+          },
+          "requests": 0
+        },
+        {
+          "name": "single-digit stay dates accept one leading zero while exact stay checks remain enforced",
+          "functions": {
+            "marriottRoomPage": 14
+          },
+          "requests": 0
+        }
+      ]
+    },
+    "marriott-price-url-change.test.ts": {
+      "sha256": "89dd0c11a60c9a091a033b01b2e1120f5002b2f1b2c201183829d21fa2d83c76",
+      "cases": [
+        {
+          "name": "r8 URL classifier uses the fixed managed vocabulary and compares full per-key lists including multiplicity",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "r8 URL classifier emits no site-supplied names or values and counts distinct added/removed keys",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "r8 URL classifier fixes origin/path/managed/other/fragment/equivalent precedence and ignores key order or equivalent encoding",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "r8 URL classifier bounds input and parsed entries before classification and handles malformed/unavailable metadata",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "r8 URL classifier closed schema rejects arbitrary names, bounds and classification contradictions",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "direct-r10 price equivalence permits observed presentation pairs and the exact initial-result fragment",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "direct-r10 accepted fragments preserve every other parsed key and within-key value order and multiplicity",
+          "functions": {},
+          "requests": 0
+        },
+        {
+          "name": "direct-r10 price equivalence rejects invalid URLs even when unchanged and keeps bounded strict origin/path/hash checks",
+          "functions": {},
+          "requests": 0
+        }
+      ]
+    }
+  },
+  "harness": [
+    {
+      "source": "packages/hotel-harness/test/browser-connection.test.ts",
+      "sha256": "6a580ed7b899a5c453385abda3a8d28b2415b0c216b19ac0ccae0e226ab2de25",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/connector-client.test.ts",
+      "sha256": "f7f5f7d4627b336f30785ea3465839b6dda7881c08faa0514bac0c8d4de16add",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/connector-operation.test.ts",
+      "sha256": "f488822068e192a455bd2c9fce28f6c429a88022f9235d3e5d904efb4c1b4de0",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/connector-recovery.test.ts",
+      "sha256": "e514e37945a6f4ec8031de674bc248facd92b9efddf7000d6cef25b90d4842a6",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/connector-sealed-recovery.test.ts",
+      "sha256": "eea4e1024b774933275ee333b4b70f9056f4e731ef6dc31991c027f67cdbf14b",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/credential-authorization.test.ts",
+      "sha256": "c45b3bb4edf578bca229186fa2568aabfb84fc5eb49708364a772e5433975288",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/dependency-boundary.test.ts",
+      "sha256": "6d88d081360125576dfbbee516a45f798fa0593c2b60113ae36e713ac87af2e9",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/distance-scan.test.ts",
+      "sha256": "61481f46bf4ea90e9895f9c5fbf0ed724a727dde43e4554df4407774b4af28c8",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/fixtures/connector-operation.ts",
+      "sha256": "745be89018c9ead8450948633ddd956a67017456a063b62a42cd34fc15acc611",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/fixtures/host.ts",
+      "sha256": "4bec8eca4b4575980aa19df60567d445a6279cdeb90e3ff98611b7e7437c5262",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/fixtures/ihg-points-cash-reward.json",
+      "sha256": "0f240118292e9ac854d802b3583c24a87cdefbf2e8e8fc1dc973690be92d7aaf",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/fixtures/ihg-price.ts",
+      "sha256": "a6ef18b766744f79ea6296b75b6f577d11bbe439aa2aa18cf71513db8f2d9e79",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/fixtures/marriott-public.ts",
+      "sha256": "bc948042b34efc7e89f1635679842e3339a6d4af9d8404144a3109546b9c461a",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/fixtures/result.ts",
+      "sha256": "a7ef329314884ad058dd692a8b81015e154878f51f10a28eae7dbb36bacf6907",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/hilton-auth-routing.test.ts",
+      "sha256": "93c80842149b11d6b20f5d3743670da48f37c0f0a0589191c29e5beb435d1ea4",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hilton-extension-recovery.test.ts",
+      "sha256": "8fa59457d5cc6c2148182acf9d6abd93c19a98a7141ba3bdc9c7232d075b376c",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hilton-human-fallback.test.ts",
+      "sha256": "9a5eb3b024e9c95f8a779b183eca6ab52d873cbfc45ec9cd85575dde841246ff",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hilton-native-offers.test.ts",
+      "sha256": "75e58707a1608e5b694ed4ed8d19544a68a70db6e186592d2837546a9f4481e3",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hilton-native-search.test.ts",
+      "sha256": "dc8895ae4c8a67a811a017929e0ca2d6c08af67b7652b0d361a1dffa8ee21d1c",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hilton-recovery-suppression.test.ts",
+      "sha256": "dc7b36888064a517ade844e4b312dd71f5ca2ea7b60c65950a2428d11e091810",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hotel-cli-distance.test.ts",
+      "sha256": "9aaaa9cdc9fccd96d2fbff6d9eb21c021a6af34c48b21e8f7968622ede713b71",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hotel-ordinary-only.test.ts",
+      "sha256": "77d16f66760d52ccce0c98d371451b769af4842ce4dd558b6fc2a47eec1cc918",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/hotel-recovery-step.test.ts",
+      "sha256": "a0317c612a2fc6e09e9540f1d80f719eb1d0fed91647b0ea8b6a06d39a103982",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/ihg-browser-account.test.ts",
+      "sha256": "c2b3536e158e6823bf6f85fc8e4037d861ba9d300e7d92bf8c2d67e2a93e8d94",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/ihg-error-display.test.ts",
+      "sha256": "dd58623f41773b972da731db653e330244f74d96c63dd751fd9792fbb5f289d8",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/ihg-human-fallback.test.ts",
+      "sha256": "269eaf622369a83f2e58c130269624609b27e3a67ba064297e930e46ac0b027c",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/ihg-mixed.test.ts",
+      "sha256": "d4fc7fd42e597b88a00b8283aee2b7e1286e2ce1de955aa756ee47ee75450072",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/ihg-ordinary-search.test.ts",
+      "sha256": "c8eba3a822273da2309d047512195bb4e0ba433804209eb29ade761ec6b5cc11",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/local-access.test.ts",
+      "sha256": "710818ffa24bd5526933b0ba9b5731231d928ef77c0d86be10bc6b69c94b6a56",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-account-connect.test.ts",
+      "sha256": "cf9a7aa7f4e5eb7060486147d83584d9c9ee4291bf7308a733449af58ca00c99",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-account-locks.test.ts",
+      "sha256": "827c8e7c18c8c42e838eb6eec4ac72ce05c8c9d77b90b52685660a84ce62e8d1",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-account-state.test.ts",
+      "sha256": "35eb8310cff4de29e98422dd98c565e7683de7abe8288325b55935eed9b5886a",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-human-fallback.test.ts",
+      "sha256": "5965ec53a2b2ed06a8c77a085e60dcbf1fd3cd9b8a713c766d4785907aff9743",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-public-search.test.ts",
+      "sha256": "85d869e6e89680290a3f5ee91e5fa1309553ef64100a8dc134e880b309490dbc",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-room-offers.test.ts",
+      "sha256": "5097fe6633427391ee9b5be0418b8c5e95ae509b50de542838c0a9b25882f1c5",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-room-rows.fixture.ts",
+      "sha256": "66d1aa597d768be7f0d9df1f6fbea5cc35a748988fb7be5ea438a1c51c9f99f6",
+      "kind": "fixture"
+    },
+    {
+      "source": "packages/hotel-harness/test/marriott-session-first.test.ts",
+      "sha256": "8ce2d624762b1296082169bc23588a6dadbf5fea9a0698b3d9535eee0ba6000f",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/migration.test.ts",
+      "sha256": "abd963a5976b31c650553674883b82bb1db38748366db2a14ac1e74fda8e7f7d",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/offers.test.ts",
+      "sha256": "d223582746c7878d5862a3218e0d40fe89561ce156807a34314156cc2cd418b7",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/provider-definitions.test.ts",
+      "sha256": "7bf7c4a9d0280112fd99fd6ebd77c8bf850a587fa51313dfe7a0c03e615eff6a",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/recovery.test.ts",
+      "sha256": "87080c3dcf30f25bcd1462022be38aac56356a7dda817f234c30705ca405d161",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/request-comparison.test.ts",
+      "sha256": "14f28d80c1452b3daf3704b65937e2978299b408f2b23070a0a8fb05a49e94e4",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/result.test.ts",
+      "sha256": "dc1d0a049078e42b816f6d6999e7a50b573c5c17e215cad9c9cce51e8e1a00a9",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/room-account-check.test.ts",
+      "sha256": "5fa6bbd29fa5fb5665ef807329da060695835f0e5eaae9b1dd1d4d8da86a1624",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/search.test.ts",
+      "sha256": "3c94004112d741673d4113500071a903ae00cafe59880f8abbe39e8080f40616",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/session.test.ts",
+      "sha256": "206c922579de74f091fad8bc145fd66060b8fd75d18cba1b47c55d061be4d5e7",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/shared-hotel-state.test.ts",
+      "sha256": "a3edc6b74ffc5392f91c538110eca2192d4fd2da7c10e6ee21652b273dcae669",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/worker-outcome-dispatch.test.ts",
+      "sha256": "9c69f12a3c547610e12996ff386470f273fa31bb013021764efe53e75abafe3a",
+      "kind": "test"
+    },
+    {
+      "source": "packages/hotel-harness/test/worker-package.test.ts",
+      "sha256": "e5c7fb362dc46a9f35cab2d6d6dc302242fe7cd24a4c4e25f42ff20139a3bb79",
+      "kind": "test"
+    }
+  ]
+}

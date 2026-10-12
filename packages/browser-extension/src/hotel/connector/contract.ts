@@ -204,6 +204,7 @@ export function validateCommand(value: unknown, context: ValidationContext): Val
     if (p.observe) { const rule = authorities[p.observe.authority as AuthorityId]; if (rule.provider !== context.provider || !(rule.reads as readonly string[]).includes('text')) return fail('unauthorized-projection'); }
     if (value.method === 'sdk.read' && sdkOperations[p.operation as SdkOperation].provider !== context.provider) return fail('unauthorized-origin');
     if(value.method==='document.probe'){
+        if(p.facts.includes('ihg.header')&&context.provider!=='ihg')return fail('unauthorized-origin');
         const native=p.facts.some((id:string)=>['marriott.destination-hint','marriott.rate-hint','navigation.response-status'].includes(id));
         if(native&&context.provider!=='marriott')return fail('unauthorized-origin');
         if(p.facts.includes('navigation.response-status')?!p.context:p.context!==undefined)return fail('invalid-input');
