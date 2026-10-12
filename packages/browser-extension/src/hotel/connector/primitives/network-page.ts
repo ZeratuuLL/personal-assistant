@@ -38,7 +38,11 @@ export function hotelNetworkObservation(request: NetworkRequest): NetworkReply {
             current.status = status;
             const error = own(own(value, 'error'), 'status'), member = own(own(own(value, 'data'), 'userInfo'), 'hhonorsNumber');
             const validMember = typeof member === 'string' && /^[0-9]{4,32}$/.test(member) || typeof member === 'number' && Number.isSafeInteger(member) && member > 0 && /^[0-9]{4,32}$/.test(String(member));
-            current.outcome = [403, 429].includes(status) ? 'denied' : [200, 400, 401].includes(status) && typeof error === 'string' && /^(invalid_credentials|invalid_password|incorrect_password|invalid_login|invalid_grant)$/.test(error) ? 'credential-rejected' : status === 200 && ['CHALLENGE', 'SOL'].includes(own(value, 'status')) ? 'challenge' : status === 200 && own(value, 'status') === 'CONTINUE' && validMember ? 'accepted' : 'request-observed';
+            // 27d525f recovery-page:342; hotel-recovery-page:265. Only the
+            // existing HTTP-equivalent codes, never raw errors or messages.
+            const errors=own(value,'errors');
+            const denied=Array.isArray(errors)&&errors.some(e=>[403,429,'403','429'].includes(own(own(e,'extensions'),'code')));
+            current.outcome = [403, 429].includes(status) || denied ? 'denied' : [200, 400, 401].includes(status) && typeof error === 'string' && /^(invalid_credentials|invalid_password|incorrect_password|invalid_login|invalid_grant)$/.test(error) ? 'credential-rejected' : status === 200 && ['CHALLENGE', 'SOL'].includes(own(value, 'status')) ? 'challenge' : status === 200 && own(value, 'status') === 'CONTINUE' && validMember ? 'accepted' : 'request-observed';
         };
         const responseFacts = async (response: Response, url: string) => {
             if (!active() || response.redirected || response.type === 'opaqueredirect' || !approved(response.url || url, 'POST')) return;
