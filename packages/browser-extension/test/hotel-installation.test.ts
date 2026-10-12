@@ -92,3 +92,24 @@ test('Ruling 6 mode-aware reader: ordinary/upgrade never generate; first install
  await assert.rejects(readInstallationId(readOnly,'first-install' as never),/installation-missing/);
  assert.equal(Object.hasOwn(values,installationStorageKey),false);
 });
+
+test('Ruling 6 review P2: distinct wrappers over one store serialize first install and return the single stored identity', async () => {
+ const values:Record<string,unknown>={};let writes=0;
+ const wrapper=():InstallationStorage=>({get:async key=>{await new Promise(r=>setTimeout(r,2));return Object.hasOwn(values,key)?structuredClone({[key]:values[key]}):{};},
+  set:async next=>{writes++;await new Promise(r=>setTimeout(r,5));Object.assign(values,next);}});
+ const ids=await Promise.all(Array.from({length:4},()=>readInstallationId(wrapper(),'first-install',webcrypto as unknown as Crypto)));
+ assert.equal(writes,1);assert.equal(new Set(ids).size,1);assert.equal(ids[0],values[installationStorageKey]);
+ assert.equal(await readInstallationId(wrapper(),'ordinary'),ids[0]);
+});
+
+test('Ruling 6 review P2: a write overtaken before re-read fails closed with invalid-input and returns no identity', async () => {
+ const values:Record<string,unknown>={},foreign='c'.repeat(64);
+ const storage:InstallationStorage={get:async key=>Object.hasOwn(values,key)?structuredClone({[key]:values[key]}):{},
+  set:async next=>{Object.assign(values,next);values[installationStorageKey]=foreign;}}; // another context wins after our write
+ await assert.rejects(readInstallationId(storage,'first-install',webcrypto as unknown as Crypto),(e:unknown)=>(e as {code?:string}).code==='invalid-input'&&!String((e as Error).message).includes(foreign));
+ assert.equal(values[installationStorageKey],foreign,'never overwritten back');
+ assert.equal(await readInstallationId(storage,'upgrade'),foreign);
+ // A write that never becomes visible also returns nothing.
+ const vanished:InstallationStorage={get:async()=>({}),set:async()=>{}};
+ await assert.rejects(readInstallationId(vanished,'first-install',webcrypto as unknown as Crypto),{code:'invalid-input'});
+});

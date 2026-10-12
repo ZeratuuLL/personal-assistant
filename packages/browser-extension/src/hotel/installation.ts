@@ -33,33 +33,41 @@ export function createInstallationReader(storage:InstallationStorage,random:Pick
  * `ordinary` and `upgrade` are read-only: absent, malformed or unreadable state
  * is refused and nothing is generated (the read-only storage type enforces it).
  * Only explicit `first-install` may generate, and only when the key is genuinely
- * absent; malformed or partial state is never absence. Calls on one storage
- * object are serialized so concurrent first installs commit at most one value.
- * Errors carry fixed messages only, never the stored value. */
+ * absent; malformed or partial state is never absence. Every call in this JS
+ * context is serialized on ONE module-level chain (not per storage wrapper), so
+ * distinct wrappers over the same store cannot both observe absence. chrome.storage
+ * has no compare-and-set: after writing, the stored value is re-read and returned
+ * only if it is exactly the value this call generated; otherwise the call fails
+ * closed and returns nothing. Every failure is `code: 'invalid-input'` with a fixed
+ * message, never the stored value. */
 export type InstallationMode='ordinary'|'upgrade'|'first-install';
-const installationQueues=new WeakMap<object,Promise<unknown>>();
+let installationQueue:Promise<unknown>=Promise.resolve();
+const refuse=(reason:string):Error=>Object.assign(new Error(reason),{code:'invalid-input' as const});
 export function readInstallationId(storage:Pick<InstallationStorage,'get'>,mode:'ordinary'|'upgrade'):Promise<string>;
 export function readInstallationId(storage:InstallationStorage,mode:InstallationMode,random?:Pick<Crypto,'getRandomValues'>):Promise<string>;
 export function readInstallationId(storage:Pick<InstallationStorage,'get'>&Partial<Pick<InstallationStorage,'set'>>,mode:InstallationMode,random:Pick<Crypto,'getRandomValues'>=crypto):Promise<string> {
  const run=async():Promise<string>=>{
-  if(!['ordinary','upgrade','first-install'].includes(mode))throw new Error('invalid-installation-mode');
-  const saved:unknown=await storage.get(installationStorageKey);
-  if(!saved||typeof saved!=='object')throw new Error('installation-unreadable');
+  if(!['ordinary','upgrade','first-install'].includes(mode))throw refuse('invalid-installation-mode');
+  let saved:unknown;
+  try{saved=await storage.get(installationStorageKey);}catch{throw refuse('installation-unreadable');}
+  if(!saved||typeof saved!=='object')throw refuse('installation-unreadable');
   if(Object.hasOwn(saved,installationStorageKey)){
    const id=(saved as Record<string,unknown>)[installationStorageKey];
-   if(!validInstallationId(id))throw new Error('invalid-installation');
+   if(!validInstallationId(id))throw refuse('invalid-installation');
    return id;
   }
-  if(mode!=='first-install'||typeof storage.set!=='function')throw new Error('installation-missing');
+  if(mode!=='first-install'||typeof storage.set!=='function')throw refuse('installation-missing');
   const id=Array.from(random.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');
-  if(!validInstallationId(id))throw new Error('invalid-installation');
-  await storage.set({[installationStorageKey]:id});
-  const committed:unknown=await storage.get(installationStorageKey);
-  if(!committed||typeof committed!=='object'||(committed as Record<string,unknown>)[installationStorageKey]!==id)throw new Error('installation-changed');
-  return id;
+  if(!validInstallationId(id))throw refuse('invalid-installation');
+  try{await storage.set({[installationStorageKey]:id});}catch{throw refuse('installation-unwritable');}
+  let committed:unknown;
+  try{committed=await storage.get(installationStorageKey);}catch{throw refuse('installation-unreadable');}
+  const stored=committed&&typeof committed==='object'&&Object.hasOwn(committed,installationStorageKey)?(committed as Record<string,unknown>)[installationStorageKey]:undefined;
+  // Return only the value actually stored, and only if it is the one generated here.
+  if(stored!==id||!validInstallationId(stored))throw refuse('installation-changed');
+  return stored;
  };
- const previous=installationQueues.get(storage)??Promise.resolve();
- const task=previous.then(run,run);
- installationQueues.set(storage,task.catch(()=>undefined));
+ const task=installationQueue.then(run,run);
+ installationQueue=task.catch(()=>undefined);
  return task;
 }
