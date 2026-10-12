@@ -182,8 +182,9 @@ test('C1b-T manifest identification fields are strictly typed', () => {
     assert.match(validateManifest({entries: [good, good]}).join('\n'), /duplicate id/);
 });
 
-const tools = {node: 'v0', esbuild: '0', jsdom: '0', tsx: '0', typescript: '0', lockfileSha256: '0'};
-const header = (extra: Record<string, unknown> = {}) => JSON.stringify({format: 'hotel-injection-trace', version: 3, files: ['f'], testStatus: 0, toolchain: tools, install: {method: INSTALL_METHOD, lockfileSha256: '0'}, ...extra});
+const digest = 'a'.repeat(64);
+const tools = {node: 'v0', esbuild: '0', jsdom: '0', tsx: '0', typescript: '0', lockfileSha256: digest};
+const header = (extra: Record<string, unknown> = {}) => JSON.stringify({format: 'hotel-injection-trace', version: 3, files: ['f'], testStatus: 0, toolchain: tools, install: {method: INSTALL_METHOD, lockfileSha256: digest}, ...extra});
 const rec = (seq: number, fields: Record<string, unknown>) => JSON.stringify({file: 'f', test: 't', seq, ...fields});
 const injection = (seq: number, operation: string, result: unknown, extra: Record<string, unknown> = {}) => rec(seq, {type: 'injection', fixture: 0, kind: 'document', args: [{operation}], result, ...extra});
 
@@ -231,6 +232,18 @@ test('C1b-T alignment of repeated same-operation records: inserted probe plus mo
     base = [header(), injection(0, 'pin', 'p'), probe(1, ['document.ready'], 'A'), probe(2, ['document.ready'], 'B')].join('\n');
     head = [header(), injection(0, 'pin', 'p'), probe(1, ['document.ready'], 'X'), probe(2, ['document.ready'], 'A'), probe(3, ['document.ready'], 'B2')].join('\n');
     assert.deepEqual(describe(base, head), [['added', null, 1, null], ['modified', 2, 3, 'result']]);
+    // Reviewer reproduction: one exact match outweighs any number of modifications.
+    base = [header(), probe(0, ['document.ready'], 'A'), probe(1, ['document.ready'], 'B')].join('\n');
+    head = [header(), probe(0, ['document.ready'], 'X'), probe(1, ['document.ready'], 'A')].join('\n');
+    assert.deepEqual(describe(base, head), [['added', null, 0, null], ['removed', 1, null, null]]);
+    // Longer: [A, B, C] -> [X, Y, A] keeps A -> A rather than two modifications.
+    base = [header(), probe(0, ['document.ready'], 'A'), probe(1, ['document.ready'], 'B'), probe(2, ['document.ready'], 'C')].join('\n');
+    head = [header(), probe(0, ['document.ready'], 'X'), probe(1, ['document.ready'], 'Y'), probe(2, ['document.ready'], 'A')].join('\n');
+    assert.deepEqual(describe(base, head), [['added', null, 0, null], ['added', null, 1, null], ['removed', 1, null, null], ['removed', 2, null, null]]);
+    // No identical bodies: positional pairing as modifications.
+    base = [header(), probe(0, ['document.ready'], 'A'), probe(1, ['document.ready'], 'B')].join('\n');
+    head = [header(), probe(0, ['document.ready'], 'C'), probe(1, ['document.ready'], 'D')].join('\n');
+    assert.deepEqual(describe(base, head), [['modified', 0, 0, 'result'], ['modified', 1, 1, 'result']]);
 });
 
 test('C1b-T compare refuses empty, incomplete, failing or unverified evidence and mismatched toolchains', () => {
@@ -242,11 +255,36 @@ test('C1b-T compare refuses empty, incomplete, failing or unverified evidence an
     refusal(good, [header({files: ['f', 'g']}), injection(0, 'pin', 'p')].join('\n'), /different suite files/);
     refusal(header({files: ['g']}), header({files: ['g']}), /no records for declared suite g/);
     refusal(good, [header({toolchain: {...tools, jsdom: '1'}}), injection(0, 'pin', 'p')].join('\n'), /toolchains differ/);
-    refusal(good, [header({install: null}), injection(0, 'pin', 'p')].join('\n'), /clean npm ci/);
-    refusal(good, [header({install: {method: INSTALL_METHOD, lockfileSha256: 'other'}}), injection(0, 'pin', 'p')].join('\n'), /clean npm ci/);
+    refusal(good, [header({install: null}), injection(0, 'pin', 'p')].join('\n'), /install must be \{method, lockfileSha256\}/);
+    refusal(good, [header({install: {method: INSTALL_METHOD, lockfileSha256: 'b'.repeat(64)}}), injection(0, 'pin', 'p')].join('\n'), /digests differ/);
     refusal(good, [header({testStatus: 1}), injection(0, 'pin', 'p')].join('\n'), /exit status 1/);
     refusal(good, [header(), injection(0, 'pin', 'p'), rec(1, {type: 'trace-error', reason: 'overlapping tests'})].join('\n'), /trace error/);
     assert.equal((compareTraces as (...args: any[]) => any)(header({testStatus: 1}), header({testStatus: 1}), undefined, {allowFailures: true}).ok, false, 'there is no failure override');
+});
+
+test('C1b-T compare validates headers strictly before comparing', () => {
+    const one = (extra: Record<string, unknown>) => [header(extra), injection(0, 'pin', 'p')].join('\n');
+    const refused = (extra: Record<string, unknown>, pattern: RegExp) => {
+        const r = compareTraces(one(extra), one(extra));
+        assert.equal(r.ok, false, JSON.stringify(extra)); assert.match(r.problems.join('\n'), pattern, JSON.stringify(extra));
+    };
+    // Reviewer reproduction: no toolchain and an install without a digest on both sides.
+    refused({toolchain: null, install: {method: INSTALL_METHOD}}, /toolchain is missing/);
+    refused({toolchain: null, install: {method: INSTALL_METHOD}}, /install must be \{method, lockfileSha256\}/);
+    refused({toolchain: undefined}, /toolchain is missing/);
+    refused({toolchain: {...tools, jsdom: ''}}, /toolchain.jsdom must be a non-empty string/);
+    refused({toolchain: {...tools, node: 23}}, /toolchain.node must be a non-empty string/);
+    const {esbuild, ...noEsbuild} = tools;
+    refused({toolchain: noEsbuild}, /toolchain must have exactly/);
+    refused({toolchain: {...tools, extra: 'x'}}, /toolchain must have exactly/);
+    refused({toolchain: {...tools, lockfileSha256: 'abc'}, install: {method: INSTALL_METHOD, lockfileSha256: 'abc'}}, /toolchain.lockfileSha256 must be 64/);
+    refused({toolchain: {...tools, lockfileSha256: 'A'.repeat(64)}, install: {method: INSTALL_METHOD, lockfileSha256: 'A'.repeat(64)}}, /must be 64 lowercase hex/);
+    refused({install: {method: 'npm install', lockfileSha256: digest}}, /not recorded from a clean/);
+    refused({install: {method: INSTALL_METHOD, lockfileSha256: digest, extra: 1}}, /install must be/);
+    refused({install: undefined}, /install must be/);
+    refused({files: [1]}, /files must be a list of non-empty strings/);
+    refused({testStatus: undefined}, /testStatus must be an integer/);
+    assert.equal(compareTraces(one({}), one({})).ok, true);
 });
 
 test('C1b-T record installs with a clean npm ci verified against lockfile integrity', () => {
