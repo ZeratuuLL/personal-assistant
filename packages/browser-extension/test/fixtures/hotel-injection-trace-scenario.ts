@@ -47,6 +47,21 @@ test('hilton reference-page title probe', async t => {
     await step('reference', () => f.execute('document.probe', {document, facts: ['reference-page.present']}));
 });
 
+test('stable wait polls', async t => {
+    const f = primitiveFixture(); t.after(f.close);
+    const document = await f.pin();
+    await step('wait', () => f.execute('document.wait', {document, authority: 'marriott.catalog', selectors: ['.property-card'], state: 'visible', pollMs: 100}, 1500));
+});
+
+test('page-side deadline expiry', async t => {
+    const f = primitiveFixture(); t.after(f.close);
+    const document = await f.pin();
+    // The page's clock is past the deadline, so the injection returns timeout
+    // deterministically at its first check.
+    const now = f.win.Date.now; f.win.Date.now = () => now.call(f.win.Date) + 3_600_000;
+    try { await step('expired', () => f.execute('document.probe', {document, facts: ['document.ready']})); } finally { f.win.Date.now = now; }
+});
+
 test('fixture instrumentation follows the switch', async t => {
     const dom = new JSDOM('<p>x</p>', {url: 'https://www.marriott.com/', runScripts: 'outside-only', pretendToBeVisual: true});
     const proto = dom.window.Document.prototype, before = Object.getOwnPropertyDescriptor(proto, 'title')!.get;
