@@ -3,13 +3,14 @@ import type {CapturedRead} from './projection.js';
 import type {EndpointClass} from '../policy-schema.js';
 import type {SdkOperation, EndpointId} from '../security-registry.js';
 
+export interface PricingCacheSelection {value:string;origin:'existing'|'ephemeral'}
 export interface CaptureRequest {
     href: string; origin: string; deadline: number;
     source: SdkOperation | EndpointId;
     fetch?: {rule: Omit<EndpointClass, 'input' | 'projection'>; input: Record<string, unknown>; query?: string; operationName?: string; originalOperationName?: string; maxBytes: number;
-        bindings: {sink: string; value: unknown}[]; continuation?:'ihg.destinations-catalog'; configuration?:CapturedRead['configuration']};
+        bindings: {sink: string; value: unknown}[]; continuation?:'ihg.destinations-catalog'; configuration?:CapturedRead['configuration']; pricingCache?:PricingCacheSelection};
 }
-export type CaptureReply = {ok: true; capture: CapturedRead} | {ok: false; code: 'document-changed' | 'unauthorized-origin' | 'unauthorized-endpoint' | 'timeout' | 'oversized' | 'network-error' | 'redirect-refused' | 'incomplete'};
+export type CaptureReply = {ok: true; capture: CapturedRead; pricingCache?:PricingCacheSelection} | {ok: false; code: 'document-changed' | 'unauthorized-origin' | 'unauthorized-endpoint' | 'timeout' | 'oversized' | 'network-error' | 'redirect-refused' | 'incomplete'; pricingCache?:PricingCacheSelection};
 
 /** Fixed MAIN-world injection. Only connector-built data enters; no function,
  * callable path, arbitrary URL, header or script comes from an ordinary caller.
@@ -39,7 +40,8 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
     };
     const originalDocument = document;
     const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
-    const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code});
+    let pricingCache:PricingCacheSelection|undefined;
+    const fail = (code: Extract<CaptureReply, {ok: false}>['code']): CaptureReply => ({ok: false, code, ...(pricingCache?{pricingCache}:{})});
     if (!pinned()) return fail('unauthorized-origin');
     if (Date.now() >= request.deadline) return fail('timeout');
     const facts: CapturedRead['facts'] = [];
@@ -330,11 +332,15 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
                 if (own(meta, 'webGuestTokenType') !== 'user' || own(meta, 'userRealm') === 'corp' || !/^[1-9][0-9]{0,31}$/.test(String(own(meta, 'guestId')))) return fail('unauthorized-endpoint');
                 if (request.source !== 'hilton.catalog') input.guestId = own(meta, 'guestId');
                 if (['hilton.availability', 'hilton.rooms', 'hilton.payment'].includes(request.source)) {
-                    const cache = sessionStorage.getItem('ohwCacheId');
-                    if (cache !== null && (cache.length > 128 || /[\x00-\x1f\x7f]/.test(cache))) return fail('unauthorized-endpoint');
-                    input.cacheId = cache ?? crypto.randomUUID();
-                    const configUnchanged = verifyPrivateSources;
-                    verifyPrivateSources = () => configUnchanged() && sessionStorage.getItem('ohwCacheId') === cache;
+                    pricingCache=request.fetch.pricingCache;
+                    if(!pricingCache){
+                        const cache=sessionStorage.getItem('ohwCacheId');
+                        if(cache!==null&&(typeof cache!=='string'||!/^[A-Za-z0-9-]{1,128}$/.test(cache)))return fail('unauthorized-endpoint');
+                        pricingCache={value:cache??crypto.randomUUID(),origin:cache===null?'ephemeral':'existing'};
+                    }
+                    if(!/^[A-Za-z0-9-]{1,128}$/.test(pricingCache.value)||!['existing','ephemeral'].includes(pricingCache.origin))return fail('unauthorized-endpoint');
+                    input.cacheId=pricingCache.value;privateRequestValues.push(pricingCache.value);
+                    fact('cache.origin',pricingCache.origin);
                 }
             } else if (rule.provider === 'ihg') {
                 const retained=request.fetch.configuration;
@@ -443,7 +449,7 @@ export async function captureHotelRead(request: CaptureRequest): Promise<Capture
         if (Date.now() >= request.deadline) return fail('timeout');
         if (location.href.length > 8192 || new TextEncoder().encode(JSON.stringify(location.href)).length > 32768) return fail('oversized');
         fact('document.same', 'true');
-        return {ok: true, capture: {value, href: location.href, before, after, ...(configuration?{configuration,configurationExpiresAt:request.deadline}:{}), ...(privateRequestValues.length?{privateRequestValues}:{}), facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
+        return {ok: true, ...(pricingCache?{pricingCache}:{}), capture: {value, href: location.href, before, after, ...(configuration?{configuration,configurationExpiresAt:request.deadline}:{}), ...(privateRequestValues.length?{privateRequestValues}:{}), facts, complete: true, limit: null, capturedAt: Date.now(), bytes}};
     } catch (error) {
         // Only our fixed sentinel messages are interpreted; never serialize errors.
         if (Date.now() >= request.deadline) return fail('timeout');

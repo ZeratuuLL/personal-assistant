@@ -17,10 +17,15 @@ export const searchForm = `<form id="hotel-search" action="/search/findHotels.mi
 export const catalogHTML = searchForm + '<div class="results-summary">2 hotels sorted by distance</div><div class="property-card" data-marsha="MIAAA"><h2>Public Miami Hotel</h2><span class="price">USD 125</span></div>';
 export function primitiveFixture(options: {html?: string; href?: string; provider?: Provider; extended?: boolean; navigate?: HotelTabLifecycle['navigateRegistered']} = {}) {
     const dom = new JSDOM(options.html ?? catalogHTML, {url: options.href ?? searchURL, runScripts: 'outside-only', pretendToBeVisual: true});
+    return attachPrimitiveFixture(dom, {...options,preserveLayout:false});
+}
+/** Attach to a fresh original provider fixture without replacing its layout,
+ * accessors, event listeners, node identity, or clock. */
+export function attachPrimitiveFixture(dom:JSDOM,options:{provider?:Provider;extended?:boolean;navigate?:HotelTabLifecycle['navigateRegistered'];preserveLayout?:boolean}={preserveLayout:true}) {
     const win = dom.window;
-    Object.defineProperty(win, 'crypto', {value: webcrypto});
+    Object.defineProperty(win, 'crypto', {value: {subtle: webcrypto.subtle, getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto)}});
     Object.assign(win, {TextEncoder, TextDecoder, AbortController, ReadableStream, Response, Request, Headers});
-    win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
+    if(options.preserveLayout===false)win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
     const scrolls: unknown[] = []; win.scrollBy = ((value: unknown) => { scrolls.push(value); }) as typeof win.scrollBy;
     const implementations = new Map<string, (...args: any[]) => any>([...source].map(([name, value]) => [name, win.eval('(' + value + ')') as (...args: any[]) => any]));
     const owner = {clientId: '1'.repeat(32), operationId: '2'.repeat(32), epoch: '3'.repeat(32)} satisfies OperationOwner;

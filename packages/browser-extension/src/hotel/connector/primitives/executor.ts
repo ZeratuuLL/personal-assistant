@@ -1,6 +1,6 @@
 import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
     type Command, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
-import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, publicRootSources, hiltonOriginalOperationNames, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, publicRootSources, hiltonOriginalOperationNames, hiltonPricingCache, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
@@ -9,7 +9,7 @@ import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
 import {hotelDocumentPrimitive, type DocumentRequest} from './document-page.js';
-import {captureHotelRead, type CaptureRequest} from './capture-page.js';
+import {captureHotelRead, type CaptureRequest, type PricingCacheSelection} from './capture-page.js';
 import {hotelNetworkObservation} from './network-page.js';
 import {LifecycleDeadline, TabLifecycleError} from '../../tab-lifecycle-deadline.js';
 import type {HotelBrowserApi} from '../../runtime.js';
@@ -22,7 +22,8 @@ export const primitiveCapabilities = primitiveMethods.map(method => methods[meth
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string}
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; configurationConsumed?:boolean; bytes: number}
 interface PrivateUrl {document: string; value: ObservedUrl; source: string; sourceHref: string; node?: Handle; stay?: UrlStay; redirectInput?: Record<string, unknown>; consumed?: boolean}
-interface OperationState {owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
+interface PricingCacheSlot {href:string;scope:string;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
+interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
 interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt: number; key: string; bytes: number}
 
 /** N3 implementation of N1's executor interface. N10 composes this with N2 tab
@@ -44,7 +45,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         let state = this.operations.get(key);
         if (!state) {
             if (this.operations.size >= 128) throw new PrimitiveError('buffer-exhausted');
-            state = {owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, capturesSerial: Promise.resolve()}; this.operations.set(key, state);
+            state = {pricingCaches:new Map(), owner: {...context.owner}, urls: new Map(), captures: new Map(), actions: new Map(), privateBytes: 0, handles: new Set(), unknown: false, capturesSerial: Promise.resolve()}; this.operations.set(key, state);
         }
         return state;
     }
@@ -137,6 +138,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!(primitiveMethods as readonly string[]).includes(command.method)) throw new PrimitiveError('invalid-input');
             const validation = validateCommand(command, {capabilities: this.capabilities, provider: context.provider, now: Date.now(), operationDeadline: context.deadline, owner: context.owner, lane: 'ordinary', lease: command.method.startsWith('network.') ? 'exclusive-auth' : 'site-sequence'});
             if (!validation.ok) throw new PrimitiveError(validation.code);
+            const operationDeadline=context.deadline;
             context = {...context, deadline: validation.deadline};
             const op = this.operation(context), p = command.params as Record<string, any>;
             let result: unknown;
@@ -167,7 +169,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     const rule = p.authority ? authorities[p.authority as AuthorityId] : undefined;
                     if (rule && !rule.routes.some(route => parseObservedUrl(route as keyof typeof routeClasses, binding.href))) throw new PrimitiveError('unauthorized-origin');
                     if (command.method.startsWith('url.')) return this.url(command, context, binding, op);
-                    if (command.method === 'fetch.read' || command.method === 'sdk.read') return this.capture(command, context, binding, op);
+                    if (command.method === 'fetch.read' || command.method === 'sdk.read') return this.capture(command, context, binding, op, operationDeadline);
                     if (command.method.startsWith('network.')) return this.network(command, context, binding, observer);
                     const limits = resolveLimits(command);
                     const read = async (method: DocumentRequest['operation'] = command.method as DocumentRequest['operation'], params = p) => {
@@ -370,10 +372,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
             throw error;
         }
     }
-    private async capture(command: Command, context: ExecutionContext, binding: DocumentBinding, op: OperationState): Promise<Observation> {
+    private async capture(command: Command, context: ExecutionContext, binding: DocumentBinding, op: OperationState, operationDeadline:number): Promise<Observation> {
         const p = command.params as Record<string, any>, limits = resolveLimits(command);
         if (op.captures.size >= bounds.privateResultsPerOperation) throw new PrimitiveError('buffer-exhausted');
-        let policy: ProjectionPolicy;
+        let policy: ProjectionPolicy, pricingSlot:PricingCacheSlot|undefined;
         const request: CaptureRequest = {href: binding.href, origin: origins[binding.provider], deadline: context.deadline, source: p.endpoint ?? p.operation};
         if (command.method === 'fetch.read') {
             const rule: EndpointClass = endpoints[p.endpoint as EndpointId];
@@ -381,6 +383,20 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const graph = rule.graph ? validateReadDocument(query!, readDocumentPolicies(rule.graph as GraphOperation))! : undefined;
             const {input: _schema, projection: _projection, ...serializableRule} = rule;
             request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, originalOperationName: hiltonOriginalOperationNames[p.endpoint as keyof typeof hiltonOriginalOperationNames], maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
+            if((hiltonPricingCache.sinks as readonly string[]).includes(p.endpoint)){
+                if(p.input.displayCurrency!==undefined&&p.input.displayInCurrencyCode!==undefined&&p.input.displayCurrency!==p.input.displayInCurrencyCode)throw new PrimitiveError('unauthorized-endpoint');
+                const scope=JSON.stringify([p.input.ctyhocn,p.input.arrivalDate,p.input.departureDate,p.input.displayCurrency??p.input.displayInCurrencyCode??null]);
+                pricingSlot=op.pricingCaches.get(binding.handle.id);
+                if(pricingSlot&&(pricingSlot.pending||pricingSlot.href!==binding.href||pricingSlot.scope!==scope||pricingSlot.expiresAt<=Date.now()||pricingSlot.uses>=hiltonPricingCache.maxDispatches))throw new PrimitiveError('unauthorized-endpoint');
+                if(!pricingSlot){
+                    const bytes=jsonBytes([binding.href,scope])+512;context.retainPrivateBytes(op.privateBytes+bytes);op.privateBytes+=bytes;
+                    pricingSlot={href:binding.href,scope,expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+hiltonPricingCache.maxLifetimeMs),uses:0,pending:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
+                }
+                request.fetch.pricingCache=pricingSlot.selection;request.deadline=Math.min(request.deadline,pricingSlot.expiresAt);
+                // Reserve before dispatch. A lost initialization reply cannot
+                // trigger another storage lookup or regenerate the flow UUID.
+                pricingSlot.pending=true;pricingSlot.uses++;
+            }
             if(p.continuation)request.fetch.continuation=p.continuation;
             if(p.configurationSource){
                 const capture=op.captures.get(p.configurationSource.id);
@@ -400,6 +416,13 @@ export class HotelPrimitives implements PrimitiveExecutor {
         context.retainPrivateBytes(op.privateBytes + (request.fetch?.maxBytes ?? 65536) + 32768);
         try {
             const response = await this.inject(binding, context, 'MAIN', captureHotelRead, [request], true);
+            if(pricingSlot){
+                const selection=response.pricingCache;
+                if(!selection||typeof selection.value!=='string'||!/^[A-Za-z0-9-]{1,128}$/.test(selection.value)||!['existing','ephemeral'].includes(selection.origin)||Object.keys(selection).sort().join(',')!=='origin,value'||pricingSlot.expiresAt<=Date.now())throw new PrimitiveError('unauthorized-endpoint');
+                if(pricingSlot.selection&&(pricingSlot.selection.value!==selection.value||pricingSlot.selection.origin!==selection.origin))throw new PrimitiveError('unauthorized-endpoint');
+                // Exact internal envelope; fixed reservation includes its copy.
+                pricingSlot.selection={value:selection.value,origin:selection.origin};pricingSlot.pending=false;
+            }
             if (!response.ok) throw new PrimitiveError(response.code);
             const capture = response.capture;
             if (!capture.href) throw new PrimitiveError('document-changed');
