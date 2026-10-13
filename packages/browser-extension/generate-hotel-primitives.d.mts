@@ -1,7 +1,8 @@
 // Types for generate-hotel-primitives.mjs (imported by the generation tests).
 export type PartSource = string | {contents: string; resolveDir: string};
 export interface PartSpec {source: PartSource; export: string}
-export type EntrySpec = PartSpec | {core: PartSpec; provider: PartSpec; params: string; args: string};
+export interface DispatchSpec {select: string; providers: Record<'hilton' | 'ihg' | 'marriott', {origin: string; part: PartSpec}>}
+export type EntrySpec = PartSpec | {core: PartSpec; provider: PartSpec; params: string; args: string} | {core: PartSpec; dispatch: DispatchSpec; params: string; args: string};
 export interface KindSpec {
     legacyName: string; world: 'ISOLATED' | 'MAIN'; type: {module: string; export: string};
     freeAllowlist: readonly string[]; globals: readonly string[];

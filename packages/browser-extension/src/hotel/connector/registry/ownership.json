@@ -5,6 +5,7 @@
     "hilton": {
       "owner": "P-H lane",
       "module": "src/hotel/connector/registry/hilton.ts",
+      "documentModule": "src/hotel/connector/primitives/document/hilton.ts",
       "pageOrigin": "https://www.hilton.com",
       "fetchOrigins": ["https://www.hilton.com"],
       "tests": "test/connector-hilton-*.test.ts",
@@ -13,6 +14,7 @@
     "ihg": {
       "owner": "P-I lane",
       "module": "src/hotel/connector/registry/ihg.ts",
+      "documentModule": "src/hotel/connector/primitives/document/ihg.ts",
       "pageOrigin": "https://www.ihg.com",
       "fetchOrigins": ["https://www.ihg.com", "https://apis.ihg.com"],
       "tests": "test/connector-ihg-*.test.ts",
@@ -21,6 +23,7 @@
     "marriott": {
       "owner": "P-M lane",
       "module": "src/hotel/connector/registry/marriott.ts",
+      "documentModule": "src/hotel/connector/primitives/document/marriott.ts",
       "pageOrigin": "https://www.marriott.com",
       "fetchOrigins": ["https://www.marriott.com"],
       "tests": "test/connector-marriott-*.test.ts",
@@ -36,6 +39,8 @@
       "src/hotel/connector/primitives/packaged-injections.ts": [],
       "src/hotel/connector/primitives/executor.ts": [],
       "src/hotel/connector/primitives/projection.ts": [],
+      "src/hotel/connector/primitives/document-page.ts": [],
+      "src/hotel/connector/primitives/document-core.ts": [],
       "src/hotel/connector/security-registry.ts": [],
       "src/hotel/connector/graphql-registry.ts": [],
       "src/hotel/connector/url-policy.ts": [],
@@ -51,7 +56,6 @@
     "files": {
       "src/hotel/connector/primitives/network-page.ts": ["https://www.hilton.com"],
       "src/hotel/connector/primitives/common.ts": [],
-      "src/hotel/connector/primitives/document-page.ts": ["marriott.destination-hint", "marriott.rate-hint", "marriott.results-state", "https://www.marriott.com", "marriott.rate-link", "ihg.sign-in-entry", "https://www.ihg.com", "https://www.hilton.com", "/en/hilton-honors/login/", "ihg.header", "Hilton Page Reference Code", "marriott.login-shape.", "marriott.destination", "marriott.dates", "marriott.guests", "marriott-stay", "marriott.catalog", "marriott.room-rates", "marriott-rate", "marriott.query-echo", "marriott.suggestions", "marriott.taxes", "marriott.points-toggle", "marriott.property"],
       "src/hotel/connector/primitives/capture-page.ts": ["ihg.destinations-catalog", "https://www.hilton.com/graphql/customer", "https://www.ihg.com/", "ihg.destinations", "ihg.redirect", "ihg.", "hilton.session", "/en/hilton-honors/login/", "Hilton Page Reference Code", "Hilton Honors Login", "ihg.account", "hilton.native-metadata", "hilton.configuration", "ihg.configuration", "IHG_Page", "https://apis.ihg.com/", "hilton", "hilton.availability", "hilton.rooms", "hilton.payment", "hilton.catalog", "hilton.guest", "ihg", "ihg.catalog", "x-ihg-api-key", "ihg-language", "ihg.offers", "marriott.session", "marriott.identity"]
     }
   },

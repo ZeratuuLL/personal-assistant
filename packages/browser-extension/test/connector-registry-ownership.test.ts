@@ -18,7 +18,7 @@ import {urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlPresen
 const extension = path.resolve('packages/browser-extension');
 const connector = path.join(extension, 'src/hotel/connector');
 const table = JSON.parse(fs.readFileSync(path.join(connector, 'registry/ownership.json'), 'utf8')) as {
-    providers: Record<Provider, {module: string; pageOrigin: string; fetchOrigins: string[]; tests: string; fixtures: string}>;
+    providers: Record<Provider, {module: string; documentModule: string; pageOrigin: string; fetchOrigins: string[]; tests: string; fixtures: string}>;
     core: {files: Record<string, string[]>}; pendingSplit: {files: Record<string, string[]>};
 };
 const modules: ProviderModules = {hilton, ihg, marriott};
@@ -52,6 +52,8 @@ test('ownership table matches the provider enumeration, modules, origins and tes
         assert.deepEqual(row.fetchOrigins, [...m.fetchOrigins]);
         assert.equal(row.tests, `test/connector-${provider}-*.test.ts`);
         assert.equal(row.fixtures, `test/fixtures/${provider}/`);
+        assert.equal(row.documentModule, `src/hotel/connector/primitives/document/${provider}.ts`);
+        assert.ok(fs.existsSync(path.join(extension, row.documentModule)), row.documentModule);
     }
     const tests = fs.readdirSync(path.join(extension, 'test')).filter(f => f.endsWith('.test.ts'));
     assert.deepEqual(tests.filter(f => providers.some(p => f.startsWith(`hotel-connector-${p}-`))), [], 'provider connector tests live under connector-<provider>-*');
@@ -172,6 +174,31 @@ test('core files gain no provider-specific literals', () => {
     const listed = new Set([...Object.keys(table.core.files), ...Object.keys(table.pendingSplit.files)]);
     for (const file of fs.readdirSync(connector).filter(f => f.endsWith('.ts')).map(f => 'src/hotel/connector/' + f)) if (!['src/hotel/connector/pairing.ts'].includes(file)) assert.ok(listed.has(file), 'unlisted core file ' + file);
     for (const file of fs.readdirSync(path.join(connector, 'primitives')).filter(f => f.endsWith('.ts'))) assert.ok(listed.has('src/hotel/connector/primitives/' + file), 'unlisted primitive ' + file);
+    // C1b-3: provider primitive lanes live in primitives/<kind>/<provider>.ts and are
+    // recorded as the provider row's <kind>Module; generated/ is build output.
+    for (const kind of fs.readdirSync(path.join(connector, 'primitives'), {withFileTypes: true}).filter(d => d.isDirectory() && d.name !== 'generated').map(d => d.name))
+        for (const file of fs.readdirSync(path.join(connector, 'primitives', kind)))
+            assert.ok(providers.some(p => (table.providers[p] as unknown as Record<string, string>)[`${kind}Module`] === `src/hotel/connector/primitives/${kind}/${file}`), `unlisted provider primitive ${kind}/${file}`);
+});
+
+/** Map §4.3 provider selectors/paths that must live only in provider primitive modules. */
+const providerSelectors = ['.property-card', 'a.login-signin', 'input-text-Destination', 'data-marsha', 'useRewardsPoints', 'Showwithtaxesandfees', '.shop-pagination', 'rewardsclub', '/hotels/us/en/', '/sign-in.mi', '/search/findHotels.mi', '/reservation/rateListMenu.mi', '/search/availabilityCalendar.mi'];
+/** Literal route paths of every registered route (regex escapes removed; patterns with alternation skipped). */
+const routePaths = () => Object.values(registry.routeClasses).map(r => r.path.replace(/^\^|\$$/g, '').replace(/\\\./g, '.')).filter(p => p.length > 1 && !/[()[\]|?*+]/.test(p));
+
+test('provider document modules name no other provider and carry only type imports; core primitives carry no provider route path or selector', () => {
+    for (const provider of providers) {
+        const file = path.join(extension, table.providers[provider].documentModule), text = fs.readFileSync(file, 'utf8');
+        assert.deepEqual(providerLiterals(file, text).filter(l => providers.some(p => p !== provider && mentions(l, p))), [], provider);
+        assert.deepEqual(imports(file), [], `${provider}: runtime imports would become free identifiers`);
+    }
+    assert.ok(routePaths().includes('/search/findHotels.mi') && routePaths().includes('/hotels/us/en/reservation'), routePaths().join(','));
+    for (const file of Object.keys(table.core.files).filter(f => f.startsWith('src/hotel/connector/primitives/'))) {
+        const text = fs.readFileSync(path.join(extension, file), 'utf8');
+        for (const needle of [...routePaths(), ...providerSelectors]) assert.ok(!text.includes(needle), `${file} contains provider path/selector ${needle}`);
+    }
+    // Seeded: a provider path in a core primitive is detected.
+    assert.ok(routePaths().some(needle => ('const x = "/search/findHotels.mi";').includes(needle)));
 });
 
 test('contract provider lookups refuse missing or foreign owners', async () => {

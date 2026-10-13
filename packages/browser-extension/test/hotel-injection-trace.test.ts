@@ -92,7 +92,7 @@ test('C1b-T seeded behaviour changes in a scratch copy are detected, including e
         };
         // 1. One extra title read at the start of every document injection, before
         //    its first deadline check (so also on an injection that returns timeout).
-        seed('document-page.ts', '    try {\n        check();', '    try {\n        void document.title; check();');
+        seed('document-core.ts', '    try {\n        check();', '    try {\n        void document.title; check();');
         // 2. One extra document.wait poll per wait iteration.
         seed('executor.ts', 'const value = await read();', 'await read(); const value = await read();');
         installModules(tree);
