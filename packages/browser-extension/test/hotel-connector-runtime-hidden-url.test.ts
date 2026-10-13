@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createParams, lifecycleFixture, within} from './fixtures/hotel-lifecycle.js';
 import type {HotelTab} from '../src/hotel/runtime.js';
+import {ownedTabLedgerKey, type TabLedgerState} from '../src/hotel/owned-tab-ledger.js';
 
 function realistic(f: ReturnType<typeof lifecycleFixture>, staging: (tab: HotelTab) => void = tab => { tab.url = undefined; tab.pendingUrl = undefined; }, pending: 'empty' | 'undefined' = 'empty') {
     f.setHook((point, value) => {
@@ -87,5 +88,47 @@ test('review: a later navigation that commits to a hidden foreign page never reg
     f.calls.length = 0;
     assert.equal(await f.lifecycle.end(owner, within()), false, 'cleanup is not confirmed');
     assert.ok(f.tabs.has(id)); assert.ok(!f.calls.some(call => call.name === 'remove'), 'the hidden foreign tab is never removed');
+    assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
+});
+
+/** A stored ledger record written without the flag (an older record), reloaded in the same session. */
+async function withoutFlag(f: ReturnType<typeof lifecycleFixture>, change: (state: TabLedgerState) => void = () => {}) {
+    const state = f.local[ownedTabLedgerKey] as TabLedgerState;
+    for (const op of state.operations) for (const item of op.intents) delete item.providerNavigation;
+    change(state);
+    await f.reload(false);
+}
+const hideForeign = (f: ReturnType<typeof lifecycleFixture>, id: number) => { const tab = f.tabs.get(id)!; tab.url = undefined; tab.pendingUrl = undefined; tab.status = 'complete'; };
+
+test('review 3: an adopted anchor from a record without the flag never regains staging authority', async () => {
+    const f = lifecycleFixture(); realistic(f, undefined, 'undefined');
+    const owner = await f.operation(1, 'ihg');
+    const created = await f.lifecycle.create(owner, createParams(1, 'ihg'), within());
+    const id = [...f.tabs.keys()][0]!;
+    commit(f, id);
+    const {resource} = await f.lifecycle.retain(owner, created.tab, within());
+    assert.equal(await f.lifecycle.end(owner, within()), true);
+    // The stored anchor intent carries no flag and sits at a non-final stage.
+    await withoutFlag(f, state => { state.operations[0]!.intents[0]!.stage = 'ledger-recorded'; });
+    const next = await f.operation(2, 'ihg');
+    await f.lifecycle.adopt(next, resource, within());
+    hideForeign(f, id);
+    f.calls.length = 0;
+    assert.equal(await f.lifecycle.end(next, within()), false);
+    assert.ok(f.tabs.has(id)); assert.ok(!f.calls.some(call => call.name === 'remove'));
+    assert.ok(f.saved.operations.find(op => op.owner.operationId === next.operationId)!.intents.every(item => item.quarantined));
+});
+
+test('review 3: a record without the flag left at ledger-recorded never regains staging authority', async () => {
+    const f = lifecycleFixture(); realistic(f, undefined, 'undefined');
+    const owner = await f.operation(1, 'marriott');
+    await f.lifecycle.create(owner, createParams(1, 'marriott'), within());
+    const id = [...f.tabs.keys()][0]!;
+    commit(f, id);
+    await withoutFlag(f, state => { state.operations[0]!.intents[0]!.stage = 'ledger-recorded'; });
+    hideForeign(f, id);
+    f.calls.length = 0;
+    assert.equal(await f.lifecycle.end(owner, within()), false);
+    assert.ok(f.tabs.has(id)); assert.ok(!f.calls.some(call => call.name === 'remove'));
     assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
 });

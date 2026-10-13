@@ -30,7 +30,7 @@ export class HotelTabLifecycle {
         const deadline = new LifecycleDeadline(Math.min(Date.now() + bounds.cleanupDefaultMs, this.cleanupEnds.get(this.ownerKey(parent.owner)) ?? Infinity));
         const release = this.claimClose(parent.owner);
         const item: DurableTabIntent = {...parent.intent, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()},
-            tabId: tab.id!, stagingToken: lifecycleId(), stage: 'navigated', closed: false, closing: false, humanUntil: null, openerIntentId: parent.intent.intentId};
+            tabId: tab.id!, stagingToken: lifecycleId(), stage: 'navigated', closed: false, closing: false, humanUntil: null, openerIntentId: parent.intent.intentId, providerNavigation: true};
         // Chrome can deliver a grandchild before the parent's first storage write.
         // Capture the proven lineage synchronously; epoch changes revoke it.
         this.pendingLineage.set(tab.id!, {owner: parent.owner, intent: item});
@@ -129,8 +129,9 @@ export class HotelTabLifecycle {
         // and the tab ID that tabs.create returned stays the proof. After it, a hidden
         // committed URL is tolerated only while pendingUrl is a visible, allowed
         // provider URL. A visible URL must always be allowed.
-        // Only the proven initial staging, before the first provider navigation was dispatched.
-        const staging = item.providerNavigation !== true && item.stage !== 'navigated';
+        // Only the proven initial staging of an intent this code created, before its first
+        // provider navigation was dispatched. A missing flag never grants the exception.
+        const staging = item.providerNavigation === false && item.stage !== 'navigated';
         const url = tab.url === '' || tab.url === undefined ? 'hidden' : allowed(tab.url) ? 'allowed' : 'refused';
         const pending = tab.pendingUrl === undefined || tab.pendingUrl === '' ? 'hidden' : allowed(tab.pendingUrl) ? 'allowed' : 'refused';
         return tab.id === item.tabId && url !== 'refused' && pending !== 'refused' && (url === 'allowed' || pending === 'allowed' || staging);
@@ -189,7 +190,7 @@ export class HotelTabLifecycle {
             const window = (await deadline.call(() => this.api.windows.getAll({windowTypes: ['normal']}))).find(w => w.type === 'normal' && Number.isSafeInteger(w.id));
             if (!window) throw new TabLifecycleError('internal-error');
             const item: DurableTabIntent = {intentId: params.intentId, owner: {...owner}, provider: op.provider, route: params.route,
-                stage: 'intent-recorded', tab: null, tabId: null, stagingToken: lifecycleId(), quarantined: false, closed: false, closing: false, humanUntil: null, openerIntentId: null};
+                stage: 'intent-recorded', tab: null, tabId: null, stagingToken: lifecycleId(), quarantined: false, closed: false, closing: false, humanUntil: null, openerIntentId: null, providerNavigation: false};
             op.intents.push(item);
             await save(); // Intent precedes tabs.create, including its ambiguous/crashed return.
             try {
@@ -450,7 +451,7 @@ export class HotelTabLifecycle {
                     const parent = lineage.get(tab.openerTabId ?? -1);
                     if (!parent || !Number.isSafeInteger(tab.id) || this.removed.has(tab.id!) || this.removed.has(tab.openerTabId!) || lineage.has(tab.id!)) continue;
                     const known = previous.intents.find(i => i.tabId === tab.id && !i.closed);
-                    const child: DurableTabIntent = known ?? {...old, intentId: lifecycleId(), tabId: tab.id!, tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), openerIntentId: parent.intentId, humanUntil: null};
+                    const child: DurableTabIntent = known ?? {...old, intentId: lifecycleId(), tabId: tab.id!, tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), openerIntentId: parent.intentId, humanUntil: null, providerNavigation: true};
                     lineage.set(tab.id!, child); changed = true;
                     if (!known) { previous.intents.push(child); discovered = true; }
                 }
@@ -464,7 +465,7 @@ export class HotelTabLifecycle {
             const oldOwner = {...anchor.owner};
             if (this.closeClaims.has(this.ownerKey(oldOwner))) throw new TabLifecycleError('retained-resource-unresolved');
             old.closed = true; // Atomic transfer; old handles lose authority.
-            const item: DurableTabIntent = {...old, owner: {...owner}, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), closed: false};
+            const item: DurableTabIntent = {...old, owner: {...owner}, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), closed: false, providerNavigation: true};
             op.intents.push(item);
             Object.assign(anchor, {owner: {...owner}, intentId: item.intentId, previousLeaseEnded: false, state: 'claimed'});
             await save();
