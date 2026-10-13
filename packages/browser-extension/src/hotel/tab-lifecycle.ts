@@ -380,6 +380,11 @@ export class HotelTabLifecycle {
             } catch { return false; }
         }).catch(() => false);
     }
+    /** R-compose settlement: whether every tab this operation ever owned is
+     * confirmed closed. A retained anchor is still open (end() excludes it). */
+    allClosed(owner: OperationOwner, deadline: LifecycleDeadline): Promise<boolean> {
+        return this.transaction(deadline, async state => this.operation(state, owner).intents.every(item => item.closed));
+    }
     retain(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.retain'>> {
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), item = this.intent(op, handle);

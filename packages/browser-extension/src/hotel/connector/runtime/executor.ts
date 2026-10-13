@@ -89,13 +89,19 @@ export class ComposedExecutor implements PrimitiveExecutor {
     async settle(owner: OperationOwner, deadline: number): Promise<boolean> {
         let primitives = await this.primitives.settle(owner, deadline);
         const credentials = await this.channel.settle(owner);
-        let tabs = true;
+        let tabs = true, closed = false;
         const key = ownerKey(owner);
         if (this.registered.has(key)) {
-            try { tabs = await this.lifecycle.end(this.ledgerOwner(owner), new LifecycleDeadline(deadline)); } catch { tabs = false; }
-            if (tabs) this.registered.delete(key);
+            try {
+                const ledgerOwner = this.ledgerOwner(owner);
+                tabs = await this.lifecycle.end(ledgerOwner, new LifecycleDeadline(deadline));
+                // end() succeeds while leaving a retained anchor open; only a proven
+                // closure of every owned tab may discard unresolved primitive state.
+                closed = tabs && !primitives && await this.lifecycle.allClosed(ledgerOwner, new LifecycleDeadline(deadline));
+            } catch { tabs = false; }
         }
-        if (!primitives && tabs) { this.primitives.confirmClosedTabs(owner); primitives = true; }
+        if (!primitives && closed) { this.primitives.confirmClosedTabs(owner); primitives = true; }
+        if (tabs && primitives) this.registered.delete(key);
         return primitives && credentials && tabs;
     }
     /** Trusted startup hook for a durable site fence left by a previous worker

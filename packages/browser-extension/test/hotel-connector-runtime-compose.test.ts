@@ -21,13 +21,13 @@ import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js'
 
 const build = 'c'.repeat(64);
 const hiltonLogin = 'https://www.hilton.com/en/hilton-honors/login/';
-const pages = (url: string) => url.startsWith('https://www.hilton.com/') ? '<main><h1>Hilton Honors</h1><form><label for="u">Username</label><input id="u"></form></main>' : undefined;
+const pages = (url: string) => url.startsWith('https://www.hilton.com/') || url.startsWith('https://www.ihg.com/') ? '<main><h1>Hilton Honors</h1><form><label for="u">Username</label><input id="u"></form></main>' : undefined;
 const packageDirectory = path.resolve(import.meta.dirname, '..');
 
-async function runtimeFixture(t: TestContext, options: {configured?: boolean; installation?: boolean; hello?: string} = {}) {
+async function runtimeFixture(t: TestContext, options: {configured?: boolean; installation?: boolean; hello?: string; beforeScript?(script: {world: string; args: unknown[]}): void} = {}) {
     const root = await connectionRoot(options.hello ?? build);
     const files: Record<string, string> = options.configured === false ? {} : {[transportConfigurationFile]: root.configuration};
-    const chrome = chromeMock({extensionId: root.connection.extensionId, pages});
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages, beforeScript: options.beforeScript});
     if (options.installation !== false) Object.assign(chrome.local, root.storage);
     const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => files[name], socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
     const clients: HotelConnectorClient[] = [];
@@ -182,4 +182,39 @@ test('wake callers: the reconnect alarm and the offscreen probe message wake the
     assert.equal(wakes, 3);
     const client = await f.connect();
     assert.ok(client);
+});
+
+test('a retained IHG anchor whose primitive release fails is not confirmed closed: cleanup unconfirmed, tab open, lease kept', async t => {
+    let failRelease = false;
+    const f = await runtimeFixture(t, {beforeScript: script => {
+        const request = script.args[0] as {operation?: string} | undefined;
+        if (failRelease && script.world === 'ISOLATED' && request?.operation === 'release') throw new Error('Frame with ID 0 was removed.');
+    }});
+    assert.equal(await f.runtime.wake(), true);
+    const client = await f.connect();
+    const run = async () => {
+        const reference = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+        const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
+        assert.ok(created.document);
+        await client.call(reference, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
+        return reference;
+    };
+    failRelease = true;
+    const reference = await run();
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'unconfirmed'});
+    assert.equal(f.chrome.tabs.size, 1, 'the anchor tab stays open');
+    assert.equal((f.chrome.local['hotelsConnectorTabLedgerV1'] as {anchor: {state: string}}).anchor.state, 'retained');
+    assert.equal((f.chrome.local[leaseStorageKey] as {leases: unknown[]}).leases.length, 1, 'the site lease is not released');
+});
+
+test('a retained IHG anchor with successful primitive settlement completes cleanup and releases the lease', async t => {
+    const f = await runtimeFixture(t);
+    assert.equal(await f.runtime.wake(), true);
+    const client = await f.connect();
+    const reference = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
+    await client.call(reference, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+    assert.equal(f.chrome.tabs.size, 1, 'the retained anchor stays open by design');
+    assert.deepEqual((f.chrome.local[leaseStorageKey] as {leases: unknown[]}).leases, []);
 });

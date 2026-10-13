@@ -27,7 +27,7 @@ export interface ScriptRecord {tabId: number; world: string; func: (...args: any
 export type Pages = (url: string) => string | undefined;
 /** `toRealm` re-creates every value Chrome hands the worker in the worker's own realm
  * (a vm realm evaluating the built worker.js); the default is the test realm. */
-export interface ChromeMockOptions {extensionId: string; pages?: Pages; toRealm?<T>(value: T): T}
+export interface ChromeMockOptions {extensionId: string; pages?: Pages; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void}
 
 export function chromeMock(options: ChromeMockOptions) {
     const {extensionId} = options;
@@ -88,6 +88,7 @@ export function chromeMock(options: ChromeMockOptions) {
         scripting: {
             executeScript: async (script: {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; world: string; func: (...args: any[]) => any; args: unknown[]}) => {
                 const text = Function.prototype.toString.call(script.func);
+                options.beforeScript?.(script);
                 scripts.push({tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args});
                 const current = documents.get(script.target.tabId);
                 if (!current || script.target.documentIds && script.target.documentIds[0] !== current.id) return [];
