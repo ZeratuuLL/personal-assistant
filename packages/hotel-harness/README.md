@@ -70,11 +70,11 @@ rules belong to `providers/marriott/evidence.ts`; provider normalizers retain th
 native arithmetic and scope checks. Shared filtering and rendering consume offers
 only and preserve unknown fees, cancellation evidence and bounded coverage.
 
-## Marriott extension boundary
+## Marriott boundary
 
-The extension's `src/hotel/providers/marriott/` owns query and protocol validation,
-destination interaction, results and room parsing, and bounded search flow. Its tab
-adapter uses the shared owner to create, pin and close only operation-owned tabs.
+Marriott runs locally, like the other providers: query validation, results and room
+parsing and the bounded search flow live in `src/providers/marriott/`, and the
+extension is a pass-through. The extension's tab adapter uses the shared owner to create, pin and close only operation-owned tabs.
 The shared `src/hotel/owned-tabs.ts` owns tab descendants, navigation revisions,
 waiters, confirmation tabs, document observations and bounded cleanup; provider
 adapters retain their own loading, replacement and session policies. Marriott room cash/points flows share exact document injection

@@ -108,7 +108,7 @@ retry. The local host permits 75 seconds after connection for this operation.
 After updating the repository, rebuild and repeat device setup. Its folder,
 connection token, port and extension ID remain stable. Setup
 reports whether extension code changed. Ordinary repeated commands need no Reload.
-The Flights and Hotels packages each include their own update page:
+The Flights package includes its own update page:
 `chrome-extension://EXTENSION_ID/reload.html?version=TARGET_VERSION`, using that
 installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
