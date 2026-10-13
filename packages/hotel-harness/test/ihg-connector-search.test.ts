@@ -159,6 +159,13 @@ test('the aggregate result budget keeps a deterministic prefix', async () => {
     assert.deepEqual(raw.hotels.map(h => h.code), hotels.slice(0, raw.hotels.length).map(h => h.code));
     assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
 });
+test('a redirect that never commits ends as a results-navigation site change', async () => {
+    const {raw, op} = await run({navigation: 'stuck'}, request(), {navigationWaitMs: 40, pause: (ms: number) => new Promise(resolve => setTimeout(resolve, Math.min(ms, 5)))});
+    assert.equal(raw.status, 'site-changed');
+    assert.equal(raw.phase, 'results-navigation');
+    assert.equal(op.log.catalogs.length, 0);
+    assert.equal(op.closed.length, 1);
+});
 test('missing or malformed page configuration fails before any provider request', async () => {
     const missing = await run({configure: win => { win.eval('delete window.IHG_Page'); }});
     assert.equal(missing.raw.status, 'site-changed');

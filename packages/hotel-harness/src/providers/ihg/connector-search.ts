@@ -22,9 +22,12 @@ export interface IhgSearchOptions {
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Bounded wait for the page configuration (0.3: ihgCatalogConfigWaitMs). */
     configWaitMs?: number;
+    /** Bounded wait for the results page after the redirect navigation (0.3: 30 s). */
+    navigationWaitMs?: number;
 }
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
+type DocumentHandle = Handle & {kind: 'document'};
 
 // The final proof (35 s window) and a small framing margin stay outside the sequential offers scan.
 const finalProofReserveMs = 50000;
@@ -110,8 +113,14 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         phase = 'redirect';
         await op.call('url.navigate', {document: root, url: target.url, tab, recipe: 'ihg.redirect-results', actionId: randomHex()});
         phase = 'results-navigation';
-        const results = (await tabReady(op, tab, 'interactive')).document;
-        if (!results) throw new ConnectorError('document-changed');
+        // The site-directed navigation commits asynchronously: wait for the new results document (0.3: a stable pin, 30 s).
+        let results: DocumentHandle | undefined;
+        for (const end = Date.now() + Math.min(options.navigationWaitMs ?? 30000, within()); Date.now() < end;) {
+            const state = await tabReady(op, tab, 'interactive');
+            if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) { results = state.document; break; }
+            await pause(250);
+        }
+        if (!results) return fail({status: 'site-changed', phase}), finish();
         const here = await op.call('url.observe', {document: results, source: 'current-document'});
         if (here.route !== 'ihg.search' || !searchPairsMatch(here.public, resolved, query)) return fail({status: 'site-changed', phase}), finish();
         // The same results document must hold through every later read (pin twice + href churn in 0.3).

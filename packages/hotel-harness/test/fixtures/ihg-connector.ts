@@ -62,6 +62,8 @@ export interface Scenario {
     cash?: boolean;
     /** Replaces the page configuration globals (e.g. missing or malformed). */
     configure?: (win: any) => void;
+    /** The redirect navigation never commits: the tab stays on the public home. */
+    navigation?: 'stuck';
     /** Tab creation fails like a lifecycle that refuses a second anchor. */
     anchor?: 'unresolved';
 }
@@ -210,8 +212,10 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             const entry = [...this.tabs.entries()].find(([, value]) => value.fixture === fixture)!;
             const destination = entry[1].destinations.at(-1);
             assert.ok(destination, 'url.navigate dispatched a destination');
-            fixture.close();
-            await this.open(destination, entry[0]);
+            if (this.scenario.navigation !== 'stuck') {
+                fixture.close();
+                await this.open(destination, entry[0]);
+            }
         }
         return result;
     }
