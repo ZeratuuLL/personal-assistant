@@ -18,19 +18,13 @@ const manual:HotelAccountRequest={...check,action:'manual'};
 type Result={type:'hotel-result';id:string;source:string;profile:string;result:HotelAccountResult;cleanupComplete:boolean};
 type Progress={type:'hotel-progress';id:string;event:string};
 
-test('Hotels package inventories the bounded self-reload page',()=>{
+test('Hotels package no longer ships the 0.3 self-reload page',()=>{
  const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
- assert.equal(inventory.assets['reload.html'],'assets/reload.html');
- assert.equal(inventory.assets['reload.js'],'assets/reload.js');
+ assert.equal(inventory.assets['reload.html'],undefined);
+ assert.equal(inventory.assets['reload.js'],undefined);
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
  assert.equal(manifest.name,'Personal Assistant — Hotels');
  assert.equal(manifest.version,connectorRelease);
- const script=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
- assert.match(script,/chrome\.runtime\.reload\(\)/);
- assert.match(script,/JSON\.parse\(text\)\.version !== target/);
- assert.doesNotMatch(script,/getManifest\(\)\.version === target/);
- assert.doesNotMatch(script,/chrome\.tabs\.remove/);
- assert.doesNotMatch(script,/token|config\.js/);
 });
 
 test('packaged hotel extension binds with explicit consent, detects human completion, and acknowledges owned-tab cleanup',
@@ -57,7 +51,7 @@ test('packaged hotel extension binds with explicit consent, detects human comple
  const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
  const files=[...Object.keys(inventory.scripts),...Object.keys(inventory.assets)];
  // S-N9-pairing-b: register the installation page and script in the exact packaged inventory.
- assert.deepEqual(files.sort(),['worker.js','bridge-wakeup.js','bridge-wakeup-worker.js','manifest.json','connect.html','connect.js','sites.html','sites.js','bridge-wakeup.html','reload.html','reload.js','staging.html','hotel-injections.js','install.html','install.js'].sort());
+ assert.deepEqual(files.sort(),['worker.js','bridge-wakeup.js','bridge-wakeup-worker.js','manifest.json','connect.html','connect.js','sites.html','sites.js','bridge-wakeup.html','staging.html','hotel-injections.js','install.html','install.js'].sort());
  for(const file of files)if(file!=='manifest.json')fs.copyFileSync(new URL(file,bundle),path.join(extension,file));
  fs.writeFileSync(path.join(extension,'manifest.json'),JSON.stringify({...JSON.parse(fs.readFileSync(new URL('manifest.json',bundle),'utf8')),key}));
  fs.writeFileSync(path.join(extension,'config.js'),'const BRIDGE = '+JSON.stringify({url:'ws://127.0.0.1:'+address.port+'/browser',token})+';');
