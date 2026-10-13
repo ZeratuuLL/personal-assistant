@@ -5,7 +5,7 @@
 import * as s from '../schema.js';
 import {origins, type EndpointClass, type PrivatePair} from '../policy-schema.js';
 import {parseReadDocument} from '../graphql-policy.js';
-import {date, emptyProjection, endpoint as sharedEndpoint, graphProjection as sharedGraphProjection, pair, prefix, type ProviderModule} from './shared.js';
+import {date, emptyProjection, endpoint as sharedEndpoint, graphProjection as sharedGraphProjection, pair, prefix, type ProjectionFactHook, type ProviderModule} from './shared.js';
 
 const provider = 'hilton' as const;
 // Hilton native pricing grammar (8bbfc63); other providers keep their own codes.
@@ -76,6 +76,8 @@ export const pricingCache = {sources:['sessionStorage.ohwCacheId','ephemeral-ran
     sinks:['hilton.availability','hilton.rooms','hilton.payment'], path:'variables.cacheId',
     maxBytes:128, maxDispatches:60, maxLifetimeMs:240000,
     scope:['ctyhocn','arrivalDate','departureDate','displayCurrency','displayInCurrencyCode'],
+    // The two currency spellings are one scope slot and must agree when both are present.
+    alternates:[['displayCurrency','displayInCurrencyCode']],
     continuity:'same-operation-epoch-tab-chrome-document-initial-href-property-stay-currency'} as const;
 const privatePairs: Readonly<Record<string, PrivatePair>> = {
     'hilton.catalog.metadata': pair('hilton', 'cookie', 'webGuestMetadata', ['guestId', 'webGuestTokenType', 'userRealm'], 8192, 'hilton.catalog', ['observation.metadata-facts']),
@@ -125,6 +127,13 @@ const publicValueRules = {
     'hilton.availability': pricingValue('hilton.availability'), 'hilton.rooms': pricingValue('hilton.rooms'), 'hilton.payment': pricingValue('hilton.payment'),
     'hilton.configuration': (path: readonly (string | number)[], value: unknown): boolean => path.join('.') === 'APP_NAME' ? typeof value === 'string' && (requestMetadata.appNames as readonly string[]).includes(value) : true,
 };
+/** guest.request-response-equal: the response guest IDs (every hilton.guest identity
+ * value except the two metadata reads) against the guest ID read before the request. */
+const guestRequestResponse: ProjectionFactHook = ({identities, before}, {atPath}) => {
+    const values = identities.get('hilton.guest') ?? [];
+    const response = values.slice(0, Math.max(0, values.length - 2)), guestId = atPath(before, ['webGuestMetadata', 'guestId']);
+    return [{id: 'guest.request-response-equal', value: guestId === undefined || !response.length ? 'absent' : response.every(value => String(value) === String(guestId)) ? 'equal' : 'different'}];
+};
 
 export const hilton = {
     provider, fetchOrigins: [origins.hilton], routes, authorities: {}, predicates: {}, echoControls: {}, identityPaths, probeFacts: [] as const, sdkOperations,
@@ -140,5 +149,13 @@ export const hilton = {
         // It is observation-only: routeAllowed and navigation stay unchanged.
         observationPaths: {'hilton.search': ['/en/locations/usa/florida/miami/']},
         fragments: {}, presentation: {}, comparisonRecipes: {}, comparisonRules: {}, transformRecipes: {}, navigationRecipes: {}, observeSources: {},
+        transforms: {}, retainedInputGuards: {},
+    },
+    worker: {
+        publicRoot: null,
+        // Rate-category pairs bind every matched token as one list.
+        privatePairValues: Object.fromEntries(['availability', 'rooms', 'payment'].map(name => [`hilton.${name}.rate-category`, {allValues: true}])),
+        originalOperationNames, pricingCaches: Object.fromEntries(pricingCache.sinks.map(sink => [sink, pricingCache])),
+        canonicalTextPaths: {}, projectionGuards: {}, projectionFacts: {'hilton.guest': guestRequestResponse},
     },
 } as const satisfies ProviderModule;

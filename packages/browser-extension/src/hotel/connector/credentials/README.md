@@ -70,7 +70,7 @@ tests. The native fixture compiles unchanged accessor Core and uses ad-hoc signe
 temporary bundles with synthetic stdin data. It does not read Keychain, validate
 a production signing identity, install anything or establish live hotel acceptance.
 
-## Installation-only pairing ingress (Ruling 5 Q1/Q6/Q11)
+## Installation-only pairing ingress (Ruling 5 Q1/Q11)
 
 The installer reaches `bootstrap.ts` inside the extension only through this
 ingress. It has four parts:
@@ -126,17 +126,12 @@ refuses a missing or malformed identity. First-install initializes it once,
 through `readInstallationId`'s single module-level chain. The page bundle cannot
 import that chain.
 
-**Pins.** Pin replacement requires `re-pair` intent in the capability **and**
-`pinReplacementSettled` (S-N9-maintenance). Without both it is refused.
-
-**Maintenance.** A maintenance capability (`maintenance-<control>`) permits
-exactly one fixed control on the same authentication: fence, quiescence,
-settled-proof, abort or activation. It never permits pairing. Each control has
-an exact request schema and an exact result schema in `controlSchemas`. They
-contain only fixed status enumerations, bounded counts and fence's absolute
-`maintenanceDeadline`. Both ends refuse unknown fields and generic hex or number
-payloads. A control with no registered handler is refused. A handler receives
-`assertLive` and must call it immediately before each durable write.
+**Pins.** A pin is replaced only when the installer opened the ingress with
+`re-pair` intent, which the authenticated capability carries. There is no
+settlement hook or option: plain `pair` never replaces a pin, and `re-pair` is
+the installer's explicit deliberate intent. Only the `pairing` phase with `pair`
+or `re-pair` intent exists. Any maintenance capability (`maintenance-*`) or
+control frame is refused as unknown.
 
 **Lifetime.** The listener accepts one connection. A second upgrade or a second
 page port aborts the exchange. Every exchange ends on completion, failure,
@@ -157,7 +152,7 @@ both pins agree. Ordinary and credential lanes do not import any of these
 modules, and no contract method reaches them.
 
 **Composition (N10b).** Call `registerInstallationIngress(chrome, {build, storage:
-chrome.storage.local, pinReplacementSettled, maintenance})` synchronously at
+chrome.storage.local})` synchronously at
 worker start. N9b packages `install.js`, built from `installation-page.ts`, and
 `install.html`. No manifest change is needed: the page stays out of
 `web_accessible_resources`.

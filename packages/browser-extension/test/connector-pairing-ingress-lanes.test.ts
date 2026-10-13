@@ -2,13 +2,14 @@ import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {build as esbuild} from 'esbuild';
 import {build, extensionId, harness, memoryIdentityStore, memoryStorage, pageUrl, pairThrough, portPair, settle, storedInstallationId, until, zero} from './fixtures/connector-pairing-ingress.js';
 import {installationStorageKey} from '../src/hotel/installation.js';
 import {InstallationIngress, registerInstallationIngress, type IngressPort} from '../src/hotel/connector/credentials/installation-ingress.js';
-import {installationMac, installationTranscript, maintenanceControls, sealFrame, validCapabilityConfig, validControlRequest, validControlResult} from '../src/hotel/connector/credentials/installation-wire.js';
+import {installationMac, installationTranscript, sealFrame, validCapabilityConfig} from '../src/hotel/connector/credentials/installation-wire.js';
 import {openPairingIngress, PairingIngressError} from '../src/hotel/connector/release/pairing-ingress.js';
 import {runInstallationPage} from '../src/hotel/connector/credentials/installation-page.js';
 import {methods} from '../src/hotel/connector/contract.js';
@@ -71,99 +72,63 @@ test('concurrent first-install ingress over one storage creates exactly one iden
     for (const h of many) await h.listener.close();
 });
 
-const requests = {fence: {maintenanceDeadline: Date.now() + 600000}, quiescence: {}, 'settled-proof': {}, abort: {}, activation: {}} as const;
-const results = {fence: {status: 'fenced'}, quiescence: {status: 'settled', admittedOperations: 0, pendingInjections: 0, pendingCleanups: 0},
-    'settled-proof': {status: 'settled', currentEpochRecords: 3, unresolvedRecords: 0, quarantinedRecords: 1}, abort: {status: 'aborted'}, activation: {status: 'activating'}} as const;
-
-test('maintenance namespace: one fixed control per capability on the same ingress and authentication', async () => {
-    const seen: unknown[] = [];
-    const handlers = Object.fromEntries(maintenanceControls.map(name => [name, async (fields: Record<string, unknown>, context: unknown, assertLive: () => void) => {
-        assertLive(); seen.push({name, fields, context}); return results[name]; }]));
-    for (const name of maintenanceControls) {
-        const h = await harness({phase: `maintenance-${name}`, intent: 'maintenance', installation: 'upgrade', targetArtifact: 'a'.repeat(64), transitionMarker: 'c'.repeat(64)}, {maintenance: handlers});
-        await h.page();
-        const exchange = await h.listener.accept();
-        assert.deepEqual(await exchange.control(name, requests[name]), results[name]);
-        assert.deepEqual(seen.at(-1), {name, fields: requests[name],
-            context: {transactionId: h.listener.transactionId, phase: `maintenance-${name}`, build, targetArtifact: 'a'.repeat(64), transitionMarker: 'c'.repeat(64)}});
-        assert.equal(h.connector.identity, undefined);
-    }
-    // Maintenance authorization alone cannot invoke pairing.
-    const m = await harness({phase: 'maintenance-fence', intent: 'maintenance', installation: 'upgrade'}, {maintenance: handlers}, {storage: memoryStorage({[installationStorageKey]: 'c'.repeat(64)})});
-    await m.page();
-    const mx = await m.listener.accept();
-    await assert.rejects(mx.begin('1'.repeat(32)), {code: 'protocol'});
-    const m2 = await harness({phase: 'maintenance-fence', intent: 'maintenance', installation: 'upgrade'}, {maintenance: handlers});
-    await m2.page();
-    await assert.rejects((await m2.listener.accept()).control('activation', {}), {code: 'invalid-input'});
-    // Pairing authorization cannot invoke a maintenance control, and missing handlers are refused.
-    const p = await harness();
-    await p.page();
-    await assert.rejects((await p.listener.accept()).control('fence', requests.fence), {code: 'protocol'});
-    const absent = await harness({phase: 'maintenance-abort', intent: 'maintenance', installation: 'upgrade'});
-    await absent.page();
-    await assert.rejects((await absent.listener.accept()).control('abort', {}), {code: 'refused', connectorCode: 'unauthorized-action'});
-    // Capability configuration: intent must match the phase.
+test('maintenance is not a namespace: maintenance-* capabilities and control frames are refused as unknown', async () => {
     const base = {version: 1, transactionId: '1'.repeat(32), installation: 'upgrade', listenerPort: 4000, expiresAt: Date.now() + 1000, capability: 'a'.repeat(64), targetArtifact: zero, transitionMarker: zero};
+    assert.equal(validCapabilityConfig({...base, phase: 'pairing', intent: 'pair'}), true);
+    assert.equal(validCapabilityConfig({...base, phase: 'pairing', intent: 're-pair'}), true);
+    for (const phase of ['maintenance-fence', 'maintenance-quiescence', 'maintenance-settled-proof', 'maintenance-abort', 'maintenance-activation'])
+        for (const intent of ['maintenance', 'pair', 're-pair']) assert.equal(validCapabilityConfig({...base, phase, intent}), false, `${phase}/${intent}`);
     assert.equal(validCapabilityConfig({...base, phase: 'pairing', intent: 'maintenance'}), false);
-    assert.equal(validCapabilityConfig({...base, phase: 'maintenance-fence', intent: 'pair'}), false);
-    assert.equal(validCapabilityConfig({...base, phase: 'maintenance-fence', intent: 're-pair'}), false);
-    assert.equal(validCapabilityConfig({...base, phase: 'maintenance-fence', intent: 'maintenance'}), true);
     assert.equal(validCapabilityConfig({...base, phase: 'pairing', intent: 'pair', extra: 1}), false);
-});
-
-test('maintenance fields are an exact registry: unregistered, secret-shaped or generic payloads are refused in both directions', async () => {
-    // Registry shape: every control has exactly these request and result keys.
-    assert.deepEqual(Object.fromEntries(maintenanceControls.map(n => [n, Object.keys(requests[n]).sort()])),
-        {fence: ['maintenanceDeadline'], quiescence: [], 'settled-proof': [], abort: [], activation: []});
-    for (const name of maintenanceControls) {
-        assert.equal(validControlRequest(name, requests[name]), true);
-        assert.equal(validControlResult(name, results[name]), true);
-        assert.equal(validControlRequest(name, {...requests[name], unregisteredField: 123}), false, name);
-        assert.equal(validControlResult(name, {...results[name], password: 'a'.repeat(64)}), false, name);
+    // The installer-side listener cannot be opened for an invalid phase or intent: it rejects with a fixed error and leaves no open listener.
+    for (const options of [{phase: 'maintenance-fence', intent: 'maintenance'}, {phase: 'maintenance-abort', intent: 'pair'}, {phase: 'pairing', intent: 'maintenance'}]) {
+        const probe = net.createServer();
+        await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', () => resolve()));
+        const port = (probe.address() as net.AddressInfo).port;
+        await new Promise<void>(resolve => probe.close(() => resolve()));
+        await assert.rejects(openPairingIngress({extensionId, expectedBuild: build, installation: 'upgrade', targetArtifact: build, transitionMarker: zero, port, ...options} as never),
+            (error: unknown) => error instanceof PairingIngressError && error.code === 'invalid-input');
+        const again = net.createServer();
+        await new Promise<void>((resolve, reject) => { again.once('error', reject); again.listen(port, '127.0.0.1', () => resolve()); });
+        await new Promise<void>(resolve => again.close(() => resolve()));
     }
-    for (const bad of [{status: 'settled', admittedOperations: 'a'.repeat(64), pendingInjections: 0, pendingCleanups: 0}, {status: 'settled', admittedOperations: 1e9, pendingInjections: 0, pendingCleanups: 0},
-        {status: 'done', admittedOperations: 0, pendingInjections: 0, pendingCleanups: 0}, {status: 'settled', admittedOperations: 0, pendingInjections: 0}])
-        assert.equal(validControlResult('quiescence', bad), false, JSON.stringify(bad));
-    // Reviewer reproducer: an authenticated listener sends an unregistered field and a handler returns {password, unregisteredField}.
-    const leaky = async () => ({password: 'a'.repeat(64), unregisteredField: 123});
-    const h = await harness({phase: 'maintenance-quiescence', intent: 'maintenance', installation: 'upgrade'}, {maintenance: {quiescence: leaky as never}});
-    await h.page();
-    await assert.rejects((await h.listener.accept()).control('quiescence', {unregisteredField: 123} as never), {code: 'invalid-input'});
-    const k = await harness({phase: 'maintenance-quiescence', intent: 'maintenance', installation: 'upgrade'}, {maintenance: {quiescence: leaky as never}});
-    await k.page();
-    await assert.rejects((await k.listener.accept()).control('quiescence', {}), {code: 'refused', connectorCode: 'invalid-input'});
-    assert.ok(!k.wire.join('\n').includes('unregisteredField') && !k.wire.join('\n').includes('password'));
-    // A forged authenticated request carrying unregistered fields is refused by the connector before the handler runs.
-    let called = false;
-    const {ingress, capability} = await (async () => {
-        const listener = await openPairingIngress({extensionId, expectedBuild: build, phase: 'maintenance-quiescence', installation: 'upgrade', intent: 'maintenance', targetArtifact: build, transitionMarker: zero});
-        const capability = JSON.parse(listener.files['installation-capability.json']!);
-        await listener.close();
-        return {capability, ingress: new InstallationIngress({extensionId, pageUrl, build, storage: memoryStorage(), readConfig: async () => JSON.stringify(capability),
-            maintenance: {quiescence: async () => { called = true; return results.quiescence; }}})};
-    })();
-    const pair = portPair(), inbox: unknown[] = [];
-    pair.page.onMessage.addListener(m => inbox.push(JSON.parse(m as string)));
+    // A forged maintenance-* capability file (as a former installer would write it) is refused before any frame or effect.
+    const listener = await openPairingIngress({extensionId, expectedBuild: build, phase: 'pairing', installation: 'upgrade', intent: 'pair', targetArtifact: build, transitionMarker: zero});
+    const genuine = JSON.parse(listener.files['installation-capability.json']!);
+    const failed = listener.accept().catch((e: PairingIngressError) => e.code);
+    const storage = memoryStorage({[installationStorageKey]: 'c'.repeat(64)}), connector = memoryIdentityStore();
+    const forged = new InstallationIngress({extensionId, pageUrl, build, storage, identityStore: connector,
+        readConfig: async () => JSON.stringify({...genuine, phase: 'maintenance-fence', intent: 'maintenance'})});
+    const forgedPort = portPair(), inbox: unknown[] = [];
+    forgedPort.page.onMessage.addListener(m => inbox.push(m));
+    forged.handleConnect(forgedPort.worker);
+    await until(() => !forged.busy && !forgedPort.open, 'maintenance capability refused');
+    assert.deepEqual(inbox, [JSON.stringify({type: 'refused', code: 'access-denied'})]);
+    assert.equal(storage.writes.length, 0);
+    assert.equal(connector.identity, undefined);
+    await listener.close();
+    assert.equal(await failed, 'closed');
+    // A maintenance control frame on an authenticated pairing exchange is not a pairing body and is refused.
+    const live = await openPairingIngress({extensionId, expectedBuild: build, phase: 'pairing', installation: 'upgrade', intent: 'pair', targetArtifact: build, transitionMarker: zero});
+    const capability = JSON.parse(live.files['installation-capability.json']!);
+    const ingress = new InstallationIngress({extensionId, pageUrl, build, storage: memoryStorage({[installationStorageKey]: 'c'.repeat(64)}), readConfig: async () => JSON.stringify(capability)});
+    const pair = portPair(), frames: unknown[] = [];
+    pair.page.onMessage.addListener(m => frames.push(JSON.parse(m as string)));
     ingress.handleConnect(pair.worker);
     pair.page.postMessage(JSON.stringify({type: 'listener-hello', version: 1, nonce: 'f'.repeat(64)}));
-    await until(() => inbox.length > 0, 'connector hello');
-    const hello = inbox.shift() as {nonce: string};
+    await until(() => frames.length > 0, 'connector hello');
+    const hello = frames.shift() as {nonce: string};
     const context = {extensionId, listenerPort: capability.listenerPort, transactionId: capability.transactionId, phase: capability.phase, installation: capability.installation,
         intent: capability.intent, targetArtifact: capability.targetArtifact, transitionMarker: capability.transitionMarker};
     const transcript = installationTranscript(context, build, 'f'.repeat(64), hello.nonce);
     pair.page.postMessage(JSON.stringify({type: 'listener-proof', proof: await installationMac(capability.capability, 'listener-proof', transcript)}));
-    pair.page.postMessage(JSON.stringify(await sealFrame(capability.capability, transcript, 'listener-to-connector', 0, {kind: 'maintenance-control', name: 'quiescence', fields: {unregisteredField: 123}})));
-    await until(() => inbox.length > 0, 'connector refusal');
-    assert.equal((inbox[0] as {body: {code: string}}).body.code, 'invalid-input');
-    assert.equal(called, false);
+    pair.page.postMessage(JSON.stringify(await sealFrame(capability.capability, transcript, 'listener-to-connector', 0, {kind: 'maintenance-control', name: 'quiescence', fields: {}})));
+    await until(() => frames.length > 0, 'connector refusal');
+    assert.equal((frames[0] as {body: {code: string}}).body.code, 'access-denied');
+    await live.close();
 });
 
-test('a maintenance handler result with unregistered fields is refused; the page relays only bounded strings', async () => {
-    const h = await harness({phase: 'maintenance-settled-proof', intent: 'maintenance', installation: 'upgrade'},
-        {maintenance: {'settled-proof': async () => ({detail: 'free text with a token'}) as never}});
-    await h.page();
-    await assert.rejects((await h.listener.accept()).control('settled-proof', {}), {code: 'refused', connectorCode: 'invalid-input'});
+test('page refusal paths: the page relays only bounded strings', async () => {
     // Page refusal paths: framed, malformed listener file, oversize frames.
     const statuses: string[] = [];
     const env = (text: string, topLevel = true) => ({runtime: {getURL: (p: string) => p, connect: () => { throw new Error('must not connect'); }},

@@ -71,9 +71,62 @@ export interface StructuredAttributeRule {readonly authority: string; readonly a
 export interface ReacquisitionRule {readonly authority: string; readonly maxAncestorLevels: number; readonly maxWaitMs: number; readonly pollMs: number; readonly conditions: readonly string[]; readonly purpose: string; readonly returnsNewNodeHandle: boolean; readonly repeatsClick: boolean; readonly finalDeadlineReadMayReacquire: boolean}
 export interface ProjectionPredicateRule {readonly paths: readonly string[]; readonly require: readonly string[]}
 export type PublicValueRule = (path: readonly (string | number)[], value: unknown) => boolean;
-export interface UrlRecipeRule {readonly provider: Provider; readonly routes?: readonly string[]; readonly route?: string; readonly source?: string; readonly input?: s.Schema<unknown>}
+/** Navigation recipe guards, checked by the worker before dispatch:
+ * 'stay-transform' re-runs the source transform recipe on the original document URL
+ * and requires the same href; 'redirect-input' requires the source's retained
+ * request input to match; any other recipe requires the original node. */
+export type UrlNavigationGuard = 'stay-transform' | 'redirect-input' | 'node';
+export interface UrlRecipeRule {readonly provider: Provider; readonly routes?: readonly string[]; readonly route?: string; readonly source?: string; readonly input?: s.Schema<unknown>; readonly guard?: UrlNavigationGuard}
 export interface UrlComparisonRule {readonly ignore: readonly string[]; readonly addedAfter: Readonly<Record<string, string>>}
-export interface UrlObserveSourceRule {readonly provider: Provider; readonly route: string}
+/** url.observe sources other than the current document. 'captured-result' reads a
+ * string at `path` of the same document's private capture from `endpoint`;
+ * 'node-link' reads one url.link of the original node under `authority`. */
+export type UrlObserveSourceRule = {readonly provider: Provider; readonly route: string} & (
+    | {readonly kind: 'captured-result'; readonly endpoint: string; readonly path: readonly string[]; readonly retainInputOn2xx: boolean}
+    | {readonly kind: 'node-link'; readonly authority: string});
+/** Worker-side URL hooks. `parse` is the core observed-URL parser. */
+export type UrlTransformHook = <U extends ObservedUrlOf>(source: U, input: UrlStay, parse: (route: U['route'], href: string) => U | null) => U | null;
+export type RetainedInputGuard = (url: ObservedUrlOf, input: Record<string, unknown>) => boolean;
+/** Worker handling of the values one captured-result private pair binds:
+ * `allValues` binds every matched value as one list, otherwise the single value;
+ * `guard` refuses the binding when it returns false. */
+export interface PrivatePairValueRule {readonly allValues?: boolean; readonly guard?: (value: unknown) => boolean}
+/** One browser-private pricing-cache selection per document, shared by `sinks`.
+ * Scope is the JSON list of the `scope` input keys; keys in one `alternates` group
+ * form one slot (the first non-nullish value, else null) and must agree when
+ * more than one is present. */
+export interface PricingCacheRule {
+    readonly sinks: readonly string[]; readonly scope: readonly string[]; readonly alternates: readonly (readonly string[])[];
+    readonly maxDispatches: number; readonly maxLifetimeMs: number;
+}
+/** Core helpers handed to projection hooks (registry modules import no primitives). */
+export interface ProjectionHelpers {
+    readonly own: (value: unknown, key: string | number) => unknown;
+    readonly atPath: (value: unknown, path: readonly (string | number)[]) => unknown;
+    readonly maxNodes: number;
+    /** Throws the core 'incomplete' error. */
+    readonly incomplete: () => never;
+}
+/** False skips the public leaf silently, as an unapproved path does. */
+export type ProjectionGuard = (value: unknown, path: readonly (string | number)[], helpers: ProjectionHelpers) => boolean;
+/** Facts appended after the capture's registered facts, from identity values. */
+export type ProjectionFactHook = (capture: {readonly identities: ReadonlyMap<string, readonly unknown[]>; readonly before: unknown}, helpers: ProjectionHelpers) => readonly {readonly id: string; readonly value: string}[];
+export interface ProviderWorkerRules {
+    /** A public-root route where only publicRootSources and these navigation recipes may run. */
+    readonly publicRoot: {readonly route: string; readonly navigationRecipes: readonly string[]} | null;
+    /** By captured-result private pair ID. */
+    readonly privatePairValues: Readonly<Record<string, PrivatePairValueRule>>;
+    /** By endpoint ID: the request's original operation name. */
+    readonly originalOperationNames: Readonly<Record<string, string>>;
+    /** By sink endpoint ID. */
+    readonly pricingCaches: Readonly<Record<string, PricingCacheRule>>;
+    /** By capture source: public text paths canonicalized before privacy validation. */
+    readonly canonicalTextPaths: Readonly<Record<string, readonly string[]>>;
+    /** By capture source. */
+    readonly projectionGuards: Readonly<Record<string, ProjectionGuard>>;
+    /** By capture source. */
+    readonly projectionFacts: Readonly<Record<string, ProjectionFactHook>>;
+}
 export interface ProviderWireRules {
     /** Caller public context (document reads/actions and probe context) is accepted. */
     readonly publicContext: boolean;
@@ -94,6 +147,10 @@ export interface ProviderUrlRules {
     readonly transformRecipes: Readonly<Record<string, UrlRecipeRule>>;
     readonly navigationRecipes: Readonly<Record<string, UrlRecipeRule>>;
     readonly observeSources: Readonly<Record<string, UrlObserveSourceRule>>;
+    /** By transform recipe ID. */
+    readonly transforms: Readonly<Record<string, UrlTransformHook>>;
+    /** By observe source ID, for 'redirect-input' navigation guards. */
+    readonly retainedInputGuards: Readonly<Record<string, RetainedInputGuard>>;
 }
 export interface ProviderModule {
     readonly provider: Provider;
@@ -122,6 +179,7 @@ export interface ProviderModule {
     readonly projectionPredicates: Readonly<Record<string, readonly ProjectionPredicateRule[]>>;
     readonly wire: ProviderWireRules;
     readonly url: ProviderUrlRules;
+    readonly worker: ProviderWorkerRules;
 }
 export type ProviderModules = {readonly [P in Provider]: ProviderModule & {readonly provider: P}};
 

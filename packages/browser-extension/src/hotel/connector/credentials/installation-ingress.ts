@@ -1,4 +1,4 @@
-/** Connector side of the installation-only pairing ingress (Ruling 5 Q1/Q6/Q11).
+/** Connector side of the installation-only pairing ingress (Ruling 5 Q1/Q11).
  *
  * Reachable only through `chrome.runtime.onConnect` from the exact packaged
  * installation page (`install.html`, top frame, same extension, extension
@@ -12,12 +12,11 @@
  * 2. Read the per-installation capability file; refuse malformed or expired
  *    (or more than 60 s in the future) configuration.
  * 3. Durably consume the capability (digest only, never the capability) BEFORE
- *    any pairing or maintenance effect, so restart/replay cannot resurrect it.
+ *    any pairing effect, so restart/replay cannot resurrect it.
  * 4. Mutual, domain-separated HMAC challenge-response bound to the capability,
  *    extension ID, listener endpoint, transaction, phase, intent, embedded build,
  *    target artifact and transition marker.
- * 5. Fixed bootstrap bodies (pairing phase) or exactly one fixed maintenance
- *    control (maintenance phases), in authenticated, ordered frames.
+ * 5. Fixed bootstrap bodies, in authenticated, ordered frames.
  * The exchange ends on completion, failure, disconnect, 60 s or worker restart
  * (state is in memory; consumption is durable).
  *
@@ -35,8 +34,7 @@ import {beginPairing, connectorIdentityStore, finishPairing, pairingSignature, t
 import {digest, type IdentityStore} from './crypto.js';
 import {installationCapabilityFile, installationConfigBytes, installationExchangeMs, installationFrameBytes, installationPagePath, installationPortName} from './installation-constants.js';
 import {bodies, connectorHelloSchema, installationMac, installationTranscript, listenerHelloSchema, listenerProofSchema, openFrame, parseInstallationFrame,
-    controlSchemas, phaseControl, refusalCode, sealFrame, validCapabilityConfig, verifyInstallationMac,
-    type CapabilityConfig, type ControlFields, type InstallationContext, type MaintenanceControl} from './installation-wire.js';
+    refusalCode, sealFrame, validCapabilityConfig, verifyInstallationMac, type CapabilityConfig, type InstallationContext} from './installation-wire.js';
 
 export interface IngressPort {
     name: string;
@@ -46,10 +44,6 @@ export interface IngressPort {
     onMessage: {addListener(listener: (message: unknown) => void): void};
     onDisconnect: {addListener(listener: () => void): void};
 }
-export interface MaintenanceContext {transactionId: string; phase: string; build: string; targetArtifact: string; transitionMarker: string}
-/** `assertLive` throws once the exchange is cancelled or past its deadline;
- * handlers must call it immediately before each durable write they make. */
-export type MaintenanceHandler = (fields: ControlFields, context: MaintenanceContext, assertLive: () => void) => Promise<ControlFields>;
 export interface InstallationIngressOptions {
     extensionId: string;
     /** `chrome.runtime.getURL('install.html')`; must equal the exact sender URL. */
@@ -61,11 +55,6 @@ export interface InstallationIngressOptions {
     identityStore?: IdentityStore;
     /** Reads a packaged per-installation file (`fetch(getURL(name), {cache: 'no-store'})`). */
     readConfig(name: string): Promise<string>;
-    /** S-N9-maintenance registers semantics here; an absent control is refused. */
-    maintenance?: Partial<Record<MaintenanceControl, MaintenanceHandler>>;
-    /** Q6: pin replacement additionally requires a settled maintenance transaction.
-     * Absent (the default until S-N9-maintenance supplies it), re-pair is refused. */
-    pinReplacementSettled?: (context: MaintenanceContext) => Promise<boolean>;
     now?: () => number;
 }
 export const consumedStorageKey = 'hotelsInstallationIngressConsumedV1';
@@ -194,11 +183,7 @@ export class InstallationIngress {
             session = {transcript, capability: config.capability};
             const receive = async () => openFrame(config.capability, transcript, 'listener-to-connector', inbound++, await next());
             const reply = async (body: Record<string, unknown>) => send(await sealFrame(config.capability, transcript, 'connector-to-listener', outbound++, body));
-            const maintenanceContext: MaintenanceContext = {transactionId: config.transactionId, phase: config.phase, build: this.options.build,
-                targetArtifact: config.targetArtifact, transitionMarker: config.transitionMarker};
-            const control = phaseControl(config.phase);
-            if (control) await this.maintenance(control, maintenanceContext, receive, reply, guard);
-            else await this.pairing(config, maintenanceContext, receive, reply, guard);
+            await this.pairing(config, receive, reply, guard);
             active.finish();
         })().catch(error => active.finish(fixedError(error))).finally(() => {
             // Release the slot only once this exchange's own effect chain has settled.
@@ -218,12 +203,11 @@ export class InstallationIngress {
         if (remaining > installationExchangeMs) throw new ConnectorError('access-denied');
         return value;
     }
-    private async pairing(config: CapabilityConfig, context: MaintenanceContext, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, guard: Guard): Promise<void> {
+    private async pairing(config: CapabilityConfig, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, guard: Guard): Promise<void> {
         const live = guard.assertLive;
         const replacePin = config.intent === 're-pair';
-        // Explicit re-pair intent alone is insufficient (Q6): require settlement before any effect and again before the pin write.
-        const unsettled = async () => replacePin && (!this.options.pinReplacementSettled || await this.options.pinReplacementSettled(context) !== true);
-        if (await unsettled()) throw new ConnectorError('unauthorized-action');
+        // Replacement of a pin requires the explicit `re-pair` intent which the installer put in the authenticated
+        // capability; plain `pair` never replaces one (finishPairing refuses it).
         const begin = await receive();
         if (!bodies.begin.check(begin)) throw new ConnectorError('access-denied');
         // Q11/Ruling 6: upgrade refuses missing/malformed identity; only explicit first-install may initialize it, once.
@@ -240,25 +224,9 @@ export class InstallationIngress {
         await reply({kind: 'pairing-signature', signature: connectorSignature});
         const finish = await receive();
         if (!bodies.finish.check(finish)) throw new ConnectorError('access-denied');
-        if (await unsettled()) throw new ConnectorError('unauthorized-action');
         live();
         const acceptance = await finishPairing(guard.store, pairing, peer.offer as PairingOffer, connectorSignature, finish.workerSignature, authorization, replacePin);
         await reply({kind: 'pairing-complete', acceptance});
-    }
-    private async maintenance(control: MaintenanceControl, context: MaintenanceContext, receive: () => Promise<Record<string, unknown>>, reply: (body: Record<string, unknown>) => Promise<void>, guard: Guard): Promise<void> {
-        const live = guard.assertLive;
-        const request = await receive();
-        // One fixed control per capability; a maintenance capability can never reach pairing bodies.
-        if (!bodies.control.check(request) || request.name !== control) throw new ConnectorError('unauthorized-action');
-        if (!controlSchemas[control].request.check(request.fields)) throw new ConnectorError('invalid-input');
-        const handler = this.options.maintenance?.[control];
-        if (!handler) throw new ConnectorError('unauthorized-action');
-        live();
-        const fields = await handler(structuredClone(request.fields), structuredClone(context), live);
-        live();
-        const result = {kind: 'maintenance-result' as const, name: control, fields};
-        if (!bodies.result.check(result) || !controlSchemas[control].result.check(fields)) throw new ConnectorError('invalid-input');
-        await reply(result);
     }
 }
 export interface IngressRuntime {runtime: {id: string; getURL(path: string): string; onConnect: {addListener(listener: (port: IngressPort) => void): void}}}

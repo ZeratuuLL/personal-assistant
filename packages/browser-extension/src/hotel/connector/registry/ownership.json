@@ -37,6 +37,8 @@
       "src/hotel/connector/registry/shared.ts": [],
       "src/hotel/connector/primitives/probe-page.ts": [],
       "src/hotel/connector/primitives/packaged-injections.ts": [],
+      "src/hotel/connector/primitives/executor.ts": [],
+      "src/hotel/connector/primitives/projection.ts": [],
       "src/hotel/connector/primitives/document-page.ts": [],
       "src/hotel/connector/primitives/document-core.ts": [],
       "src/hotel/connector/security-registry.ts": [],
@@ -52,8 +54,6 @@
     "owner": "core (primitives); C1b splits document/capture mechanics into primitives/<kind>/<provider>.ts",
     "note": "Legacy provider literals recorded at C1a (head c627bf5 + C1a). The set may shrink, never grow; a removal updates this table.",
     "files": {
-      "src/hotel/connector/primitives/executor.ts": ["ihg.public-root", "ihg.redirect-results", "ihg.search-context", "ihg.redirect", "ihg.search", "marriott.rate-link", "marriott.availability-calendar", "marriott.requested-results", "marriott.search", "ihg.destinations"],
-      "src/hotel/connector/primitives/projection.ts": ["ihg.catalog", "ihg.offers", "hilton.guest", "ihg.redirect"],
       "src/hotel/connector/primitives/network-page.ts": ["https://www.hilton.com"],
       "src/hotel/connector/primitives/common.ts": [],
       "src/hotel/connector/primitives/capture-page.ts": ["ihg.destinations-catalog", "https://www.hilton.com/graphql/customer", "https://www.ihg.com/", "ihg.destinations", "ihg.redirect", "ihg.", "hilton.session", "/en/hilton-honors/login/", "Hilton Page Reference Code", "Hilton Honors Login", "ihg.account", "hilton.native-metadata", "hilton.configuration", "ihg.configuration", "IHG_Page", "https://apis.ihg.com/", "hilton", "hilton.availability", "hilton.rooms", "hilton.payment", "hilton.catalog", "hilton.guest", "ihg", "ihg.catalog", "x-ihg-api-key", "ihg-language", "ihg.offers", "marriott.session", "marriott.identity"]
