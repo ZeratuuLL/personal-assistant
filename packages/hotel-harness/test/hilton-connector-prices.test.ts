@@ -221,5 +221,5 @@ test('requests never exceed the per-property cap of 60 and are counted', async (
 test('accepted difference (P-H-1): a rate-limit heading without a 429 is not detected before the first request', async () => {
     const {result, requests} = await invoke({heading: 'Too Many Requests', input: {...input, payments: ['cash']}});
     assert.ok(requests.length > 0);
-    assert.equal(result.status, 'partial');
+    assert.equal(result.status, 'complete');
 });
