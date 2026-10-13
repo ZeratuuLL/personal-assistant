@@ -110,7 +110,7 @@ export async function marriottEngineFixture(t: TestContext, router: Router, opti
     };
     const open = (purpose: LocalOperationOptions['purpose'] = options.bound === false ? 'binding' : 'search') =>
         local.open({connect, purpose, requiredMethods: [...new Set([...marriottSearchMethods, ...marriottAccountMethods])]});
-    return {...local, site, open};
+    return {...local, site, open, siteConnect: connect};
 }
 
 // Source-shaped Marriott pages (the observed public shapes of results-page.ts,

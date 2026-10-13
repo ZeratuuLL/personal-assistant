@@ -1,5 +1,6 @@
 import type { Handle,Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
+import { ConnectorError } from '../connector/client.js';
 import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
 import { HotelRecoveryPolicy,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ReceiptConsumer } from '../connector/receipts.js';
@@ -58,43 +59,54 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
   receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => (await get()).receipts.consume(ticket, dispatchedAt, deadline) } as unknown as ReceiptConsumer };
 }
 
+async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, forced: 'search' | 'authentication' | undefined): Promise<T> {
+ const seams = run.seams ?? {};
+ (seams.assertWorker ?? requireSealedHotelWorker)();
+ const sessions = seams.sessions ?? new Sessions();
+ const state = new LocalHotelState(run.source, run.profile, sessions);
+ const snapshot = await state.snapshot();
+ const directory = sessions.ensure(run.source, run.profile);
+ if (!snapshot.binding && (run.action === 'search' || run.action === 'check')) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
+ if (run.early && forced !== 'authentication' && Object.keys(snapshot.markers).length === 0) {
+  const early = await run.early(snapshot, directory);
+  if (early !== undefined) return early as T;
+ }
+ const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
+ const purpose = forced ?? (snapshot.binding ? 'authentication' : 'binding');
+ if (purpose === 'binding') run.onBinding?.();
+ const mode = run.action === 'manual' ? 'manual' : 'session-first';
+ const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, signal: run.signal, connect: seams.connect });
+ let result: T;
+ try {
+  const humanTab = driver.humanTab.bind(driver);
+  const notify = run.onHumanLogin ?? (message => console.error(message));
+  driver.humanTab = async op => {
+   notify(`${hotelSourceCatalog[run.source].label} sign-in is needed: complete it in the owned Chrome tab. Completion is detected automatically.`);
+   return humanTab(op);
+  };
+  // A shared `search` operation never recovers: it may not hold the exclusive credential or human steps.
+  const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams);
+  result = await body(operation, { directory, driver, credentials, mode });
+ } catch (error) {
+  await operation.close(true).catch(() => undefined);
+  throw error;
+ }
+ await operation.close();
+ return result;
+}
+
 /** One account-attested command: open the local operation through the composed
  * connector, hand the engine its driver/credentials/mode, always close. Never
- * installs, pairs or repairs; an absent or incompatible connector fails. */
+ * installs, pairs or repairs; an absent or incompatible connector fails.
+ * A search starts as a shared `search` operation. Only when its first proof needs
+ * recovery (the policy refuses before any effect) is it repeated once as an exclusive
+ * `authentication` operation with credentials and the human sign-in. */
 export async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, kind: 'search' | 'account'): Promise<T> {
- const seams = run.seams ?? {};
  try {
-  (seams.assertWorker ?? requireSealedHotelWorker)();
-  const sessions = seams.sessions ?? new Sessions();
-  const state = new LocalHotelState(run.source, run.profile, sessions);
-  const snapshot = await state.snapshot();
-  const directory = sessions.ensure(run.source, run.profile);
-  if (!snapshot.binding && (run.action === 'search' || run.action === 'check')) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
-  if (run.early && Object.keys(snapshot.markers).length === 0) {
-   const early = await run.early(snapshot, directory);
-   if (early !== undefined) return early as T;
-  }
-  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
-  const purpose = snapshot.binding ? 'authentication' : 'binding';
-  if (purpose === 'binding') run.onBinding?.();
-  const mode = run.action === 'manual' ? 'manual' : 'session-first';
-  const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, signal: run.signal, connect: seams.connect });
-  let result: T;
-  try {
-   const humanTab = driver.humanTab.bind(driver);
-   const notify = run.onHumanLogin ?? (message => console.error(message));
-   driver.humanTab = async op => {
-    notify(`${hotelSourceCatalog[run.source].label} sign-in is needed: complete it in the owned Chrome tab. Completion is detected automatically.`);
-    return humanTab(op);
-   };
-   const credentials = mode === 'manual' ? undefined : lazyCredentials(operation, directory, humanTab, seams);
-   result = await body(operation, { directory, driver, credentials, mode });
-  } catch (error) {
-   await operation.close(true).catch(() => undefined);
-   throw error;
-  }
-  await operation.close();
-  return result;
+  if (run.action !== 'search') return await execute(run, body, undefined);
+  try { return await execute(run, body, 'search'); }
+  catch (error) { if (!(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
+  return await execute(run, body, 'authentication');
  } catch (error) { throw mapConnectorError(error, kind); }
 }
 
