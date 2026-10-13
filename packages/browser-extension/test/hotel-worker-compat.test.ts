@@ -8,6 +8,7 @@ import {webcrypto} from 'node:crypto';
 import {build} from 'esbuild';
 import {hotelProtocolVersion,hotelCapabilities} from '../src/hotel/protocol.js';
 import {marriottPublicPriceVersion} from '../src/hotel/providers/marriott/protocol.js';
+import {connectorRelease} from '../src/hotel/connector/runtime/hello.js';
 
 test('r4 actual bundled worker discards invalid public flow diagnostics in its match-failure replacement',async()=>{
  const bundle=await build({entryPoints:['packages/browser-extension/src/hotel/worker.ts'],bundle:true,write:false,platform:'browser',format:'iife',target:'chrome120',logLevel:'silent',plugins:[{name:'invalid-public-flow',setup(builder){builder.onLoad({filter:/providers\/marriott\/search\.ts$/},()=>({contents:`export async function performMarriottPublicPriceSearch(r){return {cleanupComplete:true,result:{kind:'marriott-public-prices-v1',source:r.source,profile:r.profile,query:r.query,status:'timeout',resolvedDestination:null,choices:[],page:null,diagnostic:{stage:'unsafe-private-location'}}}}`,loader:'ts'}));}}]});
@@ -43,7 +44,7 @@ test('released hotel handshake exposes exactly the supported account and price c
  assert.equal(hotelProtocolVersion,22);
  assert.equal(marriottPublicPriceVersion,39);
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
- assert.equal(manifest.version,'0.3.16');
+ assert.equal(manifest.version,connectorRelease);
  assert.deepEqual(hotelCapabilities,['hotel-account-v9','hotel-prices-v3','hotel-hilton-recovery-v11']);
 });
 
