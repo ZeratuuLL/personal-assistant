@@ -92,6 +92,7 @@ export class ConnectorRuntime {
         try {
             const composed = await this.compose();
             if (!composed) return false;
+            await composed.sessions.retryCleanup();
             await composed.transport.wake();
             return true;
         } catch { return false; }

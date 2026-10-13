@@ -205,6 +205,37 @@ test('a retained IHG anchor whose primitive release fails is not confirmed close
     assert.equal(f.chrome.tabs.size, 1, 'the anchor tab stays open');
     assert.equal((f.chrome.local['hotelsConnectorTabLedgerV1'] as {anchor: {state: string}}).anchor.state, 'retained');
     assert.equal((f.chrome.local[leaseStorageKey] as {leases: unknown[]}).leases.length, 1, 'the site lease is not released');
+    // The unconfirmed result is not cached: once the fault is gone, the wake path retries settlement.
+    failRelease = false;
+    assert.equal(await f.runtime.wake(), true);
+    assert.deepEqual((f.chrome.local[leaseStorageKey] as {leases: unknown[]}).leases, [], 'retried cleanup released the lease');
+    assert.equal(f.chrome.tabs.size, 1, 'the retained anchor stays open by design');
+    const next = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    assert.equal((await client.call(next, 'operation.state', {})).state, 'active', 'the next IHG operation is admitted');
+    assert.deepEqual(await client.finish(next), {closed: true, cleanup: 'complete'});
+});
+
+test('an unconfirmed same-site cleanup is retried before the next admission, which waits for it to release', async t => {
+    let failRelease = true, releases = 0;
+    const f = await runtimeFixture(t, {beforeScript: script => {
+        const request = script.args[0] as {operation?: string} | undefined;
+        if (script.world === 'ISOLATED' && request?.operation === 'release') { releases++; if (failRelease) throw new Error('Frame with ID 0 was removed.'); }
+    }});
+    assert.equal(await f.runtime.wake(), true);
+    const client = await f.connect();
+    const first = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    const created = await client.call(first, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
+    await client.call(first, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
+    assert.deepEqual(await client.finish(first), {closed: true, cleanup: 'unconfirmed'});
+    // Still failing: the retry before admission cannot confirm, so exclusivity holds.
+    await assert.rejects(client.open({provider: 'ihg', purpose: 'search', admissionMs: 1500}), {code: 'admission-timeout'});
+    const attempts = releases;
+    failRelease = false;
+    const next = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    assert.ok(releases > attempts, 'settlement was re-run, not answered from a cached failure');
+    assert.equal((await client.call(next, 'operation.state', {})).state, 'active');
+    assert.equal((f.chrome.local[leaseStorageKey] as {leases: {owner: {operationId: string}}[]}).leases.length, 1, 'only the new operation holds the lease');
+    assert.deepEqual(await client.finish(next), {closed: true, cleanup: 'complete'});
 });
 
 test('a retained IHG anchor with successful primitive settlement completes cleanup and releases the lease', async t => {

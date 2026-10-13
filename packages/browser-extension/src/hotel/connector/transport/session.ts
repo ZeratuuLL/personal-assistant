@@ -29,7 +29,7 @@ interface Operation {
     admitted: Promise<void>; leased: boolean; timer: ReturnType<typeof setTimeout>;
     records: Map<string, RecordEntry>; actions: Map<string, {fingerprint: string; reply?: Reply}>;
     handles: Map<string, HandleBinding>; captures: Map<string, CapturedObservationPolicy>;
-    work: Set<Promise<unknown>>; serial: Promise<unknown>; cleanup?: Promise<boolean>; cleanupComplete: boolean;
+    work: Set<Promise<unknown>>; serial: Promise<unknown>; cleanup?: Promise<boolean>; cleanupComplete: boolean; settleRunning?: boolean;
     publicBytes: number; privateBytes: number; captureBytes: number; unknown: boolean; effects: boolean;
     humanDeadline?: number;
 }
@@ -178,7 +178,9 @@ export class ConnectorSessions {
         this.operations.set(operationKey(c.owner), op);
         this.seen.add(operationKey(c.owner));
         const admissionDeadline = Math.min(validation.deadline, now + (p.admissionMs ?? bounds.admissionDefaultMs));
-        op.admitted = this.scheduler.acquire(op.owner, p.provider, p.purpose, admissionDeadline, controller.signal).then(() => {
+        // An earlier same-site operation whose cleanup was unconfirmed is retried first;
+        // the scheduler still grants this lease only after that one is released.
+        op.admitted = this.retryCleanup(p.provider).then(() => this.scheduler.acquire(op.owner, p.provider, p.purpose, admissionDeadline, controller.signal)).then(() => {
             op.leased = true;
             if (!controller.signal.aborted) op.state = 'active';
         }).catch(error => { op.state = 'closed'; clearTimeout(op.timer); throw error; });
@@ -261,9 +263,17 @@ export class ConnectorSessions {
         if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes + op.captureBytes + op.publicBytes > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
         op.privateBytes = bytes;
     }
+    /** Retry every unconfirmed cleanup (optionally of one site) within the default
+     * cleanup bound. Runs on wake and before a same-site admission; never rejects. */
+    async retryCleanup(provider?: Site): Promise<void> {
+        const pending = [...this.operations.values()].filter(op => op.state === 'settling' && !op.cleanupComplete && !op.cleanup && !op.settleRunning && (provider === undefined || op.provider === provider));
+        await Promise.all(pending.map(op => this.finish(op, Date.now() + bounds.cleanupDefaultMs)));
+    }
     private finish(op: Operation, deadline: number): Promise<boolean> {
         if (op.cleanupComplete) return Promise.resolve(true);
         if (op.cleanup) return op.cleanup;
+        // A previous attempt timed out while its settle is still running: never overlap it.
+        if (op.settleRunning) return Promise.resolve(false);
         op.state = 'cancelling'; op.controller.abort(); clearTimeout(op.timer);
         op.cleanup = (async () => {
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -272,15 +282,23 @@ export class ConnectorSessions {
                     (async () => {
                         try { await op.admitted; } catch { return; }
                         op.state = 'settling'; await Promise.allSettled([...op.work]);
-                        if (!await this.executor.settle({...op.owner}, deadline)) throw new ConnectorError('cleanup-unconfirmed');
-                        if (op.leased) await this.scheduler.release(op.owner, op.provider);
+                        op.settleRunning = true;
+                        try {
+                            if (!await this.executor.settle({...op.owner}, deadline)) throw new ConnectorError('cleanup-unconfirmed');
+                            if (op.leased) await this.scheduler.release(op.owner, op.provider);
+                        } finally { op.settleRunning = false; }
                     })(),
                     new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ConnectorError('cleanup-unconfirmed')), Math.max(1, deadline - Date.now())); }),
                 ]);
                 op.state = 'closed'; op.cleanupComplete = true; op.handles.clear(); op.captures.clear(); op.privateBytes = 0; op.captureBytes = 0; return true;
             } catch { op.state = 'settling'; return false; }
             finally { clearTimeout(timer); }
-        })();
+        })().then(complete => {
+            // An unconfirmed result is not cached: a later finish, wake or same-site
+            // admission retries the composer's settle within the same bounds.
+            if (!complete) op.cleanup = undefined;
+            return complete;
+        });
         return op.cleanup;
     }
     /** Worker shutdown differs from caller cancellation: keep durable fences. */
