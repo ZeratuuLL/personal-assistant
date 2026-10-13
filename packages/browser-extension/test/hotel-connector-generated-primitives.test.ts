@@ -32,10 +32,13 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
 /** C1b-1 exit digests: sha256 of the serialized function text, pinned by C1b-D
  * at ce3038e and re-pinned unchanged on the C1b-1 base d72f4ea (esbuild 0.28.2).
  * Document re-pinned by C1b-3: the generated all-provider dispatcher composing
- * document-core.ts with document/{hilton,ihg,marriott}.ts (disposition C1b-3-1). */
+ * document-core.ts with document/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
+ * Capture re-pinned by C1b-4: the generated all-provider dispatcher composing
+ * capture-core.ts with capture/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
+ * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts. */
 const pinned = {
     document: {digest: '068d9b9133b440d5367b71b5352b5d19835b4d47d5e0aa6504a53a9b3bceee5d', bytes: 82089},
-    capture: {digest: '565cdaf4e01acb82e48643a79872678173eeb891ecdebd08f4072509fe1b1496', bytes: 44219},
+    capture: {digest: '6ba814248b364027232390a47258e1ddf72431787c5364136d79fb8852c53d4e', bytes: 49934},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
 /** Ruling 7 probe pins: the reviewed 901fbd2 executor-bundle dispatch texts (ruling7/b.md). */
@@ -79,14 +82,20 @@ test('C1b-1 references keep the pinned digests and the legacy module serializati
     for (const kind of kinds) {
         const [file, name] = legacy[kind], entry = verified.entries[name]!;
         assert.equal(entry.digest, pinned[kind].digest, kind); assert.equal(entry.bytes, pinned[kind].bytes, kind); assert.equal(sha256(entry.text), entry.digest);
-        if (kind !== 'document') assert.equal(entry.text, serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name), `${kind} equals today's serialization`);
-        else {
+        assert.equal(entry.text, serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name), `${kind} equals today's serialization`);
+        if (kind === 'capture') {
+            // C1b-4: the dispatcher embeds the async core and every provider part and runs exactly one, chosen by exact request.origin.
+            assert.match(entry.text, /^function captureHotelRead\(request\) \{\n    const core = \(async function captureHotelCore\(/);
+            for (const p of providers) assert.match(entry.text, new RegExp(`\\n    const ${p} = \\(function ${p}Capture\\(ctx\\) \\{`), p);
+            assert.ok(entry.text.endsWith('\n    return core(request, request.origin === "https://www.hilton.com" ? hilton : request.origin === "https://www.ihg.com" ? ihg : request.origin === "https://www.marriott.com" ? marriott : null, captureHotelRead);\n  }'));
+        }
+        if (kind === 'document') {
             // C1b-3: the dispatcher embeds the core and every provider part and runs exactly one, chosen by exact request.origin.
             assert.match(entry.text, /^function hotelDocumentPrimitive\(request, afterFocus = false\) \{\n    const core = \(function hotelDocumentCore\(/);
             for (const p of providers) assert.match(entry.text, new RegExp(`\\n    const ${p} = \\(function ${p}Document\\(ctx\\) \\{`), p);
             assert.ok(entry.text.endsWith('\n    return core(request, afterFocus, request.origin === "https://www.hilton.com" ? hilton : request.origin === "https://www.ihg.com" ? ihg : request.origin === "https://www.marriott.com" ? marriott : null, hotelDocumentPrimitive);\n  }'));
         }
-        for (const provider of providers) assert.equal(manifest[kind].providers[provider], name, kind === 'document' ? 'document: one dispatcher for every provider' : `${kind}: one entry for every provider until the split`);
+        for (const provider of providers) assert.equal(manifest[kind].providers[provider], name, kind === 'network' ? 'network: one observer for every provider' : `${kind}: one dispatcher for every provider`);
     }
     for (const probe of probes) {
         const pin = probePins[probe], entry = verified.entries[pin.entry]!;
@@ -102,12 +111,13 @@ test('C1b-1 references keep the pinned digests and the legacy module serializati
 test('generated files are current; editing a primitive or probe source without regenerating is stale', () => {
     assert.deepEqual(staleFiles(verified), [], 'run node packages/browser-extension/generate-hotel-primitives.mjs');
     assert.ok(fs.readFileSync(path.join(generatedDirectory, 'injections.mjs'), 'utf8').includes(`export const inputDigest = "${verified.inputDigest}";`));
-    const sourcesOf = (kind: Kind): string[] => { const spec = manifest[kind].entries[legacy[kind][1]] as any; return 'dispatch' in spec ? [spec.core.source, ...providers.map(p => spec.dispatch.providers[p].part.source)] : [spec.source]; };
-    for (const kind of kinds) for (const source of sourcesOf(kind)) {
+    // C1b-4: a lane file may export several parts (capture/hilton.ts: the capture hooks and the observer), so each edit targets its part's export.
+    const sourcesOf = (kind: Kind): [string, string][] => { const spec = manifest[kind].entries[legacy[kind][1]] as any; return 'dispatch' in spec ? [[spec.core.source, spec.core.export], ...providers.map((p): [string, string] => [spec.dispatch.providers[p].part.source, spec.dispatch.providers[p].part.export])] : [[spec.source, spec.export]]; };
+    for (const kind of kinds) for (const [source, name] of sourcesOf(kind)) {
         const text = fs.readFileSync(path.join(packageDirectory, source), 'utf8');
         assert.deepEqual(staleFiles(generate({verify: false, overrides: {[source]: text}})), [], `${kind}: unedited override is current`);
         assert.deepEqual(staleFiles(generate({verify: false, overrides: {[source]: text + '\n// edited\n'}})), ['injections.mjs'], `${kind}: comment-only edit is stale`);
-        const body = generate({verify: false, overrides: {[source]: text.replace(/(export (?:async )?function \w+\([^)]*\)[^{]*\{)/, "$1 if (request === null) throw new Error('edited');")}});
+        const body = generate({verify: false, overrides: {[source]: text.replace(new RegExp(`(export (?:async )?function ${name}\\([^)]*\\)[^{]*\\{)`), "$1 if (request === null) throw new Error('edited');")}});
         assert.notEqual(body.entries[legacy[kind][1]]!.digest, pinned[kind].digest, `${kind}: body edit changes the emitted text`);
         assert.deepEqual(staleFiles(body).sort(), ['injections.mjs']);
     }
@@ -244,7 +254,8 @@ test('dispatched functions are the packaged worker-realm objects captured by con
 test('fixtures execute the observed texts in fresh realms', async () => {
     const text = (kind: Kind) => entries(bundledPrimitiveRecords, kind)[0]!.text, probe = (name: InlineProbe) => bundledPrimitiveRecords.find(r => r.probe === name)!.text;
     for (const kind of kinds) {
-        assert.match(text(kind), new RegExp(`^${kind === 'capture' ? 'async ' : ''}function ${legacy[kind][1]}\\(`), `${kind}: printed name and sync/async entry`);
+        // C1b-4: the capture dispatcher is a plain function returning its async core's promise (asserted below).
+        assert.match(text(kind), new RegExp(`^function ${legacy[kind][1]}\\(`), `${kind}: printed name and sync/async entry`);
         assert.doesNotMatch(text(kind), helperPattern, `${kind}: no compiler helper or module closure`);
         const copy = vm.runInContext('(' + text(kind) + ')', vm.createContext({}));
         assert.equal(copy.toString(), text(kind)); assert.equal(copy.name, legacy[kind][1]);
@@ -289,7 +300,7 @@ test('identity refuses whitespace changes, renaming, stale assets, wrong mapping
     const swapped = mismatches(await observeModule(probeSwap)).join('\n');
     assert.match(swapped, /^inline\.href hilton url: differs/m); assert.match(swapped, /^inline\.same hilton url: differs/m);
     const kindSwap = moduleWith(mjs => mjs.replace('capture: Object.freeze({hilton: captureHotelRead, ihg: captureHotelRead, marriott: captureHotelRead})', 'capture: Object.freeze({hilton: captureHotelRead, ihg: captureHotelRead, marriott: hotelNetworkObservation})'));
-    assert.deepEqual(mismatches(await observeModule(kindSwap)), ['capture marriott capture: differs at byte offset 0']);
+    assert.deepEqual(mismatches(await observeModule(kindSwap)), ['capture marriott capture: differs at byte offset 9']);
     // A top-level module binding equal to a nested local renames that local (ruling7/b.md §3).
     const collide = moduleWith(mjs => mjs.replace('export const hotelPrimitiveInjections', 'export const fail = 1, scope = 2;\nexport const hotelPrimitiveInjections'));
     assert.match(mismatches(await observeModule(collide)).join('\n'), /^document hilton documentForTab: differs/m);

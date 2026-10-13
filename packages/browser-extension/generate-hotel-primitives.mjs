@@ -68,7 +68,7 @@ const networkGlobals = ['Array', 'Date', 'HTMLInputElement', 'JSON', 'Map', 'Mat
 export const manifest = Object.freeze({
     // C1b-3: document-core.ts composed with document/<p>.ts in one dispatcher
     // (disposition C1b-3-1), injected for every provider.
-    document: {legacyName: 'hotelDocumentPrimitive', world: 'ISOLATED', type: {module: '../document-page.js', export: 'hotelDocumentPrimitive'},
+    document: {legacyName: 'hotelDocumentPrimitive', world: 'ISOLATED', type: {module: '../document-core.js', export: 'hotelDocumentEntry'},
         freeAllowlist: [], globals: documentGlobals,
         entries: {hotelDocumentPrimitive: {core: {source: 'src/hotel/connector/primitives/document-core.ts', export: 'hotelDocumentCore'},
             dispatch: {select: 'request.origin', providers: {
@@ -77,14 +77,22 @@ export const manifest = Object.freeze({
                 marriott: {origin: 'https://www.marriott.com', part: {source: 'src/hotel/connector/primitives/document/marriott.ts', export: 'marriottDocument'}}}},
             params: 'request, afterFocus = false', args: 'request, afterFocus'}},
         providers: {hilton: 'hotelDocumentPrimitive', ihg: 'hotelDocumentPrimitive', marriott: 'hotelDocumentPrimitive'}},
-    capture: {legacyName: 'captureHotelRead', world: 'MAIN', type: {module: '../capture-page.js', export: 'captureHotelRead'},
+    capture: {legacyName: 'captureHotelRead', world: 'MAIN', type: {module: '../capture-core.js', export: 'captureHotelEntry'},
         // Intentionally free: read lexically inside try/catch to detect page bindings. Never declared by generated code.
         freeAllowlist: ['APIGEE_APIKEY_VALUE', 'APIGEE_ENDPOINT'], globals: captureGlobals,
-        entries: {captureHotelRead: {source: 'src/hotel/connector/primitives/capture-page.ts', export: 'captureHotelRead'}},
+        // C1b-4: capture-core.ts composed with capture/<p>.ts in one dispatcher
+        // (disposition C1b-3-1), injected for every provider.
+        entries: {captureHotelRead: {core: {source: 'src/hotel/connector/primitives/capture-core.ts', export: 'captureHotelCore'},
+            dispatch: {select: 'request.origin', providers: {
+                hilton: {origin: 'https://www.hilton.com', part: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hiltonCapture'}},
+                ihg: {origin: 'https://www.ihg.com', part: {source: 'src/hotel/connector/primitives/capture/ihg.ts', export: 'ihgCapture'}},
+                marriott: {origin: 'https://www.marriott.com', part: {source: 'src/hotel/connector/primitives/capture/marriott.ts', export: 'marriottCapture'}}}},
+            params: 'request', args: 'request'}},
         providers: {hilton: 'captureHotelRead', ihg: 'captureHotelRead', marriott: 'captureHotelRead'}},
     network: {legacyName: 'hotelNetworkObservation', world: 'MAIN', type: {module: '../network-page.js', export: 'hotelNetworkObservation'},
         freeAllowlist: [], globals: networkGlobals,
-        entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/network-page.ts', export: 'hotelNetworkObservation'}},
+        // C1b-4 (map 3.4): the Hilton login observer, moved verbatim into its lane file; network-page.ts is its facade.
+        entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hotelNetworkObservation'}},
         providers: {hilton: 'hotelNetworkObservation', ihg: 'hotelNetworkObservation', marriott: 'hotelNetworkObservation'}},
 });
 
