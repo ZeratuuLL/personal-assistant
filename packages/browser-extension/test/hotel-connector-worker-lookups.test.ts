@@ -18,6 +18,9 @@ import {capturedIdentityProof} from '../src/hotel/proof.js';
 import {workerLookups} from '../src/hotel/connector/primitives/executor.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from '../src/hotel/connector/primitives/projection.js';
 import {owner, id, handle, salt} from './fixtures/hotel-connector-wire.js';
+import {retainedInputMatches} from '../src/hotel/connector/url-policy.js';
+import {spawnSync} from 'node:child_process';
+import path from 'node:path';
 
 /** Deterministic seeded generator (mulberry32). */
 const random = (seed: number) => () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -387,4 +390,58 @@ test('C1b-2: the registered tables reproduce the removed literals exactly', asyn
     // Every decision above ran over a substantial seeded domain.
     assert.ok(cases > 40000, String(cases));
     console.log(`C1b-2 differential cases compared: ${cases}`);
+});
+
+
+test('C1b-2: every worker lookup refuses Object.prototype names and unregistered IDs', async () => {
+    const names = [...Object.getOwnPropertyNames(Object.prototype), 'unregistered'];
+    const source = parseObservedUrl('marriott.search', marriottSearch)!, redirect = parseObservedUrl('ihg.search', redirectHref)!;
+    const entry = {source: 'marriott.rate-link', sourceHref: marriottSearch, value: source, node: handle('node'), stay: marriottStay, redirectInput};
+    for (const name of names) {
+        assert.equal(transformObservedUrl(name, source, marriottStay), null, name);
+        assert.equal(retainedInputMatches(name, redirect, redirectInput), false, name);
+        assert.deepEqual(outcome(() => workerLookups.navigationGuard(name as keyof typeof urlNavigationRecipes, entry as any)), {error: 'unauthorized-action'}, name);
+        assert.equal(workerLookups.observeSource(name), undefined, name);
+        assert.equal(workerLookups.originalOperationName(name), undefined, name);
+        assert.equal(workerLookups.pricingCache(name), undefined, name);
+        assert.equal(workerLookups.retainsInput(name), false, name);
+        assert.equal(workerLookups.continuationSource(name, name), false, name);
+        assert.deepEqual(workerLookups.privatePairBindings(name, ['variables.x'], ['a', 'b']), [{sink: 'variables.x', value: 'a'}], name);
+        assert.equal(workerLookups.publicRootRefused(origins.ihg + '/', 'fetch.read', {endpoint: name}), true, name);
+        // Projection hooks (canonical text, guards, facts) contribute nothing for a non-ID source.
+        const capture: CapturedRead = {value: {text: '  a  b '}, before: {webGuestMetadata: {guestId: '1'}}, facts: [], complete: true, limit: null, capturedAt: 1, bytes: 0};
+        const policy = (s: string): ProjectionPolicy => ({source: s as EndpointId, projection: {publicPaths: ['text'], privatePaths: [], maxEntries: 8, maxTextLength: 128}, identities: [], facts: []});
+        const result = handle('private-result') as Handle & {kind: 'private-result'};
+        // (Legacy projection threw on these names: ihgCleanPaths['constructor'] is a function.)
+        assert.deepEqual((await projectCapture(structuredClone(capture), policy(name), salt, result)).observation, (await projectCapture(structuredClone(capture), policy('unregistered'), salt, result)).observation, name);
+    }
+});
+
+/** Seeds the real provider modules in a fresh process, then loads the production assemblers. */
+function loadSeeded(seed: string): string {
+    const connector = path.resolve('packages/browser-extension/src/hotel/connector'), mod = (f: string) => JSON.stringify(path.join(connector, f));
+    const script = `const {hilton} = await import(${mod('registry/hilton.ts')}); await import(${mod('registry/ihg.ts')}); await import(${mod('registry/marriott.ts')});
+const pricing = hilton.worker.pricingCaches, rule = pricing['hilton.availability'];
+const replace = change => { const next = {...rule, ...change}; for (const sink of rule.sinks) pricing[sink] = next; };
+${seed}
+try { await import(${mod('security-registry.ts')}); await import(${mod('url-policy.ts')}); console.log('loaded'); } catch (error) { console.log('refused:' + error.message); }`;
+    const run = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {encoding: 'utf8', timeout: 60000});
+    return (run.stdout.trim().split('\n').pop() ?? '') || 'stderr:' + run.stderr.slice(0, 400);
+}
+test('C1b-2: production assembly refuses pricing caches with unregistered or inconsistent sinks', () => {
+    assert.equal(loadSeeded(''), 'loaded');
+    const refused: [string, string, string][] = [
+        ['an unregistered sink', "replace({sinks: [...rule.sinks, 'hilton.not-registered']});", 'hilton.not-registered'],
+        ['a registered endpoint listed as sink without the rule', "replace({sinks: [...rule.sinks, 'hilton.catalog']});", 'hilton.catalog'],
+        ['a sink carrying a different rule', "pricing['hilton.rooms'] = {...rule};", 'hilton.'],
+        ['an alternate outside the scope', "replace({alternates: [['displayCurrency', 'notScope']]});", 'notScope'],
+        ['a key in two alternate groups', "replace({alternates: [['displayCurrency', 'displayInCurrencyCode'], ['ctyhocn', 'displayCurrency']]});", 'displayCurrency'],
+        ['a single-key alternate group', "replace({alternates: [['ctyhocn']]});", 'ctyhocn'],
+        ['an unregistered table key', "pricing['hilton.not-registered'] = rule;", 'hilton.not-registered'],
+    ];
+    for (const [label, seed, id] of refused) {
+        const result = loadSeeded(seed);
+        assert.match(result, /^refused:worker\.pricingCaches: hilton registration /, label);
+        assert.ok(result.includes(id), `${label}: ${result}`);
+    }
 });
