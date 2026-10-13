@@ -8,7 +8,8 @@ import {MarriottBrowser, marriottAccountMethods, marriottSearchMethods} from '..
 import {readMarriottResults} from '../src/providers/marriott/connector-results.js';
 import {searchMarriottThroughConnector, verifyMarriottAccount} from '../src/providers/marriott/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
-import {consumer, directHref, fastTiming, homePage, marriottEngineFixture, query, resultsPage, signedIn, type Hotel, type Page} from './fixtures/marriott-connector.js';
+import {buildMarriottDirectResultsUrl} from '../../browser-extension/src/hotel/providers/marriott/query.js';
+import {consumer, directHref, fastTiming, homePage, marriottEngineFixture, query, resultsPage, signedIn, type Hotel, type Page, type Router} from './fixtures/marriott-connector.js';
 
 // Independent-review reproductions of 16b2aa4, kept as regressions.
 const hotel: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1};
@@ -134,4 +135,35 @@ test('detail and catalog local budgets preserve partial nightly evidence', async
         assert.equal(result.hotels.length, 1); assert.equal(result.hotels[0]!.offers[0]!.cash!.amount, 401);
         assert.equal(result.scan.catalog.stopReason, 'time-budget'); assert.equal(result.scan.attempts.stopReason, 'time-budget');
     } finally { await op.close(); }
+});
+// Second review round (b5f3de2).
+test('the observed Design Hotels name button repeats the name in aria-label', {todo: 'pending S-reg: document-core privateRegion treats "Member" in that aria-label as private metadata, so the name button is not exported'}, async t => {
+    const h = {...hotel, name: 'Clearwater Hotel, a Member of Design Hotels', code: 'MIACL'};
+    const html = resultsPage([h]).replace(`<button>${h.name}</button>`, `<button aria-label="${h.name}">${h.name}</button>`);
+    const f = await marriottEngineFixture(t, () => ({html})), op = await f.open();
+    try {
+        const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
+        const {page} = await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000);
+        assert.equal(page.status, 'ready'); assert.equal(page.properties[0]!.name, h.name);
+    } finally { await op.close(); }
+});
+test('a replacement for another occupancy is never adopted as the requested search', async t => {
+    const wrong = {...query, adults: 1}, wrongHref = buildMarriottDirectResultsUrl(wrong)!;
+    const f = await marriottEngineFixture(t, href => href.startsWith(directHref) ? {html: '<main>Loading</main>', setup: httpSuccess} : {html: '<main></main>'}), op = await f.open();
+    const dispatch = f.site.dispatch.bind(f.site);
+    let replaced = false;
+    f.site.dispatch = async (method, params) => {
+        if (!replaced && method === 'document.probe' && params.facts?.includes('marriott.destination-hint')) {
+            replaced = true;
+            const old = f.site.open().find(p => p.document.id === params.document.id)!;
+            old.fixture.replaceDocument();
+            (f.site as {router: Router}).router = href => href === wrongHref ? {html: resultsPage([hotel], {q: wrong})} : {html: '<main></main>'};
+            await f.site.load(old.tab, wrongHref);
+        }
+        return dispatch(method, params);
+    };
+    try { await assert.rejects(searchMarriottThroughConnector(op, q, {}, {timing: {...fastTiming, ratesBudgetMs: 1000}}), (error: unknown) => error instanceof Error && 'code' in error && typeof error.code === 'string'); }
+    finally { await op.close(true); }
+    assert.ok(replaced);
+    assert.equal(f.site.calls.some(call => call.method === 'document.extract' && (call.params as {structured?: string}).structured === 'marriott.property' && f.site.open().find(p => p.document.id === (call.params as {document: {id: string}}).document.id)?.href === wrongHref), false);
 });

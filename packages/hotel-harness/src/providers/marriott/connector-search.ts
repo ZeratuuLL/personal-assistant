@@ -1,5 +1,5 @@
 import {emptyMarriottPublicPrices, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import {buildMarriottDirectResultsUrl, marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import {buildMarriottDirectResultsUrl, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import type {MarriottAccountBinding, MarriottPublicRoute} from '../../../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
@@ -9,7 +9,7 @@ import {defaultMarriottMaxDistanceKm, marriottMaxDistanceKm, validateCriteria} f
 import type {HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {actionId, MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 import {MarriottAccountDriver} from './connector-account.js';
-import {readMarriottResults} from './connector-results.js';
+import {readMarriottResults, requestedStay} from './connector-results.js';
 import {marriottRateLanding, marriottRoomPoints} from './connector-rooms.js';
 import {attestHotelResult} from './evidence.js';
 import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
@@ -116,14 +116,7 @@ class MarriottSearchRun {
         if (opened.state.route !== 'marriott.search' || !await this.requested(opened.document, this.q.destination)) throw new Failure('site-changed');
         return opened;
     }
-    /** matchesMarriottRequestedUrl over the browser-observed public projection. */
-    private async requested(document: DocumentHandle, label: string): Promise<boolean> {
-        const observed = await this.b.call('url.observe', {document, source: 'current-document'});
-        const values = new Map<string, string[]>();
-        for (const cell of observed.public) values.set(cell.key, [...values.get(cell.key) ?? [], cell.value]);
-        const one = (key: string) => values.get(key)?.length === 1 ? values.get(key)![0]! : undefined;
-        return observed.route === 'marriott.search' && place(one('destinationAddress.destination') ?? '') === place(label) && Object.entries(marriottManagedValues(this.q)).every(([key, value]) => one(key) === value);
-    }
+    private requested(document: DocumentHandle, label: string): Promise<boolean> { return requestedStay(this.b, document, this.q, label); }
     private async select(document: DocumentHandle, deadline: number): Promise<{outcome: 'verified'; label: string} | {outcome: 'ambiguous' | 'unverified'; choices: string[]} | {outcome: 'site-changed'}> {
         const inputs = await this.b.rows({document, authority: 'marriott.destination', selectors: ['input'], fields: ['node']});
         if (inputs.length !== 1) return {outcome: 'site-changed'};

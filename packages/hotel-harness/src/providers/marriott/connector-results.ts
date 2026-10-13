@@ -1,5 +1,5 @@
 import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import {normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import {marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
 
@@ -142,7 +142,7 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
             try { facts = (await b.call('document.probe', {document, facts: ['marriott.destination-hint', 'marriott.rate-hint']})).facts; }
             catch (error) {
                 if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) throw error;
-                const replacement = await adoptReplacement(b, tab, document, Math.min(deadline, Date.now() + b.timing.navigationMs));
+                const replacement = await adoptReplacement(b, tab, document, q, o.label, Math.min(deadline, Date.now() + b.timing.navigationMs));
                 if (!replacement) throw error;
                 document = replacement;
                 await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
@@ -163,14 +163,23 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
     return paginate(b, tab, document, page, q, o, deadline, staticShell);
 }
 /** The tab's current document when it is a different, ready results document
- * at the same (presentation-equivalent) URL, observed identically twice. */
-async function adoptReplacement(b: MarriottBrowser, tab: TabHandle, old: DocumentHandle, until: number): Promise<DocumentHandle | null> {
+ * for the original requested stay: destination, dates, rooms and occupancy in
+ * its own URL agree with the request (0.3 matchesMarriottRequestedUrl), read
+ * identically twice. Its catalog echoes are then checked against that URL. */
+async function adoptReplacement(b: MarriottBrowser, tab: TabHandle, old: DocumentHandle, q: MarriottPublicQuery, label: string, until: number): Promise<DocumentHandle | null> {
     try {
         const state = await b.ready(tab, until, old);
         if (state.route !== 'marriott.search' || !state.document) return null;
-        const relation = await b.call('url.compare', {document: state.document, url: (await b.call('url.observe', {document: state.document, source: 'current-document'})).url, recipe: 'marriott.results-presentation'});
-        return relation.relation === 'different' ? null : state.document;
+        return await requestedStay(b, state.document, q, label) ? state.document : null;
     } catch (error) { if (error instanceof ConnectorError && ['timeout', 'document-changed', 'stale-handle'].includes(error.code)) return null; throw error; }
+}
+/** matchesMarriottRequestedUrl over the browser-observed public URL projection. */
+export async function requestedStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, label: string): Promise<boolean> {
+    const observed = await b.call('url.observe', {document, source: 'current-document'});
+    const values = new Map<string, string[]>();
+    for (const cell of observed.public) values.set(cell.key, [...values.get(cell.key) ?? [], cell.value]);
+    const one = (key: string) => values.get(key)?.length === 1 ? values.get(key)![0]! : undefined;
+    return observed.route === 'marriott.search' && normalizeMarriottPlace(one('destinationAddress.destination') ?? '') === normalizeMarriottPlace(label) && Object.entries(marriottManagedValues(q)).every(([key, value]) => one(key) === value);
 }
 type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number};
 /** Click-only pagination. A stop is reported as what it was: the time budget
