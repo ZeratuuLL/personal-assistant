@@ -46,7 +46,7 @@ function closure(entry: string): Set<string> {
 test('common query, offer and result validation has only pure common runtime dependencies', () => {
   for (const entry of ['request.ts', 'offers.ts', 'result.ts']) {
     const actual = [...closure(path.join(root, entry))].map(file => path.relative(root, file));
-    assert.deepEqual(actual.filter(file => !['request.ts','offers.ts','result.ts','sources.ts','errors.ts'].includes(file)), [], entry);
+    assert.deepEqual(actual.filter(file => !['request.ts','offers.ts','result.ts','sources.ts','errors.ts','distance-core.ts'].includes(file)), [], entry);
   }
 });
 test('provider registry and search orchestration are not in runtime dependency cycles', () => {

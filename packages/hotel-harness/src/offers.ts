@@ -1,6 +1,7 @@
 import { HotelError } from './errors.js';
 import { validateOccupancy } from './request.js';
-import { hotelCapabilities, loyaltyPrograms,offerEvidenceHooks,type HotelSource } from './sources.js';
+import { hotelCapabilities, loyaltyPrograms,type HotelSource } from './sources.js';
+import { offerEvidenceHooks } from './provider-definitions.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelQuery, OfferEligibility,PaymentCoverage, SearchCriteria } from './types.js';
 export const budgetUnverifiedLine = (count: number) => String(count) + ' offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
 export function offerEligibility(offer: HotelOffer, criteria: SearchCriteria): OfferEligibility {
