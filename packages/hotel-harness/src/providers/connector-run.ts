@@ -1,0 +1,111 @@
+import type { Handle,Method } from '../../../browser-extension/src/hotel/connector/contract.js';
+import { mapConnectorError } from '../browser-connection.js';
+import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
+import { HotelRecoveryPolicy,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
+import type { ReceiptConsumer } from '../connector/receipts.js';
+import { LocalHotelState,type LocalStateSnapshot } from '../connector/state.js';
+import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
+import { HotelError } from '../errors.js';
+import { Sessions } from '../session.js';
+import { hotelSourceCatalog,type HotelSource } from '../sources.js';
+
+/** The CLI logic version presented to the connector hello. */
+export const hotelLogicVersion = '1.0.0';
+
+/** Test seams only; production passes none. */
+export interface ConnectorSeams {
+ sessions?: Sessions;
+ connect?: LocalOperationOptions['connect'];
+ credentials?: (operation: LocalHotelOperation, directory: string, document: () => Promise<Handle & { kind: 'document' }>) => Promise<CredentialRecovery>;
+ assertWorker?: () => void;
+}
+export interface ConnectorRun {
+ source: HotelSource;
+ profile: string;
+ /** `search` and `check` need an existing binding; `attach` creates one with consent. */
+ action: 'search' | 'check' | 'attach' | 'manual';
+ methods: readonly Method[];
+ capabilities?: readonly string[];
+ driver: AccountDriver | ((directory: string) => AccountDriver);
+ signal?: AbortSignal;
+ onHumanLogin?: (message: string) => void;
+ onBinding?: () => void;
+ seams?: ConnectorSeams;
+ /** Runs before any browser admission, on an unsuppressed bound snapshot (the Hilton cache). */
+ early?: (snapshot: LocalStateSnapshot, directory: string) => Promise<unknown> | unknown;
+}
+export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; mode: 'session-first' | 'manual' }
+
+// An abortable signal that also reacts to Ctrl-C for the lifetime of one command.
+export function commandSignal(external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+ if (external) return { signal: external, dispose: () => undefined };
+ const controller = new AbortController(), interrupt = () => controller.abort();
+ process.once('SIGINT', interrupt); process.once('SIGTERM', interrupt);
+ return { signal: controller.signal, dispose: () => { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt); } };
+}
+
+// The sign-in tab is the document the sealed credential channel submits into.
+function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams): CredentialRecovery {
+ let real: Promise<CredentialRecovery> | undefined;
+ const document = async () => {
+  const tab = await humanTab(operation);
+  const state = await operation.call('tab.wait', { tab, ready: 'interactive' });
+  if (!state.document) throw new HotelError('SITE_CHANGED', 'credential-document');
+  return state.document as Handle & { kind: 'document' };
+ };
+ const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
+ return { invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
+  receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => (await get()).receipts.consume(ticket, dispatchedAt, deadline) } as unknown as ReceiptConsumer };
+}
+
+/** One account-attested command: open the local operation through the composed
+ * connector, hand the engine its driver/credentials/mode, always close. Never
+ * installs, pairs or repairs; an absent or incompatible connector fails. */
+export async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, kind: 'search' | 'account'): Promise<T> {
+ const seams = run.seams ?? {};
+ try {
+  (seams.assertWorker ?? requireSealedHotelWorker)();
+  const sessions = seams.sessions ?? new Sessions();
+  const state = new LocalHotelState(run.source, run.profile, sessions);
+  const snapshot = await state.snapshot();
+  const directory = sessions.ensure(run.source, run.profile);
+  if (!snapshot.binding && (run.action === 'search' || run.action === 'check')) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
+  if (run.early && Object.keys(snapshot.markers).length === 0) {
+   const early = await run.early(snapshot, directory);
+   if (early !== undefined) return early as T;
+  }
+  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
+  const purpose = snapshot.binding ? 'authentication' : 'binding';
+  if (purpose === 'binding') run.onBinding?.();
+  const mode = run.action === 'manual' ? 'manual' : 'session-first';
+  const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, signal: run.signal, connect: seams.connect });
+  let result: T;
+  try {
+   const humanTab = driver.humanTab.bind(driver);
+   const notify = run.onHumanLogin ?? (message => console.error(message));
+   driver.humanTab = async op => {
+    notify(`${hotelSourceCatalog[run.source].label} sign-in is needed: complete it in the owned Chrome tab. Completion is detected automatically.`);
+    return humanTab(op);
+   };
+   const credentials = mode === 'manual' ? undefined : lazyCredentials(operation, directory, humanTab, seams);
+   result = await body(operation, { directory, driver, credentials, mode });
+  } catch (error) {
+   await operation.close(true).catch(() => undefined);
+   throw error;
+  }
+  await operation.close();
+  return result;
+ } catch (error) { throw mapConnectorError(error, kind); }
+}
+
+/** `auth attach|check|login|setup`: proof, recovery and (for a new binding) consent. */
+export function verifyAccount(run: ConnectorRun): Promise<void> {
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode).run(async () => undefined), 'account');
+}
+
+/** A search: original work runs once inside the policy, after proof and any recovery. */
+export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>): Promise<T> {
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode).run(op => work(op, parts)), 'search');
+}
+
+export const withSessions = (seams: ConnectorSeams | undefined, sessions: Sessions | undefined): ConnectorSeams | undefined => sessions ? { ...seams, sessions: seams?.sessions ?? sessions } : seams;

@@ -4,6 +4,8 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { BridgeError } from '../../browser-extension/src/errors.js';
 import { HotelHostError } from '../../browser-extension/src/hotel/host.js';
+import { ConnectorError } from './connector/client.js';
+import { readConnectorDiscovery } from './connector/client-discovery.js';
 import { install,privateRead,readDeviceConnection,repositoryRoot } from '../../browser-extension/src/install.js';
 import { hotelAccountLoginURL } from './account-routes.js';
 import { HotelError } from './errors.js';
@@ -16,6 +18,16 @@ export function assertHotelBrowserSource(source:string):asserts source is 'hilto
 const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
 const invalid=invalidHotelBrowserState,readSettings=readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
+const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED','unauthorized-action':'HOTEL_ACCOUNT_CONNECT_REQUIRED'};
+/** Connector failures keep their fixed codes; everything else maps as before. */
+export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelError {
+ if(error instanceof ConnectorError){
+  if(error.code==='timeout')return new HotelError(kind==='search'?'HOTEL_SEARCH_TIMEOUT':'LOGIN_TIMEOUT');
+  const code=connectorCodes[error.code];
+  return code?new HotelError(code,error.code):new HotelError('UNEXPECTED_RESPONSE',error.code);
+ }
+ return mapError(error);
+}
 
 function activationURL(extensionId:string,version:string):string {
  if(!/^[a-p]{32}$/.test(extensionId)||!/^\d+\.\d+\.\d+(?:\.\d+)?$/.test(version))throw new HotelError('HOTEL_BROWSER_STATE_INVALID');
@@ -99,6 +111,25 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
   const settings:Settings={version:2,source,profile};
   writeHotelBrowserSettings(directory,settings);
   return {...installed,instructionsText,activationURL:updatePage};
+ });}catch(error){throw mapError(error);}
+}
+const installerCommand=(mode:'install'|'upgrade',root:string,profile:string)=>`npm run hotel-connector -- ${mode} --root ${root} --profile ${profile} (see npm run hotel-connector -- --help for the build and worker options)`;
+export const installerGuidance=(mode:'install'|'upgrade',sessions:Sessions,profile:string)=>installerCommand(mode,sessions.root,profile);
+/** The public `browser setup`: a non-installing diagnostic. It reads the installed connector's signed
+ * discovery; when present it records the Hilton settings file the other readers need. It never
+ * installs, pairs, builds or reloads anything: that is the deliberate installer's job. */
+export async function hotelConnectorSetup(source:HotelSource,profile:string,options:{sessions?:Sessions}={}):Promise<{installed:boolean;release?:string;text:string}> {
+ validate(source,profile);assertSource(source);
+ const sessions=options.sessions??new Sessions();
+ try{return await sessions.locked(source,profile,async directory=>{
+  const root=hotelConnectionRoot(directory);
+  if(!fs.lstatSync(path.join(root,'connection.json'),{throwIfNoEntry:false}))
+   return {installed:false,text:`Hotels connector installation required: ${installerCommand('install',sessions.root,profile)}`};
+  let release:string;
+  try{release=(await readConnectorDiscovery(root)).discovery.connector.release;}
+  catch{return {installed:false,text:`Hotels connector installation required: ${installerCommand('upgrade',sessions.root,profile)}`};}
+  writeHotelBrowserSettings(directory,{version:2,source,profile});
+  return {installed:true,release,text:`Hotels connector ${release} is installed for ${source}/${profile}. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth attach --source ${source} --profile ${profile}`};
  });}catch(error){throw mapError(error);}
 }
 type VisibleBrowserOpen=(url:string)=>Promise<void>;

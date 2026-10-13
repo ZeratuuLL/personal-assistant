@@ -1,0 +1,27 @@
+import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
+import { commandSignal,runWork,type ConnectorSeams } from '../connector-run.js';
+import type { HotelProviderAdapter } from '../provider.js';
+import { ihgAccount,ihgCapabilities,ihgMethods } from './account.js';
+import { IhgAccountDriver } from './connector-account.js';
+import { IhgAnchorStore } from './connector-anchor.js';
+import { searchIhgConnector } from './connector-search.js';
+import { validateIhgEvidence } from './normalize.js';
+
+import { assertIhgQuerySupported,validateIhgOrdinarySearch } from './search.js';
+
+export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams}={}):Promise<HotelResult> {
+ validateIhgOrdinarySearch(query,criteria);
+ query=structuredClone(query);criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
+ const {signal,dispose}=commandSignal(criteria.signal);
+ try{
+  return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin:criteria.onHumanLogin,seams:criteria.connector},
+   operation=>searchIhgConnector(operation,query,criteria));
+ }finally{dispose();}
+}
+
+export const ihgProviderAdapter:HotelProviderAdapter={
+ assertQuerySupported:assertIhgQuerySupported,
+ search:(query,criteria,context)=>searchIhg(query,{...criteria,signal:context.signal,onHumanLogin:context.onHumanLogin,connector:context.connector}),
+ validateEvidence: validateIhgEvidence,
+ account:ihgAccount,
+};

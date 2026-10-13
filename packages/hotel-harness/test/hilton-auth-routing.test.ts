@@ -25,7 +25,6 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
      export function hotelProvider(source){return {source,label:source,capabilities:{payments:['cash','points'],currency:'USD'},account:{
       async connect(profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-'+(source==='hilton'?'':source+'-')+action);},
       async setupConnection(profile,options){if(options.browserDirectory!==undefined)throw new HotelError('INVALID_INPUT');throw Error('Unexpected setup');},
-      async reauthorize(){throw Error('Unexpected reauthorization');}
      } };}
     `,loader:'js',resolveDir:path.resolve('.')};
     if(args.path==='browser-connection.js')return {contents:errorImport+`
@@ -33,9 +32,8 @@ test('Hilton CLI setup/check/login always use ordinary connection; credential st
      export function hasHotelConnection(){return false;}
      export function connectHotelBrowser(source,profile,action){throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-'+action);}
      export function setupHotelBrowser(){throw Error('Unexpected browser setup');}
-     export function activateHotelBrowser(){throw Error('Unexpected browser activation');}
+     export function installerGuidance(){return 'installer';}
      export function openHotelBrowser(source){if(source==='marriott')throw new HotelError('HOTEL_BROWSER_SETUP_REQUIRED','ordinary-marriott-manual');throw Error('Unexpected browser open');}
-     export function reauthorizeHotelRecovery(){throw Error('Unexpected recovery reauthorization');}
      export function readBoundHotelConnection(){throw Error('Unexpected connection read');}
      export function hotelBrowserError(error){return error;}
     `,loader:'js',resolveDir:path.resolve('.')};
