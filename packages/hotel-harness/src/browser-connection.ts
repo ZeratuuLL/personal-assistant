@@ -113,8 +113,10 @@ export async function setupHotelBrowser(source:HotelSource,profile:string,option
   return {...installed,instructionsText,activationURL:updatePage};
  });}catch(error){throw mapError(error);}
 }
-const installerCommand=(mode:'install'|'upgrade',root:string,profile:string)=>`npm run hotel-connector -- ${mode} --root ${root} --profile ${profile} (see npm run hotel-connector -- --help for the build and worker options)`;
-export const installerGuidance=(mode:'install'|'upgrade',sessions:Sessions,profile:string)=>installerCommand(mode,sessions.root,profile);
+const shellQuote=(value:string)=>"'"+value.replace(/'/g,"'\\''")+"'";
+const installerCommand=(mode:'install'|'upgrade',root:string,profile:string)=>`npm run hotel-connector -- ${mode} --root ${shellQuote(root)} --profile ${profile}`;
+const installerHelp='See npm run hotel-connector -- --help for the build, worker and installation-id options.';
+export const installerGuidance=(mode:'install'|'upgrade',sessions:Sessions,profile:string)=>`\n  ${installerCommand(mode,sessions.root,profile)}\n${installerHelp}`;
 /** The public `browser setup`: a non-installing diagnostic. It reads the installed connector's signed
  * discovery; when present it records the Hilton settings file the other readers need. It never
  * installs, pairs, builds or reloads anything: that is the deliberate installer's job. */
@@ -124,10 +126,10 @@ export async function hotelConnectorSetup(source:HotelSource,profile:string,opti
  try{return await sessions.locked(source,profile,async directory=>{
   const root=hotelConnectionRoot(directory);
   if(!fs.lstatSync(path.join(root,'connection.json'),{throwIfNoEntry:false}))
-   return {installed:false,text:`Hotels connector installation required: ${installerCommand('install',sessions.root,profile)}`};
+   return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('install',sessions.root,profile)}\n${installerHelp}`};
   let release:string;
   try{release=(await readConnectorDiscovery(root)).discovery.connector.release;}
-  catch{return {installed:false,text:`Hotels connector installation required: ${installerCommand('upgrade',sessions.root,profile)}`};}
+  catch{return {installed:false,text:`Hotels connector installation required. Run:\n  ${installerCommand('upgrade',sessions.root,profile)}\n${installerHelp}`};}
   writeHotelBrowserSettings(directory,{version:2,source,profile});
   return {installed:true,release,text:`Hotels connector ${release} is installed for ${source}/${profile}. Settings recorded; nothing was installed or changed. Then run: npm run hotel -- auth attach --source ${source} --profile ${profile}`};
  });}catch(error){throw mapError(error);}

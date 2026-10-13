@@ -78,7 +78,7 @@ async function main(): Promise<void> {
     console.log(await hotelProvider(source).account.setupConnection(values.profile,{sessions,browserDirectory:values['browser-directory'],transportSource:values['transport-source'],transportProfile:values['transport-profile']}));return;
   }
   if(command==='browser activate'){
-    console.log(`browser activate is retired. Reloading the Hotels extension happens only through the deliberate installer: ${installerGuidance('upgrade',sessions,values.profile)}`);return;
+    console.log(`browser activate is retired. Reloading the Hotels extension happens only through the deliberate installer. Run:${installerGuidance('upgrade',sessions,values.profile)}`);return;
   }
   if(command==='browser open'){
     const url=await openHotelBrowser(source,values.profile,sessions);

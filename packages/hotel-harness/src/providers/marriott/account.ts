@@ -18,7 +18,7 @@ export const marriottAccount = {
  async connect(profile:string,action:'setup'|'attach'|'check'|'manual',options:AccountOptions):Promise<string>{
   validate('marriott',profile);
   const {signal,dispose}=commandSignal(options.signal);
-  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:new MarriottAccountDriver(),signal,onHumanLogin:options.onHumanLogin,onBinding:()=>options.onProgress?.('account-confirmation'),seams:withSessions(options.connector,options.sessions)});}
+  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:()=>new MarriottAccountDriver(options.connector?.marriottTiming),signal,onHumanLogin:options.onHumanLogin,onBinding:()=>options.onProgress?.('account-confirmation'),seams:withSessions(options.connector,options.sessions)});}
   finally{dispose();}
   return `Marriott profile ${profile}: account verified; owned tabs closed.`;
  },

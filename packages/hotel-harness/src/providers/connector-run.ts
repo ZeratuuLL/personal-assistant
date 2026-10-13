@@ -16,6 +16,7 @@ export const hotelLogicVersion = '1.0.0';
 /** Test seams only; production passes none. */
 export interface ConnectorSeams {
  sessions?: Sessions;
+ marriottTiming?: import('./marriott/connector-browser.js').MarriottTiming;
  connect?: LocalOperationOptions['connect'];
  credentials?: (operation: LocalHotelOperation, directory: string, document: () => Promise<Handle & { kind: 'document' }>) => Promise<CredentialRecovery>;
  assertWorker?: () => void;
@@ -59,7 +60,9 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
   receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => (await get()).receipts.consume(ticket, dispatchedAt, deadline) } as unknown as ReceiptConsumer };
 }
 
-async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, forced: 'search' | 'authentication' | undefined): Promise<T> {
+/** What the policy's proofs reported in one operation. */
+interface ProofTrace { count: number; first?: string }
+async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, forced: 'search' | 'authentication' | undefined, trace: ProofTrace): Promise<T> {
  const seams = run.seams ?? {};
  (seams.assertWorker ?? requireSealedHotelWorker)();
  const sessions = seams.sessions ?? new Sessions();
@@ -78,6 +81,12 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, signal: run.signal, connect: seams.connect });
  let result: T;
  try {
+  const prove = driver.prove.bind(driver);
+  driver.prove = async (op, salt) => {
+   const observation = await prove(op, salt);
+   if (++trace.count === 1) trace.first = observation.status;
+   return observation;
+  };
   const humanTab = driver.humanTab.bind(driver);
   const notify = run.onHumanLogin ?? (message => console.error(message));
   driver.humanTab = async op => {
@@ -103,10 +112,16 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  * `authentication` operation with credentials and the human sign-in. */
 export async function runConnector<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, kind: 'search' | 'account'): Promise<T> {
  try {
-  if (run.action !== 'search') return await execute(run, body, undefined);
-  try { return await execute(run, body, 'search'); }
-  catch (error) { if (!(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
-  return await execute(run, body, 'authentication');
+  if (run.action !== 'search') return await execute(run, body, undefined, { count: 0 });
+  const trace: ProofTrace = { count: 0 };
+  try { return await execute(run, body, 'search', trace); }
+  catch (error) {
+   // Only the policy's refusal of recovery after a validated missing first proof (before any work) escalates;
+   // a failure of the work, the final proof or the cleanup is terminal.
+   const initialRefusal = trace.count === 1 && trace.first !== undefined && trace.first !== 'authenticated';
+   if (!(error instanceof ConnectorError && error.code === 'unauthorized-action' && initialRefusal)) throw error;
+  }
+  return await execute(run, body, 'authentication', { count: 0 });
  } catch (error) { throw mapConnectorError(error, kind); }
 }
 

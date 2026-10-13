@@ -12,10 +12,11 @@ import { assertIhgQuerySupported,validateIhgOrdinarySearch } from './search.js';
 export async function searchIhg(query:HotelQuery,criteria:SearchCriteria&{signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams}={}):Promise<HotelResult> {
  validateIhgOrdinarySearch(query,criteria);
  query=structuredClone(query);criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
- const {signal,dispose}=commandSignal(criteria.signal);
+ const {signal:external,onHumanLogin,connector,...search}=criteria;
+ const {signal,dispose}=commandSignal(external);
  try{
-  return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin:criteria.onHumanLogin,seams:criteria.connector},
-   operation=>searchIhgConnector(operation,query,criteria));
+  return await runWork<HotelResult>({source:'ihg',profile:query.profile,action:'search',methods:ihgMethods,capabilities:ihgCapabilities,driver:directory=>new IhgAccountDriver({anchors:new IhgAnchorStore(directory)}),signal,onHumanLogin,seams:connector},
+   operation=>searchIhgConnector(operation,query,search));
  }finally{dispose();}
 }
 

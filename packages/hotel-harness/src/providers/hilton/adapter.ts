@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { defaultHiltonMaxDistanceKm,type HiltonPriceRequest,type HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria,validateQuery } from '../../request.js';
@@ -7,31 +10,46 @@ import { commandSignal,runWork,type ConnectorSeams } from '../connector-run.js';
 import type { HotelProviderAdapter } from '../provider.js';
 import { hiltonAccount,hiltonMethods } from './account.js';
 import { HiltonAccountDriver } from './connector-account.js';
-import { hiltonCacheKey,readHiltonCache } from './connector-cache.js';
+import { hiltonCacheKey,readHiltonCache,writeHiltonCache } from './connector-cache.js';
 import { authenticatedHiltonResult,searchHiltonConnector } from './connector-search.js';
 import { validateHiltonEvidence } from './normalize.js';
 import { assertHiltonQuerySupported } from './search.js';
 
+type Binding={salt:string;identityDigest:string};
+function priceRequest(query:HotelQuery,criteria:SearchCriteria,binding:Binding):HiltonPriceRequest{
+ const {source:_source,profile,...q}=query;
+ return {source:'hilton',profile,action:'search-prices-v2',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
+}
 export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams}={}):Promise<HotelResult>{
  validateQuery(query);validateCriteria(criteria);
  query=structuredClone(query);
  criteria={...criteria,budgets:criteria.budgets?structuredClone(criteria.budgets):undefined};
  assertHiltonQuerySupported(query);
  if(criteria.maxDistanceKm!==undefined&&criteria.maxDistanceKm>distanceScanPolicies.hilton.maxDistanceKm)throw new HotelError('INVALID_SEARCH','max-distance');
- const {signal,dispose}=commandSignal(criteria.signal);
+ const {signal:external,onHumanLogin,connector,refresh,...search}=criteria;
+ const {signal,dispose}=commandSignal(external);
+ // The engine writes its raw capture into a private staging directory. It reaches the reusable cache only
+ // after the whole attested operation (final proof and cleanup included) has succeeded.
+ const staging=fs.mkdtempSync(path.join(os.tmpdir(),'hilton-stage-'));
+ let published:(()=>void)|undefined;
  try{
-  return await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:new HiltonAccountDriver(),signal,onHumanLogin:criteria.onHumanLogin,seams:criteria.connector,
+  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,
    // The 15-minute raw-result cache is a separate path for unsuppressed bound profiles: a hit is a
    // historical capture, never a fresh account observation.
-   early:criteria.refresh?undefined:(snapshot,directory)=>{
-    const binding=snapshot.binding as {salt:string;identityDigest:string};
-    const {source:_source,profile,...q}=query;
-    const request:HiltonPriceRequest={source:'hilton',profile,action:'search-prices-v2',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
+   early:refresh?undefined:(snapshot,directory)=>{
+    const binding=snapshot.binding as Binding,request=priceRequest(query,search,binding);
     const cached:HiltonPriceResult|undefined=readHiltonCache(directory,hiltonCacheKey(binding,request),request);
-    return cached?authenticatedHiltonResult(query,cached,criteria,true):undefined;
+    return cached?authenticatedHiltonResult(query,cached,search,true):undefined;
    }},
-   (operation,parts)=>searchHiltonConnector(operation,query,criteria,{cacheDirectory:parts.directory,refresh:criteria.refresh}));
- }finally{dispose();}
+   async (operation,parts)=>{
+    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true});
+    const binding=operation.snapshot.binding as Binding,request=priceRequest(query,search,binding),key=hiltonCacheKey(binding,request);
+    published=()=>{const raw=readHiltonCache(staging,key,request);if(raw)writeHiltonCache(parts.directory,key,raw);};
+    return value;
+   });
+  published?.();
+  return result;
+ }finally{dispose();fs.rmSync(staging,{recursive:true,force:true});}
 }
 export const hiltonProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertHiltonQuerySupported,

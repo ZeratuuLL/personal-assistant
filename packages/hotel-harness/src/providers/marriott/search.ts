@@ -17,10 +17,11 @@ export async function searchMarriott(query: HotelQuery, criteria: SearchCriteria
     if ((criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm) > marriottMaxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
     query = structuredClone(query);
     criteria = { ...criteria, budgets: criteria.budgets ? structuredClone(criteria.budgets) : undefined };
-    const { signal, dispose } = commandSignal(criteria.signal);
+    const { signal: external, onHumanLogin, connector, ...search } = criteria;
+    const { signal, dispose } = commandSignal(external);
     try {
-        return await runConnector<HotelResult>({ source: 'marriott', profile: query.profile, action: 'search', methods: marriottMethods, driver: new MarriottAccountDriver(), signal, onHumanLogin: criteria.onHumanLogin, seams: criteria.connector },
-            (operation, parts) => searchMarriottThroughConnector(operation, query, criteria, { driver: parts.driver as MarriottAccountDriver, credentials: parts.credentials, mode: parts.mode }), 'search');
+        return await runConnector<HotelResult>({ source: 'marriott', profile: query.profile, action: 'search', methods: marriottMethods, driver: () => new MarriottAccountDriver(connector?.marriottTiming), signal, onHumanLogin, seams: connector },
+            (operation, parts) => searchMarriottThroughConnector(operation, query, search, { driver: parts.driver as MarriottAccountDriver, credentials: parts.credentials, mode: parts.mode, timing: connector?.marriottTiming }), 'search');
     } finally { dispose(); }
 }
 
