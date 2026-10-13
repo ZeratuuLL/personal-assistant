@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Personal Assistant \u2014 Hotels",
-  "version": "0.3.16",
+  "version": "1.0.0",
   "minimum_chrome_version": "120",
   "description": "Read supported hotel prices and verify selected accounts through fixed website operations.",
   "permissions": [
@@ -12,6 +12,8 @@
   ],
   "host_permissions": [
     "https://www.hilton.com/*",
+    "https://www.ihg.com/*",
+    "https://www.marriott.com/*",
     "http://127.0.0.1/*"
   ],
   "background": {
@@ -23,9 +25,5 @@
   },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; worker-src 'self'; object-src 'self'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*"
-  },
-  "optional_host_permissions": [
-    "https://www.ihg.com/*",
-    "https://www.marriott.com/*"
-  ]
+  }
 }

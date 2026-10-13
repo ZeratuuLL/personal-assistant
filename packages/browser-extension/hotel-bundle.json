@@ -1,7 +1,7 @@
 {
   "scripts": {
-    "worker.js": "src/hotel/worker.ts",
-    "bridge-wakeup.js": "src/hotel/bridge-wakeup-page.ts",
+    "worker.js": "src/hotel/connector/runtime/entry.ts",
+    "bridge-wakeup.js": "src/hotel/connector/runtime/wakeup-page.ts",
     "bridge-wakeup-worker.js": "src/hotel/bridge-wakeup-worker.ts",
     "hotel-injections.js": "src/hotel/connector/primitives/generated/injections.mjs",
     "install.js": "src/hotel/connector/credentials/installation-page.ts"
