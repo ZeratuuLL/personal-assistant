@@ -121,7 +121,7 @@ test('an identity change before the final proof releases no prices', async t => 
     try { await assert.rejects(new HotelRecoveryPolicy(op, new MarriottAccountDriver(fastTiming)).run(o => readMarriottConnectorPrices(o, cash, {}, timing)), (error: unknown) => error instanceof HotelError && error.code === 'IDENTITY_MISMATCH'); }
     finally { await op.close(true); }
 });
-test('the legacy card shape with a Go To Details button still reaches the room totals', {todo: 'pending S-reg (scope report P-M-1): rate-link pairing counts that button as a name'}, async t => {
+test('the legacy card shape with a Go To Details button still reaches the room totals', async t => {
     const legacy = (hotels: Hotel[]) => resultsPage(hotels).replace(`<button>${jw.name}</button>`, `<button>${jw.name}</button><button>Go To Details opens in New window</button>`);
     const {result} = await run(t, site([jw], href => href.startsWith(directHref) ? {html: legacy([jw]), setup: paginate} : null));
     assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);

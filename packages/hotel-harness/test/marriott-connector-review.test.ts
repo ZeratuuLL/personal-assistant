@@ -81,7 +81,7 @@ async function fragmentRead(t: import('node:test').TestContext) {
         return {counter, ...(await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000))};
     } finally { await op.close(); }
 }
-test('fragment-only pagination reaches page 3', {todo: 'pending S-reg (scope report P-M-2): active-page-matches compares ?page, not the numbered-fragment page'}, async t => {
+test('fragment-only pagination reaches page 3', async t => {
     assert.equal((await fragmentRead(t)).page.properties.length, 3);
 });
 test('a pagination stop with time left is reported as site-changed, never as the time budget', async t => {
@@ -137,7 +137,7 @@ test('detail and catalog local budgets preserve partial nightly evidence', async
     } finally { await op.close(); }
 });
 // Second review round (b5f3de2).
-test('the observed Design Hotels name button repeats the name in aria-label', {todo: 'pending S-reg: document-core privateRegion treats "Member" in that aria-label as private metadata, so the name button is not exported'}, async t => {
+test('the observed Design Hotels name button repeats the name in aria-label', async t => {
     const h = {...hotel, name: 'Clearwater Hotel, a Member of Design Hotels', code: 'MIACL'};
     const html = resultsPage([h]).replace(`<button>${h.name}</button>`, `<button aria-label="${h.name}">${h.name}</button>`);
     const f = await marriottEngineFixture(t, () => ({html})), op = await f.open();
