@@ -46,9 +46,9 @@ named profile. --root and --profile are always required; nothing has a default.
 The connection root is <profiles-root>/hilton/<name>/.hotel-browser-bridge.
 This command never opens Chrome; it prints what to do in Chrome and waits.
 
-Warning: the signed worker currently keeps one device-wide identity and pin store.
-Until per-installation worker pins land, a dev or test installation must pair only
-with a synthetic worker whose HOME is separate, never with the everyday signed worker.
+There is one installation per device. Install dev versions with upgrade; do not
+create a second installation. Tests must use a temporary root and a synthetic worker.
+install does not write the Hilton hotel.json settings file; setup still owns it.
 
 Modes:
   install          First installation on this device for the profile.
@@ -275,6 +275,8 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
             io.out(`Saved ${count} installed extension files to ${args.saveBackup}`);
         }
     }
+    // First install creates only the connector's v2 record and extension; it does not write the
+    // Hilton hotel.json settings file that setupHotelBrowser writes (left to CLI integration).
     const profileLock = <T>(work: () => Promise<T>) => sessions.locked('hilton', args.profile, () => work());
     const installer = await ConnectorInstaller.begin({root, mode: args.mode === 'install' ? 'first-install' : 'upgrade', profileLock}, {release: artifact.release, build: artifact.build});
     // A resumed transaction keeps its own publication identity.
