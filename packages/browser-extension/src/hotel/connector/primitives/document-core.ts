@@ -181,7 +181,9 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         };
         const sensitive = (el: Element) => privateIdentityMetadata(el) || el.matches('textarea,input[type="password"],input[type="email"],input[type="tel"],input[type="file"],input[type="hidden"]') ||
             /(?:password|passwd|username|email|one-time-code|cc-|credit-card|card-number|cardholder|consumer.?id|member.?number|loyalty.?number|address-line|postal-code|given-name|family-name|current-password|new-password|billing|security-code)/i.test(metadata(el));
-        const privateRegion = (el: Element) => /(?:^|[\s_-])(?:account|profile|member|consumer|loyalty|personal|saved|recent|history|payment|checkout|confirmation|receipt|booking|guest-information)(?:$|[\s_-])/i.test(metadata(el));
+        const privateWords = /(?:^|[\s_-])(?:account|profile|member|consumer|loyalty|personal|saved|recent|history|payment|checkout|confirmation|receipt|booking|guest-information)(?:$|[\s_-])/i;
+        // A public property-name suffix (", a Member of <brand>") on a button's accessible name is not a member region.
+        const privateRegion = (el: Element) => { const value = metadata(el); return privateWords.test(value) && !(el.tagName === 'BUTTON' && !privateWords.test(value.replace(/,\s+a\s+member\s+of\s+(?=\S)/gi, ', '))); };
         const associatedForm = (el: Element): HTMLFormElement | null => 'form' in el ? (el as HTMLInputElement).form : ancestors(el).find(n => n.tagName === 'FORM') as HTMLFormElement ?? null;
         const formSafe = (el: Element) => {
             const form = associatedForm(el);

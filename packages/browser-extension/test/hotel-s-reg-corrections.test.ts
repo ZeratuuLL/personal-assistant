@@ -104,3 +104,26 @@ test('S-reg fetch.read maximum timeout is 70000 ms with the default unchanged; i
     }
 });
 
+const designName = 'Clearwater Hotel, a Member of Design Hotels';
+async function catalogTexts(t: test.TestContext, inner: string) {
+    const html = catalogHTML.replace('<h2>Public Miami Hotel</h2>', `<h2>Public Miami Hotel</h2>${inner}`);
+    const f = primitiveFixture({html}); t.after(f.close); const document = await f.pin();
+    return (await f.execute('document.extract', {document, authority: 'marriott.catalog', selectors: ['button', 'div', 'section', 'span'], fields: ['text']})).rows.map((r: any) => r.text as string);
+}
+
+test('S-reg item 4 a property-name button whose aria-label carries ", a Member of <brand>" stays public', async t => {
+    assert.ok((await catalogTexts(t, `<button aria-label="${designName}">${designName}</button>`)).includes(designName));
+    assert.ok((await catalogTexts(t, `<button>${designName}</button>`)).includes(designName), 'without aria-label unchanged');
+});
+
+test('S-reg item 4 adjacent negatives: member and account regions stay private', async t => {
+    for (const [label, inner, canary] of [
+        ['member class region', '<section class="member-benefits"><span>canary-member-region</span></section>', 'canary-member-region'],
+        ['member aria-label on a button', '<button aria-label="Member account">canary-member-button</button>', 'canary-member-button'],
+        ['suffix phrase on a non-button region', `<div aria-label="${designName}"><span>canary-div-region</span></div>`, 'canary-div-region'],
+        ['suffix plus a member class on the button', `<button class="member-area" aria-label="${designName}">canary-member-class</button>`, 'canary-member-class'],
+        ['suffix plus account wording on the button', `<button aria-label="${designName} account">canary-account-word</button>`, 'canary-account-word'],
+        ['member without the suffix shape', '<button aria-label="Clearwater Hotel member rates">canary-member-rates</button>', 'canary-member-rates'],
+        ['account region', '<div id="account"><span>canary-account-region</span></div>', 'canary-account-region'],
+    ] as const) assert.ok(!(await catalogTexts(t, inner)).some(v => v.includes(canary)), label);
+});
