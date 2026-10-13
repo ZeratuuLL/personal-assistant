@@ -51,6 +51,10 @@ export interface HiltonPriceResult {
 export const priceResponseLimit = 256 * 1024;
 export const hiltonMaxDistanceKm = distanceScanPolicies.hilton.maxDistanceKm;
 export const defaultHiltonMaxDistanceKm = distanceScanPolicies.hilton.defaultMaxDistanceKm;
+// Property code grammar at the catalog, result and native price boundaries: letters
+// and digits with interior hyphens (for example LION-HF, observed live 2026-10-11).
+export const hiltonPropertyCodePattern = /^[A-Z0-9][A-Z0-9-]{3,6}[A-Z0-9]$/;
+const hiltonNativeCodePattern = /^[A-Z0-9][A-Z0-9-]{3,10}[A-Z0-9]$/;
 const priceText = (v: unknown, n: number): v is string => typeof v === 'string' && v.trim().length > 0 && v.length <= n && !/[\x00-\x1f\x7f]/.test(v);
 // One-room strategies may read up to two further fit room types after an empty one,
 // and each one-room cash strategy may make two further payment-total reads after a
@@ -88,7 +92,7 @@ export function priceResultMatchesRequest(v: unknown, req: HiltonPriceRequest): 
     let total = 0, noVerifiedPrice = 0, failed = budgetFailures.length;
     const seen = new Set<string>();
     for (const h of v.hotels) {
-        if (!exactKeys(h, ['code', 'name', 'brand', 'address', 'open', 'reservationEnabled', 'distanceKm', 'prices']) || typeof h.code !== 'string' || !/^[A-Z0-9]{5,8}$/.test(h.code) || seen.has(h.code) || !priceText(h.name, 256) || !priceText(h.brand, 128) || typeof h.address !== 'string' || h.address.length > 1024 || h.open !== null && typeof h.open !== 'boolean' || h.reservationEnabled !== null && typeof h.reservationEnabled !== 'boolean' || typeof h.distanceKm !== 'number' || !Number.isFinite(h.distanceKm) || h.distanceKm < 0 || h.distanceKm > req.maxDistanceKm || !validHiltonNativePriceResult(h.prices, { ctyhocn: h.code, checkIn: req.query.checkIn, checkOut: req.query.checkOut, occupancy: req.query.occupancy, currency: req.query.currency, payments: req.query.payments }))
+        if (!exactKeys(h, ['code', 'name', 'brand', 'address', 'open', 'reservationEnabled', 'distanceKm', 'prices']) || typeof h.code !== 'string' || !hiltonPropertyCodePattern.test(h.code) || seen.has(h.code) || !priceText(h.name, 256) || !priceText(h.brand, 128) || typeof h.address !== 'string' || h.address.length > 1024 || h.open !== null && typeof h.open !== 'boolean' || h.reservationEnabled !== null && typeof h.reservationEnabled !== 'boolean' || typeof h.distanceKm !== 'number' || !Number.isFinite(h.distanceKm) || h.distanceKm < 0 || h.distanceKm > req.maxDistanceKm || !validHiltonNativePriceResult(h.prices, { ctyhocn: h.code, checkIn: req.query.checkIn, checkOut: req.query.checkOut, occupancy: req.query.occupancy, currency: req.query.currency, payments: req.query.payments }))
             return false;
         seen.add(h.code);
         total += h.prices.requestCount;
@@ -101,7 +105,7 @@ export function priceResultMatchesRequest(v: unknown, req: HiltonPriceRequest): 
                 return false;
     }
     for (const failure of budgetFailures) {
-        if (!exactKeys(failure, ['code', 'requestCount']) || typeof failure.code !== 'string' || !/^[A-Z0-9]{5,8}$/.test(failure.code) || seen.has(failure.code) || !Number.isSafeInteger(failure.requestCount) || Number(failure.requestCount) < 0 || Number(failure.requestCount) > 60)
+        if (!exactKeys(failure, ['code', 'requestCount']) || typeof failure.code !== 'string' || !hiltonPropertyCodePattern.test(failure.code) || seen.has(failure.code) || !Number.isSafeInteger(failure.requestCount) || Number(failure.requestCount) < 0 || Number(failure.requestCount) > 60)
             return false;
         seen.add(failure.code);
         total += Number(failure.requestCount);
@@ -257,7 +261,7 @@ function validValidationEvidence(e: unknown, reason: unknown, strategy: string, 
 export function validHiltonNativePriceInput(value: unknown): value is HiltonNativePriceInput {
     if (!object(value) || !exact(value, ['ctyhocn', 'checkIn', 'checkOut', 'occupancy', 'currency', 'payments'], ['timeoutMs']))
         return false;
-    return typeof value.ctyhocn === 'string' && /^[A-Z0-9]{5,12}$/.test(value.ctyhocn) && date(value.checkIn) && date(value.checkOut) && value.checkOut > value.checkIn && occupancy(value.occupancy) && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency) && Array.isArray(value.payments) && value.payments.length >= 1 && value.payments.length <= 3 && new Set(value.payments).size === value.payments.length && value.payments.every(p => typeof p === 'string' && payments.includes(p)) && (!Object.hasOwn(value, 'timeoutMs') || integer(value.timeoutMs, 1, 240000));
+    return typeof value.ctyhocn === 'string' && hiltonNativeCodePattern.test(value.ctyhocn) && date(value.checkIn) && date(value.checkOut) && value.checkOut > value.checkIn && occupancy(value.occupancy) && typeof value.currency === 'string' && /^[A-Z]{3}$/.test(value.currency) && Array.isArray(value.payments) && value.payments.length >= 1 && value.payments.length <= 3 && new Set(value.payments).size === value.payments.length && value.payments.every(p => typeof p === 'string' && payments.includes(p)) && (!Object.hasOwn(value, 'timeoutMs') || integer(value.timeoutMs, 1, 240000));
 }
 /** Validates the untrusted MAIN-world boundary, including complete-room scope. */
 export function validHiltonNativePriceResult(value: unknown, expected?: HiltonNativePriceInput): value is HiltonNativePriceResult {
@@ -307,7 +311,7 @@ export function validHiltonNativePriceResult(value: unknown, expected?: HiltonNa
     }
     const quoteStrategies = new Set<string>();
     for (const q of value.quotes) {
-        if (!object(q) || !exact(q, ['payment', 'strategy', 'ctyhocn', 'checkIn', 'checkOut', 'occupancy', 'scope', 'rooms', 'cash', 'points', 'cancellation'], ['mixed']) || !payments.includes(String(q.payment)) || !strategies.includes(String(q.strategy)) || typeof q.strategy !== 'string' || quoteStrategies.has(q.strategy) || q.scope !== 'all_rooms_stay' || !occupancy(q.occupancy) || !date(q.checkIn) || !date(q.checkOut) || q.checkOut <= q.checkIn || typeof q.ctyhocn !== 'string' || !/^[A-Z0-9]{5,12}$/.test(q.ctyhocn))
+        if (!object(q) || !exact(q, ['payment', 'strategy', 'ctyhocn', 'checkIn', 'checkOut', 'occupancy', 'scope', 'rooms', 'cash', 'points', 'cancellation'], ['mixed']) || !payments.includes(String(q.payment)) || !strategies.includes(String(q.strategy)) || typeof q.strategy !== 'string' || quoteStrategies.has(q.strategy) || q.scope !== 'all_rooms_stay' || !occupancy(q.occupancy) || !date(q.checkIn) || !date(q.checkOut) || q.checkOut <= q.checkIn || typeof q.ctyhocn !== 'string' || !hiltonNativeCodePattern.test(q.ctyhocn))
             return false;
         quoteStrategies.add(q.strategy);
         if (q.payment !== (q.strategy.startsWith('cash-') ? 'cash' : q.strategy))
