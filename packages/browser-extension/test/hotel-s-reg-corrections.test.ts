@@ -87,3 +87,20 @@ test('P-M-2 adjacent negatives: explicit ?page mismatch, two active items, unreg
     for (const hash of ['#/2', '#page2']) await assert.rejects(pageRows(t, searchURL + hash, pagination(activeItem('2'), next)), (e: any) => e.code === 'unauthorized-origin', hash);
 });
 
+const fetchCommand = (endpoint: string, timeoutMs?: number): c.Command => ({protocol: 1, requestId: id, owner, method: 'fetch.read', deadline: 1000000, ...(timeoutMs === undefined ? {} : {timeoutMs}), params: {...wireFixtures['fetch.read'].params as object, endpoint}});
+
+test('S-reg fetch.read maximum timeout is 70000 ms with the default unchanged; ihg.offers resolves 70000 while other endpoints stay at 30000', () => {
+    assert.equal(c.methods['fetch.read'].defaultTimeoutMs, 20000);
+    assert.equal(c.methods['fetch.read'].maxTimeoutMs, 70000);
+    const ctx: c.ValidationContext = {capabilities: c.connectorCapabilities, provider: 'marriott', now: 10000, operationDeadline: 1000000, owner, lane: 'ordinary', lease: 'site-sequence'};
+    assert.equal(c.validateCommand(fetchCommand('marriott.identity', 70000), ctx).ok, true);
+    assert.equal(c.validateCommand(fetchCommand('marriott.identity', 70001), ctx).ok, false);
+    assert.equal(c.resolveLimits(fetchCommand('ihg.offers', 70000)).timeoutMs, 70000);
+    assert.equal(c.resolveLimits(fetchCommand('ihg.offers', 70001)).timeoutMs, 70000);
+    assert.equal(c.resolveLimits(fetchCommand('ihg.offers')).timeoutMs, 20000, 'ihg.offers default unchanged');
+    for (const [endpoint, defaultMs] of [['marriott.identity', 20000], ['ihg.destinations', 20000], ['ihg.catalog', 20000], ['hilton.rooms', 15000]] as const) {
+        assert.equal(c.resolveLimits(fetchCommand(endpoint, 70000)).timeoutMs, 30000, endpoint);
+        assert.equal(c.resolveLimits(fetchCommand(endpoint)).timeoutMs, defaultMs, endpoint);
+    }
+});
+
