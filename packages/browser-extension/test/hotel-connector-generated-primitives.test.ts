@@ -36,7 +36,7 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts. */
 const pinned = {
     document: {digest: 'b7ea3b7e3784ff1c48c1dfe938a25cdb0f5d95bd864dadf2f079ac666da4bf97', bytes: 75582},
-    capture: {digest: '20963bf0aa037bc0bb7d8e7dd3d1df854efd4efd5ba2f0b91fe75cf88809c43b', bytes: 49471},
+    capture: {digest: '6ba814248b364027232390a47258e1ddf72431787c5364136d79fb8852c53d4e', bytes: 49934},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
 /** Ruling 7 probe pins: the reviewed 901fbd2 executor-bundle dispatch texts (ruling7/b.md). */

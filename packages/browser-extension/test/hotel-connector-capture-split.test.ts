@@ -22,7 +22,7 @@ const generated = generate({verify: true});
 const captureText = generated.entries.captureHotelRead!.text;
 type Dispatch = {core: {source: string; export: string}; dispatch: {select: string; providers: Record<Provider, {origin: string; part: {source: string; export: string}}>}};
 const spec = manifest.capture.entries.captureHotelRead as unknown as Dispatch;
-const hookKeys = ['afterFetch', 'headerFacts', 'negativeForm', 'prepareFetch', 'responseFacts', 'rootCheck', 'sdk', 'statusOnlyCompleteness'];
+const hookKeys = ['afterFetch', 'headerFacts', 'negativeForm', 'prepareFetch', 'renderedSelector', 'responseFacts', 'rootCheck', 'sdk', 'statusOnlyCompleteness'];
 
 /** A page realm at `href` that runs a capture entry text exactly as the fixture does (window.eval of the text). */
 function page(href: string, html = '<p>public</p>') {

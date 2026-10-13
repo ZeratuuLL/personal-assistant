@@ -47,6 +47,8 @@ export interface CaptureSdkOperation {run: () => Promise<void> | undefined; afte
 export interface CaptureHooks {
     /** Whether this read records document.root-same (read before the pin check). */
     rootCheck: (() => boolean) | undefined;
+    /** Elements of a page-facts walk whose bounded rendered text is computed (one matches() call per visible element). */
+    renderedSelector: string | undefined;
     /** Header sign-in/sign-out classification for one visible element of a page-facts walk. */
     headerFacts: ((el: Element, header: Element | null, label: string | null, normalizedLabel: string | null, renderedText: string | null, seen: HeaderSeen) => void) | undefined;
     /** The provider's negative sign-in form fact (mode 'form'). Default: false. */
@@ -153,8 +155,7 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
             text = text.trim();
             password ||= el.matches('input[type="password"]');
             const banner = el.closest('header,[role="banner"]');
-            // Same element set as the pre-split selector list (every link, button or button role).
-            const label = el.getAttribute('aria-label'), renderedText = el.matches('button,a,[role="button"]') ? rendered(el) : null;
+            const label = el.getAttribute('aria-label'), renderedText = hooks.renderedSelector !== undefined && el.matches(hooks.renderedSelector) ? rendered(el) : null;
             const normalizedLabel = label !== null && label.length <= 512 ? label.normalize('NFKC').replace(/\s+/g, ' ').trim() : null;
             if (hooks.headerFacts) hooks.headerFacts(el, banner, label, normalizedLabel, renderedText, header);
             refusal ||= el.matches('h1,h2,[role="alert"]') && /^(access denied|forbidden|something went wrong)$/i.test(text);
@@ -167,7 +168,7 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
     const out: CaptureOutput = {value: undefined, before: undefined, after: undefined, configuration: undefined, pricingCache: undefined, verifyPrivateSources: () => true};
     const fail = (code: CaptureFailure): CaptureReply => ({ok: false, code, ...(out.pricingCache?{pricingCache: out.pricingCache}:{})});
     const originalDocument = document;
-    const none: CaptureHooks = {rootCheck: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined, responseFacts: undefined};
+    const none: CaptureHooks = {rootCheck: undefined, renderedSelector: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined, responseFacts: undefined};
     // The provider function only defines its hooks; it reads nothing from the page.
     const hooks: CaptureHooks = provider ? provider({request, out, facts, privateRequestValues, originalDocument, own, path, registeredMethod, fact, truth, copy, wait, pageFacts}) : none;
     const checkRoot = !!hooks.rootCheck && hooks.rootCheck();

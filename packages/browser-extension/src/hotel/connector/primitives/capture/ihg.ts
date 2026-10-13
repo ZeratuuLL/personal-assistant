@@ -9,6 +9,8 @@ export function ihgCapture(ctx: CaptureContext): CaptureHooks {
     const {request, out, own, path, registeredMethod, fact, truth, copy, wait, pageFacts, facts, privateRequestValues} = ctx;
     return {
         rootCheck: () => !!request.fetch&&request.href==='https://www.ihg.com/'&&['ihg.destinations','ihg.redirect'].includes(request.source),
+        // The pre-split shared selector, kept byte-for-byte: each class selector costs page reads.
+        renderedSelector: 'a.login-signin,a.login-signout,button,a,[role="button"]',
         headerFacts: (el, header, label, normalizedLabel, renderedText, seen) => {
             if (request.source.startsWith('ihg.')) {
                 const name = label === null ? renderedText : normalizedLabel;

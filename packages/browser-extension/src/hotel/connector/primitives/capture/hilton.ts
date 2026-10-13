@@ -29,6 +29,8 @@ export function hiltonCapture(ctx: CaptureContext): CaptureHooks {
     };
     return {
         rootCheck: undefined,
+        // The pre-split shared selector, kept byte-for-byte: each class selector costs page reads.
+        renderedSelector: 'a.login-signin,a.login-signout,button,a,[role="button"]',
         headerFacts: (el, _header, _label, _normalizedLabel, renderedText, seen) => {
             if (request.source === 'hilton.session') {
                 seen.signin ||= el.matches('button,a,[role="button"]') && /^sign in$/i.test(renderedText ?? '');
