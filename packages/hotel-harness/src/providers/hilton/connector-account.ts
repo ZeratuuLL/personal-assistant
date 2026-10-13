@@ -112,10 +112,11 @@ export class HiltonAccountDriver implements AccountDriver {
 
     async humanTab(op: HiltonOperation): Promise<Params<'human.wait'>['tab']> {
         this.human = true;
-        if (!this.tab) { const created = await tabCreate(op, 'hilton.login', hiltonLoginURL); this.tab = created.tab; return created.tab; }
+        // human.wait presents only a settled login route: wait for a pending navigation first.
+        if (!this.tab) { const created = await tabCreate(op, 'hilton.login', hiltonLoginURL); this.tab = created.tab; await tabReady(op, created.tab, 'complete'); return created.tab; }
         // Preserve a loaded login form and any forward destination the site selected.
         const state = await op.call('tab.state', {tab: this.tab});
-        if (state.route !== 'hilton.login') await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL);
+        if (state.route !== 'hilton.login') { await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL); await tabReady(op, this.tab, 'complete'); }
         return this.tab;
     }
     async settle(op: HiltonOperation): Promise<void> {
