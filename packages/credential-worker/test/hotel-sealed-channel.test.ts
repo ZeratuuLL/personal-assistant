@@ -53,7 +53,7 @@ test('G3 pinned per-ticket ephemeral keys seal secrets; impersonation and routin
     assert.equal(await verify(p.worker.pin!.peer, 'key-offer', unsigned(p.offer), p.offer.signature), true);
     for (const change of [
         {signature: '0'.repeat(128)}, {recipientKeyId: randomHex(32)}, {senderKeyId: randomHex(32)},
-        {ciphertext: '00' + envelope.ciphertext.slice(2)}, {nonce: randomHex(12)}, {ephemeralPublicKey: randomHex(32)},
+        {ciphertext: (parseInt(envelope.ciphertext.slice(0, 2), 16) ^ 0xff).toString(16).padStart(2, '0') + envelope.ciphertext.slice(2)}, {nonce: randomHex(12)}, {ephemeralPublicKey: randomHex(32)},
         {ticket: {...p.t, correlationId: randomHex()}}, {ticket: {...p.t, owner: {...p.t.owner, operationId: randomHex()}}},
     ]) await assert.rejects(unseal(p.c.local, p.connector.pin!, p.offer, p.pair.privateKey, {...envelope, ...change}));
     const imposter = await paired(p.authorization.installationId);
