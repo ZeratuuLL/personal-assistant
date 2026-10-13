@@ -1,0 +1,386 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {ihgPriceResultMatchesRequest, type IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import {HotelError} from '../src/errors.js';
+import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
+import {normalizeIhgHotel, projectIhgPriceResult} from '../src/providers/ihg/normalize.js';
+import {renderHotels} from '../src/search.js';
+import type {HotelQuery} from '../src/types.js';
+import {authenticatedFixture} from './fixtures/result.js';
+import {IhgFixtureOperation, json, keyCanary, offersPayload, resolvedLabel, salt, type Scenario} from './fixtures/ihg-connector.js';
+import {compareHotels, renderComparison} from '../src/comparison.js';
+import {hotelJSON} from '../src/search.js';
+import {scanBudgetUnverified, scanTruncated} from '../src/distance-scan.js';
+
+const hotelQuery = (payments: HotelQuery['payments'] = ['cash'], change: Partial<HotelQuery> = {}): HotelQuery => ({source: 'ihg', profile: 'synthetic', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments, ...change});
+const request = (change: Partial<IhgPriceRequest> = {}, payments: IhgPriceRequest['query']['payments'] = ['cash']): IhgPriceRequest =>
+    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
+const fast = {pause: async () => {}, configWaitMs: 50};
+async function run(scenario: Scenario, req = request(), options = {}) {
+    const op = new IhgFixtureOperation(scenario);
+    try { return {raw: await searchIhgPrices(op, req, {...fast, ...options}), op}; } finally { op.close(); }
+}
+const bound = (op: IhgFixtureOperation) => { op.snapshot = {binding: {identityDigest: 'c'.repeat(64), salt, source: 'ihg'} as never}; return op; };
+
+test('destination, redirect, catalog and offers produce a request-matching, distance-ordered result', async () => {
+    const {raw, op} = await run({hotels: [{code: 'MIAFR', km: 90}, {code: 'MIABC', km: 4}, {code: 'MIAM2', miles: 2}, {code: 'MIAUK'}]});
+    assert.equal(raw.status, 'complete');
+    assert.equal(raw.phase, 'completed');
+    assert.equal(raw.resolvedDestination, resolvedLabel);
+    assert.deepEqual(raw.hotels.map(h => [h.code, Math.round(h.distanceKm! * 100) / 100]), [['MIAM2', 3.22], ['MIABC', 4]]);
+    assert.deepEqual(raw.scanCoverage!.catalog, {hotels: 4, matching: 4, withinDistance: 2, distanceUnknown: 1, extent: 'requested-radius', stopReason: 'completed'});
+    assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 2, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+    assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
+    assert.equal(op.closed.length, 1, 'the search tab is closed');
+    // The wire requests are the 0.3 ones: credentials omitted on the public lookups, included on the account reads.
+    const [first, second] = op.log.destinations, [redirect] = op.log.redirects, [catalog] = op.log.catalogs;
+    assert.equal(first!.url.searchParams.get('destination'), 'Miami');
+    assert.equal(first!.url.searchParams.get('chainCode'), '6c');
+    assert.equal(first!.url.searchParams.has('ihg-language'), false, 'the public-home lookup sends no language');
+    assert.equal(second!.url.searchParams.get('ihg-language'), 'us/en', 'the results-page lookup repeats it with the locale');
+    for (const sent of [...op.log.destinations, ...op.log.redirects]) assert.equal(sent.init.credentials, 'omit');
+    for (const sent of [...op.log.catalogs, ...op.log.offers]) assert.equal(sent.init.credentials, 'include');
+    assert.equal(redirect!.url.searchParams.get('destination'), resolvedLabel);
+    assert.equal(redirect!.url.searchParams.get('rateCode'), '6CBARC');
+    assert.equal(redirect!.url.searchParams.get('radius'), '30');
+    assert.equal(catalog!.body.operationName, 'GetHotelDetails');
+    const details = catalog!.body.variables.detailsInput;
+    assert.deepEqual(details.geoLocation, {lat: 25.76, lon: -80.19, radius: 48.28032 / 1.609344});
+    assert.deepEqual(details.fallbackSearch, {minHotels: 120, maxRadius: 48.28032 / 1.609344, incrementRadiusBy: 48.28032 / 1.609344});
+    assert.equal(details.destinationsSearchContext, undefined, 'coordinates win over the opaque search context');
+    assert.equal(details.size, 120);
+    assert.equal(op.log.offers.length, 2);
+    for (const offer of op.log.offers) { assert.equal(offer.body.hotelMnemonics.length, 1); assert.deepEqual(offer.body.products[0].guestCounts, [{otaCode: 'AQC10', count: 2}, {otaCode: 'AQC8', count: 0}]); }
+    assert.doesNotMatch(JSON.stringify(raw), new RegExp(keyCanary + '|public-doc|opaque'));
+});
+test('a destination row without coordinates sends the private search context and is provider-defined', async () => {
+    const {raw, op} = await run({destinationRows: () => [{clarifiedLocation: resolvedLabel, searchContext: {destinationsIndexVersion: 'v2', documentId: 'public-doc'}}]});
+    assert.equal(raw.status, 'complete');
+    const details = op.log.catalogs[0]!.body.variables.detailsInput;
+    assert.deepEqual(details.destinationsSearchContext, {destinationsIndexVersion: 'v2', documentId: 'public-doc'});
+    assert.equal(details.geoLocation, undefined);
+    assert.equal(raw.scanCoverage!.catalog.extent, 'provider-defined');
+    const text = renderHotels(authenticatedFixture(projectIhgPriceResult(hotelQuery(), raw)), {});
+    assert.match(text, /other in-boundary properties may be omitted/);
+});
+test('a row with neither coordinates nor a search context cannot be requested', async () => {
+    const {raw, op} = await run({destinationRows: () => [{clarifiedLocation: resolvedLabel}]});
+    assert.equal(raw.status, 'site-changed');
+    assert.equal(raw.phase, 'destination-proof');
+    assert.equal(op.log.catalogs.length, 0);
+});
+test('name and brand filters, unknown distances and the radius shape the scan', async () => {
+    const hotels = [{code: 'MIABC', km: 2}, {code: 'MIAHI', km: 6, brand: 'Crowne Plaza', name: 'Crowne Plaza Miami'}, {code: 'MIAFR', km: 3}, {code: 'MIAUK'}];
+    const named = await run({hotels}, request({name: 'crowne'}));
+    assert.deepEqual(named.raw.hotels.map(h => h.code), ['MIAHI']);
+    assert.deepEqual(named.raw.scanCoverage!.catalog, {hotels: 4, matching: 1, withinDistance: 1, distanceUnknown: 0, extent: 'requested-radius', stopReason: 'completed'});
+    const branded = await run({hotels}, request({brand: 'holiday', maxDistanceKm: 2.5}));
+    assert.deepEqual(branded.raw.hotels.map(h => h.code), ['MIABC']);
+    assert.deepEqual(branded.raw.scanCoverage!.catalog, {hotels: 4, matching: 3, withinDistance: 1, distanceUnknown: 1, extent: 'requested-radius', stopReason: 'completed'});
+});
+test('destination ambiguity and a different redirect are destination errors, and nothing is priced', async () => {
+    const ambiguous = await run({labels: ['Miami, Florida, United States', 'Miami, Ohio, United States']});
+    assert.equal(ambiguous.raw.status, 'query-unverified');
+    assert.equal(ambiguous.raw.phase, 'destination-selection');
+    assert.equal(ambiguous.op.log.redirects.length, 0);
+    const airport = await run({labels: ['Miami International Airport (MIA), Miami, Florida, United States', resolvedLabel]});
+    assert.equal(airport.raw.status, 'complete', 'a non-airport city label is unique');
+    const abbreviated = await run({labels: [resolvedLabel]}, request({query: {...request().query, destination: 'Miami, FL'}}));
+    assert.equal(abbreviated.raw.status, 'complete', 'state abbreviations normalize');
+    const moved = await run({redirect: () => ({redirectURL: 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Other+City&qCiD=23&qCoD=25&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC'})});
+    assert.equal(moved.raw.status, 'query-unverified');
+    assert.equal(moved.raw.phase, 'redirect-proof');
+    assert.equal(moved.op.log.catalogs.length, 0);
+    const mismatch = await run({destinationRows: (_r, index) => index === 1 ? [{clarifiedLocation: resolvedLabel}] : [{clarifiedLocation: 'Miami Beach, Florida, United States'}]});
+    assert.equal(mismatch.raw.status, 'query-unverified');
+    assert.equal(mismatch.raw.phase, 'catalog-destination-match');
+});
+test('provider refusals map to the status of the page code, per phase', async () => {
+    for (const [status, outcome] of [[403, 'access-denied'], [429, 'rate-limited'], [500, 'site-changed']] as const) {
+        const destinations = await run({destinationRows: () => new Response('', {status})});
+        assert.equal(destinations.raw.status, outcome, 'destinations ' + status);
+        assert.match(destinations.raw.phase, /^destination-response-/);
+        const catalog = await run({catalog: () => new Response('', {status})});
+        assert.equal(catalog.raw.status, outcome, 'catalog ' + status);
+        assert.match(catalog.raw.phase, /^results-response-/);
+        assert.equal(catalog.op.log.offers.length, 0);
+    }
+    const network = await run({catalog: () => { throw new TypeError('offline'); }});
+    assert.equal(network.raw.status, 'network-error');
+});
+test('a refusal while pricing ends the scan: nothing priced is terminal, a verified prefix stays partial', async () => {
+    const hotels = [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}, {code: 'MIABE', km: 3}];
+    for (const [status, outcome] of [[403, 'access-denied'], [429, 'rate-limited']] as const) {
+        const first = await run({hotels, offers: () => new Response('', {status})});
+        assert.equal(first.raw.status, outcome);
+        assert.equal(first.raw.phase, 'offers-response-document');
+        assert.equal(first.raw.hotels.length, 0);
+        assert.equal(first.op.log.offers.length, 1);
+        assert.equal(ihgPriceResultMatchesRequest(first.raw, request()), true);
+        const later = await run({hotels, offers: (_r, _code, index) => index === 2 ? new Response('', {status}) : undefined});
+        assert.equal(later.raw.status, 'partial');
+        assert.deepEqual(later.raw.hotels.map(h => h.code), ['MIABC']);
+        assert.deepEqual(later.raw.scanCoverage!.attempts, {attempted: 2, noVerifiedPrice: 0, failed: 1, stopReason: outcome});
+        assert.equal(later.op.log.offers.length, 2, 'no later hotel is requested');
+    }
+});
+test('a first-hotel 4xx is terminal, a later one is only that hotel failing', async () => {
+    const hotels = [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}];
+    const first = await run({hotels, offers: (_r, _code, index) => index === 1 ? new Response('', {status: 400}) : undefined});
+    assert.equal(first.raw.status, 'site-changed');
+    assert.equal(first.raw.phase, 'offers-response-4xx');
+    const later = await run({hotels, offers: (_r, _code, index) => index === 2 ? new Response('', {status: 400}) : undefined});
+    // Every selected hotel was attempted and one was priced: cash-only stays complete, as in 0.3.
+    assert.equal(later.raw.status, 'complete');
+    assert.deepEqual(later.raw.scanCoverage!.attempts, {attempted: 2, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
+});
+test('a hotel without a verified quote is counted, and defects in one hotel do not stop the next', async () => {
+    const hotels = [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}, {code: 'MIABE', km: 3}];
+    const {raw} = await run({hotels, offers: (_r, code) => code === 'MIABC' ? offersPayload({code, cash: false}) : code === 'MIABD' ? offersPayload({code, extra: h => { h.propertyCurrency = 'EUR'; }}) : undefined});
+    assert.equal(raw.status, 'complete');
+    assert.deepEqual(raw.hotels.map(h => h.code), ['MIABE']);
+    assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 3, noVerifiedPrice: 1, failed: 1, stopReason: 'completed'});
+    assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
+});
+test('a short time budget stops before the first hotel as a partial time-budget scan', async () => {
+    const {raw, op} = await run({hotels: [{code: 'MIABC', km: 1}]}, request(), {budgetMs: 30000});
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.scanCoverage!.attempts.stopReason, 'time-budget');
+    assert.equal(raw.hotels.length, 0);
+    assert.equal(op.log.offers.length, 0);
+    assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
+});
+test('the aggregate result budget keeps a deterministic prefix', async () => {
+    const hotels = Array.from({length: 60}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 1 + i / 100}));
+    const {raw} = await run({hotels, offers: (_r, code) => offersPayload({code, extra: h => { h.rateDetails.offers[0].policies.cancellationNoShow.description = 'Cancel any time. '.repeat(120); h.productDefinitions[0].description = 'Room only. '.repeat(170); }})});
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.scanCoverage!.attempts.stopReason, 'result-budget');
+    assert.ok(raw.hotels.length > 10 && raw.hotels.length < 60);
+    assert.deepEqual(raw.hotels.map(h => h.code), hotels.slice(0, raw.hotels.length).map(h => h.code));
+    assert.equal(ihgPriceResultMatchesRequest(raw, request()), true);
+});
+test('missing or malformed page configuration fails before any provider request', async () => {
+    const missing = await run({configure: win => { win.eval('delete window.IHG_Page'); }});
+    assert.equal(missing.raw.status, 'site-changed');
+    assert.equal(missing.raw.phase, 'input-config');
+    assert.equal(missing.op.log.destinations.length, 0);
+    const invalid = await run({configure: win => { win.eval("window.APIGEE_ENDPOINT='https://other.example/'"); }});
+    assert.equal(invalid.raw.phase, 'input-config');
+    assert.equal(invalid.op.log.destinations.length, 0);
+});
+test('cancellation returns the cancelled status and still closes the tab', async () => {
+    const op = new IhgFixtureOperation({}), controller = new AbortController();
+    Object.defineProperty(op, 'signal', {value: controller.signal});
+    const real = op.call.bind(op);
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'fetch.read') { controller.abort(); const {ConnectorError} = await import('../../browser-extension/src/hotel/connector/transport/wire.js'); throw new ConnectorError('cancelled'); }
+        return real(method as any, params, options);
+    };
+    try {
+        const raw = await searchIhgPrices(op, request(), fast);
+        assert.equal(raw.status, 'cancelled');
+        assert.equal(op.closed.length, 1);
+    } finally { op.close(); }
+});
+test('an unconfirmed tab close is a cleanup failure whatever was priced', async () => {
+    const op = new IhgFixtureOperation({}), real = op.call.bind(op);
+    (op as any).call = async (method: string, params: any, options: any) => { if (method === 'tab.close') throw new Error('unconfirmed'); return real(method as any, params, options); };
+    try { assert.equal((await searchIhgPrices(op, request(), fast)).status, 'cleanup-failed'); } finally { op.close(); }
+});
+
+// The rewards request over several hotels: the engine's result goes through the shared normalization.
+test('cash, points and Points & Cash from one source-shaped response normalize and render', async () => {
+    const payments: HotelQuery['payments'] = ['cash', 'points', 'cash_points'];
+    const {raw} = await run({hotels: [{code: 'MIABC', km: 2}, {code: 'MIABD', km: 3}], rewards: true}, request({}, payments));
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.paymentCoverage.points.status, 'unverified');
+    assert.match(raw.paymentCoverage.points.detail ?? '', /IHG Reward Night data was captured/);
+    const query = hotelQuery(payments), hotel = normalizeIhgHotel(query, raw);
+    assert.equal(hotel.offers.filter(o => o.payment === 'cash_points').length, 6);
+    assert.equal(hotel.offers.find(o => o.payment === 'points')?.points?.amount, 41000);
+    assert.equal(hotel.offers.find(o => o.payment === 'cash')?.cash?.total, 240);
+    const text = renderHotels(authenticatedFixture(projectIhgPriceResult(query, raw)), {});
+    for (const phrase of ['selected 2', 'attempted 2', 'priced 2', 'Every observed matching property inside the boundary was selected']) assert.ok(text.includes(phrase), phrase);
+});
+
+test('a hotel whose currency is not USD is only that hotel failing, never a priced result', async () => {
+    const {raw} = await run({hotels: [{code: 'MIABC', km: 1}], offers: (_r, code) => offersPayload({code, extra: h => { delete h.propertyCurrency; }})});
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.hotels.length, 0);
+    assert.deepEqual(raw.scanCoverage!.attempts, {attempted: 1, noVerifiedPrice: 0, failed: 1, stopReason: 'completed'});
+});
+test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 errors and steps', async () => {
+    const ok = bound(new IhgFixtureOperation({}));
+    try {
+        const result = await searchIhgConnector(ok, hotelQuery(), {}, fast);
+        assert.equal(result.accountContext, 'identity-verified');
+        assert.equal(result.hotels[0]!.code, 'MIABC');
+        assert.equal(result.hotels[0]!.offers[0]!.cash?.total, 240);
+        assert.equal(JSON.stringify(result).includes(salt), false);
+    } finally { ok.close(); }
+    const expectations: [Scenario, string, string][] = [
+        [{labels: ['Miami, Florida, United States', 'Miami, Ohio, United States']}, 'DESTINATION_AMBIGUOUS', 'ihg-destination-selection'],
+        [{destinationRows: () => new Response('', {status: 429})}, 'ACCESS_DENIED', 'ihg-destination-response-4xx'],
+        [{configure: win => { win.eval('delete window.IHG_Page'); }}, 'SITE_CHANGED', 'ihg-input-config'],
+        [{catalog: () => json({data: {getHotels: {}}})}, 'SITE_CHANGED', 'ihg-results-shape'],
+        [{offers: () => new Response('', {status: 403})}, 'ACCESS_DENIED', 'ihg-offers-response-document'],
+    ];
+    for (const [scenario, code, step] of expectations) {
+        const op = bound(new IhgFixtureOperation(scenario));
+        try { await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === code && error.step === step, step); } finally { op.close(); }
+    }
+});
+test('a stay, occupancy or distance the provider contract cannot serve is refused before any browser work', async () => {
+    const op = bound(new IhgFixtureOperation({}));
+    try {
+        await assert.rejects(searchIhgConnector(op, hotelQuery(['cash'], {currency: 'EUR'}), {}, fast), {code: 'CURRENCY_UNSUPPORTED'});
+        await assert.rejects(searchIhgConnector(op, hotelQuery(), {maxDistanceKm: 1000}, fast), {code: 'INVALID_SEARCH'});
+        assert.equal(op.calls.length, 0);
+        const unbound = new IhgFixtureOperation({});
+        await assert.rejects(searchIhgConnector(unbound, hotelQuery(), {}, fast), {code: 'HOTEL_ACCOUNT_CONNECT_REQUIRED'});
+        unbound.close();
+    } finally { op.close(); }
+});
+
+// The ihg-ordinary-search expectations, reproduced through the engine over source-shaped responses.
+const stay = {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2};
+const withRewards: HotelQuery['payments'] = ['cash', 'points'];
+const one = async (payload: any, payments: HotelQuery['payments'] = ['cash']) => {
+    const q = hotelQuery(payments), {raw} = await run({hotels: [{code: 'MIABC', km: 1.2}], offers: () => payload}, request({}, payments as IhgPriceRequest['query']['payments']));
+    assert.equal(raw.hotels.length, 1, raw.status + ' ' + raw.phase);
+    return {q, raw, hotel: normalizeIhgHotel(q, raw)};
+};
+test('verified cash totals, fees and refundability survive; rewards stay unverified without Reward Night data', async () => {
+    const {q, raw, hotel} = await one(offersPayload({stay, code: 'MIABC'}), withRewards);
+    const cash = hotel.offers.find(o => o.payment === 'cash' && o.cancellation.refundable)!;
+    assert.equal(cash.cash?.total, 240);
+    assert.equal(cash.cash?.charges[0]?.stayAmount, 20);
+    assert.equal(cash.cash?.feesIncluded, 'included');
+    assert.equal(hotel.paymentCoverage.cash.status, 'available');
+    assert.equal(hotel.paymentCoverage.points.status, 'unverified');
+    assert.match(hotel.paymentCoverage.points.detail ?? '', /no usable Reward Night data for this search \(absent\)/);
+    const evidence = projectIhgPriceResult(q, raw, {budgets: {cash: {max: 400}}});
+    assert.equal(evidence.notes.some(note => note.code === 'ihg-cash-totals'), true);
+    const rendered = renderHotels(authenticatedFixture(evidence), {});
+    assert.match(rendered, /Every observed matching property inside the boundary was selected/);
+    assert.match(rendered, /no verified price 0/);
+    for (const value of [salt, 'c'.repeat(64)]) assert.equal(JSON.stringify(evidence).includes(value), false);
+});
+test('pure points retain unknown cash fees beside usable cash', async () => {
+    const payload = offersPayload({stay, code: 'MIABC', rewards: true});
+    delete payload.hotels[0].rateDetails.offers[1].rewardNights.pointsCash;
+    payload.hotels[0].rateDetails.feeTaxDefinitions.push({id: 9, name: 'Resort fee', formattedDescription: 'Reward applicability has not been verified', chargeFrequency: 'PER_NIGHT', currency: 'USD', values: [{value: '25'}], otaCodeType: 'FEE'});
+    const {hotel} = await one(payload, withRewards);
+    assert.equal(hotel.offers.find(o => o.payment === 'points')?.points?.amount, 41000);
+    assert.equal(hotel.offers.find(o => o.payment === 'points')?.cash?.mandatoryCharges, 'unverified');
+    assert.ok(hotel.offers.find(o => o.payment === 'points')?.cash?.feeInformation.some(fee => fee.name === 'Resort fee'));
+    assert.equal(hotel.offers.find(o => o.payment === 'cash' && o.cancellation.refundable)?.cash?.total, 240);
+    assert.equal(hotel.paymentCoverage.points.status, 'available');
+});
+test('a points-only request projects reward offers without cash, and invalid reward arithmetic is an explicit points error', async () => {
+    const payload = offersPayload({stay, code: 'MIABC', rewards: true, cash: false});
+    delete payload.hotels[0].rateDetails.offers[0].rewardNights.pointsCash;
+    const {hotel} = await one(payload, ['points']);
+    assert.deepEqual(hotel.offers.map(offer => [offer.payment, offer.points?.amount]), [['points', 41000]]);
+    assert.equal(hotel.paymentCoverage.cash.status, 'not-requested');
+    const bad = offersPayload({stay, code: 'MIABC', rewards: true});
+    delete bad.hotels[0].rateDetails.offers[1].rewardNights.pointsCash; bad.hotels[0].rateDetails.offers[1].rewardNights.pointsOnly.totalPoints = 41001;
+    const mixedFailure = await one(bad, withRewards);
+    assert.equal(mixedFailure.hotel.offers.find(o => o.payment === 'cash' && o.cancellation.refundable)?.cash?.total, 240);
+    assert.equal(mixedFailure.hotel.offers.some(o => o.payment === 'points'), false);
+    assert.equal(mixedFailure.hotel.paymentCoverage.points.status, 'error');
+    assert.match(mixedFailure.hotel.paymentCoverage.points.detail ?? '', /failed validation \(reward-points\)/);
+    const only = offersPayload({stay, code: 'MIABC', rewards: true, cash: false});
+    delete only.hotels[0].rateDetails.offers[0].rewardNights.pointsCash; only.hotels[0].rateDetails.offers[0].rewardNights.pointsOnly.totalPoints = 41001;
+    const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1.2}], offers: () => only});
+    try {
+        const raw = await searchIhgPrices(op, request({}, ['points']), fast), projected = projectIhgPriceResult(hotelQuery(['points']), raw);
+        assert.deepEqual(projected.hotels, []);
+        assert.equal(projected.scan.attempts.failed, 1);
+    } finally { op.close(); }
+});
+test('cash fee inclusion is downgraded when base plus not-included charges does not reproduce the stay total', async () => {
+    const payload = offersPayload({stay, code: 'MIABC'});
+    payload.hotels[0].rateDetails.offers[0].totalRate.feeTaxSubTotals = payload.hotels[0].rateDetails.offers[0].totalRate.feeTaxSubTotals.slice(0, 1);
+    const cash = (await one(payload)).hotel.offers.find(o => o.payment === 'cash' && o.cancellation.refundable)!.cash!;
+    assert.equal(cash.amount, 240);
+    assert.equal(cash.total, undefined);
+    assert.equal(cash.taxesIncluded, 'included');
+    assert.equal(cash.feesIncluded, 'unverified');
+    assert.equal(cash.charges[0]?.includedInStayTotal, 'unverified');
+});
+test('refundable cash with observed cancellation terms beats a cheaper refundable quote without terms', async () => {
+    const payload = offersPayload({stay, code: 'MIABC'}), bare = structuredClone(payload.hotels[0].rateDetails.offers[0]);
+    bare.ratePlanCode = 'BARE'; delete bare.policies.cancellationNoShow; bare.totalRate.amountAfterTax = '160'; bare.totalRate.average = {baseAmount: '70', basePlusExcludedFeesAmount: '80', amountAfterTax: '80'}; bare.totalRate.feeTaxSubTotals = [{otaCodeType: 'TAX', isIncludedInRate: true, amount: '10', feeTaxGroups: []}];
+    payload.hotels[0].ratePlanDefinitions.push({code: 'BARE', name: 'Bare', isLoyaltyIdRequired: false}); payload.hotels[0].rateDetails.offers.unshift(bare);
+    assert.equal((await one(payload)).hotel.offers.find(o => o.payment === 'cash' && o.cancellation.refundable)?.rateCode, 'FLEX');
+});
+test('pure points prefer a valid refundable reward rate, and an invalid refundable rate never masks a valid non-refundable one', async () => {
+    const build = (order: string[], invalidRefundable = false) => {
+        const payload = offersPayload({stay, code: 'MIABC', rewards: true}), hotel = payload.hotels[0], base = hotel.rateDetails.offers[1];
+        delete base.rewardNights.pointsCash;
+        const cheaper = structuredClone(base); cheaper.ratePlanCode = 'NRWD'; cheaper.policies.isRefundable = false; cheaper.rewardNights.pointsOnly = {totalPoints: 40000, averageDailyPoints: 20000, daily: base.rewardNights.pointsOnly.daily.map((row: any) => ({...row, points: 20000}))};
+        hotel.ratePlanDefinitions.push({code: 'NRWD', name: 'REWARD NIGHTS', isRewardNight: true});
+        if (invalidRefundable) base.rewardNights.pointsOnly.totalPoints = 41001;
+        hotel.rateDetails.offers = [hotel.rateDetails.offers[0], ...order.map(code => code === 'NRWD' ? cheaper : base)];
+        return payload;
+    };
+    for (const order of [['NRWD', 'IVANI'], ['IVANI', 'NRWD']]) {
+        const points = (await one(build(order), withRewards)).hotel.offers.find(o => o.payment === 'points');
+        assert.equal(points?.rateCode, 'IVANI');
+        assert.equal(points?.cancellation.refundable, true);
+        assert.equal(points?.points?.amount, 41000);
+    }
+    const points = (await one(build(['IVANI', 'NRWD'], true), withRewards)).hotel.offers.find(o => o.payment === 'points');
+    assert.equal(points?.rateCode, 'NRWD');
+    assert.equal(points?.cancellation.refundable, false);
+    assert.equal(points?.points?.amount, 40000);
+});
+test('multi-property projection normalizes and ranks every returned hotel and aggregates partial failures', async () => {
+    const hotels = Array.from({length: 27}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 27 - i, name: 'Holiday Inn Synthetic ' + i}));
+    const {raw} = await run({hotels});
+    assert.equal(raw.hotels.length, 27);
+    assert.deepEqual(raw.hotels.map(h => h.code), [...hotels].reverse().map(h => h.code), 'catalog distance order');
+    const query = hotelQuery(), projected = projectIhgPriceResult(query, raw);
+    assert.equal(projected.hotels.length, 27);
+    assert.equal(Object.hasOwn(projected.scan, 'scanLimit'), false);
+    assert.equal(scanTruncated(projected.scan, 'ihg'), false);
+    const failing = await run({hotels: hotels.slice(0, 3), offers: (_r, code, index) => index === 2 ? offersPayload({code, extra: h => { delete h.propertyCurrency; }}) : undefined});
+    const evidence = projectIhgPriceResult(query, failing.raw);
+    assert.equal(evidence.hotels.length, 2);
+    assert.equal(evidence.scan.attempts.failed, 1);
+    assert.equal(evidence.paymentCoverage.cash.failureCount, 1);
+    assert.match(evidence.paymentCoverage.cash.detail ?? '', /Partial coverage: 1 hotel pricing attempt/);
+    const rendered = renderHotels(authenticatedFixture(evidence), {});
+    for (const phrase of ['Catalog 3', 'matching 3', 'within boundary 3', 'distance unknown 0', 'selected 3', 'attempted 3', 'priced 2', 'failed 1', 'provider straight-line distance', 'IHG only', 'Catalog request used the requested radius', 'Provider 120-row catalog cap not reached', 'Every observed matching property inside the boundary was selected']) assert.ok(rendered.includes(phrase), phrase);
+    const comparison = await compareHotels({targets: [{source: 'ihg', profile: query.profile}], destination: query.destination, occupancy: query.occupancy, currency: query.currency, payments: query.payments, stays: {checkIn: query.checkIn, checkOut: query.checkOut}, criteria: {maxDistanceKm: 10}}, {}, async () => authenticatedFixture(evidence));
+    assert.match(renderComparison(comparison), /Catalog 3; matching 3; within boundary 3/);
+});
+test('empty projections distinguish no in-boundary property from attempted properties with no verified price', async () => {
+    const none = await run({hotels: [{code: 'MIAFR', km: 90}, {code: 'MIAUK'}]});
+    assert.equal(none.raw.status, 'complete');
+    const boundary = projectIhgPriceResult(hotelQuery(), none.raw);
+    assert.deepEqual(boundary.hotels, []);
+    assert.equal(boundary.scan.catalog.withinDistance, 0);
+    assert.equal(boundary.scan.attempts.noVerifiedPrice, 0);
+    const unpriced = await run({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}], offers: (_r, code) => offersPayload({code, cash: false})});
+    const priceEvidence = projectIhgPriceResult(hotelQuery(), unpriced.raw);
+    assert.deepEqual(priceEvidence.hotels, []);
+    assert.equal(priceEvidence.scan.catalog.withinDistance, 2);
+    assert.equal(priceEvidence.scan.attempts.noVerifiedPrice, 2);
+    assert.equal(priceEvidence.scan.attempts.failed, 0);
+});
+test('explicit reward budgets explain exclusions without hiding eligible cash', async () => {
+    const q = hotelQuery(withRewards), payload = offersPayload({stay, code: 'MIABC', rewards: true});
+    delete payload.hotels[0].rateDetails.offers[1].rewardNights.pointsCash;
+    const {raw} = await one(payload, withRewards);
+    const result = projectIhgPriceResult(q, raw, {budgets: {cash: {max: 400}, points: {program: 'IHG One Rewards', max: 50000}}});
+    assert.equal(scanBudgetUnverified(result.scan, result.hotels, result.criteria), 1);
+    const text = renderHotels(authenticatedFixture(result), {});
+    const line = '1 offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
+    assert.ok(text.includes(line));
+    assert.match(text, /Cancellation policy: Cancel before arrival\./);
+    const projected = hotelJSON(authenticatedFixture(result));
+    assert.equal(scanBudgetUnverified(projected.scan, projected.hotels), 0);
+    assert.deepEqual(projected.hotels[0]!.offers!.map(offer => offer.payment), ['cash']);
+});

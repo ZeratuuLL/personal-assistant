@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {primitiveFixture} from '../../../browser-extension/test/fixtures/hotel-primitives.js';
+import type {Handle, Method, OperationOwner, Params, Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {ConnectorError, randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
+import type {IhgAccountOperation} from '../../src/providers/ihg/connector-account.js';
+import type {RetainedReference} from '../../src/connector/operation.js';
+
+// Source-shaped IHG pages and provider responses over the real HotelPrimitives (JSDOM
+// documents, serialized injections, projection and policy). No browser, network,
+// credential or device state is touched. tab.*, human.wait and consent.request are
+// modelled here; R-compose implements them in the real worker.
+export const uid = 'SYNTHETIC_UID_0001', salt = 'a'.repeat(64);
+export const owner = {clientId: '1'.repeat(32), operationId: '2'.repeat(32), epoch: '3'.repeat(32)} satisfies OperationOwner;
+export const keyCanary = 'KEY_CANARY_DO_NOT_EXPORT_7a6d16f9';
+export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+export const resolvedLabel = 'Miami, Florida, United States';
+const observed = JSON.parse(fs.readFileSync(new URL('./ihg-points-cash-reward.json', import.meta.url), 'utf8'));
+export const rewardSource = observed;
+
+const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
+export function resultsHref(destination = resolvedLabel, stay = {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2}) {
+    const url = new URL('https://www.ihg.com/hotels/us/en/find-hotels/hotel-search');
+    for (const [k, v] of Object.entries({qDest: destination, qCiD: String(Number(stay.checkIn.slice(8))), qCoD: String(Number(stay.checkOut.slice(8))), qCiMy: month(stay.checkIn), qCoMy: month(stay.checkOut), qAdlt: String(stay.adults), qRms: '1', qChld: '0', qRtP: '6CBARC'})) url.searchParams.set(k, v);
+    return url.href;
+}
+
+export interface CatalogHotel {code: string; name?: string; brand?: string; km?: number; miles?: number; street?: string}
+export function catalogPayload(hotels: CatalogHotel[]): any {
+    return {data: {getHotels: {hotelInfo: hotels.map(h => ({hotelCode: h.code, address: {street1: h.street ?? '1 Test Street', city: 'Miami', state: {code: 'FL'}, zip: '33101', country: {name: 'United States'}}, distanceFrom: {...h.km !== undefined ? {kilometers: h.km} : {}, ...h.miles !== undefined ? {miles: h.miles} : {}}, brandInfo: {SPBrandName: h.brand ?? 'Holiday Inn'}, profile: {name: h.name ?? `Holiday Inn Miami ${h.code}`}, mediaPrivate: {secret: keyCanary}}))}}};
+}
+export interface OfferShape {stay?: {checkIn: string; checkOut: string; adults: number}; code: string; rewards?: boolean; cash?: boolean; extra?: (hotel: any) => void}
+/** The availability response for one hotel: a cash offer, optionally the observed Reward Night offer. */
+export function offersPayload({stay = {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2}, code, rewards = false, cash = true, extra}: OfferShape): any {
+    const use = {inventoryTypeCode: 'KING', isMainProduct: true, quantity: 1, period: {start: stay.checkIn, end: stay.checkOut}, guestCounts: [{guestType: 'ADULT', count: stay.adults}], rates: {pricingFrequency: 'PER_NIGHT', pricingMethod: 'PER_PRODUCT'}};
+    const offers: any[] = [];
+    if (cash) offers.push({ratePlanCode: 'FLEX', availableStatus: 'AVAILABLE', productUses: [use], policies: {isRefundable: true, cancellationNoShow: {description: 'Cancel before arrival.', deadline: {dateTime: stay.checkIn.replace(/\d\d$/, d => String(Number(d) - 1).padStart(2, '0')) + 'T18:00:00'}}},
+        totalRate: {average: {baseAmount: '100', basePlusExcludedFeesAmount: '110', amountAfterTax: '120'}, amountAfterTax: '240', feeTaxSubTotals: [{otaCodeType: 'FEE', isIncludedInRate: false, amount: '20', feeTaxGroups: [{amount: '20', feeTaxDefIds: [3]}]}, {otaCodeType: 'TAX', isIncludedInRate: false, amount: '20', feeTaxGroups: [{amount: '20', feeTaxDefIds: []}]}], private: keyCanary}});
+    if (rewards) offers.push({ratePlanCode: 'IVANI', availableStatus: 'AVAILABLE', productUses: [use], policies: {isRefundable: observed.isRefundable, cancellationNoShow: {description: observed.cancellation.description, deadline: {dateTime: observed.cancellation.deadline.dateTime}}}, rewardNights: structuredClone(observed.rewardNights)});
+    const hotel: any = {hotelMnemonic: code, propertyCurrency: 'USD', productDefinitions: [{inventoryTypeCode: 'KING', inventoryTypeName: '1 King Standard', description: 'Room only', productCode: 'SR', isAvailable: true, isDisplayable: true}],
+        ratePlanDefinitions: [{code: 'FLEX', name: 'Best Flexible', isLoyaltyIdRequired: false}, ...rewards ? [{code: 'IVANI', name: 'REWARD NIGHTS', isRewardNight: true}] : []],
+        rateDetails: {feeTaxDefinitions: [{id: 3, name: 'Destination fee', formattedDescription: 'USD 10 per night', chargeFrequency: 'PER_NIGHT', chargeUnit: 'PER_ROOM', computationType: 'FLAT', currency: 'USD', values: [{value: '10'}], otaCodeType: 'FEE', isPaidAtHotel: true}], offers}};
+    extra?.(hotel);
+    return {startDate: stay.checkIn, endDate: stay.checkOut, private: keyCanary, hotels: [hotel]};
+}
+
+export interface SentRequest {url: URL; init: RequestInit; body: any}
+export interface Scenario {
+    /** Account page: signed in (default), signed out, or the SDK identity beside a visible Sign In (`site-inactive`). */
+    account?: 'signed-in' | 'signed-out' | 'site-inactive' | 'password-visible' | 'refusal' | 'challenge';
+    uid?: string;
+    /** What a click on the native Sign In control does (silent session restore). */
+    onSignIn?: (page: {signIn: () => void}) => void;
+    labels?: string[];
+    destinationRows?: (request: SentRequest, index: number) => unknown;
+    redirect?: (request: SentRequest) => Response | object;
+    hotels?: CatalogHotel[];
+    catalog?: (request: SentRequest) => Response | object | undefined;
+    offers?: (request: SentRequest, code: string, index: number) => Response | object | undefined;
+    stay?: {checkIn: string; checkOut: string; adults: number};
+    rewards?: boolean;
+    cash?: boolean;
+    /** Replaces the page configuration globals (e.g. missing or malformed). */
+    configure?: (win: any) => void;
+    /** Tab creation fails like a lifecycle that refuses a second anchor. */
+    anchor?: 'unresolved';
+}
+type TabEntry = {fixture: Fixture; document: Handle; href: string; destinations: string[]};
+type Fixture = ReturnType<typeof primitiveFixture>;
+const routeOf = (href: string): Params<'tab.create'>['route'] => {
+    const path = new URL(href).pathname;
+    return path === '/' ? 'ihg.public-root' : path === '/hotels/us/en/reservation' ? 'ihg.home' : path === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : 'ihg.rooms';
+};
+export interface Log {destinations: SentRequest[]; redirects: SentRequest[]; catalogs: SentRequest[]; offers: SentRequest[]; clicks: number; accountReads: number}
+/** IhgAccountOperation over fixture pages. Retain/adopt model the connector ledger: one
+ * anchor, adoption by its resource, `ownership-mismatch` when none exists. */
+export class IhgFixtureOperation implements IhgAccountOperation {
+    readonly signal = new AbortController().signal;
+    readonly reference = {owner};
+    readonly installationId = 'd'.repeat(64);
+    snapshot: IhgAccountOperation['snapshot'] = {};
+    readonly log: Log = {destinations: [], redirects: [], catalogs: [], offers: [], clicks: 0, accountReads: 0};
+    readonly calls: {method: string; params: any}[] = [];
+    readonly closed: string[] = [];
+    deadline = Date.now() + 600000;
+    onHuman?: (tab: Handle) => Promise<void>;
+    consent: 'confirmed' | 'declined' = 'confirmed';
+    /** The user finishes signing in (the next account read sees the session). */
+    signInNow() { this.signedIn = true; }
+    private readonly tabs = new Map<string, TabEntry>();
+    private readonly byDocument = new Map<string, Fixture>();
+    private readonly all: Fixture[] = [];
+    private anchor: {resource: string; id: string; claimed: boolean; operation: number} | undefined;
+    private operation = 0;
+    /** A new operation starts: the retained anchor then belongs to an ended operation. */
+    beginOperation() { this.operation++; }
+    private signedIn: boolean;
+    constructor(readonly scenario: Scenario = {}) { this.signedIn = (scenario.account ?? 'signed-in') === 'signed-in'; }
+    remaining() { return this.deadline - Date.now(); }
+    private page(win: any, route: string) {
+        const s = this.scenario;
+        win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='" + keyCanary + "';window.IHG_Page={Data:{brand:'6c',language:'en',country:'us',locale:'us/en'}}");
+        s.configure?.(win);
+        if (route === 'ihg.home') {
+            const mode = s.account ?? 'signed-in', document = win.document;
+            const render = () => {
+                const signedIn = this.signedIn;
+                document.body.innerHTML = mode === 'refusal' ? '<h1>Access Denied</h1>' : mode === 'challenge' ? '<h1>Verify you are human</h1>' :
+                    '<header class="site-header">' + (signedIn ? '<a class="logIn-link logOut login-signout">Sign Out</a>' : '<a class="logIn-link login-signin" role="button">Sign In</a>') + '</header>' + (mode === 'password-visible' ? '<input type="password">' : '');
+                const anchor = document.querySelector('a.login-signin');
+                anchor?.addEventListener('click', () => { this.log.clicks++; s.onSignIn?.({signIn: () => { this.signedIn = true; render(); }}); });
+            };
+            render();
+            win.eval(`window.gigya={accounts:{getAccountInfo(options){window.__read();options.callback(window.__account());}}}`);
+            win.__read = () => { this.log.accountReads++; };
+            win.__account = () => {
+                const id = s.uid ?? uid;
+                return this.signedIn || mode === 'site-inactive' ? {errorCode: 0, isRegistered: true, UID: id} : {errorCode: 0, isRegistered: false};
+            };
+        } else win.fetch = async (url: string, init: RequestInit) => this.respond(new URL(url), init);
+    }
+    private respond(url: URL, init: RequestInit): Response | Promise<Response> {
+        const s = this.scenario, body = init.body ? JSON.parse(String(init.body)) : undefined, request: SentRequest = {url, init, body};
+        const stay = s.stay ?? {checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2};
+        const reply = (value: Response | object | undefined, fallback: () => object) => value instanceof Response ? value : json(value ?? fallback());
+        if (url.pathname === '/locations/v1/destinations') {
+            this.log.destinations.push(request);
+            const custom = s.destinationRows?.(request, this.log.destinations.length);
+            return reply(custom as any, () => (s.labels ?? [resolvedLabel]).map(label => ({clarifiedLocation: label, latitude: 25.76, longitude: -80.19, searchContext: {documentId: 'public-doc'}})));
+        }
+        if (url.pathname === '/channels/direct/redirect/v1/getRedirect') {
+            this.log.redirects.push(request);
+            return reply(s.redirect?.(request), () => ({redirectURL: resultsHref(url.searchParams.get('destination')!, stay) + '&opaque=a&opaque=b', private: keyCanary}));
+        }
+        if (url.pathname === '/graphql/v1/hotels') {
+            this.log.catalogs.push(request);
+            return reply(s.catalog?.(request), () => catalogPayload(s.hotels ?? [{code: 'MIABC', km: 4}]));
+        }
+        if (url.pathname === '/availability/v3/hotels/offers') {
+            this.log.offers.push(request);
+            const code = body.hotelMnemonics[0] as string;
+            return reply(s.offers?.(request, code, this.log.offers.length), () => offersPayload({stay, code, rewards: s.rewards ?? false, cash: s.cash ?? true}));
+        }
+        return new Response('', {status: 404});
+    }
+    private async open(href: string, alias?: string): Promise<{id: string; entry: TabEntry}> {
+        const destinations: string[] = [];
+        const fixture = primitiveFixture({provider: 'ihg', href, html: '', extended: true, navigate: async (_owner, _tab, _target, dispatch, deadline) => { deadline.check(); await dispatch(5); deadline.check(); }});
+        this.all.push(fixture);
+        const impl = Object.getOwnPropertySymbols(fixture.win.location).map(symbol => (fixture.win.location as any)[symbol]).find(v => v && typeof v.assign === 'function');
+        assert.ok(impl);
+        impl.assign = (value: string) => { destinations.push(value); };
+        this.page(fixture.win, routeOf(href));
+        const document = await fixture.pin();
+        this.byDocument.set(document.id, fixture);
+        const entry = {fixture, document, href, destinations};
+        const id = alias ?? fixture.tab.id;
+        this.tabs.set(id, entry);
+        return {id, entry};
+    }
+    private state(id: string, entry: TabEntry): Results<'tab.state'> {
+        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: 'complete', owned: true} as any;
+    }
+    async retain(tab: Handle & {kind: 'tab'}): Promise<RetainedReference> {
+        const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
+        return {installationId: this.installationId, epoch: owner.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource};
+    }
+    async adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>> { return this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'}); }
+    async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
+        const p = params as any;
+        this.calls.push({method, params});
+        if (method === 'tab.create') {
+            if (this.anchor && this.anchor.operation !== this.operation || this.scenario.anchor === 'unresolved') throw new ConnectorError('retained-resource-unresolved');
+            const {id, entry} = await this.open(p.href);
+            return this.state(id, entry) as any;
+        }
+        if (method === 'tab.navigate') {
+            const old = this.tabs.get(p.tab.id)!;
+            old.fixture.close();
+            const {entry} = await this.open(p.href, p.tab.id);
+            return this.state(p.tab.id, entry) as any;
+        }
+        if (method === 'tab.retain') {
+            const entry = this.tabs.get(p.tab.id)!;
+            assert.ok(entry);
+            this.anchor = {resource: this.anchor?.resource ?? randomHex(), id: p.tab.id, claimed: false, operation: this.operation};
+            return {resource: {kind: 'retained-resource', id: this.anchor.resource}} as any;
+        }
+        if (method === 'tab.adopt') {
+            if (this.scenario.anchor === 'unresolved') throw new ConnectorError('retained-resource-unresolved');
+            if (!this.anchor || this.anchor.resource !== p.resource.id) throw new ConnectorError('ownership-mismatch');
+            const entry = this.tabs.get(this.anchor.id)!;
+            this.anchor.claimed = true; this.anchor.operation = this.operation;
+            return this.state(this.anchor.id, entry) as any;
+        }
+        if (method === 'consent.request') return {nonce: p.nonce, decision: this.consent, consent: {kind: 'consent', id: randomHex()}} as any;
+        if (method === 'human.wait') { await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
+        if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
+        if (method === 'tab.close') {
+            const entry = this.tabs.get(p.tab.id);
+            entry?.fixture.close(); this.tabs.delete(p.tab.id); this.closed.push(p.tab.id);
+            if (this.anchor?.id === p.tab.id) this.anchor = undefined;
+            return {confirmed: true} as any;
+        }
+        const fixture = this.byDocument.get(p.document.id);
+        assert.ok(fixture, 'document handle is not a fixture page: ' + method);
+        const result = await fixture.execute(method, params, options.timeoutMs);
+        if (method === 'url.navigate') {
+            // Chrome follows the registered navigation: the tab now holds the destination page.
+            const entry = [...this.tabs.entries()].find(([, value]) => value.fixture === fixture)!;
+            const destination = entry[1].destinations.at(-1);
+            assert.ok(destination, 'url.navigate dispatched a destination');
+            fixture.close();
+            await this.open(destination, entry[0]);
+        }
+        return result;
+    }
+    close() { for (const f of this.all) f.close(); }
+}
