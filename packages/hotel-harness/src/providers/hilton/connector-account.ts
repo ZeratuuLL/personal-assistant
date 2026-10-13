@@ -1,0 +1,243 @@
+import type {Handle, Method, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
+import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/protocol.js';
+import {HotelError} from '../../errors.js';
+import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
+import {factOf, identityOf, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
+
+export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
+export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';
+/** Methods the account driver needs beyond the HotelRecoveryPolicy ones. */
+export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe'] as const satisfies readonly Method[];
+
+type Pending = {state: 'pending'; stage: HotelAccountStage};
+type Terminal = {state: 'signed-out' | 'access-denied' | 'challenge' | 'site-changed' | 'network-error'; stage?: HotelAccountStage};
+export type HiltonInspection = {state: 'authenticated'; digest: string; observation: Observation} | Pending | Terminal;
+type Settled = Exclude<HiltonInspection, {state: 'authenticated'}>;
+const pending = (stage: HotelAccountStage): Pending => ({state: 'pending', stage});
+const siteChanged = (stage: HotelAccountStage): Terminal => ({state: 'site-changed', stage});
+
+/** Fact to stage mapping of hiltonPage; the same mapping connector-hilton-sdk-fixtures
+ * pins against the original 0.3 results. */
+export function interpretSession(r: Observation): HiltonInspection {
+    const f = (id: string) => String(factOf(r, id) ?? 'unobserved');
+    const negative = (): HiltonInspection | undefined => f('page.password-visible') === 'true' ? {state: 'signed-out', stage: 'sdk-false-password-field'} : f('page.signin-visible') === 'true' ? {state: 'signed-out', stage: 'sdk-false-signin-control'} : undefined;
+    if (truncated(r)) return siteChanged('scripting-failure');
+    if (f('page.refusal') === 'true') return {state: 'access-denied'};
+    const phase = f('sdk.error-phase');
+    if (['method-before', 'call-before'].includes(phase)) return siteChanged('login-state-error');
+    if (f('sdk.method-before-kind') === 'other') return siteChanged('login-state-unavailable');
+    if (f('sdk.login-before') !== 'true') {
+        if (f('sdk.login-before') === 'false') { const n = negative(); if (n) return n; }
+        if (f('sdk.present') === 'false') return pending(f('reference-page.present') === 'true' ? 'sdk-missing-reference-page' : f('login-title.present') === 'true' && (f('page.signin-visible') === 'true' || f('page.password-visible') === 'true') ? f('app-shell.present') === 'true' ? 'sdk-missing-login-app' : 'sdk-missing-login-page' : f('app-shell.present') === 'true' ? 'sdk-missing-app-shell' : 'sdk-missing');
+        return pending(['absent', 'null'].includes(f('sdk.method-before-kind')) ? 'login-state-unavailable' : 'sdk-pending');
+    }
+    if (f('sdk.promise-before-descriptor') === 'absent') return siteChanged('guest-promise-missing');
+    if (f('sdk.promise-before-descriptor') === 'accessor') return siteChanged('guest-promise-accessor');
+    if (f('sdk.promise-before-kind') === 'null') return pending('guest-promise-pending');
+    if (f('sdk.promise-before-kind') !== 'native-promise') return siteChanged('guest-promise-non-native');
+    if (phase === 'await') return {state: 'network-error', stage: 'guest-promise-error'};
+    if (phase === 'receiver-after') return siteChanged('scripting-failure');
+    if (f('sdk.receiver-same') === 'false') return pending('sdk-changed');
+    if (['method-after', 'call-after'].includes(phase)) return siteChanged('login-state-error');
+    if (['absent', 'null'].includes(f('sdk.method-after-kind'))) return pending('login-state-unavailable');
+    if (f('sdk.method-after-kind') === 'other') return siteChanged('login-state-unavailable');
+    if (f('sdk.login-after') !== 'true') {
+        if (f('sdk.login-after') === 'false') { const n = negative(); if (n) return n; }
+        return pending('sdk-pending');
+    }
+    if (phase === 'descriptor-after') return siteChanged('guest-promise-error');
+    if (f('sdk.promise-after-descriptor') === 'absent') return siteChanged('guest-promise-missing');
+    if (f('sdk.promise-after-descriptor') === 'accessor') return siteChanged('guest-promise-accessor');
+    if (f('sdk.promise-same') === 'false') return pending('guest-promise-changed');
+    const identity = identityOf(r, 'hilton.member-sdk');
+    if (identity?.shape === 'valid') return {state: 'authenticated', digest: identity.digest!, observation: r};
+    return siteChanged(f('sdk.member-nullish') === 'true' ? 'member-identity-missing' : 'member-identity-invalid');
+}
+/** hiltonNativeAccount's cookie and refusal part; 'request' means the guest read may run. */
+export function interpretNativeMetadata(r: Observation): Settled | 'request' {
+    const f = (id: string) => String(factOf(r, id) ?? 'unobserved');
+    if (f('reference-page.present') === 'true' || f('page.refusal') === 'true' || f('page.challenge') === 'true') return {state: 'access-denied'};
+    const envelope = f('metadata.envelope'), legacy = f('metadata.authentication-present') === 'true' || f('metadata.wso2-present') === 'true';
+    if (['invalid', 'over-limit', 'error'].includes(envelope)) return siteChanged('native-metadata-invalid');
+    if (envelope === 'absent') return legacy ? siteChanged('native-legacy-unsupported') : pending('native-session-missing');
+    if (!legacy && f('metadata.corporate') === 'false' && ['app', 'tempLogin'].includes(f('metadata.token-kind')) && f('metadata.negative-form') === 'true') return {state: 'signed-out'};
+    if (f('metadata.token-kind') !== 'user' || f('metadata.corporate') === 'true' || f('metadata.guest-valid') !== 'true') return siteChanged('native-session-unsupported');
+    return 'request';
+}
+/** The registered guest read: member number, guest id echo and metadata continuity. */
+export function interpretNativeRequest(r: Observation): HiltonInspection {
+    const f = (id: string) => String(factOf(r, id) ?? 'unobserved');
+    const status = factOf(r, 'http.status');
+    if (status !== 200) return status === 401 ? {state: 'signed-out'} : status === 403 ? {state: 'access-denied'} : {state: 'network-error', stage: 'native-request-failed'};
+    const errors = f('graphql.errors-shape');
+    if (truncated(r) || f('response.complete') === 'false' || f('response.json') !== 'true' || errors !== 'absent' && !(errors === 'array' && f('graphql.errors') === 'false') || f('guest.request-response-equal') !== 'equal') return siteChanged('native-response-invalid');
+    const member = identityOf(r, 'hilton.member-native'), guest = identityOf(r, 'hilton.guest');
+    if (member?.shape !== 'valid' || guest?.shape !== 'valid') return siteChanged('member-identity-invalid');
+    if (f('metadata.before-after-equal') !== 'equal' || f('metadata.user-token') !== 'true' || f('metadata.non-corporate') !== 'true') return siteChanged('native-session-changed');
+    return {state: 'authenticated', digest: member.digest!, observation: r};
+}
+
+type TabState = Results<'tab.state'>;
+type DocumentHandle = Handle & {kind: 'document'};
+export const delay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    if (signal.aborted) return reject(new ConnectorError('cancelled'));
+    const done = () => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); };
+    const onAbort = () => { done(); reject(new ConnectorError('cancelled')); };
+    const timer = setTimeout(() => { done(); resolve(); }, ms);
+    signal.addEventListener('abort', onAbort, {once: true});
+});
+export const tabReady = async (op: HiltonOperation, tab: Handle & {kind: 'tab'}, ready: 'interactive' | 'complete' = 'interactive'): Promise<TabState> => op.call('tab.wait', {tab, ready});
+export const tabCreate = (op: HiltonOperation, route: Params<'tab.create'>['route'], href: string): Promise<TabState> => op.call('tab.create', {route, href, intentId: randomHex()});
+export const tabNavigate = (op: HiltonOperation, tab: Handle & {kind: 'tab'}, route: Params<'tab.navigate'>['route'], href: string): Promise<TabState> => op.call('tab.navigate', {tab, route, href, actionId: randomHex()});
+
+export interface HiltonAccountOptions {
+    /** Stabilization pauses; tests inject shorter ones. */
+    pause?: (ms: number, signal: AbortSignal) => Promise<void>;
+    /** Poll window for a pending page (0.3: 20 s). */
+    windowMs?: number;
+}
+
+/** AccountDriver over the registered Hilton reads. It keeps one owned tab and
+ * closes it in `settle`; a human sign-in leaves the tab on the login route and the
+ * following proof reads that page as it stands (0.3 human mode). */
+export class HiltonAccountDriver implements AccountDriver {
+    private tab: (Handle & {kind: 'tab'}) | undefined;
+    private human = false;
+    private readonly nativeDocuments = new Set<string>();
+    private humanNativeChecks = 0;
+    constructor(private readonly options: HiltonAccountOptions = {}) {}
+    private pause(op: HiltonOperation, ms: number) { return (this.options.pause ?? delay)(ms, op.signal); }
+
+    async humanTab(op: HiltonOperation): Promise<Params<'human.wait'>['tab']> {
+        this.human = true;
+        if (!this.tab) { const created = await tabCreate(op, 'hilton.login', hiltonLoginURL); this.tab = created.tab; return created.tab; }
+        // Preserve a loaded login form and any forward destination the site selected.
+        const state = await op.call('tab.state', {tab: this.tab});
+        if (state.route !== 'hilton.login') await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL);
+        return this.tab;
+    }
+    async settle(op: HiltonOperation): Promise<void> {
+        const tab = this.tab;
+        this.tab = undefined;
+        if (tab) await op.call('tab.close', {tab});
+    }
+    async prove(op: HiltonOperation, salt: string): Promise<AccountObservation> {
+        const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));
+        if (!this.tab) this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab;
+        else if (!this.human) await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL);
+        let last: Pending | undefined;
+        while (Date.now() < end) {
+            const state = await this.inspect(op, salt);
+            if (state.state === 'authenticated') return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result};
+            if (state.state === 'signed-out') {
+                if (state.stage === 'sdk-missing-stable-identifier-form' || state.stage === 'sdk-missing-stable-password-form') throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'hilton-account-' + state.stage);
+                return {status: 'signed-out'};
+            }
+            if (state.state !== 'pending') {
+                const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
+                throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
+            }
+            last = state;
+            await this.pause(op, 150);
+        }
+        return {status: 'unavailable'};
+    }
+
+    private async read(op: HiltonOperation, document: DocumentHandle, salt: string, operation: Params<'sdk.read'>['operation']) { return op.call('sdk.read', {document, operation, salt}); }
+    private async sample(op: HiltonOperation, document: DocumentHandle): Promise<'same' | 'changed'> {
+        const state = await op.call('tab.state', {tab: this.tab!});
+        return state.document?.id === document.id && state.ready !== 'loading' && state.ready !== 'unavailable' ? 'same' : 'changed';
+    }
+    private async inspect(op: HiltonOperation, salt: string): Promise<HiltonInspection> {
+        let nativeAttempted = false;
+        const changed = (): HiltonInspection => nativeAttempted && !this.human ? siteChanged('native-session-changed') : pending('document-changing');
+        try {
+            const first = await tabReady(op, this.tab!, 'interactive');
+            if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return pending('document-changing');
+            const document = first.document;
+            let inspection = interpretSession(await this.read(op, document, salt, 'hilton.session'));
+            if (inspection.state === 'pending' && ['sdk-missing', 'sdk-missing-login-app', 'sdk-missing-login-page', 'sdk-missing-app-shell'].includes(inspection.stage)) {
+                const sdk = inspection;
+                const native = await this.nativeInspect(op, document, salt, sdk);
+                nativeAttempted = native.attempted;
+                // Absent metadata is not positive signed-out evidence: keep the SDK stage.
+                inspection = !native.attempted && native.inspection.state === 'pending' && native.inspection.stage === 'native-session-missing' ? sdk : native.inspection;
+                if (!['pending', 'signed-out', 'authenticated'].includes(inspection.state)) return inspection;
+            }
+            if (inspection.state === 'pending' && inspection.stage === 'sdk-missing-login-app') {
+                const sampleLogin = async (): Promise<HiltonInspection | {state: 'eligible'; shape: string}> => {
+                    if (await this.sample(op, document) === 'changed') return pending('document-changing');
+                    const [account, probe] = await Promise.all([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})]);
+                    const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
+                    const shape = fact('login.shape');
+                    if (shape === 'denied') return {state: 'access-denied'};
+                    if (shape === 'challenge') return {state: 'challenge', stage: 'sdk-missing-login-challenge'};
+                    const next = interpretSession(account);
+                    if (next.state !== 'pending' || next.stage !== 'sdk-missing-login-app') return next;
+                    return fact('login.settled') === 'true' && ['identifier-only', 'combined', 'password-only'].includes(shape) ? {state: 'eligible', shape} : pending('sdk-missing-login-app');
+                };
+                // The first counted sample is delayed from the initial pin; the second must match.
+                await this.pause(op, 3000);
+                const one = await sampleLogin();
+                if (one.state !== 'eligible') return one;
+                await this.pause(op, 1500);
+                const two = await sampleLogin();
+                if (two.state !== 'eligible') return two;
+                if (two.shape !== one.shape) return pending('sdk-missing-login-app');
+                inspection = {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
+            }
+            // SDK false with visible sign-in evidence is signed out only after two further
+            // samples (1.5 s, then 3 s) read the same branch in the same complete document.
+            if (inspection.state === 'signed-out' && (inspection.stage === 'sdk-false-password-field' || inspection.stage === 'sdk-false-signin-control')) {
+                const branch = inspection.stage;
+                const sampleFalse = async (): Promise<HiltonInspection> => {
+                    if (await this.sample(op, document) === 'changed') return pending('document-changing');
+                    const ready = await op.call('document.probe', {document, facts: ['document.ready']});
+                    if (ready.facts.find(v => v.id === 'document.ready')?.value !== 'complete') return pending('sdk-false-document-incomplete');
+                    const next = interpretSession(await this.read(op, document, salt, 'hilton.session'));
+                    return next;
+                };
+                let stable = true;
+                for (const wait of [1500, 3000]) {
+                    await this.pause(op, wait);
+                    const next = await sampleFalse();
+                    if (next.state !== 'signed-out') { inspection = next; stable = false; break; }
+                    if (next.stage !== branch) { inspection = pending('sdk-false-branch-changed'); stable = false; break; }
+                }
+                if (stable) inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'};
+            }
+            if (await this.sample(op, document) === 'changed') return changed();
+            return inspection;
+        } catch (error) {
+            if (!(error instanceof ConnectorError)) throw error;
+            if (error.code === 'cancelled') throw error;
+            if (error.code === 'unauthorized-origin') throw new HotelError('SITE_CHANGED', 'hilton-account-origin-mismatch');
+            if (['document-changed', 'stale-handle', 'node-replaced'].includes(error.code)) return changed();
+            if (nativeAttempted || error.code === 'network-error') return {state: 'network-error', stage: 'native-request-failed'};
+            if (error.code === 'timeout') throw error;
+            return pending('scripting-failure');
+        }
+    }
+    private async nativeInspect(op: HiltonOperation, document: DocumentHandle, salt: string, original: HiltonInspection): Promise<{inspection: HiltonInspection; attempted: boolean}> {
+        const passive = (inspection: HiltonInspection) => ({inspection, attempted: false});
+        if (this.human && this.nativeDocuments.has(document.id)) return passive(pending('native-awaiting-login'));
+        if (this.human && this.humanNativeChecks >= 2) return passive(pending('native-human-check-limit'));
+        const config = await this.read(op, document, salt, 'hilton.configuration');
+        const kind = String(factOf(config, 'native-config.kind'));
+        if (factOf(config, 'config.present') !== 'true' || factOf(config, 'config.own-data') !== 'true') return passive(pending('native-config-pending'));
+        if (!['auth', 'guests', 'search'].includes(kind)) return passive(this.human ? original : siteChanged('native-config-unsupported'));
+        const metadata = interpretNativeMetadata(await this.read(op, document, salt, 'hilton.native-metadata'));
+        if (metadata !== 'request') return passive(metadata);
+        this.nativeDocuments.add(document.id);
+        if (this.human) this.humanNativeChecks++;
+        try {
+            const observation = await op.call('fetch.read', {document, endpoint: 'hilton.guest', input: {language: 'en'}, salt});
+            const inspection = interpretNativeRequest(observation);
+            return {inspection: inspection.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : inspection, attempted: true};
+        } catch (error) {
+            if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+            return {inspection: {state: 'network-error', stage: 'native-request-failed'}, attempted: true};
+        }
+    }
+}
