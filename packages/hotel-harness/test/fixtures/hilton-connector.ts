@@ -54,6 +54,8 @@ export interface Scenario {
     currency?: string;
     heading?: string;
     cacheId?: string | null;
+    /** The search-app configuration appears this long after the document is ready. */
+    envDelayMs?: number;
     onGuest?: (request: SentRequest, page: {cookie: (value: string) => void}) => Response | object | undefined;
 }
 const routeOf = (href: string): Params<'tab.create'>['route'] => {
@@ -74,7 +76,10 @@ function configure(f: Fixture, href: string, s: Scenario, log: {requests: SentRe
     if (route === 'hilton.rooms') {
         win.eval("window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer'}");
         if (s.cacheId !== undefined) Object.defineProperty(win, 'sessionStorage', {value: {getItem: () => s.cacheId, setItem() { assert.fail('no storage write'); }}});
-    } else win.eval("window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}");
+    } else {
+        const env = "window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}";
+        if (s.envDelayMs && route === 'hilton.search') setTimeout(() => { try { win.eval(env); } catch { /* window closed */ } }, s.envDelayMs); else win.eval(env);
+    }
     if (s.signedIn !== false) f.win.document.cookie = cookie(s.guestId ?? guest);
     let index = 0;
     win.fetch = async (url: string, init: RequestInit) => {
@@ -136,6 +141,7 @@ export class FixtureOperation implements HiltonOperation {
             const {entry} = await this.open(p.href, p.tab.id);
             return this.state(p.tab.id, entry) as any;
         }
+        if (method === 'consent.request') return {consent: {kind: 'consent', id: 'c'.repeat(32)}, nonce: p.nonce, decision: 'confirmed'} as any;
         if (method === 'human.wait') { await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') { const entry = this.tabs.get(p.tab.id); entry?.fixture.close(); this.tabs.delete(p.tab.id); this.closed.push(p.tab.id); return {confirmed: true} as any; }

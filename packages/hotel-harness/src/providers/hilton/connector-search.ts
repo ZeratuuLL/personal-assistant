@@ -9,15 +9,15 @@ import {validatePriceEvidence} from '../../result.js';
 import {distanceScanPolicies} from '../../sources.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cache.js';
-import {tabCreate, tabNavigate, tabReady} from './connector-account.js';
+import {delay, tabCreate, tabNavigate, tabReady} from './connector-account.js';
 import {parseCatalog} from './connector-catalog.js';
 import type {HiltonOperation} from './connector-observation.js';
 import {hiltonConnectorPrices} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
 import {assertHiltonQuerySupported, hiltonPriceFailureStep} from './search.js';
 
-export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe'] as const satisfies readonly Method[];
-export interface HiltonSearchOptions {budgetMs?: number}
+export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read'] as const satisfies readonly Method[];
+export interface HiltonSearchOptions {budgetMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>}
 
 const catalogError = (code: string): {status: HiltonCatalog['status']; failure: HiltonCatalogFailureReason} =>
     code === 'network-error' ? {status: 'network-error', failure: 'request-failed'} : code === 'access-denied' ? {status: 'access-denied', failure: 'http-response'} : code === 'rate-limited' ? {status: 'rate-limited', failure: 'http-response'} :
@@ -40,6 +40,14 @@ export async function searchHiltonPrices(op: HiltonOperation, req: HiltonPriceRe
         tab = created.tab;
         const ready = await tabReady(op, tab, 'interactive');
         if (!ready.document) throw new ConnectorError('document-changed');
+        // Hilton initializes __ENV after the document is ready: poll the registered configuration facts (0.3: up to 45 s).
+        for (const readyEnd = Math.min(deadline - 25000, Date.now() + 45000);;) {
+            const config = await op.call('sdk.read', {document: ready.document, operation: 'hilton.configuration', salt});
+            const fact = (id: string) => config.facts.find(f => f.id === id)?.value;
+            if (fact('config.present') === 'true' && fact('config.own-data') === 'true') break;
+            if (Date.now() >= readyEnd) throw new ConnectorError('timeout');
+            await (options.pause ?? delay)(750, op.signal);
+        }
         let catalog: HiltonCatalog;
         try {
             progress = 'fetch-sent';

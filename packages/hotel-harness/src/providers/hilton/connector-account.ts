@@ -104,6 +104,7 @@ export interface HiltonAccountOptions {
 export class HiltonAccountDriver implements AccountDriver {
     private tab: (Handle & {kind: 'tab'}) | undefined;
     private human = false;
+    private proven = false;
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
     constructor(private readonly options: HiltonAccountOptions = {}) {}
@@ -120,16 +121,19 @@ export class HiltonAccountDriver implements AccountDriver {
     async settle(op: HiltonOperation): Promise<void> {
         const tab = this.tab;
         this.tab = undefined;
+        // The human sign-in is over once its proof is settled; later proofs are ordinary.
+        this.human = false; this.proven = false; this.humanNativeChecks = 0; this.nativeDocuments.clear();
         if (tab) await op.call('tab.close', {tab});
     }
     async prove(op: HiltonOperation, salt: string): Promise<AccountObservation> {
         const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));
         if (!this.tab) this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab;
-        else if (!this.human) await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL);
+        // A document that already gave a proof is never read again: later proofs (after consent) start on a fresh account document.
+        else if (!this.human || this.proven) await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL);
         let last: Pending | undefined;
         while (Date.now() < end) {
             const state = await this.inspect(op, salt);
-            if (state.state === 'authenticated') return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result};
+            if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result}; }
             if (state.state === 'signed-out') {
                 if (state.stage === 'sdk-missing-stable-identifier-form' || state.stage === 'sdk-missing-stable-password-form') throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'hilton-account-' + state.stage);
                 return {status: 'signed-out'};

@@ -9,16 +9,16 @@ import {hiltonSearchMethods, searchHiltonConnector} from '../src/providers/hilto
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
 import {localFixture} from './fixtures/connector-operation.js';
-import {FixtureOperation, member, type Scenario} from './fixtures/hilton-connector.js';
+import {FixtureOperation, member, salt as pageSalt, type Scenario} from './fixtures/hilton-connector.js';
 
 // The engine under the real LocalHotelOperation and HotelRecoveryPolicy: proofs
 // before and after the work, binding and cache semantics, over fixture pages.
 const query: HotelQuery = {source: 'hilton', profile: 'transport', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const salt = 'b'.repeat(64);
 const digestOf = (value: string) => createHash('sha256').update(salt + '\0' + value).digest('hex');
-async function harness(t: TestContext, scenario: Scenario, boundTo = member, purpose: 'search' | 'authentication' = 'search') {
+async function harness(t: TestContext, scenario: Scenario, boundTo: string | null = member, purpose: 'search' | 'authentication' | 'binding' = 'search') {
     const f = await localFixture(t, 'hilton', {bound: false});
-    hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: digestOf(boundTo)});
+    if (boundTo !== null) hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: digestOf(boundTo)});
     const pages = new FixtureOperation(scenario);
     t.after(() => pages.close());
     const connect = async (options: {hello: {clientId: string}}) => {
@@ -32,7 +32,7 @@ async function harness(t: TestContext, scenario: Scenario, boundTo = member, pur
             async close() {},
         } as any;
     };
-    const open = () => f.open({purpose, requiredMethods: [...hiltonAccountMethods, ...hiltonSearchMethods, 'human.wait'], connect});
+    const open = () => f.open({purpose, requiredMethods: [...hiltonAccountMethods, ...hiltonSearchMethods, 'human.wait', 'consent.request'], connect});
     return {f, pages, open};
 }
 const quick = {pause: async () => {}};
@@ -88,4 +88,36 @@ test('an authentication run presents the login route, waits for the human and pr
         assert.deepEqual(pages.calls.filter(c => c.method === 'tab.navigate').map(c => c.params.route).slice(0, 2), ['hilton.login', 'hilton.home'], 'the owned tab goes to the login route, then the site lands on the account');
         assert.equal(pages.calls.filter(c => c.method === 'human.wait').length, 1);
     } finally { await op.close(); }
+});
+test('a new binding: human login, native proof, confirmed consent and a fresh post-consent proof bind the account', async t => {
+    const scenario: Scenario = {signedIn: false};
+    const {f, pages, open} = await harness(t, scenario, null, 'binding');
+    pages.onHuman = async tab => {
+        scenario.signedIn = true; scenario.native = true;
+        await pages.call('tab.navigate', {tab: tab as any, route: 'hilton.home', href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', actionId: randomHex()});
+    };
+    const op = await open();
+    try {
+        const driver = new HiltonAccountDriver(quick);
+        assert.equal(await new HotelRecoveryPolicy(op, driver, undefined).run(async () => 'bound'), 'bound');
+        assert.equal(pages.calls.filter(c => c.method === 'consent.request').length, 1);
+        assert.equal(pages.guestRequests.length, 3, 'human proof, post-consent proof on a fresh document, final proof');
+        const bound = (await f.state.snapshot()).binding as {salt: string; identityDigest: string};
+        assert.equal(bound.identityDigest, createHash('sha256').update(bound.salt + '\0' + member).digest('hex'));
+    } finally { await op.close(); }
+});
+test('each method list is complete on its own', async t => {
+    const search = await harness(t, {});
+    const op = await search.f.open({purpose: 'search', requiredMethods: [...hiltonSearchMethods], connect: (await harness(t, {})).f.connect});
+    await op.close();
+    // Every method a run actually calls is in its list.
+    const pages = new FixtureOperation({});
+    const driver = new HiltonAccountDriver(quick);
+    await driver.prove(pages, pageSalt); await driver.settle(pages);
+    for (const call of pages.calls) assert.ok((hiltonAccountMethods as readonly string[]).includes(call.method), call.method);
+    const engine = new FixtureOperation({});
+    const { searchHiltonPrices } = await import('../src/providers/hilton/connector-search.js');
+    await searchHiltonPrices(engine, { source: 'hilton', profile: 'transport', action: 'search-prices-v2', expected: {salt: pageSalt, identityDigest: 'c'.repeat(64)}, query: {destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, occupancy: query.occupancy, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48, name: null, brand: null }, {pause: async () => {}});
+    for (const call of engine.calls) assert.ok((hiltonSearchMethods as readonly string[]).includes(call.method), call.method);
+    pages.close(); engine.close();
 });

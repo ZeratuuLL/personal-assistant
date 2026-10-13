@@ -163,3 +163,9 @@ test('provider refusals become the same errors and steps as the 0.3 path', async
     await assert.rejects(searchHiltonConnector(priced as any, query, {}), (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED' && /^hilton-pricing-access-denied-/.test(error.step ?? ''));
     priced.close();
 });
+test('a configuration that appears after document readiness is waited for with the registered configuration facts', async () => {
+    const {raw, op} = await run({envDelayMs: 50}, request(), {pause: (ms: number) => new Promise(r => setTimeout(r, 20))});
+    assert.equal(raw.status, 'complete');
+    assert.ok(op.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.configuration').length >= 2);
+    assert.equal(op.catalogRequests.length, 1);
+});
