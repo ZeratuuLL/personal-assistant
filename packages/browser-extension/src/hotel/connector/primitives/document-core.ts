@@ -75,6 +75,9 @@ export interface DocumentLateHooks {
     rowStructured?(el: Element, row: Record<string, any>): 'ok' | 'skip' | 'unauthorized';
 }
 export type DocumentProvider = (ctx: DocumentContext) => DocumentHooks;
+/** Signature of the generated document dispatcher (the generated module's types
+ * reference it; document-page.ts re-exports the generated function itself). */
+export declare const hotelDocumentEntry: (request: DocumentRequest, afterFocus?: boolean) => DocumentReply;
 
 /** Fixed ISOLATED-world document core. Serialized alone and composed with
  * exactly one provider module per invocation (generated dispatcher); keep all

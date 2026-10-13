@@ -114,7 +114,7 @@ test('provider hooks are own properties: page-realm Object.prototype hooks never
     }
 });
 
-test('both facades serialize alone to the injected texts and run in a fresh realm', async t => {
+test('the document, capture and network facades serialize alone to the injected texts and run in a fresh realm', async t => {
     const capture = serializeHotelPage(new URL('../src/hotel/connector/primitives/capture-page.ts', import.meta.url), 'captureHotelRead');
     assert.equal(capture, captureText, 'capture-page.ts exports the generated dispatcher itself');
     const network = serializeHotelPage(new URL('../src/hotel/connector/primitives/network-page.ts', import.meta.url), 'hotelNetworkObservation');
@@ -125,6 +125,13 @@ test('both facades serialize alone to the injected texts and run in a fresh real
     assert.deepEqual({...await p.run(capture, request(href, origins.hilton, 'ihg.configuration'))}, {ok: false, code: 'unauthorized-endpoint'});
     const observed = (p.dom.window.eval('(' + network + ')') as (r: unknown) => any)({action: 'read', key: 'missing', href, expiresAt: Date.now() + 1000});
     assert.deepEqual({...observed}, {ok: false, code: 'stale-handle'});
+    // Document (C1b-3 facade, same fix): the generated dispatcher, runnable alone.
+    const document = serializeHotelPage(new URL('../src/hotel/connector/primitives/document-page.ts', import.meta.url), 'hotelDocumentPrimitive');
+    assert.equal(document, generated.entries.hotelDocumentPrimitive!.text, 'document-page.ts exports the generated dispatcher itself');
+    const base = {owner: 'o', document: {kind: 'document', id: 'd'}, href, deadline: Date.now() + 1000, params: {}, maxNodes: 10, maxRows: 10, maxBytes: 1000};
+    const run = p.dom.window.eval('(' + document + ')') as (r: unknown) => any;
+    assert.deepEqual(JSON.parse(JSON.stringify(run({...base, operation: 'release', origin: origins.hilton}))), {ok: true, result: {}, handles: []});
+    assert.deepEqual({...run({...base, operation: 'release', origin: 'https://www.example.com'})}, {ok: false, code: 'unauthorized-origin'});
 });
 
 test('the Hilton observer moved verbatim: the facade re-exports the lane function and the emitted text keeps digest a3de5088', () => {

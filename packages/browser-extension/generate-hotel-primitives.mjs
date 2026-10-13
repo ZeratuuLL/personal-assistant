@@ -68,7 +68,7 @@ const networkGlobals = ['Array', 'Date', 'HTMLInputElement', 'JSON', 'Map', 'Mat
 export const manifest = Object.freeze({
     // C1b-3: document-core.ts composed with document/<p>.ts in one dispatcher
     // (disposition C1b-3-1), injected for every provider.
-    document: {legacyName: 'hotelDocumentPrimitive', world: 'ISOLATED', type: {module: '../document-page.js', export: 'hotelDocumentPrimitive'},
+    document: {legacyName: 'hotelDocumentPrimitive', world: 'ISOLATED', type: {module: '../document-core.js', export: 'hotelDocumentEntry'},
         freeAllowlist: [], globals: documentGlobals,
         entries: {hotelDocumentPrimitive: {core: {source: 'src/hotel/connector/primitives/document-core.ts', export: 'hotelDocumentCore'},
             dispatch: {select: 'request.origin', providers: {

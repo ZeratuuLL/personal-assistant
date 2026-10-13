@@ -82,7 +82,7 @@ test('C1b-1 references keep the pinned digests and the legacy module serializati
     for (const kind of kinds) {
         const [file, name] = legacy[kind], entry = verified.entries[name]!;
         assert.equal(entry.digest, pinned[kind].digest, kind); assert.equal(entry.bytes, pinned[kind].bytes, kind); assert.equal(sha256(entry.text), entry.digest);
-        if (kind !== 'document') assert.equal(entry.text, serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name), `${kind} equals today's serialization`);
+        assert.equal(entry.text, serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name), `${kind} equals today's serialization`);
         if (kind === 'capture') {
             // C1b-4: the dispatcher embeds the async core and every provider part and runs exactly one, chosen by exact request.origin.
             assert.match(entry.text, /^function captureHotelRead\(request\) \{\n    const core = \(async function captureHotelCore\(/);
