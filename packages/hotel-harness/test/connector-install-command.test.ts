@@ -67,11 +67,11 @@ await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic
     for (const [version, release] of Object.entries(releases)) release.build = writeRelease(release.dir, version);
     // In-memory connector (extension service worker) state survives across runs, like Chrome storage.
     const storage = memoryStorage(), connector = memoryIdentityStore();
-    const out: string[] = [], err: string[] = [], confirmations: string[] = [], pages: string[] = [];
+    const out: string[] = [], err: string[] = [], history: string[] = [], confirmations: string[] = [], pages: string[] = [];
     let loadedBuild = '', handshake: ((hello: ConnectorHello) => ConnectorHello) | undefined, handshakeCalls = 0;
     const ports: ReturnType<typeof portPair>[] = [];
     const deps: CommandDependencies = {
-        io: {out: line => out.push(line), err: line => err.push(line), confirm: async instruction => { confirmations.push(instruction); }},
+        io: {out: line => { out.push(line); history.push(line); }, err: line => { err.push(line); history.push(line); }, confirm: async instruction => { confirmations.push(instruction); history.push(instruction); }},
         composition: {
             configuration: {files: ({discovery}) => new Map([['connector-config.js', 'const SYNTHETIC = ' + JSON.stringify(discovery) + ';\n']])},
             verifyHandshake: async discovery => {
@@ -109,7 +109,7 @@ await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic
     const base = (version: keyof typeof releases) => ['--root', profilesRoot, '--profile', profile, '--build', releases[version].build,
         '--worker', executable, '--worker-sha256', workerSha256, '--release-dir', releases[version].dir];
     return {home, profilesRoot, profile, root, extension, workerDirectory, executable, invocations, workerSha256, releases, storage, connector, deps,
-        out, err, confirmations, pages, base,
+        out, err, history, confirmations, pages, base,
         get handshakeCalls() { return handshakeCalls; },
         set handshake(value: typeof handshake) { handshake = value; },
         /** The extension Chrome has loaded reports this build after load/reload. */
@@ -188,8 +188,7 @@ test('restore-backup reinstalls the saved extension and leaves identity and conn
     assert.deepEqual(new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))])), installed);
     assert.deepEqual(keep.map(f.snapshot), before);
     assert.deepEqual([f.snapshot(path.join(f.workerDirectory, 'pin.json')), f.connector.pin], pins);
-    assert.equal(modeOf(f.extension), 0o700);
-    for (const name of fs.readdirSync(f.extension)) assert.equal(modeOf(path.join(f.extension, name)), 0o600);
+    assertProtected(f.extension);
     assert.ok(f.out.includes(`Restored ${installed.size} files (release 1.0.0).`));
     assert.match(f.out.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\)\.$/);
     assert.ok(!fs.readdirSync(f.root).some(name => /^\.extension-(staging|backup)-|^\.extension-install-lock/.test(name)));
@@ -221,7 +220,7 @@ test('every mode refuses without an explicitly named profile or root and creates
     assert.equal(await f.run([], '1.0.0'), 2);
     assert.equal(f.err[0], 'usage: Name a mode.');
     assert.equal(await f.run(['install', ...f.base('1.0.0'), '--re-pair'], '1.0.0'), 2);
-    assert.equal(f.err[0], 'usage: --re-pair is not an option of install.');
+    assert.equal(f.err[0], 'usage: An argument is not a supported option of install.');
     assert.equal(fs.existsSync(f.profilesRoot), false);
     assert.equal(fs.existsSync(f.invocations), false);
     assert.equal(await runConnectorCommand(['--help'], f.deps), 0);
@@ -268,5 +267,52 @@ test('failures print one fixed actionable line and leave nothing half-claimed', 
     assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', f.home], '1.0.1'), 1);
     assert.equal(line(), 'hotel-connector: backup-exists: The --save-backup directory already exists; choose a new path.');
     assert.equal(readTransition(f.root)?.phase, 'complete');
-    for (const output of [...f.out, ...f.err]) assert.equal(output.includes(f.connector.pin!.pairingTranscriptDigest), false);
+    // Every line of every invocation, not only the last one.
+    for (const output of f.history) assert.equal(output.includes(f.connector.pin!.pairingTranscriptDigest), false);
+});
+
+test('--save-backup refuses destinations inside the installation or already present, before any change', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const snapshot = () => [fs.readdirSync(f.root).sort(), new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))]))];
+    const before = snapshot();
+    const link = path.join(f.home, 'link-to-root');
+    fs.symlinkSync(f.root, link);
+    for (const [target, expected] of [
+        [path.join(f.extension, 'backup'), 'backup-inside-installation: The --save-backup directory must be outside the connection root; choose another path.'],
+        [path.join(f.root, 'backup'), 'backup-inside-installation: The --save-backup directory must be outside the connection root; choose another path.'],
+        [path.join(link, 'extension', 'nested', 'backup'), 'backup-inside-installation: The --save-backup directory must be outside the connection root; choose another path.'],
+        [f.root, 'backup-exists: The --save-backup directory already exists; choose a new path.'],
+        [f.home, 'backup-exists: The --save-backup directory already exists; choose a new path.'],
+    ] as const) {
+        assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', target], '1.0.1'), 1);
+        assert.deepEqual(f.err, ['hotel-connector: ' + expected]);
+        assert.deepEqual(snapshot(), before);
+        assert.equal(readTransition(f.root)?.phase, 'complete');
+        assertProtected(f.extension);
+    }
+    assert.equal(fs.existsSync(path.join(f.root, 'extension', 'nested')), false);
+});
+
+test('error output never echoes user-supplied arguments or file names', testOptions, async t => {
+    const f = await commandFixture(t);
+    const secret = 'TOP_SECRET_' + 'x'.repeat(8);
+    assert.equal(await f.run(['install', ...f.base('1.0.0'), '--api-key=' + secret], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: An argument is not a supported option of install.');
+    assert.equal(await f.run(['upgrade', secret, ...f.base('1.0.0')], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: An argument is not a supported option of upgrade.');
+    assert.equal(await f.run([secret], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: Unknown mode.');
+    const release = path.join(f.home, 'bad-release');
+    fs.cpSync(f.releases['1.0.0'].dir, release, {recursive: true});
+    fs.mkdirSync(path.join(release, secret));
+    const badRelease = f.base('1.0.0').map(value => value === f.releases['1.0.0'].dir ? release : value);
+    assert.equal(await f.run(['install', ...badRelease], '1.0.0'), 1);
+    assert.deepEqual(f.err, ['hotel-connector: release-invalid: The release directory contains an unsupported entry.']);
+    const backup = path.join(f.home, 'bad-backup');
+    fs.mkdirSync(backup, {mode: 0o700});
+    fs.writeFileSync(path.join(backup, secret + ' !'), 'x');
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 1);
+    assert.deepEqual(f.err, ['hotel-connector: backup-invalid: The backup directory contains an unsupported entry.']);
+    for (const output of f.history) assert.equal(output.includes(secret), false, output);
 });

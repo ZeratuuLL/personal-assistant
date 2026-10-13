@@ -33,7 +33,7 @@ import {pairAndPublishInstallation, PairingDriverError} from '../../browser-exte
 import {PairingIngressError} from '../../browser-extension/src/hotel/connector/release/pairing-ingress.js';
 import {PairingWorkerError} from '../../browser-extension/src/hotel/connector/release/pairing-worker.js';
 import {ReleaseError} from '../../browser-extension/src/hotel/connector/release/errors.js';
-import {maxExtensionFileBytes, readExtensionFile, unprotectExtension} from '../../browser-extension/src/hotel/connector/release/modes.js';
+import {maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExtension} from '../../browser-extension/src/hotel/connector/release/modes.js';
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {readConnectorDiscovery} from './connector/client-discovery.js';
@@ -72,7 +72,7 @@ restore-backup options:
 `;
 
 export type CommandErrorCode = 'usage' | 'release-invalid' | 'release-digest-mismatch' | 'composition-unavailable' | 'worker-invalid' |
-    'identity-required' | 'backup-invalid' | 'backup-exists' | 'build-failed';
+    'identity-required' | 'backup-invalid' | 'backup-exists' | 'backup-inside-installation' | 'build-failed';
 export class CommandError extends Error {
     constructor(readonly code: CommandErrorCode, readonly detail = '') { super(code); }
 }
@@ -120,7 +120,8 @@ export function parseArguments(argv: readonly string[]): Arguments {
     const flags = new Map<string, string>();
     for (let i = 0; i < rest.length; i++) {
         const flag = rest[i]!;
-        if (!allowed[mode].includes(flag)) throw new CommandError('usage', `${flag} is not an option of ${mode}.`);
+        // Never echo an unknown argument: it may be a secret pasted in the wrong place.
+        if (!allowed[mode].includes(flag)) throw new CommandError('usage', `An argument is not a supported option of ${mode}.`);
         if (flags.has(flag)) throw new CommandError('usage', `${flag} is given twice.`);
         if (valueFlags.has(flag)) {
             const value = rest[++i];
@@ -157,6 +158,7 @@ const guidance: Record<string, string> = {
     'identity-required': 'No 1.0 discovery records the installation ID; pass --installation-id.',
     'backup-invalid': 'The backup is not a saved extension directory of this installation.',
     'backup-exists': 'The --save-backup directory already exists; choose a new path.',
+    'backup-inside-installation': 'The --save-backup directory must be outside the connection root; choose another path.',
     'build-failed': 'Building the Hotels extension failed; run npm run build:hotel-browser-extension to see why.',
     'setup-required': 'No installation exists for this profile; use install for a first installation.',
     'installation-present': 'An installation already exists for this profile; use upgrade.',
@@ -205,7 +207,7 @@ function readRelease(directory: string, build: string): ReleaseArtifact {
     try { names = fs.readdirSync(directory).sort(); } catch { throw new CommandError('release-invalid'); }
     for (const name of names) {
         const file = path.join(directory, name), stat = fs.lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxExtensionFileBytes) throw new CommandError('release-invalid', `Unsupported release entry ${JSON.stringify(name)}.`);
+        if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxExtensionFileBytes) throw new CommandError('release-invalid', 'The release directory contains an unsupported entry.');
         files.set(name, fs.readFileSync(file, 'utf8'));
     }
     let manifest: {version?: unknown};
@@ -227,18 +229,38 @@ function verifyWorkerFile(executable: string, expected: string): void {
     const stat = fs.lstatSync(executable, {throwIfNoEntry: false});
     if (!stat || !stat.isFile() || stat.isSymbolicLink() || sha256(fs.readFileSync(executable)) !== expected) throw new CommandError('worker-invalid');
 }
-/** Copy every installed extension file into a new private directory. Read-only on the installation. */
-function saveBackup(extension: string, target: string): number {
-    if (fs.lstatSync(target, {throwIfNoEntry: false})) throw new CommandError('backup-exists');
-    const files = new Map<string, Buffer>();
-    for (const name of fs.readdirSync(extension)) {
-        if (!extensionFileName.test(name)) throw new CommandError('backup-invalid', `Unsupported installed entry ${JSON.stringify(name)}.`);
-        files.set(name, readExtensionFile(path.join(extension, name)));
-    }
-    fs.mkdirSync(target, {mode: 0o700});
-    fs.chmodSync(target, 0o700);
-    for (const [name, bytes] of files) fs.writeFileSync(path.join(target, name), bytes, {mode: 0o600, flag: 'wx'});
-    return files.size;
+/** Resolve a path that may not exist yet: the real path of its nearest existing ancestor
+ * plus the remaining components, so links cannot hide a destination inside the root. */
+function resolveDestination(target: string): string {
+    let existing = target;
+    const rest: string[] = [];
+    while (!fs.lstatSync(existing, {throwIfNoEntry: false})) { rest.unshift(path.basename(existing)); existing = path.dirname(existing); }
+    return path.join(fs.realpathSync(existing), ...rest);
+}
+const within = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
+/** Copy every installed extension file into a new private directory outside the connection
+ * root. The source is read under the profile lock and the shared install lock. */
+async function saveBackup(sessions: Sessions, profile: string, root: string, target: string): Promise<number> {
+    return sessions.locked('hilton', profile, async () => {
+        if (!fs.lstatSync(root, {throwIfNoEntry: false})) throw new ReleaseError('setup-required');
+        return withInstallLock(root, () => {
+            let connection;
+            try { connection = readDeviceConnection(root); } catch { throw new ReleaseError('state-invalid'); }
+            const realRoot = fs.realpathSync(root), extension = path.join(root, connection.extensionDirectory);
+            if (fs.lstatSync(target, {throwIfNoEntry: false})) throw new CommandError('backup-exists');
+            const destination = resolveDestination(target);
+            if (within(destination, realRoot) || within(destination, fs.realpathSync(extension))) throw new CommandError('backup-inside-installation');
+            const files = new Map<string, Buffer>();
+            for (const name of fs.readdirSync(extension)) {
+                if (!extensionFileName.test(name)) throw new CommandError('backup-invalid', 'The installed extension contains an unsupported entry.');
+                files.set(name, readExtensionFile(path.join(extension, name)));
+            }
+            fs.mkdirSync(destination, {mode: 0o700});
+            fs.chmodSync(destination, 0o700);
+            for (const [name, bytes] of files) fs.writeFileSync(path.join(destination, name), bytes, {mode: 0o600, flag: 'wx'});
+            return files.size;
+        });
+    });
 }
 
 const loadInstruction = (extension: string) => `In the Chrome profile meant for this installation, open chrome://extensions, turn on Developer mode, choose Load unpacked and select ${extension}`;
@@ -269,9 +291,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
             if (persisted === undefined && fs.lstatSync(root, {throwIfNoEntry: false})) throw new CommandError('identity-required');
         }
         if (args.saveBackup) {
-            let connection;
-            try { connection = readDeviceConnection(root); } catch { throw new ReleaseError('setup-required'); }
-            const count = saveBackup(path.join(root, connection.extensionDirectory), args.saveBackup);
+            const count = await saveBackup(sessions, args.profile, root, args.saveBackup);
             io.out(`Saved ${count} installed extension files to ${args.saveBackup}`);
         }
     }
@@ -312,7 +332,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
 }
 
 /** Reinstall a saved extension directory in place. Identity, pins, discovery and the
- * transition marker stay untouched; the result is the writable 0700/0600 tree. */
+ * transition marker stay untouched; the result is the protected 0500/0400 tree. */
 async function restoreBackup(args: Arguments, deps: CommandDependencies): Promise<void> {
     const {io} = deps;
     const sessions = new Sessions(args.root);
@@ -323,7 +343,7 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies): Promis
     if (!source || !source.isDirectory() || source.isSymbolicLink()) throw new CommandError('backup-invalid');
     for (const name of fs.readdirSync(args.from!).sort()) {
         const file = path.join(args.from!, name), stat = fs.lstatSync(file);
-        if (!extensionFileName.test(name) || !stat.isFile() || stat.isSymbolicLink() || stat.size > maxExtensionFileBytes) throw new CommandError('backup-invalid', `Unsupported backup entry ${JSON.stringify(name)}.`);
+        if (!extensionFileName.test(name) || !stat.isFile() || stat.isSymbolicLink() || stat.size > maxExtensionFileBytes) throw new CommandError('backup-invalid', 'The backup directory contains an unsupported entry.');
         backup.set(name, fs.readFileSync(file, 'utf8'));
     }
     let manifest: {key?: unknown; version?: unknown};
@@ -342,6 +362,8 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies): Promis
             for (const [name, contents] of backup) if (name !== 'manifest.json') atomicExtensionWrite(path.join(extension, name), contents);
             atomicExtensionWrite(path.join(extension, 'manifest.json'), backup.get('manifest.json')!);
             for (const name of fs.readdirSync(extension)) if (!backup.has(name)) fs.unlinkSync(path.join(extension, name));
+            // Re-protect the installed extension exactly as the installer's protect step does.
+            protectExtension(extension);
         });
     });
     io.out(`Restored ${backup.size} files${typeof manifest.version === 'string' ? ` (release ${manifest.version})` : ''}.`);
