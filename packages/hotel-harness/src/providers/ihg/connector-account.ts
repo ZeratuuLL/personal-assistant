@@ -93,7 +93,7 @@ export class IhgAccountDriver implements AccountDriver {
      * only the `ihg.home` route, so the engine never navigates the tab away from it). */
     async humanTab(op: IhgAccountOperation): Promise<Params<'human.wait'>['tab']> {
         const tab = await this.acquire(op);
-        await tabReady(op, tab, 'interactive');
+        await this.home(op);
         return tab;
     }
     async settle(op: IhgAccountOperation): Promise<void> {
@@ -129,6 +129,7 @@ export class IhgAccountDriver implements AccountDriver {
                     const document = (await tabReady(op, this.tab, 'interactive')).document;
                     if (document) await this.openSignIn(op, document);
                     await this.pause(op, 350);
+                    await this.home(op);
                     continue;
                 }
                 return {status: 'signed-out'};
@@ -166,6 +167,13 @@ export class IhgAccountDriver implements AccountDriver {
         return this.tab;
     }
 
+    /** Back on the home route: a site-directed Sign In navigation (or a failed restore) leaves it,
+     * and neither the next pin nor `human.wait` accepts another route. */
+    private async home(op: IhgOperation): Promise<void> {
+        const state = await op.call('tab.state', {tab: this.tab!});
+        if (state.route !== 'ihg.home') await tabNavigate(op, this.tab!, 'ihg.home', ihgHomeURL);
+        await tabReady(op, this.tab!, 'interactive');
+    }
     private async sample(op: IhgOperation, document: DocumentHandle): Promise<'same' | 'changed'> {
         const state = await op.call('tab.state', {tab: this.tab!});
         return state.document?.id === document.id && state.ready !== 'loading' && state.ready !== 'unavailable' ? 'same' : 'changed';

@@ -252,3 +252,18 @@ test('the human is handed the ihg.home tab and no click is made by the engine', 
         assert.equal(pages.calls.slice(wait - 3, wait).some(c => c.method === 'public.click'), false);
     } finally { await op.close(); }
 });
+
+test('a Sign In click that leaves ihg.home is recovered: back on home, the human is waited on there', async t => {
+    for (const purpose of ['authentication', 'binding'] as const) {
+        const {f, pages, open, anchors} = await harness(t, {account: 'signed-out', signInNavigates: true}, purpose === 'binding' ? {boundTo: null, purpose} : {purpose});
+        pages.onHuman = async () => { pages.signInNow(); };
+        const op = await open();
+        try {
+            assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => 1), 1);
+            assert.equal(pages.humanShown, 1, purpose);
+            assert.equal(pages.log.clicks, 1, 'only the silent restore clicks');
+            assert.ok(pages.calls.some(c => c.method === 'tab.navigate' && c.params.route === 'ihg.home'));
+            if (purpose === 'binding') assert.ok(ihgState.readIhgBinding(f.directory, 'personal'));
+        } finally { await op.close(); }
+    }
+});

@@ -64,14 +64,16 @@ export interface Scenario {
     configure?: (win: any) => void;
     /** The redirect navigation never commits: the tab stays on the public home. */
     navigation?: 'stuck';
+    /** A click on Sign In navigates the tab to the site's login page (outside the home route). */
+    signInNavigates?: boolean;
     /** Tab creation fails like a lifecycle that refuses a second anchor. */
     anchor?: 'unresolved';
 }
-type TabEntry = {fixture: Fixture; document: Handle; href: string; destinations: string[]};
+type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]};
 type Fixture = ReturnType<typeof primitiveFixture>;
 const routeOf = (href: string): Params<'tab.create'>['route'] => {
     const path = new URL(href).pathname;
-    return path === '/' ? 'ihg.public-root' : path === '/hotels/us/en/reservation' ? 'ihg.home' : path === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : 'ihg.rooms';
+    return path === '/' ? 'ihg.public-root' : path === '/hotels/us/en/reservation' ? 'ihg.home' : path === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : path === '/hotels/us/en/find-hotels/select-roomrate' ? 'ihg.rooms' : null as never;
 };
 export interface Log {destinations: SentRequest[]; redirects: SentRequest[]; catalogs: SentRequest[]; offers: SentRequest[]; clicks: number; accountReads: number}
 /** IhgAccountOperation over fixture pages. Retain/adopt model the connector ledger: one
@@ -86,6 +88,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     readonly closed: string[] = [];
     deadline = Date.now() + 600000;
     onHuman?: (tab: Handle) => Promise<void>;
+    humanShown = 0;
     consent: 'confirmed' | 'declined' = 'confirmed';
     /** The user finishes signing in (the next account read sees the session). */
     signInNow() { this.signedIn = true; }
@@ -94,6 +97,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     private readonly all: Fixture[] = [];
     private anchor: {resource: string; id: string; claimed: boolean; operation: number} | undefined;
     private operation = 0;
+    private navigateAfterClick = false;
     /** A new operation starts: the retained anchor then belongs to an ended operation. */
     beginOperation() { this.operation++; }
     private signedIn: boolean;
@@ -110,7 +114,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
                 document.body.innerHTML = mode === 'refusal' ? '<h1>Access Denied</h1>' : mode === 'challenge' ? '<h1>Verify you are human</h1>' :
                     '<header class="site-header">' + (signedIn ? '<a class="logIn-link logOut login-signout">Sign Out</a>' : '<a class="logIn-link login-signin" role="button">Sign In</a>') + '</header>' + (mode === 'password-visible' ? '<input type="password">' : '');
                 const anchor = document.querySelector('a.login-signin');
-                anchor?.addEventListener('click', () => { this.log.clicks++; s.onSignIn?.({signIn: () => { this.signedIn = true; render(); }}); });
+                anchor?.addEventListener('click', () => { this.log.clicks++; if (s.signInNavigates) this.navigateAfterClick = true; s.onSignIn?.({signIn: () => { this.signedIn = true; render(); }}); });
             };
             render();
             win.eval(`window.gigya={accounts:{getAccountInfo(options){window.__read();options.callback(window.__account());}}}`);
@@ -141,7 +145,9 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         if (url.pathname === '/availability/v3/hotels/offers') {
             this.log.offers.push(request);
             const code = body.hotelMnemonics[0] as string;
-            return reply(s.offers?.(request, code, this.log.offers.length), () => offersPayload({stay, code, rewards: s.rewards ?? false, cash: s.cash ?? true}));
+            const custom = s.offers?.(request, code, this.log.offers.length) as unknown;
+            if (custom instanceof Promise) return custom.then(value => reply(value as never, () => ({}))) as Promise<Response>;
+            return reply(custom as never, () => offersPayload({stay, code, rewards: s.rewards ?? false, cash: s.cash ?? true}));
         }
         return new Response('', {status: 404});
     }
@@ -153,8 +159,9 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         assert.ok(impl);
         impl.assign = (value: string) => { destinations.push(value); };
         this.page(fixture.win, routeOf(href));
-        const document = await fixture.pin();
-        this.byDocument.set(document.id, fixture);
+        // A page outside every registered route has no document handle (the connector would refuse the pin).
+        const document = routeOf(href) === null ? null : await fixture.pin();
+        if (document) this.byDocument.set(document.id, fixture);
         const entry = {fixture, document, href, destinations};
         const id = alias ?? fixture.tab.id;
         this.tabs.set(id, entry);
@@ -200,7 +207,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             // The real lifecycle presents a sign-in tab only on the ihg.home route.
             const shown = this.tabs.get(p.tab.id);
             if (!shown || routeOf(shown.href) !== 'ihg.home') throw new ConnectorError('unauthorized-action');
-            await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
+            this.humanShown++; await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') {
             const entry = this.tabs.get(p.tab.id);
@@ -210,7 +217,13 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         }
         const fixture = this.byDocument.get(p.document.id);
         assert.ok(fixture, 'document handle is not a fixture page: ' + method);
-        const result = await fixture.execute(method, params, options.timeoutMs === undefined ? undefined : Math.min(options.timeoutMs, 30000)); // registered maximum today; S-reg raises it to 70000
+        const result = await fixture.execute(method, params, options.timeoutMs);
+        if (method === 'public.click' && this.navigateAfterClick) {
+            this.navigateAfterClick = false;
+            const entry = [...this.tabs.entries()].find(([, value]) => value.fixture === fixture)!;
+            fixture.close();
+            await this.open('https://www.ihg.com/hotels/us/en/login/sign-in', entry[0]);
+        }
         if (method === 'url.navigate') {
             // Chrome follows the registered navigation: the tab now holds the destination page.
             const entry = [...this.tabs.entries()].find(([, value]) => value.fixture === fixture)!;

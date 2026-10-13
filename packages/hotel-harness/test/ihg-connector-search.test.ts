@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {methods} from '../../browser-extension/src/hotel/connector/contract.js';
+import {endpoints} from '../../browser-extension/src/hotel/connector/security-registry.js';
 import test from 'node:test';
 import {ihgPriceResultMatchesRequest, type IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
@@ -392,10 +394,10 @@ test('explicit reward budgets explain exclusions without hiding eligible cash', 
     assert.deepEqual(projected.hotels[0]!.offers!.map(offer => offer.payment), ['cash']);
 });
 
-test('the offers read asks for 0.3\'s 70 s', async () => {
+test('the offers read asks for 0.3\'s 70 s, capped at the registered maximum', async () => {
     const op = new IhgFixtureOperation({}), real = op.call.bind(op), asked: (number | undefined)[] = [];
     (op as any).call = async (method: string, params: any, options: any) => { if (method === 'fetch.read' && params.endpoint === 'ihg.offers') asked.push(options?.timeoutMs); return real(method as any, params, options); };
-    try { await searchIhgPrices(op, request(), fast); assert.equal(asked.length, 1); assert.ok(asked[0]! > 30000 && asked[0]! <= 70000); } finally { op.close(); }
+    try { await searchIhgPrices(op, request(), fast); assert.equal(asked.length, 1); assert.equal(asked[0], Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs)); } finally { op.close(); }
 });
 test('a timeout on one hotel stops the scan as time-budget, as in 0.3, keeping verified hotels', async () => {
     const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}, {code: 'MIABE', km: 3}]}), real = op.call.bind(op);
@@ -412,12 +414,16 @@ test('a timeout on one hotel stops the scan as time-budget, as in 0.3, keeping v
         assert.equal(offers, 2, 'the third hotel is not requested');
     } finally { op.close(); }
 });
-// Pending S-reg: the registered fetch.read maximum is 30 s today, so a 31 s response is refused by the connector.
-test('a valid offers response delayed 31 s is accepted', {todo: 'S-reg raises the fetch.read maximum to 70000 ms'}, async () => {
-    const op = new IhgFixtureOperation({}), real = op.call.bind(op);
-    (op as any).call = async (method: string, params: any, options: any) => {
-        if (method === 'fetch.read' && params.endpoint === 'ihg.offers' && options?.timeoutMs > 30000) { const {ConnectorError} = await import('../../browser-extension/src/hotel/connector/transport/wire.js'); throw new ConnectorError('invalid-input'); }
-        return real(method as any, params, options);
-    };
-    try { assert.equal((await searchIhgPrices(op, request(), fast)).hotels.length, 1); } finally { op.close(); }
+// Pending S-reg: the registered fetch.read maximum is 30 s today, so the connector refuses the engine's 70 s request.
+// A genuinely delayed response on a fake clock: it is accepted once the registered maximum allows it.
+test('a valid offers response delayed 31 s is accepted', {todo: 'S-reg raises the fetch.read maximum to 70000 ms'}, async t => {
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
+    const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}], offers: (_r, code) => { waiting = true; return new Promise(resolve => setTimeout(() => resolve(json(offersPayload({code}))), 31000)) as never; }});
+    let done = false, waiting = false;
+    const ticker = (async () => { while (!done) { await new Promise(resolve => setImmediate(resolve)); if (waiting) t.mock.timers.tick(1000); } })();
+    try {
+        const raw = await searchIhgPrices(op, request(), fast);
+        assert.equal(raw.status, 'complete');
+        assert.equal(raw.hotels.length, 1);
+    } finally { done = true; await ticker; op.close(); }
 });

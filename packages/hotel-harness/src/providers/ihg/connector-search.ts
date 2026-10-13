@@ -1,4 +1,5 @@
-import type {Handle, Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Handle, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {endpoints} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
 import {emptyIhgPriceResult, fallbackIhgPriceRewards, ihgPriceResponseLimit, ihgPriceResultMatchesRequest, validIhgPriceRequest, validIhgPriceRewards, type IhgPriceCoverage, type IhgPriceRequest, type IhgPriceResult, type IhgPriceScanCoverage, type IhgPricedHotel, type IhgRewardSummary, type IhgScanStopReason} from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
@@ -34,8 +35,8 @@ const finalProofReserveMs = 50000;
 // Keep room for the fixed result envelope, coverage counters and transport wrapper.
 const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
-// 0.3 allowed 70 s per hotel; the registered fetch.read maximum is raised to match (S-reg).
-const offersReadMs = 70000;
+// 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
+const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs);
 const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
