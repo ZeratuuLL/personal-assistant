@@ -20,6 +20,7 @@ export const identityOf = (observation: Observation, id: string) => observation.
 export const truncated = (observation: Observation): boolean => !observation.complete && observation.limit !== 'bytes';
 export const resultHandle = (observation: Observation): Handle & {kind: 'private-result'} => observation.result;
 
+export const withheld = Symbol('withheld');
 /** Rebuilds the provider response from the projected observation: kinds and
  * lengths from `structure`, leaves from `public` cells. GraphQL aliases are
  * addressed by response path, matching what the page-side 0.3 code read. */
@@ -39,7 +40,9 @@ export function rebuildTree(observation: Observation): unknown {
         node[path[path.length - 1]!] = value;
     };
     for (const entry of [...observation.structure].sort((a, b) => coords(a).length - coords(b).length)) {
-        const value = container(entry.kind, entry.length);
+        // A present scalar that has no public cell was withheld by the privacy filter:
+        // it stays present but unusable, like 0.3's publicText() null, never absent.
+        const value = ['string', 'number', 'boolean', 'other', 'over-limit'].includes(entry.kind) ? withheld : container(entry.kind, entry.length);
         if (value !== undefined) put(coords(entry), value);
     }
     for (const cell of observation.public) put(coords(cell), cell.value);

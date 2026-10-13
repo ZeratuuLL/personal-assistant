@@ -50,8 +50,8 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     // following 429 is not detected (accepted, P-H-1 disposition).
     const refusal = async (): Promise<HiltonNativePriceStatus | null> => {
         try {
-            const probe = await op.call('document.probe', {document, facts: ['page.refusal', 'page.challenge']});
-            const value = (id: string) => probe.facts.find(f => f.id === id)?.value;
+            const read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt});
+            const value = (id: string) => read.facts.find(f => f.id === id)?.value;
             return value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
         } catch { return null; }
     };
@@ -92,7 +92,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             if (origin === 'existing' || origin === 'ephemeral') cacheOrigin = origin;
             if (truncated(observation)) fail('oversized');
             if (factOf(observation, 'response.complete') === 'false') fail('query-unverified', 'response-metadata');
-            if (factOf(observation, 'response.json') !== 'true') fail('query-unverified', 'malformed-json');
+            if (factOf(observation, 'response.json') !== 'true') fail('query-unverified', 'response-metadata');
             if (rootKind(observation) !== 'object') fail('query-unverified', 'malformed-envelope');
             const shape = factOf(observation, 'graphql.errors-shape');
             if (shape !== 'absent' && shape !== 'array') fail('query-unverified', 'malformed-envelope');
