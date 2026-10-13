@@ -149,9 +149,11 @@ export const marriott = {
         comparisonRules: {'marriott.results-presentation': {ignore: ['deviceType', 'view'], addedAfter: {}}},
         transformRecipes: {'marriott.requested-stay': {provider: 'marriott', source: 'current-document', route: 'marriott.search', input: urlStay}},
         navigationRecipes: {
-            'marriott.requested-results': {provider: 'marriott', source: 'marriott.requested-stay', route: 'marriott.search'},
-            'marriott.selected-rate': {provider: 'marriott', source: 'marriott.rate-link', route: 'marriott.availability-calendar'},
+            'marriott.requested-results': {provider: 'marriott', source: 'marriott.requested-stay', route: 'marriott.search', guard: 'stay-transform'},
+            'marriott.selected-rate': {provider: 'marriott', source: 'marriott.rate-link', route: 'marriott.availability-calendar', guard: 'node'},
         },
-        observeSources: {'marriott.rate-link': {provider: 'marriott', route: 'marriott.availability-calendar'}},
+        observeSources: {'marriott.rate-link': {provider: 'marriott', route: 'marriott.availability-calendar', kind: 'node-link', authority: 'marriott.rate-link'}},
+        transforms: {'marriott.requested-stay': transformStay}, retainedInputGuards: {},
     },
+    worker: {publicRoot: null, privatePairValues: {}, originalOperationNames: {}, pricingCaches: {}, canonicalTextPaths: {}, projectionGuards: {}, projectionFacts: {}},
 } as const satisfies ProviderModule;

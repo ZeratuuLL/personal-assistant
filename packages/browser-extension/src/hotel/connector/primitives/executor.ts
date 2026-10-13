@@ -1,10 +1,11 @@
 import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
     type Command, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
-import {authorities, endpoints, sdkOperations, privatePairs, routeAllowed, routeClasses, publicRootSources, hiltonOriginalOperationNames, hiltonPricingCache, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
-import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformMarriottStay, urlComparisonRecipes, urlNavigationRecipes, ihgRedirectMatches, type ObservedUrl, type UrlStay} from '../url-policy.js';
+import {parseObservedUrl, observedRoute, equivalentObservedUrls, transformObservedUrl, retainedInputMatches, urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlTransformRecipes, type ObservedUrl, type UrlStay} from '../url-policy.js';
+import type {PricingCacheRule, UrlObserveSourceRule} from '../registry/shared.js';
 import {jsonBytes} from '../schema.js';
 import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, checkDeadline, pause} from './common.js';
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
@@ -38,6 +39,74 @@ export interface PrimitiveInjections {
     readonly network: Readonly<Record<Provider, typeof hotelNetworkObservation>>;
     readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe};
 }
+
+/** Worker-side provider decisions, as registry lookups. Exported for the
+ * differential tests only; the executor below is their sole production caller. */
+export const workerLookups = {
+    /** A public-root document admits only publicRootSources and its listed navigation recipes. */
+    publicRootRefused(href: string, method: string, p: Record<string, any>): boolean {
+        return publicRoots.some(root => !!parseObservedUrl(root.route, href) && !(publicRootSources as readonly string[]).includes(p.endpoint ?? p.operation ?? p.source) && !(method === 'url.navigate' && root.navigationRecipes.includes(p.recipe)));
+    },
+    /** Sink bindings for one captured-result private pair's matched values. */
+    privatePairBindings(pair: string, sinks: readonly string[], values: readonly unknown[]): {sink: string; value: unknown}[] {
+        const rule = Object.hasOwn(privatePairValues, pair) ? privatePairValues[pair] : undefined;
+        if (rule?.guard && !rule.guard(values[0])) throw new PrimitiveError('unauthorized-endpoint');
+        return sinks.map(sink => ({sink, value: rule?.allValues ? values : values[0]}));
+    },
+    observeSource(source: unknown): UrlObserveSourceRule | undefined {
+        return typeof source === 'string' && Object.hasOwn(urlObserveSources, source) ? (urlObserveSources as Readonly<Record<string, UrlObserveSourceRule>>)[source] : undefined;
+    },
+    /** Whether a fetch from this source retains its request input for a later redirect-input guard. */
+    retainsInput(source: string): boolean {
+        return Object.values(urlObserveSources as Readonly<Record<string, UrlObserveSourceRule>>).some(rule => rule.kind === 'captured-result' && rule.endpoint === source && rule.retainInputOn2xx);
+    },
+    originalOperationName(endpoint: string): string | undefined {
+        return Object.hasOwn(originalOperationNames, endpoint) ? originalOperationNames[endpoint] : undefined;
+    },
+    pricingCache(endpoint: string): PricingCacheRule | undefined {
+        return Object.hasOwn(pricingCaches, endpoint) ? pricingCaches[endpoint] : undefined;
+    },
+    /** The pricing-cache scope of one request input; refuses disagreeing alternates. */
+    pricingScope(rule: PricingCacheRule, input: Record<string, unknown>): string {
+        for (const group of rule.alternates) {
+            const present = group.map(key => input[key]).filter(value => value !== undefined);
+            if (present.some(value => value !== present[0])) throw new PrimitiveError('unauthorized-endpoint');
+        }
+        const slots = rule.scope.flatMap(key => {
+            const group = rule.alternates.find(g => g.includes(key));
+            if (!group) return [input[key]];
+            return group[0] === key ? [group.reduce<unknown>((value, k) => value ?? input[k], undefined) ?? null] : [];
+        });
+        return JSON.stringify(slots);
+    },
+    /** url.observe from a same-document private capture: the registered result URL,
+     * plus the capture's retained request input after a complete 2xx response. */
+    observedFromCapture(rule: UrlObserveSourceRule & {kind: 'captured-result'}, capture: Pick<PrivateCapture, 'document' | 'source' | 'raw' | 'observation' | 'redirectInput'> | undefined, document: string): {value: ObservedUrl | null; redirectInput?: Record<string, unknown>} {
+        if (!capture || capture.document !== document || capture.source !== rule.endpoint) throw new PrimitiveError('ownership-mismatch');
+        const href = atPath(capture.raw.value, rule.path);
+        const value = typeof href === 'string' ? parseObservedUrl(rule.route as keyof typeof routeClasses, href) : null;
+        if (rule.retainInputOn2xx && capture.observation.complete && capture.observation.facts.some(f => f.id === 'http.status' && typeof f.value === 'number' && f.value >= 200 && f.value < 300)) return {value, redirectInput: capture.redirectInput};
+        return {value};
+    },
+    /** The registered url.navigate guard of `recipe`; the node authority a node-link URL navigates under. */
+    navigationGuard(recipe: keyof typeof urlNavigationRecipes, entry: Pick<PrivateUrl, 'source' | 'sourceHref' | 'value' | 'node' | 'stay' | 'redirectInput'>): {authority?: AuthorityId} {
+        if (!Object.hasOwn(urlNavigationRecipes, recipe)) throw new PrimitiveError('unauthorized-action');
+        const rule = urlNavigationRecipes[recipe] as {source?: string; guard?: string}, source = rule.source as string;
+        if (rule.guard === 'stay-transform') {
+            if (!Object.hasOwn(urlTransformRecipes, source)) throw new PrimitiveError('guard-failed');
+            const original = parseObservedUrl(urlTransformRecipes[source as keyof typeof urlTransformRecipes].route, entry.sourceHref);
+            if (!original || !entry.stay || transformObservedUrl(source, original, entry.stay)?.href !== entry.value.href) throw new PrimitiveError('guard-failed');
+        } else if (rule.guard === 'redirect-input') {
+            if (!entry.redirectInput || !retainedInputMatches(source, entry.value, entry.redirectInput)) throw new PrimitiveError('guard-failed');
+        } else if (!entry.node) throw new PrimitiveError('guard-failed');
+        const link = entry.node ? workerLookups.observeSource(entry.source) : undefined;
+        return link?.kind === 'node-link' ? {authority: link.authority as AuthorityId} : {};
+    },
+    /** A configuration snapshot may continue only from a registered continuation source into its sink. */
+    continuationSource(source: string, sink: string): boolean {
+        return Object.values(configurationContinuations).some(rule => rule.source === source && rule.sink === sink);
+    },
+};
 
 /** N3 implementation of N1's executor interface. N10 composes this with N2 tab
  * methods and N5 credentials. No 0.3 dispatch, provider engine or installer changes.
@@ -180,7 +249,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                         }
                     }
                     if (command.method !== 'url.compare') await this.refresh(binding, context);
-                    if (parseObservedUrl('ihg.public-root', binding.href) && !(publicRootSources as readonly string[]).includes(p.endpoint ?? p.operation ?? p.source) && !(command.method === 'url.navigate' && p.recipe === 'ihg.redirect-results')) throw new PrimitiveError('unauthorized-origin');
+                    if (workerLookups.publicRootRefused(binding.href, command.method, p)) throw new PrimitiveError('unauthorized-origin');
                     const rule = p.authority ? authorities[p.authority as AuthorityId] : undefined;
                     if (rule && !rule.routes.some(route => parseObservedUrl(route as keyof typeof routeClasses, binding.href))) throw new PrimitiveError('unauthorized-origin');
                     if (command.method.startsWith('url.')) return this.url(command, context, binding, op);
@@ -286,14 +355,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 if (value !== undefined) values.push(value);
             }
             if (values.length !== 1 || jsonBytes(values[0]) > rule.source.maxBytes) throw new PrimitiveError('unauthorized-endpoint');
-            if (input.pair === 'ihg.search-context') {
-                // Reviewed search-page.ts:379–402 (de7e97e). This private pair
-                // accepts a bounded JSON object, never an arbitrary scalar or
-                // credential-bearing context; no contents cross the wire.
-                const value = values[0], text = JSON.stringify(value);
-                if (!value || typeof value !== 'object' || Array.isArray(value) || text.length > 16384 || /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(text)) throw new PrimitiveError('unauthorized-endpoint');
-            }
-            return rule.sink.paths.map(sink => ({sink, value: sink.endsWith('rateCategoryTokens') ? values : values[0]}));
+            return workerLookups.privatePairBindings(input.pair, rule.sink.paths, values);
         });
     }
     private async url(command: Command, context: ExecutionContext, binding: DocumentBinding, op: OperationState): Promise<unknown> {
@@ -316,23 +378,21 @@ export class HotelPrimitives implements PrimitiveExecutor {
         let redirectInput: Record<string, unknown> | undefined;
         if (command.method === 'url.transform') {
             if (entry!.source !== 'current-document' || !equivalentObservedUrls(entry!.value.href, binding.href, entry!.value.route)) throw new PrimitiveError('guard-failed');
-            value = transformMarriottStay(entry!.value, p.input);
+            value = transformObservedUrl(p.recipe, entry!.value, p.input);
         } else if (p.source === 'current-document') {
             const same = await this.inject(binding, context, 'ISOLATED', this.injections.probes.same, [binding.href]);
             if (!same) throw new PrimitiveError('document-changed');
             const route = observedRoute(binding.href, binding.provider);
             value = route ? parseObservedUrl(route, binding.href) : null;
-        } else if (p.source === 'ihg.redirect') {
-            const capture = op.captures.get(p.result.id);
-            if (!capture || capture.document !== binding.handle.id || capture.source !== 'ihg.redirect') throw new PrimitiveError('ownership-mismatch');
-            const href = atPath(capture.raw.value, ['redirectURL']);
-            value = typeof href === 'string' ? parseObservedUrl('ihg.search', href) : null;
-            if (capture.observation.complete && capture.observation.facts.some(f => f.id === 'http.status' && typeof f.value === 'number' && f.value >= 200 && f.value < 300)) redirectInput = capture.redirectInput;
-        } else if (p.source === 'marriott.rate-link') {
-            const reply = await this.page(binding, context, {operation:'url.link',params:{node:p.node},authority:'marriott.rate-link',rule:authorities['marriott.rate-link']});
-            if (!reply.ok) throw new PrimitiveError(reply.code);
-            value = parseObservedUrl('marriott.availability-calendar', reply.result.href);
-        } else throw new PrimitiveError('unauthorized-action');
+        } else {
+            const rule = workerLookups.observeSource(p.source);
+            if (rule?.kind === 'captured-result') ({value, redirectInput} = workerLookups.observedFromCapture(rule, op.captures.get(p.result.id), binding.handle.id));
+            else if (rule?.kind === 'node-link') {
+                const reply = await this.page(binding, context, {operation:'url.link',params:{node:p.node},authority:rule.authority as AuthorityId,rule:authorities[rule.authority as AuthorityId]});
+                if (!reply.ok) throw new PrimitiveError(reply.code);
+                value = parseObservedUrl(rule.route as keyof typeof routeClasses, reply.result.href);
+            } else throw new PrimitiveError('unauthorized-action');
+        }
         if (!value) throw new PrimitiveError('guard-failed');
         const retained: PrivateUrl = {document: binding.handle.id, value, source, sourceHref:entry?.value.href ?? binding.href,
             ...(p.node ? {node:p.node} : {}), ...(command.method === 'url.transform' ? {stay:structuredClone(p.input)} : {}), ...(redirectInput ? {redirectInput:structuredClone(redirectInput)} : {})};
@@ -352,12 +412,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (entry.value.fragment || !parseObservedUrl(recipe.route,entry.value.href)) throw new PrimitiveError('guard-failed');
         const sourceRoute = observedRoute(entry.sourceHref,binding.provider);
         if (!sourceRoute || !equivalentObservedUrls(entry.sourceHref,binding.href,sourceRoute)) throw new PrimitiveError('document-changed');
-        if (p.recipe === 'marriott.requested-results') {
-            const original = parseObservedUrl('marriott.search',entry.sourceHref);
-            if (!original || !entry.stay || transformMarriottStay(original,entry.stay)?.href !== entry.value.href) throw new PrimitiveError('guard-failed');
-        } else if (p.recipe === 'ihg.redirect-results') {
-            if (!entry.redirectInput || !ihgRedirectMatches(entry.value,entry.redirectInput)) throw new PrimitiveError('guard-failed');
-        } else if (!entry.node) throw new PrimitiveError('guard-failed');
+        const {authority: linkAuthority} = workerLookups.navigationGuard(p.recipe, entry);
         if (op.actions.size >= bounds.handlesPerOperation) throw new PrimitiveError('buffer-exhausted');
         const bytes = 2 * jsonBytes(command.params) + 512;
         context.retainPrivateBytes(op.privateBytes + bytes); op.privateBytes += bytes;
@@ -370,7 +425,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // synchronously in the original Chrome Document.
                 const request: DocumentRequest = {operation:'url.navigate',owner:ownerKey(context.owner),document:binding.handle,href:binding.href,origin:origins[binding.provider],deadline:context.deadline,
                     params:{href:entry.value.href,actionId:p.actionId,...(entry.node ? {node:entry.node} : {})},
-                    ...(entry.node ? {authority:'marriott.rate-link' as const,rule:authorities['marriott.rate-link']} : {}),
+                    ...(entry.node ? {authority:linkAuthority!,rule:authorities[linkAuthority!]} : {}),
                     maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};
                 const response = await this.api.scripting.executeScript({target:{tabId,documentIds:[binding.chromeDocument]},injectImmediately:true,world:'ISOLATED',func:this.injections.document[binding.provider],args:[request]});
                 if (response.length !== 1 || response[0]?.documentId !== binding.chromeDocument || !response[0].result?.ok) throw new PrimitiveError('effect-unknown');
@@ -394,15 +449,15 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const query = rule.graph ? p.query ?? readDocuments[rule.graph as GraphOperation] : undefined;
             const graph = rule.graph ? validateReadDocument(query!, readDocumentPolicies(rule.graph as GraphOperation))! : undefined;
             const {input: _schema, projection: _projection, ...serializableRule} = rule;
-            request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, originalOperationName: hiltonOriginalOperationNames[p.endpoint as keyof typeof hiltonOriginalOperationNames], maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
-            if((hiltonPricingCache.sinks as readonly string[]).includes(p.endpoint)){
-                if(p.input.displayCurrency!==undefined&&p.input.displayInCurrencyCode!==undefined&&p.input.displayCurrency!==p.input.displayInCurrencyCode)throw new PrimitiveError('unauthorized-endpoint');
-                const scope=JSON.stringify([p.input.ctyhocn,p.input.arrivalDate,p.input.departureDate,p.input.displayCurrency??p.input.displayInCurrencyCode??null]);
+            request.fetch = {rule: serializableRule, input: p.input, query, operationName: graph?.operation, originalOperationName: workerLookups.originalOperationName(p.endpoint), maxBytes: limits.maxBodyBytes!, bindings: this.privateBindings(p, binding, op)};
+            const pricingCache=workerLookups.pricingCache(p.endpoint);
+            if(pricingCache){
+                const scope=workerLookups.pricingScope(pricingCache,p.input);
                 pricingSlot=op.pricingCaches.get(binding.handle.id);
-                if(pricingSlot&&(pricingSlot.pending||pricingSlot.href!==binding.href||pricingSlot.scope!==scope||pricingSlot.expiresAt<=Date.now()||pricingSlot.uses>=hiltonPricingCache.maxDispatches))throw new PrimitiveError('unauthorized-endpoint');
+                if(pricingSlot&&(pricingSlot.pending||pricingSlot.href!==binding.href||pricingSlot.scope!==scope||pricingSlot.expiresAt<=Date.now()||pricingSlot.uses>=pricingCache.maxDispatches))throw new PrimitiveError('unauthorized-endpoint');
                 if(!pricingSlot){
                     const bytes=jsonBytes([binding.href,scope])+512;context.retainPrivateBytes(op.privateBytes+bytes);op.privateBytes+=bytes;
-                    pricingSlot={href:binding.href,scope,expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+hiltonPricingCache.maxLifetimeMs),uses:0,pending:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
+                    pricingSlot={href:binding.href,scope,expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+pricingCache.maxLifetimeMs),uses:0,pending:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
                 }
                 request.fetch.pricingCache=pricingSlot.selection;request.deadline=Math.min(request.deadline,pricingSlot.expiresAt);
                 // Reserve before dispatch. A lost initialization reply cannot
@@ -412,7 +467,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if(p.continuation)request.fetch.continuation=p.continuation;
             if(p.configurationSource){
                 const capture=op.captures.get(p.configurationSource.id);
-                if(!capture||capture.document!==binding.handle.id||capture.source!=='ihg.destinations'||!capture.raw.configuration||capture.configurationConsumed||!capture.observation.complete||capture.raw.configurationExpiresAt!<=Date.now()||!capture.observation.facts.some(f=>f.id==='http.status'&&typeof f.value==='number'&&f.value>=200&&f.value<300))throw new PrimitiveError('unauthorized-endpoint');
+                if(!capture||capture.document!==binding.handle.id||!workerLookups.continuationSource(capture.source,p.endpoint)||!capture.raw.configuration||capture.configurationConsumed||!capture.observation.complete||capture.raw.configurationExpiresAt!<=Date.now()||!capture.observation.facts.some(f=>f.id==='http.status'&&typeof f.value==='number'&&f.value>=200&&f.value<300))throw new PrimitiveError('unauthorized-endpoint');
                 // Consume before dispatch, including lost/error replies. A caller
                 // cannot turn a valid old snapshot into reusable config authority.
                 capture.configurationConsumed=true;
@@ -446,7 +501,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 const handle = opaqueHandle('private-result');
                 const projected = await projectCapture(capture, policy, p.salt, handle);
                 checkDeadline(context.deadline, context.signal);
-                const redirectInput = policy.source === 'ihg.redirect' ? structuredClone(p.input) as Record<string, unknown> : undefined;
+                const redirectInput = workerLookups.retainsInput(policy.source) ? structuredClone(p.input) as Record<string, unknown> : undefined;
                 const bytes = rawBytes + jsonBytes(projected.observation) + (redirectInput ? jsonBytes(redirectInput) : 0);
                 // Our retained copy, N1's capture policy/replay copy and pending frame
                 // share the same operation limit; N1 accounts for its own copies.

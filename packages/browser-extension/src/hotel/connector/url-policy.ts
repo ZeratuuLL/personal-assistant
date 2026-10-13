@@ -5,8 +5,8 @@
  * are registered per provider in registry/<provider>.ts; IDs are disjoint and
  * every route a recipe names belongs to the recipe's provider. */
 import {origins, providers} from './policy-schema.js';
-import {routeAllowed, routeClasses, type RouteClass} from './security-registry.js';
-import {assemble, type ObservedUrlOf, type UrlComparisonRule, type UrlStay} from './registry/shared.js';
+import {authorities, endpoints, routeAllowed, routeClasses, type RouteClass} from './security-registry.js';
+import {assemble, type ObservedUrlOf, type RetainedInputGuard, type UrlComparisonRule, type UrlObserveSourceRule, type UrlStay, type UrlTransformHook} from './registry/shared.js';
 import {hilton} from './registry/hilton.js';
 import {ihg, redirectMatches} from './registry/ihg.js';
 import {marriott, transformStay} from './registry/marriott.js';
@@ -87,6 +87,30 @@ export function transformMarriottStay(source: ObservedUrl, q: UrlStay): Observed
 export const urlNavigationRecipes = assemble('urlNavigationRecipes', tables('navigationRecipes'));
 /** url.observe sources other than the current document, with their result route. */
 export const urlObserveSources = assemble('urlObserveSources', tables('observeSources'));
+/** Registered url.transform recipe implementations, by recipe ID. */
+const transforms: Readonly<Record<string, UrlTransformHook>> = assemble('urlTransforms', tables('transforms'));
+/** Retained-input guards for 'redirect-input' navigation, by observe source ID. */
+const retainedInputGuards: Readonly<Record<string, RetainedInputGuard>> = assemble('urlRetainedInputGuards', tables('retainedInputGuards'));
+const observeSource = (id: string): UrlObserveSourceRule | undefined => Object.hasOwn(urlObserveSources, id) ? (urlObserveSources as Readonly<Record<string, UrlObserveSourceRule>>)[id] : undefined;
+for (const id of [...Object.keys(urlTransformRecipes), ...Object.keys(transforms)]) if (!Object.hasOwn(urlTransformRecipes, id) || !Object.hasOwn(transforms, id)) throw new Error(`urlTransforms: recipe ${id} needs exactly one registered transform`);
+for (const [id, rule] of Object.entries(urlObserveSources as Readonly<Record<string, UrlObserveSourceRule>>)) {
+    const owner = rule.kind === 'captured-result' ? (endpoints as Readonly<Record<string, {provider: string}>>)[rule.endpoint] : (authorities as Readonly<Record<string, {provider: string}>>)[rule.authority];
+    if (!owner || owner.provider !== rule.provider) throw new Error(`urlObserveSources: ${id} names no registration of its provider`);
+}
+for (const id of Object.keys(retainedInputGuards)) { const rule = observeSource(id); if (rule?.kind !== 'captured-result' || !rule.retainInputOn2xx) throw new Error(`urlRetainedInputGuards: ${id} retains no input`); }
+for (const [id, rule] of Object.entries(urlNavigationRecipes as Readonly<Record<string, {source?: string; guard?: string}>>)) {
+    const source = rule.source ?? '';
+    if (rule.guard === 'stay-transform' ? !Object.hasOwn(transforms, source) : rule.guard === 'redirect-input' ? !Object.hasOwn(retainedInputGuards, source) : observeSource(source)?.kind !== 'node-link') throw new Error(`urlNavigationRecipes: ${id} has no registered ${rule.guard ?? 'node'} guard`);
+}
+/** Runs the registered transform of a url.transform recipe; an unregistered
+ * recipe (including Object.prototype names) yields no URL. */
+export function transformObservedUrl(recipe: string, source: ObservedUrl, q: UrlStay): ObservedUrl | null {
+    return Object.hasOwn(transforms, recipe) ? transforms[recipe]!(source, q, parseObservedUrl) : null;
+}
+/** The registered retained-input guard of a 'redirect-input' source. */
+export function retainedInputMatches(source: string, url: ObservedUrl, input: Record<string, unknown>): boolean {
+    return Object.hasOwn(retainedInputGuards, source) && retainedInputGuards[source]!(url, input);
+}
 
 /** Reviewed redirect proof: preserve the request's destination, stay and
  * occupancy before allowing this one registered result to navigate. */

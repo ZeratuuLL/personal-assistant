@@ -5,7 +5,7 @@
  */
 import * as s from '../schema.js';
 import {origins, type EndpointClass, type PrivatePair} from '../policy-schema.js';
-import {authority, date, endpoint as sharedEndpoint, graphProjection as sharedGraphProjection, pair, prefix, projection, type ObservedUrlOf, type ProviderModule} from './shared.js';
+import {authority, date, endpoint as sharedEndpoint, graphProjection as sharedGraphProjection, pair, prefix, projection, type ObservedUrlOf, type ProjectionHelpers, type ProviderModule} from './shared.js';
 
 const provider = 'ihg' as const;
 const routes = {
@@ -97,6 +97,52 @@ export function redirectMatches(url: ObservedUrlOf, input: Record<string, unknow
     return [['qCiD','checkInDate'],['qCoD','checkOutDate']].every(([key, source]) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(get(key!) ?? '') && Number(get(key!)) === Number(input[source!]));
 }
 
+/** Worker guard for the ihg.search-context private pair. Reviewed search-page.ts:379–402
+ * (de7e97e): it accepts a bounded JSON object, never an arbitrary scalar or
+ * credential-bearing context; no contents cross the wire. */
+function searchContext(value: unknown): boolean {
+    const text = JSON.stringify(value);
+    return !(!value || typeof value !== 'object' || Array.isArray(value) || text.length > 16384 || /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(text));
+}
+/** The ihg.offers totalRate guard (projection predicate above), evaluated on the
+ * one private captured response before a totalRate leaf is projected. */
+function amountsPublic(value: unknown, path: readonly (string | number)[], {own, atPath, maxNodes, incomplete}: ProjectionHelpers): boolean {
+    if (path[0] !== 'hotels' || path[2] !== 'rateDetails' || path[3] !== 'offers' || path[5] !== 'totalRate') return true;
+    const hotel = atPath(value, path.slice(0, 2)), offer = atPath(value, path.slice(0, 5));
+    const plans = own(hotel, 'ratePlanDefinitions');
+    if (!Array.isArray(plans) || plans.length > maxNodes) return false;
+    const code = own(offer, 'ratePlanCode'), matches = plans.filter(p => own(p, 'code') === code);
+    // ihg-public-contract-page:371 (8ba609c): repeated whole-identical JSON
+    // definitions are legitimate. Never choose the first conflicting definition.
+    let comparisons = 0;
+    const equalJson = (a: unknown, b: unknown, depth = 0): boolean => {
+        if (++comparisons > maxNodes || depth > 32) incomplete();
+        if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+        if (Array.isArray(a) !== Array.isArray(b)) return false;
+        const ak = Object.keys(a), bk = Object.keys(b);
+        if (ak.length > maxNodes || bk.length > maxNodes) incomplete();
+        return ak.length === bk.length && ak.every(k => {
+            const x = Object.getOwnPropertyDescriptor(a,k), y = Object.getOwnPropertyDescriptor(b,k);
+            return !!x && !!y && Object.hasOwn(x,'value') && Object.hasOwn(y,'value') && equalJson(x.value,y.value,depth+1);
+        });
+    };
+    return typeof code === 'string' && matches.length > 0 && matches.slice(1).every(plan => equalJson(matches[0],plan)) && own(offer, 'availableStatus') === 'AVAILABLE' &&
+        own(matches[0], 'isRewardNight') !== true && own(matches[0], 'areAmountsConfidential') !== true && own(offer, 'rewardNights') === undefined;
+}
+// Exact clean() call sites in IHG search-page.ts at de7e97e: catalog 462–486;
+// offers 1033–1040,1088–1098,1154–1166,1241–1245,1287–1308. Correlation
+// codes/dates/currency and plan name/longRateName/providerDescription retain
+// their representation: source line 1004 consumes all three raw before clean().
+const canonicalTextPaths: Readonly<Record<string, readonly string[]>> = {
+    'ihg.catalog': ['profile.name','brandInfo.SPBrandName','brandInfo.brandName','address.street1','address.street2','address.street3','address.city','address.state.code','address.zip','address.country.name'].map(p=>'data.getHotels.hotelInfo.*.'+p),
+    'ihg.offers': [
+        'productDefinitions.*.inventoryTypeName','productDefinitions.*.description',
+        'rateDetails.offers.*.policies.cancellationNoShow.description','rateDetails.offers.*.policies.cancellationNoShow.deadline.dateTime',
+        'rateDetails.offers.*.rewardNights.pointsCash.nonRefundable','rateDetails.offers.*.rewardNights.pointsCash.options.*.consent',
+        ...['name','formattedDescription','chargeFrequency','chargeUnit','computationType','values.*.value'].map(p=>'rateDetails.feeTaxDefinitions.*.'+p),
+    ].map(p=>'hotels.*.'+p),
+};
+
 export const ihg = {
     provider, fetchOrigins: [origins.ihg, ihgOrigin], routes, authorities, predicates, echoControls: {}, identityPaths, probeFacts, sdkOperations,
     readDocuments, readDocumentAlternates: {}, endpoints, configurationContinuations, privatePairs, credentialRecipe, fidelityLimits,
@@ -109,7 +155,15 @@ export const ihg = {
         // A presentation key the site adds after navigation is not a difference.
         comparisonRules: {'ihg.search-presentation': {ignore: [], addedAfter: {setPMCookies: 'true'}}},
         transformRecipes: {},
-        navigationRecipes: {'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'ihg.search'}},
-        observeSources: {'ihg.redirect': {provider: 'ihg', route: 'ihg.search'}},
+        navigationRecipes: {'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'ihg.search', guard: 'redirect-input'}},
+        // The redirect URL is a private capture path, read only here (C0b F6).
+        observeSources: {'ihg.redirect': {provider: 'ihg', route: 'ihg.search', kind: 'captured-result', endpoint: 'ihg.redirect', path: ['redirectURL'], retainInputOn2xx: true}},
+        transforms: {}, retainedInputGuards: {'ihg.redirect': redirectMatches},
+    },
+    worker: {
+        // The public root admits only its registered sources and the redirect navigation.
+        publicRoot: {route: 'ihg.public-root', navigationRecipes: ['ihg.redirect-results']},
+        privatePairValues: {'ihg.search-context': {guard: searchContext}}, originalOperationNames: {}, pricingCaches: {},
+        canonicalTextPaths, projectionGuards: {'ihg.offers': amountsPublic}, projectionFacts: {},
     },
 } as const satisfies ProviderModule;

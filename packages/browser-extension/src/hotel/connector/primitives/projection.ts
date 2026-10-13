@@ -1,6 +1,8 @@
 import {bounds, type CapturedObservationPolicy, type Handle, type Results} from '../contract.js';
 import {type DataPath, type Projection, publicPathAllowed, structuralPathAllowed} from '../policy-schema.js';
-import {identityPaths, publicValueAllowed, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {canonicalTextPaths, identityPaths, projectionFacts, projectionGuards, publicValueAllowed, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {urlObserveSources} from '../url-policy.js';
+import type {ProjectionHelpers, UrlObserveSourceRule} from '../registry/shared.js';
 import {type ReadDocument} from '../graphql-policy.js';
 import {atPath, own, publicValue, PrimitiveError} from './common.js';
 import {jsonBytes} from '../schema.js';
@@ -81,43 +83,11 @@ function registeredLeaves(value: unknown, paths: readonly string[], graph: ReadD
     }
     return {leaves, structure, exhausted};
 }
-function amountsPublic(value: unknown, path: DataPath): boolean {
-    if (path[0] !== 'hotels' || path[2] !== 'rateDetails' || path[3] !== 'offers' || path[5] !== 'totalRate') return true;
-    const hotel = atPath(value, path.slice(0, 2)), offer = atPath(value, path.slice(0, 5));
-    const plans = own(hotel, 'ratePlanDefinitions');
-    if (!Array.isArray(plans) || plans.length > bounds.domMaxNodes) return false;
-    const code = own(offer, 'ratePlanCode'), matches = plans.filter(p => own(p, 'code') === code);
-    // ihg-public-contract-page:371 (8ba609c): repeated whole-identical JSON
-    // definitions are legitimate. Never choose the first conflicting definition.
-    let comparisons = 0;
-    const equalJson = (a: unknown, b: unknown, depth = 0): boolean => {
-        if (++comparisons > bounds.domMaxNodes || depth > 32) throw new PrimitiveError('incomplete');
-        if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
-        if (Array.isArray(a) !== Array.isArray(b)) return false;
-        const ak = Object.keys(a), bk = Object.keys(b);
-        if (ak.length > bounds.domMaxNodes || bk.length > bounds.domMaxNodes) throw new PrimitiveError('incomplete');
-        return ak.length === bk.length && ak.every(k => {
-            const x = Object.getOwnPropertyDescriptor(a,k), y = Object.getOwnPropertyDescriptor(b,k);
-            return !!x && !!y && Object.hasOwn(x,'value') && Object.hasOwn(y,'value') && equalJson(x.value,y.value,depth+1);
-        });
-    };
-    return typeof code === 'string' && matches.length > 0 && matches.slice(1).every(plan => equalJson(matches[0],plan)) && own(offer, 'availableStatus') === 'AVAILABLE' &&
-        own(matches[0], 'isRewardNight') !== true && own(matches[0], 'areAmountsConfidential') !== true && own(offer, 'rewardNights') === undefined;
-}
-
-// Exact clean() call sites in IHG search-page.ts at de7e97e: catalog 462–486;
-// offers 1033–1040,1088–1098,1154–1166,1241–1245,1287–1308. Correlation
-// codes/dates/currency and plan name/longRateName/providerDescription retain
-// their representation: source line 1004 consumes all three raw before clean().
-const ihgCleanPaths: Readonly<Record<string, readonly string[]>> = {
-    'ihg.catalog': ['profile.name','brandInfo.SPBrandName','brandInfo.brandName','address.street1','address.street2','address.street3','address.city','address.state.code','address.zip','address.country.name'].map(p=>'data.getHotels.hotelInfo.*.'+p),
-    'ihg.offers': [
-        'productDefinitions.*.inventoryTypeName','productDefinitions.*.description',
-        'rateDetails.offers.*.policies.cancellationNoShow.description','rateDetails.offers.*.policies.cancellationNoShow.deadline.dateTime',
-        'rateDetails.offers.*.rewardNights.pointsCash.nonRefundable','rateDetails.offers.*.rewardNights.pointsCash.options.*.consent',
-        ...['name','formattedDescription','chargeFrequency','chargeUnit','computationType','values.*.value'].map(p=>'rateDetails.feeTaxDefinitions.*.'+p),
-    ].map(p=>'hotels.*.'+p),
-};
+/** Core helpers for provider projection hooks. */
+const helpers: ProjectionHelpers = {own, atPath, maxNodes: bounds.domMaxNodes, incomplete: () => { throw new PrimitiveError('incomplete'); }};
+const lookup = <T>(table: Readonly<Record<string, T>>, source: string): T | undefined => Object.hasOwn(table, source) ? table[source] : undefined;
+/** Capture paths read only through url.observe, by capture source: never a public cell. */
+const observedOnly = (source: string): string[] => Object.values(urlObserveSources as Readonly<Record<string, UrlObserveSourceRule>>).flatMap(rule => rule.kind === 'captured-result' && rule.endpoint === source ? [rule.path.join('.')] : []);
 
 export async function projectCapture(capture: CapturedRead, policy: ProjectionPolicy, salt: string, result: Handle & {kind: 'private-result'}): Promise<{observation: Observation; policy: CapturedObservationPolicy}> {
     // Capture functions produce a detached, bounded own-data snapshot before this
@@ -143,11 +113,8 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
     for (const leaf of observed.leaves) if (!publicPathAllowed(policy.projection, leaf.path) && (typeof leaf.value === 'string' || typeof leaf.value === 'number')) privateValues.push(String(leaf.value));
     const observation: {-readonly [K in keyof Observation]: Observation[K]} = {result, salt, capturedAt: capture.capturedAt, structure: observed.structure.filter(v => structuralPathAllowed(policy.projection, v.path)),
         public: [], identities: [], facts: capture.facts.filter(f => policy.facts.includes(f.id)), complete: capture.complete && !observed.exhausted, limit: observed.exhausted ? 'nodes' : capture.limit};
-    if (policy.source === 'hilton.guest') {
-        const values = identityValues.get('hilton.guest') ?? [];
-        const response = values.slice(0, Math.max(0, values.length - 2)), before = atPath(capture.before, ['webGuestMetadata', 'guestId']);
-        observation.facts.push({id: 'guest.request-response-equal', value: before === undefined || !response.length ? 'absent' : response.every(value => String(value) === String(before)) ? 'equal' : 'different'});
-    }
+    const factHook = lookup(projectionFacts, policy.source);
+    if (factHook) observation.facts.push(...factHook({identities: identityValues, before: capture.before}, helpers) as Observation['facts']);
     for (const [id, values] of identityValues) {
         const proof = await capturedIdentityProof(salt, values, identityPaths[id as keyof typeof identityPaths].validation);
         observation.identities.push({id: id as keyof typeof identityPaths, ...proof});
@@ -157,13 +124,14 @@ export async function projectCapture(capture: CapturedRead, policy: ProjectionPo
     for (const leaf of observed.leaves) {
         if (!publicPathAllowed(policy.projection, leaf.path) || leaf.value === undefined) continue;
         if (policy.publicPaths && !policy.publicPaths.some(path => JSON.stringify(path) === JSON.stringify(leaf.path))) continue;
-        if (policy.source === 'ihg.redirect' && leaf.path.join('.') === 'redirectURL') continue; // Read through url.observe only.
-        if (policy.source === 'ihg.offers' && !amountsPublic(capture.value, leaf.path)) continue;
+        if (observedOnly(policy.source).includes(leaf.path.join('.'))) continue; // Read through url.observe only.
+        const guard = lookup(projectionGuards, policy.source);
+        if (guard && !guard(capture.value, leaf.path, helpers)) continue;
         const rawValue=leaf.value;
         if (typeof rawValue === 'string' && privateValues.some(value=>value.length>0&&rawValue.includes(value))) { observation.complete=false; observation.limit??='bytes'; continue; }
-        // Ruling 1: canonicalize registered IHG public text only, before privacy
-        // validation. Raw and normalized lengths are independently bounded.
-        if (ihgCleanPaths[policy.source]?.includes(leaf.path.map(p=>typeof p==='number'?'*':p).join('.')) && typeof leaf.value === 'string') {
+        // Ruling 1: canonicalize registered provider public text only, before
+        // privacy validation. Raw and normalized lengths are independently bounded.
+        if (lookup(canonicalTextPaths, policy.source)?.includes(leaf.path.map(p=>typeof p==='number'?'*':p).join('.')) && typeof leaf.value === 'string') {
             if (leaf.value.length > policy.projection.maxTextLength) { observation.complete = false; observation.limit ??= 'bytes'; continue; }
             leaf.value = leaf.value.normalize('NFKC').replace(/\s+/g, ' ').trim();
         }
