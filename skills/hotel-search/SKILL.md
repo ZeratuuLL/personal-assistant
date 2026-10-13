@@ -152,10 +152,11 @@ in chat or pass them as shell arguments.
 
 - `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
   connector: the user deliberately runs
-  `npm run hotel-connector -- install|upgrade --root ROOT --profile NAME --build SHA256 --worker WORKER --worker-sha256 SHA256`
-  (`WORKER` is the signed credential worker). It never opens Chrome; follow its
+  `npm run hotel-connector -- install|upgrade --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>`
+  (the signed credential worker). It never opens Chrome; follow its
   printed Chrome steps. There is one installation per device; install a dev version
-  with `upgrade`. `restore-backup --from DIR` reinstalls a saved extension backup.
+  with `upgrade`. `restore-backup --from DIR` reinstalls a saved extension backup; it asks you to
+  reload the extension and checks the connection before reporting success.
   `npm run hotel -- browser setup --source hilton --profile NAME` is a read-only
   installation diagnostic that also records the Hilton settings; it installs and
   updates nothing, and tool runs never pair.
