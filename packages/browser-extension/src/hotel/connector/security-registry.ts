@@ -99,7 +99,15 @@ for (const provider of providers) {
     }
     for (const id of Object.keys(w.privatePairValues)) workerReference('privatePairValues', provider, id, Object.hasOwn(m.privatePairs, id) && m.privatePairs[id]!.source.kind === 'captured-result');
     for (const id of Object.keys(w.originalOperationNames)) workerReference('originalOperationNames', provider, id, Object.hasOwn(m.endpoints, id));
-    for (const [id, rule] of Object.entries(w.pricingCaches)) workerReference('pricingCaches', provider, id, Object.hasOwn(m.endpoints, id) && rule.sinks.includes(id));
+    for (const [id, rule] of Object.entries(w.pricingCaches)) {
+        workerReference('pricingCaches', provider, id, Object.hasOwn(m.endpoints, id) && rule.sinks.includes(id));
+        // Every sink is an own registered endpoint carrying this same rule.
+        for (const sink of rule.sinks) workerReference('pricingCaches', provider, sink, Object.hasOwn(m.endpoints, sink) && Object.hasOwn(w.pricingCaches, sink) && w.pricingCaches[sink] === rule);
+        // Alternate groups name only scope keys, at least two each, and no key twice.
+        const grouped = rule.alternates.flat();
+        for (const key of grouped) workerReference('pricingCaches', provider, key, rule.scope.includes(key) && grouped.indexOf(key) === grouped.lastIndexOf(key));
+        for (const group of rule.alternates) workerReference('pricingCaches', provider, group.join('|'), group.length >= 2);
+    }
     for (const table of ['canonicalTextPaths', 'projectionGuards', 'projectionFacts'] as const) for (const id of Object.keys(w[table])) workerReference(table, provider, id, Object.hasOwn(sources, id));
 }
 /** Public-root routes: there only publicRootSources and the listed navigation recipes run. */

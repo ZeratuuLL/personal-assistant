@@ -90,8 +90,10 @@ export const workerLookups = {
     },
     /** The registered url.navigate guard of `recipe`; the node authority a node-link URL navigates under. */
     navigationGuard(recipe: keyof typeof urlNavigationRecipes, entry: Pick<PrivateUrl, 'source' | 'sourceHref' | 'value' | 'node' | 'stay' | 'redirectInput'>): {authority?: AuthorityId} {
+        if (!Object.hasOwn(urlNavigationRecipes, recipe)) throw new PrimitiveError('unauthorized-action');
         const rule = urlNavigationRecipes[recipe] as {source?: string; guard?: string}, source = rule.source as string;
         if (rule.guard === 'stay-transform') {
+            if (!Object.hasOwn(urlTransformRecipes, source)) throw new PrimitiveError('guard-failed');
             const original = parseObservedUrl(urlTransformRecipes[source as keyof typeof urlTransformRecipes].route, entry.sourceHref);
             if (!original || !entry.stay || transformObservedUrl(source, original, entry.stay)?.href !== entry.value.href) throw new PrimitiveError('guard-failed');
         } else if (rule.guard === 'redirect-input') {

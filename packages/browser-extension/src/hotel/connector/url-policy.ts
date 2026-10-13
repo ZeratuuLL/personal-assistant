@@ -102,9 +102,10 @@ for (const [id, rule] of Object.entries(urlNavigationRecipes as Readonly<Record<
     const source = rule.source ?? '';
     if (rule.guard === 'stay-transform' ? !Object.hasOwn(transforms, source) : rule.guard === 'redirect-input' ? !Object.hasOwn(retainedInputGuards, source) : observeSource(source)?.kind !== 'node-link') throw new Error(`urlNavigationRecipes: ${id} has no registered ${rule.guard ?? 'node'} guard`);
 }
-/** Runs the registered transform of a url.transform recipe. */
+/** Runs the registered transform of a url.transform recipe; an unregistered
+ * recipe (including Object.prototype names) yields no URL. */
 export function transformObservedUrl(recipe: string, source: ObservedUrl, q: UrlStay): ObservedUrl | null {
-    return transforms[recipe]!(source, q, parseObservedUrl);
+    return Object.hasOwn(transforms, recipe) ? transforms[recipe]!(source, q, parseObservedUrl) : null;
 }
 /** The registered retained-input guard of a 'redirect-input' source. */
 export function retainedInputMatches(source: string, url: ObservedUrl, input: Record<string, unknown>): boolean {
