@@ -97,6 +97,25 @@ export class HotelTabLifecycle {
             if (value !== undefined && (!record(value) || Object.keys(value).length !== 0)) throw new TabLifecycleError('retained-resource-unresolved');
         } catch { throw new TabLifecycleError('retained-resource-unresolved'); }
     }
+    /** P-I-1: at IHG creation, an anchor quarantined by an epoch change (browser
+     * restart) is released only when Chrome proves its recorded tab absent. Its intent
+     * is then closed, so it no longer blocks creation. A present tab (including a
+     * reused ID), an anchor without a recorded tab ID, or an anchor quarantined within
+     * the current epoch stays quarantined and untouched. Adoption never releases. */
+    private async releaseAbsentAnchor(state: TabLedgerState, deadline: LifecycleDeadline, save: () => Promise<void>): Promise<boolean> {
+        const anchor = state.anchor;
+        if (!anchor || anchor.state !== 'quarantined' || anchor.epoch === state.epoch) return false;
+        const item = state.operations.find(o => sameTabOwner(o.owner, anchor.owner))?.intents.find(i => i.intentId === anchor.intentId);
+        if (!item || item.tabId === null) return false;
+        if (!this.removed.has(item.tabId)) {
+            try { await deadline.call(() => this.api.tabs.get(item.tabId!)); return false; }
+            catch (error) { if (!absentTab(error, item.tabId)) return false; }
+        }
+        item.closed = true; item.closing = false;
+        state.anchor = null;
+        await save();
+        return true;
+    }
     private safeTab(tab: HotelTab, item: DurableTabIntent): boolean {
         const allowed = (href: string | undefined) => {
             if (href === this.staging(item)) return true;
@@ -150,6 +169,7 @@ export class HotelTabLifecycle {
             const prior = op.intents.find(i => i.intentId === params.intentId);
             // Intent IDs are single use, even after confirmed close. Never recreate on reconnect.
             if (prior) throw new TabLifecycleError('effect-unknown');
+            if (op.provider === 'ihg') await this.releaseAbsentAnchor(state, deadline, save);
             if (op.provider === 'ihg' && state.anchor && (!sameTabOwner(state.anchor.owner, owner) || state.anchor.state === 'quarantined' || state.anchor.state === 'close-unconfirmed')) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg' && state.operations.some(o => o.provider === 'ihg' && !sameTabOwner(o.owner, owner) && o.ended && o.intents.some(i => !i.closed))) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg') await this.legacyAnchorAbsent(deadline);
