@@ -40,11 +40,11 @@ async function drive(version: Version, provider: Provider, html: string, href = 
     const document = await primitive.documentForTab(f.tab, f.context);
     let clicks = 0; f.win.document.addEventListener('click', () => clicks++, true);
     const execute = (method: string, params: Record<string, unknown>) => primitive.execute(f.command(method as any, {document, ...params} as any), f.context) as Promise<any>;
-    const settle = (promise: Promise<any>) => promise.then(result => ({ok: true, result}), (error: any) => ({ok: false, code: error.code}));
+    const settle = (promise: Promise<any>): Promise<any> => promise.then(result => ({ok: true, result}), (error: any) => ({ok: false, code: error.code}));
     return {f, execute, settle, get clicks() { return clicks; }, close: () => f.close()};
 }
 const signIn = '<header><a class="login-signin" href="/hotels/us/en/login">Sign In</a></header>';
-const extractSignIn = {authority: 'ihg.sign-in-entry', selectors: ['a'], fields: ['node']};
+const extractSignIn = {authority: 'ihg.sign-in-entry', selectors: ['a'], fields: ['node']} as any;
 
 test('the reference oracle is the pinned C1b-1 text; the dispatched document entry is the generated dispatcher', () => {
     assert.equal(sha256(referenceDocumentText), referenceDocumentDigest);

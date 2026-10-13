@@ -178,7 +178,7 @@ test('core files gain no provider-specific literals', () => {
     // recorded as the provider row's <kind>Module; generated/ is build output.
     for (const kind of fs.readdirSync(path.join(connector, 'primitives'), {withFileTypes: true}).filter(d => d.isDirectory() && d.name !== 'generated').map(d => d.name))
         for (const file of fs.readdirSync(path.join(connector, 'primitives', kind)))
-            assert.ok(providers.some(p => (table.providers[p] as Record<string, string>)[`${kind}Module`] === `src/hotel/connector/primitives/${kind}/${file}`), `unlisted provider primitive ${kind}/${file}`);
+            assert.ok(providers.some(p => (table.providers[p] as unknown as Record<string, string>)[`${kind}Module`] === `src/hotel/connector/primitives/${kind}/${file}`), `unlisted provider primitive ${kind}/${file}`);
 });
 
 /** Map §4.3 provider selectors/paths that must live only in provider primitive modules. */
