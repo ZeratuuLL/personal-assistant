@@ -4,6 +4,7 @@ import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
 import { validateCommonResult } from './result.js';
 import { budgetUnverifiedLine, renderOffers } from './offers.js';
+import { offerEvidenceHooks } from './provider-definitions.js';
 import { occupancyLabel, validateCriteria, validateQuery } from './request.js';
 import type { HotelOption, HotelQuery, HotelResult, ScanCoverage, SearchCriteria } from './types.js';
 import { distanceScanSummary,scanBudgetUnverified } from './distance-scan.js';
@@ -11,6 +12,7 @@ export { validateQuery } from './request.js';
 export type { HotelOption, HotelQuery, HotelResult } from './types.js';
 export function validateHotelResult(value: unknown, query: HotelQuery): asserts value is HotelResult {
     validateCommonResult(value, query);
+    for (const hotel of value.hotels) for (const offer of hotel.offers) if (!offerEvidenceHooks[query.source].valid(offer)) throw new HotelError('SITE_CHANGED', 'normalized-offer');
     hotelProvider(query.source).validateEvidence(value, query);
 }
 export function hotelQuoteCapture(hotel:HotelOption,cached:boolean):string {
@@ -53,7 +55,7 @@ export function renderHotels(result: HotelResult, filters: {
     lines.push('Payments: ' + Object.entries(result.paymentCoverage).map(([kind, coverage]) => `${kind} ${coverage.status}${coverage.detail ? ' (' + coverage.detail + ')' : ''}`).join('; '));
     for (const hotel of rows) {
         lines.push(`\n${hotelName(hotel)} (${hotel.code}) | ${hotelQuoteCapture(hotel,result.cached)}`);
-        lines.push(...renderOffers(hotel.offers, '  ',result.query.source));
+        lines.push(...renderOffers(hotel.offers, '  ',offerEvidenceHooks[result.query.source].present));
         // Per-hotel coverage, including strategy gaps behind an overall available payment.
         const own = Object.entries(hotel.paymentCoverage).filter(([, coverage]) => coverage.status !== 'not-requested' && (coverage.status !== 'available' || coverage.detail));
         if (own.length)

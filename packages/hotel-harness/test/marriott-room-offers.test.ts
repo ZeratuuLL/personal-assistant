@@ -1,3 +1,4 @@
+import { offerEvidenceHooks } from '../src/provider-definitions.js';
 import {validateMarriottOffer} from '../src/providers/marriott/evidence.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -137,13 +138,13 @@ test('a hotel-local cutoff passes the closed contract only when description and 
   timed({refundable:true,description:timedPolicy,deadline:'2026-11-21T17:59-05:00'}),
   timed({refundable:true,description:'Free cancellation before 05:59 PM hotel time on Tue, 24 Nov, 2026',deadline:'2026-11-24T17:59'}),
   timed({refundable:true,description:timedPolicy,deadline:'2026-11-21T17:59'},{rateName:'Prepay Non-Refundable Non-Changeable'})])rejected(bad);
- const text=renderOffer(good,'',true,'marriott');
+ const text=renderOffer(good,'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/^Guest room, 2 Double \| cash \| USD 948\.00 total with taxes\/fees \| refundable \| Stay 3 and Save \| cancel before 2026-11-21 17:59 hotel time/);
  assert.match(text,/Cancellation policy: Free cancellation before 05:59 PM hotel time on Sat, 21 Nov, 2026/);
  assert.match(text,/Cancellation cutoff is in hotel local time as displayed; the UTC offset is not stated\./);assert.doesNotMatch(text,/date only|cancel by/);
 });
 test('room offers render their provenance and use the displayed total for budgets',()=>{
- const text=renderOffer(roomOffer(),'',true,'marriott');
+ const text=renderOffer(roomOffer(),'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/^Guest room, 2 Double \| cash \| USD 948\.00 total with taxes\/fees \| refundable \| Flexible Rate \| cancel by 2026-11-21/);
  assert.match(text,/provider states "Taxes and all fees included"\. No tax or fee breakdown was shown\./);
  assert.match(text,/time of day and time zone are not stated/);assert.match(text,/Member Rate as displayed; rate audience and eligibility unverified/);
@@ -215,11 +216,11 @@ test('reward room offers pass only the exact reward contract: stay points, no ca
  for(const query of [{...pq,source:'ihg' as const},{...pq,occupancy:[{adults:4,childAges:[]}]},{...pq,occupancy:[{adults:2,childAges:[5]}]}])rejected(rewardOffer({},query),query);
 });
 test('reward room offers render stay points, unverified additional cash, the room match and the actual cancellation',()=>{
- const text=renderOffer(rewardOffer(),'',true,'marriott');
+ const text=renderOffer(rewardOffer(),'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/^Guest room, 2 Double \| points \| 151,000 Marriott Bonvoy points for the stay \(as displayed "Points \/ Stay"\); additional cash taxes\/fees unverified \| refundable \| Redemption \| cancel by 2026-11-21/);
  assert.match(text,/none are taken from the cash rates/);assert.match(text,/Same room type as the cash room rates\./);assert.match(text,/date only as displayed/);
  assert.doesNotMatch(text,/USD|0\.00|taxes and all fees included/i);
- assert.match(renderOffer(rewardOffer({providerEvidence:{...rewardEvidence(rewardOffer()),roomMatch:'other-room'}}),'',true,'marriott'),/A different room type from the cash room rates\./);
+ assert.match(renderOffer(rewardOffer({providerEvidence:{...rewardEvidence(rewardOffer()),roomMatch:'other-room'}}),'',true,offerEvidenceHooks.marriott.present),/A different room type from the cash room rates\./);
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:150000}}}),'over-budget');
  assert.equal(offerEligibility(rewardOffer(),{budgets:{points:{program:'Marriott Bonvoy',max:160000}}}),'eligible');
 });
@@ -268,7 +269,7 @@ test('cash accepts only a title and optional badge when cancellation was not dis
 
 test('only cash room evidence permits exactly empty cancellation and renders its uncertainty',()=>{
  const cash=roomOffer({cancellation:{}});validateOffer(cash,q);
- const text=renderOffer(cash,'',true,'marriott');
+ const text=renderOffer(cash,'',true,offerEvidenceHooks.marriott.present);
  assert.match(text,/cancellation unverified/);assert.match(text,/Cancellation terms were not captured for this rate; refundability and deadline unverified/);
  assert.doesNotMatch(text,/cancel by|Cancellation policy:|date only|Cancellation cutoff/);
  for(const cancellation of [null,[],{refundable:true},{deadline:'2026-11-21'},{description:'Free cancellation before or on Nov 21, 2026'},{unknown:true},{refundable:true,deadline:'2026-11-21'}])rejected(roomOffer({cancellation:cancellation as HotelOffer['cancellation']}));
