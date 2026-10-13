@@ -12,8 +12,11 @@
  * through the 1.0 handshake, then protect and complete.
  *
  * restore-backup reinstalls a saved extension directory in place under the profile lock
- * and the shared install lock. It never touches connection.json, the discovery sidecar,
- * the transition marker, pins or any other identity or connection data. */
+ * and the shared install lock. For a 1.0 backup it republishes the discovery sidecar from
+ * the backup's own transport configuration (its hello, generation and ports), then
+ * verifies the ordinary 1.0 handshake after reload. It never touches connection.json, the
+ * transition marker, pins or any other identity or connection data; a 0.3 backup leaves
+ * the sidecar alone. */
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -35,6 +38,8 @@ import {PairingWorkerError, workerLaunch} from '../../browser-extension/src/hote
 import {ReleaseError} from '../../browser-extension/src/hotel/connector/release/errors.js';
 import {maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExtension} from '../../browser-extension/src/hotel/connector/release/modes.js';
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
+import {signDiscovery, verifySidecar, writeSidecar, type SignedDiscovery} from '../../browser-extension/src/hotel/connector/release/sidecar.js';
+import {parseTransportConfiguration, transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {readConnectorDiscovery} from './connector/client-discovery.js';
 import {HotelConnectorClient} from './connector/client.js';
@@ -55,7 +60,8 @@ Modes:
   install          First installation on this device for the profile.
   upgrade          Replace the installed release; keeps identity and pins.
   restore-backup   Reinstall a saved extension backup; keeps identity and
-                   connection data unchanged.
+                   pins. A 1.0 backup also republishes its own discovery and
+                   verifies the 1.0 handshake after Reload.
 
 install and upgrade options:
   --build <sha256>         Approved build digest of the release (required).
@@ -358,9 +364,10 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     io.out(`${args.mode === 'install' ? 'Installed' : 'Upgraded to'} release ${artifact.release} for profile ${args.profile}.`);
 }
 
-/** Reinstall a saved extension directory in place. Identity, pins, discovery and the
- * transition marker stay untouched; the final modes follow the restored manifest version. */
-async function restoreBackup(args: Arguments, deps: CommandDependencies): Promise<void> {
+/** Reinstall a saved extension directory in place; the final modes follow the restored
+ * manifest version. Identity, pins and the transition marker stay untouched. A 1.0
+ * backup republishes its own discovery and is verified through the 1.0 handshake. */
+async function restoreBackup(args: Arguments, deps: CommandDependencies, signal: AbortSignal): Promise<void> {
     const {io} = deps;
     const sessions = new Sessions(args.root);
     const root = hiltonState.hotelConnectionRoot(sessions.directory('hilton', args.profile));
@@ -381,9 +388,20 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies): Promis
     const version = manifest && typeof manifest.version === 'string' && /^\d{1,9}(?:\.\d{1,9}){0,3}$/.test(manifest.version) ? manifest.version : undefined;
     if (version === undefined) throw new CommandError('backup-invalid');
     const protect = Number(version.split('.')[0]) >= 1;
-    let extensionId = '';
+    // A 1.0 release carries the discovery it was published with in its transport configuration.
+    const restored = protect ? parseTransportConfiguration(backup.get(transportConfigurationFile))?.discovery : undefined;
+    if (protect && !restored) throw new CommandError('backup-invalid', 'The 1.0 backup has no transport configuration.');
+    if (protect && !deps.composition) throw new CommandError('composition-unavailable');
+    let extensionId = '', published: Discovery | undefined;
     await sessions.locked('hilton', args.profile, async () => {
         if (!fs.lstatSync(root, {throwIfNoEntry: false})) throw new ReleaseError('setup-required');
+        // Re-sign the restored release's own discovery under this installation's token before any write.
+        let signed: SignedDiscovery | undefined;
+        if (restored) {
+            try { signed = await signDiscovery(readDeviceConnection(root), {installationId: restored.installationId, connector: restored.connector, ordinaryPorts: restored.ordinaryPorts, generation: restored.generation}); }
+            catch { throw new ReleaseError('state-invalid'); }
+            if (canonical(signed.discovery) !== canonical(restored)) throw new CommandError('backup-invalid', 'The backup\'s transport configuration does not match this installation.');
+        }
         await withInstallLock(root, () => {
             let connection;
             try { connection = readDeviceConnection(root); } catch { throw new ReleaseError('state-invalid'); }
@@ -397,10 +415,19 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies): Promis
             for (const name of fs.readdirSync(extension)) if (!backup.has(name)) fs.unlinkSync(path.join(extension, name));
             // A 1.0 release is re-protected exactly as the installer's protect step does.
             if (protect) protectExtension(extension);
+            if (signed) writeSidecar(root, signed);
         });
+        if (signed) published = await verifySidecar(root, readDeviceConnection(root));
     });
     io.out(`Restored ${backup.size} files (release ${version}, ${protect ? 'protected 0500/0400' : 'writable 0700/0600 for 0.3'}).`);
-    io.out(reloadInstruction(extensionId) + '.');
+    if (!published) { io.out(reloadInstruction(extensionId) + '.'); return; }
+    await io.confirm(reloadInstruction(extensionId) + ', then press Enter.', signal);
+    let observed: ConnectorHello;
+    try { observed = await deps.composition!.verifyHandshake(structuredClone(published), signal, root); }
+    catch { throw new PairingDriverError(signal.aborted ? 'cancelled' : 'handshake-failed'); }
+    if (signal.aborted) throw new PairingDriverError('cancelled');
+    if (!observed || canonical(observed) !== canonical(published.connector)) throw new PairingDriverError('build-mismatch');
+    io.out(`Republished the restored discovery and verified the loaded build ${published.connector.build}.`);
 }
 
 /** Returns the process exit code: 0 success, 1 failure, 2 usage. */
@@ -415,7 +442,7 @@ export async function runConnectorCommand(argv: readonly string[], deps: Command
     deps.signal?.addEventListener('abort', abort, {once: true});
     if (deps.signal?.aborted) controller.abort();
     try {
-        if (args.mode === 'restore-backup') await restoreBackup(args, deps);
+        if (args.mode === 'restore-backup') await restoreBackup(args, deps, controller.signal);
         else await installOrUpgrade(args, deps, controller.signal);
         return 0;
     } catch (error) {

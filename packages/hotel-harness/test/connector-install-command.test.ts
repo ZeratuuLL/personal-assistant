@@ -191,23 +191,34 @@ test('re-pair replaces pins only with --re-pair; without it a changed connector 
     assertProtected(f.extension);
 });
 
-test('restore-backup reinstalls the saved extension and leaves identity and connection data untouched', testOptions, async t => {
+test('restore-backup reinstalls the saved extension, republishes its discovery and verifies the handshake; identity untouched', testOptions, async t => {
     const f = await commandFixture(t);
     assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
     const installed = new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))]));
+    const sidecar = path.join(f.root, 'hotels-connector-v1.json'), installedSidecar = f.snapshot(sidecar);
     const backup = path.join(f.home, 'backup-1.0.0');
     assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), 0, f.err.join('\n'));
     assert.ok(f.out.includes(`Saved ${installed.size} installed extension files to ${backup}`));
     assert.equal(modeOf(backup), 0o700);
-    const keep = ['connection.json', 'hotels-connector-v1.json', 'hotels-connector-transition.json'].map(name => path.join(f.root, name));
+    assert.notDeepEqual(f.snapshot(sidecar), installedSidecar);
+    const keep = ['connection.json', 'hotels-connector-transition.json'].map(name => path.join(f.root, name));
     const before = keep.map(f.snapshot), pins = [f.snapshot(path.join(f.workerDirectory, 'pin.json')), structuredClone(f.connector.pin)];
+    const handshakes = f.handshakeCalls, confirmations = f.confirmations.length;
     assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 0, f.err.join('\n'));
     assert.deepEqual(new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))])), installed);
+    // The restored release's own discovery (hello, generation, ports) is published again, byte for byte.
+    assert.deepEqual(f.snapshot(sidecar), installedSidecar);
     assert.deepEqual(keep.map(f.snapshot), before);
     assert.deepEqual([f.snapshot(path.join(f.workerDirectory, 'pin.json')), f.connector.pin], pins);
     assertProtected(f.extension);
     assert.ok(f.out.includes(`Restored ${installed.size} files (release 1.0.0, protected 0500/0400).`));
-    assert.match(f.out.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\)\.$/);
+    assert.match(f.confirmations.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\), then press Enter\.$/);
+    assert.equal(f.confirmations.length, confirmations + 1);
+    assert.equal(f.handshakeCalls, handshakes + 1);
+    assert.equal(f.out.at(-1), `Republished the restored discovery and verified the loaded build ${f.releases['1.0.0'].build}.`);
+    // The restored release loaded with another build fails the handshake check.
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.1'), 1);
+    assert.match(f.err[0]!, /^hotel-connector: build-mismatch: /);
     assert.ok(!fs.readdirSync(f.root).some(name => /^\.extension-(staging|backup)-|^\.extension-install-lock/.test(name)));
     // A backup of another extension identity is refused without change.
     const foreign = path.join(f.home, 'foreign');
