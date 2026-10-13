@@ -24,7 +24,7 @@ test('original Marriott native results echoes require exact shape and label befo
   if(change==='hidden-current')header+=b.currentDestination().replace(/<label[^>]*>.*?<\/label>/,'').replace('<input','<input hidden');
   if(change==='hidden-legacy')header+=b.destination.replace(/<label[^>]*>.*?<\/label>/,'').replace('<input','<input hidden');
   if(change==='hidden-invalid')header+='<input hidden name="input-text-Destination" id="wrong">';
-  if(change==='non-input')header+='<div name="input-text-Destination"></div>'; 
+  if(change==='non-input')header+='<div name="input-text-Destination"></div>';
   if(change==='date')header=header.replace('Nov 23 - 26','Nov 24 - 26');
   if(change==='guest')header=header.replace('1 Room, 2 Guests','1 Room, 1 Guest');
   const valid=['legacy','current'].includes(change),baseline=b.fixture(b.card(),header);try{assert.equal((await baseline.run()).status,valid?'ready':'query-unverified',change)}finally{baseline.close()}
