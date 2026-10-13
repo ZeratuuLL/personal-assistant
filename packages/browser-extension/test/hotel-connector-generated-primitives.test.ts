@@ -31,11 +31,13 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
 
 /** C1b-1 exit digests: sha256 of the serialized function text, pinned by C1b-D
  * at ce3038e and re-pinned unchanged on the C1b-1 base d72f4ea (esbuild 0.28.2).
+ * Document re-pinned by C1b-3: the generated all-provider dispatcher composing
+ * document-core.ts with document/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
  * Capture re-pinned by C1b-4: the generated all-provider dispatcher composing
  * capture-core.ts with capture/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
  * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts. */
 const pinned = {
-    document: {digest: 'b7ea3b7e3784ff1c48c1dfe938a25cdb0f5d95bd864dadf2f079ac666da4bf97', bytes: 75582},
+    document: {digest: '068d9b9133b440d5367b71b5352b5d19835b4d47d5e0aa6504a53a9b3bceee5d', bytes: 82089},
     capture: {digest: '6ba814248b364027232390a47258e1ddf72431787c5364136d79fb8852c53d4e', bytes: 49934},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
@@ -80,14 +82,20 @@ test('C1b-1 references keep the pinned digests and the legacy module serializati
     for (const kind of kinds) {
         const [file, name] = legacy[kind], entry = verified.entries[name]!;
         assert.equal(entry.digest, pinned[kind].digest, kind); assert.equal(entry.bytes, pinned[kind].bytes, kind); assert.equal(sha256(entry.text), entry.digest);
-        assert.equal(entry.text, serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name), `${kind} equals today's serialization`);
+        if (kind !== 'document') assert.equal(entry.text, serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}.ts`, import.meta.url), name), `${kind} equals today's serialization`);
         if (kind === 'capture') {
             // C1b-4: the dispatcher embeds the async core and every provider part and runs exactly one, chosen by exact request.origin.
             assert.match(entry.text, /^function captureHotelRead\(request\) \{\n    const core = \(async function captureHotelCore\(/);
             for (const p of providers) assert.match(entry.text, new RegExp(`\\n    const ${p} = \\(function ${p}Capture\\(ctx\\) \\{`), p);
             assert.ok(entry.text.endsWith('\n    return core(request, request.origin === "https://www.hilton.com" ? hilton : request.origin === "https://www.ihg.com" ? ihg : request.origin === "https://www.marriott.com" ? marriott : null, captureHotelRead);\n  }'));
         }
-        for (const provider of providers) assert.equal(manifest[kind].providers[provider], name, kind === 'capture' ? 'capture: one dispatcher for every provider' : `${kind}: one entry for every provider until the split`);
+        if (kind === 'document') {
+            // C1b-3: the dispatcher embeds the core and every provider part and runs exactly one, chosen by exact request.origin.
+            assert.match(entry.text, /^function hotelDocumentPrimitive\(request, afterFocus = false\) \{\n    const core = \(function hotelDocumentCore\(/);
+            for (const p of providers) assert.match(entry.text, new RegExp(`\\n    const ${p} = \\(function ${p}Document\\(ctx\\) \\{`), p);
+            assert.ok(entry.text.endsWith('\n    return core(request, afterFocus, request.origin === "https://www.hilton.com" ? hilton : request.origin === "https://www.ihg.com" ? ihg : request.origin === "https://www.marriott.com" ? marriott : null, hotelDocumentPrimitive);\n  }'));
+        }
+        for (const provider of providers) assert.equal(manifest[kind].providers[provider], name, kind === 'network' ? 'network: one observer for every provider' : `${kind}: one dispatcher for every provider`);
     }
     for (const probe of probes) {
         const pin = probePins[probe], entry = verified.entries[pin.entry]!;
@@ -228,7 +236,7 @@ test('dispatch observation: every function the executor supplies to executeScrip
     assert.deepEqual(records.filter(r => r.kind === 'inline' && !r.probe), [], 'every inline injection is classified');
     for (const kind of kinds) {
         const funcs = new Set(entries(records, kind).map(r => r.func));
-        assert.equal(funcs.size, 1, `${kind}: one packaged function for every provider until the split`);
+        assert.equal(funcs.size, 1, kind === 'document' ? 'document: one packaged dispatcher for every provider' : `${kind}: one packaged function for every provider until the split`);
         assert.equal(entries(records, kind)[0]!.func.name, legacy[kind][1], `${kind}: dispatch-visible name`);
         for (const provider of providers) assert.equal(bundledPrimitiveInjections[kind][provider], [...funcs][0]);
     }

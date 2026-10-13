@@ -5,6 +5,7 @@
     "hilton": {
       "owner": "P-H lane",
       "module": "src/hotel/connector/registry/hilton.ts",
+      "documentModule": "src/hotel/connector/primitives/document/hilton.ts",
       "captureModule": "src/hotel/connector/primitives/capture/hilton.ts",
       "pageOrigin": "https://www.hilton.com",
       "fetchOrigins": ["https://www.hilton.com"],
@@ -14,6 +15,7 @@
     "ihg": {
       "owner": "P-I lane",
       "module": "src/hotel/connector/registry/ihg.ts",
+      "documentModule": "src/hotel/connector/primitives/document/ihg.ts",
       "captureModule": "src/hotel/connector/primitives/capture/ihg.ts",
       "pageOrigin": "https://www.ihg.com",
       "fetchOrigins": ["https://www.ihg.com", "https://apis.ihg.com"],
@@ -23,6 +25,7 @@
     "marriott": {
       "owner": "P-M lane",
       "module": "src/hotel/connector/registry/marriott.ts",
+      "documentModule": "src/hotel/connector/primitives/document/marriott.ts",
       "captureModule": "src/hotel/connector/primitives/capture/marriott.ts",
       "pageOrigin": "https://www.marriott.com",
       "fetchOrigins": ["https://www.marriott.com"],
@@ -39,6 +42,8 @@
       "src/hotel/connector/primitives/packaged-injections.ts": [],
       "src/hotel/connector/primitives/executor.ts": [],
       "src/hotel/connector/primitives/projection.ts": [],
+      "src/hotel/connector/primitives/document-page.ts": [],
+      "src/hotel/connector/primitives/document-core.ts": [],
       "src/hotel/connector/primitives/capture-page.ts": [],
       "src/hotel/connector/primitives/capture-core.ts": [],
       "src/hotel/connector/primitives/network-page.ts": [],
@@ -55,8 +60,7 @@
     "owner": "core (primitives); C1b splits document/capture mechanics into primitives/<kind>/<provider>.ts",
     "note": "Legacy provider literals recorded at C1a (head c627bf5 + C1a). The set may shrink, never grow; a removal updates this table.",
     "files": {
-      "src/hotel/connector/primitives/common.ts": [],
-      "src/hotel/connector/primitives/document-page.ts": ["marriott.destination-hint", "marriott.rate-hint", "marriott.results-state", "https://www.marriott.com", "marriott.rate-link", "ihg.sign-in-entry", "https://www.ihg.com", "https://www.hilton.com", "/en/hilton-honors/login/", "ihg.header", "Hilton Page Reference Code", "marriott.login-shape.", "marriott.destination", "marriott.dates", "marriott.guests", "marriott-stay", "marriott.catalog", "marriott.room-rates", "marriott-rate", "marriott.query-echo", "marriott.suggestions", "marriott.taxes", "marriott.points-toggle", "marriott.property"]
+      "src/hotel/connector/primitives/common.ts": []
     }
   },
   "otherOwners": {
