@@ -22,7 +22,7 @@ import {setupIhgOrdinaryRoute} from '../src/providers/ihg/account.js';
 import {setupMarriottPublicRoute} from '../src/providers/marriott/state.js';
 import {Sessions} from '../src/session.js';
 import {configure as configureHilton, member} from './fixtures/hilton-connector.js';
-import {IhgFixtureOperation, resultsHref, uid} from './fixtures/ihg-connector.js';
+import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
 import {consumer} from './fixtures/marriott-connector.js';
 import {directHref, expandable, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
@@ -45,8 +45,7 @@ const marriottHtml = (url: string): string => url.startsWith(directHref) ? resul
 const ihgRoute = (href: string) => { const p = new URL(href).pathname; return p === '/' ? 'ihg.public-root' : p === '/hotels/us/en/reservation' ? 'ihg.home' : p === '/hotels/us/en/find-hotels/hotel-search' ? 'ihg.search' : 'ihg.rooms'; };
 
 function sites(chrome: ReturnType<typeof chromeMock>) {
-    // The redirect URL carries exactly the registered query keys: the lifecycle classifies a tab's route by `routeAllowed` (scope report N10a-switch-2).
-    const ihg = new IhgFixtureOperation({redirect: request => ({redirectURL: resultsHref(request.url.searchParams.get('destination')!)})}), hiltonLog = {requests: [], guest: [], catalogs: []};
+    const ihg = new IhgFixtureOperation({}), hiltonLog = {requests: [], guest: [], catalogs: []};
     const navigate = (id: number, url: string, delay = 5) => { setTimeout(() => { void chrome.api.tabs.update(id, {url}).catch(() => undefined); }, delay); };
     const rewrite = (url: string) => url.includes('/search/availabilityCalendar.mi') ? roomsHref : url;
     const load = (id: number, url: string) => {
