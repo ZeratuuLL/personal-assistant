@@ -1,0 +1,267 @@
+import {emptyMarriottPublicPrices, marriottPublicPricesMatch, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {buildMarriottDirectResultsUrl, marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
+import type {MarriottAccountBinding, MarriottPublicRoute} from '../../../../hotel-state/src/marriott.js';
+import {ConnectorError} from '../../connector/client.js';
+import type {LocalHotelOperation} from '../../connector/operation.js';
+import {HotelRecoveryPolicy, type CredentialRecovery} from '../../connector/recovery.js';
+import {HotelError} from '../../errors.js';
+import {defaultMarriottMaxDistanceKm, marriottMaxDistanceKm, validateCriteria} from '../../request.js';
+import type {HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
+import {actionId, MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
+import {MarriottAccountDriver} from './connector-account.js';
+import {readMarriottResults} from './connector-results.js';
+import {marriottRateLanding, marriottRoomPoints} from './connector-rooms.js';
+import {attestHotelResult} from './evidence.js';
+import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
+
+/** Port of 0.3 `performMarriottPublicPriceSearch` (extension) and
+ * `readMarriottPrices` (harness) onto one local connector operation. The
+ * result is the unchanged 0.3 `MarriottPublicPriceResult`, so validation,
+ * normalization and rendering stay byte-for-byte the same. */
+type Status = MarriottPublicPriceResult['status'];
+type Stage = MarriottPublicPriceDiagnostic['stage'];
+class Failure extends Error { constructor(readonly status: Status) { super(status); } }
+const statusOf = (error: unknown): Status => {
+    if (error instanceof Failure) return error.status;
+    if (!(error instanceof ConnectorError)) return 'network-error';
+    return (['timeout', 'cancelled', 'permission-required', 'access-denied', 'rate-limited', 'network-error'] as const).find(code => code === error.code) ?? 'site-changed';
+};
+const place = normalizeMarriottPlace;
+interface Attempt {result: MarriottPublicPriceResult; staticShell: boolean}
+
+class MarriottSearchRun {
+    private readonly tabs = new Set<TabHandle>();
+    private leaked = false;
+    private stage: Stage = 'initialize';
+    constructor(private readonly b: MarriottBrowser, private readonly request: MarriottPublicPriceRequest) {}
+    private get q(): MarriottPublicQuery { return this.request.query; }
+    private async open(route: 'marriott.search' | 'marriott.home', href: string, until: number) {
+        const opened = await this.b.open(route, href, until);
+        this.tabs.add(opened.tab);
+        return opened;
+    }
+    private async close(tab: TabHandle): Promise<void> {
+        this.tabs.delete(tab);
+        if (!await this.b.close(tab)) this.leaked = true;
+    }
+    private diagnostic(): MarriottPublicPriceDiagnostic { return {stage: this.stage, directSettling: this.stage === 'direct-settle' ? {lastState: null} : null, priceRead: null, selection: null}; }
+    async run(): Promise<Attempt> {
+        const started = Date.now(), t = this.b.timing, deadline = started + t.cashBudgetMs;
+        let result = emptyMarriottPublicPrices(this.request, 'site-changed'), staticShell = false;
+        try {
+            if (this.request.action === 'search-public-prices-direct-v1') {
+                this.stage = 'direct-navigation';
+                const {tab, document} = await this.settleDirect(deadline);
+                this.stage = 'price-read';
+                const read = await readMarriottResults(this.b, tab, document, this.q, {label: this.q.destination, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: true}, deadline);
+                staticShell = read.staticShell;
+                result = {...emptyMarriottPublicPrices(this.request, read.page.status), page: read.page};
+                await this.enrich(result, read.page, started);
+                if (read.page.status === 'query-unverified' || read.page.status === 'pricing-unavailable') result.diagnostic = this.diagnostic();
+            } else {
+                this.stage = 'open-home';
+                const home = await this.open('marriott.home', 'https://www.marriott.com/', deadline);
+                this.stage = 'select-execution';
+                const selected = await this.select(home.document, deadline);
+                if (selected.outcome !== 'verified') {
+                    result = emptyMarriottPublicPrices(this.request, selected.outcome === 'ambiguous' && 'choices' in selected && selected.choices.length ? 'destination-ambiguous' : selected.outcome === 'site-changed' ? 'site-changed' : 'selection-unverified');
+                    if (result.status === 'destination-ambiguous' && 'choices' in selected) result.choices = selected.choices;
+                } else {
+                    this.stage = 'submit-execution';
+                    const find = await this.b.rows({document: home.document, authority: 'marriott.find-hotels', selectors: ['button'], fields: ['node']});
+                    if (find.length !== 1) throw new Failure('site-changed');
+                    await this.b.call('public.click', {document: home.document, node: find[0]!.node!, authority: 'marriott.find-hotels', actionId: actionId(), guards: [{kind: 'text-equals', value: 'Find Hotels'}]});
+                    this.stage = 'default-settle';
+                    let state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), home.document);
+                    if (state.route !== 'marriott.search') throw new Failure('site-changed');
+                    if (!await this.requested(state.document!, selected.label)) {
+                        this.stage = 'requested-navigation';
+                        const observed = await this.b.call('url.observe', {document: state.document!, source: 'current-document'});
+                        const transformed = await this.b.call('url.transform', {document: state.document!, url: observed.url, recipe: 'marriott.requested-stay', input: {destination: selected.label, checkIn: this.q.checkIn, checkOut: this.q.checkOut, adults: this.q.adults}});
+                        await this.b.call('url.navigate', {document: state.document!, url: transformed.url, tab: home.tab, recipe: 'marriott.requested-results', actionId: actionId()});
+                        this.stage = 'requested-settle';
+                        state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), state.document);
+                        if (state.route !== 'marriott.search' || !await this.requested(state.document!, selected.label)) throw new Failure('site-changed');
+                    }
+                    this.stage = 'price-read';
+                    const read = await readMarriottResults(this.b, home.tab, state.document!, this.q, {label: selected.label, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: false}, deadline);
+                    result = {...emptyMarriottPublicPrices(this.request, read.page.status), resolvedDestination: selected.label, page: read.page};
+                    await this.enrich(result, read.page, started);
+                }
+            }
+            if (result.status !== 'ready' && result.diagnostic === null) result.diagnostic = this.diagnostic();
+            if (!marriottPublicPricesMatch(result, this.request)) {
+                this.stage = 'result-validation';
+                result = {...emptyMarriottPublicPrices(this.request, 'site-changed'), diagnostic: this.diagnostic()};
+            }
+        } catch (error) {
+            result = {...emptyMarriottPublicPrices(this.request, Date.now() >= deadline ? 'timeout' : statusOf(error)), diagnostic: this.diagnostic()};
+            staticShell = false;
+        }
+        this.stage = 'cleanup';
+        // A cancelled or expired operation cannot issue cleanup itself; the
+        // operation's own cancellation settles its tabs.
+        const clean = await this.cleanup();
+        return clean || ['cancelled', 'timeout'].includes(result.status) ? {result, staticShell} : {result: {...emptyMarriottPublicPrices(this.request, 'cleanup-failed'), diagnostic: this.diagnostic()}, staticShell: false};
+    }
+    private async cleanup(): Promise<boolean> {
+        for (const tab of [...this.tabs]) await this.close(tab).catch(() => { this.leaked = true; });
+        return !this.leaked;
+    }
+    private async settleDirect(deadline: number): Promise<{tab: TabHandle; document: DocumentHandle}> {
+        const href = buildMarriottDirectResultsUrl(this.q);
+        if (!href) throw new Failure('site-changed');
+        this.stage = 'direct-settle';
+        const opened = await this.open('marriott.search', href, Math.min(deadline, Date.now() + this.b.timing.navigationMs));
+        if (opened.state.route !== 'marriott.search' || !await this.requested(opened.document, this.q.destination)) throw new Failure('site-changed');
+        return opened;
+    }
+    /** matchesMarriottRequestedUrl over the browser-observed public projection. */
+    private async requested(document: DocumentHandle, label: string): Promise<boolean> {
+        const observed = await this.b.call('url.observe', {document, source: 'current-document'});
+        const values = new Map<string, string[]>();
+        for (const cell of observed.public) values.set(cell.key, [...values.get(cell.key) ?? [], cell.value]);
+        const one = (key: string) => values.get(key)?.length === 1 ? values.get(key)![0]! : undefined;
+        return observed.route === 'marriott.search' && place(one('destinationAddress.destination') ?? '') === place(label) && Object.entries(marriottManagedValues(this.q)).every(([key, value]) => one(key) === value);
+    }
+    private async select(document: DocumentHandle, deadline: number): Promise<{outcome: 'verified'; label: string} | {outcome: 'ambiguous' | 'unverified'; choices: string[]} | {outcome: 'site-changed'}> {
+        const inputs = await this.b.rows({document, authority: 'marriott.destination', selectors: ['input'], fields: ['node']});
+        if (inputs.length !== 1) return {outcome: 'site-changed'};
+        await this.b.call('public.fill', {document, node: inputs[0]!.node!, authority: 'marriott.destination', actionId: actionId(), guards: [], value: this.q.destination});
+        const until = Math.min(deadline, Date.now() + this.b.timing.suggestionMs);
+        let choices: string[] = [];
+        while (true) {
+            const options = (await this.b.rows({document, authority: 'marriott.suggestions', selectors: ['*'], fields: ['text', 'node']})).filter(row => row.text);
+            const matching = options.filter(row => place(row.text!) === place(this.q.destination));
+            choices = [...new Set((matching.length ? matching : options).map(row => row.text!))].slice(0, 12);
+            if (matching.length > 1) return {outcome: 'ambiguous', choices: choices.length === 1 ? [] : choices};
+            if (matching.length === 1) {
+                const label = matching[0]!.text!;
+                await this.b.call('public.click', {document, node: matching[0]!.node!, authority: 'marriott.suggestions', actionId: actionId(), guards: [{kind: 'text-equals', value: label}]});
+                const normalized = (v: string) => v.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase(), dismissal = normalized(this.q.destination) === normalized(label);
+                const verify = Math.min(deadline, Date.now() + 2000);
+                while (Date.now() < verify) {
+                    const observed = await this.b.call('destination.observe', {document});
+                    if (observed.normalizedEqual && (!dismissal || observed.catalog === 'dismissed')) return {outcome: 'verified', label};
+                    await this.b.pause(this.b.timing.pollMs);
+                }
+                return {outcome: 'unverified', choices: []};
+            }
+            if (Date.now() >= until) return {outcome: options.length ? 'ambiguous' : 'unverified', choices: options.length ? choices : []};
+            await this.b.pause(this.b.timing.pollMs);
+        }
+    }
+    /** The first verified hotels' own rate pages, one fresh tab per property;
+     * every detail stays within its absolute budget and never replaces cash. */
+    private async enrich(result: MarriottPublicPriceResult, page: MarriottPublicPricePage, started: number): Promise<void> {
+        if (page.status !== 'ready') return;
+        const request = this.request, t = this.b.timing, ratesDeadline = started + t.ratesBudgetMs, pointsDeadline = started + t.rewardBudgetMs, selected = page.coverage.catalog.withinDistance;
+        result.attempts = {attempted: 0, noVerifiedPrice: 0, failed: 0, stopReason: request.rates ? (selected === 0 ? 'completed' : 'time-budget') : (selected === 0 ? 'completed' : 'not-requested')};
+        result.details = page.properties.map(property => ({propertyCode: property.propertyCode, ...(request.rates ? {rates: unverifiedMarriottRates('cash-not-ready')} : {}), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('cash-not-ready')} : {})}));
+        if (!request.rates) return;
+        const bytes = () => new TextEncoder().encode(JSON.stringify(result)).length;
+        for (let index = 0; index < page.properties.length && Date.now() + 15000 < ratesDeadline; index++) {
+            const property = page.properties[index]!, detail = result.details[index]!;
+            if (property.amount === null) {
+                detail.rates = unverifiedMarriottRates('catalog-price-missing');
+                if (request.roomPoints) detail.roomPoints = unverifiedMarriottRoomPoints('rates-not-reached');
+                result.attempts.attempted++; result.attempts.noVerifiedPrice++;
+                continue;
+            }
+            if (bytes() > 104 * 1024) { result.attempts.stopReason = 'result-budget'; break; }
+            const href = buildMarriottDirectResultsUrl(this.q)!, opened = await this.open('marriott.search', href, Math.min(ratesDeadline, Date.now() + t.navigationMs));
+            try {
+                const read = await readMarriottResults(this.b, opened.tab, opened.document, this.q, {label: this.q.destination, maxDistanceKm: request.maxDistanceKm, name: request.name, brand: request.brand, short: false, stopAtPage: property.sourcePage}, ratesDeadline);
+                const observed = read.page.properties.find(candidate => candidate.propertyCode === property.propertyCode);
+                if (!observed || observed.sourcePage !== property.sourcePage || observed.name !== property.name || observed.amount !== property.amount) throw new Failure('site-changed');
+                const before = {...detail}, reached: Parameters<typeof marriottRateLanding>[7] = {landing: null};
+                detail.rates = await marriottRateLanding(this.b, opened.tab, read.document, property.name, property.amount, this.q, ratesDeadline, reached);
+                result.attempts.attempted++; result.attempts.noVerifiedPrice++;
+                if (request.roomPoints) {
+                    const rates = detail.rates, cashRoom = rates.room;
+                    detail.roomPoints = reached.landing && marriottRoomPageReasons.includes(rates.reason as never) ? await marriottRoomPoints(this.b, reached.landing, this.q, property.name, {name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null}, pointsDeadline) : unverifiedMarriottRoomPoints('rates-not-reached');
+                }
+                if (bytes() > 120 * 1024) {
+                    Object.assign(detail, before, {rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('result-budget')} : {})});
+                    result.attempts.noVerifiedPrice--; result.attempts.failed++;
+                    result.attempts.stopReason = result.attempts.attempted < selected ? 'result-budget' : 'completed';
+                    break;
+                }
+            } finally {
+                // A fresh navigation per property keeps its own evidence; never hold two.
+                await this.close(opened.tab);
+            }
+            if (this.leaked) break;
+        }
+        if (result.attempts.attempted < selected && result.attempts.stopReason !== 'result-budget') result.attempts.stopReason = 'time-budget';
+        else if (result.attempts.attempted === selected) result.attempts.stopReason = 'completed';
+    }
+}
+
+export interface MarriottConnectorOptions {timing?: MarriottTiming}
+function priceRequest(query: HotelQuery, criteria: SearchCriteria, action: MarriottPublicPriceRequest['action']): MarriottPublicPriceRequest {
+    return {source: 'marriott', profile: query.profile, action, query: {destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults}, maxDistanceKm: criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null, rates: true, ...(query.payments.includes('points') ? {roomPoints: true as const} : {})};
+}
+const codes = {'destination-ambiguous': 'DESTINATION_AMBIGUOUS', 'selection-unverified': 'SITE_CHANGED', 'query-unverified': 'SITE_CHANGED', 'pricing-unavailable': 'PRICING_UNAVAILABLE', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED', 'browser-required': 'HOTEL_BROWSER_CONNECTION_REQUIRED', 'permission-required': 'MARRIOTT_PUBLIC_PERMISSION_REQUIRED', cancelled: 'HOTEL_SEARCH_CANCELLED', timeout: 'HOTEL_SEARCH_TIMEOUT', 'network-error': 'NETWORK_ERROR', 'cleanup-failed': 'HOTEL_CLEANUP_FAILED'} as const;
+/** Price evidence for one ordinary Marriott search inside an already proven
+ * operation (the work of `HotelRecoveryPolicy.run`). Direct results first; one
+ * identical retry of an exact static shell; then the main-site form. */
+export async function readMarriottConnectorPrices(op: LocalHotelOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: MarriottConnectorOptions = {}): Promise<HotelPriceEvidence> {
+    assertMarriottPublicQuery(query);
+    validateCriteria(criteria);
+    if ((criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm) > marriottMaxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
+    const b = new MarriottBrowser(op, options.timing ?? marriottTiming);
+    let request = priceRequest(query, criteria, 'search-public-prices-direct-v1'), attempt = await new MarriottSearchRun(b, request).run();
+    let directRetry: string | undefined, directShell: Attempt | undefined;
+    if (attempt.result.status !== 'ready' && attempt.staticShell) {
+        attempt = await new MarriottSearchRun(b, request).run();
+        directRetry = attempt.result.status === 'ready' ? 'ready' : attempt.staticShell ? 'static-shell' : attempt.result.status;
+    }
+    if (directRetry === 'static-shell') {
+        directShell = attempt;
+        request = priceRequest(query, criteria, 'search-public-prices-v1');
+        attempt = await new MarriottSearchRun(b, request).run();
+    }
+    const response = attempt.result;
+    if (response.status !== 'ready') {
+        const retainDirectShell = directShell !== undefined && ['site-changed', 'selection-unverified', 'timeout', 'network-error'].includes(response.status);
+        const reported = retainDirectShell ? directShell! : attempt, fallback = directShell ? response : undefined, staticShell = reported.staticShell;
+        const code = staticShell ? 'SITE_CHANGED' : codes[reported.result.status as keyof typeof codes];
+        const d = reported.result.diagnostic, fd = fallback?.diagnostic;
+        const fallbackStep = retainDirectShell && fallback ? '|fallback:' + (fd?.stage ?? fallback.status) + (fd?.selection ? `:${fd.selection.stage}:${fd.selection.reason}` : '') : '';
+        const directStep = directShell && !retainDirectShell ? '|direct:static-shell' : '', retryStep = directRetry === undefined ? '' : `|direct-retry:${directRetry}`;
+        const step = staticShell ? 'marriott-public-static-shell' + retryStep + fallbackStep : 'marriott-public-' + reported.result.status + (d ? `:stage=${d.stage}` : '') + retryStep + directStep;
+        const error = new HotelError(code, step), page = reported.result.page;
+        if (reported.result.choices.length) error.message += ' Offered choices: ' + reported.result.choices.join(' | ') + '.';
+        if (staticShell) error.message += ' Marriott returned an HTTP-success document without the verified destination control or rate structures after bounded background observation. No prices or availability are claimed; repeat the search later using the connected Chrome profile.';
+        if (page) {
+            const r = page.readiness;
+            error.message += ` Proof: destination ${page.destinationProof}; readiness ${r.destination}; wait ${r.wait}; waitMs ${r.waitMs}; passes ${r.passes}; window ${r.window ?? 'not-set'}; destinationHint ${r.destinationHint}; rateHint ${r.rateHint}.`;
+            if (page.failures.length) error.message += ' Card failures: ' + page.failures.map(f => `${f.reason} ${f.count}`).join('; ') + '.';
+        }
+        throw error;
+    }
+    return normalizeMarriottPublicPrices(response, query, criteria);
+}
+export interface MarriottAccountOptions extends MarriottConnectorOptions {driver?: MarriottAccountDriver; credentials?: CredentialRecovery; mode?: 'session-first' | 'manual'}
+/** `auth attach/check/login`: proof, recovery and (for new bindings) consent are
+ * the policy's; this supplies the Marriott driver only. */
+export async function verifyMarriottAccount(operation: LocalHotelOperation, options: MarriottAccountOptions = {}): Promise<void> {
+    const driver = options.driver ?? new MarriottAccountDriver(options.timing ?? marriottTiming);
+    await new HotelRecoveryPolicy(operation, driver, options.credentials, options.mode).run(async () => undefined);
+}
+/** One account-attested ordinary search: proof before, retrieval, proof after. */
+export async function searchMarriottThroughConnector(operation: LocalHotelOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: MarriottAccountOptions = {}): Promise<HotelResult> {
+    assertMarriottPublicQuery(query);
+    validateCriteria(criteria);
+    if ((criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm) > marriottMaxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
+    query = structuredClone(query); criteria = structuredClone(criteria);
+    const driver = options.driver ?? new MarriottAccountDriver(options.timing ?? marriottTiming);
+    let provedBefore = '';
+    const evidence = await new HotelRecoveryPolicy(operation, driver, options.credentials, options.mode).run(async op => {
+        provedBefore = new Date().toISOString();
+        return readMarriottConnectorPrices(op, query, criteria, options);
+    });
+    const snapshot = operation.snapshot, binding = snapshot.binding as MarriottAccountBinding, route = snapshot.route as MarriottPublicRoute;
+    return attestHotelResult(evidence, {method: 'same-source-identity-proof', source: 'marriott', profile: query.profile, transport: {source: 'hilton', profile: route.transport.profile}, bindingEstablishedAt: binding.establishedAt, provedBefore, provedAfter: new Date().toISOString()});
+}
