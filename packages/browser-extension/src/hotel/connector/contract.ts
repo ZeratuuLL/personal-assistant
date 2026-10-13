@@ -137,7 +137,7 @@ const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel'
 const timeouts: Partial<Record<Method, [number, number]>> = {
     'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],
     'tab.create': [15000, 30000], 'tab.navigate': [15000, 30000], 'tab.wait': [30000, 60000], 'tab.close': [10000, 30000],
-    'document.wait': [10000, 30000], 'sdk.read': [11500, 15000], 'fetch.read': [20000, 30000],
+    'document.wait': [10000, 30000], 'sdk.read': [11500, 15000], 'fetch.read': [20000, 70000],
     'network.observe': [2500, 5000], 'consent.request': [900000, 900000], 'human.wait': [900000, 900000],
     'credentials.submit': [15000, 30000], 'public.fill': [5000, 10000], 'public.click': [10000, 15000],
 };

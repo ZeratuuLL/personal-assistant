@@ -35,9 +35,10 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * document-core.ts with document/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
  * Capture re-pinned by C1b-4: the generated all-provider dispatcher composing
  * capture-core.ts with capture/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
- * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts. */
+ * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts.
+ * Document re-pinned by S-reg (shared connector corrections: P-M-1, P-M-2, Member-of name suffix). */
 const pinned = {
-    document: {digest: '068d9b9133b440d5367b71b5352b5d19835b4d47d5e0aa6504a53a9b3bceee5d', bytes: 82089},
+    document: {digest: 'd1ab7432b3e344b25dfa0aa6dd3c063802960665ee118d784f81a1532734a2e0', bytes: 83630},
     capture: {digest: '6ba814248b364027232390a47258e1ddf72431787c5364136d79fb8852c53d4e', bytes: 49934},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
