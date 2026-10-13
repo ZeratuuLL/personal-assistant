@@ -46,6 +46,10 @@ named profile. --root and --profile are always required; nothing has a default.
 The connection root is <profiles-root>/hilton/<name>/.hotel-browser-bridge.
 This command never opens Chrome; it prints what to do in Chrome and waits.
 
+Warning: the signed worker currently keeps one device-wide identity and pin store.
+Until per-installation worker pins land, a dev or test installation must pair only
+with a synthetic worker whose HOME is separate, never with the everyday signed worker.
+
 Modes:
   install          First installation on this device for the profile.
   upgrade          Replace the installed release; keeps identity and pins.
