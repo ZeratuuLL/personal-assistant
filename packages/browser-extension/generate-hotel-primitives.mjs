@@ -56,8 +56,13 @@ const networkGlobals = ['Array', 'Date', 'HTMLInputElement', 'JSON', 'Map', 'Mat
  * to its spec; `providers` selects the entry each provider's binding injects.
  * Entry specs:
  *   {source, export}            verbatim: the module export, printed alone
- *   {core, provider, params, args}  composed (C1b-3/C1b-4): a wrapper that
- *       calls `core(<args>, provider, <self>)`; each part is {source, export}
+ *   {core, provider, params, args}  composed: a wrapper that calls
+ *       `core(<args>, provider, <self>)`; each part is {source, export}
+ *   {core, dispatch: {select, providers: {<p>: {origin, part}}}, params, args}
+ *       all-provider dispatcher (C1b-3, disposition C1b-3-1): embeds the core
+ *       and every provider part, and calls `core(<args>, <the one provider part
+ *       whose origin equals select exactly, else null>, <self>)`. Only that
+ *       provider's code runs; re-entry goes through <self>, the dispatcher.
  * `source` is a path relative to this package or {contents, resolveDir} (tests).
  */
 export const manifest = Object.freeze({
@@ -68,11 +73,19 @@ export const manifest = Object.freeze({
     capture: {legacyName: 'captureHotelRead', world: 'MAIN', type: {module: '../capture-page.js', export: 'captureHotelRead'},
         // Intentionally free: read lexically inside try/catch to detect page bindings. Never declared by generated code.
         freeAllowlist: ['APIGEE_APIKEY_VALUE', 'APIGEE_ENDPOINT'], globals: captureGlobals,
-        entries: {captureHotelRead: {source: 'src/hotel/connector/primitives/capture-page.ts', export: 'captureHotelRead'}},
+        // C1b-4: capture-core.ts composed with capture/<p>.ts in one dispatcher
+        // (disposition C1b-3-1), injected for every provider.
+        entries: {captureHotelRead: {core: {source: 'src/hotel/connector/primitives/capture-core.ts', export: 'captureHotelCore'},
+            dispatch: {select: 'request.origin', providers: {
+                hilton: {origin: 'https://www.hilton.com', part: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hiltonCapture'}},
+                ihg: {origin: 'https://www.ihg.com', part: {source: 'src/hotel/connector/primitives/capture/ihg.ts', export: 'ihgCapture'}},
+                marriott: {origin: 'https://www.marriott.com', part: {source: 'src/hotel/connector/primitives/capture/marriott.ts', export: 'marriottCapture'}}}},
+            params: 'request', args: 'request'}},
         providers: {hilton: 'captureHotelRead', ihg: 'captureHotelRead', marriott: 'captureHotelRead'}},
     network: {legacyName: 'hotelNetworkObservation', world: 'MAIN', type: {module: '../network-page.js', export: 'hotelNetworkObservation'},
         freeAllowlist: [], globals: networkGlobals,
-        entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/network-page.ts', export: 'hotelNetworkObservation'}},
+        // C1b-4 (map 3.4): the Hilton login observer, moved verbatim into its lane file; network-page.ts is its facade.
+        entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hotelNetworkObservation'}},
         providers: {hilton: 'hotelNetworkObservation', ihg: 'hotelNetworkObservation', marriott: 'hotelNetworkObservation'}},
 });
 
@@ -125,6 +138,17 @@ function serializePart(part, {inputs, overrides}) {
 
 function draftEntry(name, spec, context) {
     if (!identifier.test(name)) throw new GenerationError('entry name', name);
+    if ('core' in spec && 'dispatch' in spec) {
+        for (const key of ['params', 'args']) if (typeof spec[key] !== 'string') throw new GenerationError('composed entry', `${name} needs ${key}`);
+        const {select, providers: parts} = spec.dispatch;
+        if (typeof select !== 'string' || !/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$/.test(select)) throw new GenerationError('dispatcher', `${name} select`);
+        if (JSON.stringify(Object.keys(parts ?? {})) !== JSON.stringify([...providers])) throw new GenerationError('dispatcher', `${name} must embed exactly ${providers.join(', ')}`);
+        const origins = providers.map(p => parts[p].origin);
+        if (!origins.every(o => typeof o === 'string' && /^https:\/\/[a-z0-9.-]+$/.test(o)) || new Set(origins).size !== origins.length) throw new GenerationError('dispatcher', `${name} origins`);
+        const core = serializePart(spec.core, context), texts = providers.map(p => serializePart(parts[p].part, context));
+        const chosen = providers.map(p => `${select} === ${JSON.stringify(parts[p].origin)} ? ${p} : `).join('') + 'null';
+        return `function ${name}(${spec.params}) {\nconst core = (${core});\n${providers.map((p, i) => `const ${p} = (${texts[i]});\n`).join('')}return core(${spec.args}, ${chosen}, ${name});\n}`;
+    }
     if ('core' in spec) {
         for (const key of ['params', 'args']) if (typeof spec[key] !== 'string') throw new GenerationError('composed entry', `${name} needs ${key}`);
         const core = serializePart(spec.core, context), provider = serializePart(spec.provider, context);
