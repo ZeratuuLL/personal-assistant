@@ -62,16 +62,23 @@ import {nativeConnectionCheck} from './native.js';
 import {connectorSidecarName, removeSidecarTemps, selectOrdinaryPorts, signDiscovery, verifySidecar, writeSidecar} from './sidecar.js';
 import {createTransition, fileDigest, newTransaction, readTransition, removeTransitionTemps, transitionMarkerName, validTransition, writeTransition,
     type InstallMode, type InstallPhase, type InstallTransition, type Inventory, type Publication} from './transition.js';
+import {encodeTransportConfiguration, transportConfigurationFile} from '../runtime/configuration.js';
 
 /** An immutable release: the shipped files (manifest.json without `key`, no config.js or
  * per-installation configuration) and its expected build digest. */
 export interface ReleaseArtifact {release: string; build: string; files: ReadonlyMap<string, string>}
-/** Stub for the browser-side transport configuration (N10b/C1b own its shape): the
- * per-installation files delivered into the extension directory after discovery. It must
- * be deterministic for a given discovery so retries reproduce the persisted inventory. */
+/** The browser-side transport configuration: the per-installation files delivered into
+ * the extension directory after discovery. It must be deterministic for a given discovery
+ * so retries reproduce the persisted inventory. */
 export interface BrowserTransportConfiguration {
     files(input: {discovery: Discovery; connection: Connection}): ReadonlyMap<string, string>;
 }
+/** R-compose: the composed 1.0 worker's configuration, one JSON file
+ * (`connector-transport.json`: `{enabled, discovery, token}`) that the worker reads at
+ * runtime and ignores while absent. */
+export const browserTransportConfiguration: BrowserTransportConfiguration = {
+    files: ({discovery, connection}) => new Map([[transportConfigurationFile, encodeTransportConfiguration(discovery, connection.token)]]),
+};
 /** The caller's existing profile lock (for Hotels, `Sessions.locked`). */
 export type ProfileLock = <T>(work: () => Promise<T>) => Promise<T>;
 export interface InstallerOptions {
@@ -100,6 +107,8 @@ const recordTemp = /^\.hotels-connector-first-install\.[a-f0-9]{16}$/;
 const lockNames = /^\.extension-install-lock(?:\.(?:(?:new|moved)-)?[a-f0-9]{16})?$/;
 const releasePattern = /^\d+(?:\.\d+){0,3}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
+/** build-hotel.mjs's unsubstituted self-digest placeholder: never a release build. */
+export const placeholderBuild = '0'.repeat(64);
 /** Collision key for already ASCII-validated names. Only ASCII A-Z are lowered; Unicode
  * case folding and normalization are intentionally never used as filesystem semantics. */
 export const nameKey = (name: string) => name.replace(/[A-Z]/g, value => value.toLowerCase());
@@ -126,7 +135,7 @@ export function releaseContents(artifact: ReleaseArtifact, connection: Pick<Conn
 }
 function validArtifact(artifact: ReleaseArtifact): void {
     if (!artifact || typeof artifact.release !== 'string' || !releasePattern.test(artifact.release) || artifact.release.length > 32 ||
-        typeof artifact.build !== 'string' || !digestPattern.test(artifact.build) || !(artifact.files instanceof Map) || !artifact.files.has('manifest.json') ||
+        typeof artifact.build !== 'string' || !digestPattern.test(artifact.build) || artifact.build === placeholderBuild || !(artifact.files instanceof Map) || !artifact.files.has('manifest.json') ||
         artifact.files.has('config.js') || artifact.files.size > 64) throw new ReleaseError('invalid-input');
     const keys = new Set<string>();
     for (const [name, contents] of artifact.files) {
@@ -247,7 +256,7 @@ export class ConnectorInstaller {
     static async begin(options: InstallerOptions, target: {release: string; build: string}): Promise<ConnectorInstaller> {
         if (!options || typeof options.root !== 'string' || !path.isAbsolute(options.root) || !['upgrade', 'first-install'].includes(options.mode) || typeof options.profileLock !== 'function' ||
             !target || typeof target.release !== 'string' || !releasePattern.test(target.release) || target.release.length > 32 ||
-            typeof target.build !== 'string' || !digestPattern.test(target.build)) throw new ReleaseError('invalid-input');
+            typeof target.build !== 'string' || !digestPattern.test(target.build) || target.build === placeholderBuild) throw new ReleaseError('invalid-input');
         const boundary = options.boundary ?? (() => {});
         const candidate = options.mode === 'first-install' ? await candidateIdentity() : undefined;
         try {

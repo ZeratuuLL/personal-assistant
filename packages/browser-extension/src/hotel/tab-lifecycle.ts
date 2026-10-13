@@ -97,6 +97,25 @@ export class HotelTabLifecycle {
             if (value !== undefined && (!record(value) || Object.keys(value).length !== 0)) throw new TabLifecycleError('retained-resource-unresolved');
         } catch { throw new TabLifecycleError('retained-resource-unresolved'); }
     }
+    /** P-I-1: at IHG creation, an anchor quarantined by an epoch change (browser
+     * restart) is released only when Chrome proves its recorded tab absent. Its intent
+     * is then closed, so it no longer blocks creation. A present tab (including a
+     * reused ID), an anchor without a recorded tab ID, or an anchor quarantined within
+     * the current epoch stays quarantined and untouched. Adoption never releases. */
+    private async releaseAbsentAnchor(state: TabLedgerState, deadline: LifecycleDeadline, save: () => Promise<void>): Promise<boolean> {
+        const anchor = state.anchor;
+        if (!anchor || anchor.state !== 'quarantined' || anchor.epoch === state.epoch) return false;
+        const item = state.operations.find(o => sameTabOwner(o.owner, anchor.owner))?.intents.find(i => i.intentId === anchor.intentId);
+        if (!item || item.tabId === null) return false;
+        if (!this.removed.has(item.tabId)) {
+            try { await deadline.call(() => this.api.tabs.get(item.tabId!)); return false; }
+            catch (error) { if (!absentTab(error, item.tabId)) return false; }
+        }
+        item.closed = true; item.closing = false;
+        state.anchor = null;
+        await save();
+        return true;
+    }
     private safeTab(tab: HotelTab, item: DurableTabIntent): boolean {
         const allowed = (href: string | undefined) => {
             if (href === this.staging(item)) return true;
@@ -150,6 +169,7 @@ export class HotelTabLifecycle {
             const prior = op.intents.find(i => i.intentId === params.intentId);
             // Intent IDs are single use, even after confirmed close. Never recreate on reconnect.
             if (prior) throw new TabLifecycleError('effect-unknown');
+            if (op.provider === 'ihg') await this.releaseAbsentAnchor(state, deadline, save);
             if (op.provider === 'ihg' && state.anchor && (!sameTabOwner(state.anchor.owner, owner) || state.anchor.state === 'quarantined' || state.anchor.state === 'close-unconfirmed')) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg' && state.operations.some(o => o.provider === 'ihg' && !sameTabOwner(o.owner, owner) && o.ended && o.intents.some(i => !i.closed))) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg') await this.legacyAnchorAbsent(deadline);
@@ -360,6 +380,11 @@ export class HotelTabLifecycle {
             } catch { return false; }
         }).catch(() => false);
     }
+    /** R-compose settlement: whether every tab this operation ever owned is
+     * confirmed closed. A retained anchor is still open (end() excludes it). */
+    allClosed(owner: OperationOwner, deadline: LifecycleDeadline): Promise<boolean> {
+        return this.transaction(deadline, async state => this.operation(state, owner).intents.every(item => item.closed));
+    }
     retain(owner: OperationOwner, handle: Handle, deadline: LifecycleDeadline): Promise<Results<'tab.retain'>> {
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), item = this.intent(op, handle);
@@ -442,7 +467,10 @@ export class HotelTabLifecycle {
     }
     /** N5 waits using this persisted absolute end. Reconnect/progress cannot renew
      * it. Presentation is authorized ONLY for sign-in; no price-page activation. */
-    presentSignIn(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<number> {
+    async presentSignIn(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<number> {
+        return (await this.present(owner, params, deadline)).until;
+    }
+    private present(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<{until: number; tabId: number; href: string; provider: Provider}> {
         if (!inputSchemas['human.wait'].check(params)) throw new TabLifecycleError('invalid-input');
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), item = this.intent(op, params.tab);
@@ -458,7 +486,71 @@ export class HotelTabLifecycle {
             check();
             await human.call(() => this.api.windows.update(tab.windowId!, {focused: true}));
             check();
-            return item.humanUntil;
+            return {until: item.humanUntil, tabId: item.tabId!, href: tab.url, provider: op.provider};
         });
+    }
+    /** R-compose `human.wait`: present the owned sign-in tab (its start route must
+     * match the intent), then wait within the persisted human window, following the
+     * human's own in-tab navigation (provider sign-in pages, other origins) without
+     * refusing it. `completed`: after leaving the presented page, the tab settles on a
+     * registered route of the provider (e.g. Hilton login → account, or IHG home →
+     * sign-in → home). `closed`: the human closed the tab. Neither is account proof;
+     * the CLI proves afresh. The tab is only observed, never injected or navigated. */
+    async humanWait(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<'completed' | 'closed'> {
+        const {until, tabId, href, provider} = await this.present(owner, params, deadline);
+        const human = new LifecycleDeadline(Math.min(deadline.end, until), deadline.signal);
+        const registered = (url: string) => (Object.keys(routeClasses) as (keyof typeof routeClasses)[]).some(route => routeClasses[route].provider === provider && routeAllowed(route, url));
+        let departed = false;
+        for (;;) {
+            if (this.removed.has(tabId)) return 'closed';
+            let tab: HotelTab;
+            try { tab = await human.call(() => this.api.tabs.get(tabId)); }
+            catch (error) { if (absentTab(error, tabId)) return 'closed'; throw error; }
+            const current = tab.pendingUrl ?? tab.url;
+            if (current !== href) departed = true;
+            if (departed && tab.status === 'complete' && tab.pendingUrl === undefined && tab.url && registered(tab.url)) {
+                try { if (new URL(tab.url).origin === origins[provider]) return 'completed'; } catch { /* keep waiting */ }
+            }
+            await human.pause(500);
+        }
+    }
+    /** R-compose `tab.navigate`: the owned tab to a registered route, like the
+     * create path's provider navigation. The ledger checkpoint precedes the effect;
+     * any failure after it stops creation and reports `effect-unknown`. */
+    navigate(owner: OperationOwner, params: Params<'tab.navigate'>, deadline: LifecycleDeadline): Promise<Results<'tab.navigate'>> {
+        if (!inputSchemas['tab.navigate'].check(params)) throw new TabLifecycleError('invalid-input');
+        return this.transaction(deadline, async (state, save, check) => {
+            const op = this.operation(state, owner), item = this.intent(op, params.tab);
+            if (routeClasses[params.route].provider !== op.provider || !routeAllowed(params.route, params.href)) throw new TabLifecycleError('unauthorized-origin');
+            if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
+            await this.read(item, deadline); check();
+            if (this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');
+            item.stage = 'ledger-recorded';
+            try {
+                await save();
+                await deadline.call(() => this.api.tabs.update(item.tabId!, {url: params.href}));
+                check();
+                item.route = params.route; item.stage = 'navigated';
+                await save();
+                const current = await this.read(item, deadline);
+                check();
+                return this.publicState(item, current);
+            } catch {
+                op.stopped = true;
+                try { await save(); } catch { /* earlier checkpoint preserves uncertainty */ }
+                throw new TabLifecycleError('effect-unknown');
+            }
+        });
+    }
+    /** R-compose `tab.wait`: poll the owned tab until Chrome reports it complete.
+     * Chrome tab status has no interactive phase, so both readiness levels wait
+     * for `complete`. The absolute deadline bounds the wait. */
+    async wait(owner: OperationOwner, params: Params<'tab.wait'>, deadline: LifecycleDeadline): Promise<Results<'tab.wait'>> {
+        if (!inputSchemas['tab.wait'].check(params)) throw new TabLifecycleError('invalid-input');
+        for (;;) {
+            const current = await this.state(owner, params.tab, deadline);
+            if (current.ready === 'complete') return current;
+            await deadline.pause(params.pollMs ?? bounds.pollDefaultMs);
+        }
     }
 }

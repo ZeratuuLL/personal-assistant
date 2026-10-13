@@ -1,0 +1,162 @@
+// R-compose harness: an entirely synthetic Chrome for the composed 1.0 worker
+// runtime, plus a temporary connection root (v2 record and signed discovery) for
+// the fixture CLI host. Provider pages are JSDOM documents; executeScript runs only
+// the supplied function's serialized text in that page realm, as Chrome does.
+// No Chrome, Keychain, real roots or everyday state are used.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import {generateKeyPairSync, webcrypto} from 'node:crypto';
+import {JSDOM} from 'jsdom';
+import {WebSocket} from 'ws';
+import {extensionId as extensionIdOf, type Connection} from '../../src/install.js';
+import {installationStorageKey} from '../../src/hotel/installation.js';
+import type {HotelMessageListener, HotelSender, HotelTab} from '../../src/hotel/runtime.js';
+import type {IngressPort} from '../../src/hotel/connector/credentials/installation-ingress.js';
+import type {RuntimeApi} from '../../src/hotel/connector/runtime/api.js';
+import {connectorHello, composedCapabilities} from '../../src/hotel/connector/runtime/hello.js';
+import {encodeTransportConfiguration} from '../../src/hotel/connector/runtime/configuration.js';
+import {randomHex, type ClientHello, type Discovery} from '../../src/hotel/connector/transport/wire.js';
+import {connectorSidecarName, signConnectorDiscovery} from '../../../hotel-harness/src/connector/client-discovery.js';
+
+export const allCapabilitiesHello = (): ClientHello => ({clientId: randomHex(), logicVersion: '1.0.0', protocols: [{major: 1, minMinor: 0, maxMinor: 0}], requiredCapabilities: [...composedCapabilities]});
+export interface ScriptRecord {tabId: number; world: string; func: (...args: any[]) => unknown; text: string; frameIds?: number[]; documentIds?: string[]; args: unknown[]}
+
+/** A provider page for a URL (JSDOM HTML), or undefined for a blank page. */
+export type Pages = (url: string) => string | undefined;
+/** `toRealm` re-creates every value Chrome hands the worker in the worker's own realm
+ * (a vm realm evaluating the built worker.js); the default is the test realm. */
+export interface ChromeMockOptions {extensionId: string; pages?: Pages; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void}
+
+export function chromeMock(options: ChromeMockOptions) {
+    const {extensionId} = options;
+    const realm = <T>(value: T): T => value === undefined ? value : options.toRealm ? options.toRealm(value) : value;
+    const origin = 'chrome-extension://' + extensionId;
+    const local: Record<string, unknown> = {}, session: Record<string, unknown> = {};
+    const tabs = new Map<number, HotelTab>(), documents = new Map<number, {dom: JSDOM; id: string; implementations: Map<string, (...args: any[]) => any>}>();
+    const listeners = {message: new Set<HotelMessageListener>(), connect: new Set<(port: IngressPort) => void>(), installed: new Set<() => void>(), startup: new Set<() => void>(),
+        alarm: new Set<(alarm: {name: string}) => void>(), created: new Set<(tab: HotelTab) => void>(), removed: new Set<(id: number) => void>()};
+    const scripts: ScriptRecord[] = [], alarms = new Map<string, unknown>();
+    let nextTab = 20, nextDocument = 1;
+    const page = (id: number, url: string) => {
+        documents.get(id)?.dom.window.close(); documents.delete(id);
+        let html: string | undefined;
+        try { html = new URL(url).protocol === 'https:' ? options.pages?.(url) : undefined; } catch { html = undefined; }
+        if (html === undefined) return;
+        const dom = new JSDOM(html, {url, runScripts: 'outside-only', pretendToBeVisual: true});
+        const win = dom.window;
+        Object.defineProperty(win, 'crypto', {value: {subtle: webcrypto.subtle, getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto)}});
+        Object.assign(win, {TextEncoder, TextDecoder, AbortController, ReadableStream, Response, Request, Headers});
+        win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
+        documents.set(id, {dom, id: 'chrome-document-' + nextDocument++, implementations: new Map()});
+    };
+    const absent = (id: number) => Error(`No tab with id: ${id}.`);
+    const api = {
+        storage: {
+            local: {
+                get: async (key: string) => realm(Object.hasOwn(local, key) ? structuredClone({[key]: local[key]}) : {}),
+                set: async (value: Record<string, unknown>) => { Object.assign(local, structuredClone(value)); },
+                remove: async (key: string) => { delete local[key]; },
+            },
+            session: {
+                get: async (key: string) => realm(Object.hasOwn(session, key) ? structuredClone({[key]: session[key]}) : {}),
+                set: async (value: Record<string, unknown>) => { Object.assign(session, structuredClone(value)); },
+            },
+        },
+        permissions: {contains: async () => true},
+        windows: {getAll: async () => realm([{id: 1, type: 'normal'}]), update: async () => realm({})},
+        tabs: {
+            onCreated: {addListener: (fn: (tab: HotelTab) => void) => { listeners.created.add(fn); }, removeListener: (fn: (tab: HotelTab) => void) => { listeners.created.delete(fn); }},
+            onRemoved: {addListener: (fn: (id: number) => void) => { listeners.removed.add(fn); }, removeListener: (fn: (id: number) => void) => { listeners.removed.delete(fn); }},
+            create: async (value: {windowId: number; url: string; active: false}) => {
+                const tab: HotelTab = {id: nextTab++, windowId: value.windowId, url: value.url, status: 'complete', active: false};
+                tabs.set(tab.id!, tab); page(tab.id!, value.url);
+                for (const fn of listeners.created) fn(realm({...tab}));
+                return realm({...tab});
+            },
+            update: async (id: number, value: {url?: string; active?: true}) => {
+                const tab = tabs.get(id); if (!tab) throw absent(id);
+                if (value.url !== undefined) { tab.url = value.url; tab.status = 'complete'; page(id, value.url); }
+                if (value.active) tab.active = true;
+                return realm({...tab});
+            },
+            query: async () => realm([...tabs.values()].map(tab => ({...tab}))),
+            get: async (id: number) => { const tab = tabs.get(id); if (!tab) throw absent(id); return realm({...tab}); },
+            remove: async (id: number) => { if (!tabs.delete(id)) throw absent(id); documents.get(id)?.dom.window.close(); documents.delete(id); for (const fn of listeners.removed) fn(id); },
+        },
+        scripting: {
+            executeScript: async (script: {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; world: string; func: (...args: any[]) => any; args: unknown[]}) => {
+                const text = Function.prototype.toString.call(script.func);
+                options.beforeScript?.(script);
+                scripts.push({tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args});
+                const current = documents.get(script.target.tabId);
+                if (!current || script.target.documentIds && script.target.documentIds[0] !== current.id) return [];
+                let implementation = current.implementations.get(text);
+                if (!implementation) { implementation = current.dom.window.eval('(' + text + ')') as (...args: any[]) => any; current.implementations.set(text, implementation); }
+                const args = current.dom.window.JSON.parse(JSON.stringify(script.args));
+                const result = await implementation(...args);
+                return realm([{documentId: current.id, result: result === undefined ? undefined : structuredClone(result)}]);
+            },
+        },
+        runtime: {
+            id: extensionId,
+            getURL: (file: string) => origin + '/' + file,
+            onMessage: {addListener: (fn: HotelMessageListener) => { listeners.message.add(fn); }, removeListener: (fn: HotelMessageListener) => { listeners.message.delete(fn); }},
+            onConnect: {addListener: (fn: (port: IngressPort) => void) => { listeners.connect.add(fn); }},
+            onInstalled: {addListener: (fn: () => void) => { listeners.installed.add(fn); }},
+            onStartup: {addListener: (fn: () => void) => { listeners.startup.add(fn); }},
+        },
+        alarms: {
+            get: async (name: string) => realm(alarms.get(name)),
+            create: async (name: string, value: {periodInMinutes: number}) => { alarms.set(name, value); },
+            onAlarm: {addListener: (fn: (alarm: {name: string}) => void) => { listeners.alarm.add(fn); }},
+        },
+    } satisfies RuntimeApi;
+    /** Deliver a runtime message from an extension page (sender built from the tab), returning the reply. */
+    const message = (value: unknown, sender: HotelSender): Promise<unknown> => new Promise(resolve => {
+        let replied = false;
+        for (const fn of listeners.message) fn(realm(value), realm(sender), reply => { replied = true; resolve(reply); });
+        if (!replied) setTimeout(() => resolve(undefined), 20);
+    });
+    return {api, local, session, tabs, documents, listeners, scripts, alarms, message,
+        /** The tab showing the extension page `file`, if any. */
+        pageTab: (file: string) => [...tabs.values()].find(tab => tab.url?.startsWith(origin + '/' + file)),
+        sender: (tab: HotelTab, documentId = 'consent-document'): HotelSender => ({id: extensionId, url: tab.url, origin, frameId: 0, documentId, tab: {id: tab.id}}),
+        /** Simulate the human closing a tab. */
+        close: async (id: number) => { await api.tabs.remove(id); },
+        dispose: () => { for (const {dom} of documents.values()) dom.window.close(); documents.clear(); },
+    };
+}
+
+export async function freePorts(count = 9): Promise<number[]> {
+    const servers: net.Server[] = [];
+    try {
+        const result: number[] = [];
+        for (let i = 0; i < count; i++) {
+            const server = net.createServer(); servers.push(server);
+            await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+            result.push((server.address() as net.AddressInfo).port);
+        }
+        return result;
+    } finally { await Promise.all(servers.map(s => new Promise<void>(resolve => s.close(() => resolve())))); }
+}
+
+/** A temporary connection root as the deliberate installer leaves it: the v2 record and
+ * the signed discovery whose connector hello is the composed hello of `build`. */
+export async function connectionRoot(build: string, installationId = randomHex(32)) {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-runtime-')));
+    fs.chmodSync(root, 0o700); fs.mkdirSync(path.join(root, 'extension'), {mode: 0o700});
+    const publicKey = generateKeyPairSync('rsa', {modulusLength: 2048}).publicKey.export({type: 'spki', format: 'der'}).toString('base64');
+    const ports = await freePorts();
+    const connection: Connection = {version: 2, port: ports[8]!, token: randomHex(32), publicKey, extensionId: extensionIdOf(publicKey), extensionDirectory: 'extension'};
+    const discovery: Discovery = {version: 1, generation: randomHex(), installationId, extensionId: connection.extensionId, legacyPort: connection.port,
+        ordinaryPorts: ports.slice(0, 8), credentialPort: connection.port, connector: connectorHello(build)};
+    fs.writeFileSync(path.join(root, 'connection.json'), JSON.stringify(connection) + '\n', {mode: 0o600});
+    fs.writeFileSync(path.join(root, connectorSidecarName), JSON.stringify(await signConnectorDiscovery(discovery, connection)), {mode: 0o600});
+    return {root, connection, discovery, installationId, configuration: encodeTransportConfiguration(discovery, connection.token),
+        storage: {[installationStorageKey]: installationId} as Record<string, unknown>,
+        /** A socket factory as Chrome connects: exact extension Origin. */
+        socketFactory: (url: string) => new WebSocket(url, {origin: 'chrome-extension://' + connection.extensionId}) as unknown as globalThis.WebSocket,
+        cleanup: () => fs.rmSync(root, {recursive: true, force: true})};
+}

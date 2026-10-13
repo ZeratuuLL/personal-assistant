@@ -100,7 +100,8 @@ test('N2 delayed startup beyond three seconds after onInstalled never sweeps or 
     assert.notEqual(f.saved.epoch, old.epoch);
     await f.lifecycle.ledger.startup();
     assert.equal(f.tabs.size, 1);
-    assert.deepEqual(f.calls, [], 'not even a tab probe against an unknown/old epoch');
+    // P-I-1 / R-compose-3: only read-only absence probes; never a remove, create or update.
+    assert.deepEqual(f.calls.filter(c => c.name !== 'get'), [], 'no tab effect against an unknown/old epoch');
 });
 
 test('N2 missing startup, installed-only and old epochs quarantine records without dropping them', async () => {

@@ -21,12 +21,12 @@ test('hotel-bundle.json carries the packaged injections script entry, built from
     assert.deepEqual(Object.keys(inventory.scripts), ['worker.js', 'bridge-wakeup.js', 'bridge-wakeup-worker.js', packagedInjections.file, 'install.js']);
 });
 
-test('the worker loads it with one synchronous importScripts immediately after config.js', () => {
-    const worker = fs.readFileSync(path.join(packageDirectory, 'src/hotel/worker.ts'), 'utf8');
+test('the shipped worker entry loads it with one synchronous importScripts before connector initialization', () => {
+    // R-compose: the inventory's worker.js source is the 1.0 entry; it no longer loads the 0.3 config.js.
+    const worker = fs.readFileSync(path.join(packageDirectory, inventory.scripts['worker.js']!), 'utf8');
     const imports = [...worker.matchAll(/^importScripts\(([^)]*)\);/gm)].map(m => m[1]);
-    assert.deepEqual(imports, ["'config.js'", `'${packagedInjections.file}'`]);
-    const lines = worker.split('\n'), config = lines.findIndex(line => line.startsWith("importScripts('config.js');"));
-    assert.ok(lines[config + 1]!.startsWith(`importScripts('${packagedInjections.file}');`));
+    assert.deepEqual(imports, [`'${packagedInjections.file}'`]);
+    assert.ok(worker.indexOf(`importScripts('${packagedInjections.file}');`) < worker.indexOf('startConnectorRuntime('), 'loaded before connector initialization');
     assert.doesNotMatch(worker, /generated\/injections|primitives\/executor/, 'the worker entry never bundles the definitions');
     const manifest = JSON.parse(fs.readFileSync(path.join(packageDirectory, 'manifest.hotel.json'), 'utf8'));
     assert.equal(manifest.background.type, undefined, 'classic worker (importScripts), not a module worker');
