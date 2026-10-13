@@ -184,12 +184,14 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         const privateWords = /(?:^|[\s_-])(?:account|profile|member|consumer|loyalty|personal|saved|recent|history|payment|checkout|confirmation|receipt|booking|guest-information)(?:$|[\s_-])/i;
         // Only the observed public property-name button is not a member region: a typeless button without element
         // children whose aria-label is its own text, or that text plus ", a Member of Design Hotels" (optional ™),
-        // and whose other metadata carries no private word. Everything else, button and descendants, stays private.
+        // and whose label before that suffix and other metadata carry no private word. Everything else, button and
+        // descendants, stays private.
         const designHotelsSuffix = /, a Member of Design Hotels™?$/;
         const propertyNameButton = (el: Element, value: string) => {
             if (!/, a Member of Design Hotels/.test(value) || el.tagName !== 'BUTTON' || el.getAttribute('type') !== null || el.firstElementChild !== null) return false;
             const aria = el.getAttribute('aria-label') ?? '', own = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
             if (!designHotelsSuffix.test(aria) || aria !== own && aria.replace(designHotelsSuffix, '') !== own) return false;
+            if (privateWords.test(aria.replace(designHotelsSuffix, '').replace(/([a-z])([A-Z])/g, '$1-$2'))) return false;
             return !['id', 'class', 'name', 'autocomplete', 'role', 'data-testid'].some(k => privateWords.test((el.getAttribute(k) ?? '').replace(/([a-z])([A-Z])/g, '$1-$2')));
         };
         const privateRegion = (el: Element) => { const value = metadata(el); return privateWords.test(value) && !propertyNameButton(el, value); };

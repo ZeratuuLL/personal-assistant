@@ -38,7 +38,7 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts.
  * Document re-pinned by S-reg (shared connector corrections: P-M-1, P-M-2, Member-of name suffix). */
 const pinned = {
-    document: {digest: '6ecd377fa6645bca238af8781dfadaeaf17b2e947c8582a2c93bb55c22b87ee0', bytes: 83509},
+    document: {digest: 'd1ab7432b3e344b25dfa0aa6dd3c063802960665ee118d784f81a1532734a2e0', bytes: 83630},
     capture: {digest: '6ba814248b364027232390a47258e1ddf72431787c5364136d79fb8852c53d4e', bytes: 49934},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
