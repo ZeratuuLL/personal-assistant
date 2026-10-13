@@ -20,7 +20,7 @@ import {ReleaseError} from '../src/hotel/connector/release/errors.js';
 import {selectOrdinaryPorts} from '../src/hotel/connector/release/sidecar.js';
 import {readTransition, transitionMarkerName, type InstallMode} from '../src/hotel/connector/release/transition.js';
 import {nativeConnectionCheck} from '../src/hotel/connector/release/native.js';
-import {activateHotelBrowser, hotelConnectionRoot, readHotelConnection, setupHotelBrowser, writeHotelBrowserSettings} from '../../hotel-harness/src/browser-connection.js';
+import {hotelConnectionRoot, readHotelConnection, writeHotelBrowserSettings} from '../../hotel-harness/src/browser-connection.js';
 import {connectorSidecarName, readConnectorDiscovery} from '../../hotel-harness/src/connector/client-discovery.js';
 import {Sessions} from '../../hotel-harness/src/session.js';
 import {inventoryNames, legacyFixture, profile, sha256, snapshot, source, unprotect, writeBundle, type Snapshot} from './fixtures/legacy-install/tree.js';
@@ -173,7 +173,7 @@ test('upgrade of a 0.3 tree: no new identity, exact v2 bytes, every I11 item pre
     assert.ok(seen.indexOf('marker:protecting') > seen.indexOf('marker:discovery-published'));
 });
 
-test('Q7 readers succeed on the installed 0500/0400 tree; legacy file readers keep exact 0600; 0.3 setup, install and activate change nothing', testOptions, async t => {
+test('Q7 readers succeed on the installed 0500/0400 tree; legacy file readers keep exact 0600; 0.3 install changes nothing', testOptions, async t => {
     const f = tree(t, await legacyTemplate()), connection = readDeviceConnection(f.bridge), {lock} = recordingLock();
     const release = artifact(), publish = publication(release, await selectOrdinaryPorts(connection.port));
     await drive(await ConnectorInstaller.begin(options(f, 'upgrade', lock), release), release, publish);
@@ -181,11 +181,8 @@ test('Q7 readers succeed on the installed 0500/0400 tree; legacy file readers ke
     assert.deepEqual(readHotelConnection(f.directory, source, profile), connection);
     assert.equal((await readConnectorDiscovery(f.bridge)).discovery.installationId, publish.installationId);
     for (const name of fs.readdirSync(f.extension)) assert.throws(() => privateRead(path.join(f.extension, name), 2 * 1024 * 1024), {code: 'BRIDGE_STATE_INVALID'}, name);
-    const before = snapshot(f.root), opened: string[] = [];
-    await assert.rejects(setupHotelBrowser(source, profile, {sessions: f.sessions, bundleDirectory: f.bundle}), {code: 'HOTEL_BROWSER_STATE_INVALID'});
+    const before = snapshot(f.root);
     await assert.rejects(install(f.bridge, undefined, undefined, f.bundle), {code: 'BRIDGE_STATE_INVALID'});
-    await assert.rejects(activateHotelBrowser(source, profile, f.sessions, async url => { opened.push(url); }), {code: 'HOTEL_BROWSER_STATE_INVALID'});
-    assert.deepEqual(opened, []);
     const withoutLocks = (value: Snapshot) => Object.fromEntries(Object.entries(value).filter(([name]) => !name.startsWith('browser-profiles/.locks')));
     assert.deepEqual(withoutLocks(snapshot(f.root)), withoutLocks(before));
     assert.deepEqual(fs.readdirSync(f.bridge).filter(name => swapName.test(name)), []);
@@ -799,7 +796,6 @@ test('fix 2 / finding 4: interrupted at first-install:connection-published, ever
     await assert.rejects(readConnectorDiscovery(f.bridge), {code: 'update-required'});
     const legacyBundle = writeBundle(path.join(f.root, 'legacy-bundle'), '0.3.16');
     await assert.rejects(install(f.bridge, undefined, undefined, legacyBundle), {code: 'BRIDGE_STATE_INVALID'});
-    await assert.rejects(setupHotelBrowser(source, profile, {sessions: f.sessions, bundleDirectory: legacyBundle}), {code: 'HOTEL_BROWSER_STATE_INVALID'});
     const withoutBundle = (value: Snapshot) => Object.fromEntries(Object.entries(value).filter(([name]) => !name.startsWith('legacy-bundle')));
     const after = withoutBundle(withoutLocks(snapshot(f.root))), expected = withoutBundle(before);
     assert.deepEqual(after, expected, 'nothing was installed into the partial root');

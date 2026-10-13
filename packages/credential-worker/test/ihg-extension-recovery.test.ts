@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {recoverIhgExtensionAccount} from '../src/ihg-extension-recovery.js';
-import {setupHotelBrowser} from '../../hotel-harness/src/browser-connection.js';
+import {hotelConnectionRoot,writeHotelBrowserSettings} from '../../hotel-harness/src/browser-connection.js';
+import {install} from '../../browser-extension/src/install.js';
 import {setupIhgOrdinaryRoute} from '../../hotel-harness/src/providers/ihg/account.js';
 import {Sessions} from '../../hotel-harness/src/session.js';
 import {HotelHostError,type HotelHost,type createHotelHost} from '../../browser-extension/src/hotel/host.js';
@@ -23,7 +24,7 @@ async function fixture(t:TestContext){
  // C1b-1 lease (Ruling 7 item 5; disposition C1b-1-5): synthetic bundle gains only the new inventory name hotel-injections.js.
  // S-N9-pairing-b: synthetic bundle gains only the installation inventory names install.html and install.js.
  for(const [name,text] of Object.entries({'manifest.json':JSON.stringify({manifest_version:3,name:'Hotel fixture',version:'0.0.1'}),'worker.js':'// fixture','staging.html':'fixture','connect.html':'fixture','connect.js':'fixture','sites.html':'fixture','sites.js':'fixture','bridge-wakeup.html':'fixture','bridge-wakeup.js':'// fixture','bridge-wakeup-worker.js':'// fixture','reload.html':'fixture','reload.js':'// fixture','hotel-injections.js':'// fixture','install.html':'fixture','install.js':'// fixture'}))fs.writeFileSync(path.join(bundle,name),text,{mode:0o600});
- await setupHotelBrowser('hilton',profile,{sessions,bundleDirectory:bundle});await setupIhgOrdinaryRoute(profile,'hilton',profile,sessions);
+ await install(hotelConnectionRoot(sessions.ensure('hilton',profile)),undefined,undefined,bundle,new Map(fs.readdirSync(bundle).filter(name=>name!=='worker.js'&&name!=='manifest.json').map(name=>[name,fs.readFileSync(path.join(bundle,name),'utf8')] as const)),{renderInstructions:()=>''});writeHotelBrowserSettings(sessions.directory('hilton',profile),{version:2,source:'hilton',profile});await setupIhgOrdinaryRoute(profile,'hilton',profile,sessions);
  const directory=sessions.directory('ihg',profile),route=JSON.parse(fs.readFileSync(path.join(directory,'.ihg-ordinary-route.json'),'utf8'));
  write(path.join(directory,ihgOrdinaryAccountName),{version:1,source:'ihg',profile,connectionDigest:route.connectionDigest,installationId,establishedAt:1,salt,identityDigest});
  return {directory,suppression:path.join(directory,'.ihg-recovery-suppression.json')};

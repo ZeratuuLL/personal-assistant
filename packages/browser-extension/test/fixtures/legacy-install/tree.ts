@@ -6,7 +6,8 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {assertIsolated} from './isolated-home.js';
-import {hotelConnectionRoot, setupHotelBrowser} from '../../../../hotel-harness/src/browser-connection.js';
+import {hotelConnectionRoot, writeHotelBrowserSettings} from '../../../../hotel-harness/src/browser-connection.js';
+import {install} from '../../../src/install.js';
 import {Sessions} from '../../../../hotel-harness/src/session.js';
 
 export const source = 'hilton';
@@ -15,10 +16,8 @@ const inventoryFile = fileURLToPath(new URL('../../../hotel-bundle.json', import
 const inventory = JSON.parse(fs.readFileSync(inventoryFile, 'utf8')) as {scripts: Record<string, string>; assets: Record<string, string>};
 /** Shipped names in the repository inventory order (scripts, then assets). */
 export const inventoryNames = [...Object.keys(inventory.scripts), ...Object.keys(inventory.assets)];
-/** Caller-owned assets in the order `setupHotelBrowser` passes them to `install()`. */
-export const extraAssetNames = inventoryNames.filter(name => name !== 'worker.js' && name !== 'manifest.json');
-/** The 0.3 in-place write order observed by source reading (map §2 L2). */
-export const legacyWriteOrder = ['worker.js', 'config.js', ...extraAssetNames, 'manifest.json'];
+/** Caller-owned assets the 0.3 setup passed to `install()`. */
+const extraAssetNames = inventoryNames.filter(name => name !== 'worker.js' && name !== 'manifest.json');
 
 export function writeBundle(directory: string, version: string, marker = version): string {
     assertIsolated(directory);
@@ -82,7 +81,13 @@ export function legacyFixture() {
     const bridge = hotelConnectionRoot(directory);
     const bundles = path.join(root, 'bundles');
     const bundle = (version: string, marker?: string) => writeBundle(path.join(bundles, version + (marker ? '-' + marker : '')), version, marker);
-    const setup = (bundleDirectory: string) => setupHotelBrowser(source, profile, {sessions, bundleDirectory});
+    // What the retired 0.3 setup did: the shared `install()` plus the hotel.json settings file.
+    const setup = async (bundleDirectory: string) => {
+        const extraAssets = new Map(extraAssetNames.map(name => [name, fs.readFileSync(path.join(bundleDirectory, name), 'utf8')] as const));
+        const installed = await install(bridge, undefined, undefined, bundleDirectory, extraAssets, {renderInstructions: () => ''});
+        writeHotelBrowserSettings(directory, {version: 2, source, profile});
+        return installed;
+    };
     return {root, sessions, directory, bridge, extension: path.join(bridge, 'extension'), bundle, setup,
         cleanup() { unprotect(root); fs.rmSync(root, {recursive: true, force: true}); }};
 }
