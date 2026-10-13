@@ -22,13 +22,13 @@ import {createInterface} from 'node:readline';
 import {pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 import {atomicExtensionWrite, readDeviceConnection, repositoryRoot, withInstallLock} from '../../browser-extension/src/install.js';
-import {connectorProtocol} from '../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, connectorProtocol} from '../../browser-extension/src/hotel/connector/contract.js';
 import * as schema from '../../browser-extension/src/hotel/connector/schema.js';
 import {canonical} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
-import {sessionCapabilities} from '../../browser-extension/src/hotel/connector/transport/session.js';
-import type {ConnectorHello, Discovery} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {randomHex, type ConnectorHello, type Discovery} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {composedCapabilities, connectorHello} from '../../browser-extension/src/hotel/connector/runtime/hello.js';
 import {artifactDigest} from '../../browser-extension/src/hotel/connector/release/artifact-digest.mjs';
-import {ConnectorInstaller, type BrowserTransportConfiguration, type ReleaseArtifact} from '../../browser-extension/src/hotel/connector/release/installer.js';
+import {ConnectorInstaller, browserTransportConfiguration, placeholderBuild, type BrowserTransportConfiguration, type ReleaseArtifact} from '../../browser-extension/src/hotel/connector/release/installer.js';
 import {pairAndPublishInstallation, PairingDriverError} from '../../browser-extension/src/hotel/connector/release/pairing-driver.js';
 import {PairingIngressError} from '../../browser-extension/src/hotel/connector/release/pairing-ingress.js';
 import {PairingWorkerError} from '../../browser-extension/src/hotel/connector/release/pairing-worker.js';
@@ -37,6 +37,7 @@ import {maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExt
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {readConnectorDiscovery} from './connector/client-discovery.js';
+import {HotelConnectorClient} from './connector/client.js';
 import {Sessions} from './session.js';
 
 export const usage = `Usage: npm run hotel-connector -- <mode> --root <profiles-root> --profile <name> [options]
@@ -88,11 +89,24 @@ export interface CommandIO {
     confirm(instruction: string, signal: AbortSignal): Promise<void>;
 }
 /** The 1.0 runtime composition (N10b): the browser transport configuration files and
- * the ordinary authenticated 1.0 handshake verifier. Absent until that integration lands. */
+ * the ordinary authenticated 1.0 handshake verifier for the connection root. */
 export interface ConnectorComposition {
     configuration: BrowserTransportConfiguration;
-    verifyHandshake(discovery: Discovery, signal: AbortSignal): Promise<ConnectorHello>;
+    verifyHandshake(discovery: Discovery, signal: AbortSignal, root: string): Promise<ConnectorHello>;
 }
+/** R-compose: the composed worker's configuration file, and the ordinary 1.0 handshake
+ * (`HotelConnectorClient.connect` against the published discovery) requiring every
+ * composed capability. It returns the hello the loaded connector authenticated with;
+ * the composed worker starts its transport only when that hello is its own. */
+export const connectorComposition: ConnectorComposition = {
+    configuration: browserTransportConfiguration,
+    async verifyHandshake(discovery, signal, root) {
+        const client = await HotelConnectorClient.connect({enabled: true, root, signal,
+            hello: {clientId: randomHex(), logicVersion: discovery.connector.release, protocols: [{major: connectorProtocol.major, minMinor: connectorProtocol.minor, maxMinor: connectorProtocol.minor}], requiredCapabilities: [...composedCapabilities]}});
+        try { return structuredClone((await client.host.ready(Date.now() + bounds.admissionDefaultMs, signal)).hello); }
+        finally { await client.close(); }
+    },
+};
 export interface CommandDependencies {
     io: CommandIO;
     composition?: ConnectorComposition;
@@ -217,6 +231,8 @@ function readRelease(directory: string, build: string): ReleaseArtifact {
     let manifest: {version?: unknown};
     try { manifest = JSON.parse(files.get('manifest.json') ?? '') as {version?: unknown}; } catch { throw new CommandError('release-invalid'); }
     if (!manifest || typeof manifest.version !== 'string') throw new CommandError('release-invalid');
+    // The unsubstituted build placeholder is never a release digest.
+    if (build === placeholderBuild) throw new CommandError('release-digest-mismatch');
     let computed: string;
     try { computed = artifactDigest(files, build); } catch { throw new CommandError('release-digest-mismatch'); }
     if (computed !== build) throw new CommandError('release-digest-mismatch');
@@ -280,7 +296,9 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     if (!composition) throw new CommandError('composition-unavailable');
     verifyWorkerFile(args.worker!, args.workerSha256!);
     const artifact = readRelease(args.releaseDir ?? await (deps.buildRelease ?? defaultBuildRelease)(), args.build!);
-    const hello: ConnectorHello = {release: artifact.release, build: artifact.build, protocol: connectorProtocol, capabilities: [...sessionCapabilities], registryVersion: 1};
+    // The one composed capability list (runtime/hello.ts), exactly what the worker advertises.
+    const hello: ConnectorHello = connectorHello(artifact.build, artifact.release);
+    const verifyHandshake = (discovery: Discovery, handshakeSignal: AbortSignal) => composition.verifyHandshake(discovery, handshakeSignal, root);
     let expectedInstallationId: string | undefined;
     if (args.mode === 'upgrade') {
         expectedInstallationId = args.installationId;
@@ -320,12 +338,12 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     if (installer.phase === 'release-written') {
         await pairAndPublishInstallation(installer, {target: hello, expectedInstallationId: args.mode === 'upgrade' ? expectedInstallationId : undefined,
             intent: args.rePair ? 're-pair' : 'pair', worker: {executable: args.worker!, verifyExecutable: async file => verifyWorkerFile(file, args.workerSha256!)},
-            configuration: composition.configuration, openInstallationPage, verifyHandshake: composition.verifyHandshake, signal});
+            configuration: composition.configuration, openInstallationPage, verifyHandshake, signal});
         io.out(`Paired${args.rePair ? ' with new pins' : ''}, published discovery and verified the loaded build.`);
     } else if (installer.phase === 'discovery-publishing' || installer.phase === 'discovery-published') {
         // Pins already agree for this transaction: republish the persisted identity, then verify the loaded build.
         const discovery = await installer.publishDiscovery({installationId: installer.transition.publication!.installationId, connector: hello}, composition.configuration);
-        const observed = await composition.verifyHandshake(structuredClone(discovery), signal);
+        const observed = await verifyHandshake(structuredClone(discovery), signal);
         if (signal.aborted) throw new PairingDriverError('cancelled');
         if (!observed || observed.build !== hello.build || canonical(observed) !== canonical(hello)) throw new PairingDriverError('build-mismatch');
         io.out('Republished discovery and verified the loaded build.');
@@ -416,6 +434,5 @@ function terminalIO(): CommandIO {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
     const controller = new AbortController();
     process.once('SIGINT', () => controller.abort());
-    // No runtime composition is wired here until the 1.0 integration supplies one.
-    void runConnectorCommand(process.argv.slice(2), {io: terminalIO(), signal: controller.signal}).then(code => { process.exitCode = code; });
+    void runConnectorCommand(process.argv.slice(2), {io: terminalIO(), composition: connectorComposition, signal: controller.signal}).then(code => { process.exitCode = code; });
 }
