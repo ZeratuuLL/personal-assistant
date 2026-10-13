@@ -1,0 +1,185 @@
+// R-compose (map §5 row 1): the composed Hotels 1.0 worker runtime against a
+// synthetic Chrome and a real fixture CLI host on loopback. The composite executor
+// dispatches to N3 primitives, N5 credentials and the N2 tab adapter; the runtime
+// stays inert without delivered configuration, clears the 0.3 IHG ownership record
+// (D-rest-1 I1) and wakes from every caller. Rule 11: temporary roots only.
+import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
+import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
+import {connectorCapabilities, methods, negotiate} from '../src/hotel/connector/contract.js';
+import {sessionCapabilities, type ExecutionContext} from '../src/hotel/connector/transport/session.js';
+import {randomHex} from '../src/hotel/connector/transport/wire.js';
+import {ConnectorRuntime, leaseStorageKey, legacyIhgOwnershipKey, wakeAlarm} from '../src/hotel/connector/runtime/composition.js';
+import {composedCapabilities, connectorHello, connectorRelease} from '../src/hotel/connector/runtime/hello.js';
+import {connectorBuild} from '../src/hotel/connector/runtime/build.js';
+import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
+import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
+
+const build = 'c'.repeat(64);
+const hiltonLogin = 'https://www.hilton.com/en/hilton-honors/login/';
+const pages = (url: string) => url.startsWith('https://www.hilton.com/') ? '<main><h1>Hilton Honors</h1><form><label for="u">Username</label><input id="u"></form></main>' : undefined;
+const packageDirectory = path.resolve(import.meta.dirname, '..');
+
+async function runtimeFixture(t: TestContext, options: {configured?: boolean; installation?: boolean; hello?: string} = {}) {
+    const root = await connectionRoot(options.hello ?? build);
+    const files: Record<string, string> = options.configured === false ? {} : {[transportConfigurationFile]: root.configuration};
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages});
+    if (options.installation !== false) Object.assign(chrome.local, root.storage);
+    const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => files[name], socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
+    const clients: HotelConnectorClient[] = [];
+    t.after(async () => {
+        for (const client of clients) await client.close();
+        (await runtime.compose().catch(() => undefined))?.transport.stop();
+        chrome.dispose(); root.cleanup();
+    });
+    const connect = async (admissionMs = 8000) => { const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs}); clients.push(client); return client; };
+    return {root, chrome, runtime, files, connect};
+}
+
+test('HOME is isolated', () => { assert.ok(isolatedHome); });
+
+test('one composed capability list: sessions plus every composed executor method plus extended capabilities, exactly N0', async t => {
+    assert.deepEqual([...composedCapabilities].sort(), [...connectorCapabilities].sort());
+    const f = await runtimeFixture(t);
+    const composed = await f.runtime.compose();
+    assert.ok(composed);
+    assert.deepEqual([...composed.sessions.capabilities].sort(), [...composedCapabilities].sort());
+    assert.deepEqual([...composed.executor.capabilities, ...sessionCapabilities].sort(), [...composedCapabilities].sort());
+    for (const method of ['tab.wait', 'human.wait', 'consent.request', 'tab.navigate', 'credentials.submit'] as const) assert.ok(composed.executor.capabilities.includes(methods[method].capability), method);
+    // The installer's hello is this hello; a client requiring every capability negotiates.
+    assert.deepEqual(negotiate(allCapabilitiesHello(), connectorHello(build)), {ok: true, protocol: {major: 1, minor: 0}});
+    assert.equal(connectorBuild, '0'.repeat(64), 'source keeps the zero placeholder; build-hotel.mjs substitutes D');
+});
+
+test('manifest 1.0.0, the IHG/Marriott host permissions granted with the deliberate load (D-rest-1 I2) and the 1.0 entry in the bundle', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(packageDirectory, 'manifest.hotel.json'), 'utf8'));
+    assert.equal(manifest.version, connectorRelease);
+    assert.deepEqual(manifest.host_permissions, ['https://www.hilton.com/*', 'https://www.ihg.com/*', 'https://www.marriott.com/*', 'http://127.0.0.1/*']);
+    assert.equal(manifest.optional_host_permissions, undefined);
+    assert.deepEqual(manifest.permissions, ['alarms', 'offscreen', 'scripting', 'storage']);
+    assert.equal(manifest.background.service_worker, 'worker.js'); assert.equal(manifest.background.type, undefined);
+    const inventory = JSON.parse(fs.readFileSync(path.join(packageDirectory, 'hotel-bundle.json'), 'utf8'));
+    assert.equal(inventory.scripts['worker.js'], 'src/hotel/connector/runtime/entry.ts');
+    assert.equal(inventory.scripts['bridge-wakeup.js'], 'src/hotel/connector/runtime/wakeup-page.ts');
+    const entry = fs.readFileSync(path.join(packageDirectory, inventory.scripts['worker.js']), 'utf8');
+    assert.deepEqual([...entry.matchAll(/^importScripts\(([^)]*)\);/gm)].map(m => m[1]), ["'hotel-injections.js'"]);
+    assert.ok(entry.indexOf("importScripts('hotel-injections.js');") < entry.indexOf('startConnectorRuntime(chrome'), 'injections load before connector initialization');
+});
+
+test('inert without delivered configuration, a stored installation ID, or its own exact hello; retries on the next wake', async t => {
+    const f = await runtimeFixture(t, {configured: false});
+    assert.equal(await f.runtime.wake(), false);
+    assert.equal(await f.runtime.compose(), undefined);
+    f.files[transportConfigurationFile] = '{"enabled":true}';
+    assert.equal(await f.runtime.wake(), false, 'malformed configuration is inert');
+    f.files[transportConfigurationFile] = f.root.configuration;
+    assert.equal(await f.runtime.wake(), true, 'configuration delivered after start is picked up by the next wake');
+
+    const other = await runtimeFixture(t, {hello: 'd'.repeat(64)});
+    assert.equal(await other.runtime.wake(), false, 'a discovery hello naming another build never starts the transport');
+    const missing = await runtimeFixture(t, {installation: false});
+    assert.equal(await missing.runtime.wake(), false, 'no installation ID: nothing is generated');
+    assert.deepEqual(missing.chrome.local, {});
+});
+
+test('D-rest-1 I1: the 0.3 IHG human-ownership record is cleared before the lifecycle exists', async t => {
+    const f = await runtimeFixture(t);
+    f.chrome.local[legacyIhgOwnershipKey] = {tabId: 7, nonce: 'legacy'};
+    const composed = await f.runtime.compose();
+    assert.ok(composed);
+    assert.equal(Object.hasOwn(f.chrome.local, legacyIhgOwnershipKey), false);
+});
+
+test('mocked-chrome worker connects to the fixture CLI host; a client requiring every primitive runs tabs, documents, navigation and human sign-in', async t => {
+    const f = await runtimeFixture(t);
+    assert.equal(await f.runtime.activate(), true);
+    assert.deepEqual(f.chrome.alarms.get(wakeAlarm), {periodInMinutes: 0.5});
+    const client = await f.connect();
+    const reference = await client.open({provider: 'hilton', purpose: 'authentication', admissionMs: 5000});
+    assert.ok(f.chrome.local[leaseStorageKey], 'the site lease is journaled in chrome.storage.local');
+    const created = await client.call(reference, 'tab.create', {route: 'hilton.login', href: hiltonLogin, intentId: randomHex()});
+    assert.equal(created.owned, true); assert.equal(created.route, 'hilton.login'); assert.equal(created.ready, 'complete');
+    assert.equal(created.document?.kind, 'document', 'a complete owned tab carries its pinned document');
+    const waited = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+    assert.deepEqual(waited.tab, created.tab);
+    const probe = await client.call(reference, 'document.probe', {document: waited.document!, facts: ['document.ready']});
+    assert.equal(probe.document.id, waited.document!.id);
+    const navigated = await client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.search', href: 'https://www.hilton.com/en/search/?query=Miami', actionId: randomHex()});
+    assert.equal(navigated.route, 'hilton.search'); assert.notEqual(navigated.document?.id, created.document?.id, 'a navigation pins a new document');
+    await assert.rejects(client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.login', href: 'https://www.ihg.com/', actionId: randomHex()}), {code: 'unauthorized-origin'});
+    assert.equal((await client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.login', href: hiltonLogin, actionId: randomHex()})).route, 'hilton.login');
+    // Human sign-in: a settled departure from the login route completes the wait.
+    const tabId = [...f.chrome.tabs.values()].find(tab => tab.url?.startsWith(hiltonLogin))!.id!;
+    setTimeout(() => { void f.chrome.api.tabs.update(tabId, {url: 'https://www.hilton.com/en/hilton-honors/guest/my-account/'}); }, 700);
+    assert.deepEqual(await client.call(reference, 'human.wait', {tab: created.tab, purpose: 'sign-in', durationMs: 20000}, {timeoutMs: 20000}), {ended: 'completed'});
+    assert.equal(f.chrome.tabs.get(tabId)!.active, true, 'the sign-in tab was presented');
+    assert.deepEqual(await client.call(reference, 'tab.close', {tab: created.tab}), {confirmed: true});
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+    assert.equal(f.chrome.tabs.size, 0);
+    assert.deepEqual((f.chrome.local[leaseStorageKey] as {leases: unknown[]}).leases, [], 'settled lease released');
+});
+
+test('human.wait ends closed when the human closes the tab; settle closes every remaining owned tab', async t => {
+    const f = await runtimeFixture(t);
+    assert.equal(await f.runtime.wake(), true);
+    const client = await f.connect();
+    const reference = await client.open({provider: 'hilton', purpose: 'authentication', admissionMs: 5000});
+    const created = await client.call(reference, 'tab.create', {route: 'hilton.login', href: hiltonLogin, intentId: randomHex()});
+    const tabId = [...f.chrome.tabs.keys()][0]!;
+    setTimeout(() => { void f.chrome.close(tabId); }, 700);
+    assert.deepEqual(await client.call(reference, 'human.wait', {tab: created.tab, purpose: 'sign-in'}, {timeoutMs: 20000}), {ended: 'closed'});
+    await client.call(reference, 'tab.create', {route: 'hilton.login', href: hiltonLogin, intentId: randomHex()});
+    assert.equal(f.chrome.tabs.size, 1);
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+    assert.equal(f.chrome.tabs.size, 0, 'N2 end with the shared deadline closed the open tab');
+});
+
+test('consent.request opens connect.html, answers only that page, and returns the human decision; closing it declines', async t => {
+    const f = await runtimeFixture(t);
+    const composed = (await f.runtime.compose())!;
+    const owner = {clientId: randomHex(), operationId: randomHex(), epoch: composed.sessions.epoch};
+    const bound: unknown[] = [];
+    const context: ExecutionContext = {owner, provider: 'marriott', deadline: Date.now() + 20000, signal: new AbortController().signal,
+        bindHandle: binding => { bound.push(binding); }, capture() {}, retainPrivateBytes() {}, report429: async () => {}};
+    const consent = (nonce: string) => composed.executor.execute({protocol: 1, requestId: randomHex(), owner, method: 'consent.request', deadline: context.deadline,
+        params: {provider: 'marriott', candidate: {kind: 'private-result', id: randomHex()}, purpose: 'new-account-binding', nonce}}, context) as Promise<any>;
+    const nonce = randomHex(), pending = consent(nonce);
+    let tab; while (!(tab = f.chrome.pageTab('connect.html'))) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(tab.url, `chrome-extension://${f.root.connection.extensionId}/connect.html?nonce=${nonce}`);
+    assert.equal(tab.active, true);
+    assert.equal(await f.chrome.message({type: 'hotel-confirmation-ready', nonce}, {...f.chrome.sender(tab), url: tab.url + '&x=1'}), undefined, 'another page URL is ignored');
+    assert.deepEqual(await f.chrome.message({type: 'hotel-confirmation-ready', nonce}, f.chrome.sender(tab)), {source: 'marriott'});
+    assert.equal(await f.chrome.message({type: 'hotel-confirmation-choice', nonce, choice: 'connect'}, f.chrome.sender(tab, 'other-document')), undefined, 'another document cannot choose');
+    assert.deepEqual(await f.chrome.message({type: 'hotel-confirmation-choice', nonce, choice: 'connect'}, f.chrome.sender(tab)), {accepted: true});
+    const confirmed = await pending;
+    assert.equal(confirmed.decision, 'confirmed'); assert.equal(confirmed.nonce, nonce); assert.equal(confirmed.consent.kind, 'consent');
+    assert.equal(f.chrome.pageTab('connect.html'), undefined, 'the consent page is closed afterwards');
+    assert.equal(bound.length, 1);
+
+    const second = randomHex(), declined = consent(second);
+    while (!(tab = f.chrome.pageTab('connect.html'))) await new Promise(resolve => setTimeout(resolve, 10));
+    await f.chrome.close(tab.id!);
+    assert.equal((await declined).decision, 'declined');
+});
+
+test('wake callers: the reconnect alarm and the offscreen probe message wake the transport; other senders are ignored', async t => {
+    const f = await runtimeFixture(t);
+    let wakes = 0;
+    const original = f.runtime.wake.bind(f.runtime);
+    f.runtime.wake = async () => { wakes++; return original(); };
+    for (const fn of f.chrome.listeners.alarm) fn({name: wakeAlarm});
+    for (const fn of f.chrome.listeners.alarm) fn({name: 'unrelated'});
+    const page = `chrome-extension://${f.root.connection.extensionId}/bridge-wakeup.html`;
+    for (const fn of f.chrome.listeners.message) fn({type: 'hotel-bridge-available'}, {id: f.root.connection.extensionId, url: page}, () => {});
+    for (const fn of f.chrome.listeners.message) fn({type: 'hotel-bridge-available'}, {id: f.root.connection.extensionId, url: page.replace('bridge-wakeup', 'sites')}, () => {});
+    for (const fn of f.chrome.listeners.installed) fn();
+    while (wakes < 3) await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(wakes, 3);
+    const client = await f.connect();
+    assert.ok(client);
+});
