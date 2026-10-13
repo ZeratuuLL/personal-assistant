@@ -54,7 +54,7 @@ export interface Scenario {
     currency?: string;
     heading?: string;
     cacheId?: string | null;
-    onGuest?: (request: SentRequest) => Response | object | undefined;
+    onGuest?: (request: SentRequest, page: {cookie: (value: string) => void}) => Response | object | undefined;
 }
 const routeOf = (href: string): Params<'tab.create'>['route'] => {
     const path = new URL(href).pathname;
@@ -79,7 +79,7 @@ function configure(f: Fixture, href: string, s: Scenario, log: {requests: SentRe
     let index = 0;
     win.fetch = async (url: string, init: RequestInit) => {
         const body = JSON.parse(String(init.body)), request = {url: new URL(url), init, ...body} as SentRequest;
-        if (body.operationName === 'guest') { log.guest.push(request); const r = s.onGuest?.(request); if (r instanceof Response) return r; return json(r ?? {data: {guest: {guestId: request.variables.guestId, hhonors: {hhonorsNumber: member}}}}); }
+        if (body.operationName === 'guest') { log.guest.push(request); const r = s.onGuest?.(request, {cookie: value => { f.win.document.cookie = value; }}); if (r instanceof Response) return r; return json(r ?? {data: {guest: {guestId: request.variables.guestId, hhonors: {hhonorsNumber: member}}}}); }
         if (body.operationName === 'geocode_hotelSummaryOptions') {
             log.catalogs.push(request);
             const r = typeof s.catalog === 'function' ? s.catalog(request) : undefined;
@@ -106,6 +106,7 @@ export class FixtureOperation implements HiltonOperation {
     readonly calls: {method: string; params: any}[] = [];
     readonly closed: string[] = [];
     deadline = Date.now() + 600000;
+    onHuman?: (tab: Handle) => Promise<void>;
     private readonly tabs = new Map<string, {fixture: Fixture; document: Handle; href: string}>();
     private readonly byDocument = new Map<string, Fixture>();
     private readonly all: Fixture[] = [];
@@ -135,6 +136,7 @@ export class FixtureOperation implements HiltonOperation {
             const {entry} = await this.open(p.href, p.tab.id);
             return this.state(p.tab.id, entry) as any;
         }
+        if (method === 'human.wait') { await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') { const entry = this.tabs.get(p.tab.id); entry?.fixture.close(); this.tabs.delete(p.tab.id); this.closed.push(p.tab.id); return {confirmed: true} as any; }
         const fixture = this.byDocument.get(p.document.id);

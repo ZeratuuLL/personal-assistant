@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {priceResultMatchesRequest, type HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
+import {hiltonResult} from '../src/providers/hilton/normalize.js';
+import {HotelError} from '../src/errors.js';
+import type {HotelQuery} from '../src/types.js';
+import {FixtureOperation, json, salt, type CatalogRow, type Scenario} from './fixtures/hilton-connector.js';
+
+const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
+const request = (change: Partial<HiltonPriceRequest> = {}, payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
+    const {source: _s, profile, ...q} = query;
+    return {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change};
+};
+const rows: CatalogRow[] = [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'LION-HF', miles: 6, brandCode: 'HI', name: 'Hilton Synthetic Lion'}, {ctyhocn: 'MIAFARX', miles: 90}, {ctyhocn: 'MIAUNKX', miles: 3}];
+async function run(scenario: Scenario, req = request(), options = {}) {
+    const op = new FixtureOperation({rows, ...scenario});
+    try { return {raw: await searchHiltonPrices(op, req, options), op}; } finally { op.close(); }
+}
+const codeOf = (url: URL) => url.searchParams.get('ctyhocn');
+
+test('catalog, dual-unit distance selection and per-property pricing produce a request-matching result', async () => {
+    const {raw, op} = await run({catalog: () => undefined, rows: rows.map(r => r.ctyhocn === 'MIAUNKX' ? r : r)});
+    assert.equal(raw.status, 'complete');
+    assert.equal(raw.phase, 'completed');
+    assert.equal(raw.resolvedDestination, 'Miami, Florida, USA');
+    assert.deepEqual(raw.hotels.map(h => [h.code, h.brand, h.distanceKm !== null && Math.round(h.distanceKm * 100) / 100]), [['MIABVHX', 'Hampton Inn & Suites', 4.02], ['MIAUNKX', 'Hampton Inn & Suites', 4.83], ['LION-HF', 'Hilton Hotels & Resorts', 9.66]]);
+    assert.deepEqual(raw.scan.catalog, {hotels: 4, matching: 4, withinDistance: 3, distanceUnknown: 0, extent: 'provider-defined', stopReason: 'completed'});
+    assert.deepEqual(raw.scan.attempts, {attempted: 3, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+    assert.equal(raw.requestCount, 3 * 6);
+    assert.equal(priceResultMatchesRequest(raw, request()), true);
+    assert.deepEqual(op.catalogRequests[0]!.variables, {address: 'Miami, FL, United States', language: 'en', placeId: null, queryLimit: 150});
+    assert.equal(op.closed.length, 1, 'the search tab is closed');
+    const rendered = hiltonResult(query, raw, {});
+    assert.deepEqual(rendered.hotels.map(h => [h.code, h.offers.map(o => o.cash?.amount)]), [['MIABVHX', [660, 594]], ['MIAUNKX', [660, 594]], ['LION-HF', [660, 594]]]);
+    assert.equal(rendered.scan.attempts.attempted, 3);
+});
+test('name and brand filters, unknown distances and the radius shape the scan', async () => {
+    const {raw} = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIADIST', miles: 3, name: 'Hampton Far'}, {ctyhocn: 'MIAHILX', miles: 1, brandCode: 'HI', name: 'Hilton Close'}], catalog: () => undefined}, request({name: 'hampton', maxDistanceKm: 3}));
+    assert.deepEqual(raw.hotels.map(h => h.code), []);
+    assert.deepEqual(raw.scan.catalog, {hotels: 3, matching: 2, withinDistance: 0, distanceUnknown: 0, extent: 'provider-defined', stopReason: 'completed'});
+    const unknown = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}], catalog: r => catalogWithUnknown(r)}, request({brand: 'hampton'}));
+    assert.equal(unknown.raw.scan.catalog.distanceUnknown, 1);
+    assert.deepEqual(unknown.raw.hotels.map(h => h.code), ['MIABVHX']);
+});
+function catalogWithUnknown(_r: unknown): any {
+    return {data: {geocode: {match: {name: 'Miami, Florida, USA', type: 'locality', address: {city: 'Miami', country: 'US', state: 'FL'}},
+        hotelSummaryOptions: {brands: [{code: 'HX', name: 'Hampton Inn & Suites'}], hotels: [{brandCode: 'HX', ctyhocn: 'MIABVHX', distance: 2.5, name: 'Hampton A', display: {open: true, resEnabled: true}, address: {city: 'Miami'}}, {brandCode: 'HX', ctyhocn: 'MIAUNKX', distance: 3, name: 'Hampton B', display: {open: true, resEnabled: true}, address: {city: 'Miami'}}]},
+        kmList: {hotelList: [{ctyhocn: 'MIABVHX', distance: 2.5 * 1.609344}, {ctyhocn: 'MIAUNKX', distance: 3}]}}}};
+}
+test('catalog statuses map as the page code did and never price', async () => {
+    for (const [status, outcome] of [[401, 'signed-out'], [403, 'access-denied'], [429, 'rate-limited'], [500, 'network-error']] as const) {
+        const {raw, op} = await run({catalog: () => new Response('', {status})});
+        assert.equal(raw.status, outcome);
+        assert.equal(raw.phase, 'catalog');
+        assert.equal(raw.catalogFailure, 'http-response');
+        assert.equal(op.requests.length, 0);
+        assert.equal(priceResultMatchesRequest(raw, request()), true);
+    }
+    const mismatch = await run({catalog: () => json({data: {geocode: {match: {name: 'Miami, Australia', type: 'locality', address: {city: 'Miami', country: 'AU', state: 'QLD'}}, hotelSummaryOptions: {brands: [], hotels: []}, kmList: {hotelList: []}}}})});
+    assert.equal(mismatch.raw.status, 'destination-unverified');
+    assert.equal(mismatch.raw.resolvedDestination, 'Miami, Australia');
+    const errors = await run({catalog: () => json({errors: [{message: 'x'}], data: null})});
+    assert.equal(errors.raw.status, 'site-changed');
+    assert.equal(errors.raw.catalogFailure, 'response-contract');
+    const reordered = await run({catalog: () => json(Object.assign(catalogWithUnknown(0), {}))}, request());
+    assert.equal(reordered.raw.status, 'complete');
+    const bad = catalogWithUnknown(0); bad.data.geocode.kmList.hotelList.reverse();
+    const reorder = await run({catalog: () => json(bad)});
+    assert.equal(reorder.raw.status, 'site-changed');
+    assert.equal(reorder.raw.catalogFailure, 'catalog-contract');
+});
+test('the mile value needs a kilometre witness within 0.2 km', async () => {
+    const {raw} = await run({rows: [{ctyhocn: 'MIAAAHX', miles: 1}, {ctyhocn: 'MIABBHX', miles: 2}], catalog: () => json(((): any => { const body: any = catalogWithUnknown(0); body.data.geocode.hotelSummaryOptions.hotels = [{...body.data.geocode.hotelSummaryOptions.hotels[0], ctyhocn: 'MIAAAHX', distance: 1}, {...body.data.geocode.hotelSummaryOptions.hotels[1], ctyhocn: 'MIABBHX', distance: 2}]; body.data.geocode.kmList.hotelList = [{ctyhocn: 'MIAAAHX', distance: 1.609344}, {ctyhocn: 'MIABBHX', distance: 9}]; return body; })())});
+    assert.deepEqual(raw.hotels.map(h => h.code), ['MIAAAHX']);
+    assert.equal(raw.scan.catalog.distanceUnknown, 1);
+});
+test('a refusal while pricing ends the scan with the refusal status and no hotels', async () => {
+    for (const [status, outcome] of [[403, 'access-denied'], [429, 'rate-limited'], [401, 'signed-out']] as const) {
+        const {raw} = await run({pricing: r => codeOf(r.url) === 'MIAUNKX' ? new Response('', {status}) : undefined});
+        assert.equal(raw.status, outcome);
+        assert.equal(raw.hotels.length, 0);
+        assert.equal(raw.phase, 'pricing');
+        assert.equal(raw.nativeFailure?.status, ({403: 'access-denied', 429: 'rate-limited', 401: 'session-required'} as Record<number, string>)[status]);
+        assert.equal(priceResultMatchesRequest(raw, request()), true);
+    }
+});
+test('a mixed-payment contract failure keeps priced hotels and stops later properties as partial', async () => {
+    const req = request({}, ['cash', 'cash_points']);
+    const {raw} = await run({pricing: r => original(r) === 'getShopPaymentOptions' && r.variables.selectedRoomRateCodes.some((s: any) => s.pamIncrementIndex !== null) ? json({errors: [{message: 'x'}]}) : undefined}, req);
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.hotels.length, 1);
+    assert.equal(raw.scan.attempts.stopReason, 'provider-failure');
+    assert.equal(raw.scan.attempts.attempted, 1);
+    assert.equal(priceResultMatchesRequest(raw, req), true);
+});
+const original = (r: {url: URL}) => r.url.searchParams.get('originalOpName');
+test('a short time budget stops before the first property as a partial time-budget scan', async () => {
+    const {raw, op} = await run({}, request(), {budgetMs: 30000});
+    assert.equal(raw.status, 'partial');
+    assert.equal(raw.scan.attempts.stopReason, 'time-budget');
+    assert.equal(raw.hotels.length, 0);
+    assert.equal(op.requests.length, 0);
+    assert.equal(priceResultMatchesRequest(raw, request()), true);
+});
+test('a property with no quotes is counted as no verified price', async () => {
+    const {raw} = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], mutate: (body, r) => { if (original(r) === 'getShopAvail') body.data.hotel.shopAvail.roomTypes = []; }});
+    assert.equal(raw.status, 'complete');
+    assert.equal(raw.hotels[0]!.prices.status, 'unavailable');
+    assert.deepEqual(raw.scan.attempts, {attempted: 1, noVerifiedPrice: 1, failed: 0, stopReason: 'completed'});
+});
+test('cancellation returns the cancelled status and still closes the tab', async () => {
+    const op = new FixtureOperation({rows});
+    const controller = new AbortController();
+    Object.defineProperty(op, 'signal', {value: controller.signal});
+    const real = op.call.bind(op);
+    (op as any).call = async (method: string, params: any, options: any) => { if (method === 'fetch.read') { controller.abort(); const { ConnectorError } = await import('../../browser-extension/src/hotel/connector/transport/wire.js'); throw new ConnectorError('cancelled'); } return real(method as any, params, options); };
+    const raw = await searchHiltonPrices(op, request());
+    assert.equal(raw.status, 'cancelled');
+    assert.equal(op.closed.length, 1);
+    op.close();
+});
+test('the 15-minute binding-keyed cache serves a repeat without browser work and a refresh bypasses it', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hilton-cache-'));
+    try {
+        const binding = {version: 1, source: 'hilton', profile: 'synthetic', extensionId: 'x', establishedAt: 1, salt, identityDigest: 'c'.repeat(64)};
+        const make = () => { const op = new FixtureOperation({rows}); (op as any).snapshot = {binding}; return op as FixtureOperation & {snapshot: {binding: unknown}}; };
+        const first = make();
+        const live = await searchHiltonConnector(first, query, {}, {cacheDirectory: directory});
+        assert.equal(live.cached, false);
+        assert.ok(first.requests.length > 0);
+        const files = fs.readdirSync(path.join(directory, '.hotel-cache', 'hilton-native'));
+        assert.equal(files.length, 1);
+        assert.match(files[0]!, /^[a-f0-9]{64}\.json$/);
+        const file = path.join(directory, '.hotel-cache', 'hilton-native', files[0]!);
+        assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+        const second = make();
+        const cached = await searchHiltonConnector(second, query, {}, {cacheDirectory: directory});
+        assert.equal(cached.cached, true);
+        assert.deepEqual(second.calls, []);
+        assert.deepEqual(cached.hotels.map(h => h.offers.map(o => o.cash?.amount)), live.hotels.map(h => h.offers.map(o => o.cash?.amount)));
+        const third = make();
+        assert.equal((await searchHiltonConnector(third, query, {}, {cacheDirectory: directory, refresh: true})).cached, false);
+        assert.ok(third.calls.length > 0);
+        // A different request (distance) is a different key; an expired record is read afresh.
+        const raw = JSON.parse(fs.readFileSync(file, 'utf8')); raw.observedAt = Date.now() - 900001; fs.writeFileSync(file, JSON.stringify(raw));
+        const fourth = make();
+        assert.equal((await searchHiltonConnector(fourth, query, {}, {cacheDirectory: directory})).cached, false);
+        for (const op of [first, second, third, fourth]) op.close();
+    } finally { fs.rmSync(directory, {recursive: true, force: true}); }
+});
+test('provider refusals become the same errors and steps as the 0.3 path', async () => {
+    const binding = {salt, identityDigest: 'c'.repeat(64)};
+    const op = new FixtureOperation({catalog: () => new Response('', {status: 429})});
+    (op as any).snapshot = {binding};
+    await assert.rejects(searchHiltonConnector(op as any, query, {}), (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED' && error.step === 'hilton-catalog-response-received-http-response');
+    op.close();
+    const priced = new FixtureOperation({pricing: () => new Response('', {status: 403})});
+    (priced as any).snapshot = {binding};
+    await assert.rejects(searchHiltonConnector(priced as any, query, {}), (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED' && /^hilton-pricing-access-denied-/.test(error.step ?? ''));
+    priced.close();
+});

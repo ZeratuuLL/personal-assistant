@@ -73,8 +73,8 @@ export function interpretNativeRequest(r: Observation): HiltonInspection {
     const errors = f('graphql.errors-shape');
     if (truncated(r) || f('response.complete') === 'false' || f('response.json') !== 'true' || errors !== 'absent' && !(errors === 'array' && f('graphql.errors') === 'false') || f('guest.request-response-equal') !== 'equal') return siteChanged('native-response-invalid');
     const member = identityOf(r, 'hilton.member-native'), guest = identityOf(r, 'hilton.guest');
-    if (member?.shape !== 'valid' || guest?.shape !== 'valid') return siteChanged('member-identity-invalid');
-    if (f('metadata.before-after-equal') !== 'equal' || f('metadata.user-token') !== 'true' || f('metadata.non-corporate') !== 'true') return siteChanged('native-session-changed');
+    if (member?.shape !== 'valid') return siteChanged('member-identity-invalid');
+    if (guest?.shape !== 'valid' || f('metadata.before-after-equal') !== 'equal' || f('metadata.user-token') !== 'true' || f('metadata.non-corporate') !== 'true') return siteChanged('native-session-changed');
     return {state: 'authenticated', digest: member.digest!, observation: r};
 }
 
