@@ -73,9 +73,10 @@ const fragmentSetup = (counter: {clicks: number}) => (page: Page) => {
         if (clicks === 2) doc.querySelector('[aria-label="NextPage"]')!.classList.add('disabled');
     });
 };
-async function fragmentRead(t: import('node:test').TestContext) {
+const stuckSetup = (page: Page) => page.win.document.querySelector('[aria-label="NextPage"]')!.addEventListener('click', event => event.preventDefault());
+async function fragmentRead(t: import('node:test').TestContext, stuck = false) {
     const counter = {clicks: 0};
-    const f = await marriottEngineFixture(t, () => ({html: resultsPage([hotel], {page: 1, perPage: 1, total: 3}), setup: fragmentSetup(counter)})), op = await f.open();
+    const f = await marriottEngineFixture(t, () => ({html: resultsPage([hotel], {page: 1, perPage: 1, total: 3}), setup: stuck ? stuckSetup : fragmentSetup(counter)})), op = await f.open();
     try {
         const b = new MarriottBrowser(op, fastTiming), opened = await b.open('marriott.search', directHref, Date.now() + 2000);
         return {counter, ...(await readMarriottResults(b, opened.tab, opened.document, query, {label: query.destination, maxDistanceKm: 48.28032, name: null, brand: null, short: true}, Date.now() + 60000))};
@@ -85,7 +86,7 @@ test('fragment-only pagination reaches page 3', async t => {
     assert.equal((await fragmentRead(t)).page.properties.length, 3);
 });
 test('a pagination stop with time left is reported as site-changed, never as the time budget', async t => {
-    const {page} = await fragmentRead(t);
+    const {page} = await fragmentRead(t, true);
     assert.ok(page.properties.length < 3);
     assert.equal(page.coverage.catalog.stopReason, 'site-changed');
 });
