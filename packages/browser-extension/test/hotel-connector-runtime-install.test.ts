@@ -2,8 +2,8 @@
 // install → pair → publish → verifyHandshake against the REAL composed worker
 // runtime (synthetic Chrome, extension files read from the installed directory),
 // with the real ConnectorComposition (configuration writer + HotelConnectorClient
-// handshake), the real installation page and ingress, and a synthetic signed
-// worker process. The release is the real build-hotel.mjs output; one-byte tampers
+// handshake), the real installation page and ingress, and a synthetic worker
+// entry in a bundle laid out as build-install.sh packages it. The release is the real build-hotel.mjs output; one-byte tampers
 // of worker.js or hotel-injections.js and the unsubstituted placeholder fail readRelease.
 // Rule 11: temporary HOME and roots; Chrome is never opened.
 import './fixtures/legacy-install/isolated-home.js';
@@ -12,12 +12,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
-import {build} from 'esbuild';
 import {WebSocket} from 'ws';
 import {chromeMock} from './fixtures/hotel-connector-runtime.js';
 import {portPair} from './fixtures/connector-pairing-ingress.js';
+import {workerBundle} from './fixtures/worker-bundle.js';
 import {runConnectorCommand, connectorComposition, type CommandDependencies} from '../../hotel-harness/src/connector-install.js';
 import {readConnectorDiscovery} from '../../hotel-harness/src/connector/client-discovery.js';
 import {readDeviceConnection} from '../src/install.js';
@@ -34,7 +33,6 @@ import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
 import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
 
 const testOptions = {timeout: 240000};
-const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 const modeOf = (file: string) => fs.lstatSync(file).mode & 0o7777;
 const buildScript = path.resolve(import.meta.dirname, '../build-hotel.mjs');
 
@@ -55,14 +53,10 @@ async function fixture(t: TestContext) {
     const root = path.join(profilesRoot, 'hilton', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
     const workerHome = path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
     fs.mkdirSync(workerDirectory, {recursive: true, mode: 0o700});
-    const executable = path.join(home, 'synthetic-worker');
-    await build({stdin: {contents: `import {runHotelPairingMode} from './packages/credential-worker/src/hotel-credential-channel/pairing-mode.ts';
+    const {bundle: executable, entrySha256: workerSha256} = await workerBundle(home, {source: `import {runHotelPairingMode} from './packages/credential-worker/src/hotel-credential-channel/pairing-mode.ts';
 process.env.HOME = ${JSON.stringify(workerHome)};
 if (process.argv.length !== 3 || process.argv[2] !== '--hotel-pairing') process.exit(91);
-await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic-worker.ts', loader: 'ts'},
-        outfile: executable, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', banner: {js: '#!' + process.execPath}});
-    fs.chmodSync(executable, 0o700);
-    const workerSha256 = sha256(fs.readFileSync(executable));
+await runHotelPairingMode();`});
     // The Chrome profile: storage survives across loads; a load evaluates the composed worker afresh.
     let chrome: ReturnType<typeof chromeMock> | undefined, runtime: ConnectorRuntime | undefined, loadedBuild = buildDigest;
     const storage: Record<string, unknown> = {};

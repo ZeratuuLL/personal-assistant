@@ -31,7 +31,7 @@ import {artifactDigest} from '../../browser-extension/src/hotel/connector/releas
 import {ConnectorInstaller, browserTransportConfiguration, placeholderBuild, type BrowserTransportConfiguration, type ReleaseArtifact} from '../../browser-extension/src/hotel/connector/release/installer.js';
 import {pairAndPublishInstallation, PairingDriverError} from '../../browser-extension/src/hotel/connector/release/pairing-driver.js';
 import {PairingIngressError} from '../../browser-extension/src/hotel/connector/release/pairing-ingress.js';
-import {PairingWorkerError} from '../../browser-extension/src/hotel/connector/release/pairing-worker.js';
+import {PairingWorkerError, workerLaunch} from '../../browser-extension/src/hotel/connector/release/pairing-worker.js';
 import {ReleaseError} from '../../browser-extension/src/hotel/connector/release/errors.js';
 import {maxExtensionFileBytes, protectExtension, readExtensionFile, unprotectExtension} from '../../browser-extension/src/hotel/connector/release/modes.js';
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
@@ -59,8 +59,11 @@ Modes:
 
 install and upgrade options:
   --build <sha256>         Approved build digest of the release (required).
-  --worker <path>          Absolute path of the signed credential worker (required).
-  --worker-sha256 <sha256> Expected SHA-256 of that executable (required).
+  --worker <bundle>        Absolute path of the signed worker bundle,
+                           PersonalAssistantWorker.app (required). Pairing runs
+                           its Contents/MacOS/node on Contents/Resources/worker/entry.js.
+  --worker-sha256 <sha256> Expected SHA-256 of that bundle's
+                           Contents/Resources/worker/entry.js (required).
   --release-dir <dir>      Use an already built release instead of building one.
 upgrade only:
   --re-pair                Replace the worker/connector pins (explicit intent).
@@ -160,7 +163,7 @@ export function parseArguments(argv: readonly string[]): Arguments {
         return parsed;
     }
     if (!parsed.build || !digest.test(parsed.build)) throw new CommandError('usage', '--build must be the 64-character lowercase hex build digest.');
-    if (!parsed.worker || !path.isAbsolute(parsed.worker)) throw new CommandError('usage', '--worker must be the absolute path of the signed worker.');
+    if (!parsed.worker || !path.isAbsolute(parsed.worker)) throw new CommandError('usage', '--worker must be the absolute path of the signed worker bundle.');
     if (!parsed.workerSha256 || !digest.test(parsed.workerSha256)) throw new CommandError('usage', '--worker-sha256 must be a 64-character lowercase hex digest.');
     if (parsed.releaseDir !== undefined && !path.isAbsolute(parsed.releaseDir)) throw new CommandError('usage', '--release-dir must be an absolute path.');
     if (parsed.saveBackup !== undefined && !path.isAbsolute(parsed.saveBackup)) throw new CommandError('usage', '--save-backup must be an absolute path.');
@@ -172,7 +175,7 @@ const guidance: Record<string, string> = {
     'release-invalid': 'The release directory is not a valid built Hotels extension.',
     'release-digest-mismatch': 'The release does not embed the --build digest; rebuild it or pass the approved digest.',
     'composition-unavailable': 'This checkout has no 1.0 browser transport configuration or handshake verifier yet; nothing was changed.',
-    'worker-invalid': 'The --worker file is missing or does not match --worker-sha256.',
+    'worker-invalid': 'The --worker bundle is missing its node or entry.js, or entry.js does not match --worker-sha256.',
     'identity-required': 'No 1.0 discovery records the installation ID; pass --installation-id.',
     'backup-invalid': 'The backup is not a saved extension directory of this installation.',
     'backup-exists': 'The --save-backup directory already exists; choose a new path.',
@@ -192,7 +195,7 @@ const guidance: Record<string, string> = {
     'page-failed': 'The installation page failed; rerun the same command.',
     'build-mismatch': 'The loaded extension is not the expected build; reload it in Chrome and rerun the same command.',
     'handshake-failed': 'The 1.0 handshake with the loaded extension failed; check that it is On and rerun the same command.',
-    'worker-verification': 'The worker executable does not match --worker-sha256.',
+    'worker-verification': 'The worker bundle\'s entry.js does not match --worker-sha256.',
     'worker-exited': 'The signed worker stopped during pairing; rerun the same command.',
     'worker-protocol': 'The signed worker answered unexpectedly during pairing; rerun the same command.',
     'identity-mismatch': 'The extension reports a different installation ID than expected; nothing was published.',
@@ -245,9 +248,11 @@ async function defaultBuildRelease(): Promise<string> {
     catch { throw new CommandError('build-failed'); }
     return path.join(repository, 'dist/hotel-browser-extension');
 }
-function verifyWorkerFile(executable: string, expected: string): void {
-    const stat = fs.lstatSync(executable, {throwIfNoEntry: false});
-    if (!stat || !stat.isFile() || stat.isSymbolicLink() || sha256(fs.readFileSync(executable)) !== expected) throw new CommandError('worker-invalid');
+/** The pin is the worker implementation, the bundle's entry.js; the bundle's Node runs it. */
+function verifyWorkerBundle(bundle: string, expected: string): void {
+    const {node, entry} = workerLaunch(bundle);
+    const regular = (file: string) => { const stat = fs.lstatSync(file, {throwIfNoEntry: false}); return !!stat && stat.isFile() && !stat.isSymbolicLink(); };
+    if (!regular(node) || !regular(entry) || sha256(fs.readFileSync(entry)) !== expected) throw new CommandError('worker-invalid');
 }
 /** Resolve a path that may not exist yet: the real path of its nearest existing ancestor
  * plus the remaining components, so links cannot hide a destination inside the root. */
@@ -294,7 +299,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     // Refuse before any write when the runtime composition or the inputs are missing.
     const composition = deps.composition;
     if (!composition) throw new CommandError('composition-unavailable');
-    verifyWorkerFile(args.worker!, args.workerSha256!);
+    verifyWorkerBundle(args.worker!, args.workerSha256!);
     const artifact = readRelease(args.releaseDir ?? await (deps.buildRelease ?? defaultBuildRelease)(), args.build!);
     // The one composed capability list (runtime/hello.ts), exactly what the worker advertises.
     const hello: ConnectorHello = connectorHello(artifact.build, artifact.release);
@@ -337,7 +342,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     });
     if (installer.phase === 'release-written') {
         await pairAndPublishInstallation(installer, {target: hello, expectedInstallationId: args.mode === 'upgrade' ? expectedInstallationId : undefined,
-            intent: args.rePair ? 're-pair' : 'pair', worker: {executable: args.worker!, verifyExecutable: async file => verifyWorkerFile(file, args.workerSha256!)},
+            intent: args.rePair ? 're-pair' : 'pair', worker: {bundle: args.worker!, verifyBundle: async bundle => verifyWorkerBundle(bundle, args.workerSha256!)},
             configuration: composition.configuration, openInstallationPage, verifyHandshake, signal});
         io.out(`Paired${args.rePair ? ' with new pins' : ''}, published discovery and verified the loaded build.`);
     } else if (installer.phase === 'discovery-publishing' || installer.phase === 'discovery-published') {

@@ -14,6 +14,7 @@ import {readTransition} from '../src/hotel/connector/release/transition.js';
 import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
 import {digest, generateIdentity, loadPinned} from '../src/hotel/connector/credentials/crypto.js';
 import {openPairingIngress} from '../src/hotel/connector/release/pairing-ingress.js';
+import {workerLaunch} from '../src/hotel/connector/release/pairing-worker.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 
 const testOptions = {timeout: 60000};
@@ -86,7 +87,7 @@ test('upgrade expected identity mismatch refuses before worker invocation and pr
 
 test('worker verification refusal redacts errors, never spawns, and cleans files', testOptions, async t => {
     const f = await driverFixture(t);
-    f.options.worker.verifyExecutable = async () => { throw new Error(f.capability + ' sentinel-password'); };
+    f.options.worker.verifyBundle = async () => { throw new Error(f.capability + ' sentinel-password'); };
     await assert.rejects(f.run(), error => { assert.equal((error as Error).message, 'worker-verification'); return true; });
     assert.equal(fs.existsSync(f.invocations), false); assertClean(f);
 });
@@ -217,8 +218,9 @@ test('re-pair converges retained worker-first pins from a failed earlier re-pair
         const accepted = listener.accept(controller.signal);
         await f.options.openInstallationPage(`chrome-extension://${f.installer.transition.extensionId}/install.html`, controller.signal);
         const exchange = await accepted, connector = await exchange.begin(randomHex(), first.installationId);
-        await f.options.worker.verifyExecutable(f.executable);
-        child = spawn(f.executable, ['--hotel-pairing'], {stdio: ['pipe', 'pipe', 'ignore']});
+        await f.options.worker.verifyBundle(f.executable);
+        const launch = workerLaunch(f.executable);
+        child = spawn(launch.node, [launch.entry, '--hotel-pairing'], {stdio: ['pipe', 'pipe', 'ignore']});
         closure = once(child, 'close');
         const lines = createInterface({input: child.stdout!})[Symbol.asyncIterator]();
         const request = async (value: unknown) => {
@@ -246,19 +248,19 @@ test('re-pair converges retained worker-first pins from a failed earlier re-pair
     assert.equal(worker.pin.pairingTranscriptDigest, f.connector.pin!.pairingTranscriptDigest); assertClean(f, true);
 });
 
-test('cancellation during executable verification aborts without a late spawn and cleans files', testOptions, async t => {
+test('cancellation during worker bundle verification aborts without a late spawn and cleans files', testOptions, async t => {
     const f = await driverFixture(t), controller = new AbortController();
     f.options.signal = controller.signal;
     let finish!: () => void;
-    f.options.worker.verifyExecutable = async () => { controller.abort(); await new Promise<void>(resolve => { finish = resolve; }); };
+    f.options.worker.verifyBundle = async () => { controller.abort(); await new Promise<void>(resolve => { finish = resolve; }); };
     await assert.rejects(f.run(), {code: 'cancelled'});
     finish(); await new Promise(resolve => setImmediate(resolve));
     assert.equal(fs.existsSync(f.invocations), false); assertClean(f);
 });
 
-test('absolute expiry after asynchronous executable verification refuses even before timer delivery', testOptions, async t => {
+test('absolute expiry after asynchronous worker bundle verification refuses even before timer delivery', testOptions, async t => {
     const f = await driverFixture(t);
-    f.options.worker.verifyExecutable = async () => {
+    f.options.worker.verifyBundle = async () => {
         const expiresAt = JSON.parse(fs.readFileSync(path.join(f.extension, installationCapabilityFile), 'utf8')).expiresAt;
         await Promise.resolve();
         t.mock.method(Date, 'now', () => expiresAt);
