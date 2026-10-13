@@ -123,7 +123,16 @@ export class HotelTabLifecycle {
             try { const url = new URL(href!); return url.origin === origins[item.provider] && !url.username && !url.password; }
             catch { return false; }
         };
-        return tab.id === item.tabId && (allowed(tab.url) || tab.url === undefined && tab.pendingUrl === this.staging(item)) && (tab.pendingUrl === undefined || allowed(tab.pendingUrl));
+        // N9b-1: without the tabs permission Chrome hides the extension's own staging
+        // URL (url and pendingUrl undefined) and reports url "" while a navigation is
+        // pending. Before provider navigation, a hidden URL is "not visible" and the tab
+        // ID that tabs.create returned stays the proof. After it, host permissions make
+        // provider URLs visible: only "" (pending) is tolerated there, never a hidden
+        // committed URL. A visible URL must always be allowed.
+        const staging = item.stage !== 'navigated';
+        const url = tab.url === '' || staging && tab.url === undefined ? 'hidden' : allowed(tab.url) ? 'allowed' : 'refused';
+        const pending = tab.pendingUrl === undefined || tab.pendingUrl === '' ? 'hidden' : allowed(tab.pendingUrl) ? 'allowed' : 'refused';
+        return tab.id === item.tabId && url !== 'refused' && pending !== 'refused' && (url === 'allowed' || pending === 'allowed' || staging);
     }
     async register(owner: OperationOwner, provider: Provider, deadline: LifecycleDeadline): Promise<void> {
         await deadline.call(() => this.ledger.ready);
@@ -194,7 +203,9 @@ export class HotelTabLifecycle {
                 await save();
                 // A create response alone does not authorize navigation from another page.
                 const staged = await this.read(item, deadline);
-                if (staged.url !== this.staging(item) && staged.pendingUrl !== this.staging(item)) throw new TabLifecycleError('ownership-mismatch');
+                // A visible staging URL must be this intent's; a hidden one (no tabs permission) relies on the tab ID.
+                const shown = [staged.url, staged.pendingUrl].filter(href => href !== undefined && href !== '');
+                if (shown.some(href => href !== this.staging(item))) throw new TabLifecycleError('ownership-mismatch');
                 item.stage = 'ledger-recorded';
                 await save();
                 check();

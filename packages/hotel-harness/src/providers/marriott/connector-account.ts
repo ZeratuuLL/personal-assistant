@@ -42,6 +42,8 @@ export class MarriottAccountDriver implements AccountDriver {
     async humanTab(op: LocalHotelOperation): Promise<Params<'human.wait'>['tab']> {
         if (this.human) return this.human;
         const created = await op.call('tab.create', {route: 'marriott.login', href: 'https://www.marriott.com/sign-in.mi', intentId: randomHex()});
+        // human.wait presents only a settled login route: wait for the pending navigation first.
+        await op.call('tab.wait', {tab: created.tab, ready: 'complete'});
         this.human = created.tab;
         return created.tab;
     }

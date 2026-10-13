@@ -27,10 +27,11 @@ export interface ScriptRecord {tabId: number; world: string; func: (...args: any
 export type Pages = (url: string) => string | undefined;
 /** `toRealm` re-creates every value Chrome hands the worker in the worker's own realm
  * (a vm realm evaluating the built worker.js); the default is the test realm. */
-export interface ChromeMockOptions {extensionId: string; pages?: Pages; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void}
+export interface ChromeMockOptions {extensionId: string; pages?: Pages; /** Navigation commit delay (default 15 ms). */ navigationMs?: number; /** Host-permitted origins (manifest host_permissions). */ hostPermitted?: string[]; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void}
 
 export function chromeMock(options: ChromeMockOptions) {
     const {extensionId} = options;
+    const hostPermitted = options.hostPermitted ?? ['https://www.hilton.com', 'https://www.ihg.com', 'https://www.marriott.com', 'http://127.0.0.1'];
     const realm = <T>(value: T): T => value === undefined ? value : options.toRealm ? options.toRealm(value) : value;
     const origin = 'chrome-extension://' + extensionId;
     const local: Record<string, unknown> = {}, session: Record<string, unknown> = {};
@@ -50,8 +51,27 @@ export function chromeMock(options: ChromeMockOptions) {
         Object.assign(win, {TextEncoder, TextDecoder, AbortController, ReadableStream, Response, Request, Headers});
         win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
         documents.set(id, {dom, id: 'chrome-document-' + nextDocument++, implementations: new Map()});
+        for (const fn of pageListeners) fn(id, url);
     };
     const absent = (id: number) => Error(`No tab with id: ${id}.`);
+    // Like real Chrome without the tabs permission: a URL is visible only for host-permitted
+    // origins (extension pages are hidden), url is "" while a navigation is pending, and the
+    // page (and so the route) exists only once the navigation is complete.
+    const pending = new Set<number>();
+    const pageListeners = new Set<(id: number, url: string) => void>();
+    const visible = (url: string | undefined) => {
+        try { return url !== undefined && hostPermitted.includes(new URL(url).origin) ? url : undefined; } catch { return undefined; }
+    };
+    const view = (tab: HotelTab): HotelTab => pending.has(tab.id!) ? {...tab, url: '', pendingUrl: visible(tab.url), status: 'loading'} : {...tab, url: visible(tab.url)};
+    const navigate = (tab: HotelTab) => {
+        pending.add(tab.id!); tab.status = 'loading';
+        documents.get(tab.id!)?.dom.window.close(); documents.delete(tab.id!);
+        const target = tab.url;
+        setTimeout(() => {
+            if (!tabs.has(tab.id!) || tab.url !== target) return;
+            pending.delete(tab.id!); tab.status = 'complete'; page(tab.id!, target!);
+        }, options.navigationMs ?? 15);
+    };
     const api = {
         storage: {
             local: {
@@ -70,19 +90,19 @@ export function chromeMock(options: ChromeMockOptions) {
             onCreated: {addListener: (fn: (tab: HotelTab) => void) => { listeners.created.add(fn); }, removeListener: (fn: (tab: HotelTab) => void) => { listeners.created.delete(fn); }},
             onRemoved: {addListener: (fn: (id: number) => void) => { listeners.removed.add(fn); }, removeListener: (fn: (id: number) => void) => { listeners.removed.delete(fn); }},
             create: async (value: {windowId: number; url: string; active: false}) => {
-                const tab: HotelTab = {id: nextTab++, windowId: value.windowId, url: value.url, status: 'complete', active: false};
-                tabs.set(tab.id!, tab); page(tab.id!, value.url);
-                for (const fn of listeners.created) fn(realm({...tab}));
-                return realm({...tab});
+                const tab: HotelTab = {id: nextTab++, windowId: value.windowId, url: value.url, status: 'loading', active: false};
+                tabs.set(tab.id!, tab); navigate(tab);
+                for (const fn of listeners.created) fn(realm(view(tab)));
+                return realm(view(tab));
             },
             update: async (id: number, value: {url?: string; active?: true}) => {
                 const tab = tabs.get(id); if (!tab) throw absent(id);
-                if (value.url !== undefined) { tab.url = value.url; tab.status = 'complete'; page(id, value.url); }
+                if (value.url !== undefined) { tab.url = value.url; navigate(tab); }
                 if (value.active) tab.active = true;
-                return realm({...tab});
+                return realm(view(tab));
             },
-            query: async () => realm([...tabs.values()].map(tab => ({...tab}))),
-            get: async (id: number) => { const tab = tabs.get(id); if (!tab) throw absent(id); return realm({...tab}); },
+            query: async () => realm([...tabs.values()].map(view)),
+            get: async (id: number) => { const tab = tabs.get(id); if (!tab) throw absent(id); return realm(view(tab)); },
             remove: async (id: number) => { if (!tabs.delete(id)) throw absent(id); documents.get(id)?.dom.window.close(); documents.delete(id); for (const fn of listeners.removed) fn(id); },
         },
         scripting: {
@@ -120,6 +140,8 @@ export function chromeMock(options: ChromeMockOptions) {
         if (!replied) setTimeout(() => resolve(undefined), 20);
     });
     return {api, local, session, tabs, documents, listeners, scripts, alarms, message,
+        /** Called when a navigation commits and its page document exists (fixture page scripts attach here). */
+        onPage: (fn: (id: number, url: string) => void) => { pageListeners.add(fn); },
         /** The tab showing the extension page `file`, if any. */
         pageTab: (file: string) => [...tabs.values()].find(tab => tab.url?.startsWith(origin + '/' + file)),
         sender: (tab: HotelTab, documentId = 'consent-document'): HotelSender => ({id: extensionId, url: tab.url, origin, frameId: 0, documentId, tab: {id: tab.id}}),

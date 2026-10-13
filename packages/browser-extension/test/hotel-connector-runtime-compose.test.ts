@@ -102,16 +102,19 @@ test('mocked-chrome worker connects to the fixture CLI host; a client requiring 
     const reference = await client.open({provider: 'hilton', purpose: 'authentication', admissionMs: 5000});
     assert.ok(f.chrome.local[leaseStorageKey], 'the site lease is journaled in chrome.storage.local');
     const created = await client.call(reference, 'tab.create', {route: 'hilton.login', href: hiltonLogin, intentId: randomHex()});
-    assert.equal(created.owned, true); assert.equal(created.route, 'hilton.login'); assert.equal(created.ready, 'complete');
-    assert.equal(created.document?.kind, 'document', 'a complete owned tab carries its pinned document');
+    // Like real Chrome: the navigation is still pending when tab.create returns.
+    assert.equal(created.owned, true); assert.equal(created.route, null); assert.equal(created.ready, 'loading'); assert.equal(created.document, null);
     const waited = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
-    assert.deepEqual(waited.tab, created.tab);
+    assert.deepEqual(waited.tab, created.tab); assert.equal(waited.route, 'hilton.login');
+    assert.equal(waited.document?.kind, 'document', 'a complete owned tab carries its pinned document');
     const probe = await client.call(reference, 'document.probe', {document: waited.document!, facts: ['document.ready']});
     assert.equal(probe.document.id, waited.document!.id);
-    const navigated = await client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.search', href: 'https://www.hilton.com/en/search/?query=Miami', actionId: randomHex()});
-    assert.equal(navigated.route, 'hilton.search'); assert.notEqual(navigated.document?.id, created.document?.id, 'a navigation pins a new document');
+    await client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.search', href: 'https://www.hilton.com/en/search/?query=Miami', actionId: randomHex()});
+    const navigated = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+    assert.equal(navigated.route, 'hilton.search'); assert.notEqual(navigated.document?.id, waited.document?.id, 'a navigation pins a new document');
     await assert.rejects(client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.login', href: 'https://www.ihg.com/', actionId: randomHex()}), {code: 'unauthorized-origin'});
-    assert.equal((await client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.login', href: hiltonLogin, actionId: randomHex()})).route, 'hilton.login');
+    await client.call(reference, 'tab.navigate', {tab: created.tab, route: 'hilton.login', href: hiltonLogin, actionId: randomHex()});
+    assert.equal((await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'})).route, 'hilton.login');
     // Human sign-in: a settled departure from the login route completes the wait.
     const tabId = [...f.chrome.tabs.values()].find(tab => tab.url?.startsWith(hiltonLogin))!.id!;
     setTimeout(() => { void f.chrome.api.tabs.update(tabId, {url: 'https://www.hilton.com/en/hilton-honors/guest/my-account/'}); }, 700);
@@ -129,6 +132,7 @@ test('human.wait ends closed when the human closes the tab; settle closes every 
     const client = await f.connect();
     const reference = await client.open({provider: 'hilton', purpose: 'authentication', admissionMs: 5000});
     const created = await client.call(reference, 'tab.create', {route: 'hilton.login', href: hiltonLogin, intentId: randomHex()});
+    await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
     const tabId = [...f.chrome.tabs.keys()][0]!;
     setTimeout(() => { void f.chrome.close(tabId); }, 700);
     assert.deepEqual(await client.call(reference, 'human.wait', {tab: created.tab, purpose: 'sign-in'}, {timeoutMs: 20000}), {ended: 'closed'});
@@ -195,7 +199,7 @@ test('a retained IHG anchor whose primitive release fails is not confirmed close
     const run = async () => {
         const reference = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
         const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
-        assert.ok(created.document);
+        assert.ok((await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'})).document);
         await client.call(reference, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
         return reference;
     };
@@ -225,6 +229,7 @@ test('an unconfirmed same-site cleanup is retried before the next admission, whi
     const client = await f.connect();
     const first = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
     const created = await client.call(first, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
+    await client.call(first, 'tab.wait', {tab: created.tab, ready: 'complete'});
     await client.call(first, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
     assert.deepEqual(await client.finish(first), {closed: true, cleanup: 'unconfirmed'});
     // Still failing: the retry before admission cannot confirm, so exclusivity holds.
@@ -244,6 +249,7 @@ test('a retained IHG anchor with successful primitive settlement completes clean
     const client = await f.connect();
     const reference = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
     const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
+    await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
     await client.call(reference, 'tab.retain', {tab: created.tab, purpose: 'ihg-anchor'});
     assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
     assert.equal(f.chrome.tabs.size, 1, 'the retained anchor stays open by design');

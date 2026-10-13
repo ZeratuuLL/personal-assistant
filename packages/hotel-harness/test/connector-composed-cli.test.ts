@@ -69,8 +69,10 @@ function sites(chrome: ReturnType<typeof chromeMock>) {
         }
     };
     const create = chrome.api.tabs.create, update = chrome.api.tabs.update;
-    (chrome.api.tabs as any).create = async (value: {windowId: number; url: string; active: false}) => { const url = rewrite(value.url), tab = await create({...value, url}); load(tab.id!, url); return tab; };
-    (chrome.api.tabs as any).update = async (id: number, value: {url?: string; active?: true}) => { const url = value.url === undefined ? undefined : rewrite(value.url), tab = await update(id, url === undefined ? value : {...value, url}); if (url !== undefined) load(id, url); return tab; };
+    (chrome.api.tabs as any).create = async (value: {windowId: number; url: string; active: false}) => create({...value, url: rewrite(value.url)});
+    (chrome.api.tabs as any).update = async (id: number, value: {url?: string; active?: true}) => update(id, value.url === undefined ? value : {...value, url: rewrite(value.url)});
+    // Like real Chrome, a page exists only once its navigation commits: site scripts attach then.
+    chrome.onPage(load);
 }
 
 // ---- state under the temporary HOME -------------------------------------------------------------

@@ -1,0 +1,49 @@
+// N9b-1 fix: real Chrome without the tabs permission hides the extension's own staging
+// URL (url/pendingUrl undefined) and reports url "" while a navigation is pending.
+// The lifecycle relies on the tab ID it created during staging, never accepts a
+// visible URL that is not allowed, and applies the route checks once URLs are visible.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createParams, lifecycleFixture, within} from './fixtures/hotel-lifecycle.js';
+import type {HotelTab} from '../src/hotel/runtime.js';
+
+function realistic(f: ReturnType<typeof lifecycleFixture>, staging: (tab: HotelTab) => void = tab => { tab.url = undefined; tab.pendingUrl = undefined; }) {
+    f.setHook((point, value) => {
+        if (point === 'create.after') { const tab = f.tabs.get((value as HotelTab).id!)!; tab.status = 'loading'; staging(tab); }
+        if (point === 'update.after' && (value as {url?: string}).url) {
+            const tab = [...f.tabs.values()].find(t => t.url === (value as {url: string}).url)!;
+            tab.pendingUrl = tab.url; tab.url = ''; tab.status = 'loading';
+        }
+    });
+}
+const commit = (f: ReturnType<typeof lifecycleFixture>, id: number, url?: string) => { const tab = f.tabs.get(id)!; tab.url = url ?? tab.pendingUrl; tab.pendingUrl = undefined; tab.status = 'complete'; };
+
+test('a hidden staging URL and a pending navigation are accepted by tab ID; the route appears once complete', async () => {
+    const f = lifecycleFixture(); realistic(f);
+    const owner = await f.operation(1, 'hilton');
+    const created = await f.lifecycle.create(owner, createParams(1, 'hilton'), within());
+    assert.equal(created.ready, 'loading'); assert.equal(created.route, null);
+    const id = [...f.tabs.keys()][0]!;
+    commit(f, id);
+    const state = await f.lifecycle.state(owner, created.tab, within());
+    assert.equal(state.route, 'hilton.login'); assert.equal(state.ready, 'complete');
+    assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, false);
+});
+
+test("a visible staging URL that is not this intent's is refused and quarantined", async () => {
+    const f = lifecycleFixture(); realistic(f, tab => { tab.url = 'chrome-extension://synthetic/staging.html#other'; });
+    const owner = await f.operation(1, 'hilton');
+    await assert.rejects(f.lifecycle.create(owner, createParams(1, 'hilton'), within()), {code: 'ownership-mismatch'});
+    assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
+});
+
+test('after provider navigation a hidden committed URL (another origin) or a visible foreign URL is refused', async () => {
+    for (const url of [undefined, 'https://example.org/']) {
+        const f = lifecycleFixture(); realistic(f);
+        const owner = await f.operation(1, 'hilton');
+        const created = await f.lifecycle.create(owner, createParams(1, 'hilton'), within());
+        commit(f, [...f.tabs.keys()][0]!, url);
+        if (url === undefined) f.tabs.get([...f.tabs.keys()][0]!)!.url = undefined;
+        await assert.rejects(f.lifecycle.state(owner, created.tab, within()), {code: 'ownership-mismatch'}, String(url));
+    }
+});
