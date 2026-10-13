@@ -20,7 +20,7 @@ import {marriott} from '../src/hotel/connector/registry/marriott.js';
 import {hiltonDocument} from '../src/hotel/connector/primitives/document/hilton.js';
 import {ihgDocument} from '../src/hotel/connector/primitives/document/ihg.js';
 import {marriottDocument} from '../src/hotel/connector/primitives/document/marriott.js';
-import {bounds} from '../src/hotel/connector/contract.js';
+import {bounds, methods} from '../src/hotel/connector/contract.js';
 import type {Provider} from '../src/hotel/connector/policy-schema.js';
 import type {DocumentContext, DocumentProvider} from '../src/hotel/connector/primitives/document-core.js';
 
@@ -39,7 +39,8 @@ async function drive(version: Version, provider: Provider, html: string, href = 
     const primitive = version === 'split' ? f.primitive : new HotelPrimitives(f.api, {resolve: async () => 5}, primitiveCapabilities, legacyInjections);
     const document = await primitive.documentForTab(f.tab, f.context);
     let clicks = 0; f.win.document.addEventListener('click', () => clicks++, true);
-    const execute = (method: string, params: Record<string, unknown>) => primitive.execute(f.command(method as any, {document, ...params} as any), f.context) as Promise<any>;
+    // The maximum permitted method timeout: these cases assert outcomes, not latency, and run under root-suite load.
+    const execute = (method: string, params: Record<string, unknown>) => primitive.execute(f.command(method as any, {document, ...params} as any, (methods as any)[method].maxTimeoutMs), f.context) as Promise<any>;
     const settle = (promise: Promise<any>): Promise<any> => promise.then(result => ({ok: true, result}), (error: any) => ({ok: false, code: error.code}));
     return {f, execute, settle, get clicks() { return clicks; }, close: () => f.close()};
 }
