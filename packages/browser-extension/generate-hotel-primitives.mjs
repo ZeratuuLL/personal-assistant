@@ -70,7 +70,7 @@ export const manifest = Object.freeze({
         freeAllowlist: [], globals: documentGlobals,
         entries: {hotelDocumentPrimitive: {source: 'src/hotel/connector/primitives/document-page.ts', export: 'hotelDocumentPrimitive'}},
         providers: {hilton: 'hotelDocumentPrimitive', ihg: 'hotelDocumentPrimitive', marriott: 'hotelDocumentPrimitive'}},
-    capture: {legacyName: 'captureHotelRead', world: 'MAIN', type: {module: '../capture-page.js', export: 'captureHotelRead'},
+    capture: {legacyName: 'captureHotelRead', world: 'MAIN', type: {module: '../capture-core.js', export: 'captureHotelEntry'},
         // Intentionally free: read lexically inside try/catch to detect page bindings. Never declared by generated code.
         freeAllowlist: ['APIGEE_APIKEY_VALUE', 'APIGEE_ENDPOINT'], globals: captureGlobals,
         // C1b-4: capture-core.ts composed with capture/<p>.ts in one dispatcher

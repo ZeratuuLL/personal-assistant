@@ -65,6 +65,9 @@ export interface CaptureHooks {
     responseFacts: ((value: unknown) => void) | undefined;
 }
 export type CaptureProvider = (ctx: CaptureContext) => CaptureHooks;
+/** Signature of the generated capture dispatcher (the generated module's types
+ * reference it; capture-page.ts re-exports the generated function itself). */
+export declare const captureHotelEntry: (request: CaptureRequest) => Promise<CaptureReply>;
 
 /** Fixed MAIN-world capture core. Serialized alone and composed with exactly
  * one provider module per invocation (generated dispatcher); keep all helpers

@@ -198,9 +198,9 @@ test('provider capture modules name no other provider and carry only type import
         for (const needle of needles) assert.ok(!text.includes(needle), `${file} contains provider route/selector/global ${needle}`);
     }
     assert.ok(needles.some(needle => 'const x = window.gigya;'.includes(needle)), 'a seeded provider global is detected');
-    // The capture core imports types only; the facades import only the schema, the core and the lanes.
+    // The capture core imports types only; the facades re-export the generated dispatcher and the lane observer.
     assert.deepEqual(imports(path.join(connector, 'primitives/capture-core.ts')), []);
-    assert.deepEqual(imports(path.join(connector, 'primitives/capture-page.ts')), ['../policy-schema.js', './capture-core.js', './capture/hilton.js', './capture/ihg.js', './capture/marriott.js']);
+    assert.deepEqual(imports(path.join(connector, 'primitives/capture-page.ts')), ['./generated/injections.mjs']);
     assert.deepEqual(imports(path.join(connector, 'primitives/network-page.ts')), ['./capture/hilton.js']);
 });
 

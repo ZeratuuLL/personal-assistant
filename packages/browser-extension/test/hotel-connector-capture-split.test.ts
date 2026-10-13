@@ -114,6 +114,19 @@ test('provider hooks are own properties: page-realm Object.prototype hooks never
     }
 });
 
+test('both facades serialize alone to the injected texts and run in a fresh realm', async t => {
+    const capture = serializeHotelPage(new URL('../src/hotel/connector/primitives/capture-page.ts', import.meta.url), 'captureHotelRead');
+    assert.equal(capture, captureText, 'capture-page.ts exports the generated dispatcher itself');
+    const network = serializeHotelPage(new URL('../src/hotel/connector/primitives/network-page.ts', import.meta.url), 'hotelNetworkObservation');
+    assert.equal(network, generated.entries.hotelNetworkObservation!.text);
+    const href = 'https://www.hilton.com/en/', p = page(href); t.after(() => p.dom.window.close());
+    const reply = await p.run(capture, request(href, origins.hilton, 'hilton.configuration'));
+    assert.equal(reply.ok, true);
+    assert.deepEqual({...await p.run(capture, request(href, origins.hilton, 'ihg.configuration'))}, {ok: false, code: 'unauthorized-endpoint'});
+    const observed = (p.dom.window.eval('(' + network + ')') as (r: unknown) => any)({action: 'read', key: 'missing', href, expiresAt: Date.now() + 1000});
+    assert.deepEqual({...observed}, {ok: false, code: 'stale-handle'});
+});
+
 test('the Hilton observer moved verbatim: the facade re-exports the lane function and the emitted text keeps digest a3de5088', () => {
     assert.equal(facadeObserver, laneObserver);
     const network = generated.entries.hotelNetworkObservation!;
