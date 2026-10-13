@@ -565,7 +565,7 @@ test('finding 2: configuration can never replace a release file, in any publicat
         const resumed = await ConnectorInstaller.begin(options(f, 'upgrade', recordingLock().lock), release);
         const label = String(crashAt ?? 'release-written') + ' → ' + resumed.phase;
         const worker = readProtected(path.join(f.extension, 'worker.js'));
-        for (const name of ['worker.js', 'manifest.json', 'config.js', 'reload.js', 'bridge-wakeup.js']) {
+        for (const name of ['worker.js', 'manifest.json', 'config.js', 'install.js', 'bridge-wakeup.js']) {
             await assert.rejects(resumed.publishDiscovery(publish, hostile(name)), {code: 'invalid-input'}, label + ' ' + name);
         }
         // A retry with a different configuration inventory, installation identity or ports is refused too.
