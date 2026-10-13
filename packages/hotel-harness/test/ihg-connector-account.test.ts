@@ -135,13 +135,14 @@ test('a local reference the ledger no longer holds is dropped, and the next oper
     } finally { await op.close(); }
 });
 test('an unresolved anchor is terminal: no second anchor and no search', async t => {
-    // The ledger refuses adoption.
+    // The ledger refuses adoption, then refuses the one creation that lets it decide.
     const adopt = await harness(t, {anchor: 'unresolved'});
     adopt.anchors().write({installationId: legacyInstallationId, epoch: adopt.f.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}});
     let op = await adopt.open();
     try {
         await assert.rejects(search(op, new IhgAccountDriver({...quick, anchors: adopt.anchors()})), {code: 'retained-resource-unresolved'});
-        assert.equal(adopt.pages.calls.some(c => c.method === 'tab.create'), false);
+        assert.deepEqual(adopt.pages.calls.filter(c => c.method === 'tab.adopt' || c.method === 'tab.create').map(c => c.method), ['tab.adopt', 'tab.create'], 'one refused attempt each, nothing created');
+        assert.equal(fs.existsSync(adopt.reference), true, 'the reference is kept and the next command is refused again');
         assert.equal(adopt.pages.calls.some(c => c.method === 'fetch.read'), false);
     } finally { await op.close(); }
     // A retained anchor with no local reference: the ledger refuses any other tab.

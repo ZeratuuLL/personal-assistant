@@ -24,6 +24,8 @@ export interface RetainedReference {
     /** Ruling 6: the operation's discovery installationId, i.e. the exact stored
      * 64-hex `hotelInstallationIdV1`; adoption requires identical equality. */
     installationId: string;
+    /** The retaining operation's transport epoch. Informational only: every worker
+     * has a new one, and the connector ledger (with its own durable epoch) decides. */
     epoch: string;
     provider: 'ihg';
     purpose: 'ihg-anchor';
@@ -173,13 +175,20 @@ export class LocalHotelOperation {
         return immutableAccountSnapshot({installationId: this.installationId, epoch: this.referenceValue.owner.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource});
     }
     async adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>> {
-        // Mark before even validating: an unresolved anchor never permits a new
-        // tab. Only connector-ledger adoption can settle it; local metadata is no authority.
+        // Mark before even validating: an unresolved anchor never permits a new tab
+        // until the connector ledger has answered; local metadata is no authority.
         this.retainedUnresolved = true;
-        if (this.options.state.source !== 'ihg' || reference.provider !== 'ihg' || reference.purpose !== 'ihg-anchor' || reference.installationId !== this.installationId || reference.epoch !== this.referenceValue.owner.epoch || !handleSchema.check(reference.resource) || reference.resource.kind !== 'retained-resource') throw new ConnectorError('retained-resource-unresolved');
-        const result = await this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'});
-        this.retainedUnresolved = false;
-        return result;
+        if (this.options.state.source !== 'ihg' || reference.provider !== 'ihg' || reference.purpose !== 'ihg-anchor' || reference.installationId !== this.installationId || !handleSchema.check(reference.resource) || reference.resource.kind !== 'retained-resource') throw new ConnectorError('retained-resource-unresolved');
+        try {
+            const result = await this.call('tab.adopt', {resource: reference.resource, purpose: 'ihg-anchor'});
+            this.retainedUnresolved = false;
+            return result;
+        } catch (error) {
+            // The ledger refused adoption. A tab.create is then the ledger's decision too: it
+            // releases an anchor whose tab a browser restart removed, and otherwise refuses.
+            if (error instanceof ConnectorError && error.code === 'retained-resource-unresolved') this.retainedUnresolved = false;
+            throw error;
+        }
     }
     async armSuppression(salt: string): Promise<void> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');

@@ -10,6 +10,7 @@ import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
 import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
 import {writePrivateJSON} from './fixtures/host.js';
+import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 
 for (const version of ['1.0.0', '2.4.1']) test(`G1 N4 CLI logic ${version} uses the same connector without modifying installation or state`, async t => {
     const f = await localFixture(t, 'hilton');
@@ -115,15 +116,29 @@ test('G4 human progress and explicit reconnect share one absolute fifteen-minute
         assert.equal(durations.length, 2);
     } finally {await op.close();}
 });
-test('G4 unresolved retained IHG references prohibit replacement creation and cannot cross epochs', async t => {
+test('G4 an unresolved retained IHG reference prohibits creation until the ledger answers; the transport epoch is not local authority', async t => {
     const f = await localFixture(t, 'ihg'), op = await f.open();
+    const create = () => op.call('tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
     try {
         const ref = await op.retain({kind: 'tab', id: 'a'.repeat(32)});
-        await assert.rejects(op.adopt({...ref, epoch: '0'.repeat(32)}), {code: 'retained-resource-unresolved'});
-        await assert.rejects(op.call('tab.create', {route: 'ihg-home', href: 'https://www.ihg.com/', intentId: 'a'.repeat(32)} as never), {code: 'retained-resource-unresolved'});
+        // A locally invalid reference never reaches the ledger and blocks creation.
+        await assert.rejects(op.adopt({...ref, purpose: 'other' as never}), {code: 'retained-resource-unresolved'});
+        assert.equal(f.events.includes('tab.adopt'), false);
+        await assert.rejects(create(), {code: 'retained-resource-unresolved'});
+        assert.equal(f.events.includes('tab.create'), false);
+        // A different transport epoch (every new worker has one) is presented to the ledger.
+        await op.adopt({...ref, epoch: '0'.repeat(32)});
+        assert.equal(f.events.filter(e => e === 'tab.adopt').length, 1);
+        // A connection failure leaves the anchor unresolved...
+        f.hooks.event = async event => {if (event === 'tab.adopt') throw new ConnectorError('effect-unknown');};
+        await assert.rejects(op.adopt(ref), {code: 'effect-unknown'});
+        await assert.rejects(create(), {code: 'retained-resource-unresolved'});
+        assert.equal(f.events.includes('tab.create'), false);
+        // ...while a ledger refusal lets the ledger decide a creation.
         f.hooks.event = async event => {if (event === 'tab.adopt') throw new ConnectorError('retained-resource-unresolved');};
         await assert.rejects(op.adopt(ref), {code: 'retained-resource-unresolved'});
-        assert.equal(f.events.includes('tab.create'), false);
+        await create();
+        assert.equal(f.events.includes('tab.create'), true);
     } finally {await op.close();}
 });
 test('Ruling 6 retained-reference adoption requires the identical 64-hex installation value carried by discovery', async t => {

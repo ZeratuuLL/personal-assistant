@@ -78,8 +78,8 @@ export interface IhgAccountOptions {
 
 /** AccountDriver over the registered IHG reads. It keeps one owned account tab. After
  * an authenticated proof `settle` retains that tab as the session anchor (the next
- * operation adopts it); the tab is never duplicated: an unresolved retained anchor is
- * terminal. A human sign-in is presented on the home route (the human clicks Sign In) and
+ * operation adopts it); the tab is never duplicated: an anchor the ledger cannot release
+ * is terminal. A human sign-in is presented on the home route (the human clicks Sign In) and
  * the following proof reads the page again. */
 export class IhgAccountDriver implements AccountDriver {
     private tab: TabHandle | undefined;
@@ -143,10 +143,11 @@ export class IhgAccountDriver implements AccountDriver {
         return {status: 'unavailable'};
     }
 
-    /** The retained anchor when the ledger holds it; otherwise a fresh tab. Adoption is the
-     * only way past a retained anchor, so a failed adoption ends this operation: the local
-     * reference is dropped when the ledger has no such anchor, and an unresolved anchor
-     * (`retained-resource-unresolved`) stays terminal. A tab is never created beside it. */
+    /** The retained anchor when the ledger holds it; otherwise a fresh tab. When the ledger
+     * has no such anchor (`ownership-mismatch`) the local reference is dropped and this
+     * operation ends. When it refuses adoption (`retained-resource-unresolved`) one tab.create
+     * follows and the ledger decides: it releases an anchor whose tab a browser restart
+     * removed, and refuses while that tab is present or quarantined (then terminal). */
     private async acquire(op: IhgAccountOperation): Promise<TabHandle> {
         if (this.tab) return this.tab;
         const reference = this.anchors.read();
@@ -160,7 +161,10 @@ export class IhgAccountDriver implements AccountDriver {
                 return adopted.tab;
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'ownership-mismatch') this.anchors.clear();
-                throw error;
+                if (!(error instanceof ConnectorError) || error.code !== 'retained-resource-unresolved') throw error;
+                this.tab = (await tabCreate(op, 'ihg.home', ihgHomeURL)).tab;
+                this.anchors.clear(); // the ledger released the old anchor
+                return this.tab;
             }
         }
         this.tab = (await tabCreate(op, 'ihg.home', ihgHomeURL)).tab;
