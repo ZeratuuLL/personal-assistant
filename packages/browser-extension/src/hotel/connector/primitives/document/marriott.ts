@@ -281,12 +281,16 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
             const target = new URL(el.getAttribute('formaction') ?? form.getAttribute('action') ?? request.href, document.baseURI);
             return target.origin === request.origin && target.pathname === '/search/findHotels.mi' && !target.username && !target.password && !target.hash;
         };
+        const numberedFragment = () => !url.searchParams.has('page') && /^#\/[0-9]+\/$/.test(url.hash);
         const paginationTarget = (el: Element): boolean => {
             if (el.tagName === 'BUTTON') return el.getAttribute('type') === 'button' && !el.hasAttribute('formaction');
             if (el.tagName !== 'A' || el.getAttribute('target') && el.getAttribute('target') !== '_self') return false;
             try {
                 const target = new URL(el.getAttribute('href') ?? '', document.baseURI), current = new URL(request.href);
-                if (target.origin !== current.origin || target.pathname !== '/search/findHotels.mi' || target.username || target.password || target.hash || target.searchParams.getAll('page').length !== 1 || Number(target.searchParams.get('page')) !== Number(current.searchParams.get('page') ?? '1') + 1) return false;
+                if (target.origin !== current.origin || target.pathname !== '/search/findHotels.mi' || target.username || target.password) return false;
+                // Numbered-fragment page (Ruling 2): a fragment-only control keeps the current query exactly; the fragment number is never read.
+                if (numberedFragment() && !target.searchParams.has('page') && (target.hash === '' || /^#\/[0-9]+\/$/.test(target.hash))) { target.searchParams.sort(); current.searchParams.sort(); return target.search === current.search; }
+                if (target.hash || target.searchParams.getAll('page').length !== 1 || Number(target.searchParams.get('page')) !== Number(current.searchParams.get('page') ?? '1') + 1) return false;
                 target.searchParams.delete('page'); current.searchParams.delete('page'); target.searchParams.sort(); current.searchParams.sort(); return target.search === current.search;
             } catch { return false; }
         };
@@ -335,7 +339,7 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
                 'no-history-option': () => (!ancestors(el).some(n => /recent|saved|history/i.test(metadata(n)))),
                 'unique-find-hotels-button': () => (unique(findButtons, el)), 'validated-search-only-controls': () => (!!searchForm && form === searchForm && dates.some(n => contains(searchForm, n)) && guests.some(n => contains(searchForm, n)) && noSensitive(searchForm) || !form && !!nativeRoot && contains(nativeRoot,el) && noSensitive(nativeRoot)), 'same-origin-search-target': () => (searchTarget(el)),
                 'public-hotel-results-region': () => (resultsRegion), 'property-card-or-results-summary': () => (cards.some(n => contains(n, el)) || summaries.some(n => contains(n, el))), 'correlated-public-query': () => (queryAgrees()),
-                'unique-native-pagination': () => (unique(pagination)), 'active-page-matches': () => (unique(activePages) && /^\d+$/.test(text(activePages[0]!) ?? '') && Number(text(activePages[0]!) ?? '') === Number(url.searchParams.get('page') ?? '1')),
+                'unique-native-pagination': () => (unique(pagination)), 'active-page-matches': () => (unique(activePages) && /^\d+$/.test(text(activePages[0]!) ?? '') && (Number(text(activePages[0]!) ?? '') === Number(url.searchParams.get('page') ?? '1') || numberedFragment())),
                 'unique-next-page-control': () => (unique(nextPages) && (el === nextPages[0] || !effect && pagination.some(n => contains(n, el))) && (nextPages[0]?.tagName !== 'BUTTON' || nextPages[0]?.getAttribute('type') === 'button') && !associatedForm(nextPages[0] ?? el) && !!nextPages[0] && paginationTarget(nextPages[0])),
                 'registered-echo-control': () => (echoId(el) !== null), 'untouched-in-document': () => (!state.written.has(el)),
                 'public-room-rates-region': () => (roomRegion), 'unique-matching-hotel-heading': () => (unique(hotelHeadings)), 'bounded-room-card': () => (!!card),
