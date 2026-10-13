@@ -196,7 +196,11 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             return this.state(this.anchor.id, entry) as any;
         }
         if (method === 'consent.request') return {nonce: p.nonce, decision: this.consent, consent: {kind: 'consent', id: randomHex()}} as any;
-        if (method === 'human.wait') { await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
+        if (method === 'human.wait') {
+            // The real lifecycle presents a sign-in tab only on the ihg.home route.
+            const shown = this.tabs.get(p.tab.id);
+            if (!shown || routeOf(shown.href) !== 'ihg.home') throw new ConnectorError('unauthorized-action');
+            await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') {
             const entry = this.tabs.get(p.tab.id);
@@ -206,7 +210,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         }
         const fixture = this.byDocument.get(p.document.id);
         assert.ok(fixture, 'document handle is not a fixture page: ' + method);
-        const result = await fixture.execute(method, params, options.timeoutMs);
+        const result = await fixture.execute(method, params, options.timeoutMs === undefined ? undefined : Math.min(options.timeoutMs, 30000)); // registered maximum today; S-reg raises it to 70000
         if (method === 'url.navigate') {
             // Chrome follows the registered navigation: the tab now holds the destination page.
             const entry = [...this.tabs.entries()].find(([, value]) => value.fixture === fixture)!;

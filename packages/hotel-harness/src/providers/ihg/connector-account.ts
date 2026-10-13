@@ -8,8 +8,8 @@ import {IhgAnchorStore} from './connector-anchor.js';
 import {factOf, identityOf, truncated, type IhgOperation, type Observation} from './connector-observation.js';
 
 export const ihgHomeURL = 'https://www.ihg.com/hotels/us/en/reservation';
-/** Methods the account driver needs beyond the HotelRecoveryPolicy ones. */
-export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click'] as const satisfies readonly Method[];
+/** Everything an account proof, attach (consent) and login (human wait) needs, on its own. */
+export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click', 'human.wait', 'consent.request'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
 type SignedOut = {state: 'signed-out'; stage: HotelAccountStage; digest?: string};
@@ -79,8 +79,8 @@ export interface IhgAccountOptions {
 /** AccountDriver over the registered IHG reads. It keeps one owned account tab. After
  * an authenticated proof `settle` retains that tab as the session anchor (the next
  * operation adopts it); the tab is never duplicated: an unresolved retained anchor is
- * terminal. A human sign-in opens the site's own Sign In control on the home route and
- * the following proof reads that page as it stands. */
+ * terminal. A human sign-in is presented on the home route (the human clicks Sign In) and
+ * the following proof reads the page again. */
 export class IhgAccountDriver implements AccountDriver {
     private tab: TabHandle | undefined;
     private authenticated = false;
@@ -89,9 +89,11 @@ export class IhgAccountDriver implements AccountDriver {
     constructor(private readonly options: IhgAccountOptions = {}) { this.anchors = options.anchors ?? new IhgAnchorStore(); }
     private pause(op: IhgOperation, ms: number) { return (this.options.pause ?? delay)(ms, op.signal); }
 
+    /** Hands the owned home tab to `human.wait`; the human clicks Sign In (the lifecycle presents
+     * only the `ihg.home` route, so the engine never navigates the tab away from it). */
     async humanTab(op: IhgAccountOperation): Promise<Params<'human.wait'>['tab']> {
-        const tab = await this.acquire(op), state = await tabReady(op, tab, 'interactive');
-        if (state.document) await this.openSignIn(op, state.document);
+        const tab = await this.acquire(op);
+        await tabReady(op, tab, 'interactive');
         return tab;
     }
     async settle(op: IhgAccountOperation): Promise<void> {

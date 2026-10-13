@@ -84,7 +84,7 @@ async function harness(t: TestContext, scenario: Scenario, options: {boundTo?: s
             async close() {},
         } as any;
     };
-    const open = (purpose = options.purpose ?? 'search') => (pages.beginOperation(), f.open({purpose, requiredMethods: [...ihgAccountMethods, ...ihgSearchMethods, 'human.wait', 'consent.request'], capabilities: ['hotels.ihg-offers-4m.v1'], connect}));
+    const open = (purpose = options.purpose ?? 'search', methods: readonly string[] = [...ihgAccountMethods, ...ihgSearchMethods]) => (pages.beginOperation(), f.open({purpose, requiredMethods: methods as never, capabilities: ['hotels.ihg-offers-4m.v1'], connect}));
     const anchors = () => new IhgAnchorStore(f.directory);
     return {f, pages, open, anchors, reference: path.join(f.directory, ihgAnchorReferenceName)};
 }
@@ -197,7 +197,7 @@ test('an authentication run opens Sign In, waits for the human and proves the fr
         let worked = 0;
         assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => ++worked), 1);
         assert.equal(pages.calls.filter(c => c.method === 'human.wait').length, 1);
-        assert.ok(pages.log.clicks >= 1, 'the site\'s own Sign In control was opened');
+        assert.equal(pages.log.clicks, 1, 'only the first proof\'s silent restore clicks; the human clicks Sign In');
         assert.equal(pages.calls.filter(c => c.method === 'tab.create').length, 1, 'one owned tab throughout');
     } finally { await op.close(); }
 });
@@ -229,4 +229,26 @@ test('refusals and challenges end the proof with their own errors', async t => {
         const op = await open();
         try { await assert.rejects(search(op, new IhgAccountDriver({...quick, anchors: anchors()})), (error: unknown) => error instanceof HotelError && error.code === code); } finally { await op.close(); }
     }
+});
+
+test('ihgAccountMethods negotiates alone through the real policy for attach and for login', async t => {
+    const attach = await harness(t, {}, {boundTo: null, purpose: 'binding'});
+    let op = await attach.open('binding', ihgAccountMethods);
+    try { await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: attach.anchors()}), undefined).run(async () => 1); } finally { await op.close(); }
+    assert.ok(ihgState.readIhgBinding(attach.f.directory, 'personal'));
+    const login = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
+    login.pages.onHuman = async () => { login.pages.signInNow(); };
+    op = await login.open('authentication', ihgAccountMethods);
+    try { assert.equal(await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: login.anchors()}), undefined).run(async () => 1), 1); } finally { await op.close(); }
+    assert.equal(login.pages.calls.filter(c => c.method === 'human.wait').length, 1);
+});
+test('the human is handed the ihg.home tab and no click is made by the engine', async t => {
+    const {pages, open, anchors} = await harness(t, {account: 'signed-out'}, {purpose: 'authentication'});
+    pages.onHuman = async () => { pages.signInNow(); };
+    const op = await open();
+    try {
+        await new HotelRecoveryPolicy(op, new IhgAccountDriver({...quick, anchors: anchors()}), undefined).run(async () => 1);
+        const wait = pages.calls.findIndex(c => c.method === 'human.wait');
+        assert.equal(pages.calls.slice(wait - 3, wait).some(c => c.method === 'public.click'), false);
+    } finally { await op.close(); }
 });

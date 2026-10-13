@@ -34,6 +34,8 @@ const finalProofReserveMs = 50000;
 // Keep room for the fixed result envelope, coverage counters and transport wrapper.
 const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
+// 0.3 allowed 70 s per hotel; the registered fetch.read maximum is raised to match (S-reg).
+const offersReadMs = 70000;
 const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
@@ -157,7 +159,7 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
             if (!await stable()) { terminalStatus = 'site-changed'; terminalPhase = 'offers-response-document'; stopReason = 'site-changed'; break; }
             let page: IhgOffersPageResult;
             try {
-                const observation = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: 4 * 1024 * 1024}, {timeoutMs: Math.max(1000, Math.min(30000, within() - finalProofReserveMs))});
+                const observation = await op.call('fetch.read', {document: results, endpoint: 'ihg.offers', input: offerInput(request, property.code), salt, maxBodyBytes: 4 * 1024 * 1024}, {timeoutMs: Math.max(1000, Math.min(offersReadMs, within() - finalProofReserveMs))});
                 page = offersGate(observation) ?? projectIhgOffers(rebuildTree(observation), query, property);
             } catch (error) {
                 const mapped = offersError(error);
