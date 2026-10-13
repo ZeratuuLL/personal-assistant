@@ -49,15 +49,18 @@ test('packaged 1.0 hotel extension: worker starts inert, receives configuration,
   // 2. Launch: bundled Chromium, headless, temporary profile; Playwright's default --use-mock-keychain and --password-store=basic stay.
   // HOME is isolated, so point Playwright at the read-only browser download cache of the account (binaries only).
   const executablePath=execFileSync(process.execPath,['-e','console.log(require("playwright-core").chromium.executablePath())'],{encoding:'utf8',cwd:packageDirectory,env:{...process.env,HOME:os.userInfo().homedir}}).trim();
+  const launch=async()=>{
   context=await chromium.launchPersistentContext(path.join(temp,'profile'),{executablePath,headless:true,ignoreDefaultArgs:['--disable-extensions'],args:['--disable-extensions-except='+extension,'--load-extension='+extension]});
   await context.route(/^https?:/,async route=>{
    const url=new URL(route.request().url());
    if(url.origin==='https://www.hilton.com'&&url.pathname==='/en/hilton-honors/login/'){loginLoads++;await route.fulfill({contentType:'text/html',body:loginPage});return;}
    unexpected.push(url.origin+url.pathname);await route.abort();
   });
+  };
+  await launch();
   // 3. The worker starts and importScripts('hotel-injections.js') succeeded under the extension CSP: the worker
   // reached connector initialization, so its alarm listener and wake alarm exist.
-  const worker:Worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker');
+  const worker:Worker=context!.serviceWorkers()[0]??await context!.waitForEvent('serviceworker');
   assert.equal(new URL(worker.url()).host,root.connection.extensionId);
   await sleep(500);
   assert.ok(await worker.evaluate(async()=>Boolean(await (globalThis as any).chrome.alarms.get('hotels-connector-wake'))),'worker reached connector startup');
@@ -90,8 +93,9 @@ test('packaged 1.0 hotel extension: worker starts inert, receives configuration,
   assert.ok(loginLoads>=1);
   assert.deepEqual(await client.call(reference,'tab.close',{tab:created.tab}),{confirmed:true});
   assert.deepEqual(await client.finish(reference),{closed:true,cleanup:'complete'});
-  // 7. One deliberate reload: the worker restarts, reconnects to the same listener under a new epoch, and a second negotiate succeeds.
-  {const page=await context.newPage();await page.goto('chrome-extension://'+root.connection.extensionId+'/sites.html');await page.evaluate(()=>{(globalThis as any).chrome.runtime.reload();}).catch(()=>undefined);}
+  // 7. Deliberate reload, as a browser relaunch on the same temp profile with the same unpacked extension (onStartup, persisted storage):
+  // the worker restarts, reconnects to the same listener under a new epoch, and a second negotiate succeeds.
+  await context!.close();await launch();
   let second=first;for(const end=Date.now()+30000;second.epoch===first.epoch&&Date.now()<end;){await sleep(250);second=await client.host.ready(Date.now()+30000);}
   assert.notEqual(second.epoch,first.epoch,'a restarted worker starts a new session epoch');
   await client.close();clients.length=0;
