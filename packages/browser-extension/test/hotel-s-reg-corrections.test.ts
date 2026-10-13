@@ -111,18 +111,33 @@ async function catalogTexts(t: test.TestContext, inner: string): Promise<string[
     return (await f.execute('document.extract', {document, authority: 'marriott.catalog', selectors: ['button', 'div', 'section', 'span'], fields: ['text']})).rows.map((r: any) => r.text as string);
 }
 
-test('S-reg item 4 a property-name button whose aria-label carries ", a Member of <brand>" stays public', async t => {
-    assert.ok((await catalogTexts(t, `<button aria-label="${designName}">${designName}</button>`)).includes(designName));
+test('S-reg item 4 the observed Design Hotels property-name button stays public', async t => {
+    for (const html of [
+        `<button aria-label="${designName}">${designName}</button>`,
+        `<button aria-label="${designName}™">${designName}™</button>`,
+        `<button aria-label="${designName}">Clearwater Hotel</button>`,
+        `<button aria-label="${designName}">\n  ${designName}\n</button>`,
+    ]) assert.ok((await catalogTexts(t, html)).some(v => v.includes('Clearwater Hotel')), html);
     assert.ok((await catalogTexts(t, `<button>${designName}</button>`)).includes(designName), 'without aria-label unchanged');
 });
 
-test('S-reg item 4 adjacent negatives: member and account regions stay private', async t => {
+test('S-reg item 4 adjacent negatives: member controls, their descendants and member and account regions stay private', async t => {
     for (const [label, inner, canary] of [
+        ['review: typed member button with a balance descendant', '<button type="button" aria-label="Alice, a Member of Marriott Bonvoy"><span>Balance 42000 points</span></button>', 'Balance 42000'],
+        ['review: typeless member button label', '<button aria-label="Alice, a Member of Marriott Bonvoy">Alice</button>', 'Alice'],
+        ['member suffix with a tail', '<button type="button" aria-label="Alice, a Member of Marriott Bonvoy since 2018"><span>Balance 42000 points</span></button>', 'Balance 42000'],
+        ['typed Design Hotels button', `<button type="button" aria-label="${designName}">${designName}</button>`, 'Clearwater'],
+        ['Design Hotels button with an element descendant', `<button aria-label="${designName}"><span>Balance 42000 points</span></button>`, 'Balance 42000'],
+        ['Design Hotels button with a mixed descendant', `<button aria-label="${designName}">${designName}<span>Balance 42000 points</span></button>`, 'Balance 42000'],
+        ['aria-label differs from the visible text', `<button aria-label="${designName}">Alice</button>`, 'Alice'],
+        ['suffix not at the end', `<button aria-label="${designName} since 2018">${designName} since 2018</button>`, 'Clearwater'],
         ['member class region', '<section class="member-benefits"><span>canary-member-region</span></section>', 'canary-member-region'],
+        ['member class ancestor of the Design Hotels button', `<section class="member-area"><button aria-label="${designName}">${designName}</button></section>`, 'Clearwater'],
         ['member aria-label on a button', '<button aria-label="Member account">canary-member-button</button>', 'canary-member-button'],
         ['suffix phrase on a non-button region', `<div aria-label="${designName}"><span>canary-div-region</span></div>`, 'canary-div-region'],
-        ['suffix plus a member class on the button', `<button class="member-area" aria-label="${designName}">canary-member-class</button>`, 'canary-member-class'],
-        ['suffix plus account wording on the button', `<button aria-label="${designName} account">canary-account-word</button>`, 'canary-account-word'],
+        ['non-button member region', '<div aria-label="Alice, a Member of Marriott Bonvoy"><span>Balance 42000 points</span></div>', 'Balance 42000'],
+        ['suffix plus a member class on the button', `<button class="member-area" aria-label="${designName}">${designName}</button>`, 'Clearwater'],
+        ['suffix plus a member data-testid on the button', `<button data-testid="memberPanel" aria-label="${designName}">${designName}</button>`, 'Clearwater'],
         ['member without the suffix shape', '<button aria-label="Clearwater Hotel member rates">canary-member-rates</button>', 'canary-member-rates'],
         ['account region', '<div id="account"><span>canary-account-region</span></div>', 'canary-account-region'],
     ] as const) assert.ok(!(await catalogTexts(t, inner)).some(v => v.includes(canary)), label);
