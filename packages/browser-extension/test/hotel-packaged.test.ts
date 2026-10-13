@@ -7,6 +7,7 @@ import {createHash,generateKeyPairSync,randomBytes} from 'node:crypto';
 import {WebSocketServer,type WebSocket} from 'ws';
 import {chromium,type BrowserContext,type Page} from 'playwright-core';
 import {extensionId} from '../src/install.js';
+import {connectorRelease} from '../src/hotel/connector/runtime/hello.js';
 import {hotelCapabilities,hotelProtocolVersion,type HotelAccountRequest,type HotelAccountResult} from '../src/hotel/protocol.js';
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const member='123456789',salt='a'.repeat(64);
@@ -23,7 +24,7 @@ test('Hotels package inventories the bounded self-reload page',()=>{
  assert.equal(inventory.assets['reload.js'],'assets/reload.js');
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
  assert.equal(manifest.name,'Personal Assistant — Hotels');
- assert.equal(manifest.version,'0.3.16');
+ assert.equal(manifest.version,connectorRelease);
  const script=fs.readFileSync(new URL('../assets/reload.js',import.meta.url),'utf8');
  assert.match(script,/chrome\.runtime\.reload\(\)/);
  assert.match(script,/JSON\.parse\(text\)\.version !== target/);
