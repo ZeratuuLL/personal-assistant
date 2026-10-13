@@ -73,6 +73,20 @@ test('the built release embeds its self-digest; the worker bundle graph excludes
     assert.ok(!inputs.some(file => /src\/hotel\/(flow|host|operations|worker)\.ts$/.test(file)), 'no 0.3 worker orchestration entry modules');
 });
 
+test('N10b: the built bundle text carries no 0.3 provider orchestration', () => {
+    assert.equal(built.status, 0, built.stderr);
+    for (const script of fs.readdirSync(release).filter(name => name.endsWith('.js'))) {
+        const text = fs.readFileSync(path.join(release, script), 'utf8');
+        const modules = [...text.matchAll(/^ *\/\/ (packages\/browser-extension\/src\/\S+)$/gm)].map(match => match[1]!.replace('packages/browser-extension/', ''));
+        assert.ok(!modules.some(module => /^src\/hotel\/(flow|host|operations|worker|runtime)\.ts$/.test(module)), script + ': no 0.3 worker, flow, host, operations or runtime module');
+        // Only the two injected page functions the 1.0 credential submission still uses may come from providers/*.
+        assert.deepEqual(modules.filter(module => module.startsWith('src/hotel/providers/')), script === 'worker.js'
+            ? ['src/hotel/providers/marriott/account-page.ts', 'src/hotel/providers/hilton/recovery-page.ts'] : [], script);
+        for (const symbol of ['performHotelAccount', 'acceptHotelCommand', 'performHiltonPriceSearch', 'performIhgPriceSearch', 'performMarriottPublicPriceSearch', 'performHiltonRecovery', 'performIhgRecovery', 'performMarriottRecovery', 'performMarriottAccountProof'])
+            assert.ok(!text.includes(symbol), script + ': ' + symbol);
+    }
+});
+
 test('the untouched built worker.js connects to a fixture CLI host; every executeScript function is its generated reference byte for byte', {timeout: 180000}, async t => {
     assert.ok(buildDigest);
     const root = await connectionRoot(buildDigest);

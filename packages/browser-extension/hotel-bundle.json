@@ -14,8 +14,6 @@
     "connect.js": "assets/hotel/connect.js",
     "sites.html": "assets/hotel/sites.html",
     "sites.js": "assets/hotel/sites.js",
-    "bridge-wakeup.html": "assets/hotel/bridge-wakeup.html",
-    "reload.html": "assets/reload.html",
-    "reload.js": "assets/reload.js"
+    "bridge-wakeup.html": "assets/hotel/bridge-wakeup.html"
   }
 }

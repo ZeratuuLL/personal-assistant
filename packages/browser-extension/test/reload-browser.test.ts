@@ -6,7 +6,7 @@ import path from 'node:path';
 import {generateKeyPairSync} from 'node:crypto';
 import {chromium,type BrowserContext,type Worker} from 'playwright-core';
 
-async function exercisePackagedReload(bundleName:'browser-extension'|'hotel-browser-extension') {
+async function exercisePackagedReload(bundleName:'browser-extension') {
  const root=fs.mkdtempSync(path.join(os.tmpdir(),bundleName+'-reload-test-'));
  const extension=path.join(root,'extension');fs.mkdirSync(extension);
  const bundle=new URL(`../../../dist/${bundleName}/`,import.meta.url);
@@ -69,5 +69,5 @@ async function exercisePackagedReload(bundleName:'browser-extension'|'hotel-brow
  }finally{await context?.close();fs.rmSync(root,{recursive:true,force:true});}
 }
 
-for(const bundleName of ['browser-extension','hotel-browser-extension'] as const)test(`packaged ${bundleName} activation reloads changed disk code even at the same version and closes only its own tab`,
+for(const bundleName of ['browser-extension'] as const)test(`packaged ${bundleName} activation reloads changed disk code even at the same version and closes only its own tab`,
  {skip:process.env.FLIGHT_BROWSER_TEST!=='1',timeout:60000},()=>exercisePackagedReload(bundleName));
