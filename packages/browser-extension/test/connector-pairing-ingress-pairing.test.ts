@@ -121,7 +121,7 @@ test('partial pin writes fail closed: no recovery until both pins agree', async 
     assert.equal(await pinsAgree(r.connectorAcceptance, {...r.workerAcceptance, transcriptDigest: 'f'.repeat(64)}), false);
 });
 
-test('implicit replacement fails closed; re-pair intent requires settled maintenance and then replaces', async () => {
+test('re-pair replaces a pin with no hook; plain pair can never replace one', async () => {
     const storage = memoryStorage(), connector = memoryIdentityStore();
     const first = await harness({}, {}, {storage, connector});
     await first.page();
@@ -134,28 +134,19 @@ test('implicit replacement fails closed; re-pair intent requires settled mainten
     await assert.rejects(pairThrough(implicit), {code: 'refused', connectorCode: 'pin-mismatch'});
     assert.deepEqual(connector.pin, pinned);
 
-    // Re-pair intent without the settled-maintenance hook: refused before any effect.
-    const unsettled = await harness({installation: 'upgrade', intent: 're-pair'}, {}, {storage, connector});
-    await unsettled.page();
-    const ex = await unsettled.listener.accept();
-    await assert.rejects(ex.begin('1'.repeat(32)), {code: 'refused', connectorCode: 'unauthorized-action'});
+    // Plain `pair` intent cannot replace even when the worker side asks for replacement.
+    const plain = await harness({installation: 'upgrade', intent: 'pair'}, {}, {storage, connector});
+    await plain.page();
+    await assert.rejects(pairThrough(plain, undefined, {replacePin: true}), {code: 'refused', connectorCode: 'pin-mismatch'});
     assert.deepEqual(connector.pin, pinned);
 
-    // Hook answering false is also refused.
-    const no = await harness({installation: 'upgrade', intent: 're-pair'}, {pinReplacementSettled: async () => false}, {storage, connector});
-    await no.page();
-    await assert.rejects(pairThrough(no, undefined, {replacePin: true}), {code: 'refused', connectorCode: 'unauthorized-action'});
-    assert.deepEqual(connector.pin, pinned);
-
-    const contexts: unknown[] = [];
-    const yes = await harness({installation: 'upgrade', intent: 're-pair'}, {pinReplacementSettled: async context => { contexts.push(context); return true; }}, {storage, connector});
+    // Explicit re-pair intent alone replaces it; there is no settlement hook or option.
+    const yes = await harness({installation: 'upgrade', intent: 're-pair'}, {}, {storage, connector});
     await yes.page();
     const r = await pairThrough(yes, undefined, {replacePin: true});
     assert.notDeepEqual(connector.pin, pinned);
     assert.equal(connector.pin!.peer.keyId, r.worker.offer.endpoint.keyId);
     assert.equal(await pinsAgree(r.connectorAcceptance, r.workerAcceptance), true);
-    assert.equal(contexts.length, 2);
-    assert.deepEqual(Object.keys(contexts[0] as object).sort(), ['build', 'phase', 'targetArtifact', 'transactionId', 'transitionMarker']);
 });
 
 test('wrong loaded build: the listener refuses before granting authority; no identity or pin is created', async () => {

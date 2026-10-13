@@ -1,4 +1,4 @@
-/** Installation-only pairing ingress wire (Ruling 5 Q1/Q6/Q11), shared by the
+/** Installation-only pairing ingress wire (Ruling 5 Q1/Q11), shared by the
  * connector service worker and the installer-owned listener. WebCrypto only.
  *
  * The 256-bit capability never appears in a frame: every proof and frame MAC is
@@ -10,51 +10,24 @@ import {ConnectorError} from '../transport/wire.js';
 import {canonical, identitySchema, unhex} from './crypto.js';
 import {installationSocketPath} from './installation-constants.js';
 
-export const installationPhases = ['pairing', 'maintenance-fence', 'maintenance-quiescence', 'maintenance-settled-proof', 'maintenance-abort', 'maintenance-activation'] as const;
+export const installationPhases = ['pairing'] as const;
 export type InstallationPhase = typeof installationPhases[number];
-/** The fixed maintenance control namespace (Ruling 5 Q6). Semantics belong to
- * S-N9-maintenance; this module owns only envelope, authentication and refusal. */
-export const maintenanceControls = ['fence', 'quiescence', 'settled-proof', 'abort', 'activation'] as const;
-export type MaintenanceControl = typeof maintenanceControls[number];
-export const phaseControl = (phase: InstallationPhase): MaintenanceControl | undefined =>
-    phase === 'pairing' ? undefined : phase.slice('maintenance-'.length) as MaintenanceControl;
 
 const port = s.integer(1024, 65535);
 export const listenerConfigSchema = s.object({version: s.literal(1), port});
 export type ListenerConfig = s.Infer<typeof listenerConfigSchema>;
 export const capabilityConfigSchema = s.object({
     version: s.literal(1), transactionId: s.id, phase: s.enumeration(installationPhases),
-    installation: s.enumeration(['first-install', 'upgrade']), intent: s.enumeration(['pair', 're-pair', 'maintenance']),
+    installation: s.enumeration(['first-install', 'upgrade']), intent: s.enumeration(['pair', 're-pair']),
     listenerPort: port, expiresAt: s.timestamp, capability: s.digest, targetArtifact: s.digest, transitionMarker: s.digest,
 });
 export type CapabilityConfig = s.Infer<typeof capabilityConfigSchema>;
 export type InstallationContext = Omit<CapabilityConfig, 'version' | 'capability' | 'expiresAt'> & {extensionId: string};
-/** Pairing capabilities carry pair/re-pair intent; maintenance capabilities carry
- * only `maintenance` and can never invoke pairing. */
+/** Only the `pairing` phase with `pair` or `re-pair` intent exists; any other
+ * phase or intent (a former maintenance one included) is refused as unknown. */
 export function validCapabilityConfig(value: unknown): value is CapabilityConfig {
-    return capabilityConfigSchema.check(value) && (value.phase === 'pairing' ? value.intent !== 'maintenance' : value.intent === 'maintenance');
+    return capabilityConfigSchema.check(value);
 }
-
-/** The fixed maintenance control registry (Ruling 5 Q6): one exact request and
- * one exact result schema per control. Only registered, value-free public facts:
- * fixed status enumerations, bounded counts and the transaction's absolute
- * maintenance deadline. No free text, no generic hex/number slots and no
- * additional keys; anything else is refused. Transaction, phase, current build,
- * target artifact and transition marker are bound by the authenticated
- * transcript, not repeated here. S-N9-maintenance owns the semantics; changing
- * this registry is a registry change under that owner's review. */
-const count = s.integer(0, 65535);
-export const controlSchemas = {
-    fence: {request: s.object({maintenanceDeadline: s.timestamp}), result: s.object({status: s.enumeration(['fenced', 'refused'])})},
-    quiescence: {request: s.object({}), result: s.object({status: s.enumeration(['settled', 'pending', 'blocked']), admittedOperations: count, pendingInjections: count, pendingCleanups: count})},
-    'settled-proof': {request: s.object({}), result: s.object({status: s.enumeration(['settled', 'blocked']), currentEpochRecords: count, unresolvedRecords: count, quarantinedRecords: count})},
-    abort: {request: s.object({}), result: s.object({status: s.enumeration(['aborted', 'refused'])})},
-    activation: {request: s.object({}), result: s.object({status: s.enumeration(['activating', 'refused'])})},
-} as const satisfies Record<MaintenanceControl, {request: s.Schema<unknown>; result: s.Schema<unknown>}>;
-export type ControlFields = Record<string, string | number>;
-export const controlFieldsSchema = s.schema<ControlFields>(v => s.record(v) && Reflect.ownKeys(v).length <= 8);
-export function validControlRequest(name: MaintenanceControl, fields: unknown): boolean { return controlSchemas[name]?.request.check(fields) === true; }
-export function validControlResult(name: MaintenanceControl, fields: unknown): boolean { return controlSchemas[name]?.result.check(fields) === true; }
 
 export const listenerHelloSchema = s.object({type: s.literal('listener-hello'), version: s.literal(1), nonce: s.digest});
 export const connectorHelloSchema = s.object({type: s.literal('connector-hello'), nonce: s.digest, build: s.digest, proof: s.digest});
@@ -121,7 +94,5 @@ export const bodies = {
     signature: s.object({kind: s.literal('pairing-signature'), signature: signatureText}),
     finish: s.object({kind: s.literal('pairing-finish'), workerSignature: signatureText}),
     complete: s.object({kind: s.literal('pairing-complete'), acceptance: pairingAcceptanceSchema}),
-    control: s.object({kind: s.literal('maintenance-control'), name: s.enumeration(maintenanceControls), fields: controlFieldsSchema}),
-    result: s.object({kind: s.literal('maintenance-result'), name: s.enumeration(maintenanceControls), fields: controlFieldsSchema}),
     refused: s.object({kind: s.literal('refused'), code: s.enumeration(refusalCodes)}),
 } as const;

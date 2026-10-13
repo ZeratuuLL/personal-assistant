@@ -20,7 +20,7 @@ function pausableStore() {
 async function suspendAtPinWrite(intent: 'pair' | 're-pair', seed?: Awaited<ReturnType<typeof harness>>) {
     const p = pausableStore();
     if (seed) { p.store.identity = seed.connector.identity; p.store.pin = seed.connector.pin; }
-    const h = await harness({installation: seed ? 'upgrade' : 'first-install', intent}, {pinReplacementSettled: async () => true},
+    const h = await harness({installation: seed ? 'upgrade' : 'first-install', intent}, {},
         {storage: seed?.storage ?? memoryStorage(), connector: p.store});
     const pair = await h.page();
     const exchange = await h.listener.accept();
