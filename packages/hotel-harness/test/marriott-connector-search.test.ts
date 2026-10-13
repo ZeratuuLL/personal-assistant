@@ -1,0 +1,128 @@
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import type {HotelQuery} from '../src/types.js';
+import {HotelError} from '../src/errors.js';
+import {marriottSearchMethods} from '../src/providers/marriott/connector-browser.js';
+import {readMarriottConnectorPrices, searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
+import {marriottRoomCode} from '../src/providers/marriott/room-offers.js';
+import {renderHotels, validateHotelResult} from '../src/search.js';
+import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
+import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
+import {authenticatedFixture} from './fixtures/result.js';
+import {observedRewardRoomRows, observedRoomName, observedRoomRows} from './marriott-room-rows.fixture.js';
+import {destinationForm, directHref, expandable, fastTiming, homePage, marriottEngineFixture, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard, type Router, type FakeMarriottSite} from './fixtures/marriott-connector.js';
+
+const q: HotelQuery = {source: 'marriott', profile: 'personal', destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
+const cash = q, both: HotelQuery = {...q, payments: ['cash', 'points']};
+const jw: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1.5};
+const unknownDistance: Hotel = {name: 'Courtyard Miami Downtown', code: 'MIACY', amount: 199, miles: null};
+const far: Hotel = {name: 'Marriott Stanton South Beach', code: 'MIASB', amount: 350, miles: 40};
+const roomsHref = 'https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=MIAJW', pointsHref = roomsHref + '&useRewardsPoints=true';
+// The observed cards split into page structure: preface before the rate button, plans after it.
+const split = (rows: readonly string[]): RoomCard => {
+    const hide = rows.indexOf('Hide Rates'), segments: string[][] = [];
+    let current: string[] = [];
+    for (const row of rows.slice(hide + 1)) { current.push(row); if (row === 'Select') { segments.push(current); current = []; } }
+    return {name: rows[0]!, preface: rows.slice(2, hide), segments};
+};
+const cashRoom = split(observedRoomRows), rewardRoom = split(observedRewardRoomRows), otherRoom: RoomCard = {name: 'Two Queens', preface: ['Rates from', '299', 'USD Avg / Night'], segments: [['Flexible Rate', 'Select']]};
+const timing = {timing: fastTiming};
+// The browser's own navigation timing entry (absent in JSDOM): an HTTP-success document.
+const httpSuccess = (page: Page) => Object.defineProperty(page.win.performance, 'getEntriesByType', {configurable: true, value: () => [{responseStatus: 200}]});
+
+function site(hotels: Hotel[], extra: (href: string, site: FakeMarriottSite) => ReturnType<Router> | null = () => null): Router {
+    return (href, s) => extra(href, s) ?? (href.startsWith(directHref) ? {html: resultsPage(hotels), setup: paginate} :
+        href.includes('/search/availabilityCalendar.mi') ? {redirect: roomsHref} :
+        href === roomsHref ? {html: roomsPage(jw.name, [cashRoom, otherRoom]), setup: (page: Page, value) => { expandable(page, [cashRoom, otherRoom]); pointsForm(page, value, pointsHref); }} :
+        href === pointsHref ? {html: roomsPage(jw.name, [rewardRoom, otherRoom], {form: true, points: true, taxes: true}), setup: (page: Page) => expandable(page, [rewardRoom, otherRoom])} : {html: '<main></main>'});
+}
+async function run(t: TestContext, router: Router, query: HotelQuery = cash, criteria = {}) {
+    const f = await marriottEngineFixture(t, router), op = await f.open();
+    try { return {f, result: await searchMarriottThroughConnector(op, query, criteria, timing)}; }
+    finally { await op.close(); }
+}
+const notes = (value: {notes: {detail: string}[]}) => value.notes.map(note => note.detail).join(' ');
+
+test('direct engine search proves the account before and after retrieval and returns distance-ordered nightly offers', async t => {
+    const {f, result} = await run(t, site([jw, unknownDistance, far]));
+    validateHotelResult(result, cash);
+    assert.equal(result.version, 8); assert.equal(result.accountContext, 'identity-verified'); assert.equal(result.cached, false);
+    assert.equal(result.accountProvenance!.profile, 'personal'); assert.deepEqual((result.accountProvenance as {transport?: unknown}).transport, {source: 'hilton', profile: 'transport'});
+    assert.deepEqual(result.scan.catalog, {hotels: 3, matching: 3, withinDistance: 1, distanceUnknown: 1, extent: 'provider-pagination', stopReason: 'completed'});
+    assert.equal(result.hotels.length, 1); assert.equal(result.hotels[0]!.name, jw.name); assert.equal(result.hotels[0]!.distanceKm, 1.5 * 1.609344);
+    const nightly = result.hotels[0]!.offers.find(offer => offer.productLabel === 'Public nightly-from cash')!;
+    assert.equal(nightly.cash!.amount, 401); assert.equal(nightly.cash!.total, undefined); assert.deepEqual(nightly.rooms, []); assert.deepEqual(nightly.cancellation, {});
+    assert.match(notes(result), /Provider-reported straight-line distance from the resolved destination/);
+    // Session → identity → session, twice per proof; one proof before and one after retrieval.
+    assert.deepEqual(f.site.fetches.filter(path => path.endsWith('/session')).length, 8);
+    assert.ok(f.site.calls.every(call => [...marriottSearchMethods, 'consent.request', 'human.wait'].includes(call.method as never)));
+    assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
+    // Background-only: every owned tab the run created was closed again.
+    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+});
+test('the observed room card becomes two flexible stay totals ahead of the nightly headline', async t => {
+    const {result} = await run(t, site([jw]), cash, {budgets: {cash: {max: 900}}});
+    validateHotelResult(result, cash);
+    const hotel = result.hotels[0]!;
+    assert.deepEqual(hotel.offers.map(offer => [offer.productLabel, offer.rateName, offer.cash?.total, offer.cash?.amount]), [
+        ['Room rate (Member Rate)', 'Flexible Rate', 948, 948], ['Room rate (Member Rate)', 'Stay Longer and Save', 805, 805], ['Public nightly-from cash', 'Displayed nightly-from', undefined, 401]]);
+    assert.deepEqual(hotel.offers[0]!.rooms, [{code: marriottRoomCode(observedRoomName), name: observedRoomName, quantity: 1}]);
+    assert.deepEqual(hotel.offers[0]!.cancellation, {refundable: true, description: 'Free cancellation before or on Nov 21, 2026', deadline: '2026-11-21'});
+    assert.match(hotel.roomsCoverage!, /^Room Guest room, 2 Double: 2 rate\(s\) with displayed stay totals/);
+    assert.match(notes(result), /JW Marriott Miami: 2 verified stay total\(s\)/);
+    assert.match(renderHotels(authenticatedFixture(result), {}), /Guest room, 2 Double \| cash \| USD 805\.00 total with taxes\/fees \| refundable \| Stay Longer and Save \| cancel by 2026-11-21/);
+});
+test('room points run in the site points mode and add the observed reward stay next to unchanged cash offers', async t => {
+    const {result} = await run(t, site([jw]), both);
+    validateHotelResult(result, both);
+    const offers = result.hotels[0]!.offers, reward = offers.find(offer => offer.providerEvidence?.kind === 'reward-room-points')!;
+    assert.deepEqual(offers.filter(offer => offer.payment === 'cash').map(offer => offer.cash?.total), [948, 805, undefined]);
+    assert.deepEqual({points: reward.points, rateName: reward.rateName, cancellation: reward.cancellation, proof: reward.providerEvidence}, {points: {program: 'Marriott Bonvoy', amount: 151000}, rateName: 'Redemption',
+        cancellation: {refundable: true, description: 'Free cancellation before or on Nov 21, 2026', deadline: '2026-11-21'}, proof: {kind: 'reward-room-points', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: 'cash-room'}});
+    assert.match(renderHotels(authenticatedFixture(result), {}), /151,000 Marriott Bonvoy points for the stay/);
+});
+test('a distance-selected property without a nightly price is an explicit completed attempt', async t => {
+    const {result} = await run(t, site([{...jw, amount: null}]));
+    assert.equal(result.scan.attempts.attempted, 1); assert.equal(result.hotels[0]!.offers.length, 0);
+    assert.equal(result.hotels[0]!.paymentCoverage.cash.status, 'unverified');
+});
+test('provider refusal headings are finite errors before any price', async t => {
+    for (const [heading, code] of [['Access Denied', 'ACCESS_DENIED'], ['Verify you are human', 'VERIFICATION_REQUIRED'], ['Too Many Requests', 'ACCESS_DENIED']] as const)
+        await assert.rejects(run(t, href => href.startsWith(directHref) ? {html: `<h1>${heading}</h1>`} : {html: '<main></main>'}), (error: unknown) => error instanceof HotelError && error.code === code);
+});
+test('an exact direct static shell is retried once, then the main-site form selects the destination', async t => {
+    const label = 'Miami, FL, USA', resultsFor = (value: string) => directHref.replace('Miami%2C+FL%2C+USA', encodeURIComponent(value).replace(/%20/g, '+'));
+    let direct = 0;
+    const router: Router = (href, s) => href === 'https://www.marriott.com/' ? {html: homePage([label, 'Miami Beach, FL, USA']), setup: page => destinationForm(page, s, resultsFor)} :
+        href.startsWith(directHref) && direct++ < 2 ? {html: '<main><p>Loading</p></main>', setup: httpSuccess} : site([jw])(href, s);
+    const {f, result} = await run(t, router);
+    validateHotelResult(result, cash);
+    // Two shells, the form's own results URL, then the property's fresh detail tab.
+    assert.equal(direct, 4); assert.equal(result.hotels[0]!.name, jw.name);
+    assert.ok(f.site.calls.some(call => call.method === 'public.fill') && f.site.calls.some(call => call.method === 'destination.observe'));
+});
+test('several matching suggestions are reported as destination choices', async t => {
+    const router: Router = (href, s) => href === 'https://www.marriott.com/' ? {html: homePage(['Miami, FL, USA', 'Miami FL USA']), setup: page => destinationForm(page, s, () => directHref)} :
+        href.startsWith(directHref) ? {html: '<main></main>', setup: httpSuccess} : {html: '<main></main>'};
+    await assert.rejects(run(t, router), (error: unknown) => error instanceof HotelError && error.code === 'DESTINATION_AMBIGUOUS' && /Offered choices: Miami, FL, USA \| Miami FL USA/.test(error.message));
+});
+test('unsupported queries are rejected before any browser work', async t => {
+    const f = await marriottEngineFixture(t, site([jw])), op = await f.open();
+    try {
+        await assert.rejects(readMarriottConnectorPrices(op, cash, {maxDistanceKm: 80.5}), (error: unknown) => error instanceof HotelError && error.code === 'INVALID_SEARCH');
+        await assert.rejects(readMarriottConnectorPrices(op, {...cash, occupancy: [{adults: 4, childAges: []}]}), (error: unknown) => error instanceof HotelError);
+        assert.equal(f.site.calls.length, 0);
+    } finally { await op.close(); }
+});
+test('an identity change before the final proof releases no prices', async t => {
+    const f = await marriottEngineFixture(t, site([jw])), op = await f.open();
+    let sessions = 0;
+    f.site.session = () => ({status: 200, body: {authenticated: true, data: {consumerID: ++sessions > 4 ? 'C-other' : 'C-100'}}});
+    try { await assert.rejects(new HotelRecoveryPolicy(op, new MarriottAccountDriver(fastTiming)).run(o => readMarriottConnectorPrices(o, cash, {}, timing)), (error: unknown) => error instanceof HotelError && error.code === 'IDENTITY_MISMATCH'); }
+    finally { await op.close(true); }
+});
+test('the legacy card shape with a Go To Details button still reaches the room totals', {todo: 'pending S-reg (scope report P-M-1): rate-link pairing counts that button as a name'}, async t => {
+    const legacy = (hotels: Hotel[]) => resultsPage(hotels).replace(`<button>${jw.name}</button>`, `<button>${jw.name}</button><button>Go To Details opens in New window</button>`);
+    const {result} = await run(t, site([jw], href => href.startsWith(directHref) ? {html: legacy([jw]), setup: paginate} : null));
+    assert.deepEqual(result.hotels[0]!.offers.map(offer => offer.cash?.total), [948, 805, undefined]);
+});

@@ -47,6 +47,9 @@ export function validMarriottDestinationDiagnostic(value: unknown): value is Mar
 // Output redaction is deliberately stricter than page context classification.
 const privateText = /[\x00-\x1f\x7f]|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|\d{7,}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?in|log[\s_-]?in|member|loyalty|bonvoy|worldofhyatt|confirmation|payment|receipt|recent|history|saved/i;
 export const safeMarriottText = (value: unknown, max: number): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max && !privateText.test(value) && !/[<>]|https?:\/\//i.test(value);
+// The public hotel brand suffix is not account membership data (in-flight
+// e50a232). Only property names use it; all other text keeps safeMarriottText.
+export const safeMarriottPropertyName = (value: unknown): value is string => typeof value === 'string' && value.length <= 256 && safeMarriottText(value.replace(/, a Member of Design Hotels(?:™)?$/i, ''), 256);
 export type MarriottNativeSelectionReason = 'no-option' | 'ambiguous' | 'option-unusable' | 'post-click';
 const selectionReasons = ['no-option', 'ambiguous', 'option-unusable', 'post-click'];
 export interface MarriottNativeSelectionEvidence {
@@ -430,7 +433,7 @@ export function validMarriottPublicPricePage(v: unknown): v is MarriottPublicPri
         return false;
     const names = new Set<string>(), reasons = new Set<string>();
     for (const h of v.properties) {
-        if (!exactKeys(h, ['name', 'amount', 'reference', 'propertyCode', 'distanceKm', 'sourcePage']) || !safeMarriottText(h.name, 256) || names.has(h.name) || h.amount !== null && (typeof h.amount !== 'number' || !Number.isFinite(h.amount) || h.amount <= 0 || h.amount > 100000) || (h.amount === null ? h.reference !== null : h.reference !== 'https://www.marriott.com/search/availabilityCalendar.mi') || typeof h.propertyCode !== 'string' || !/^[A-Z0-9]{3,10}$/.test(h.propertyCode) || typeof h.distanceKm !== 'number' || !Number.isFinite(h.distanceKm) || h.distanceKm < 0 || h.distanceKm > Number(coverage.maxDistanceKm) || !Number.isSafeInteger(h.sourcePage) || Number(h.sourcePage) < 1)
+        if (!exactKeys(h, ['name', 'amount', 'reference', 'propertyCode', 'distanceKm', 'sourcePage']) || !safeMarriottPropertyName(h.name) || names.has(h.name) || h.amount !== null && (typeof h.amount !== 'number' || !Number.isFinite(h.amount) || h.amount <= 0 || h.amount > 100000) || (h.amount === null ? h.reference !== null : h.reference !== 'https://www.marriott.com/search/availabilityCalendar.mi') || typeof h.propertyCode !== 'string' || !/^[A-Z0-9]{3,10}$/.test(h.propertyCode) || typeof h.distanceKm !== 'number' || !Number.isFinite(h.distanceKm) || h.distanceKm < 0 || h.distanceKm > Number(coverage.maxDistanceKm) || !Number.isSafeInteger(h.sourcePage) || Number(h.sourcePage) < 1)
             return false;
         names.add(h.name);
     }
