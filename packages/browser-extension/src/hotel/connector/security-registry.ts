@@ -8,7 +8,7 @@
  */
 import * as s from './schema.js';
 import {origins, providers, type PrivatePair, type Provider} from './policy-schema.js';
-import {assemble, assembleList, assertProviderOwnership, sharedFidelityLimits, sharedPositiveContextPredicates, sharedProbeFacts, type ProviderModules, type PublicValueRule} from './registry/shared.js';
+import {assemble, assembleList, assertProviderOwnership, sharedFidelityLimits, sharedPositiveContextPredicates, sharedProbeFacts, type PricingCacheRule, type PrivatePairValueRule, type ProjectionFactHook, type ProjectionGuard, type ProviderModules, type PublicValueRule} from './registry/shared.js';
 import {hilton} from './registry/hilton.js';
 import {ihg} from './registry/ihg.js';
 import {marriott} from './registry/marriott.js';
@@ -85,3 +85,31 @@ export const wireOwnership = {
     publicContext: providers.filter(p => modules[p].wire.publicContext) as readonly Provider[],
     destinationObserve: providers.filter(p => modules[p].wire.destinationObserve) as readonly Provider[],
 } as const;
+
+/** Worker-side provider rules consumed by the primitives as lookups, so the
+ * executor and projection name no provider. Each table is keyed by a
+ * registration the same provider module owns. */
+const workerTables = <K extends keyof ProviderModules[Provider]['worker']>(key: K) => ({hilton: hilton.worker[key], ihg: ihg.worker[key], marriott: marriott.worker[key]}) as {hilton: typeof hilton.worker[K]; ihg: typeof ihg.worker[K]; marriott: typeof marriott.worker[K]};
+const workerReference = (table: string, provider: Provider, id: string, registered: boolean) => { if (!registered) throw new Error(`worker.${table}: ${provider} registration ${JSON.stringify(id)} names no registration of its module`); };
+for (const provider of providers) {
+    const m: ProviderModules[Provider] = modules[provider], w = m.worker, sources = {...m.endpoints, ...m.sdkOperations};
+    if (w.publicRoot) {
+        workerReference('publicRoot', provider, w.publicRoot.route, Object.hasOwn(m.routes, w.publicRoot.route));
+        for (const id of w.publicRoot.navigationRecipes) workerReference('publicRoot', provider, id, Object.hasOwn(m.url.navigationRecipes, id));
+    }
+    for (const id of Object.keys(w.privatePairValues)) workerReference('privatePairValues', provider, id, Object.hasOwn(m.privatePairs, id) && m.privatePairs[id]!.source.kind === 'captured-result');
+    for (const id of Object.keys(w.originalOperationNames)) workerReference('originalOperationNames', provider, id, Object.hasOwn(m.endpoints, id));
+    for (const [id, rule] of Object.entries(w.pricingCaches)) workerReference('pricingCaches', provider, id, Object.hasOwn(m.endpoints, id) && rule.sinks.includes(id));
+    for (const table of ['canonicalTextPaths', 'projectionGuards', 'projectionFacts'] as const) for (const id of Object.keys(w[table])) workerReference(table, provider, id, Object.hasOwn(sources, id));
+}
+/** Public-root routes: there only publicRootSources and the listed navigation recipes run. */
+export const publicRoots: readonly {readonly provider: Provider; readonly route: RouteClass; readonly navigationRecipes: readonly string[]}[] = providers.flatMap(provider => {
+    const root = modules[provider].worker.publicRoot;
+    return root ? [{provider, route: root.route as RouteClass, navigationRecipes: root.navigationRecipes}] : [];
+});
+export const privatePairValues: Readonly<Record<string, PrivatePairValueRule>> = assemble('privatePairValues', workerTables('privatePairValues'));
+export const originalOperationNames: Readonly<Record<string, string>> = assemble('originalOperationNames', workerTables('originalOperationNames'));
+export const pricingCaches: Readonly<Record<string, PricingCacheRule>> = assemble('pricingCaches', workerTables('pricingCaches'));
+export const canonicalTextPaths: Readonly<Record<string, readonly string[]>> = assemble('canonicalTextPaths', workerTables('canonicalTextPaths'));
+export const projectionGuards: Readonly<Record<string, ProjectionGuard>> = assemble('projectionGuards', workerTables('projectionGuards'));
+export const projectionFacts: Readonly<Record<string, ProjectionFactHook>> = assemble('projectionFacts', workerTables('projectionFacts'));

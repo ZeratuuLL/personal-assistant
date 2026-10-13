@@ -97,6 +97,13 @@ export function redirectMatches(url: ObservedUrlOf, input: Record<string, unknow
     return [['qCiD','checkInDate'],['qCoD','checkOutDate']].every(([key, source]) => /^(?:0?[1-9]|[12]\d|3[01])$/.test(get(key!) ?? '') && Number(get(key!)) === Number(input[source!]));
 }
 
+/** Worker guard for the ihg.search-context private pair. Reviewed search-page.ts:379–402
+ * (de7e97e): it accepts a bounded JSON object, never an arbitrary scalar or
+ * credential-bearing context; no contents cross the wire. */
+function searchContext(value: unknown): boolean {
+    const text = JSON.stringify(value);
+    return !(!value || typeof value !== 'object' || Array.isArray(value) || text.length > 16384 || /[\x00-\x1f\x7f<>]|https?:\/\/|[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(text));
+}
 export const ihg = {
     provider, fetchOrigins: [origins.ihg, ihgOrigin], routes, authorities, predicates, echoControls: {}, identityPaths, probeFacts, sdkOperations,
     readDocuments, readDocumentAlternates: {}, endpoints, configurationContinuations, privatePairs, credentialRecipe, fidelityLimits,
@@ -109,7 +116,15 @@ export const ihg = {
         // A presentation key the site adds after navigation is not a difference.
         comparisonRules: {'ihg.search-presentation': {ignore: [], addedAfter: {setPMCookies: 'true'}}},
         transformRecipes: {},
-        navigationRecipes: {'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'ihg.search'}},
-        observeSources: {'ihg.redirect': {provider: 'ihg', route: 'ihg.search'}},
+        navigationRecipes: {'ihg.redirect-results': {provider: 'ihg', source: 'ihg.redirect', route: 'ihg.search', guard: 'redirect-input'}},
+        // The redirect URL is a private capture path, read only here (C0b F6).
+        observeSources: {'ihg.redirect': {provider: 'ihg', route: 'ihg.search', kind: 'captured-result', endpoint: 'ihg.redirect', path: ['redirectURL'], retainInputOn2xx: true}},
+        transforms: {}, retainedInputGuards: {'ihg.redirect': redirectMatches},
+    },
+    worker: {
+        // The public root admits only its registered sources and the redirect navigation.
+        publicRoot: {route: 'ihg.public-root', navigationRecipes: ['ihg.redirect-results']},
+        privatePairValues: {'ihg.search-context': {guard: searchContext}}, originalOperationNames: {}, pricingCaches: {},
+        canonicalTextPaths: {}, projectionGuards: {}, projectionFacts: {},
     },
 } as const satisfies ProviderModule;
