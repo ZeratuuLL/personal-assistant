@@ -9,11 +9,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {build} from 'esbuild';
 import {WebSocket} from 'ws';
 import {runConnectorCommand, usage, type CommandDependencies} from '../src/connector-install.js';
 import {artifactDigest} from '../../browser-extension/src/hotel/connector/release/artifact-digest.mjs';
 import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
+import {browserTransportConfiguration} from '../../browser-extension/src/hotel/connector/release/installer.js';
+import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {InstallationIngress} from '../../browser-extension/src/hotel/connector/credentials/installation-ingress.js';
 import {runInstallationPage, type PageSocket} from '../../browser-extension/src/hotel/connector/credentials/installation-page.js';
 import {installationCapabilityFile} from '../../browser-extension/src/hotel/connector/credentials/installation-constants.js';
@@ -22,6 +23,7 @@ import {installationStorageKey} from '../../browser-extension/src/hotel/installa
 import {readDeviceConnection} from '../../browser-extension/src/install.js';
 import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
 import {memoryIdentityStore, memoryStorage, portPair} from '../../browser-extension/test/fixtures/connector-pairing-ingress.js';
+import {modelSealVerifier, workerBundle} from '../../browser-extension/test/fixtures/worker-bundle.js';
 import type {ConnectorHello} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 
 const testOptions = {timeout: 180000};
@@ -43,23 +45,23 @@ function writeRelease(directory: string, version: string): string {
     return digest;
 }
 
-async function commandFixture(t: TestContext) {
+async function commandFixture(t: TestContext, realWorker = false) {
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'n9a-4-')));
     fs.chmodSync(home, 0o700);
     const profilesRoot = path.join(home, 'profiles'), profile = 'dev-test';
     const root = path.join(profilesRoot, 'hilton', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
-    const workerHome = path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
+    // The real worker entry pairs under this process's (isolated) HOME, as the installer's child inherits it.
+    const workerHome = realWorker ? os.homedir() : path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
     fs.mkdirSync(workerDirectory, {recursive: true, mode: 0o700});
-    const executable = path.join(home, 'synthetic-worker'), invocations = path.join(home, 'invocations.jsonl');
-    await build({stdin: {contents: `import fs from 'node:fs';
+    const invocations = path.join(home, 'invocations.jsonl');
+    const playwright = path.join(home, 'playwright-substitute.mjs');
+    fs.writeFileSync(playwright, 'export const chromium = new Proxy({}, {get() { throw new Error("Unexpected Playwright access"); }});\n');
+    const {bundle: executable, entrySha256: workerSha256} = await workerBundle(home, realWorker ? {real: true, playwright} : {source: `import fs from 'node:fs';
 import {runHotelPairingMode} from './packages/credential-worker/src/hotel-credential-channel/pairing-mode.ts';
 process.env.HOME = ${JSON.stringify(workerHome)};
-fs.appendFileSync(${JSON.stringify(invocations)}, JSON.stringify({pid: process.pid, args: process.argv.slice(2)}) + '\\n', {mode: 0o600});
+fs.appendFileSync(${JSON.stringify(invocations)}, JSON.stringify({pid: process.pid, args: process.argv.slice(2), node: process.execPath, entry: process.argv[1]}) + '\\n', {mode: 0o600});
 if (process.argv.length !== 3 || process.argv[2] !== '--hotel-pairing') process.exit(91);
-await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic-worker.ts', loader: 'ts'},
-        outfile: executable, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', banner: {js: '#!' + process.execPath}});
-    fs.chmodSync(executable, 0o700);
-    const workerSha256 = sha256(fs.readFileSync(executable));
+await runHotelPairingMode();`});
     const releases = {
         '1.0.0': {dir: path.join(home, 'release-1.0.0'), build: ''},
         '1.0.1': {dir: path.join(home, 'release-1.0.1'), build: ''},
@@ -71,13 +73,14 @@ await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic
     let loadedBuild = '', handshake: ((hello: ConnectorHello) => ConnectorHello) | undefined, handshakeCalls = 0;
     const ports: ReturnType<typeof portPair>[] = [];
     const deps: CommandDependencies = {
+        verifyWorkerSignature: modelSealVerifier(executable),
         io: {out: line => { out.push(line); history.push(line); }, err: line => { err.push(line); history.push(line); }, confirm: async instruction => { confirmations.push(instruction); history.push(instruction); }},
         composition: {
-            configuration: {files: ({discovery}) => new Map([['connector-config.js', 'const SYNTHETIC = ' + JSON.stringify(discovery) + ';\n']])},
+            configuration: browserTransportConfiguration,
             verifyHandshake: async discovery => {
                 handshakeCalls++;
                 if (!connector.pin || discovery.installationId !== connector.pin.local.installationId) throw new Error('unpaired publication');
-                if (!fs.existsSync(path.join(extension, 'connector-config.js')) || fs.existsSync(path.join(extension, installationCapabilityFile))) throw new Error('handshake before configuration');
+                if (!fs.existsSync(path.join(extension, transportConfigurationFile)) || fs.existsSync(path.join(extension, installationCapabilityFile))) throw new Error('handshake before configuration');
                 const observed = {...discovery.connector, build: loadedBuild};
                 return handshake ? handshake(observed) : observed;
             },
@@ -152,6 +155,48 @@ test('first install then upgrade: release, pairing, publication and handshake in
     assert.equal(f.handshakeCalls, 2);
     const invocations = fs.readFileSync(f.invocations, 'utf8').trim().split('\n').map(row => JSON.parse(row));
     assert.deepEqual(invocations.map(row => row.args), [['--hotel-pairing'], ['--hotel-pairing']]);
+    // The bundle's own Node runs the bundle's entry.js, as the native accessor launches it.
+    for (const row of invocations) assert.deepEqual([row.node, row.entry], [path.join(f.executable, 'Contents/MacOS/node'), path.join(f.executable, 'Contents/Resources/worker/entry.js')]);
+});
+
+test('install pairs with the real worker entry, launched from a bundle laid out as build-install.sh packages it', testOptions, async t => {
+    const f = await commandFixture(t, true);
+    t.after(() => fs.rmSync(f.workerDirectory, {recursive: true, force: true}));
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(worker.pin.peer.keyId, f.connector.pin!.local.keyId);
+    assert.equal(readTransition(f.root)?.phase, 'complete');
+    // A digest other than entry.js's (here, the bundle's Node) is refused before any write.
+    const nodeDigest = sha256(fs.readFileSync(path.join(f.executable, 'Contents/MacOS/node')));
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1').map(value => value === f.workerSha256 ? nodeDigest : value)], '1.0.1'), 1);
+    assert.match(f.err[0]!, /^hotel-connector: worker-invalid: /);
+});
+
+test('a bundle failing signature/seal verification is refused before any write: substituted node, modified ws, default codesign check', testOptions, async t => {
+    const f = await commandFixture(t);
+    const marker = path.join(f.home, 'substitute-ran');
+    const refused = async () => {
+        assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 1);
+        assert.deepEqual(f.err, ['hotel-connector: worker-invalid: The --worker bundle is not intact and signed like the installed accessor, or its entry.js does not match --worker-sha256.']);
+        assert.equal(fs.existsSync(f.root), false, 'no extension or connection write');
+        assert.equal(fs.existsSync(f.invocations), false); assert.equal(fs.existsSync(marker), false);
+    };
+    // A substituted Node with entry.js unchanged.
+    const node = path.join(f.executable, 'Contents/MacOS/node'), original = path.join(f.home, 'node-original');
+    fs.renameSync(node, original);
+    fs.writeFileSync(node, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexec ${JSON.stringify(original)} "$@"\n`, {mode: 0o755});
+    await refused();
+    fs.rmSync(node); fs.renameSync(original, node);
+    // A modified dependency with entry.js unchanged.
+    const ws = path.join(f.executable, 'Contents/Resources/worker/node_modules/ws/wrapper.mjs'), wsBytes = fs.readFileSync(ws);
+    fs.appendFileSync(ws, `\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, '');\n`);
+    await refused();
+    fs.writeFileSync(ws, wsBytes);
+    // The default verifier (real codesign, read-only) refuses this unsigned bundle.
+    const injected = f.deps.verifyWorkerSignature; f.deps.verifyWorkerSignature = undefined;
+    await refused();
+    f.deps.verifyWorkerSignature = injected;
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
 });
 
 test('re-pair replaces pins only with --re-pair; without it a changed connector identity cannot pair', testOptions, async t => {
@@ -174,23 +219,34 @@ test('re-pair replaces pins only with --re-pair; without it a changed connector 
     assertProtected(f.extension);
 });
 
-test('restore-backup reinstalls the saved extension and leaves identity and connection data untouched', testOptions, async t => {
+test('restore-backup reinstalls the saved extension, republishes its discovery and verifies the handshake; identity untouched', testOptions, async t => {
     const f = await commandFixture(t);
     assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
     const installed = new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))]));
+    const sidecar = path.join(f.root, 'hotels-connector-v1.json'), installedSidecar = f.snapshot(sidecar);
     const backup = path.join(f.home, 'backup-1.0.0');
     assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), 0, f.err.join('\n'));
     assert.ok(f.out.includes(`Saved ${installed.size} installed extension files to ${backup}`));
     assert.equal(modeOf(backup), 0o700);
-    const keep = ['connection.json', 'hotels-connector-v1.json', 'hotels-connector-transition.json'].map(name => path.join(f.root, name));
+    assert.notDeepEqual(f.snapshot(sidecar), installedSidecar);
+    const keep = ['connection.json', 'hotels-connector-transition.json'].map(name => path.join(f.root, name));
     const before = keep.map(f.snapshot), pins = [f.snapshot(path.join(f.workerDirectory, 'pin.json')), structuredClone(f.connector.pin)];
+    const handshakes = f.handshakeCalls, confirmations = f.confirmations.length;
     assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 0, f.err.join('\n'));
     assert.deepEqual(new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))])), installed);
+    // The restored release's own discovery (hello, generation, ports) is published again, byte for byte.
+    assert.deepEqual(f.snapshot(sidecar), installedSidecar);
     assert.deepEqual(keep.map(f.snapshot), before);
     assert.deepEqual([f.snapshot(path.join(f.workerDirectory, 'pin.json')), f.connector.pin], pins);
     assertProtected(f.extension);
     assert.ok(f.out.includes(`Restored ${installed.size} files (release 1.0.0, protected 0500/0400).`));
-    assert.match(f.out.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\)\.$/);
+    assert.match(f.confirmations.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\), then press Enter\.$/);
+    assert.equal(f.confirmations.length, confirmations + 1);
+    assert.equal(f.handshakeCalls, handshakes + 1);
+    assert.equal(f.out.at(-1), `Republished the restored discovery and verified the loaded build ${f.releases['1.0.0'].build}.`);
+    // The restored release loaded with another build fails the handshake check.
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.1'), 1);
+    assert.match(f.err[0]!, /^hotel-connector: build-mismatch: /);
     assert.ok(!fs.readdirSync(f.root).some(name => /^\.extension-(staging|backup)-|^\.extension-install-lock/.test(name)));
     // A backup of another extension identity is refused without change.
     const foreign = path.join(f.home, 'foreign');
@@ -238,7 +294,7 @@ test('failures print one fixed actionable line and leave nothing half-claimed', 
     // A wrong worker digest or a release without the approved embedded digest refuses before any write.
     const badWorker = f.base('1.0.0').map(value => value === f.workerSha256 ? 'a'.repeat(64) : value);
     assert.equal(await f.run(['install', ...badWorker], '1.0.0'), 1);
-    assert.equal(line(), 'hotel-connector: worker-invalid: The --worker file is missing or does not match --worker-sha256.');
+    assert.equal(line(), 'hotel-connector: worker-invalid: The --worker bundle is not intact and signed like the installed accessor, or its entry.js does not match --worker-sha256.');
     const wrongBuild = f.base('1.0.0').map(value => value === f.releases['1.0.0'].build ? f.releases['1.0.1'].build : value);
     assert.equal(await f.run(['install', ...wrongBuild], '1.0.0'), 1);
     assert.equal(line(), 'hotel-connector: release-digest-mismatch: The release does not embed the --build digest; rebuild it or pass the approved digest.');

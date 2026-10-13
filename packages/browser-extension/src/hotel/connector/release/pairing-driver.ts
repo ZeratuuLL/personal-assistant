@@ -1,5 +1,5 @@
 /** Library-only deliberate installation driver (Ruling 5 Q1/Q2/Q11). N9a-4
- * supplies operator interaction and signed executable verification; N10b supplies
+ * supplies operator interaction and signed worker bundle verification; N10b supplies
  * the ordinary 1.0 handshake verifier. Never imported by ordinary recovery.
  */
 import * as s from '../schema.js';
@@ -24,7 +24,7 @@ export interface PairingDriverOptions {
      * The new publication always uses the actual authenticated connector offer. */
     expectedInstallationId?: string;
     intent?: 'pair' | 're-pair';
-    worker: {executable: string; verifyExecutable(executable: string): Promise<void>};
+    worker: {bundle: string; verifyBundle(bundle: string): Promise<void>};
     configuration: BrowserTransportConfiguration;
     /** Opens exactly chrome-extension://<id>/install.html, with no parameters.
      * The callback must stop pending interaction when its signal aborts. */
@@ -45,7 +45,7 @@ export async function pairAndPublishInstallation(installer: ConnectorInstaller, 
     const before = installer.transition;
     if (installer.phase !== 'release-written' || !options || !connectorHelloSchema.check(options.target) ||
         options.target.build !== before.target.build || options.target.release !== before.target.release ||
-        !options.worker || typeof options.worker.executable !== 'string' || typeof options.worker.verifyExecutable !== 'function' ||
+        !options.worker || typeof options.worker.bundle !== 'string' || typeof options.worker.verifyBundle !== 'function' ||
         typeof options.openInstallationPage !== 'function' || typeof options.verifyHandshake !== 'function' ||
         typeof options.configuration?.files !== 'function' || (options.intent !== undefined && !['pair', 're-pair'].includes(options.intent)) ||
         (before.mode === 'upgrade' ? !s.installationId.check(options.expectedInstallationId) : options.expectedInstallationId !== undefined)) throw new PairingDriverError('invalid-input');

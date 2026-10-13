@@ -1,17 +1,18 @@
 // Offline fixture: real installer, ingress, listener, relay, and worker pairing
-// mode. Chrome APIs are in-memory; all executable/state/configuration bytes live
+// mode. Chrome APIs are in-memory; all worker bundle/state/configuration bytes live
 // under private temporary roots. No installed worker or accessor is invoked.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import type {TestContext} from 'node:test';
-import {build} from 'esbuild';
 import {WebSocket} from 'ws';
 import {connectorProtocol} from '../../src/hotel/connector/contract.js';
 import {sessionCapabilities} from '../../src/hotel/connector/transport/session.js';
 import {ConnectorInstaller, type InstallerOptions, type ReleaseArtifact} from '../../src/hotel/connector/release/installer.js';
 import {pairAndPublishInstallation, type PairingDriverOptions} from '../../src/hotel/connector/release/pairing-driver.js';
+import {workerLaunch} from '../../src/hotel/connector/release/pairing-worker.js';
+import {workerBundle} from './worker-bundle.js';
 import {InstallationIngress, type InstallationIngressOptions} from '../../src/hotel/connector/credentials/installation-ingress.js';
 import {runInstallationPage, type PageSocket} from '../../src/hotel/connector/credentials/installation-page.js';
 import {installationCapabilityFile} from '../../src/hotel/connector/credentials/installation-constants.js';
@@ -36,17 +37,14 @@ export async function driverFixture(t: TestContext, workerMutation = '') {
     const root = path.join(home, 'connection'), extension = path.join(root, 'extension');
     const workerHome = path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
     fs.mkdirSync(workerDirectory, {recursive: true, mode: 0o700});
-    const executable = path.join(home, 'synthetic-worker'), invocations = path.join(home, 'invocations.jsonl');
-    await build({stdin: {contents: `import fs from 'node:fs';
+    const invocations = path.join(home, 'invocations.jsonl');
+    const {bundle: executable, entrySha256: workerHash} = await workerBundle(home, {source: `import fs from 'node:fs';
 import {runHotelPairingMode} from './packages/credential-worker/src/hotel-credential-channel/pairing-mode.ts';
 process.env.HOME = ${JSON.stringify(workerHome)};
 fs.appendFileSync(${JSON.stringify(invocations)}, JSON.stringify({pid: process.pid, args: process.argv.slice(2)}) + '\\n', {mode: 0o600});
 if (process.argv.length !== 3 || process.argv[2] !== '--hotel-pairing') process.exit(91);
 ${workerMutation}
-await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic-worker.ts', loader: 'ts'},
-        outfile: executable, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', banner: {js: '#!' + process.execPath}});
-    fs.chmodSync(executable, 0o700);
-    const workerHash = createHash('sha256').update(fs.readFileSync(executable)).digest('hex');
+await runHotelPairingMode();`});
     let lockDepth = 0, verificationCalls = 0;
     const profileLock: InstallerOptions['profileLock'] = async work => {
         if (lockDepth) throw new Error('reentrant fixture lock');
@@ -66,9 +64,9 @@ await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic
     };
     const options: PairingDriverOptions = {
         target,
-        worker: {executable, verifyExecutable: async file => {
+        worker: {bundle: executable, verifyBundle: async file => {
             assertUnlocked(); verificationCalls++;
-            if (file !== executable || createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== workerHash) throw new Error('synthetic executable changed');
+            if (file !== executable || createHash('sha256').update(fs.readFileSync(workerLaunch(file).entry)).digest('hex') !== workerHash) throw new Error('synthetic worker changed');
         }},
         configuration: {files: ({discovery}) => new Map([['connector-config.js', 'const SYNTHETIC = ' + JSON.stringify(discovery) + ';\n']])},
         openInstallationPage: async (url, signal) => {

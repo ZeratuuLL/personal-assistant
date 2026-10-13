@@ -1,9 +1,10 @@
 /** Deliberate installer's private signed-worker exchange. No accessor, browser
  * launch, discovery publication or configuration-file writes occur here.
  *
- * The operator composition supplies signature/artifact verification of the
- * selected executable. This adapter calls it immediately before spawning that
- * path, never searches PATH, and never retries or replaces a worker process.
+ * The operator composition supplies verification of the selected signed worker
+ * bundle. This adapter calls it immediately before launching that bundle exactly
+ * as the native accessor does (its own Node running its entry.js), never searches
+ * PATH, and never retries or replaces a worker process.
  * Installation/bootstrap and the OS are trusted (Ruling 5 Q1).
  */
 import path from 'node:path';
@@ -24,12 +25,18 @@ export class PairingWorkerError extends Error {
 }
 type Installation = {installation: 'first-install'; expectedInstallationId?: never} |
     {installation: 'upgrade'; expectedInstallationId: string};
+/** The signed worker bundle as build-install.sh packages it and the native
+ * accessor launches it: `Contents/MacOS/node Contents/Resources/worker/entry.js`. */
+export function workerLaunch(bundle: string): {node: string; entry: string} {
+    return {node: path.join(bundle, 'Contents', 'MacOS', 'node'), entry: path.join(bundle, 'Contents', 'Resources', 'worker', 'entry.js')};
+}
 export type PairingWorkerOptions = Installation & {
-    executable: string;
-    /** Must verify the approved signed executable at this exact path or reject.
+    /** Absolute path of the signed worker bundle (PersonalAssistantWorker.app). */
+    bundle: string;
+    /** Must verify the approved signed worker bundle at this exact path or reject.
      * A fulfilled callback is a trusted installer's assertion, not a verification
-     * mechanism supplied by this library. Tests use only synthetic executables. */
-    verifyExecutable(executable: string): Promise<void>;
+     * mechanism supplied by this library. Tests use only synthetic bundles. */
+    verifyBundle(bundle: string): Promise<void>;
     /** Absolute ingress capability deadline, never renewed by worker startup. */
     deadline: number;
     signal?: AbortSignal;
@@ -63,13 +70,13 @@ export async function openSignedWorkerPairingIngress(options: PairingIngressOpti
  * only afterward, then verify the real 1.0 hello before ordinary admission.
  */
 async function pairWithSignedWorker(exchange: IngressExchange, options: PairingWorkerOptions, intent: 'pair' | 're-pair'): Promise<PairingAcceptance> {
-    if (!options || typeof options.executable !== 'string' || !path.isAbsolute(options.executable) || typeof options.verifyExecutable !== 'function' ||
+    if (!options || typeof options.bundle !== 'string' || !path.isAbsolute(options.bundle) || typeof options.verifyBundle !== 'function' ||
         !s.timestamp.check(options.deadline) || !['first-install', 'upgrade'].includes(options.installation) ||
         (options.installation === 'upgrade' ? !s.installationId.check(options.expectedInstallationId) : options.expectedInstallationId !== undefined)) {
         exchange.abort(); throw new PairingWorkerError('invalid-input');
     }
     // Copy all routing/authority inputs before the first await.
-    const {executable, verifyExecutable, signal, expectedInstallationId} = options;
+    const {bundle, verifyBundle, signal, expectedInstallationId} = options;
     const replacePin = intent === 're-pair';
     const deadline = Math.min(options.deadline, Date.now() + installationExchangeMs);
     let child: ChildProcessByStdio<Writable, Readable, null> | undefined;
@@ -104,10 +111,11 @@ async function pairWithSignedWorker(exchange: IngressExchange, options: PairingW
         if (!pairingOfferSchema.check(connector) || connector.endpoint.role !== 'connector' ||
             !await guarded(() => validIdentity(connector.endpoint)) || connector.expiresAt <= Date.now()) throw new PairingWorkerError('identity-mismatch');
         if (expectedInstallationId !== undefined && connector.endpoint.installationId !== expectedInstallationId) throw new PairingWorkerError('identity-mismatch');
-        try { await guarded(() => verifyExecutable(executable)); }
+        try { await guarded(() => verifyBundle(bundle)); }
         catch (error) { if (failure) throw failure; throw new PairingWorkerError('worker-verification'); }
         assertLive();
-        try { child = spawn(executable, ['--hotel-pairing'], {stdio: ['pipe', 'pipe', 'ignore'], shell: false}); }
+        const launch = workerLaunch(bundle);
+        try { child = spawn(launch.node, [launch.entry, '--hotel-pairing'], {stdio: ['pipe', 'pipe', 'ignore'], shell: false}); }
         catch { throw new PairingWorkerError('worker-exited'); }
         child.on('error', () => fail('worker-exited'));
         child.stdin.on('error', () => fail('worker-exited'));
