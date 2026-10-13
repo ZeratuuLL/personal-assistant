@@ -1,9 +1,10 @@
 # Local Hotels operation framework
 
 Audience: developers implementing the Hotels 1.0 CLI nodes. These modules are
-opt-in integration surfaces. The current public commands still use the 0.3 path;
-N10 owns their switch to the local engines and removal of the old reauthorization
-commands. No module here installs, repairs, activates or replaces the connector.
+integration surfaces. The public commands (`search`, `compare`, `auth attach|setup|check|login`)
+run through them via `H/src/providers/connector-run.ts`; `auth reauthorize` and
+`browser activate` are gone. No module here installs, repairs, activates or replaces the
+connector: that is `npm run hotel-connector`.
 
 `LocalHotelOperation.open` reads the selected account's explicit route using the
 existing codecs, negotiates required methods/capabilities, and uses N1's typed
@@ -64,8 +65,8 @@ Integration points:
   observations, preserving all provider identity/equality checks. Return missing
   sessions only from validated provider results; throw fixed errors for malformed,
   denied, mismatched or transport failures. Implement owned `humanTab` and confirmed
-  `settle`. IHG must supply its existing 64-hex installation proof; N1's 32-hex
-  discovery installation namespace is a separate identity, never a replacement.
+  `settle`. IHG must supply the operation's one `installationId` (Ruling 6): the stored
+  64-hex `hotelInstallationIdV1`; there is no separate 32-hex namespace.
 - **N9:** supply authenticated discovery and preserve existing provider installation
   identity. This framework neither migrates bindings nor invents an identity mapping.
 - **N10:** wire public session/account/search commands through this context, use

@@ -8,7 +8,6 @@ import {HotelHostError,type HotelHost,createHotelHost} from '../../browser-exten
 import {clearRecoveryCredential,recoveryHumanTimeoutMs,type HiltonRecoveryRequest,type HotelRecoveryResult} from '../../browser-extension/src/hotel/recovery-protocol.js';
 import {hiltonRecoverySuppressed,readBoundHotelConnection,suppressHiltonRecovery} from '../src/browser-connection.js';
 import {validOutcome,type RecoveryEvent} from '../../credential-worker/src/outcome.js';
-import {hotelRecoveryStep} from '../src/recovery.js';
 
 // Real private connection readers, injected transport, synthetic accounts only.
 // No listener, browser, provider, native helper or device credential is used.
@@ -99,7 +98,6 @@ test('Hilton v16 readiness evidence adds three finite events and keeps the attem
   assert.deepEqual(attempt.events,['password-submit-not-ready','hilton-recovery-submission',`hilton-submit-first-${readiness.first}`,`hilton-submit-last-${readiness.last}`,`hilton-submit-checks-${readiness.checks}`,'unknown-page']);
   assert.equal(attempt.events.includes('hilton-recovery-pre-submit-no-effect'),false,'a filled field is never a pre-submission release');
   assert.equal(validOutcome({version:1,helperPid:1,startedAt:1,result:'unknown-page',events:['worker-started',...attempt.events]}),true);
-  assert.equal(hotelRecoveryStep('hilton',attempt.events),`hilton-recovery-submission:hilton-submit-first-${readiness.first}:hilton-submit-last-${readiness.last}:hilton-submit-checks-${readiness.checks}`);
   const again=double(),second=run(f,again);assert.equal(await second.result,'unknown-page');assert.deepEqual(again.calls,[],'suppression blocks a second attempt');
  }
  // Readiness outside its exact status/phase, or with an unknown reason, is an invalid result: no events from it.
@@ -270,7 +268,6 @@ test('a fully proven Hilton recovery ends with exactly one success category from
   assert.equal(await attempt.result,'authenticated',category);assert.equal(suppressed(f),false);
   assert.deepEqual(successEvents(attempt.events),[`hilton-success-${category}`]);assert.equal(attempt.events.at(-1),`hilton-success-${category}`,'only after the proof, close, continuity and clear');
   assert.equal(validOutcome({version:1,helperPid:1,startedAt:1,result:'authenticated',events:['worker-started',...attempt.events]}),true);
-  assert.equal(hotelRecoveryStep('hilton',attempt.events),undefined,'a success category is never a failure step');
  }
 });
 

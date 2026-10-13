@@ -50,7 +50,7 @@ test('common query, offer and result validation has only pure common runtime dep
   }
 });
 test('provider registry and search orchestration are not in runtime dependency cycles', () => {
-  for (const entry of ['providers/index.ts', 'search.ts', 'providers/ihg/search.ts', 'providers/ihg/account.ts', 'recovery.ts', 'providers/hilton/search.ts', 'providers/marriott/search.ts']) {
+  for (const entry of ['providers/index.ts', 'search.ts', 'providers/connector-run.ts', 'providers/ihg/adapter.ts', 'providers/ihg/account.ts', 'providers/hilton/adapter.ts', 'providers/hilton/account.ts', 'providers/marriott/search.ts', 'providers/marriott/account.ts']) {
     const file = path.join(root, entry);
     assert.equal(closure(file).has(file), false, entry);
   }

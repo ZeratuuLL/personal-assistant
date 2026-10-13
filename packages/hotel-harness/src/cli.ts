@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
-import { activateHotelBrowser,openHotelBrowser } from './browser-connection.js';
+import { installerGuidance,openHotelBrowser } from './browser-connection.js';
 import { compareHotels,comparisonJSON,renderComparison } from './comparison.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
@@ -24,7 +24,7 @@ async function main(): Promise<void> {
   const values={...parsed,source:parsed.source?.[0],profile:parsed.profile?.[0]};
   if(isHotelSource(values.source))selectedSource=values.source;
   if (values.help || !positionals.length) {
-    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup|activate --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth attach|setup|login|check|reauthorize|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Session first, then one saved-credential recovery attempt, then human login. Unknown password outcomes remain terminal.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
+    console.log('hotel sources | profiles --source SOURCE | profile add --source SOURCE --profile NAME\nConnection: browser setup|open --source SOURCE --profile NAME [setup: --transport-source hilton --transport-profile INSTALLED_PROFILE]\nAccount: auth attach|setup|login|check|status|enroll|migrate --source SOURCE --profile NAME\nSearch: search --source SOURCE --profile NAME --destination PLACE --check-in YYYY-MM-DD --check-out YYYY-MM-DD [--adults 1] [--payments cash,points] [--max-distance NUMBER --distance-unit mi|km] [--json]\nCompare: compare --source ihg --source hilton --source marriott --profile NAME with the same search options. Distance applies independently to all targets.\nSources: ihg, hilton, marriott. One room, 1–3 adults, no children. Ordinary Chrome only. Session first, then one saved-credential recovery attempt, then human login. Unknown password outcomes remain terminal.\nPrices retain observed fees and cancellation terms; unverified charges and incomplete coverage are labelled. No booking is performed.');
     return;
   }
   if((values['transport-source']!==undefined||values['transport-profile']!==undefined)&&positionals.join(' ')!=='browser setup')throw new HotelError('INVALID_INPUT');
@@ -78,18 +78,13 @@ async function main(): Promise<void> {
     console.log(await hotelProvider(source).account.setupConnection(values.profile,{sessions,browserDirectory:values['browser-directory'],transportSource:values['transport-source'],transportProfile:values['transport-profile']}));return;
   }
   if(command==='browser activate'){
-    const url=await activateHotelBrowser(source,values.profile,sessions);
-    console.log(`Opened the Hotels self-update page: ${url}\nThe page activates only that installed disk version. Each validated activation restarts the worker, even when the semantic version is unchanged, and Chrome tears down only the update tab. The next hotel command verifies the extension handshake.`);return;
+    console.log(`browser activate is retired. Reloading the Hotels extension happens only through the deliberate installer. Run:${installerGuidance('upgrade',sessions,values.profile)}`);return;
   }
   if(command==='browser open'){
     const url=await openHotelBrowser(source,values.profile,sessions);
     console.log(`Opened the fixed ${label} account sign-in page in everyday Chrome: ${url}\nThis explicit page open does not itself verify sign-in; auth login/check owns verification in a tool-created tab when that source supports it.`);return;
   }
   const provider=hotelProvider(source);
-  if(command==='auth reauthorize'){
-    const cleared=await provider.account.reauthorize(values.profile,sessions);
-    console.log(cleared?`${label} profile ${values.profile}: one saved-password recovery attempt reauthorized.`:`${label} profile ${values.profile}: no recovery suppression was present.`);return;
-  }
   if(['auth setup','auth attach','auth login','auth check'].includes(command)){
     const action=command==='auth login'?'manual':command==='auth setup'?'setup':command==='auth attach'?'attach':'check';
     console.log(await provider.account.connect(values.profile,action,{sessions,onHumanLogin:message=>console.error(message),onProgress:event=>console.error(event==='account-confirmation'?`Confirm the signed-in ${label} account for ${values.profile} in the connection page.`:`Complete ${label} verification in the owned everyday-Chrome tab. Completion is detected automatically.`)}));return;

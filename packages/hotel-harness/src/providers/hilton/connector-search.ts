@@ -131,7 +131,7 @@ export interface HiltonSearchDependencies extends HiltonSearchOptions {
     refresh?: boolean;
 }
 const statusCodes = {'signed-out': 'SIGNED_OUT', 'identity-mismatch': 'IDENTITY_MISMATCH', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED', 'browser-required': 'HOTEL_BROWSER_CONNECTION_REQUIRED', 'permission-required': 'HOTEL_BROWSER_PERMISSION_REQUIRED', cancelled: 'LOGIN_CANCELLED', timeout: 'NETWORK_ERROR', 'network-error': 'NETWORK_ERROR', 'cleanup-failed': 'HOTEL_CLEANUP_FAILED', 'destination-unverified': 'DESTINATION_AMBIGUOUS'} as const;
-function authenticatedHiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false): HotelResult {
+export function authenticatedHiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false): HotelResult {
     const evidence = hiltonResult(query, raw, criteria, cached);
     validatePriceEvidence(evidence, query);
     validateHiltonEvidence(evidence, query);

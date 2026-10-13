@@ -63,7 +63,7 @@ const routeOf = (href: string): Params<'tab.create'>['route'] => {
     return path === '/en/hilton-honors/guest/my-account/' ? 'hilton.home' : path === '/en/hilton-honors/login/' ? 'hilton.login' : path === '/en/search/' ? 'hilton.search' : 'hilton.rooms';
 };
 type Fixture = ReturnType<typeof primitiveFixture>;
-function configure(f: Fixture, href: string, s: Scenario, log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]}) {
+export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scenario, log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]}) {
     const route = routeOf(href), win = f.win as any;
     if (s.heading) f.dom.window.document.body.innerHTML = `<h1>${s.heading}</h1>`;
     if (route !== 'hilton.rooms') {

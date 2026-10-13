@@ -416,7 +416,7 @@ test('a timeout on one hotel stops the scan as time-budget, as in 0.3, keeping v
 });
 // Pending S-reg: the registered fetch.read maximum is 30 s today, so the connector refuses the engine's 70 s request.
 // A genuinely delayed response on a fake clock: it is accepted once the registered maximum allows it.
-test('a valid offers response delayed 31 s is accepted', {todo: 'S-reg raises the fetch.read maximum to 70000 ms'}, async t => {
+test('a valid offers response delayed 31 s is accepted', async t => {
     t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
     const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1}], offers: (_r, code) => { waiting = true; return new Promise(resolve => setTimeout(() => resolve(json(offersPayload({code}))), 31000)) as never; }});
     let done = false, waiting = false;

@@ -620,3 +620,11 @@ test('Ruling 6 retained-anchor adoption succeeds when ledger, marker and anchor 
     assert.equal(f.saved.installationId, fixtureInstallationId);
     assert.ok(!JSON.stringify(adopted).includes(fixtureInstallationId));
 });
+
+test('N10a tab.state classifies a registered navigation target with the observation rule: extra query keys stay on the route', async () => {
+    const f=lifecycleFixture(),owner=await f.operation(1,'ihg');
+    const {tab}=await f.lifecycle.create(owner,{...createParams(1,'ihg'),route:'ihg.public-root',href:'https://www.ihg.com/'},within());
+    const results='https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami%2C+Florida&qCiD=23&qCoD=25&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC&opaque=a&opaque=b';
+    await f.lifecycle.navigateRegistered(owner,tab,{recipe:'ihg.redirect-results',sourceHref:'https://www.ihg.com/',href:results},async id=>{f.tabs.get(id)!.url=results;},within());
+    assert.equal((await f.lifecycle.state(owner,tab,within())).route,'ihg.search');
+});

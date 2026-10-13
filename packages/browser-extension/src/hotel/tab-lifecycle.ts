@@ -157,7 +157,8 @@ export class HotelTabLifecycle {
     private publicState(item: DurableTabIntent, tab: HotelTab): Results<'tab.state'> {
         // N3 owns document identity; a tab URL or identical markup is never a document proof.
         return {tab: {...item.tab!, kind: 'tab'}, document: null,
-            route: tab.url && routeAllowed(item.route, tab.url) ? item.route : null,
+            // Classified by the rule url.observe/url.navigate use, so a URL accepted during navigation is never null here.
+            route: tab.url && (routeAllowed(item.route, tab.url) || parseObservedUrl(item.route, tab.url)) ? item.route : null,
             ready: tab.status === 'complete' ? 'complete' : 'loading', owned: true};
     }
     async create(owner: OperationOwner, params: Params<'tab.create'>, deadline: LifecycleDeadline): Promise<Results<'tab.create'>> {
