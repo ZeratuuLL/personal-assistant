@@ -140,21 +140,24 @@ export class IhgAccountDriver implements AccountDriver {
         return {status: 'unavailable'};
     }
 
-    /** The retained anchor when the ledger still holds it; otherwise a fresh tab. An
-     * unresolved anchor (`retained-resource-unresolved`) is never replaced. */
+    /** The retained anchor when the ledger holds it; otherwise a fresh tab. Adoption is the
+     * only way past a retained anchor, so a failed adoption ends this operation: the local
+     * reference is dropped when the ledger has no such anchor, and an unresolved anchor
+     * (`retained-resource-unresolved`) stays terminal. A tab is never created beside it. */
     private async acquire(op: IhgAccountOperation): Promise<TabHandle> {
         if (this.tab) return this.tab;
         const reference = this.anchors.read();
         if (reference) {
             try {
                 const adopted = await op.adopt(reference);
+                // The reference is consumed: `settle` writes the next one after the next proof.
+                this.anchors.clear();
                 this.tab = adopted.tab;
                 await tabNavigate(op, adopted.tab, 'ihg.home', ihgHomeURL);
                 return adopted.tab;
             } catch (error) {
-                // The ledger holds no such anchor (the tab was closed or is gone): forget the local reference.
-                if (!(error instanceof ConnectorError) || error.code !== 'ownership-mismatch') throw error;
-                this.anchors.clear();
+                if (error instanceof ConnectorError && error.code === 'ownership-mismatch') this.anchors.clear();
+                throw error;
             }
         }
         this.tab = (await tabCreate(op, 'ihg.home', ihgHomeURL)).tab;

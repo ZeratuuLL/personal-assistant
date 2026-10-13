@@ -20,6 +20,8 @@ export interface IhgSearchOptions {
     budgetMs?: number;
     /** Configuration polls; tests inject shorter ones. */
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
+    /** Bounded wait for the page configuration (0.3: ihgCatalogConfigWaitMs). */
+    configWaitMs?: number;
 }
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
@@ -55,8 +57,8 @@ const redirectInput = (request: IhgPriceRequest, resolved: string, config: {bran
  * projecting; the registered facts replace the page-side reads. */
 function offersGate(observation: Observation): IhgOffersPageResult | undefined {
     const status = factOf(observation, 'http.status'), fail = (state: IhgOffersPageResult['status'], phase: IhgOffersPageResult['phase']): IhgOffersPageResult => ({status: state, phase, hotel: null, rewardSummary: null});
-    if (status === 403) return fail('access-denied', 'offers-fetch');
-    if (status === 429) return fail('rate-limited', 'offers-fetch');
+    if (status === 403) return fail('access-denied', 'offers-response-document');
+    if (status === 429) return fail('rate-limited', 'offers-response-document');
     if (typeof status === 'number' && (status < 200 || status >= 300)) return fail('site-changed', status < 500 ? 'offers-response-4xx' : status < 600 ? 'offers-response-5xx' : 'offers-response-status');
     if (factOf(observation, 'response.json') !== 'true') return fail('site-changed', 'offers-response-json');
     if (truncated(observation)) return fail('site-changed', 'offers-response-size-lt4m');
@@ -67,7 +69,7 @@ const offersError = (error: unknown): IhgOffersPageResult | 'timeout' => {
     if (code === 'cancelled') throw error;
     if (code === 'timeout') return 'timeout';
     const fail = (status: IhgOffersPageResult['status'], phase: IhgOffersPageResult['phase']): IhgOffersPageResult => ({status, phase, hotel: null, rewardSummary: null});
-    return code === 'access-denied' ? fail('access-denied', 'offers-fetch') : code === 'rate-limited' ? fail('rate-limited', 'offers-fetch') : code === 'network-error' ? fail('network-error', 'offers-fetch') :
+    return code === 'access-denied' ? fail('access-denied', 'offers-response-document') : code === 'rate-limited' ? fail('rate-limited', 'offers-response-document') : code === 'network-error' ? fail('network-error', 'offers-fetch') :
         code === 'oversized' ? fail('site-changed', 'offers-response-size-lt4m') : ['document-changed', 'stale-handle'].includes(code) ? fail('site-changed', 'offers-response-document') : fail('site-changed', 'offers-fetch');
 };
 
@@ -89,7 +91,7 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         if (!root) throw new ConnectorError('document-changed');
         // Public home: destination lookup and the redirect request (ihgDestinationRedirectPage).
         phase = 'input-config';
-        const home = await readConfiguration(op, root, salt, configurationWaitMs, pause, {invalid: 'input-config', timeout: 'input-config', lexical: 'input-config'});
+        const home = await readConfiguration(op, root, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'input-config', timeout: 'input-config', lexical: 'input-config'});
         if ('status' in home) return fail(home), finish();
         phase = 'destination-request';
         let rootRows: Observation;
@@ -117,7 +119,7 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
 
         // Results page: configuration, destination continuation and the catalog (ihgCatalogPage).
         phase = 'property-projection';
-        const page = await readConfiguration(op, results, salt, configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'});
+        const page = await readConfiguration(op, results, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'});
         if ('status' in page) return fail(page), finish();
         phase = 'catalog-destination-request';
         let again: Observation;

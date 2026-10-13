@@ -140,8 +140,6 @@ export function parseIhgCatalog(observation: Observation, filters: IhgCatalogFil
     if (refused) return refused;
     const failed = bodyFailure(observation, 'results-response-body');
     if (failed) return failed;
-    const errors = factOf(observation, 'graphql.errors-shape');
-    if (errors !== 'absent' && !(errors === 'array' && factOf(observation, 'graphql.errors') === 'false')) return {status: 'site-changed', phase: 'results-shape'};
     const tree = rebuildTree(observation), hotelInfo = at(tree, ['data', 'getHotels', 'hotelInfo']);
     if (rootKind(observation) !== 'object' || !Array.isArray(hotelInfo) || hotelInfo.length > 120) return {status: 'site-changed', phase: 'results-shape'};
     const {query, resolved, name, brand, maxDistanceKm} = filters;
