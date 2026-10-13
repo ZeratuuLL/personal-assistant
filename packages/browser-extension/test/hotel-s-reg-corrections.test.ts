@@ -105,7 +105,7 @@ test('S-reg fetch.read maximum timeout is 70000 ms with the default unchanged; i
 });
 
 const designName = 'Clearwater Hotel, a Member of Design Hotels';
-async function catalogTexts(t: test.TestContext, inner: string) {
+async function catalogTexts(t: test.TestContext, inner: string): Promise<string[]> {
     const html = catalogHTML.replace('<h2>Public Miami Hotel</h2>', `<h2>Public Miami Hotel</h2>${inner}`);
     const f = primitiveFixture({html}); t.after(f.close); const document = await f.pin();
     return (await f.execute('document.extract', {document, authority: 'marriott.catalog', selectors: ['button', 'div', 'section', 'span'], fields: ['text']})).rows.map((r: any) => r.text as string);
