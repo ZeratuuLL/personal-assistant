@@ -465,7 +465,7 @@ export class HotelTabLifecycle {
     async presentSignIn(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<number> {
         return (await this.present(owner, params, deadline)).until;
     }
-    private present(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<{until: number; tabId: number; route: DurableTabIntent['route']; provider: Provider}> {
+    private present(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<{until: number; tabId: number; href: string; provider: Provider}> {
         if (!inputSchemas['human.wait'].check(params)) throw new TabLifecycleError('invalid-input');
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), item = this.intent(op, params.tab);
@@ -481,23 +481,29 @@ export class HotelTabLifecycle {
             check();
             await human.call(() => this.api.windows.update(tab.windowId!, {focused: true}));
             check();
-            return {until: item.humanUntil, tabId: item.tabId!, route: item.route, provider: op.provider};
+            return {until: item.humanUntil, tabId: item.tabId!, href: tab.url, provider: op.provider};
         });
     }
-    /** R-compose `human.wait`: present the owned sign-in tab, then wait within the
-     * persisted human window. `completed` is a settled departure from the presented
-     * sign-in route to another page of the provider origin; `closed` is the human
-     * closing the tab. Neither is account proof; the CLI proves afresh. The tab is
-     * only observed (status/URL), never injected or navigated here. */
+    /** R-compose `human.wait`: present the owned sign-in tab (its start route must
+     * match the intent), then wait within the persisted human window, following the
+     * human's own in-tab navigation (provider sign-in pages, other origins) without
+     * refusing it. `completed`: after leaving the presented page, the tab settles on a
+     * registered route of the provider (e.g. Hilton login → account, or IHG home →
+     * sign-in → home). `closed`: the human closed the tab. Neither is account proof;
+     * the CLI proves afresh. The tab is only observed, never injected or navigated. */
     async humanWait(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<'completed' | 'closed'> {
-        const {until, tabId, route, provider} = await this.present(owner, params, deadline);
+        const {until, tabId, href, provider} = await this.present(owner, params, deadline);
         const human = new LifecycleDeadline(Math.min(deadline.end, until), deadline.signal);
+        const registered = (url: string) => (Object.keys(routeClasses) as (keyof typeof routeClasses)[]).some(route => routeClasses[route].provider === provider && routeAllowed(route, url));
+        let departed = false;
         for (;;) {
             if (this.removed.has(tabId)) return 'closed';
             let tab: HotelTab;
             try { tab = await human.call(() => this.api.tabs.get(tabId)); }
             catch (error) { if (absentTab(error, tabId)) return 'closed'; throw error; }
-            if (tab.status === 'complete' && tab.pendingUrl === undefined && tab.url && !routeAllowed(route, tab.url)) {
+            const current = tab.pendingUrl ?? tab.url;
+            if (current !== href) departed = true;
+            if (departed && tab.status === 'complete' && tab.pendingUrl === undefined && tab.url && registered(tab.url)) {
                 try { if (new URL(tab.url).origin === origins[provider]) return 'completed'; } catch { /* keep waiting */ }
             }
             await human.pause(500);
