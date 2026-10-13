@@ -35,6 +35,7 @@
       "src/hotel/connector/primitives/probe-page.ts": [],
       "src/hotel/connector/primitives/packaged-injections.ts": [],
       "src/hotel/connector/primitives/executor.ts": [],
+      "src/hotel/connector/primitives/projection.ts": [],
       "src/hotel/connector/security-registry.ts": [],
       "src/hotel/connector/graphql-registry.ts": [],
       "src/hotel/connector/url-policy.ts": [],
@@ -48,7 +49,6 @@
     "owner": "core (primitives); C1b splits document/capture mechanics into primitives/<kind>/<provider>.ts",
     "note": "Legacy provider literals recorded at C1a (head c627bf5 + C1a). The set may shrink, never grow; a removal updates this table.",
     "files": {
-      "src/hotel/connector/primitives/projection.ts": ["ihg.catalog", "ihg.offers", "hilton.guest", "ihg.redirect"],
       "src/hotel/connector/primitives/network-page.ts": ["https://www.hilton.com"],
       "src/hotel/connector/primitives/common.ts": [],
       "src/hotel/connector/primitives/document-page.ts": ["marriott.destination-hint", "marriott.rate-hint", "marriott.results-state", "https://www.marriott.com", "marriott.rate-link", "ihg.sign-in-entry", "https://www.ihg.com", "https://www.hilton.com", "/en/hilton-honors/login/", "ihg.header", "Hilton Page Reference Code", "marriott.login-shape.", "marriott.destination", "marriott.dates", "marriott.guests", "marriott-stay", "marriott.catalog", "marriott.room-rates", "marriott-rate", "marriott.query-echo", "marriott.suggestions", "marriott.taxes", "marriott.points-toggle", "marriott.property"],

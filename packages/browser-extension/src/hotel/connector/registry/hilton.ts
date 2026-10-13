@@ -5,7 +5,7 @@
 import * as s from '../schema.js';
 import {origins, type EndpointClass, type PrivatePair} from '../policy-schema.js';
 import {parseReadDocument} from '../graphql-policy.js';
-import {date, emptyProjection, endpoint as sharedEndpoint, graphProjection as sharedGraphProjection, pair, prefix, type ProviderModule} from './shared.js';
+import {date, emptyProjection, endpoint as sharedEndpoint, graphProjection as sharedGraphProjection, pair, prefix, type ProjectionFactHook, type ProviderModule} from './shared.js';
 
 const provider = 'hilton' as const;
 // Hilton native pricing grammar (8bbfc63); other providers keep their own codes.
@@ -127,6 +127,14 @@ const publicValueRules = {
     'hilton.availability': pricingValue('hilton.availability'), 'hilton.rooms': pricingValue('hilton.rooms'), 'hilton.payment': pricingValue('hilton.payment'),
     'hilton.configuration': (path: readonly (string | number)[], value: unknown): boolean => path.join('.') === 'APP_NAME' ? typeof value === 'string' && (requestMetadata.appNames as readonly string[]).includes(value) : true,
 };
+/** guest.request-response-equal: the response guest IDs (every hilton.guest identity
+ * value except the two metadata reads) against the guest ID read before the request. */
+const guestRequestResponse: ProjectionFactHook = ({identities, before}, {atPath}) => {
+    const values = identities.get('hilton.guest') ?? [];
+    const response = values.slice(0, Math.max(0, values.length - 2)), guestId = atPath(before, ['webGuestMetadata', 'guestId']);
+    return [{id: 'guest.request-response-equal', value: guestId === undefined || !response.length ? 'absent' : response.every(value => String(value) === String(guestId)) ? 'equal' : 'different'}];
+};
+
 export const hilton = {
     provider, fetchOrigins: [origins.hilton], routes, authorities: {}, predicates: {}, echoControls: {}, identityPaths, probeFacts: [] as const, sdkOperations,
     readDocuments, readDocumentAlternates, endpoints, configurationContinuations: {}, privatePairs, credentialRecipe, fidelityLimits,
@@ -148,6 +156,6 @@ export const hilton = {
         // Rate-category pairs bind every matched token as one list.
         privatePairValues: Object.fromEntries(['availability', 'rooms', 'payment'].map(name => [`hilton.${name}.rate-category`, {allValues: true}])),
         originalOperationNames, pricingCaches: Object.fromEntries(pricingCache.sinks.map(sink => [sink, pricingCache])),
-        canonicalTextPaths: {}, projectionGuards: {}, projectionFacts: {},
+        canonicalTextPaths: {}, projectionGuards: {}, projectionFacts: {'hilton.guest': guestRequestResponse},
     },
 } as const satisfies ProviderModule;
