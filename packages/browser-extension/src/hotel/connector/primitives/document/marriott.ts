@@ -71,7 +71,8 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
         const nativeFacts=p.facts.some((id:string)=>nativeFactIds.includes(id));
         const root=ctx.root;
         const ready=()=>['interactive','complete'].includes(document.readyState)&&document.documentElement===root;
-        const controls=elements.filter(el=>['INPUT','SELECT','TEXTAREA','BUTTON'].includes(el.tagName));
+        // The refusal precedes the core control scan (pre-split order); facts use that scan.
+        const values=(controls:Element[])=>{
         const nativePrivate=/[\w.+-]+@[\w.-]+\.[a-z]{2,}|bearer\s|(?:api[_-]?key|token|secret|authorization)\s*[:=]|(?:access|refresh|session)[_-]?token|eyJ[A-Za-z0-9_-]{16}|account|profile|password|passcode|credential|username|email|authenticat|sign[\s_-]?(?:in|out)|log[\s_-]?(?:in|out)|register|enroll|member|loyalty|confirmation|payment|receipt|checkout/i;
         const hintSafe=(el:Element)=>safe(el)&&ancestors(el).every(node=>node.tagName!=='FOOTER'&&
             ['id','name','role','aria-label','data-testid','autocomplete',...(node.tagName==='FORM'?['action']:[])].every(attr=>{const value=node.getAttribute(attr);return value===null||value.length<=512&&!nativePrivate.test(value)&&!/recent|history|saved/i.test(value);})&&
@@ -118,8 +119,11 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
         const values:Record<string,()=>unknown>={'marriott.destination-hint':()=>String(hintDestination()),'marriott.rate-hint':()=>String(hintRate()),'navigation.response-status':responseStatus,'marriott.results-state':resultsState};
         let marriottShape:Record<string,string>|undefined;
         for(const id of p.facts)if(id.startsWith('marriott.login-shape.'))values[id]=()=>{marriottShape??=marriottLoginShape();return marriottShape[id.slice('marriott.login-shape.'.length)];};
+        return values;
+        };
         return {values,
-            before:()=>nativeFacts&&(request.origin!=='https://www.marriott.com'||location.pathname!=='/search/findHotels.mi')?'unauthorized-origin' as const:nativeFacts&&!ready()?'document-changed' as const:null,
+            refuse:()=>nativeFacts&&(request.origin!=='https://www.marriott.com'||location.pathname!=='/search/findHotels.mi')?'unauthorized-origin' as const:null,
+            ready:()=>nativeFacts&&!ready()?'document-changed' as const:null,
             after:()=>nativeFacts&&!ready()?'document-changed' as const:null};
     };
     const prepare=():DocumentLateHooks=>{

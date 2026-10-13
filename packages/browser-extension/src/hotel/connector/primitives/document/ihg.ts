@@ -36,7 +36,7 @@ export function ihgDocument(ctx: DocumentContext): DocumentHooks {
     };
     return {
         privateRegionAllowed: (el: Element) => ctx.authority === 'ihg.sign-in-entry' && el.matches('a.login-signin'),
-        probes: () => ({values: {'ihg.header': ihgHeader}}),
+        probes: () => ({values: () => ({'ihg.header': ihgHeader})}),
         prepare: () => ({
             // D1-b: only IHG's own predicates; its form check stays eager.
             predicates: (el: Element): Record<string, () => boolean> => {

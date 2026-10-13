@@ -34,9 +34,11 @@ const legacyFn = vm.runInContext('(' + referenceDocumentText + ')', vm.createCon
 const legacyInjections = Object.freeze({...bundledPrimitiveInjections, document: Object.freeze({hilton: legacyFn, ihg: legacyFn, marriott: legacyFn})}) as unknown as PrimitiveInjections;
 type Version = 'reference' | 'split';
 /** One fresh fixture driven through the executor with the reference or the dispatched split entry. */
-async function drive(version: Version, provider: Provider, html: string, href = pages[provider]) {
+async function drive(version: Version | ((...args: any[]) => any), provider: Provider, html: string, href = pages[provider]) {
     const f = primitiveFixture({provider, href, html});
-    const primitive = version === 'split' ? f.primitive : new HotelPrimitives(f.api, {resolve: async () => 5}, primitiveCapabilities, legacyInjections);
+    // A function: that document entry (a fresh-realm composed dispatcher) for every provider slot.
+    const injections = typeof version === 'function' ? Object.freeze({...bundledPrimitiveInjections, document: Object.freeze({hilton: version, ihg: version, marriott: version})}) as unknown as PrimitiveInjections : legacyInjections;
+    const primitive = version === 'split' ? f.primitive : new HotelPrimitives(f.api, {resolve: async () => 5}, primitiveCapabilities, injections);
     const document = await primitive.documentForTab(f.tab, f.context);
     let clicks = 0; f.win.document.addEventListener('click', () => clicks++, true);
     // The maximum permitted method timeout: these cases assert outcomes, not latency, and run under root-suite load.
@@ -162,6 +164,35 @@ test('D1-c probe isolation: reference-page.present reads the title only on Hilto
     }
 });
 
+test('probe order is the pre-split one: Marriott refuses native facts before the control scan; every probe keeps that scan', async () => {
+    // tagName reads are not in the pinned trace's read list, so count them here.
+    const probe = async (version: Version, provider: Provider, html: string, href: string, facts: string[], throwing = false) => {
+        const d = await drive(version, provider, html, href);
+        try {
+            const proto = d.f.win.Element.prototype, descriptor = Object.getOwnPropertyDescriptor(proto, 'tagName')!;
+            let reads = 0;
+            Object.defineProperty(proto, 'tagName', {...descriptor, get(this: Element) { reads++; if (throwing) throw new Error('PRIVATE tagName'); return descriptor.get!.call(this); }});
+            const r = await d.settle(d.execute('document.probe', {facts}));
+            return {outcome: r.ok ? r.result.facts : r.code, reads};
+        } finally { d.close(); }
+    };
+    const controls = '<form><input name="a"><select name="b"></select><textarea name="c"></textarea><button type="button">Go</button></form><p>public</p>';
+    // Marriott native fact off its results route: refused before the scan, so zero tagName reads, also with a throwing getter.
+    for (const throwing of [false, true]) {
+        const before = await probe('reference', 'marriott', controls, 'https://www.marriott.com/', ['marriott.destination-hint'], throwing);
+        const after = await probe('split', 'marriott', controls, 'https://www.marriott.com/', ['marriott.destination-hint'], throwing);
+        assert.deepEqual(after, before, `throwing=${throwing}`);
+        assert.deepEqual(after, {outcome: 'unauthorized-origin', reads: 0}, `throwing=${throwing}`);
+    }
+    // An ordinary probe on every provider keeps the pre-split control scan (one tagName read per element).
+    for (const provider of ['hilton', 'ihg', 'marriott'] as const) {
+        const before = await probe('reference', provider, controls, pages[provider], ['document.ready']);
+        const after = await probe('split', provider, controls, pages[provider], ['document.ready']);
+        assert.deepEqual(after, before, provider);
+        assert.ok(after.reads > 0, `${provider}: the scan ran (${after.reads} reads)`);
+    }
+});
+
 test('§6.2 dispatcher: one provider part per invocation chosen by exact origin, self re-entry, unknown origins refused', () => {
     // Instrumented provider parts, composed by the generator exactly as production composes them.
     const spec = manifest.document.entries.hotelDocumentPrimitive as any;
@@ -214,38 +245,71 @@ test('§6.2 atomicity: the dispatched document entry is synchronous with no awai
     assert.equal(i.injections - injections, 1, 'click is one injection');
 });
 
-test('§6.2 shared enforcement: a permissive provider module cannot select or act on excluded nodes', () => {
-    // Every provider part replaced by one whose predicates all return true for any ID.
+test('§6.2 shared enforcement: a permissive provider module cannot select or act on excluded nodes', async () => {
+    // Each provider entry in turn is replaced by a module whose predicates all return true,
+    // composed by the generator exactly as production composes the dispatcher, and driven
+    // through the executor with real registered actions. Foreign frames cannot be built in
+    // JSDOM (window.top is unforgeable); check() refuses them before any hook runs.
     const spec = manifest.document.entries.hotelDocumentPrimitive as any;
     const ids = JSON.stringify([...Object.keys(ihg.predicates), ...Object.keys(marriott.predicates), ...sharedAuthorityPredicates]);
-    const permissive = {source: {contents: `export function ihgDocument(ctx: any) { return {prepare: () => ({predicates: () => Object.fromEntries(${ids}.map((id: string) => [id, () => true]))})}; }`, resolveDir: path.join(primitivesDirectory, 'document')}, export: 'ihgDocument'};
-    const kinds: Record<string, KindSpec> = {...manifest, document: {...manifest.document, entries: {hotelDocumentPrimitive: {...spec, dispatch: {...spec.dispatch, providers: {...spec.dispatch.providers, ihg: {...spec.dispatch.providers.ihg, part: permissive}}}}}}};
-    const text = generate({kinds, verify: true}).entries.hotelDocumentPrimitive!.text;
-    const rule = authorities['ihg.sign-in-entry'];
-    const run = (html: string, mutate?: (w: any) => void) => {
-        const dom = new JSDOM(html, {url: pages.ihg, runScripts: 'outside-only', pretendToBeVisual: true});
-        try {
-            const w = dom.window as any; Object.assign(w, {TextEncoder});
-            w.HTMLElement.prototype.getClientRects = function() { return [{width: 1, height: 1}]; };
-            mutate?.(w);
-            let clicks = 0; w.document.addEventListener('click', () => clicks++, true);
-            const fn = w.eval('(' + text + ')');
-            const base = {owner: 'o', document: {kind: 'document', id: '1'.repeat(32)}, href: pages.ihg, origin: origin.ihg, deadline: Date.now() + 10000, maxNodes: 12000, maxRows: 100, maxBytes: 100000};
-            fn({...base, operation: 'pin', params: {}});
-            const read = JSON.parse(JSON.stringify(fn({...base, operation: 'document.extract', authority: 'ihg.sign-in-entry', rule, params: {selectors: ['a,input,span,button'], fields: ['node']}})));
-            return {rows: read.result?.rows?.length ?? -1, clicks};
-        } finally { dom.window.close(); }
+    const permissive = (p: Provider) => ({source: {contents: `export function ${p}Document(ctx: any) { return {prepare: () => ({predicates: () => Object.fromEntries(${ids}.map((id: string) => [id, () => true]))})}; }`, resolveDir: path.join(primitivesDirectory, 'document')}, export: `${p}Document`});
+    const composed = (p: Provider) => {
+        const kinds: Record<string, KindSpec> = {...manifest, document: {...manifest.document, entries: {hotelDocumentPrimitive: {...spec, dispatch: {...spec.dispatch, providers: {...spec.dispatch.providers, [p]: {...spec.dispatch.providers[p], part: permissive(p)}}}}}}};
+        return vm.runInContext('(' + generate({kinds, verify: true}).entries.hotelDocumentPrimitive!.text + ')', vm.createContext({})) as (...args: any[]) => any;
     };
-    // Positive control: the permissive module does select an ordinary public anchor.
-    assert.equal(run('<a href="/hotels/us/en/login">Sign In</a>').rows, 1);
-    for (const [label, html, mutate] of [
-        ['sensitive control', '<input type="password">'], ['credential form', '<form><a href="/x">Sign In</a><input type="password"></form>'],
-        ['private region', '<div class="account"><a href="/x">Sign In</a></div>'], ['hidden', '<a hidden href="/x">Sign In</a>'], ['inert', '<div inert><a href="/x">Sign In</a></div>'],
-        ['aria-hidden', '<div aria-hidden="true"><a href="/x">Sign In</a></div>'], ['script island', '<template><a href="/x">Sign In</a></template><svg><a href="/x">Sign In</a></svg>'],
-        ['foreign base target', '<base target="_blank"><a href="/x">Sign In</a>'], ['private identity metadata', '<span data-member-id="1">x</span>'],
-    ] as [string, string, ((w: any) => void)?][]) {
-        const result = run(html, mutate);
-        assert.ok(result.rows <= 0 && result.clicks === 0, `${label}: ${JSON.stringify(result)}`);
+    // Registered click authorities per provider (Hilton registers none).
+    const actions: Record<Provider, {authority: string; html: string; selector: string}[]> = {
+        ihg: [{authority: 'ihg.sign-in-entry', html: '<a href="/hotels/us/en/login">Sign In</a>', selector: 'a'}],
+        marriott: [{authority: 'marriott.find-hotels', html: '<button type="button">Find Hotels</button>', selector: 'button'}],
+        hilton: [],
+    };
+    const exclusions: [string, (w: any, el: Element) => void][] = [
+        ['hidden', (_w, el) => el.setAttribute('hidden', '')],
+        ['inert ancestor', (w, el) => { const d = w.document.createElement('div'); d.setAttribute('inert', ''); el.replaceWith(d); d.append(el); }],
+        ['aria-hidden ancestor', (w, el) => { const d = w.document.createElement('div'); d.setAttribute('aria-hidden', 'true'); el.replaceWith(d); d.append(el); }],
+        ['private region', (w, el) => { const d = w.document.createElement('div'); d.className = 'account'; el.replaceWith(d); d.append(el); }],
+        ['credential form', (w, el) => { const form = w.document.createElement('form'); el.replaceWith(form); form.append(el); form.insertAdjacentHTML('beforeend', '<input type="password">'); }],
+        ['sensitive metadata', (_w, el) => el.setAttribute('data-member-id', '1')],
+        ['disabled', (_w, el) => el.setAttribute('aria-disabled', 'true')],
+        ['foreign base target', w => w.document.head.insertAdjacentHTML('beforeend', '<base target="_blank">')],
+    ];
+    const click = (d: Awaited<ReturnType<typeof drive>>, authority: string, node: unknown) => d.settle(d.execute('public.click', {authority, node, actionId: actionId(), guards: []}));
+    for (const provider of ['hilton', 'ihg', 'marriott'] as const) {
+        const entry = composed(provider);
+        for (const {authority, html, selector} of actions[provider]) {
+            // Authorized: the permissive module does let a clean registered action through, exactly once.
+            const ok = await drive(entry, provider, html);
+            try {
+                const node = nodeFrom(await ok.execute('document.extract', {authority, selectors: [selector], fields: ['node']}));
+                const r = await click(ok, authority, node);
+                assert.deepEqual([r.ok, r.result?.effect, ok.clicks], [true, 'performed', 1], `${provider} ${authority}: authorized click`);
+            } finally { ok.close(); }
+            for (const [label, mutate] of exclusions) {
+                const d = await drive(entry, provider, html);
+                try {
+                    const node = nodeFrom(await d.execute('document.extract', {authority, selectors: [selector], fields: ['node']}));
+                    mutate(d.f.win, d.f.win.document.querySelector(selector)!);
+                    const r = await click(d, authority, node);
+                    assert.deepEqual([r.ok, r.code, d.clicks], [false, 'unauthorized-action', 0], `${provider} ${authority} ${label}`);
+                    // Disabled is an action guard, not a read exclusion: the control stays readable.
+                    if (label !== 'disabled') assert.deepEqual((await d.execute('document.extract', {authority, selectors: [selector], fields: ['node']})).rows, [], `${provider} ${label}: not selectable`);
+                } finally { d.close(); }
+            }
+        }
+        // Unsupported authority: another provider's authority, and a registered read-only one, never act.
+        const d = await drive(entry, provider, '<a href="/x">Sign In</a><button type="button">Find Hotels</button>');
+        try {
+            for (const authority of Object.keys(authorities).filter(a => !a.startsWith(provider + '.'))) {
+                const r = await click(d, authority, {kind: 'node', id: 'e'.repeat(32)});
+                assert.equal(r.ok, false, `${provider} ${authority}`); assert.notEqual(r.code, undefined);
+            }
+            if (provider === 'marriott') {
+                const node = nodeFrom(await d.execute('document.extract', {authority: 'marriott.rate-link', selectors: ['a'], fields: ['node']}).catch(() => ({rows: [{node: {kind: 'node', id: 'e'.repeat(32)}}]})));
+                const r = await click(d, 'marriott.rate-link', node);
+                assert.equal(r.ok, false, 'a registered read-only authority has no click');
+            }
+            assert.equal(d.clicks, 0, `${provider}: no unsupported authority acted`);
+        } finally { d.close(); }
     }
 });
 
@@ -257,7 +321,7 @@ test('§6.2 implemented predicate and probe IDs equal the registered ones per pr
             p: {facts: [...modules[provider].probeFacts]}, elements: [], state: {nodes: new Map(), written: new WeakSet(), echoWrites: new Set()}, effect: false, root: null} as Record<string, unknown>,
             {get: (target, key: string) => key in target ? target[key] : () => key === 'all' || key === 'ancestors' ? [] : key === 'associatedForm' ? null : false});
         const hooks = parts[provider](stub as unknown as DocumentContext);
-        const probes = Object.keys(hooks.probes?.().values ?? {}).sort();
+        const probes = Object.keys(hooks.probes?.().values?.([]) ?? {}).sort();
         assert.deepEqual(probes, [...modules[provider].probeFacts].sort(), `${provider} probe IDs`);
         assert.ok(probes.every(id => !(sharedProbeFacts as readonly string[]).includes(id)));
         const predicates = Object.keys(hooks.prepare?.().predicates?.(el) ?? {}).sort();

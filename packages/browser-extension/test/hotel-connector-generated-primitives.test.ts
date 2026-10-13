@@ -34,7 +34,7 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * Document re-pinned by C1b-3: the generated all-provider dispatcher composing
  * document-core.ts with document/{hilton,ihg,marriott}.ts (disposition C1b-3-1). */
 const pinned = {
-    document: {digest: '9496a1060cc4c37612e303c87f8390c92a243e5f591a780646648dba4c69d98a', bytes: 81700},
+    document: {digest: '068d9b9133b440d5367b71b5352b5d19835b4d47d5e0aa6504a53a9b3bceee5d', bytes: 82089},
     capture: {digest: '565cdaf4e01acb82e48643a79872678173eeb891ecdebd08f4072509fe1b1496', bytes: 44219},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;

@@ -43,8 +43,9 @@ export interface DocumentHooks {
     linkAuthority?(authority: string): boolean;
     /** Private-region exception for this provider's registered public entry. */
     privateRegionAllowed?(el: Element): boolean;
-    /** The provider's registered probe facts, with optional gates before and after them. */
-    probes?(): {values?: Record<string, () => unknown>; before?(): ErrorCode | null; after?(): ErrorCode | null};
+    /** The provider's registered probe facts, in the pre-split order: `refuse` (before the
+     * control scan), `values` (given the scan), `ready` (before any fact) and `after`. */
+    probes?(): {refuse?(): ErrorCode | null; values?(controls: Element[]): Record<string, () => unknown>; ready?(): ErrorCode | null; after?(): ErrorCode | null};
     /** Shared login.* facts. Default: the exact off-provider result. */
     loginFacts?(): {shape: string; submit: string; settled: boolean};
     /** Shared reference-page.present matcher. Default: 'false' without reading the title (Ruling 3 D1-c). */
@@ -232,10 +233,16 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
             clean, norm, ancestors, visible, metadata, sensitive, privateRegion, associatedForm, formSafe, safe, contains, text, label, nativeValue, nativeChecked, enabled, all});
         if (request.operation === 'document.probe') {
             const probes = hooks.probes?.();
-            const refused = probes?.before?.();
+            const refused = probes?.refuse?.();
             if (refused) return fail(refused);
+            // Every pre-split probe scanned the form controls here, after the provider
+            // refusal and before any fact (pre-split l.305, outside Ruling 3 D1-a's block).
+            const controls = elements.filter(el => ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(el.tagName));
+            const provided = probes?.values?.(controls);
+            const notReady = probes?.ready?.();
+            if (notReady) return fail(notReady);
             // Provider facts first: a shared fact ID always keeps its core meaning.
-            const values: Record<string, () => unknown> = {...probes?.values, 'document.ready': () => document.readyState, 'document.same': () => 'true',
+            const values: Record<string, () => unknown> = {...provided, 'document.ready': () => document.readyState, 'document.same': () => 'true',
                 'page.password-visible': () => all('input[type="password"]').length > 0 ? 'true' : 'false',
                 'page.refusal': () => all('h1,h2,[role="alert"]').some(n => /^(access denied|forbidden)$/i.test(text(n) ?? '')) ? 'true' : 'false',
                 'page.challenge': () => all('input[autocomplete="one-time-code"],iframe[title*="captcha" i]').length > 0 ? 'true' : 'false',
