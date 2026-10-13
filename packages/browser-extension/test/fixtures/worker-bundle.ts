@@ -29,3 +29,23 @@ export async function workerBundle(directory: string, entry: {source: string} | 
     fs.cpSync(path.join(repository, 'node_modules', 'ws'), path.join(worker, 'node_modules', 'ws'), {recursive: true, dereference: true});
     return {bundle, entrySha256: createHash('sha256').update(fs.readFileSync(path.join(worker, 'entry.js'))).digest('hex')};
 }
+
+/** Rule 11 forbids signing, so tests inject this model of codesign's seal check: it
+ * records every file of the bundle now and refuses any later change to any of them. */
+export function modelSealVerifier(bundle: string): (bundle: string) => Promise<void> {
+    const seal = (root: string) => {
+        const hash = createHash('sha256');
+        const walk = (directory: string) => {
+            for (const name of fs.readdirSync(directory).sort()) {
+                const file = path.join(directory, name), stat = fs.lstatSync(file);
+                hash.update(path.relative(root, file) + '\0');
+                if (stat.isDirectory()) walk(file);
+                else hash.update(stat.isSymbolicLink() ? 'link:' + fs.readlinkSync(file) : fs.readFileSync(file));
+            }
+        };
+        walk(root);
+        return hash.digest('hex');
+    };
+    const sealed = seal(bundle);
+    return async candidate => { if (candidate !== bundle || seal(candidate) !== sealed) throw new Error('seal broken'); };
+}

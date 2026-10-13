@@ -18,7 +18,7 @@ import {allCapabilitiesHello, chromeMock} from './fixtures/hotel-connector-runti
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 import {artifactDigest} from '../src/hotel/connector/release/artifact-digest.mjs';
 import {portPair} from './fixtures/connector-pairing-ingress.js';
-import {workerBundle} from './fixtures/worker-bundle.js';
+import {modelSealVerifier, workerBundle} from './fixtures/worker-bundle.js';
 import {runConnectorCommand, connectorComposition, type CommandDependencies} from '../../hotel-harness/src/connector-install.js';
 import {readConnectorDiscovery} from '../../hotel-harness/src/connector/client-discovery.js';
 import {readDeviceConnection} from '../src/install.js';
@@ -82,6 +82,7 @@ await runHotelPairingMode();`});
     };
     let handshakes = 0;
     const deps: CommandDependencies = {
+        verifyWorkerSignature: modelSealVerifier(executable),
         io: {out: () => {}, err: line => { errors.push(line); }, confirm: async () => { load(); }},
         composition: {...connectorComposition, verifyHandshake: async (discovery, signal, connectionRoot) => { handshakes++; return connectorComposition.verifyHandshake(discovery, signal, connectionRoot); }},
         // The operator opens install.html in that profile: the real page against the runtime's own ingress.

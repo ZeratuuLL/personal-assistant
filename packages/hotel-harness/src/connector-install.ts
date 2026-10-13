@@ -18,6 +18,7 @@
  * transition marker, pins or any other identity or connection data; a 0.3 backup leaves
  * the sidecar alone. */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFile} from 'node:child_process';
@@ -68,6 +69,9 @@ install and upgrade options:
   --worker <bundle>        Absolute path of the signed worker bundle,
                            PersonalAssistantWorker.app (required). Pairing runs
                            its Contents/MacOS/node on Contents/Resources/worker/entry.js.
+                           It must pass codesign --verify --strict --deep, be
+                           com.personal-assistant.credential-worker, and have the
+                           installed accessor's signing certificate.
   --worker-sha256 <sha256> Expected SHA-256 of that bundle's
                            Contents/Resources/worker/entry.js (required).
   --release-dir <dir>      Use an already built release instead of building one.
@@ -123,6 +127,9 @@ export interface CommandDependencies {
     openInstallationPage?(url: string, signal: AbortSignal): Promise<void>;
     /** Builds the release and returns its directory. Defaults to the repository's hotel build. */
     buildRelease?(): Promise<string>;
+    /** Verifies the worker bundle's signature and seal and that it has the accessor's
+     * signer; rejects otherwise. Defaults to {@link verifySignedWorker}. Tests inject it. */
+    verifyWorkerSignature?(bundle: string): Promise<void>;
     signal?: AbortSignal;
 }
 
@@ -181,7 +188,7 @@ const guidance: Record<string, string> = {
     'release-invalid': 'The release directory is not a valid built Hotels extension.',
     'release-digest-mismatch': 'The release does not embed the --build digest; rebuild it or pass the approved digest.',
     'composition-unavailable': 'This checkout has no 1.0 browser transport configuration or handshake verifier yet; nothing was changed.',
-    'worker-invalid': 'The --worker bundle is missing its node or entry.js, or entry.js does not match --worker-sha256.',
+    'worker-invalid': 'The --worker bundle is not intact and signed like the installed accessor, or its entry.js does not match --worker-sha256.',
     'identity-required': 'No 1.0 discovery records the installation ID; pass --installation-id.',
     'backup-invalid': 'The backup is not a saved extension directory of this installation.',
     'backup-exists': 'The --save-backup directory already exists; choose a new path.',
@@ -201,7 +208,7 @@ const guidance: Record<string, string> = {
     'page-failed': 'The installation page failed; rerun the same command.',
     'build-mismatch': 'The loaded extension is not the expected build; reload it in Chrome and rerun the same command.',
     'handshake-failed': 'The 1.0 handshake with the loaded extension failed; check that it is On and rerun the same command.',
-    'worker-verification': 'The worker bundle\'s entry.js does not match --worker-sha256.',
+    'worker-verification': 'The worker bundle failed verification just before launch; rerun the same command.',
     'worker-exited': 'The signed worker stopped during pairing; rerun the same command.',
     'worker-protocol': 'The signed worker answered unexpectedly during pairing; rerun the same command.',
     'identity-mismatch': 'The extension reports a different installation ID than expected; nothing was published.',
@@ -254,11 +261,33 @@ async function defaultBuildRelease(): Promise<string> {
     catch { throw new CommandError('build-failed'); }
     return path.join(repository, 'dist/hotel-browser-extension');
 }
-/** The pin is the worker implementation, the bundle's entry.js; the bundle's Node runs it. */
-function verifyWorkerBundle(bundle: string, expected: string): void {
+const workerIdentifier = 'com.personal-assistant.credential-worker', accessorIdentifier = 'com.personal-assistant.keychain-accessor';
+const installedAccessor = () => path.join(os.homedir(), 'Library', 'Application Support', 'Personal Assistant', 'PersonalAssistantKeychainAccessor.app');
+/** The bundle's signing leaf certificate (DER) after strict OS verification of the
+ * signature and every sealed resource, nested code included, with its identifier. */
+async function signingLeaf(bundle: string, identifier: string): Promise<Buffer> {
+    await execFileAsync('/usr/bin/codesign', ['--verify', '--strict', '--deep', bundle], {timeout: 60000});
+    const {stderr} = await execFileAsync('/usr/bin/codesign', ['-d', '-vv', bundle], {timeout: 60000});
+    if (!stderr.split('\n').includes('Identifier=' + identifier)) throw new Error('identifier');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-worker-signer-'));
+    try {
+        await execFileAsync('/usr/bin/codesign', ['-d', '--extract-certificates=' + path.join(directory, 'cert'), bundle], {timeout: 60000});
+        return fs.readFileSync(path.join(directory, 'cert0')); // absent for ad-hoc signatures
+    } finally { fs.rmSync(directory, {recursive: true, force: true}); }
+}
+/** Mirrors the accessor's ordinary worker check (BundleCheck.swift WorkerBundle.validate):
+ * strict signature and seal, fixed identifier, and the same leaf certificate as the
+ * installed accessor. An intact sealed bundle covers its Node, entry.js and dependencies. */
+export async function verifySignedWorker(bundle: string): Promise<void> {
+    const [worker, accessor] = await Promise.all([signingLeaf(bundle, workerIdentifier), signingLeaf(installedAccessor(), accessorIdentifier)]);
+    if (!worker.equals(accessor)) throw new Error('signer');
+}
+/** entry.js is the version pin; the signature check authenticates the whole bundle. */
+async function verifyWorkerBundle(bundle: string, expected: string, verifySignature: (bundle: string) => Promise<void>): Promise<void> {
     const {node, entry} = workerLaunch(bundle);
     const regular = (file: string) => { const stat = fs.lstatSync(file, {throwIfNoEntry: false}); return !!stat && stat.isFile() && !stat.isSymbolicLink(); };
     if (!regular(node) || !regular(entry) || sha256(fs.readFileSync(entry)) !== expected) throw new CommandError('worker-invalid');
+    try { await verifySignature(bundle); } catch { throw new CommandError('worker-invalid'); }
 }
 /** Resolve a path that may not exist yet: the real path of its nearest existing ancestor
  * plus the remaining components, so links cannot hide a destination inside the root. */
@@ -305,7 +334,8 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     // Refuse before any write when the runtime composition or the inputs are missing.
     const composition = deps.composition;
     if (!composition) throw new CommandError('composition-unavailable');
-    verifyWorkerBundle(args.worker!, args.workerSha256!);
+    const verifySignature = deps.verifyWorkerSignature ?? verifySignedWorker;
+    await verifyWorkerBundle(args.worker!, args.workerSha256!, verifySignature);
     const artifact = readRelease(args.releaseDir ?? await (deps.buildRelease ?? defaultBuildRelease)(), args.build!);
     // The one composed capability list (runtime/hello.ts), exactly what the worker advertises.
     const hello: ConnectorHello = connectorHello(artifact.build, artifact.release);
@@ -348,7 +378,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     });
     if (installer.phase === 'release-written') {
         await pairAndPublishInstallation(installer, {target: hello, expectedInstallationId: args.mode === 'upgrade' ? expectedInstallationId : undefined,
-            intent: args.rePair ? 're-pair' : 'pair', worker: {bundle: args.worker!, verifyBundle: async bundle => verifyWorkerBundle(bundle, args.workerSha256!)},
+            intent: args.rePair ? 're-pair' : 'pair', worker: {bundle: args.worker!, verifyBundle: bundle => verifyWorkerBundle(bundle, args.workerSha256!, verifySignature)},
             configuration: composition.configuration, openInstallationPage, verifyHandshake, signal});
         io.out(`Paired${args.rePair ? ' with new pins' : ''}, published discovery and verified the loaded build.`);
     } else if (installer.phase === 'discovery-publishing' || installer.phase === 'discovery-published') {

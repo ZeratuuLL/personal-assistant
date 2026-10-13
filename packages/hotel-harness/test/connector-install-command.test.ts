@@ -23,7 +23,7 @@ import {installationStorageKey} from '../../browser-extension/src/hotel/installa
 import {readDeviceConnection} from '../../browser-extension/src/install.js';
 import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
 import {memoryIdentityStore, memoryStorage, portPair} from '../../browser-extension/test/fixtures/connector-pairing-ingress.js';
-import {workerBundle} from '../../browser-extension/test/fixtures/worker-bundle.js';
+import {modelSealVerifier, workerBundle} from '../../browser-extension/test/fixtures/worker-bundle.js';
 import type {ConnectorHello} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 
 const testOptions = {timeout: 180000};
@@ -73,6 +73,7 @@ await runHotelPairingMode();`});
     let loadedBuild = '', handshake: ((hello: ConnectorHello) => ConnectorHello) | undefined, handshakeCalls = 0;
     const ports: ReturnType<typeof portPair>[] = [];
     const deps: CommandDependencies = {
+        verifyWorkerSignature: modelSealVerifier(executable),
         io: {out: line => { out.push(line); history.push(line); }, err: line => { err.push(line); history.push(line); }, confirm: async instruction => { confirmations.push(instruction); history.push(instruction); }},
         composition: {
             configuration: browserTransportConfiguration,
@@ -171,6 +172,33 @@ test('install pairs with the real worker entry, launched from a bundle laid out 
     assert.match(f.err[0]!, /^hotel-connector: worker-invalid: /);
 });
 
+test('a bundle failing signature/seal verification is refused before any write: substituted node, modified ws, default codesign check', testOptions, async t => {
+    const f = await commandFixture(t);
+    const marker = path.join(f.home, 'substitute-ran');
+    const refused = async () => {
+        assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 1);
+        assert.deepEqual(f.err, ['hotel-connector: worker-invalid: The --worker bundle is not intact and signed like the installed accessor, or its entry.js does not match --worker-sha256.']);
+        assert.equal(fs.existsSync(f.root), false, 'no extension or connection write');
+        assert.equal(fs.existsSync(f.invocations), false); assert.equal(fs.existsSync(marker), false);
+    };
+    // A substituted Node with entry.js unchanged.
+    const node = path.join(f.executable, 'Contents/MacOS/node'), original = path.join(f.home, 'node-original');
+    fs.renameSync(node, original);
+    fs.writeFileSync(node, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexec ${JSON.stringify(original)} "$@"\n`, {mode: 0o755});
+    await refused();
+    fs.rmSync(node); fs.renameSync(original, node);
+    // A modified dependency with entry.js unchanged.
+    const ws = path.join(f.executable, 'Contents/Resources/worker/node_modules/ws/wrapper.mjs'), wsBytes = fs.readFileSync(ws);
+    fs.appendFileSync(ws, `\nimport {writeFileSync} from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, '');\n`);
+    await refused();
+    fs.writeFileSync(ws, wsBytes);
+    // The default verifier (real codesign, read-only) refuses this unsigned bundle.
+    const injected = f.deps.verifyWorkerSignature; f.deps.verifyWorkerSignature = undefined;
+    await refused();
+    f.deps.verifyWorkerSignature = injected;
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+});
+
 test('re-pair replaces pins only with --re-pair; without it a changed connector identity cannot pair', testOptions, async t => {
     const f = await commandFixture(t);
     assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
@@ -266,7 +294,7 @@ test('failures print one fixed actionable line and leave nothing half-claimed', 
     // A wrong worker digest or a release without the approved embedded digest refuses before any write.
     const badWorker = f.base('1.0.0').map(value => value === f.workerSha256 ? 'a'.repeat(64) : value);
     assert.equal(await f.run(['install', ...badWorker], '1.0.0'), 1);
-    assert.equal(line(), 'hotel-connector: worker-invalid: The --worker bundle is missing its node or entry.js, or entry.js does not match --worker-sha256.');
+    assert.equal(line(), 'hotel-connector: worker-invalid: The --worker bundle is not intact and signed like the installed accessor, or its entry.js does not match --worker-sha256.');
     const wrongBuild = f.base('1.0.0').map(value => value === f.releases['1.0.0'].build ? f.releases['1.0.1'].build : value);
     assert.equal(await f.run(['install', ...wrongBuild], '1.0.0'), 1);
     assert.equal(line(), 'hotel-connector: release-digest-mismatch: The release does not embed the --build digest; rebuild it or pass the approved digest.');
