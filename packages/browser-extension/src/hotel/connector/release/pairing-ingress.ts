@@ -21,7 +21,7 @@ import {randomHex} from '../transport/wire.js';
 import {canonical, validIdentity, verify} from '../credentials/crypto.js';
 import type {PairingAcceptance, PairingOffer} from '../pairing.js';
 import {installationCapabilityFile, installationExchangeMs, installationFrameBytes, installationListenerFile, installationSocketPath} from '../credentials/installation-constants.js';
-import {bodies, connectorHelloSchema, installationMac, installationTranscript, openFrame, pairingAcceptanceSchema, parseInstallationFrame,
+import {bodies, installationPhases, connectorHelloSchema, installationMac, installationTranscript, openFrame, pairingAcceptanceSchema, parseInstallationFrame,
     refusedSchema, sealFrame, verifyInstallationMac, validCapabilityConfig, type CapabilityConfig, type InstallationContext,
     type InstallationPhase} from '../credentials/installation-wire.js';
 
@@ -78,7 +78,7 @@ export async function pinsAgree(connector: unknown, worker: unknown): Promise<bo
 export async function openPairingIngress(options: PairingIngressOptions): Promise<PairingIngress> {
     const o = structuredClone(options);
     const transactionId = o.transactionId ?? randomHex();
-    if (!/^[a-p]{32}$/.test(o.extensionId) || !s.digest.check(o.expectedBuild) || !s.id.check(transactionId) ||
+    if (!installationPhases.includes(o.phase) || !['pair', 're-pair'].includes(o.intent) || !/^[a-p]{32}$/.test(o.extensionId) || !s.digest.check(o.expectedBuild) || !s.id.check(transactionId) ||
         !s.digest.check(o.targetArtifact) || !s.digest.check(o.transitionMarker) || (o.port !== undefined && !(Number.isInteger(o.port) && o.port >= 1024 && o.port <= 65535)))
         throw new PairingIngressError('invalid-input');
     const capability = randomHex(32);
@@ -100,9 +100,11 @@ export async function openPairingIngress(options: PairingIngressOptions): Promis
         expiresAt: createdAt + installationExchangeMs, capability, targetArtifact: o.targetArtifact, transitionMarker: o.transitionMarker};
     const context: InstallationContext = {extensionId: o.extensionId, listenerPort: port, transactionId, phase: o.phase, installation: o.installation,
         intent: o.intent, targetArtifact: o.targetArtifact, transitionMarker: o.transitionMarker};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const waiters = new Set<{resolve(value: unknown): void; reject(error: PairingIngressError): void}>();
     const shutdown = async (error: PairingIngressError) => {
         if (closed) return;
-        closed = true; failure ??= error; clearTimeout(timer);
+        closed = true; failure ??= error; if (timer) clearTimeout(timer);
         accepted?.reject(failure); accepted = undefined;
         for (const waiter of [...waiters]) waiter.reject(failure);
         for (const peer of peers.clients) peer.terminate();
@@ -110,9 +112,8 @@ export async function openPairingIngress(options: PairingIngressOptions): Promis
         server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
     };
     if (!validCapabilityConfig(config) || port < 1024) { await shutdown(new PairingIngressError('invalid-input')); throw new PairingIngressError('invalid-input'); }
-    const timer = setTimeout(() => void shutdown(new PairingIngressError('timeout')), installationExchangeMs);
+    timer = setTimeout(() => void shutdown(new PairingIngressError('timeout')), installationExchangeMs);
     // Reply waiters for the authenticated session; at most one outstanding request.
-    const waiters = new Set<{resolve(value: unknown): void; reject(error: PairingIngressError): void}>();
     const inboundQueue: unknown[] = [];
     const nextMessage = () => new Promise<unknown>((resolve, reject) => {
         if (failure) { reject(failure); return; }

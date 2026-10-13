@@ -2,6 +2,7 @@ import './fixtures/legacy-install/isolated-home.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {build as esbuild} from 'esbuild';
@@ -79,6 +80,18 @@ test('maintenance is not a namespace: maintenance-* capabilities and control fra
         for (const intent of ['maintenance', 'pair', 're-pair']) assert.equal(validCapabilityConfig({...base, phase, intent}), false, `${phase}/${intent}`);
     assert.equal(validCapabilityConfig({...base, phase: 'pairing', intent: 'maintenance'}), false);
     assert.equal(validCapabilityConfig({...base, phase: 'pairing', intent: 'pair', extra: 1}), false);
+    // The installer-side listener cannot be opened for an invalid phase or intent: it rejects with a fixed error and leaves no open listener.
+    for (const options of [{phase: 'maintenance-fence', intent: 'maintenance'}, {phase: 'maintenance-abort', intent: 'pair'}, {phase: 'pairing', intent: 'maintenance'}]) {
+        const probe = net.createServer();
+        await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', () => resolve()));
+        const port = (probe.address() as net.AddressInfo).port;
+        await new Promise<void>(resolve => probe.close(() => resolve()));
+        await assert.rejects(openPairingIngress({extensionId, expectedBuild: build, installation: 'upgrade', targetArtifact: build, transitionMarker: zero, port, ...options} as never),
+            (error: unknown) => error instanceof PairingIngressError && error.code === 'invalid-input');
+        const again = net.createServer();
+        await new Promise<void>((resolve, reject) => { again.once('error', reject); again.listen(port, '127.0.0.1', () => resolve()); });
+        await new Promise<void>(resolve => again.close(() => resolve()));
+    }
     // A forged maintenance-* capability file (as a former installer would write it) is refused before any frame or effect.
     const listener = await openPairingIngress({extensionId, expectedBuild: build, phase: 'pairing', installation: 'upgrade', intent: 'pair', targetArtifact: build, transitionMarker: zero});
     const genuine = JSON.parse(listener.files['installation-capability.json']!);
