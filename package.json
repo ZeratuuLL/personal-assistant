@@ -21,6 +21,7 @@
     "test:delta-search": "npm run build:browser-extension && FLIGHT_BROWSER_TEST=1 node --import tsx --test packages/browser-extension/test/delta-dom-search-browser.test.ts",
     "test:google": "uv run --frozen python -m unittest discover -s packages/google_workspace -p \"test_*.py\"",
     "hotel": "tsx packages/hotel-harness/src/cli.ts",
+    "hotel-connector": "tsx packages/hotel-harness/src/connector-install.ts",
     "test:notion": "uv run --frozen python -m unittest discover -s packages/notion -p \"test_*.py\""
   },
   "dependencies": {
