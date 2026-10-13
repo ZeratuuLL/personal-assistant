@@ -57,9 +57,7 @@ await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic
     const connection = readDeviceConnection(root), id = connection.extensionId;
     const pageUrl = `chrome-extension://${id}/install.html`;
     const storage = memoryStorage(), connector = memoryIdentityStore();
-    // Temporary ingress compatibility until S-simplify: explicit installer
-    // re-pair intent needs no maintenance settlement.
-    const ingressOptions: Partial<InstallationIngressOptions> = {pinReplacementSettled: async () => true};
+    const ingressOptions: Partial<InstallationIngressOptions> = {};
     const urls: string[] = [], wire: string[] = [];
     const pages: ReturnType<typeof portPair>[] = [];
     let capability = '', ingress: InstallationIngress;

@@ -1,5 +1,5 @@
 /** Installer-owned, temporary loopback listener for the installation-only
- * pairing ingress (Ruling 5 Q1/Q6/Q11). Node-only; the N9a-5 driver calls it.
+ * pairing ingress (Ruling 5 Q1/Q11). Node-only; the N9a-5 driver calls it.
  * Never imported by extension entry points or ordinary CLI/transport code.
  *
  * The listener generates a fresh 256-bit single-use capability and returns the
@@ -21,9 +21,9 @@ import {randomHex} from '../transport/wire.js';
 import {canonical, validIdentity, verify} from '../credentials/crypto.js';
 import type {PairingAcceptance, PairingOffer} from '../pairing.js';
 import {installationCapabilityFile, installationExchangeMs, installationFrameBytes, installationListenerFile, installationSocketPath} from '../credentials/installation-constants.js';
-import {bodies, connectorHelloSchema, installationMac, installationTranscript, openFrame, pairingAcceptanceSchema, parseInstallationFrame, phaseControl,
-    refusedSchema, sealFrame, validControlRequest, validControlResult, verifyInstallationMac, validCapabilityConfig, type CapabilityConfig, type ControlFields, type InstallationContext,
-    type InstallationPhase, type MaintenanceControl} from '../credentials/installation-wire.js';
+import {bodies, connectorHelloSchema, installationMac, installationTranscript, openFrame, pairingAcceptanceSchema, parseInstallationFrame,
+    refusedSchema, sealFrame, verifyInstallationMac, validCapabilityConfig, type CapabilityConfig, type InstallationContext,
+    type InstallationPhase} from '../credentials/installation-wire.js';
 
 export const ingressErrorCodes = ['invalid-input', 'access-denied', 'build-mismatch', 'identity-mismatch', 'concurrent-attempt', 'refused', 'timeout', 'closed', 'protocol'] as const;
 export type IngressErrorCode = typeof ingressErrorCodes[number];
@@ -37,7 +37,7 @@ export interface PairingIngressOptions {
     expectedBuild: string;
     phase: InstallationPhase;
     installation: 'first-install' | 'upgrade';
-    intent: 'pair' | 're-pair' | 'maintenance';
+    intent: 'pair' | 're-pair';
     transactionId?: string;
     targetArtifact: string;
     transitionMarker: string;
@@ -50,7 +50,6 @@ export interface IngressExchange {
     begin(bootstrapId: string, expectedInstallationId?: string): Promise<PairingOffer>;
     sign(workerOffer: PairingOffer): Promise<string>;
     finish(workerSignature: string): Promise<PairingAcceptance>;
-    control(name: MaintenanceControl, fields: ControlFields): Promise<ControlFields>;
     abort(): void;
 }
 export interface PairingIngress {
@@ -154,7 +153,7 @@ export async function openPairingIngress(options: PairingIngressOptions): Promis
         if (!await verifyInstallationMac(capability, 'connector-proof', transcript, hello.proof)) throw new PairingIngressError('access-denied');
         if (closed) throw failure ?? new PairingIngressError('closed');
         ws.send(JSON.stringify({type: 'listener-proof', proof: await installationMac(capability, 'listener-proof', transcript)}));
-        let inbound = 0, outbound = 0, step: 'begin' | 'sign' | 'finish' | 'control' | 'done' = phaseControl(o.phase) ? 'control' : 'begin';
+        let inbound = 0, outbound = 0, step: 'begin' | 'sign' | 'finish' | 'done' = 'begin';
         let connectorOffer: PairingOffer | undefined, workerOffer: PairingOffer | undefined, connectorSignature: string | undefined;
         const request = async (body: Record<string, unknown>) => {
             if (closed) throw failure ?? new PairingIngressError('closed');
@@ -200,14 +199,6 @@ export async function openPairingIngress(options: PairingIngressOptions): Promis
                 if (!await verify(a.connector, 'pairing', body, cs) || !await verify(a.worker, 'pairing', body, ws2)) throw new PairingIngressError('access-denied');
                 await shutdown(new PairingIngressError('closed'));
                 return a as PairingAcceptance;
-            }),
-            control: (name, fields) => guarded('control', async () => {
-                // Exact registry on both ends: unknown fields or generic payloads are never sent or accepted.
-                if (name !== phaseControl(o.phase) || !validControlRequest(name, fields)) throw new PairingIngressError('invalid-input');
-                const reply = await request({kind: 'maintenance-control', name, fields});
-                if (!bodies.result.check(reply) || reply.name !== name || !validControlResult(name, reply.fields)) throw new PairingIngressError('protocol');
-                await shutdown(new PairingIngressError('closed'));
-                return reply.fields;
             }),
             abort: () => void shutdown(new PairingIngressError('closed')),
         };
