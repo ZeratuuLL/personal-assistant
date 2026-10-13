@@ -3,6 +3,7 @@ import { HotelError } from '../../errors.js';
 import { validatePriceEvidence } from '../../result.js';
 import { loyaltyPrograms } from '../../sources.js';
 import type { HotelAccountProvenance, HotelOffer, HotelPriceEvidence, HotelQuery, HotelResult } from '../../types.js';
+import { validMarriottOfferEvidence } from './offer-evidence.js';
 import { marriottCancellationDeadline, marriottRestrictedRateTitle, marriottRoomCode } from './room-offers.js';
 // Shared room identity and cancellation contract. Price/payment evidence below
 // is still validated independently at publication, including account attestation.
@@ -19,6 +20,8 @@ function validRoomEnvelope(offer: HotelOffer, query: HotelQuery, cancellationReq
 export function validateMarriottOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
     if (offer?.nativePrice || offer?.nativeTerms || offer?.publicPrice)
+        changed();
+    if (offer && !validMarriottOfferEvidence(offer))
         changed();
     const roomPrice = offer?.providerEvidence?.kind==='room-rate-total'?offer.providerEvidence:undefined;
     if (roomPrice !== undefined) {

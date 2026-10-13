@@ -271,6 +271,13 @@ test('room points stay unparsed evidence: cash room offers are unchanged, covera
  const result=await f.search();validateHotelResult(result,q);assert.deepEqual(f.requests.at(-1),directRequest);
  assert.deepEqual(result.hotels[0]!.offers!.map(offer=>offer.cash?.total),[948,805,undefined]);
 });
+test('normalization rejects raw reward evidence whose room match is not a closed value',async t=>{
+ const f=fixture(t);await f.route();
+ const build=(req:MarriottPublicPriceRequest)=>{const out=response(req),cashAt=out.page!.observedAt;
+  return withPrimaryDetail(out,{rates:{status:'unverified' as const,reason:'rates-unparsed' as const,landing:{pathClass:'reservation' as const},room:{name:observedRoomName,taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:[...observedRoomRows],omitted:0,observedAt:cashAt}},
+   ...(req.roomPoints?{roomPoints:{status:'unverified' as const,reason:'points-unparsed' as const,room:{name:'Guest room, 1 King',match:['other-room'] as never,mode:'points-checked' as const,open:'expanded' as const,change:'changed' as const,rows:['Guest room, 1 King',...observedRewardRoomRows.slice(1)],omitted:0,observedAt:cashAt}}}:{})});};
+ assert.throws(()=>normalizeMarriottPublicPrices(build(directRequest),q),(e:unknown)=>e instanceof HotelError&&e.code==='SITE_CHANGED'&&e.step==='normalized-offer');
+});
 test('the observed reward card becomes one stay-points offer next to byte-identical cash offers, with no cash part',async t=>{
  const f=fixture(t);await f.route();
  const build=(req:MarriottPublicPriceRequest,over:{name?:string;match?:'cash-room'|'other-room'}={})=>{const out=response(req),cashAt=out.page!.observedAt,name=over.name??observedRewardRoomName;
