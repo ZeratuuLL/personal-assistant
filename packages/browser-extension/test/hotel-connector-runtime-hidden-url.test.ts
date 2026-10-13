@@ -7,12 +7,12 @@ import assert from 'node:assert/strict';
 import {createParams, lifecycleFixture, within} from './fixtures/hotel-lifecycle.js';
 import type {HotelTab} from '../src/hotel/runtime.js';
 
-function realistic(f: ReturnType<typeof lifecycleFixture>, staging: (tab: HotelTab) => void = tab => { tab.url = undefined; tab.pendingUrl = undefined; }, pendingUrl: '' | undefined = '') {
+function realistic(f: ReturnType<typeof lifecycleFixture>, staging: (tab: HotelTab) => void = tab => { tab.url = undefined; tab.pendingUrl = undefined; }, pending: 'empty' | 'undefined' = 'empty') {
     f.setHook((point, value) => {
         if (point === 'create.after') { const tab = f.tabs.get((value as HotelTab).id!)!; tab.status = 'loading'; staging(tab); }
         if (point === 'update.after' && (value as {url?: string}).url) {
             const tab = [...f.tabs.values()].find(t => t.url === (value as {url: string}).url)!;
-            tab.pendingUrl = tab.url; tab.url = pendingUrl; tab.status = 'loading';
+            tab.pendingUrl = tab.url; tab.url = pending === 'empty' ? '' : undefined; tab.status = 'loading';
         }
     });
 }
@@ -49,7 +49,7 @@ test('after provider navigation a hidden committed URL (another origin) or a vis
 });
 
 test('N9b-2: while navigating away from the hidden staging page url is undefined; an allowed pendingUrl keeps ownership', async () => {
-    const f = lifecycleFixture(); realistic(f, undefined, undefined);
+    const f = lifecycleFixture(); realistic(f, undefined, 'undefined');
     const owner = await f.operation(1, 'hilton');
     const created = await f.lifecycle.create(owner, createParams(1, 'hilton'), within());
     assert.equal(created.ready, 'loading'); assert.equal(created.route, null);
@@ -59,7 +59,7 @@ test('N9b-2: while navigating away from the hidden staging page url is undefined
 
 test('N9b-2: at the navigated stage a hidden URL with a hidden or disallowed pendingUrl is refused', async () => {
     for (const pending of [undefined, 'https://example.org/']) {
-        const f = lifecycleFixture(); realistic(f, undefined, undefined);
+        const f = lifecycleFixture(); realistic(f, undefined, 'undefined');
         const owner = await f.operation(1, 'hilton');
         const created = await f.lifecycle.create(owner, createParams(1, 'hilton'), within());
         const tab = f.tabs.get([...f.tabs.keys()][0]!)!;
