@@ -6,6 +6,7 @@ import { defaultMarriottMaxDistanceKm,marriottMaxDistanceKm,retainedCriteria,val
 import { loyaltyPrograms } from '../../sources.js';
 import type { HotelOffer,HotelPriceEvidence,HotelQuery,PaymentCoverage,SearchCriteria } from '../../types.js';
 import { parseMarriottRoomOffers,parseMarriottRoomPoints,type MarriottRoomParseFailure,type MarriottRoomPointsParseFailure } from './room-offers.js';
+import { validMarriottOfferEvidence } from './offer-evidence.js';
 import { distanceScanProjection } from '../../distance-scan.js';
 export function assertMarriottPublicQuery(query: HotelQuery): void {
     validateQuery(query);
@@ -79,6 +80,8 @@ export function normalizeMarriottPublicPrices(response: MarriottPublicPriceResul
                 providerEvidence: { kind:'reward-room-points', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: rewardRoom.match } }));
         for (const offer of offers) {
             validateOffer(offer, query);
+            if (!validMarriottOfferEvidence(offer))
+                throw new HotelError('SITE_CHANGED', 'normalized-offer');
         }
         const unattempted=rates?.reason==='cash-not-ready',catalogPriceMissing=rates?.reason==='catalog-price-missing';
         const rewardDetail=rewardRoom?`Reward room ${rewardRoom.room} (${rewardRoom.match==='cash-room'?'same room as cash':'different room'}), ${rewardRoom.rates.length} points rate(s) for the stay; additional cash taxes/fees unverified`:undefined;

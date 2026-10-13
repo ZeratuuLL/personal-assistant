@@ -1,6 +1,7 @@
 import { HotelError } from './errors.js';
 import { validateOccupancy } from './request.js';
-import { hotelCapabilities, loyaltyPrograms,offerEvidenceHooks,type HotelSource } from './sources.js';
+import { hotelCapabilities, loyaltyPrograms,type HotelSource } from './sources.js';
+import type { OfferEvidencePresentation } from './provider-definitions.js';
 import type { FeeInformation, HotelOffer, HotelOption, HotelQuery, OfferEligibility,PaymentCoverage, SearchCriteria } from './types.js';
 export const budgetUnverifiedLine = (count: number) => String(count) + ' offer(s) excluded because their complete cash or points cost could not be verified against the supplied budgets; this is not proof of unavailability.';
 export function offerEligibility(offer: HotelOffer, criteria: SearchCriteria): OfferEligibility {
@@ -30,7 +31,6 @@ export function validateOffer(offer: HotelOffer, query: HotelQuery): void {
     const changed = () => { throw new HotelError('SITE_CHANGED', 'normalized-offer'); };
     if (offer && ['nativePrice', 'nativeTerms', 'publicPrice'].some(key => Object.hasOwn(offer, key)))
         changed();
-    if(offer&&!offerEvidenceHooks[query.source].valid(offer))changed();
     if (!offer ||
         !['cash', 'points', 'cash_points'].includes(offer.payment) ||
         !offer.id ||
@@ -189,12 +189,12 @@ function renderOfferFees(offer: HotelOffer): string[] {
     }
     return lines;
 }
-export function renderOffer(offer: HotelOffer, indent = '', includeMixedRules = true,source?:HotelSource): string {
+export function renderOffer(offer: HotelOffer, indent = '', includeMixedRules = true,presentEvidence?:(offer:HotelOffer)=>OfferEvidencePresentation): string {
     const cashPurchase = offer.payment === 'cash_points' && offer.mixed?.cashPurchaseRefundable === false;
     const cashComponent = offer.payment === 'points' || offer.payment === 'cash_points';
     const nightlyModifier = ', from';
     const cash = cashPurchase && offer.cash?.amount !== undefined ? `${renderMoney(offer.cash.amount, offer.cash.currency)} cash purchase; additional reward-stay cash fees unverified` : offer.cash?.total !== undefined ? `${renderMoney(offer.cash.total, offer.cash.currency)} ${cashComponent ? 'cash component' : 'total'} with taxes/fees` : offer.cash?.amount !== undefined ? `${renderMoney(offer.cash.amount, offer.cash.currency)} ${offer.scope.unit === 'per_room_night' ? 'per room/night' + nightlyModifier + '; final stay total unverified' : offer.scope.unit === 'unverified' ? 'price unit unverified; final stay total unverified' : (cashComponent ? 'cash component ' : '') + 'as quoted; final total unverified'}` : offer.cash ? 'additional cash charges unverified' : '';
-    const evidence=offer.providerEvidence?(source?offerEvidenceHooks[source].present(offer):{hotelLocalDeadline:false,lines:[]}):{hotelLocalDeadline:false,lines:[]};
+    const evidence=offer.providerEvidence&&presentEvidence?presentEvidence(offer):{hotelLocalDeadline:false,lines:[]};
     const points = offer.points ? `${offer.points.amount.toLocaleString('en-US')} ${offer.points.program} points${evidence.pointsSuffix??(offer.scope.unit === 'unverified' ? ' (price unit unverified); stay total and additional cash fees unverified' : '')}` : '';
     const cancellation = offer.payment === 'cash_points' ? `reservation cancellation: ${offer.mixed?.reservationRefundable === true ? 'refundable subject to terms' : offer.mixed?.reservationRefundable === false ? 'non-refundable' : 'see provider terms'}${cashPurchase ? '; cash purchase non-refundable' : offer.cancellation.description ? '; ' + offer.cancellation.description : ''}` :
         offer.cancellation.refundable === true ? 'refundable' : offer.cancellation.refundable === false ? 'non-refundable' : 'cancellation unverified';
@@ -211,11 +211,11 @@ export function renderOffer(offer: HotelOffer, indent = '', includeMixedRules = 
 }
 // Repeated native splits share refund terms. Show those terms once per quoted
 // room/rate while retaining each alternative's cash/refund description.
-export function renderOffers(offers: HotelOffer[], indent = '',source?:HotelSource): string[] {
+export function renderOffers(offers: HotelOffer[], indent = '',presentEvidence?:(offer:HotelOffer)=>OfferEvidencePresentation): string[] {
     const seen = new Set<string>();
     return offers.map(offer => {
         const key = offer.mixed ? JSON.stringify([offer.rooms, offer.rateCode, offer.mixed.cashRefundRules, offer.mixed.pointsRefundRules]) : undefined;
-        const text = renderOffer(offer, indent, key === undefined || !seen.has(key),source);
+        const text = renderOffer(offer, indent, key === undefined || !seen.has(key),presentEvidence);
         if (key !== undefined)
             seen.add(key);
         return text;

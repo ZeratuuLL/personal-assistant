@@ -7,6 +7,7 @@ import { hotelProvider } from './providers/index.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
 import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
+import { offerEvidenceHooks } from './provider-definitions.js';
 import { distanceScanPolicies } from './sources.js';
 import { scanBudgetUnverified } from './distance-scan.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
@@ -87,7 +88,7 @@ export function renderComparison(result:HotelComparisonResult):string {
   const projected=hotelJSON(found,result.request.criteria);
   for(const hotel of projected.hotels){
    lines.push(`  ${hotel.brand} ${hotel.name} | ${hotelQuoteCapture(hotel,found.cached)}`);
-   lines.push(...renderOffers(hotel.offers,'    ',found.query.source));
+   lines.push(...renderOffers(hotel.offers,'    ',offerEvidenceHooks[found.query.source].present));
    if(['marriott'].includes(found.query.source)&&hotel.roomsCoverage)lines.push('    '+hotel.roomsCoverage);
    if(hotel.roomLink)lines.push('    '+(['marriott'].includes(found.query.source)?'Reference: ':'')+hotel.roomLink);
   }

@@ -1,3 +1,4 @@
+import { offerEvidenceHooks } from '../src/provider-definitions.js';
 import { marriottFixture } from './fixtures/marriott-public.js';
 import {offerEligibility,validateOffer} from '../src/offers.js';
 import { build } from 'esbuild';
@@ -82,6 +83,14 @@ test('routes reject forged context, recursive transport, invalid modes and symli
  fs.writeFileSync(file,original);fs.chmodSync(file,0o644);await denied(f.search(),'HOTEL_BROWSER_STATE_INVALID');fs.chmodSync(file,0o600);fs.unlinkSync(file);fs.symlinkSync(path.join(f.bridge,'account.json'),file);await denied(f.search(),'HOTEL_BROWSER_STATE_INVALID');fs.unlinkSync(file);fs.writeFileSync(file,original,{mode:0o600});
  f.hooks.response=req=>({...response(req),status:'destination-ambiguous',resolvedDestination:null,page:null,choices:['MiamiFL, USA','Miami FL, United States']});await assert.rejects(f.search(),e=>e instanceof HotelError&&e.code==='UNEXPECTED_RESPONSE'&&e.step===undefined);assert.equal(f.counts().closed,1);
  f.hooks.response=req=>({...response(req),profile:'wrong'});await denied(f.search(),'UNEXPECTED_RESPONSE');assert.equal(f.counts().closed,2);
+});
+test('invalid Marriott provider evidence is rejected by the result validator used by search and compare',async t=>{
+ const f=fixture(t);await f.route();const result=await f.search(),offer=result.hotels[0]!.offers![0]!;
+ const bad={...offer,providerEvidence:{kind:'room-rate-total' as const,totalLabel:'Total',feeStatement:'x',audienceLabel:'y'}} as unknown as HotelOffer;
+ const withOffer=(value:HotelOffer)=>({...result,hotels:[{...result.hotels[0]!,offers:[value]},...result.hotels.slice(1)]});
+ assert.throws(()=>validateHotelResult(withOffer(bad),q),(e:unknown)=>e instanceof HotelError&&e.code==='SITE_CHANGED');
+ // Providers without evidence also reject any providerEvidence.
+ assert.throws(()=>validateHotelResult(withOffer(offer),{...q,source:'hilton'}),HotelError);
 });
 test('nightly renderer/validator preserve empty room/cancellation facts and hard stay budgets exclude unknown totals',async t=>{
  const f=fixture(t);await f.route();const result=await f.search(),offer=result.hotels[0]!.offers![0]!;validateMarriottOffer(offer,q);const text=renderHotels(authenticatedFixture(result),{});assert.match(text,/Marriott \| Miami, FL, USA \| 2026-11-23 → 2026-11-26/);assert.match(text,/Provider-reported straight-line distance from the resolved destination/);assert.equal(result.hotels[0]!.distanceKm,2.4);assert.doesNotMatch(text,/Matched location:|MiamiFL, USA/);assert.match(text,/USD 401.00 per room\/night, from; final stay total unverified/);assert.match(text,/cancellation unverified/);assert.match(text,/Reference: https:\/\/www.marriott.com/);assert.doesNotMatch(text,/USD 1203|refundable|per stay/);assert.match(renderOffer(offer),/^Public nightly-from cash \| cash/);
@@ -262,6 +271,13 @@ test('room points stay unparsed evidence: cash room offers are unchanged, covera
  const result=await f.search();validateHotelResult(result,q);assert.deepEqual(f.requests.at(-1),directRequest);
  assert.deepEqual(result.hotels[0]!.offers!.map(offer=>offer.cash?.total),[948,805,undefined]);
 });
+test('normalization rejects raw reward evidence whose room match is not a closed value',async t=>{
+ const f=fixture(t);await f.route();
+ const build=(req:MarriottPublicPriceRequest)=>{const out=response(req),cashAt=out.page!.observedAt;
+  return withPrimaryDetail(out,{rates:{status:'unverified' as const,reason:'rates-unparsed' as const,landing:{pathClass:'reservation' as const},room:{name:observedRoomName,taxes:'shown' as const,year:'cash-search' as const,change:'changed' as const,rows:[...observedRoomRows],omitted:0,observedAt:cashAt}},
+   ...(req.roomPoints?{roomPoints:{status:'unverified' as const,reason:'points-unparsed' as const,room:{name:'Guest room, 1 King',match:['other-room'] as never,mode:'points-checked' as const,open:'expanded' as const,change:'changed' as const,rows:['Guest room, 1 King',...observedRewardRoomRows.slice(1)],omitted:0,observedAt:cashAt}}}:{})});};
+ assert.throws(()=>normalizeMarriottPublicPrices(build(directRequest),q),(e:unknown)=>e instanceof HotelError&&e.code==='SITE_CHANGED'&&e.step==='normalized-offer');
+});
 test('the observed reward card becomes one stay-points offer next to byte-identical cash offers, with no cash part',async t=>{
  const f=fixture(t);await f.route();
  const build=(req:MarriottPublicPriceRequest,over:{name?:string;match?:'cash-room'|'other-room'}={})=>{const out=response(req),cashAt=out.page!.observedAt,name=over.name??observedRewardRoomName;
@@ -429,7 +445,7 @@ test('cash stay totals survive absent cancellation without invented terms or rou
   assert.deepEqual(offer.cancellation,{});assert.equal(offerEligibility(offer,{budgets:{cash:{max}}}),eligibility);
   assert.match(notesText(result),/0 with displayed free-cancellation terms; 1 with cancellation unverified/);
   assert.doesNotMatch(result.hotels[0]!.roomsCoverage!,/deadlines are dates|cutoffs are hotel local/);
-  assert.doesNotMatch(renderOffer(offer,'',true,'marriott'),/cancel by|date only|Cancellation policy:/);
+  assert.doesNotMatch(renderOffer(offer,'',true,offerEvidenceHooks.marriott.present),/cancel by|date only|Cancellation policy:/);
  }
  const mixed=normalizeMarriottPublicPrices(withPrimaryDetail(raw,{rates:{...raw.details[0]!.rates!,room:{...room,rows:[...room.rows,'Known Rate','Free cancellation before or on Nov 21, 2026',...tail]}}}),query);
  validatePriceEvidence(mixed,query);

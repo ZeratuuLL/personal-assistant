@@ -1,4 +1,4 @@
-import { detailedPricedHotels, distanceCatalogDescription, distanceScanIsTruncated, distanceScanPolicies, selectedHotels, unattemptedHotels, validDistanceScanFacts, type DistanceScanFacts, type DistanceScanSource } from '../../browser-extension/src/hotel/distance-scan.js';
+import { detailedPricedHotels, distanceCatalogDescription, distanceScanIsTruncated, distanceScanPolicies, selectedHotels, unattemptedHotels, validDistanceScanFacts, type DistanceScanFacts, type DistanceScanSource } from './distance-core.js';
 import {offerEligibility} from './offers.js';
 import type { HotelOption, HotelQuery, ScanCoverage,SearchCriteria } from './types.js';
 

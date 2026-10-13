@@ -1,6 +1,6 @@
 import { HotelError } from './errors.js';
 import { validateOffer } from './offers.js';
-import { validDistanceCoverage,scanUnattempted } from './distance-scan.js';
+import { distanceScanPolicies,unattemptedHotels,validDistanceScanFacts } from './distance-core.js';
 import { validateCriteria } from './request.js';
 import type { HotelPriceEvidence,HotelQuery,HotelResult,PaymentCoverage,ProviderNote,SearchCriteria } from './types.js';
 
@@ -22,7 +22,7 @@ function validatePriceShape(result:HotelPriceEvidence,query:HotelQuery):void{
  validateRetainedCriteria(result.criteria);validateNotes(result.notes);validateCoverage(result.paymentCoverage);
  const seen=new Set<string>();
  for(const hotel of result.hotels){if(!hotel||typeof hotel.code!=='string'||!hotel.code||seen.has(hotel.code)||typeof hotel.name!=='string'||typeof hotel.brand!=='string'||!/^(?:[A-Z]{3}|unknown)$/.test(hotel.currency)||!Array.isArray(hotel.offers)||hotel.offers.length>0&&isoTime(hotel.roomsCapturedAt)===undefined||Object.hasOwn(hotel,'rooms')||['availability','priceBasis','scanned','roomsCached','pointsChecked','pointsError'].some(key=>Object.hasOwn(hotel,key)))fail();seen.add(hotel.code);validateCoverage(hotel.paymentCoverage);const ids=new Set<string>();for(const offer of hotel.offers){validateOffer(offer,query);if(!query.payments.includes(offer.payment)||ids.has(offer.id))fail();ids.add(offer.id);}}
- if(!result.scan||!validDistanceCoverage(result.scan,query.source)||result.criteria.maxDistanceKm!==undefined&&result.criteria.maxDistanceKm!==result.scan.maxDistanceKm||scanUnattempted(result.scan)>0&&query.payments.some(payment=>!result.paymentCoverage[payment].detail?.startsWith('Partial coverage:'))||result.hotels.some(hotel=>typeof hotel.distanceKm!=='number'||!Number.isFinite(hotel.distanceKm)||hotel.distanceKm<0||hotel.distanceKm>result.scan.maxDistanceKm))fail('hotel-capture-counts');
+ if(!result.scan||!validDistanceScanFacts(result.scan,distanceScanPolicies[query.source])||result.criteria.maxDistanceKm!==undefined&&result.criteria.maxDistanceKm!==result.scan.maxDistanceKm||unattemptedHotels(result.scan)>0&&query.payments.some(payment=>!result.paymentCoverage[payment].detail?.startsWith('Partial coverage:'))||result.hotels.some(hotel=>typeof hotel.distanceKm!=='number'||!Number.isFinite(hotel.distanceKm)||hotel.distanceKm<0||hotel.distanceKm>result.scan.maxDistanceKm))fail('hotel-capture-counts');
  if(result.hotels.length>result.scan.catalog.withinDistance)fail('hotel-capture-counts');
 }
 export function validateCommonResult(value:unknown,query:HotelQuery):asserts value is HotelResult{
