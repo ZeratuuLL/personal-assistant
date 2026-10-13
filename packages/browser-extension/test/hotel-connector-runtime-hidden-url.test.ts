@@ -67,3 +67,25 @@ test('N9b-2: at the navigated stage a hidden URL with a hidden or disallowed pen
         await assert.rejects(f.lifecycle.state(owner, created.tab, within()), {code: 'ownership-mismatch'}, String(pending));
     }
 });
+
+test('review: a later navigation that commits to a hidden foreign page never regains staging authority; cleanup quarantines, never removes', async () => {
+    const f = lifecycleFixture(); realistic(f, undefined, 'undefined');
+    const owner = await f.operation(1, 'marriott');
+    const created = await f.lifecycle.create(owner, createParams(1, 'marriott'), within());
+    const id = [...f.tabs.keys()][0]!;
+    commit(f, id);
+    assert.equal((await f.lifecycle.state(owner, created.tab, within())).route, 'marriott.search');
+    // During the next navigation's ledger checkpoint the tab commits to an unpermitted origin
+    // (url and pendingUrl hidden, complete); the navigation itself then fails ambiguously.
+    f.setHook(point => {
+        if (point === 'local.set.after' && f.saved.operations[0]?.intents[0]?.stage === 'ledger-recorded') { const tab = f.tabs.get(id)!; tab.url = undefined; tab.pendingUrl = undefined; tab.status = 'complete'; }
+        if (point === 'update.before') throw Error('navigation interrupted');
+    });
+    await assert.rejects(f.lifecycle.navigate(owner, {tab: created.tab, route: 'marriott.search', href: 'https://www.marriott.com/search/findHotels.mi', actionId: '9'.repeat(32)}, within()), {code: 'effect-unknown'});
+    assert.equal(f.saved.operations[0]!.intents[0]!.stage, 'ledger-recorded');
+    f.setHook(() => {});
+    f.calls.length = 0;
+    assert.equal(await f.lifecycle.end(owner, within()), false, 'cleanup is not confirmed');
+    assert.ok(f.tabs.has(id)); assert.ok(!f.calls.some(call => call.name === 'remove'), 'the hidden foreign tab is never removed');
+    assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
+});

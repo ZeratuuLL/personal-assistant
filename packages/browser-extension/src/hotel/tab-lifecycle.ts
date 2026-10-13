@@ -129,7 +129,8 @@ export class HotelTabLifecycle {
         // and the tab ID that tabs.create returned stays the proof. After it, a hidden
         // committed URL is tolerated only while pendingUrl is a visible, allowed
         // provider URL. A visible URL must always be allowed.
-        const staging = item.stage !== 'navigated';
+        // Only the proven initial staging, before the first provider navigation was dispatched.
+        const staging = item.providerNavigation !== true && item.stage !== 'navigated';
         const url = tab.url === '' || tab.url === undefined ? 'hidden' : allowed(tab.url) ? 'allowed' : 'refused';
         const pending = tab.pendingUrl === undefined || tab.pendingUrl === '' ? 'hidden' : allowed(tab.pendingUrl) ? 'allowed' : 'refused';
         return tab.id === item.tabId && url !== 'refused' && pending !== 'refused' && (url === 'allowed' || pending === 'allowed' || staging);
@@ -206,7 +207,7 @@ export class HotelTabLifecycle {
                 // A visible staging URL must be this intent's; a hidden one (no tabs permission) relies on the tab ID.
                 const shown = [staged.url, staged.pendingUrl].filter(href => href !== undefined && href !== '');
                 if (shown.some(href => href !== this.staging(item))) throw new TabLifecycleError('ownership-mismatch');
-                item.stage = 'ledger-recorded';
+                item.stage = 'ledger-recorded'; item.providerNavigation = true;
                 await save();
                 check();
                 if (this.closeClaims.has(this.ownerKey(owner))) throw new TabLifecycleError('cleanup-unconfirmed');

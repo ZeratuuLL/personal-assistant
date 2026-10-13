@@ -16,6 +16,9 @@ export interface DurableTabIntent extends TabCreationIntent {
     closing: boolean;
     humanUntil: number | null;
     openerIntentId: string | null;
+    /** Set durably before the first provider navigation is dispatched; from then on the
+     * hidden-staging exception never applies again (N9b-fix review). Absent in older records. */
+    providerNavigation?: boolean;
 }
 export interface TabOperation {
     owner: OperationOwner;
@@ -40,6 +43,7 @@ const intentSchema = s.object({
     tab: s.nullable(tabHandle), tabId: s.nullable(s.integer(0, 2147483647)), stagingToken: s.id,
     quarantined: s.boolean, closed: s.boolean, closing: s.boolean, humanUntil: s.nullable(s.timestamp),
     openerIntentId: s.nullable(s.id),
+    providerNavigation: s.optional(s.literal(true)),
 });
 const anchorSchema = s.object({
     resource: s.object({kind: s.literal('retained-resource'), id: s.id}), installationId: s.installationId,
