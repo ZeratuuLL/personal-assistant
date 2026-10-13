@@ -1,0 +1,272 @@
+// Offline N9a-4 acceptance: the deliberate install/upgrade/restore-backup command
+// against synthetic temporary roots, a synthetic signed-worker process, the real
+// installer/driver/ingress/installation page with in-memory Chrome APIs, and a
+// stubbed 1.0 handshake verifier. No Chrome, Keychain or everyday state is used.
+import '../../browser-extension/test/fixtures/legacy-install/isolated-home.js';
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {build} from 'esbuild';
+import {WebSocket} from 'ws';
+import {runConnectorCommand, usage, type CommandDependencies} from '../src/connector-install.js';
+import {artifactDigest} from '../../browser-extension/src/hotel/connector/release/artifact-digest.mjs';
+import {readTransition} from '../../browser-extension/src/hotel/connector/release/transition.js';
+import {InstallationIngress} from '../../browser-extension/src/hotel/connector/credentials/installation-ingress.js';
+import {runInstallationPage, type PageSocket} from '../../browser-extension/src/hotel/connector/credentials/installation-page.js';
+import {installationCapabilityFile} from '../../browser-extension/src/hotel/connector/credentials/installation-constants.js';
+import {generateIdentity, loadPinned} from '../../browser-extension/src/hotel/connector/credentials/crypto.js';
+import {installationStorageKey} from '../../browser-extension/src/hotel/installation.js';
+import {readDeviceConnection} from '../../browser-extension/src/install.js';
+import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-channel/store.js';
+import {memoryIdentityStore, memoryStorage, portPair} from '../../browser-extension/test/fixtures/connector-pairing-ingress.js';
+import type {ConnectorHello} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+
+const testOptions = {timeout: 180000};
+const zero = '0'.repeat(64);
+const modeOf = (file: string) => fs.lstatSync(file).mode & 0o7777;
+const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
+
+/** A synthetic built release whose worker.js embeds its own artifact digest. */
+function writeRelease(directory: string, version: string): string {
+    const files = (embedded: string) => new Map([
+        ['manifest.json', JSON.stringify({manifest_version: 3, name: 'Synthetic Hotels', version})],
+        ['worker.js', `const BUILD_DIGEST = ${JSON.stringify(embedded)};\n// synthetic release ${version}\n`],
+        ['install.html', '<!doctype html>'],
+    ]);
+    const digest = artifactDigest(files(zero), zero);
+    assert.equal(artifactDigest(files(digest), digest), digest);
+    fs.mkdirSync(directory, {recursive: true, mode: 0o700});
+    for (const [name, contents] of files(digest)) fs.writeFileSync(path.join(directory, name), contents, {mode: 0o600});
+    return digest;
+}
+
+async function commandFixture(t: TestContext) {
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'n9a-4-')));
+    fs.chmodSync(home, 0o700);
+    const profilesRoot = path.join(home, 'profiles'), profile = 'dev-test';
+    const root = path.join(profilesRoot, 'hilton', profile, '.hotel-browser-bridge'), extension = path.join(root, 'extension');
+    const workerHome = path.join(home, 'worker-home'), workerDirectory = path.join(workerHome, 'Library/Application Support/Personal Assistant/hotel-credential-worker');
+    fs.mkdirSync(workerDirectory, {recursive: true, mode: 0o700});
+    const executable = path.join(home, 'synthetic-worker'), invocations = path.join(home, 'invocations.jsonl');
+    await build({stdin: {contents: `import fs from 'node:fs';
+import {runHotelPairingMode} from './packages/credential-worker/src/hotel-credential-channel/pairing-mode.ts';
+process.env.HOME = ${JSON.stringify(workerHome)};
+fs.appendFileSync(${JSON.stringify(invocations)}, JSON.stringify({pid: process.pid, args: process.argv.slice(2)}) + '\\n', {mode: 0o600});
+if (process.argv.length !== 3 || process.argv[2] !== '--hotel-pairing') process.exit(91);
+await runHotelPairingMode();`, resolveDir: process.cwd(), sourcefile: 'synthetic-worker.ts', loader: 'ts'},
+        outfile: executable, bundle: true, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent', banner: {js: '#!' + process.execPath}});
+    fs.chmodSync(executable, 0o700);
+    const workerSha256 = sha256(fs.readFileSync(executable));
+    const releases = {
+        '1.0.0': {dir: path.join(home, 'release-1.0.0'), build: ''},
+        '1.0.1': {dir: path.join(home, 'release-1.0.1'), build: ''},
+    };
+    for (const [version, release] of Object.entries(releases)) release.build = writeRelease(release.dir, version);
+    // In-memory connector (extension service worker) state survives across runs, like Chrome storage.
+    const storage = memoryStorage(), connector = memoryIdentityStore();
+    const out: string[] = [], err: string[] = [], confirmations: string[] = [], pages: string[] = [];
+    let loadedBuild = '', handshake: ((hello: ConnectorHello) => ConnectorHello) | undefined, handshakeCalls = 0;
+    const ports: ReturnType<typeof portPair>[] = [];
+    const deps: CommandDependencies = {
+        io: {out: line => out.push(line), err: line => err.push(line), confirm: async instruction => { confirmations.push(instruction); }},
+        composition: {
+            configuration: {files: ({discovery}) => new Map([['connector-config.js', 'const SYNTHETIC = ' + JSON.stringify(discovery) + ';\n']])},
+            verifyHandshake: async discovery => {
+                handshakeCalls++;
+                if (!connector.pin || discovery.installationId !== connector.pin.local.installationId) throw new Error('unpaired publication');
+                if (!fs.existsSync(path.join(extension, 'connector-config.js')) || fs.existsSync(path.join(extension, installationCapabilityFile))) throw new Error('handshake before configuration');
+                const observed = {...discovery.connector, build: loadedBuild};
+                return handshake ? handshake(observed) : observed;
+            },
+        },
+        // Simulates the operator opening install.html in Chrome: the real page against the real ingress.
+        openInstallationPage: async (url, signal) => {
+            pages.push(url);
+            const id = readDeviceConnection(root).extensionId, pageUrl = `chrome-extension://${id}/install.html`;
+            if (url !== pageUrl) throw new Error('unexpected page URL');
+            const ingress = new InstallationIngress({extensionId: id, pageUrl, build: loadedBuild, storage, identityStore: connector,
+                readConfig: async name => fs.readFileSync(path.join(extension, name), 'utf8')});
+            const pair = portPair({id, url: pageUrl, origin: `chrome-extension://${id}`, frameId: 0, tab: {id: 7}});
+            ports.push(pair); signal.addEventListener('abort', () => pair.page.disconnect(), {once: true});
+            ingress.handleConnect(pair.worker);
+            await runInstallationPage({runtime: {getURL: name => `chrome-extension://${id}/${name}`, connect: () => pair.page},
+                fetch: async requested => {
+                    const name = requested.split('/').pop()!;
+                    if (name === installationCapabilityFile) throw new Error('page accessed capability');
+                    return {ok: true, text: async () => fs.readFileSync(path.join(extension, name), 'utf8')};
+                }, openSocket: socketUrl => new WebSocket(socketUrl, {origin: `chrome-extension://${id}`}) as unknown as PageSocket,
+                topLevel: true, status: () => {}});
+        },
+    };
+    t.after(() => {
+        for (const pair of ports) pair.page.disconnect();
+        if (fs.existsSync(extension)) { fs.chmodSync(extension, 0o700); for (const file of fs.readdirSync(extension)) fs.chmodSync(path.join(extension, file), 0o600); }
+        fs.rmSync(home, {recursive: true, force: true});
+    });
+    const base = (version: keyof typeof releases) => ['--root', profilesRoot, '--profile', profile, '--build', releases[version].build,
+        '--worker', executable, '--worker-sha256', workerSha256, '--release-dir', releases[version].dir];
+    return {home, profilesRoot, profile, root, extension, workerDirectory, executable, invocations, workerSha256, releases, storage, connector, deps,
+        out, err, confirmations, pages, base,
+        get handshakeCalls() { return handshakeCalls; },
+        set handshake(value: typeof handshake) { handshake = value; },
+        /** The extension Chrome has loaded reports this build after load/reload. */
+        run: (argv: string[], version: keyof typeof releases) => { loadedBuild = releases[version].build; out.length = 0; err.length = 0; return runConnectorCommand(argv, deps); },
+        snapshot: (file: string) => fs.readFileSync(file),
+    };
+}
+const assertProtected = (extension: string) => {
+    assert.equal(modeOf(extension), 0o500);
+    for (const name of fs.readdirSync(extension)) assert.equal(modeOf(path.join(extension, name)), 0o400);
+};
+
+test('first install then upgrade: release, pairing, publication and handshake in order, identity preserved', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    assert.deepEqual(f.err, []);
+    assert.match(f.out[0]!, new RegExp(`^Target: profile dev-test, connection root ${f.root}$`));
+    assert.equal(f.confirmations.length, 1);
+    assert.match(f.confirmations[0]!, /chrome:\/\/extensions.*Load unpacked and select .*\.hotel-browser-bridge\/extension, then press Enter\.$/);
+    assert.match(f.out.at(-1)!, /^Installed release 1\.0\.0 for profile dev-test\.$/);
+    const connection = readDeviceConnection(f.root);
+    assert.deepEqual(f.pages, [`chrome-extension://${connection.extensionId}/install.html`]);
+    assert.equal(readTransition(f.root)?.phase, 'complete');
+    assertProtected(f.extension);
+    const installationId = f.storage.data[installationStorageKey] as string;
+    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(worker.pin.peer.keyId, f.connector.pin!.local.keyId);
+    assert.equal(f.handshakeCalls, 1);
+    const connectionBytes = f.snapshot(path.join(f.root, 'connection.json')), workerIdentity = f.snapshot(path.join(f.workerDirectory, 'identity.json'));
+
+    // Upgrade: identity from the published discovery; Chrome is told to reload, not to load.
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1')], '1.0.1'), 0, f.err.join('\n'));
+    assert.match(f.confirmations[1]!, new RegExp(`^In chrome://extensions, click Reload on Personal Assistant — Hotels \\(${connection.extensionId}\\), then press Enter\\.$`));
+    assert.match(f.out.at(-1)!, /^Upgraded to release 1\.0\.1 for profile dev-test\.$/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.extension, 'manifest.json'), 'utf8')).version, '1.0.1');
+    assert.equal(f.storage.data[installationStorageKey], installationId);
+    assert.deepEqual(f.snapshot(path.join(f.root, 'connection.json')), connectionBytes);
+    assert.deepEqual(f.snapshot(path.join(f.workerDirectory, 'identity.json')), workerIdentity);
+    assertProtected(f.extension);
+    assert.equal(f.handshakeCalls, 2);
+    const invocations = fs.readFileSync(f.invocations, 'utf8').trim().split('\n').map(row => JSON.parse(row));
+    assert.deepEqual(invocations.map(row => row.args), [['--hotel-pairing'], ['--hotel-pairing']]);
+});
+
+test('re-pair replaces pins only with --re-pair; without it a changed connector identity cannot pair', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const installationId = f.storage.data[installationStorageKey] as string;
+    const workerPin = f.snapshot(path.join(f.workerDirectory, 'pin.json'));
+    f.connector.identity = await generateIdentity('connector', installationId);
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1')], '1.0.1'), 1);
+    assert.match(f.err.join('\n'), /^hotel-connector: (worker-protocol|worker-exited): /);
+    assert.deepEqual(f.snapshot(path.join(f.workerDirectory, 'pin.json')), workerPin);
+    assert.equal(readTransition(f.root)?.phase, 'release-written');
+    // The same upgrade with explicit intent resumes the unfinished transaction and re-pairs.
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--re-pair'], '1.0.1'), 0, f.err.join('\n'));
+    assert.ok(f.out.includes('Paired with new pins, published discovery and verified the loaded build.'));
+    const worker = await loadPinned(fileIdentityStore(f.workerDirectory), 'signed-worker');
+    assert.equal(worker.pin.peer.keyId, f.connector.identity.identity.keyId);
+    assert.equal(worker.pin.pairingTranscriptDigest, f.connector.pin!.pairingTranscriptDigest);
+    assert.equal(f.storage.data[installationStorageKey], installationId);
+    assertProtected(f.extension);
+});
+
+test('restore-backup reinstalls the saved extension and leaves identity and connection data untouched', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const installed = new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))]));
+    const backup = path.join(f.home, 'backup-1.0.0');
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), 0, f.err.join('\n'));
+    assert.ok(f.out.includes(`Saved ${installed.size} installed extension files to ${backup}`));
+    assert.equal(modeOf(backup), 0o700);
+    const keep = ['connection.json', 'hotels-connector-v1.json', 'hotels-connector-transition.json'].map(name => path.join(f.root, name));
+    const before = keep.map(f.snapshot), pins = [f.snapshot(path.join(f.workerDirectory, 'pin.json')), structuredClone(f.connector.pin)];
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 0, f.err.join('\n'));
+    assert.deepEqual(new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))])), installed);
+    assert.deepEqual(keep.map(f.snapshot), before);
+    assert.deepEqual([f.snapshot(path.join(f.workerDirectory, 'pin.json')), f.connector.pin], pins);
+    assert.equal(modeOf(f.extension), 0o700);
+    for (const name of fs.readdirSync(f.extension)) assert.equal(modeOf(path.join(f.extension, name)), 0o600);
+    assert.ok(f.out.includes(`Restored ${installed.size} files (release 1.0.0).`));
+    assert.match(f.out.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\)\.$/);
+    assert.ok(!fs.readdirSync(f.root).some(name => /^\.extension-(staging|backup)-|^\.extension-install-lock/.test(name)));
+    // A backup of another extension identity is refused without change.
+    const foreign = path.join(f.home, 'foreign');
+    fs.mkdirSync(foreign, {mode: 0o700});
+    fs.writeFileSync(path.join(foreign, 'manifest.json'), JSON.stringify({manifest_version: 3, name: 'x', version: '0.3.16', key: 'AAAA'}));
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', foreign], '1.0.0'), 1);
+    assert.equal(f.err[0], "hotel-connector: backup-invalid: The backup manifest does not carry this installation's extension key.");
+    assert.deepEqual(new Map(fs.readdirSync(f.extension).map(name => [name, f.snapshot(path.join(f.extension, name))])), installed);
+});
+
+test('every mode refuses without an explicitly named profile or root and creates nothing', testOptions, async t => {
+    const f = await commandFixture(t);
+    const withoutProfile = (argv: string[]) => argv.filter((value, index) => value !== '--profile' && argv[index - 1] !== '--profile');
+    for (const argv of [
+        withoutProfile(['install', ...f.base('1.0.0')]),
+        withoutProfile(['upgrade', ...f.base('1.0.0')]),
+        ['restore-backup', '--root', f.profilesRoot, '--from', f.home],
+    ]) {
+        assert.equal(await f.run(argv, '1.0.0'), 2);
+        assert.equal(f.err[0], 'usage: Name the target profile with --profile; there is no default profile.');
+        assert.equal(f.err[1], usage);
+    }
+    assert.equal(await f.run(['install', '--profile', f.profile, '--build', f.releases['1.0.0'].build], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: Name the profiles root with --root; there is no default root.');
+    assert.equal(await f.run(['install', '--root', 'relative', '--profile', f.profile], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: --root must be an absolute path.');
+    assert.equal(await f.run([], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: Name a mode.');
+    assert.equal(await f.run(['install', ...f.base('1.0.0'), '--re-pair'], '1.0.0'), 2);
+    assert.equal(f.err[0], 'usage: --re-pair is not an option of install.');
+    assert.equal(fs.existsSync(f.profilesRoot), false);
+    assert.equal(fs.existsSync(f.invocations), false);
+    assert.equal(await runConnectorCommand(['--help'], f.deps), 0);
+    assert.equal(f.out.at(-1), usage);
+});
+
+test('failures print one fixed actionable line and leave nothing half-claimed', testOptions, async t => {
+    const f = await commandFixture(t);
+    const line = () => { assert.equal(f.err.length, 1); return f.err[0]; };
+    // Missing runtime composition refuses before any write.
+    const composition = f.deps.composition; f.deps.composition = undefined;
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: composition-unavailable: This checkout has no 1.0 browser transport configuration or handshake verifier yet; nothing was changed.');
+    f.deps.composition = composition;
+    // A wrong worker digest or a release without the approved embedded digest refuses before any write.
+    const badWorker = f.base('1.0.0').map(value => value === f.workerSha256 ? 'a'.repeat(64) : value);
+    assert.equal(await f.run(['install', ...badWorker], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: worker-invalid: The --worker file is missing or does not match --worker-sha256.');
+    const wrongBuild = f.base('1.0.0').map(value => value === f.releases['1.0.0'].build ? f.releases['1.0.1'].build : value);
+    assert.equal(await f.run(['install', ...wrongBuild], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: release-digest-mismatch: The release does not embed the --build digest; rebuild it or pass the approved digest.');
+    assert.equal(fs.existsSync(f.root), false);
+    // Upgrade without an installation.
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.0'), '--installation-id', 'c'.repeat(64)], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: setup-required: No installation exists for this profile; use install for a first installation.');
+    assert.equal(fs.existsSync(f.root), false);
+    // A wrong loaded build leaves the transaction unfinished and unprotected; the rerun resumes and completes.
+    f.handshake = hello => ({...hello, build: 'a'.repeat(64)});
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: build-mismatch: The loaded extension is not the expected build; reload it in Chrome and rerun the same command.');
+    assert.equal(readTransition(f.root)?.phase, 'discovery-published');
+    assert.equal(modeOf(f.extension), 0o700);
+    f.handshake = undefined;
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    assert.ok(f.out.includes('Republished discovery and verified the loaded build.'));
+    assert.equal(fs.readFileSync(f.invocations, 'utf8').trim().split('\n').length, 1);
+    assertProtected(f.extension);
+    // A second first install, and restore from a missing backup.
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: installation-present: An installation already exists for this profile; use upgrade.');
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', path.join(f.home, 'missing')], '1.0.0'), 1);
+    assert.equal(line(), 'hotel-connector: backup-invalid: The backup is not a saved extension directory of this installation.');
+    // An existing --save-backup target is refused before the upgrade begins.
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', f.home], '1.0.1'), 1);
+    assert.equal(line(), 'hotel-connector: backup-exists: The --save-backup directory already exists; choose a new path.');
+    assert.equal(readTransition(f.root)?.phase, 'complete');
+    for (const output of [...f.out, ...f.err]) assert.equal(output.includes(f.connector.pin!.pairingTranscriptDigest), false);
+});
