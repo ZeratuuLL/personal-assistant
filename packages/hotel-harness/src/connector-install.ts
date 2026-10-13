@@ -67,6 +67,10 @@ upgrade only:
   --save-backup <dir>      Save the installed extension to a new directory first.
 restore-backup options:
   --from <dir>             The saved extension backup directory (required).
+                           Final modes follow the restored manifest version: major
+                           1 or later (a 1.0 connector release) is protected
+                           0500/0400; major 0 (a 0.3 release) stays 0700/0600 so
+                           0.3 keeps working.
 
   --help                   Show this text.
 `;
@@ -332,7 +336,7 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
 }
 
 /** Reinstall a saved extension directory in place. Identity, pins, discovery and the
- * transition marker stay untouched; the result is the protected 0500/0400 tree. */
+ * transition marker stay untouched; the final modes follow the restored manifest version. */
 async function restoreBackup(args: Arguments, deps: CommandDependencies): Promise<void> {
     const {io} = deps;
     const sessions = new Sessions(args.root);
@@ -348,6 +352,12 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies): Promis
     }
     let manifest: {key?: unknown; version?: unknown};
     try { manifest = JSON.parse(backup.get('manifest.json') ?? ''); } catch { throw new CommandError('backup-invalid'); }
+    // Fixed rule: the restored manifest's version decides the final modes. Major >= 1 is a
+    // 1.0 connector release (protected 0500/0400); major 0 is a 0.3 release, which must stay
+    // 0700/0600 because 0.3 readers require exact 0600 files.
+    const version = manifest && typeof manifest.version === 'string' && /^\d{1,9}(?:\.\d{1,9}){0,3}$/.test(manifest.version) ? manifest.version : undefined;
+    if (version === undefined) throw new CommandError('backup-invalid');
+    const protect = Number(version.split('.')[0]) >= 1;
     let extensionId = '';
     await sessions.locked('hilton', args.profile, async () => {
         if (!fs.lstatSync(root, {throwIfNoEntry: false})) throw new ReleaseError('setup-required');
@@ -362,11 +372,11 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies): Promis
             for (const [name, contents] of backup) if (name !== 'manifest.json') atomicExtensionWrite(path.join(extension, name), contents);
             atomicExtensionWrite(path.join(extension, 'manifest.json'), backup.get('manifest.json')!);
             for (const name of fs.readdirSync(extension)) if (!backup.has(name)) fs.unlinkSync(path.join(extension, name));
-            // Re-protect the installed extension exactly as the installer's protect step does.
-            protectExtension(extension);
+            // A 1.0 release is re-protected exactly as the installer's protect step does.
+            if (protect) protectExtension(extension);
         });
     });
-    io.out(`Restored ${backup.size} files${typeof manifest.version === 'string' ? ` (release ${manifest.version})` : ''}.`);
+    io.out(`Restored ${backup.size} files (release ${version}, ${protect ? 'protected 0500/0400' : 'writable 0700/0600 for 0.3'}).`);
     io.out(reloadInstruction(extensionId) + '.');
 }
 

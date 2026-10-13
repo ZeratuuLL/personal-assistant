@@ -189,7 +189,7 @@ test('restore-backup reinstalls the saved extension and leaves identity and conn
     assert.deepEqual(keep.map(f.snapshot), before);
     assert.deepEqual([f.snapshot(path.join(f.workerDirectory, 'pin.json')), f.connector.pin], pins);
     assertProtected(f.extension);
-    assert.ok(f.out.includes(`Restored ${installed.size} files (release 1.0.0).`));
+    assert.ok(f.out.includes(`Restored ${installed.size} files (release 1.0.0, protected 0500/0400).`));
     assert.match(f.out.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\)\.$/);
     assert.ok(!fs.readdirSync(f.root).some(name => /^\.extension-(staging|backup)-|^\.extension-install-lock/.test(name)));
     // A backup of another extension identity is refused without change.
@@ -315,4 +315,30 @@ test('error output never echoes user-supplied arguments or file names', testOpti
     assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 1);
     assert.deepEqual(f.err, ['hotel-connector: backup-invalid: The backup directory contains an unsupported entry.']);
     for (const output of f.history) assert.equal(output.includes(secret), false, output);
+});
+
+test('restore-backup of a 0.3 release leaves the extension writable 0700/0600 so 0.3 keeps working', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const connection = readDeviceConnection(f.root);
+    const backup = path.join(f.home, 'backup-0.3.16');
+    fs.mkdirSync(backup, {mode: 0o700});
+    const legacy = new Map([
+        ['manifest.json', JSON.stringify({manifest_version: 3, name: 'Personal Assistant — Hotels', version: '0.3.16', key: connection.publicKey}, null, 2) + '\n'],
+        ['worker.js', '// legacy 0.3 worker\n'],
+        ['config.js', 'const BRIDGE = ' + JSON.stringify({url: 'ws://127.0.0.1:' + connection.port + '/browser', token: connection.token}) + ';\n'],
+    ]);
+    for (const [name, contents] of legacy) fs.writeFileSync(path.join(backup, name), contents, {mode: 0o600});
+    const keep = ['connection.json', 'hotels-connector-v1.json'].map(name => path.join(f.root, name)), before = keep.map(f.snapshot);
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 0, f.err.join('\n'));
+    assert.deepEqual(new Map(fs.readdirSync(f.extension).map(name => [name, fs.readFileSync(path.join(f.extension, name), 'utf8')])), legacy);
+    assert.equal(modeOf(f.extension), 0o700);
+    for (const name of fs.readdirSync(f.extension)) assert.equal(modeOf(path.join(f.extension, name)), 0o600);
+    assert.deepEqual(keep.map(f.snapshot), before);
+    assert.ok(f.out.includes('Restored 3 files (release 0.3.16, writable 0700/0600 for 0.3).'));
+    // A backup whose manifest version cannot be classified is refused without change.
+    fs.writeFileSync(path.join(backup, 'manifest.json'), JSON.stringify({manifest_version: 3, name: 'x', version: 'one', key: connection.publicKey}));
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 1);
+    assert.deepEqual(f.err, ['hotel-connector: backup-invalid: The backup is not a saved extension directory of this installation.']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.extension, 'manifest.json'), 'utf8')).version, '0.3.16');
 });
