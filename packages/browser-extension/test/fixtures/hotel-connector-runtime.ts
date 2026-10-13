@@ -62,14 +62,17 @@ export function chromeMock(options: ChromeMockOptions) {
     const visible = (url: string | undefined) => {
         try { return url !== undefined && hostPermitted.includes(new URL(url).origin) ? url : undefined; } catch { return undefined; }
     };
-    const view = (tab: HotelTab): HotelTab => pending.has(tab.id!) ? {...tab, url: '', pendingUrl: visible(tab.url), status: 'loading'} : {...tab, url: visible(tab.url)};
+    // While a navigation is pending, url is the committed page's visible URL: undefined for the
+    // hidden staging page, "" for a tab with no committed page yet.
+    const committed = new Map<number, string>();
+    const view = (tab: HotelTab): HotelTab => pending.has(tab.id!) ? {...tab, url: committed.has(tab.id!) ? visible(committed.get(tab.id!)) : '', pendingUrl: visible(tab.url), status: 'loading'} : {...tab, url: visible(tab.url)};
     const navigate = (tab: HotelTab) => {
         pending.add(tab.id!); tab.status = 'loading';
         documents.get(tab.id!)?.dom.window.close(); documents.delete(tab.id!);
         const target = tab.url;
         setTimeout(() => {
             if (!tabs.has(tab.id!) || tab.url !== target) return;
-            pending.delete(tab.id!); tab.status = 'complete'; page(tab.id!, target!);
+            pending.delete(tab.id!); committed.set(tab.id!, target!); tab.status = 'complete'; page(tab.id!, target!);
         }, options.navigationMs ?? 15);
     };
     const api = {
