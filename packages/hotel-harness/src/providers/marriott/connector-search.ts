@@ -1,4 +1,4 @@
-import {emptyMarriottPublicPrices, marriottPublicPricesMatch, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {emptyMarriottPublicPrices, marriottPublicPricesMatch, safeMarriottText, marriottRoomPageReasons, unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottPublicPriceDiagnostic, type MarriottPublicPricePage, type MarriottPublicPriceRequest, type MarriottPublicPriceResult} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import {buildMarriottDirectResultsUrl, marriottManagedValues, normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import type {MarriottAccountBinding, MarriottPublicRoute} from '../../../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../../connector/client.js';
@@ -127,7 +127,10 @@ class MarriottSearchRun {
     private async select(document: DocumentHandle, deadline: number): Promise<{outcome: 'verified'; label: string} | {outcome: 'ambiguous' | 'unverified'; choices: string[]} | {outcome: 'site-changed'}> {
         const inputs = await this.b.rows({document, authority: 'marriott.destination', selectors: ['input'], fields: ['node']});
         if (inputs.length !== 1) return {outcome: 'site-changed'};
-        await this.b.call('public.fill', {document, node: inputs[0]!.node!, authority: 'marriott.destination', actionId: actionId(), guards: [], value: this.q.destination});
+        // 0.3: type only the city into the autocomplete; the full destination is
+        // matched against the offered suggestions, never typed.
+        const first = this.q.destination.split(',')[0]!.trim(), searchText = first && safeMarriottText(first, 120) ? first : this.q.destination;
+        await this.b.call('public.fill', {document, node: inputs[0]!.node!, authority: 'marriott.destination', actionId: actionId(), guards: [], value: searchText});
         const until = Math.min(deadline, Date.now() + this.b.timing.suggestionMs);
         let choices: string[] = [];
         while (true) {
@@ -138,7 +141,7 @@ class MarriottSearchRun {
             if (matching.length === 1) {
                 const label = matching[0]!.text!;
                 await this.b.call('public.click', {document, node: matching[0]!.node!, authority: 'marriott.suggestions', actionId: actionId(), guards: [{kind: 'text-equals', value: label}]});
-                const normalized = (v: string) => v.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase(), dismissal = normalized(this.q.destination) === normalized(label);
+                const normalized = (v: string) => v.normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase(), dismissal = normalized(searchText) === normalized(label);
                 const verify = Math.min(deadline, Date.now() + 2000);
                 while (Date.now() < verify) {
                     const observed = await this.b.call('destination.observe', {document});

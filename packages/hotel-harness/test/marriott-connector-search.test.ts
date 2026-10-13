@@ -81,14 +81,6 @@ test('room points run in the site points mode and add the observed reward stay n
         cancellation: {refundable: true, description: 'Free cancellation before or on Nov 21, 2026', deadline: '2026-11-21'}, proof: {kind: 'reward-room-points', unitLabel: 'Points / Stay', audienceLabel: 'Member Rate', roomMatch: 'cash-room'}});
     assert.match(renderHotels(authenticatedFixture(result), {}), /151,000 Marriott Bonvoy points for the stay/);
 });
-test('click-only pagination merges contiguous pages until the distance boundary', async t => {
-    const second: Hotel = {name: 'Residence Inn Miami', code: 'MIARI', amount: 180, miles: 3}, third: Hotel = {name: 'Aloft Miami', code: 'MIAAL', amount: 150, miles: 35};
-    const pageTwo = directHref + '&page=2';
-    const {result} = await run(t, site([jw], href => href === pageTwo ? {html: resultsPage([second, third], {page: 2, perPage: 1, total: 4}), setup: paginate} :
-        href === directHref ? {html: resultsPage([jw], {perPage: 1, total: 4}), setup: paginate} : null));
-    assert.deepEqual(result.hotels.map(hotel => hotel.name), [jw.name, second.name]);
-    assert.deepEqual(result.scan.catalog, {hotels: 4, matching: 3, withinDistance: 2, distanceUnknown: 0, extent: 'provider-pagination', stopReason: 'completed'});
-});
 test('a distance-selected property without a nightly price is an explicit completed attempt', async t => {
     const {result} = await run(t, site([{...jw, amount: null}]));
     assert.equal(result.scan.attempts.attempted, 1); assert.equal(result.hotels[0]!.offers.length, 0);

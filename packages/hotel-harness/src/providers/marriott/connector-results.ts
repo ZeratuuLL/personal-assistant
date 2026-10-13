@@ -1,4 +1,4 @@
-import {safeMarriottText, validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
+import {safeMarriottPropertyName, safeMarriottText, validMarriottPublicPricePage, type MarriottDestinationProof, type MarriottPriceReadiness, type MarriottPublicPricePage, type MarriottPublicProperty} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import {normalizeMarriottPlace, type MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
 import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
@@ -93,7 +93,7 @@ export async function snapshotMarriottResults(b: MarriottBrowser, document: Docu
     for (const card of cards) {
         const cell = (field: string) => card.structured?.cells.find(c => c.path.length === 1 && c.path[0] === field)?.value;
         const hotelName = cell('hotelName'), brand = cell('brand'), marsha = cell('marshacode'), lat = cell('lat'), long = cell('long');
-        if (typeof hotelName !== 'string' || !safeMarriottText(hotelName, 256) || typeof brand !== 'string' || !safeMarriottText(brand, 120) || typeof marsha !== 'string' || !/^[A-Z0-9]{3,10}$/.test(marsha) || typeof lat !== 'number' || typeof long !== 'number' || seen.has(marsha)) return fail('site-changed', proof);
+        if (typeof hotelName !== 'string' || !safeMarriottPropertyName(hotelName) || typeof brand !== 'string' || !safeMarriottText(brand, 120) || typeof marsha !== 'string' || !/^[A-Z0-9]{3,10}$/.test(marsha) || typeof lat !== 'number' || typeof long !== 'number' || seen.has(marsha)) return fail('site-changed', proof);
         seen.add(marsha);
         const texts = (await catalogRows(b, document, ['button', 'a', ...distanceSelectors], ['text'], {root: card.node!})).map(row => row.text ?? '');
         if (texts.filter(text => normalizeText(text) === normalizeText(hotelName)).length !== 1 || names.get(normalizeText(hotelName)) !== 1) return fail('site-changed', proof);
@@ -128,13 +128,28 @@ export interface ResultsRead {page: MarriottPublicPricePage; document: DocumentH
  * observation only; every page is reread from the tab's current document. */
 export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, q: MarriottPublicQuery, o: Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number}, deadline: number): Promise<ResultsRead> {
     await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
-    let page = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), staticShell = false;
+    let page: MarriottPublicPricePage = await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), staticShell = false;
     if (shellEligible(page)) {
         const started = Date.now(), short = o.short && shellCandidate(page), ordinary = Math.min(started + b.timing.ordinaryShellMs, deadline);
         let cutoff = short ? Math.min(started + b.timing.shortShellMs, ordinary) : ordinary, restored = false, destinationHint: boolean | null = null, rateHint: boolean | null = null, hinted = false;
+        // 0.3 r3: while a direct HTTP-success shell is observed, the site may
+        // replace it with a ready document at the same URL. Adopt only that exact
+        // ready replacement; all old-document evidence is discarded.
+        const replaceable = short;
         while (Date.now() < cutoff) {
             await b.pause(Math.min(b.timing.hintPollMs, Math.max(1, cutoff - Date.now())));
-            const facts = (await b.call('document.probe', {document, facts: ['marriott.destination-hint', 'marriott.rate-hint']})).facts;
+            let facts;
+            try { facts = (await b.call('document.probe', {document, facts: ['marriott.destination-hint', 'marriott.rate-hint']})).facts; }
+            catch (error) {
+                if (!replaceable || !(error instanceof ConnectorError) || !['document-changed', 'stale-handle'].includes(error.code)) throw error;
+                const replacement = await adoptReplacement(b, tab, document, Math.min(deadline, Date.now() + b.timing.navigationMs));
+                if (!replacement) throw error;
+                document = replacement;
+                await prepare(b, document, Math.min(deadline, Date.now() + b.timing.prepareMs));
+                page = {...await snapshotMarriottResults(b, document, q, {...o, responseStatus: true, page: 1}), documentRead: 'replacement'};
+                if (!validMarriottPublicPricePage(page)) throw new ConnectorError('invalid-result');
+                return paginate(b, tab, document, page, q, o, deadline, false);
+            }
             destinationHint = facts.find(f => f.id === 'marriott.destination-hint')?.value === 'true';
             rateHint = facts.find(f => f.id === 'marriott.rate-hint')?.value === 'true';
             if (short && (destinationHint || rateHint) && !restored) { restored = true; cutoff = ordinary; }
@@ -145,13 +160,31 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
         page = {...page, readiness: {...page.readiness, destinationHint, rateHint, wait: hinted ? 'hints-ready' : 'expired', waitMs, passes: 2, window: short && !restored ? 'short' : 'ordinary'}};
         staticShell = short && !restored && !hinted && shellEligible(page);
     }
+    return paginate(b, tab, document, page, q, o, deadline, staticShell);
+}
+/** The tab's current document when it is a different, ready results document
+ * at the same (presentation-equivalent) URL, observed identically twice. */
+async function adoptReplacement(b: MarriottBrowser, tab: TabHandle, old: DocumentHandle, until: number): Promise<DocumentHandle | null> {
+    try {
+        const state = await b.ready(tab, until, old);
+        if (state.route !== 'marriott.search' || !state.document) return null;
+        const relation = await b.call('url.compare', {document: state.document, url: (await b.call('url.observe', {document: state.document, source: 'current-document'})).url, recipe: 'marriott.results-presentation'});
+        return relation.relation === 'different' ? null : state.document;
+    } catch (error) { if (error instanceof ConnectorError && ['timeout', 'document-changed', 'stale-handle'].includes(error.code)) return null; throw error; }
+}
+type ReadOptions = Omit<ResultsReadOptions, 'responseStatus' | 'page'> & {short: boolean; stopAtPage?: number};
+/** Click-only pagination. A stop is reported as what it was: the time budget
+ * only when time ran out; an unreadable Next control or a next page that never
+ * arrived is `site-changed`. */
+async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHandle, page: MarriottPublicPricePage, q: MarriottPublicQuery, o: ReadOptions, deadline: number, staticShell: boolean): Promise<ResultsRead> {
     if (page.status !== 'ready' || page.coverage.catalog.stopReason === 'completed') return {page, document, staticShell};
     const pages = [page];
-    let current = document;
-    while (Date.now() + 10000 < deadline && pages.at(-1)!.coverage.catalog.stopReason !== 'completed' && (o.stopAtPage === undefined || pages.at(-1)!.pagination.page < o.stopAtPage)) {
+    let current = document, stop: 'time-budget' | 'site-changed' = 'time-budget';
+    while (pages.at(-1)!.coverage.catalog.stopReason !== 'completed' && (o.stopAtPage === undefined || pages.at(-1)!.pagination.page < o.stopAtPage)) {
+        if (Date.now() + 10000 >= deadline) { stop = 'time-budget'; break; }
         const previous = pages.at(-1)!;
         const next = (await b.rows({document: current, authority: 'marriott.pagination', selectors: ['[aria-label="NextPage"]'], fields: ['node']}))[0]?.node;
-        if (!next) break;
+        if (!next) { stop = 'site-changed'; break; }
         await b.call('public.click', {document: current, node: next, authority: 'marriott.pagination', actionId: actionId(), guards: []});
         const until = Math.min(deadline - 8500, Date.now() + b.timing.navigationMs);
         let read: MarriottPublicPricePage | null = null;
@@ -166,18 +199,20 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
                 if (candidate.status === 'ready' && candidate.pagination.from === previous.pagination.to + 1 && candidate.pagination.total === previous.pagination.total) { read = candidate; break; }
             } catch (error) { if (!(error instanceof ConnectorError) || !['document-changed', 'stale-handle', 'unauthorized-origin'].includes(error.code)) throw error; }
         }
-        if (!read) break;
+        if (!read) { stop = until >= deadline - 8500 ? 'time-budget' : 'site-changed'; break; }
         if (previous.pagination.lastDistanceKm !== null && read.pagination.firstDistanceKm !== null && read.pagination.firstDistanceKm < previous.pagination.lastDistanceKm) throw new ConnectorError('document-changed');
         pages.push(read);
     }
-    if (pages.length > 1) {
+    const last = pages.at(-1)!, stopReason = last.coverage.catalog.stopReason === 'completed' ? 'completed' : stop;
+    if (pages.length === 1) {
+        page = {...page, coverage: {...page.coverage, catalog: {...page.coverage.catalog, stopReason}}};
+    } else {
         const properties = pages.flatMap(value => value.properties), failures = new Map<string, number>();
         for (const value of pages) for (const failure of value.failures) failures.set(failure.reason, (failures.get(failure.reason) ?? 0) + failure.count);
-        const last = pages.at(-1)!, stopReason = last.coverage.catalog.stopReason === 'completed' ? 'completed' : 'time-budget';
         page = {...last, properties, failures: [...failures].map(([reason, count]) => ({reason: reason as MarriottPublicPricePage['failures'][number]['reason'], count})),
             candidateCount: pages.reduce((sum, value) => sum + value.candidateCount, 0), propertyCount: pages.reduce((sum, value) => sum + value.propertyCount, 0),
             coverage: {...last.coverage, catalog: {...last.coverage.catalog, matching: pages.reduce((sum, value) => sum + value.coverage.catalog.matching, 0), withinDistance: properties.length, distanceUnknown: pages.reduce((sum, value) => sum + value.coverage.catalog.distanceUnknown, 0), stopReason}, catalogPrices: {priced: properties.filter(property => property.amount !== null).length}}};
-        if (!validMarriottPublicPricePage(page)) throw new ConnectorError('invalid-result');
     }
+    if (!validMarriottPublicPricePage(page)) throw new ConnectorError('invalid-result');
     return {page, document: current, staticShell};
 }
