@@ -12,11 +12,11 @@ no booking operation. Hyatt, children and multiroom searches are outside scope.
 
 ## Execution
 
-The CLI validates the request and selected profile, then calls a provider-specific
-ordinary-Chrome search. Account verification surrounds retrieval. A signed-out
-account may recover through the shared credential accessor; the search resumes
-only after matching-account verification. Missing credentials may require human
-sign-in. A disconnected browser, access denial or changed page is not proof that
+The CLI validates the request and selected profile, then runs the provider-specific
+logic locally and drives ordinary Chrome through the extension, a pass-through. Account verification surrounds retrieval. A signed-out
+account recovers with saved credentials through the shared credential accessor first; the search resumes
+only after matching-account verification. Then, or if credentials are missing, a human
+sign-in tab is used. A disconnected browser, access denial or changed page is not proof that
 a password is needed.
 
 The Hotels extension runs in the user's existing Chrome profile. It creates and
@@ -93,15 +93,12 @@ Ordinary searches return compact failures and verified price evidence. They do
 not collect exploratory DOM snapshots or write rate-page captures. Wire-version
 negotiation rejects an outdated extension before the incompatible operation runs.
 The flight manifest and protocol are independent. Building produces checkout-local
-artifacts. `hotel browser setup --source hilton --profile NAME` builds and updates
-the installed Hotels folder, preserving its connection and extension ID. For an
-existing enabled installation, `hotel browser activate --source hilton --profile
-NAME` opens a fixed extension-owned update page that validates the public extension
-ID and target disk-manifest version before reloading itself. It accepts no URL,
-token or configuration input. Each validated activation restarts the worker, even
-when the semantic version is unchanged, and Chrome tears down only the update tab.
-Chrome Extensions Reload remains a fallback when the update page cannot run; Retry
-is still required for a load error. Account verification is a separate operation.
+artifacts. `hotel browser setup --source hilton --profile NAME` is a read-only
+installation diagnostic that also records the Hilton settings. Installing and
+updating is the deliberate `npm run hotel-connector -- install|upgrade` command (flags,
+including the signed credential worker, are in the [hotel skill](../../skills/hotel-search/SKILL.md#setup-and-account-commands));
+`restore-backup` rolls back. There is one installation per device, and tool runs never pair. Account verification
+is a separate operation.
 IHG and Marriott setup only configure routes to that installation, so they do not
 update its files or loaded code.
 

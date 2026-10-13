@@ -143,34 +143,30 @@ supported. One room, 1–3 adults, no children, USD.
 ## Setup and account commands
 
 All providers use the Hotels extension in the user's everyday Chrome profile.
+Provider logic runs locally in the CLI; the extension is a pass-through.
 Account aliases, connections and caches are device-local state outside Git;
 passwords stay behind the native macOS Keychain Accessor. See the
 [saved-state contract](../../docs/device-local-state.md#hotel-state-contract) for
 installation routes and recovery suppression. Never ask for passwords
 in chat or pass them as shell arguments.
 
-- `HOTEL_BROWSER_SETUP_REQUIRED`: run
-  `npm run hotel -- browser setup --source hilton --profile NAME`. It returns an
-  extension folder; the user enables Developer mode in Chrome Extensions, chooses
-  Load unpacked, selects that folder and grants site access. First installation
-  needs that one-time Chrome action. For later code updates, setup prints the exact
-  extension-owned update page and the agent runs
-  `npm run hotel -- browser activate --source hilton --profile NAME`; the command
-  accepts no caller-supplied URL and exposes only the public extension ID/version.
+- `HOTEL_BROWSER_SETUP_REQUIRED`, `HOTEL_BROWSER_UPDATE_REQUIRED` or a missing
+  connector: the user deliberately runs
+  `npm run hotel-connector -- install|upgrade --root ROOT --profile NAME --build SHA256 --worker <PersonalAssistantWorker.app> --worker-sha256 <sha256 of its Contents/Resources/worker/entry.js>`
+  (the signed credential worker). It never opens Chrome; follow its
+  printed Chrome steps. There is one installation per device; install a dev version
+  with `upgrade`. `restore-backup --from DIR` reinstalls a saved extension backup; it asks you to
+  reload the extension and checks the connection before reporting success.
+  `npm run hotel -- browser setup --source hilton --profile NAME` is a read-only
+  installation diagnostic that also records the Hilton settings; it installs and
+  updates nothing, and tool runs never pair.
 - `IHG_ORDINARY_ROUTE_REQUIRED` or `MARRIOTT_PUBLIC_ROUTE_REQUIRED`: select the
   existing installation once with
   `npm run hotel -- browser setup --source SOURCE --profile NAME --transport-source hilton --transport-profile INSTALLED_PROFILE`.
   This records a route to the Chrome installation, not the Hilton account. It
   neither updates the extension nor verifies the selected provider account.
 - `HOTEL_BROWSER_CONNECTION_REQUIRED`: open the selected Chrome profile and enable
-  the extension. For an enabled installation, run Hilton `browser activate` first;
-  use Chrome Extensions Retry only for a load error. `HOTEL_BROWSER_UPDATE_REQUIRED`:
-  run Hilton `browser setup` for the installed transport profile to update its
-  files, then run Hilton `browser activate` with the same profile. The fixed page
-  reloads only when its disk version matches, including when updated code keeps the
-  same semantic version, and Chrome tears down only its own tab. Use Chrome
-  Extensions Reload only if that page cannot activate the update. Keep its
-  installation identity; do not Remove it.
+  the extension. Use Chrome Extensions Retry only for a load error.
   `HOTEL_BROWSER_PERMISSION_REQUIRED` (or a provider-specific permission error):
   allow that site in the extension's site access. Keep Chrome running.
 - `CREDENTIAL_WORKER_UPDATE_REQUIRED` or missing shared Keychain support: run
@@ -193,7 +189,7 @@ in chat or pass them as shell arguments.
 - `HOTEL_SESSION_UNAVAILABLE` means the session could not be reused; it does not
   mean the saved password was rejected.
 
-When search or setup reaches the human fallback, the same command keeps running,
+Recovery tries saved credentials first, then a human tab. When search or setup reaches the human fallback, the same command keeps running,
 waits for the owned tab to complete, verifies the account and continues once with
 the original request. A login on its own is not a price result.
 
@@ -207,7 +203,7 @@ the original request. A login on its own is not a price result.
   `SESSION_UNKNOWN` mean an unexpected page or response. None of these justifies
   another login, a password attempt or a mode switch.
 - Never repeat a password submission whose effect is unknown. The tool suppresses
-  it until verified resolution or explicit `auth reauthorize`.
+  it until verified resolution.
 - Do not switch browser modes after a refusal, launch a managed browser, copy
   cookies or browser profiles, change fingerprints or attempt verification
   bypasses.

@@ -114,9 +114,8 @@ installation's public extension ID and the version in its updated disk manifest.
 The page reloads only when the requested disk version matches and Chrome tears down
 only its own tab. Each explicit activation restarts the worker because setup can
 replace code without changing the semantic version.
-Hotel setup prints the exact page and `hotel browser activate` opens it without
-accepting a caller-supplied URL. If the page cannot activate the update, reload the
-matching extension in `chrome://extensions`. The next connection verifies its
+Hotel installation and updates use `npm run hotel-connector -- install|upgrade`; if
+Chrome did not load the update, reload the matching extension in `chrome://extensions`. The next connection verifies its
 capability handshake. Do not delete connection state to repair an error or create
 a different profile silently.
 

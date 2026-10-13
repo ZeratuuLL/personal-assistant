@@ -56,4 +56,3 @@ test('fee breakdown is already in the stay total and preserves calculation rules
  assert.equal(cash.charges[0]!.includedInStayTotal,true);assert.equal(cash.charges[0]!.includedInBase,false);
  assert.equal(cash.charges[0]!.rules[0]!.frequency,'PER_NIGHT');assert.equal(cash.charges[0]!.rules[0]!.paidAtHotel,true);
 });
-
