@@ -298,7 +298,7 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
         };
         const selectedLinks = () => {
             if (p.context?.kind !== 'marriott-rate' || url.pathname !== '/search/findHotels.mi') return [];
-            const names = all('button:not([type])').filter(n => rateLabel(n) !== null);
+            const names = all('button:not([type])').filter(n => { const value = rateLabel(n); return value !== null && value !== 'Go To Details opens in New window'; });
             if (names.filter(n => rateLabel(n) === p.context.hotel).length !== 1) return [];
             const nightly = (name:string) => { const m=/^((?:[1-9]\d{0,5}|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{2})?)\s*USD\s*\/\s*Night$/i.exec(name); return m ? Number(m[1]!.replace(/,/g,'')) : null; };
             const links = all('a').flatMap(el => {
