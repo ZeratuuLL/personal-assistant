@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +10,7 @@ import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {marriottState} from '../../hotel-state/src/marriott.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
-import {hotelConnectorSetup} from '../src/browser-connection.js';
+import {hotelBindingName, hotelConnectorSetup} from '../src/browser-connection.js';
 import {hiltonAccount} from '../src/providers/hilton/account.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {marriottAccount} from '../src/providers/marriott/account.js';
@@ -32,7 +32,7 @@ test('browser setup without an installed connector prints the install line and c
     const before = tree(f.root);
     const result = await hotelConnectorSetup('hilton', 'transport', {sessions: f.sessions});
     assert.equal(result.installed, false);
-    assert.match(result.text, /npm run hotel-connector -- install --root \S+ --profile transport/);
+    assert.match(result.text, /npm run hotel-connector -- install --root '.+' --profile transport/);
     assert.deepEqual(tree(f.root), before);
 });
 test('browser setup with a connection but no valid discovery prints the upgrade line and changes nothing', async t => {
@@ -40,7 +40,7 @@ test('browser setup with a connection but no valid discovery prints the upgrade 
     const settings = path.join(f.bridge, 'hotel.json'), original = fs.readFileSync(settings, 'utf8'), before = tree(f.root);
     const result = await hotelConnectorSetup('hilton', 'transport', {sessions: f.sessions});
     assert.equal(result.installed, false);
-    assert.match(result.text, /npm run hotel-connector -- upgrade --root \S+ --profile transport/);
+    assert.match(result.text, /npm run hotel-connector -- upgrade --root '.+' --profile transport/);
     assert.equal(fs.readFileSync(settings, 'utf8'), original);
     assert.deepEqual(tree(f.root), before);
 });
@@ -59,11 +59,15 @@ test('the CLI retires browser activate and auth reauthorize, and browser setup n
     try {
         const run = (...args: string[]) => spawnSync(process.execPath, ['--import', 'tsx', path.resolve('packages/hotel-harness/src/cli.ts'), ...args], {encoding: 'utf8', env: {...process.env, HOME: home}, timeout: 60000});
         const activate = run('browser', 'activate', '--source', 'hilton', '--profile', 'transport');
-        assert.equal(activate.status, 0, activate.stderr); assert.match(activate.stdout, /retired/); assert.match(activate.stdout, /hotel-connector -- upgrade --root/);
+        assert.equal(activate.status, 0, activate.stderr); assert.match(activate.stdout, /retired/); assert.match(activate.stdout, /hotel-connector -- upgrade --root '/);
         const reauthorize = run('auth', 'reauthorize', '--source', 'hilton', '--profile', 'transport');
         assert.equal(reauthorize.status, 1); assert.match(reauthorize.stderr, /INVALID_INPUT/);
         const setup = run('browser', 'setup', '--source', 'hilton', '--profile', 'transport');
-        assert.equal(setup.status, 0, setup.stderr); assert.match(setup.stdout, /installation required: npm run hotel-connector -- install --root/);
+        assert.equal(setup.status, 0, setup.stderr); assert.match(setup.stdout, /installation required\. Run:\n  npm run hotel-connector -- install --root '/);
+        // The default root contains spaces: the printed command must survive a shell and keep it as one argument.
+        const line = setup.stdout.split('\n').find(entry => entry.includes('hotel-connector -- install'))!.trim();
+        const argv = execFileSync('sh', ['-c', `printf '%s\\n' ${line.slice(line.indexOf('--root'))}`], {encoding: 'utf8'}).trim().split('\n');
+        assert.deepEqual(argv, ['--root', path.join(home, 'Library', 'Application Support', 'Personal Assistant', 'browser-profiles'), '--profile', 'transport']);
         const created = tree(home).filter(entry => /connection\.json|extension|hotel\.json|hotels-connector/.test(entry));
         assert.deepEqual(created, [], 'nothing that an installation would create exists');
         assert.match(run('--help').stdout, /browser setup\|open/); assert.doesNotMatch(run('--help').stdout, /reauthorize/);
@@ -179,6 +183,34 @@ test('the binding-keyed cache serves an unsuppressed repeat without a browser; r
     assert.equal(again.accountProvenance.method, 'account-bound-historical-capture');
     const refreshed = await searchHilton(query, {connector, refresh: true});
     assert.equal(refreshed.cached, false); assert.equal(admissions, 2);
+});
+test('a changed request or a changed binding never reuses another context\'s cache entry', async t => {
+    const f = await localFixture(t, 'hilton', {bound: false});
+    const bind = (salt: string) => hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: createHash('sha256').update(salt + '\0' + member).digest('hex')});
+    bind('b'.repeat(64));
+    const pages = new FixtureOperation({});
+    t.after(() => pages.close());
+    let admissions = 0;
+    const connect = async (options: {hello: {clientId: string}}) => {
+        const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
+        return {async open(params: {durationMs?: number}) { admissions++; reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
+            call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
+            async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
+            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
+    };
+    const connector = {assertWorker: noGate, sessions: f.sessions, connect};
+    await searchHilton(query, {connector}); assert.equal(admissions, 1);
+    assert.equal((await searchHilton(query, {connector})).cached, true); assert.equal(admissions, 1);
+    for (const [label, change] of [['destination', {destination: 'Miami, FL, USA'}], ['dates', {checkOut: '2026-11-27'}], ['payments', {payments: ['cash', 'points']}]] as const) {
+        const seen: number = admissions;
+        assert.equal((await searchHilton({...query, ...change} as HotelQuery, {connector})).cached, false, label); assert.equal(admissions, seen + 1, label);
+    }
+    const distant: number = admissions;
+    assert.equal((await searchHilton(query, {connector, maxDistanceKm: 20})).cached, false, 'distance'); assert.equal(admissions, distant + 1);
+    // The binding is part of the key: a new salt for the same account is another context.
+    fs.rmSync(path.join(f.bridge, hotelBindingName)); bind('c'.repeat(64));
+    const rebound: number = admissions;
+    assert.equal((await searchHilton(query, {connector})).cached, false, 'binding'); assert.equal(admissions, rebound + 1);
 });
 test('a suppressed profile never takes the cache path', async t => {
     const f = await localFixture(t, 'hilton');

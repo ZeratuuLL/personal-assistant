@@ -135,3 +135,20 @@ test('marriott: a search runs end to end through the CLI and the composed worker
     const found = JSON.parse(result.stdout);
     assert.equal(found.accountContext, 'identity-verified'); assert.equal(found.hotels[0].name, jw.name);
 });
+
+test('compare runs end to end through the CLI and the composed worker for two providers', async () => {
+    const result = await cli(['compare', '--source', 'hilton', '--source', 'marriott', '--profile', 'transport', '--profile', 'personal', '--destination', 'Miami, FL, USA', '--check-in', '2026-11-23', '--check-out', '2026-11-26', '--adults', '2', '--payments', 'cash', '--json']);
+    assert.equal(result.code, 0, result.stderr);
+    const found = JSON.parse(result.stdout);
+    assert.deepEqual(found.outcomes.map((outcome: {query: {source: string}; status: string}) => [outcome.query.source, outcome.status]), [['hilton', 'success'], ['marriott', 'success']]);
+});
+test('browser setup configures an IHG and a Marriott route to the installed connector through the CLI', async () => {
+    for (const [source, profile] of [['ihg', 'second'], ['marriott', 'second']] as const) {
+        const result = await cli(['browser', 'setup', '--source', source, '--profile', profile, '--transport-source', 'hilton', '--transport-profile', 'transport']);
+        assert.equal(result.code, 0, result.stderr);
+        assert.match(result.stdout, /existing|already installed/);
+        assert.ok(fs.readdirSync(path.join(profilesRoot, source, profile)).some(name => /route/.test(name)), source);
+    }
+    const hilton = await cli(['browser', 'setup', '--source', 'hilton', '--profile', 'transport']);
+    assert.equal(hilton.code, 0, hilton.stderr); assert.match(hilton.stdout, /Hotels connector 1\.0\.0 is installed/);
+});
