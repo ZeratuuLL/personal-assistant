@@ -172,3 +172,12 @@ test('the untouched built worker.js connects to a fixture CLI host; every execut
         assert.equal(packaged.document[provider], packaged.document.hilton); assert.equal(packaged.capture[provider], packaged.capture.hilton);
     }
 });
+
+test('the built release carries the 1.0 self-reload page keyed by the embedded build; no 0.3 orchestration', () => {
+    assert.equal(built.status, 0, built.stderr);
+    assert.ok(fs.existsSync(path.join(release, 'reload.html')) && fs.existsSync(path.join(release, 'reload.js')));
+    const page = fs.readFileSync(path.join(release, 'reload.js'), 'utf8');
+    assert.match(page, /searchParams\.get\('build'\)/);
+    assert.doesNotMatch(page, /manifest\.json|tabs\.getCurrent|version/, 'not the 0.3 version-keyed page');
+    assert.equal([...page.matchAll(/chrome\.runtime\.reload\(\)/g)].length, 1);
+});

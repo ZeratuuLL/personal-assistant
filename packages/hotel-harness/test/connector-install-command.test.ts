@@ -85,8 +85,11 @@ await runHotelPairingMode();`});
                 return handshake ? handshake(observed) : observed;
             },
         },
-        // Simulates the operator opening install.html in Chrome: the real page against the real ingress.
-        openInstallationPage: async (url, signal) => {
+        openInstallationPage: (url, signal) => simulatePage(url, signal),
+    };
+    // Simulates the operator opening install.html in Chrome: the real page against the real ingress.
+    async function simulatePage(url: string, signal: AbortSignal): Promise<void> {
+        {
             pages.push(url);
             const id = readDeviceConnection(root).extensionId, pageUrl = `chrome-extension://${id}/install.html`;
             if (url !== pageUrl) throw new Error('unexpected page URL');
@@ -102,9 +105,23 @@ await runHotelPairingMode();`});
                     return {ok: true, text: async () => fs.readFileSync(path.join(extension, name), 'utf8')};
                 }, openSocket: socketUrl => new WebSocket(socketUrl, {origin: `chrome-extension://${id}`}) as unknown as PageSocket,
                 topLevel: true, status: () => {}});
-        },
+        }
+    }
+    // Rule 11: the opener is injected; nothing here can open Chrome. Both URLs go through it, with no stdin Enter.
+    const opened: string[] = [], pageRuns: Promise<void>[] = [], pageControllers: AbortController[] = [];
+    let openerFails = false;
+    const useBrowserOpener = (options: {fail?: boolean} = {}) => {
+        openerFails = options.fail ?? false;
+        delete deps.openInstallationPage;
+        deps.delay = async () => {};
+        deps.openBrowserUrl = async url => {
+            if (openerFails) throw new Error('no browser');
+            opened.push(url);
+            if (url.endsWith('/install.html')) { const controller = new AbortController(); pageControllers.push(controller); pageRuns.push(simulatePage(url, controller.signal)); }
+        };
     };
     t.after(() => {
+        for (const controller of pageControllers) controller.abort();
         for (const pair of ports) pair.page.disconnect();
         if (fs.existsSync(extension)) { fs.chmodSync(extension, 0o700); for (const file of fs.readdirSync(extension)) fs.chmodSync(path.join(extension, file), 0o600); }
         fs.rmSync(home, {recursive: true, force: true});
@@ -112,7 +129,8 @@ await runHotelPairingMode();`});
     const base = (version: keyof typeof releases) => ['--root', profilesRoot, '--profile', profile, '--build', releases[version].build,
         '--worker', executable, '--worker-sha256', workerSha256, '--release-dir', releases[version].dir];
     return {home, profilesRoot, profile, root, extension, workerDirectory, executable, invocations, workerSha256, releases, storage, connector, deps,
-        out, err, history, confirmations, pages, base,
+        out, err, history, confirmations, pages, base, opened, pageRuns, useBrowserOpener,
+        operatorOpens: (url: string) => { const controller = new AbortController(); pageControllers.push(controller); pageRuns.push(simulatePage(url, controller.signal)); },
         get handshakeCalls() { return handshakeCalls; },
         set handshake(value: typeof handshake) { handshake = value; },
         /** The extension Chrome has loaded reports this build after load/reload. */
@@ -397,4 +415,48 @@ test('restore-backup of a 0.3 release leaves the extension writable 0700/0600 so
     assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 1);
     assert.deepEqual(f.err, ['hotel-connector: backup-invalid: The backup is not a saved extension directory of this installation.']);
     assert.equal(JSON.parse(fs.readFileSync(path.join(f.extension, 'manifest.json'), 'utf8')).version, '0.3.16');
+});
+
+test('with an injected opener, install, upgrade and restore open the reload and install pages and need no Enter after the first load', testOptions, async t => {
+    const f = await commandFixture(t);
+    f.useBrowserOpener();
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const id = readDeviceConnection(f.root).extensionId;
+    // The first load of an unpacked extension is the one manual step; the install page then opens through the opener.
+    assert.equal(f.confirmations.length, 1);
+    assert.deepEqual(f.opened, [`chrome-extension://${id}/install.html`]);
+    assert.ok(f.out.includes('Opened the installation page in Chrome.'));
+
+    const backup = path.join(f.home, 'backup-1.0.0');
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), 0, f.err.join('\n'));
+    assert.equal(f.confirmations.length, 1, 'no stdin input for the upgrade');
+    assert.deepEqual(f.opened.slice(1), [`chrome-extension://${id}/reload.html?build=${f.releases['1.0.1'].build}`, `chrome-extension://${id}/install.html`]);
+    assert.ok(f.out.some(line => /^Opened the reload page in Chrome\. If nothing happens/.test(line)));
+    assert.match(f.out.at(-1)!, /^Upgraded to release 1\.0\.1 /);
+
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 0, f.err.join('\n'));
+    assert.equal(f.confirmations.length, 1, 'no stdin input for the restore');
+    assert.equal(f.opened.at(-1), `chrome-extension://${id}/reload.html?build=${f.releases['1.0.0'].build}`);
+    assert.equal(f.out.at(-1), `Republished the restored discovery and verified the loaded build ${f.releases['1.0.0'].build}.`);
+    await Promise.all(f.pageRuns);
+});
+
+test('when the opener fails, the printed manual instructions are the fallback', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    const id = readDeviceConnection(f.root).extensionId;
+    const backup = path.join(f.home, 'backup-1.0.0');
+    f.useBrowserOpener({fail: true});
+    // The operator follows the printed instruction: opening the printed page by hand.
+    const printed = f.deps.io.out;
+    f.deps.io.out = line => { printed(line); const url = /^Open this page in that Chrome profile within 60 seconds: (.+)$/.exec(line)?.[1]; if (url) f.operatorOpens(url); };
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1'), '--save-backup', backup], '1.0.1'), 0, f.err.join('\n'));
+    assert.match(f.confirmations.at(-1)!, new RegExp(`^In chrome://extensions, click Reload on Personal Assistant — Hotels \\(${id}\\), then press Enter\\.$`));
+    assert.ok(f.out.includes(`Open this page in that Chrome profile within 60 seconds: chrome-extension://${id}/install.html`));
+    assert.deepEqual(f.opened, []);
+    f.deps.io.out = printed;
+    // Restore falls back the same way.
+    assert.equal(await f.run(['restore-backup', '--root', f.profilesRoot, '--profile', f.profile, '--from', backup], '1.0.0'), 0, f.err.join('\n'));
+    assert.match(f.confirmations.at(-1)!, /^In chrome:\/\/extensions, click Reload on Personal Assistant — Hotels \([a-p]{32}\), then press Enter\.$/);
+    await Promise.all(f.pageRuns);
 });

@@ -17,10 +17,10 @@ const packageDirectory=path.resolve(import.meta.dirname,'..');
 const loginHref='https://www.hilton.com/en/hilton-honors/login/';
 const loginPage='<!doctype html><title>Hilton fixture</title><main><h1>Hilton Honors</h1><form><label>Username<input autocomplete="username"></label></form></main>';
 
-test('Hotels package no longer ships the 0.3 self-reload page',()=>{
+test('Hotels package ships the 1.0 build-keyed self-reload page, not the 0.3 one',()=>{
  const inventory=JSON.parse(fs.readFileSync(new URL('../hotel-bundle.json',import.meta.url),'utf8'));
- assert.equal(inventory.assets['reload.html'],undefined);
- assert.equal(inventory.assets['reload.js'],undefined);
+ assert.equal(inventory.assets['reload.html'],'assets/hotel/reload.html');
+ assert.equal(inventory.assets['reload.js'],'assets/hotel/reload.js');
  const manifest=JSON.parse(fs.readFileSync(new URL('../manifest.hotel.json',import.meta.url),'utf8'));
  assert.equal(manifest.name,'Personal Assistant — Hotels');
  assert.equal(manifest.version,connectorRelease);
