@@ -114,7 +114,9 @@ export function chromeMock(options: ChromeMockOptions) {
                 options.beforeScript?.(script);
                 scripts.push({tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args});
                 const current = documents.get(script.target.tabId);
-                if (!current || script.target.documentIds && script.target.documentIds[0] !== current.id) return [];
+                if (!current) return [];
+                // Real Chrome rejects a document the tab has navigated away from.
+                if (script.target.documentIds && script.target.documentIds[0] !== current.id) throw new Error(`No document with id '${script.target.documentIds[0]}' in tab with id ${script.target.tabId}.`);
                 let implementation = current.implementations.get(text);
                 if (!implementation) { implementation = current.dom.window.eval('(' + text + ')') as (...args: any[]) => any; current.implementations.set(text, implementation); }
                 const args = current.dom.window.JSON.parse(JSON.stringify(script.args));

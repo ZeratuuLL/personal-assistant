@@ -546,6 +546,15 @@ export class HotelPrimitives implements PrimitiveExecutor {
     }
     /** Primitive cleanup only. The composed executor must ALSO await N2.end with
      * this same absolute deadline before releasing N1's site lease. */
+    /** True when the tab no longer shows `documentId` (it navigated on) or the tab is gone. */
+    private async replaced(tabId: number, documentId: string, deadline: number): Promise<boolean> {
+        try {
+            const current = await bounded(this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.probes.pin, args: ['']}), deadline);
+            return typeof current[0]?.documentId === 'string' && current[0].documentId !== documentId;
+        } catch {
+            try { await bounded(this.api.tabs.get(tabId), deadline); return false; } catch { return true; }
+        }
+    }
     async settle(owner: OperationOwner, deadline: number): Promise<boolean> {
         const key = ownerKey(owner), state = this.operations.get(key);
         if (!state) return true;
@@ -563,7 +572,10 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     }
                     this.observers.delete(id);
                 }
-                const released = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.document[binding.provider], args: [{operation: 'release', owner: key, document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline, params: {}, maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes}]}), deadline);
+                // Observed live: a document the tab has since navigated away from no longer exists;
+                // Chrome rejects the release. Only a document the tab verifiably no longer shows (or a
+                // closed tab) holds no pin; any other rejection stays unconfirmed.
+                const released = await bounded(this.api.scripting.executeScript({target: {tabId: binding.tabId, documentIds: [binding.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.document[binding.provider], args: [{operation: 'release', owner: key, document: binding.handle, href: binding.href, origin: origins[binding.provider], deadline, params: {}, maxNodes: bounds.domDefaultNodes, maxRows: bounds.documentRows, maxBytes: bounds.domExportBytes}]}), deadline).catch(async (error: unknown) => { if (await this.replaced(binding.tabId, binding.chromeDocument, deadline)) return []; throw error; });
                 if (released.length && !released[0]?.result?.ok) return false;
                 if (!state.unknown) this.documents.delete(binding.handle.id);
             }
