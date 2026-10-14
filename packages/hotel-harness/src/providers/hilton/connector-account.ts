@@ -129,8 +129,8 @@ export class HiltonAccountDriver implements AccountDriver {
         if (tab) await op.call('tab.close', {tab});
     }
     /** Observed live: the sign-in tab reports complete before Hilton's login app renders its
-     * form, and the fixed fill then finds no form. As in 0.3, wait for a settled combined
-     * form, read the same on two samples, before the credential is filled. */
+     * form, and the fixed fill then finds no form. As in 0.3, wait for a combined form with
+     * its Sign In control, read the same on two samples, before the credential is filled. */
     async credentialDocument(op: HiltonOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}> {
         const tab = await openTab();
         const end = Math.min(op.deadline, Date.now() + (this.options.loginFormMs ?? 20000));
@@ -138,9 +138,12 @@ export class HiltonAccountDriver implements AccountDriver {
         while (Date.now() < end) {
             const state = await tabReady(op, tab, 'complete');
             if (state.document && state.route === 'hilton.login') {
-                const probe = await op.call('document.probe', {document: state.document, facts: ['login.shape', 'login.settled']});
+                // login.settled reads React props from the isolated world, where real Chrome
+                // never exposes them (observed live: always false). The fixed submission's own
+                // MAIN-world readiness check gates the click; here a stable combined form suffices.
+                const probe = await op.call('document.probe', {document: state.document, facts: ['login.shape', 'login.submit']});
                 const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
-                const shape = fact('login.settled') === 'true' ? fact('login.shape') : 'pending';
+                const shape = fact('login.submit') === 'sign-in' ? fact('login.shape') : 'pending';
                 if (shape === 'combined' && previous === state.document.id) return state.document as Handle & {kind: 'document'};
                 previous = shape === 'combined' ? state.document.id : undefined;
             } else previous = undefined;
