@@ -7,7 +7,7 @@ import {HotelError} from '../../errors.js';
 import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 
 type Observation = Results<'fetch.read'>;
-type Read = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed'};
+type Read = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed' | 'server-error'};
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
 
 /** Port of 0.3 `marriottAccountPage`/`performMarriottAccountProof` over fixed
@@ -30,10 +30,10 @@ export class MarriottAccountDriver implements AccountDriver {
         }
         if ((await browser.call('tab.state', {tab: this.account})).route !== 'marriott.home') return {status: 'context-changed'};
         const first = await this.proof(browser, document, salt);
-        if (first.kind !== 'ok') return {status: first.kind};
+        if (first.kind !== 'ok') return {status: first.kind === 'server-error' ? 'unavailable' : first.kind};
         await browser.pause(this.timing.accountGapMs);
         const second = await this.proof(browser, document, salt);
-        if (second.kind !== 'ok') return {status: second.kind};
+        if (second.kind !== 'ok') return {status: second.kind === 'server-error' ? 'unavailable' : second.kind};
         if (this.digest(second.observation) !== this.digest(first.observation)) return {status: 'context-changed'};
         try { await browser.call('document.probe', {document, facts: ['document.same']}); }
         catch (error) { if (error instanceof ConnectorError && ['document-changed', 'unauthorized-origin', 'stale-handle'].includes(error.code)) return {status: 'context-changed'}; throw error; }
@@ -60,6 +60,15 @@ export class MarriottAccountDriver implements AccountDriver {
         let digest: string | null = null, last: Observation | undefined;
         for (const endpoint of ['marriott.session', 'marriott.identity', 'marriott.session'] as const) {
             const read = await this.read(browser, document, endpoint, salt);
+            if (read.kind === 'server-error') {
+                // Observed live: a lapsed Marriott session answers the session endpoint with
+                // HTTP 5xx instead of 401. Only when userDetails also fails to confirm the
+                // account is that signed out; recovery still needs a later full proof.
+                if (endpoint !== 'marriott.session' || digest !== null) return {kind: 'unavailable'};
+                const identity = await this.read(browser, document, 'marriott.identity', salt);
+                if (identity.kind === 'signed-out' || identity.kind === 'ok' && fact(identity.observation, 'identity.status') !== 'success') return {kind: 'signed-out'};
+                return {kind: 'unavailable'};
+            }
             if (read.kind !== 'ok') return read;
             const observation = read.observation;
             if (endpoint === 'marriott.identity') {
@@ -87,6 +96,7 @@ export class MarriottAccountDriver implements AccountDriver {
         const status = fact(observation, 'http.status');
         if (status === 401) return {kind: 'signed-out'};
         if (status === 403 || status === 429) throw new HotelError('ACCESS_DENIED');
+        if (typeof status === 'number' && status >= 500 && status < 600) return {kind: 'server-error'};
         if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
         return {kind: 'ok', observation};
     }
