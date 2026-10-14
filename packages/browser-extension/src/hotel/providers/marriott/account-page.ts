@@ -414,7 +414,7 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             const forms = visibleForms();
             if (forms.length !== 1)
                 return null;
-            const form = forms[0]!, texts = [...form.querySelectorAll<HTMLInputElement>('input[type="text"]')].filter(visible), passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible), buttons = [...form.querySelectorAll<HTMLElement>('button[type="submit"],input[type="submit"]')].filter(element => visible(element) && /^sign in$/i.test((element instanceof HTMLInputElement ? element.value : element.textContent ?? '').replace(/\s+/g, ' ').trim()));
+            const form = forms[0]!, texts = [...form.querySelectorAll<HTMLInputElement>('input[type="text"]')].filter(visible), passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible), buttons = [...form.querySelectorAll<HTMLElement>('button[type="submit"],input[type="submit"]')].filter(element => visible(element) && /^sign in$/i.test((element instanceof HTMLInputElement ? element.value : (element.innerText || element.getAttribute('aria-label') || element.textContent) ?? '').replace(/\s+/g, ' ').trim()));
             return texts.length === 1 && passwords.length === 1 && buttons.length === 1 ? { form, username: texts[0]!, password: passwords[0]!, button: buttons[0]! } : null;
         };
         // The effective submission (button formaction over form action; empty means
@@ -438,6 +438,9 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             }
         };
         const editable = (input: HTMLInputElement) => !input.disabled && !input.readOnly && !input.matches(':disabled');
+        // Observed live: a remembered Marriott account shows its member number prefilled in a
+        // locked field; only the password is entered. The final account proof still decides.
+        const remembered = (input: HTMLInputElement) => !editable(input) && input.value.length > 0;
         // Structural safety only, never submit readiness: same document and route, no
         // notice, the freshly resolved unique controls are the captured nodes, both
         // fields editable (including fieldset inheritance), and the effective action and
@@ -445,6 +448,8 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
         type Captured = Controls & {
             action: string;
             target: string;
+            locked: boolean;
+            lockedValue: string;
         };
         const structural = (captured: Captured) => {
             if (!trusted() || pageState())
@@ -453,13 +458,14 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             if (!current || current.form !== captured.form || current.username !== captured.username || current.password !== captured.password || current.button !== captured.button)
                 return false;
             const { form, username, password, button } = captured, now = effective(captured);
-            return username.form === form && password.form === form && (button as HTMLButtonElement).form === form && editable(username) && editable(password) && !!now && now.action === captured.action && now.target === captured.target;
+            return username.form === form && password.form === form && (button as HTMLButtonElement).form === form && (captured.locked ? remembered(username) && username.value === captured.lockedValue : editable(username)) && editable(password) && !!now && now.action === captured.action && now.target === captured.target;
         };
         const enabled = (button: HTMLElement) => !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true';
         const resolved = resolve(), initial = resolved && effective(resolved);
         if (!resolved || !initial)
             return 'unknown-page';
-        const captured: Captured = { ...resolved, ...initial };
+        const locked = remembered(resolved.username);
+        const captured: Captured = { ...resolved, ...initial, locked, lockedValue: locked ? resolved.username.value : '' };
         if (!structural(captured))
             return 'unknown-page';
         if (action === 'inspect')
@@ -471,16 +477,18 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
         if (typeof expiry !== 'number' || !Number.isSafeInteger(expiry) || expiry <= Date.now() || expiry - Date.now() > 4000)
             return 'unknown-page';
         const live = () => Date.now() < expiry;
-        const { username, password, button } = captured, filled = () => username.value === credential.username && password.value === credential.password;
+        const { username, password, button } = captured, filled = () => (locked || username.value === credential.username) && password.value === credential.password;
         // Mark before writing so a write that throws part-way is still cleaned up.
         if (!live())
             return 'unknown-page';
-        touched.push(username);
-        set(username, credential.username);
-        if (!live())
-            return 'submit-unavailable';
-        if (!structural(captured) || username.value !== credential.username)
-            return pageState() ?? 'unknown-page';
+        if (!locked) {
+            touched.push(username);
+            set(username, credential.username);
+            if (!live())
+                return 'submit-unavailable';
+            if (!structural(captured) || username.value !== credential.username)
+                return pageState() ?? 'unknown-page';
+        }
         if (!live())
             return 'submit-unavailable';
         touched.push(password);
