@@ -111,6 +111,8 @@ export function chromeMock(options: ChromeMockOptions) {
         scripting: {
             executeScript: async (script: {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; world: string; func: (...args: any[]) => any; args: unknown[]}) => {
                 const text = Function.prototype.toString.call(script.func);
+                // Real Chrome refuses arguments it cannot serialize, such as undefined.
+                if ((script.args ?? []).some(arg => arg === undefined)) throw new Error('Error in invocation of scripting.executeScript: Value is unserializable.');
                 options.beforeScript?.(script);
                 scripts.push({tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args});
                 const current = documents.get(script.target.tabId);

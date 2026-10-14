@@ -6,7 +6,7 @@ import { type HiltonSubmitCheckReason } from '../../recovery-protocol.js';
 export type HiltonRecoveryPageState = 'ready' | 'not-ready' | 'filled' | 'submitted' | 'native-invalid' | 'submit-not-reached' | 'submit-unhandled' | 'submit-dispatched' | 'submit-dispatched-error' | 'challenge' | 'access-denied' | 'unknown-page';
 // Serialized only into the top-level pinned ISOLATED document. The credential is
 // used by this one invocation and is never put in a page-global object or result.
-export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', credential?: {
+export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', credential?: null | {
     username: string;
     password: string;
 }, expiry = 0): HiltonRecoveryPageState {

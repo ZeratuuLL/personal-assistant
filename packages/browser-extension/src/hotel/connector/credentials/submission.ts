@@ -59,7 +59,7 @@ export class HotelFixedSubmission implements FixedSubmission {
                         if (context.deadline - Date.now() < 17000) return 'not-submitted';
                         at('inspect');
                         let inspected: string;
-                        try { inspected = await inject('ISOLATED', hiltonCredentialPage, ['inspect', undefined, context.deadline]); }
+                        try { inspected = await inject('ISOLATED', hiltonCredentialPage, ['inspect', null, context.deadline]); }
                         catch (error) { at(why); throw error; }
                         if (inspected !== 'ready') { at(inspected === 'challenge' ? 'inspect-challenge' : inspected === 'access-denied' ? 'inspect-access-denied' : 'inspect-unknown-page'); return 'not-submitted'; }
                         at('observer');
@@ -108,7 +108,7 @@ export class HotelFixedSubmission implements FixedSubmission {
                         // exact document target. It may clear after expiry, never
                         // fill or click. Await Chrome settlement before releasing.
                         try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: hiltonRecoveryObserver, args: ['stop', observationKey]}); } catch {}
-                        if (hiltonFilled && !dispatched) try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: hiltonCredentialPage, args: ['clear', undefined, context.deadline]}); } catch {}
+                        if (hiltonFilled && !dispatched) try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: hiltonCredentialPage, args: ['clear', null, context.deadline]}); } catch {}
                     }
                 }
             });
