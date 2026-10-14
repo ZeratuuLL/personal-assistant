@@ -8,7 +8,7 @@ import {publicEvidenceValue, pathSchema, providerSchema, publicPathAllowed, stru
 import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
 import {validateReadDocument, graphResponsePathAllowed} from './graphql-policy.js';
 /** Value-free last step a fixed credential submission reached (diagnostics only). */
-export const submissionStages = ['budget', 'inspect', 'observer', 'fill', 'readiness', 'submit', 'observe', 'done', 'error'] as const;
+export const submissionStages = ['budget', 'inspect', 'inspect-unknown-page', 'inspect-challenge', 'inspect-access-denied', 'inspect-changed', 'observer', 'fill', 'readiness', 'submit', 'observe', 'done', 'error'] as const;
 export type SubmissionStage = typeof submissionStages[number];
 export const connectorProtocol = {major: 1, minor: 0} as const;
 export const bounds = {

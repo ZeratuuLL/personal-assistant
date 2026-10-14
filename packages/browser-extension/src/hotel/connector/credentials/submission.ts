@@ -46,7 +46,10 @@ export class HotelFixedSubmission implements FixedSubmission {
                         // observation allowances before filling either field.
                         if (context.deadline - Date.now() < 17000) return 'not-submitted';
                         at('inspect');
-                        if (await inject('ISOLATED', hiltonCredentialPage, ['inspect', undefined, context.deadline]) !== 'ready') return 'not-submitted';
+                        let inspected: string;
+                        try { inspected = await inject('ISOLATED', hiltonCredentialPage, ['inspect', undefined, context.deadline]); }
+                        catch (error) { at('inspect-changed'); throw error; }
+                        if (inspected !== 'ready') { at(inspected === 'challenge' ? 'inspect-challenge' : inspected === 'access-denied' ? 'inspect-access-denied' : 'inspect-unknown-page'); return 'not-submitted'; }
                         at('observer');
                         if (await inject('MAIN', hiltonRecoveryObserver, ['install', observationKey]) !== 'installed') return 'not-submitted';
                         hiltonObserver = true;
