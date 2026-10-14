@@ -15,6 +15,10 @@ import {ConnectorError, randomHex} from '../transport/wire.js';
 /** Fixed code only, exact document IDs, same per-tab queue as public primitives.
  * Pending Chrome injections remain awaited so cancellation cannot release the
  * lease before an already dispatched page action reaches its absolute expiry. */
+const samePage = (current: string | undefined, pinned: string): boolean => {
+    try { const a = new URL(current ?? ''), b = new URL(pinned); return a.origin === b.origin && a.pathname === b.pathname; } catch { return false; }
+};
+
 export class HotelFixedSubmission implements FixedSubmission {
     lastStage: SubmissionStage | undefined;
     constructor(private readonly api: HotelBrowserApi, private readonly documents: Pick<HotelPrimitives, 'credentialDocument'>) {}
@@ -33,7 +37,10 @@ export class HotelFixedSubmission implements FixedSubmission {
                 const inject = async <T>(world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[]): Promise<T> => {
                     checkDeadline(context.deadline, context.signal);
                     const tab = await bounded(this.api.tabs.get(pin.tabId), context.deadline, context.signal);
-                    if (tab.pendingUrl || tab.url !== pin.href) throw new ConnectorError('document-changed');
+                    // Observed live: Hilton's sign-in page rewrites its own query after load. The
+                    // injection targets the exact pinned document; here the tab must still show the
+                    // same origin and path with no navigation pending.
+                    if (tab.pendingUrl || !samePage(tab.url, pin.href)) throw new ConnectorError('document-changed');
                     checkDeadline(context.deadline, context.signal);
                     const rows = await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world, func, args});
                     if (rows.length !== 1 || rows[0]?.documentId !== pin.chromeDocument || rows[0].result === undefined) throw new ConnectorError('document-changed');
