@@ -36,15 +36,17 @@ export class HotelFixedSubmission implements FixedSubmission {
                 const observationKey = randomHex();
                 let why: SubmissionStage = 'inspect-changed';
                 const inject = async <T>(world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[]): Promise<T> => {
-                    checkDeadline(context.deadline, context.signal);
-                    const tab = await bounded(this.api.tabs.get(pin.tabId), context.deadline, context.signal);
+                    why = 'inspect-deadline'; checkDeadline(context.deadline, context.signal);
+                    why = 'inspect-tab'; const tab = await bounded(this.api.tabs.get(pin.tabId), context.deadline, context.signal);
                     // Observed live: Hilton's sign-in page rewrites its own query after load. The
                     // injection targets the exact pinned document; here the tab must still show the
                     // same origin and path with no navigation pending.
                     if (tab.pendingUrl) { why = 'inspect-pending'; throw new ConnectorError('document-changed'); }
                     if (!samePage(tab.url, pin.href)) { why = 'inspect-path'; throw new ConnectorError('document-changed'); }
                     checkDeadline(context.deadline, context.signal);
-                    const rows = await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world, func, args});
+                    why = 'inspect-script';
+                    const rows = await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world, func, args})
+                        .catch((error: unknown) => { if (/no document with id/i.test(String((error as {message?: unknown})?.message ?? error))) why = 'inspect-no-document'; throw error; });
                     if (rows.length !== 1 || rows[0]?.documentId !== pin.chromeDocument) { why = 'inspect-rows'; throw new ConnectorError('document-changed'); }
                     if (rows[0].result === undefined) { why = 'inspect-result'; throw new ConnectorError('document-changed'); }
                     checkDeadline(context.deadline, context.signal);
