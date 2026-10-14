@@ -96,6 +96,8 @@ export interface HiltonAccountOptions {
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Poll window for a pending page (0.3: 20 s). */
     windowMs?: number;
+    /** How long the sign-in tab may take to render a settled login form (default 20 s). */
+    loginFormMs?: number;
 }
 
 /** AccountDriver over the registered Hilton reads. It keeps one owned tab and
@@ -125,6 +127,26 @@ export class HiltonAccountDriver implements AccountDriver {
         // The human sign-in is over once its proof is settled; later proofs are ordinary.
         this.human = false; this.proven = false; this.humanNativeChecks = 0; this.nativeDocuments.clear();
         if (tab) await op.call('tab.close', {tab});
+    }
+    /** Observed live: the sign-in tab reports complete before Hilton's login app renders its
+     * form, and the fixed fill then finds no form. As in 0.3, wait for a settled combined
+     * form, read the same on two samples, before the credential is filled. */
+    async credentialDocument(op: HiltonOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}> {
+        const tab = await openTab();
+        const end = Math.min(op.deadline, Date.now() + (this.options.loginFormMs ?? 20000));
+        let previous: string | undefined;
+        while (Date.now() < end) {
+            const state = await tabReady(op, tab, 'complete');
+            if (state.document && state.route === 'hilton.login') {
+                const probe = await op.call('document.probe', {document: state.document, facts: ['login.shape', 'login.settled']});
+                const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
+                const shape = fact('login.settled') === 'true' ? fact('login.shape') : 'pending';
+                if (shape === 'combined' && previous === state.document.id) return state.document as Handle & {kind: 'document'};
+                previous = shape === 'combined' ? state.document.id : undefined;
+            } else previous = undefined;
+            await this.pause(op, 750);
+        }
+        throw new HotelError('SITE_CHANGED', 'hilton-account-login-form-unavailable');
     }
     async prove(op: HiltonOperation, salt: string): Promise<AccountObservation> {
         const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));

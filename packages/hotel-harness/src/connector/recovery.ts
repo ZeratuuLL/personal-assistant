@@ -34,6 +34,9 @@ export interface AccountDriver {
      * policy's next proof: the driver lets the site finish that sign-in in place instead of
      * navigating away from it. */
     submitted?(): void;
+    /** Optional: the owned document a saved credential is filled into, once the site's login
+     * form is ready. Without it the human sign-in tab's interactive document is used. */
+    credentialDocument?(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}>;
 }
 export interface CredentialRecovery {
     /** N5 authorizes the ticket for this same exclusive browser operation and

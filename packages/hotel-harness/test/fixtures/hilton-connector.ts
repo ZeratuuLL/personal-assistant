@@ -66,6 +66,9 @@ type Fixture = ReturnType<typeof primitiveFixture>;
 export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scenario, log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]}) {
     const route = routeOf(href), win = f.win as any;
     if (s.heading) f.dom.window.document.body.innerHTML = `<h1>${s.heading}</h1>`;
+    // Real Hilton sign-in pages render a combined Next.js login form; the saved-credential fill waits for it.
+    if (route === 'hilton.login' && !s.heading) f.dom.window.document.body.innerHTML += '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
+    if (route === 'hilton.login' && !s.heading) win.eval("document.querySelector('form').__reactProps$fixture={onSubmit(){}}");
     if (route !== 'hilton.rooms') {
         const member_ = s.signedIn === false ? undefined : member;
         if (route === 'hilton.home' && !s.native) {
