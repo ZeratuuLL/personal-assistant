@@ -40,7 +40,7 @@ export async function submitHotelCredential(options: {directory: string; store: 
         const current = await loadPinned(options.store, 'signed-worker');
         if (canonical(current.pin) !== canonical(pin)) throw new ConnectorError('pin-mismatch');
         const receipt = await signReceipt(local, {version: 1, receiptId: ack.receiptId, owner: ticket.owner, provider: ticket.provider, actionId: ticket.actionId,
-            ticketId: ticket.ticket.id, workerKeyId: local.identity.keyId, connectorKeyId: pin.peer.keyId, completedAt: ack.completedAt, mechanical: ack.mechanical, workerStatus: 'failed'});
+            ticketId: ticket.ticket.id, workerKeyId: local.identity.keyId, connectorKeyId: pin.peer.keyId, completedAt: ack.completedAt, mechanical: ack.mechanical, ...(ack.stage ? {stage: ack.stage} : {}), workerStatus: 'failed'});
         writeSubmissionReceipt(options.directory, ticket, receipt); step('receipt');
     } catch { /* A fixed failed status and absent receipt preserve uncertainty. */ }
     finally { secret.username = ''; secret.password = ''; await host?.close().catch(() => {}); }

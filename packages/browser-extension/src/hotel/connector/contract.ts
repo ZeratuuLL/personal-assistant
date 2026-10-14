@@ -7,6 +7,9 @@ import {authorities, configurationContinuations, credentialRecipes, echoControls
 import {publicEvidenceValue, pathSchema, providerSchema, publicPathAllowed, structuralPathAllowed, publicSelector, type EndpointClass, type Projection} from './policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from './graphql-registry.js';
 import {validateReadDocument, graphResponsePathAllowed} from './graphql-policy.js';
+/** Value-free last step a fixed credential submission reached (diagnostics only). */
+export const submissionStages = ['budget', 'inspect', 'observer', 'fill', 'readiness', 'submit', 'observe', 'done', 'error'] as const;
+export type SubmissionStage = typeof submissionStages[number];
 export const connectorProtocol = {major: 1, minor: 0} as const;
 export const bounds = {
     commandBytes: 64 * 1024, outboundBytes: 4 * 1024 * 1024, operationBufferedBytes: 8 * 1024 * 1024,
@@ -127,7 +130,7 @@ export const outputSchemas = {
     'public.click': actionResult, 'public.fill': actionResult,
     'consent.request': s.object({consent: handle('consent'), nonce: s.id, decision: s.enumeration(['confirmed', 'declined'])}),
     'human.wait': s.object({ended: s.enumeration(['completed', 'closed'])}),
-    'credentials.submit': s.object({actionId: s.id, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), receiptId: s.id}),
+    'credentials.submit': s.object({actionId: s.id, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), receiptId: s.id, stage: s.optional(s.enumeration(submissionStages))}),
 } as const satisfies {[K in Method]: s.Schema<unknown>};
 export type Results<M extends Method> = s.Infer<typeof outputSchemas[M]>;
 export type Params<M extends Method> = s.Infer<typeof inputSchemas[M]>;

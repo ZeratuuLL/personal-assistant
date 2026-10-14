@@ -1,4 +1,4 @@
-import {methods, type Command, type Params, type Results, type OperationOwner} from '../contract.js';
+import {methods, type Command, type Params, type Results, type OperationOwner, type SubmissionStage} from '../contract.js';
 import type {CredentialTicket} from '../pairing.js';
 import {credentialRecipes} from '../security-registry.js';
 import type {ConnectorSessions, Peer, PrimitiveExecutor, ExecutionContext} from '../transport/session.js';
@@ -8,6 +8,8 @@ import {ackSchema, canonical, ephemeral, envelopeSchema, helloSchema, liveTicket
 
 interface Pending {offer: CredentialKeyOffer; key: CryptoKey; peerId: string}
 export interface FixedSubmission {
+    /** Value-free last step of the latest submit (diagnostics only). */
+    readonly lastStage?: SubmissionStage;
     submit(document: Params<'credentials.submit'>['document'], secret: Secret, context: ExecutionContext): Promise<'submitted' | 'not-submitted' | 'unknown'>;
 }
 /** Compose alongside N2/N3 in N10. This module accepts only pinned worker frames
@@ -60,7 +62,7 @@ export class HotelCredentialChannel implements PrimitiveExecutor {
             // N1 may time out independently; a missing/late response grants no
             // receipt and N4's durable suppression still fences the operation.
             liveTicket(ticket);
-            const body = {type: 'credential-ack' as const, ticket, receiptId, completedAt: Date.now(), mechanical: (reply.result as Results<'credentials.submit'>).mechanical};
+            const body = {type: 'credential-ack' as const, ticket, receiptId, completedAt: Date.now(), mechanical: (reply.result as Results<'credentials.submit'>).mechanical, ...((reply.result as Results<'credentials.submit'>).stage ? {stage: (reply.result as Results<'credentials.submit'>).stage} : {})};
             const ack = {...body, signature: await sign(local, 'ack', body)};
             if (!ackSchema.check(ack)) throw new ConnectorError('internal-error');
             return ack;
@@ -73,7 +75,8 @@ export class HotelCredentialChannel implements PrimitiveExecutor {
             saved.ticket.actionId !== p.actionId || saved.ticket.expiresAt !== p.expiresAt || p.recipe !== credentialRecipes[context.provider].id) throw new ConnectorError('ownership-mismatch');
         this.secrets.delete(p.ticket.id);
         const mechanical = await this.fixed.submit(p.document, saved.secret, {...context, deadline: Math.min(context.deadline, p.expiresAt)});
-        return {actionId: p.actionId, mechanical, receiptId: saved.receiptId};
+        const stage = this.fixed.lastStage;
+        return {actionId: p.actionId, mechanical, receiptId: saved.receiptId, ...(stage ? {stage} : {})};
     }
     async settle(owner: OperationOwner): Promise<boolean> {
         const operation = canonical(owner);

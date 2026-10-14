@@ -1,6 +1,6 @@
 import {isDeepStrictEqual} from 'node:util';
 import type {CredentialTicket, SubmissionReceipt} from '../../../browser-extension/src/hotel/connector/pairing.js';
-import {ownerSchema} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {ownerSchema, submissionStages} from '../../../browser-extension/src/hotel/connector/contract.js';
 import * as s from '../../../browser-extension/src/hotel/connector/schema.js';
 import {ConnectorError} from './client.js';
 import {immutableAccountSnapshot} from '../verified-account-work.js';
@@ -18,7 +18,7 @@ export interface ReceiptAccess {
 const receiptSchema = s.object({version: s.literal(1), receiptId: s.id, owner: ownerSchema,
     provider: s.enumeration(['hilton', 'ihg', 'marriott']), actionId: s.id, ticketId: s.id,
     workerKeyId: s.text(256, 1), connectorKeyId: s.text(256, 1), completedAt: s.timestamp,
-    mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), workerStatus: s.literal('failed'), signature: s.text(4096, 1)});
+    mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), stage: s.optional(s.enumeration(submissionStages)), workerStatus: s.literal('failed'), signature: s.text(4096, 1)});
 
 /** Consumption reports mechanics only. No outcome, including not-submitted,
  * clears suppression, authenticates an account or authorizes resubmission. */

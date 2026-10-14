@@ -1,4 +1,4 @@
-import type {Handle} from '../contract.js';
+import type {Handle, SubmissionStage} from '../contract.js';
 import type {ExecutionContext} from '../transport/session.js';
 import type {HotelPrimitives} from '../primitives/executor.js';
 import {bounded, checkDeadline, pause} from '../primitives/common.js';
@@ -16,8 +16,11 @@ import {ConnectorError, randomHex} from '../transport/wire.js';
  * Pending Chrome injections remain awaited so cancellation cannot release the
  * lease before an already dispatched page action reaches its absolute expiry. */
 export class HotelFixedSubmission implements FixedSubmission {
+    lastStage: SubmissionStage | undefined;
     constructor(private readonly api: HotelBrowserApi, private readonly documents: Pick<HotelPrimitives, 'credentialDocument'>) {}
     async submit(document: Handle & {kind: 'document'}, secret: Secret, context: ExecutionContext): Promise<'submitted' | 'not-submitted' | 'unknown'> {
+        this.lastStage = 'budget';
+        const at = (stage: SubmissionStage) => { this.lastStage = stage; };
         try {
             return await this.documents.credentialDocument(document, context, async pin => {
                 const recipe = credentialRecipes[context.provider];
@@ -42,14 +45,17 @@ export class HotelFixedSubmission implements FixedSubmission {
                         // Keep the existing independent readiness/submission/
                         // observation allowances before filling either field.
                         if (context.deadline - Date.now() < 17000) return 'not-submitted';
+                        at('inspect');
                         if (await inject('ISOLATED', hiltonCredentialPage, ['inspect', undefined, context.deadline]) !== 'ready') return 'not-submitted';
+                        at('observer');
                         if (await inject('MAIN', hiltonRecoveryObserver, ['install', observationKey]) !== 'installed') return 'not-submitted';
                         hiltonObserver = true;
                         if (context.deadline - Date.now() < 17000) return 'not-submitted';
-                        hiltonFilled = true;
+                        hiltonFilled = true; at('fill');
                         if (await inject('ISOLATED', hiltonCredentialPage, ['fill', {...secret}, context.deadline]) !== 'filled') return 'not-submitted';
                         // Preserve bounded read-only readiness waiting for React's
                         // existing combined form. Never add an identifier-only flow.
+                        at('readiness');
                         const readyEnd = Math.min(context.deadline, Date.now() + 2000);
                         for (;;) {
                             if (Date.now() >= readyEnd) return 'not-submitted';
@@ -59,14 +65,16 @@ export class HotelFixedSubmission implements FixedSubmission {
                             if (readiness !== 'handler-pending') return 'not-submitted';
                             await pause(200, readyEnd, context.signal);
                         }
-                        dispatched = true;
+                        dispatched = true; at('submit');
                         const state = await inject('MAIN', hiltonCredentialSubmit, ['submit', context.deadline]);
+                        at('observe');
                         // Preserve the existing fixed login observation; its
                         // account interpretation is deliberately not exported.
                         const observationEnd = Math.min(context.deadline, Date.now() + 12000);
                         while (await inject('MAIN', hiltonRecoveryObserver, ['read', observationKey]) === 'pending' && Date.now() + 200 < observationEnd) {
                             await pause(200, observationEnd, context.signal);
                         }
+                        at('done');
                         return state === 'submit-dispatched' ? 'submitted' : state === 'native-invalid' || state === 'submit-not-reached' ? 'not-submitted' : 'unknown';
                     }
                     // Marriott's same-button enable wait remains 1500ms within
@@ -78,7 +86,7 @@ export class HotelFixedSubmission implements FixedSubmission {
                         ? await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'fill-submit', {...secret}, expiry])
                         : await inject('MAIN', ihgCredentialPage, [pin.href, 'fill-submit', {...secret}, expiry]);
                     return state === 'submitted' ? 'submitted' : state === 'submission-unknown' || state === 'unknown-page' ? 'unknown' : 'not-submitted';
-                } catch { return dispatched ? 'unknown' : 'not-submitted'; }
+                } catch { this.lastStage = this.lastStage === 'budget' ? 'error' : this.lastStage; return dispatched ? 'unknown' : 'not-submitted'; }
                 finally {
                     if (context.provider === 'hilton' && hiltonObserver) {
                         // Cleanup contains no credential payload, and shares the
