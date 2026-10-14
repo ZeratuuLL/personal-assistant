@@ -62,11 +62,11 @@ export class MarriottAccountDriver implements AccountDriver {
             const read = await this.read(browser, document, endpoint, salt);
             if (read.kind === 'server-error') {
                 // Observed live: a lapsed Marriott session answers the session endpoint with
-                // HTTP 5xx instead of 401. Only when userDetails also fails to confirm the
-                // account is that signed out; recovery still needs a later full proof.
+                // HTTP 5xx instead of 401 (stale cookies; the same reads answer 200 without them).
+                // Only when userDetails also fails to confirm the account is that signed out; recovery still needs a later full proof.
                 if (endpoint !== 'marriott.session' || digest !== null) return {kind: 'unavailable'};
                 const identity = await this.read(browser, document, 'marriott.identity', salt);
-                if (identity.kind === 'signed-out' || identity.kind === 'ok' && fact(identity.observation, 'identity.status') !== 'success') return {kind: 'signed-out'};
+                if (identity.kind === 'signed-out' || identity.kind === 'server-error' || identity.kind === 'ok' && fact(identity.observation, 'identity.status') !== 'success') return {kind: 'signed-out'};
                 return {kind: 'unavailable'};
             }
             if (read.kind !== 'ok') return read;
