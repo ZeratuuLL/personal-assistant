@@ -27,9 +27,11 @@ const any = (values: readonly string[]) => '(?:' + values.join('|') + ')';
 /** The closed grammar of a booking or pricing step: enums and counts only. */
 export const hiltonPricingStep = new RegExp('^hilton-(?:booking|pricing)' +
     `(?:-${any(Object.keys(fatal))}-${any(['validation', 'configuration', 'session', 'shop-availability', 'room-rates', 'payment-totals', 'mixed-totals', 'completed'])}(?:-${any([...hiltonNativePriceReasons, ...hiltonNativeShopReasons, ...hiltonNativeRoomReasons])})?)?` +
-    `(?:-hotel-\\d{1,3})?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state)-code-${any(errorCodes)}|-at-result|-at-document-(?:absent|different))?` +
+    `(?:-hotel-\\d{1,3})?(?:-retry-[1-9])?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state)-code-${any(errorCodes)}|-at-result|-at-document-(?:absent|different))?` +
     '(?:-after-(?:loading|interactive|complete|unavailable)-(?:route|no-route))?$');
 
+/** Per-hotel cap on waiting for a loading tab to settle after pricing. */
+const hotelReadyCapMs = 15000;
 const catalogError = (code: string): {status: HiltonCatalog['status']; failure: HiltonCatalogFailureReason} =>
     code === 'network-error' ? {status: 'network-error', failure: 'request-failed'} : code === 'access-denied' ? {status: 'access-denied', failure: 'http-response'} : code === 'rate-limited' ? {status: 'rate-limited', failure: 'http-response'} :
     code === 'unauthorized-endpoint' ? {status: 'site-changed', failure: 'environment-contract'} : code === 'oversized' || code === 'redirect-refused' ? {status: 'site-changed', failure: 'response-contract'} :
@@ -39,7 +41,7 @@ const catalogError = (code: string): {status: HiltonCatalog['status']; failure: 
  * Account proofs belong to HotelRecoveryPolicy (before and after this work). */
 export async function searchHiltonPrices(operation: HiltonOperation, req: HiltonPriceRequest, options: HiltonSearchOptions = {}): Promise<HiltonPriceResult> {
     // D1 diagnostics: the failing property, the reads so far, where it failed and the tab state after.
-    let reads = 0, hotelNumber = 0, settled = '';
+    let reads = 0, hotelNumber = 0, retries = 0, settled = '';
     const trace: HiltonPricingTrace = {};
     const op: HiltonOperation = {
         call: ((method: Method, params: never, callOptions?: {timeoutMs?: number}) => { if (method === 'sdk.read' || method === 'fetch.read') reads++; return operation.call(method, params, callOptions); }) as HiltonOperation['call'],
@@ -90,28 +92,38 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             const ledger = new ScanLedger();
             for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
                 const hotel = selected[hotelIndex]!;
-                hotelNumber = hotelIndex + 1; delete trace.at; delete trace.code; settled = '';
+                hotelNumber = hotelIndex + 1; retries = 0; delete trace.at; delete trace.code; settled = '';
                 if (within() < 45000) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
-                phase = 'booking';
-                await tabNavigate(op, tab, 'hilton.rooms', hiltonBookingURL(hotel.code, req.query));
-                const page = await tabReady(op, tab, 'interactive');
-                if (!page.document) throw new ConnectorError('document-changed');
-                phase = 'pricing';
-                const {destination: _destination, ...query} = req.query;
-                const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: Math.max(1000, within() - 25000)}, trace);
-                let after: Awaited<ReturnType<typeof tabReady>>;
-                try {
-                    // Subframe loads and same-document navigations report loading after the
-                    // document completed; each read already re-proved this exact document.
-                    after = await op.call('tab.state', {tab});
-                    for (const end = Date.now() + 3000; ['loading', 'interactive'].includes(after.ready) && Date.now() < end;) {
-                        await (options.pause ?? delay)(250, op.signal);
-                        after = await op.call('tab.state', {tab});
-                    }
-                } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                // A slow page must not fail the search: wait for readiness up to the per-hotel cap, and when the
+                // document is absent or replaced, read this one hotel again in a fresh document.
+                const priceOnce = async () => {
+                    phase = 'booking';
+                    await tabNavigate(op, tab!, 'hilton.rooms', hiltonBookingURL(hotel.code, req.query));
+                    const page = await tabReady(op, tab!, 'interactive');
+                    if (!page.document) throw new ConnectorError('document-changed');
+                    phase = 'pricing';
+                    const {destination: _destination, ...query} = req.query;
+                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: Math.max(1000, within() - 25000)}, trace);
+                    let after: Awaited<ReturnType<typeof tabReady>>;
+                    try {
+                        // Subframe loads and same-document navigations report loading after the document
+                        // completed; each read already re-proved this exact document.
+                        after = await op.call('tab.state', {tab: tab!});
+                        for (const end = Date.now() + Math.min(hotelReadyCapMs, within()); ['loading', 'interactive'].includes(after.ready) && Date.now() < end;) {
+                            await (options.pause ?? delay)(250, op.signal);
+                            after = await op.call('tab.state', {tab: tab!});
+                        }
+                    } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                    return {page, prices, after};
+                };
+                let {page, prices, after} = await priceOnce();
+                if (after.document?.id !== page.document!.id) {
+                    retries = 1; delete trace.at; delete trace.code;
+                    ({page, prices, after} = await priceOnce());
+                }
                 if (!after.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) settled = `-after-${after.ready}-${after.route ? 'route' : 'no-route'}`;
+                if (after.document?.id !== page.document!.id) { trace.at = after.document ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
                 if (!validHiltonNativePriceResult(prices)) { trace.at = 'result'; delete trace.code; throw new ConnectorError('document-changed'); }
-                if (after.document?.id !== page.document.id) { trace.at = after.document ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
                 if (fatal[prices.status]) {
                     result = emptyPriceResult(req, fatal[prices.status]!, phase);
                     result.nativeFailure = {status: prices.status, phase: prices.phase, ...prices.reason ? {reason: prices.reason} : {}};
@@ -149,7 +161,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }
     }
     if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
-        options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` : '') : '') + settled;
+        options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` : '') : '') + settled;
     let cleanupComplete = true;
     if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
     return cleanupComplete ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
