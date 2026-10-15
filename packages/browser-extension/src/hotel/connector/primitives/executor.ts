@@ -210,6 +210,12 @@ export class HotelPrimitives implements PrimitiveExecutor {
         if (!reply.ok) throw new PrimitiveError(reply.code);
         binding.href = href;
     }
+    /** A pricing slot is keyed by its document handle; its original href must remain
+     * equivalent to the current one under the reviewed route recipe. */
+    private sameRoute(href: string, binding: DocumentBinding): boolean {
+        const route = observedRoute(href, binding.provider);
+        return !!route && equivalentObservedUrls(href, binding.href, route);
+    }
     private async refresh(binding: DocumentBinding, context: ExecutionContext): Promise<void> {
         await this.current(binding, context);
         const tab = await bounded(this.api.tabs.get(binding.tabId), context.deadline, context.signal);
@@ -469,7 +475,7 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if(pricingCache){
                 const scope=workerLookups.pricingScope(pricingCache,p.input);
                 pricingSlot=op.pricingCaches.get(binding.handle.id);
-                if(pricingSlot&&(pricingSlot.pending||pricingSlot.href!==binding.href||pricingSlot.scope!==scope||pricingSlot.expiresAt<=Date.now()||pricingSlot.uses>=pricingCache.maxDispatches))throw new PrimitiveError('unauthorized-endpoint');
+                if(pricingSlot&&(pricingSlot.pending||!this.sameRoute(pricingSlot.href,binding)||pricingSlot.scope!==scope||pricingSlot.expiresAt<=Date.now()||pricingSlot.uses>=pricingCache.maxDispatches))throw new PrimitiveError('unauthorized-endpoint');
                 if(!pricingSlot){
                     const bytes=jsonBytes([binding.href,scope])+512;context.retainPrivateBytes(op.privateBytes+bytes);op.privateBytes+=bytes;
                     pricingSlot={href:binding.href,scope,expiresAt:Math.min(operationDeadline,command.deadline,Date.now()+pricingCache.maxLifetimeMs),uses:0,pending:false};op.pricingCaches.set(binding.handle.id,pricingSlot);
