@@ -7,7 +7,7 @@ import type {NetworkRequest} from '../network-page.js';
 export const marriottLoginClasses = ['userdetails', 'other-auth', 'unknown'] as const;
 export const marriottLoginObserverFacts = ['login.path-class',
     ...marriottLoginClasses.flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
-    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing'] as const;
+    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known'] as const;
 export const marriottLoginObserverValues: Readonly<Record<string, readonly string[]>> = Object.freeze({
     'path-class': ['none', 'userdetails', 'other-account-auth', 'unknown'],
     count: ['none', 'one', 'many'],
@@ -21,6 +21,8 @@ export const marriottLoginObserverValues: Readonly<Record<string, readonly strin
     password: ['none', 'absent', 'equal', 'transformed', 'unknown'],
     'public-key': ['true', 'false', 'unknown'],
     preprocessing: ['observed', 'unknown'],
+    // D3: whether the login endpoint is identified. N5a discovers it; until then the prefix observer reports no.
+    'endpoint-known': ['yes', 'no'],
 });
 export interface MarriottLoginFact {id: string; value: string}
 export type MarriottLoginReply = {ok: true; result: {facts: MarriottLoginFact[]; result: null; complete: boolean; limit: 'rows' | 'bytes' | null}} | {ok: false; code: ErrorCode};
@@ -231,6 +233,6 @@ export function marriottLoginObservation(request: NetworkRequest): MarriottLogin
     }
     const ud = state.last.userdetails;
     facts.push({id: 'login.userdetails-response-status', value: ud ? ud.responseStatus : 'none'}, {id: 'login.identifier', value: state.identifier}, {id: 'login.password', value: state.password},
-        {id: 'login.public-key', value: state.publicKey}, {id: 'login.preprocessing', value: state.password === 'transformed' ? 'observed' : 'unknown'});
+        {id: 'login.public-key', value: state.publicKey}, {id: 'login.preprocessing', value: state.password === 'transformed' ? 'observed' : 'unknown'}, {id: 'login.endpoint-known', value: 'no'});
     return {ok: true, result: {facts, result: null, complete: state.limit === null, limit: state.limit}};
 }

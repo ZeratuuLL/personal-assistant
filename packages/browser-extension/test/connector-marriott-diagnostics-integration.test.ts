@@ -27,8 +27,12 @@ const values = new Set<string>(factValues);
 test('N1d registrations equal the vocabularies N1a, N1b and N1c declared, and every value is a registered fact value', () => {
     assert.deepEqual(marriottLoginShapeFields.slice(13), Object.keys(marriottLoginFormFacts));
     assert.deepEqual([...loginEventFields], Object.keys(marriottLoginEventFacts));
-    assert.deepEqual(loginObserverFacts, [...marriottLoginObserverFacts]);
-    assert.equal(loginObserverFacts.length, 24);
+    // The plan's list (merged-astra-2.md D3 and N1b): path class, per-class count/method/transport/
+    // outcome/HTTP/MIME, the userDetails status predicate, the private field classes and endpoint-known.
+    const planned = ['login.path-class', ...['userdetails', 'other-auth', 'unknown'].flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
+        'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known'];
+    assert.deepEqual(loginObserverFacts, planned); assert.deepEqual([...marriottLoginObserverFacts], planned);
+    assert.deepEqual(marriottLoginObserverValues['endpoint-known'], ['yes', 'no']);
     for (const id of [...marriottLoginShapeFields.map(f => `marriott.login-shape.${f}`), ...loginEventFields.map(f => `marriott.login-event.${f}`)]) assert.ok((probeFacts as readonly string[]).includes(id), id);
     for (const v of [...Object.values(marriottLoginFormFacts), ...Object.values(marriottLoginEventFacts), ...Object.values(marriottLoginObserverValues)].flat()) assert.ok(values.has(v), v);
     for (const v of ['json', 'html', 'text', 'empty', 'opaque', 'other', 'absent', 'null', 'string', 'number', 'true', 'false']) assert.ok(values.has(v), v);
@@ -78,6 +82,7 @@ test('typed observe, read and stop round-trip through the executor with value-fr
     assert.equal(facts['login.userdetails-response-status'], 'success'); assert.equal(facts['login.public-key'], 'true');
     assert.equal(facts['login.other-auth-count'], 'one'); assert.equal(facts['login.other-auth-method'], 'post'); assert.equal(facts['login.other-auth-http'], '401'); assert.equal(facts['login.other-auth-mime'], 'html');
     assert.equal(facts['login.identifier'], 'equal'); assert.equal(facts['login.password'], 'equal'); assert.equal(facts['login.unknown-count'], 'none');
+    assert.equal(facts['login.endpoint-known'], 'no', 'the prefix observer does not claim a known login endpoint');
     assert.doesNotMatch(JSON.stringify(result), SENTINEL);
     assert.deepEqual(await f.execute('network.stop', {observer: observed.observer}), {acknowledged: true});
     assert.equal(f.win.fetch, original);
