@@ -18,6 +18,8 @@ const dashed = (method: Method) => method.replace('.', '-');
 export function markBoundary(error: unknown, boundary: ConnectorBoundary): void {
     if (error && typeof error === 'object' && !boundaries.has(error)) boundaries.set(error, boundary);
 }
+/** `work`, with its failure recorded at `boundary`. */
+export const marked = <T>(work: Promise<T>, boundary: ConnectorBoundary): Promise<T> => work.catch(error => { markBoundary(error, boundary); throw error; });
 /** The closed step for a recorded boundary, given the connector code (lock steps carry none). */
 export function boundaryStep(error: unknown, code?: string): string | undefined {
     const boundary = error && typeof error === 'object' ? boundaries.get(error) : undefined;

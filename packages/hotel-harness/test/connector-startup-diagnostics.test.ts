@@ -30,6 +30,7 @@ import {validatedAccountStep} from '../src/comparison.js';
 import {HotelError} from '../src/errors.js';
 import {HiltonAccountTrace, labelHiltonAccountError} from '../src/providers/hilton/account-errors.js';
 import {localFixture} from './fixtures/connector-operation.js';
+import {runWork} from '../src/providers/connector-run.js';
 
 /** What leaves the process for a local failure: mapped, then the output projection. */
 const surfaced = (error: unknown, kind: 'search' | 'account' = 'search') => withConnectorStep(mapConnectorError(error, kind));
@@ -71,6 +72,19 @@ test('B5-2 a real lock held by another holder gives PROFILE_BUSY with its lock p
         finally { await release(); }
     } finally { await op.close(true); }
     assert.deepEqual(f.events, ['connect', 'admission', 'operation.state', 'cancel', 'disconnect'], 'labels add no connector call');
+});
+
+test('B5-2 review: the ordinary search entry reports a held external lock at its first snapshot', async t => {
+    const f = await localFixture(t, 'hilton', {realLocks: true});
+    const release = await holdLock(f.sessions);
+    try {
+        const raw = await failure(runWork({source: 'hilton', profile: f.profile, action: 'search', methods: [], driver: f.driver,
+            seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.connect}}, async () => assert.fail('browser work must not run')));
+        assert.ok(raw instanceof HotelError);
+        const error = withConnectorStep(raw);
+        assert.deepEqual([error.code, error.step], ['PROFILE_BUSY', 'connector-lock-snapshot']);
+    } finally { await release(); }
+    assert.deepEqual(f.events, [], 'nothing reached the connector');
 });
 
 test('B5-2 a pending connection (no extension) gives HOTEL_BROWSER_CONNECTION_REQUIRED at connect', async t => {

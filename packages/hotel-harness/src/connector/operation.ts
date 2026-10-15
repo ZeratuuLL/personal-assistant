@@ -5,7 +5,7 @@ import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {HotelError} from '../errors.js';
 import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
 import {readConnectorDiscovery} from './client-discovery.js';
-import {markBoundary, type ConnectorBoundary, type ConnectorLockPhase} from './diagnostics.js';
+import {markBoundary, marked, type ConnectorLockPhase} from './diagnostics.js';
 import {LocalHotelState, type LocalStateSnapshot} from './state.js';
 
 export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'resume' | 'cancel' | 'finish' | 'close'>;
@@ -32,8 +32,6 @@ export interface RetainedReference {
     purpose: 'ihg-anchor';
     resource: Handle & {kind: 'retained-resource'};
 }
-
-const marked = <T>(work: Promise<T>, boundary: ConnectorBoundary): Promise<T> => work.catch(error => {markBoundary(error, boundary); throw error;});
 
 /** One local request. No automatic reconnect, replay, recovery or installation.
  * The reference is private and the absolute budget includes browser admission. */

@@ -1,6 +1,7 @@
 import type { Handle,Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
 import { ConnectorError } from '../connector/client.js';
+import { marked } from '../connector/diagnostics.js';
 import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
 import { HotelRecoveryPolicy,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
@@ -93,7 +94,7 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  (seams.assertWorker ?? requireSealedHotelWorker)();
  const sessions = seams.sessions ?? new Sessions();
  const state = new LocalHotelState(run.source, run.profile, sessions);
- const snapshot = await state.snapshot();
+ const snapshot = await marked(state.snapshot(), { at: 'lock', phase: 'snapshot' });
  const directory = sessions.ensure(run.source, run.profile);
  if (!snapshot.binding && (run.action === 'search' || run.action === 'check')) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
  if (run.early && forced !== 'authentication' && Object.keys(snapshot.markers).length === 0) {
