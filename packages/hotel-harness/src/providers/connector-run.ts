@@ -3,7 +3,7 @@ import { mapConnectorError } from '../browser-connection.js';
 import { ConnectorError } from '../connector/client.js';
 import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
 import { HotelRecoveryPolicy,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
-import type { ReceiptConsumer } from '../connector/receipts.js';
+import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
 import { LocalHotelState,type LocalStateSnapshot } from '../connector/state.js';
 import { connectorCredentials,requireSealedHotelWorker } from '../credentials.js';
 import { HotelError } from '../errors.js';
@@ -33,6 +33,9 @@ export interface ConnectorRun {
  onHumanLogin?: (message: string) => void;
  /** Called just before a new binding's confirmation page opens (the visible Confirm instruction). */
  onBinding?: () => void;
+ /** One value-free line after a saved-credential submission: the signed receipt's mechanics and
+  * stage, then the post-click observation and the next proof (default: stderr). */
+ onSubmission?: (summary: string) => void;
  seams?: ConnectorSeams;
  /** Runs before any browser admission, on an unsuppressed bound snapshot (the Hilton cache). */
  early?: (snapshot: LocalStateSnapshot, directory: string) => Promise<unknown> | unknown;
@@ -47,8 +50,16 @@ export function commandSignal(external?: AbortSignal): { signal: AbortSignal; di
  return { signal: controller.signal, dispose: () => { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt); } };
 }
 
+/** Optional driver hooks for the sealed submission's trace (Marriott N4). The receipt is
+ * the connector's signed record of what it did; the driver adds what it observed after it. */
+interface SubmissionTrace {
+ receipt?(receipt: ConsumedReceipt | undefined): void;
+ /** The finished trace, once, after the proof that followed a submission. */
+ takeSubmissionSummary?(): string | undefined;
+}
+
 // The sign-in tab is the document the sealed credential channel submits into.
-function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, ready?: AccountDriver['credentialDocument']): CredentialRecovery {
+function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, ready?: AccountDriver['credentialDocument'], onReceipt?: SubmissionTrace['receipt']): CredentialRecovery {
  let real: Promise<CredentialRecovery> | undefined;
  const document = async () => {
   if (ready) return ready(operation, () => humanTab(operation));
@@ -59,7 +70,14 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
  };
  const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
  return { invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
-  receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => (await get()).receipts.consume(ticket, dispatchedAt, deadline) } as unknown as ReceiptConsumer };
+  receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => {
+   // The policy still receives mechanics only; the driver also sees the signed stage.
+   const receipts = (await get()).receipts;
+   const value: ConsumedReceipt | undefined = typeof receipts.consumeReceipt === 'function' ? await receipts.consumeReceipt(ticket, dispatchedAt, deadline)
+    : await receipts.consume(ticket, dispatchedAt, deadline).then(mechanical => mechanical === undefined ? undefined : { mechanical });
+   onReceipt?.(value);
+   return value?.mechanical;
+  } } as unknown as ReceiptConsumer };
 }
 
 /** What the policy's proofs reported in one operation. */
@@ -83,9 +101,13 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  let result: T;
  try {
   const prove = driver.prove.bind(driver);
+  const traced = driver as AccountDriver & SubmissionTrace;
+  const report = run.onSubmission ?? (summary => console.error(summary));
   driver.prove = async (op, salt) => {
    const observation = await prove(op, salt);
    if (++trace.count === 1) trace.first = observation.status;
+   const summary = traced.takeSubmissionSummary?.();
+   if (summary) report(summary);
    return observation;
   };
   const humanTab = driver.humanTab.bind(driver);
@@ -95,7 +117,7 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
    return humanTab(op);
   };
   // A shared `search` operation never recovers: it may not hold the exclusive credential or human steps.
-  const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver));
+  const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver), traced.receipt?.bind(driver));
   result = await body(operation, { directory, driver, credentials, mode, onConsent: run.onBinding });
  } catch (error) {
   await operation.close(true).catch(() => undefined);
