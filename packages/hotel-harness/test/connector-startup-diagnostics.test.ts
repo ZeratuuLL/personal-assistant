@@ -13,6 +13,7 @@ import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
 import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
 import {hiltonState} from '../../hotel-state/src/hilton.js';
@@ -192,6 +193,15 @@ test('B5-2 composed: an IHG account-phase tab.create or sdk.read timeout reaches
     const create = tabs.create, execute = scripting.executeScript;
     tabs.create = (value: unknown) => hold === 'tabs.create' ? new Promise(resolve => pending.push(() => resolve(create(value)))) : create(value);
     scripting.executeScript = (script: {args?: unknown[]; world?: string}) => hold === 'sdk.read' && JSON.stringify(script.args ?? []).includes('ihg.account') ? new Promise(resolve => pending.push(() => resolve(execute(script)))) : execute(script);
+    // B2-L: Chrome calls in order, and an unrelated tab the connector must never touch.
+    const unrelated = (await create({windowId: 1, url: 'https://www.ihg.com/unrelated', active: false})).id as number;
+    const calls: {name: string; id?: number; at: number}[] = [], log = (name: string, id?: number) => { calls.push({name, id, at: Date.now()}); };
+    for (const name of ['create', 'update', 'get', 'remove'] as const) {
+        const call = tabs[name];
+        tabs[name] = (...args: any[]) => { log(name, name === 'create' ? undefined : args[0]); return call(...args); };
+    }
+    const held = scripting.executeScript;
+    scripting.executeScript = (script: {target: {tabId: number}; args?: unknown[]}) => { log(JSON.stringify(script.args ?? []).includes('ihg.account') ? 'account' : 'script', script.target.tabId); return held(script); };
     const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => name === transportConfigurationFile ? root.configuration : undefined, socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
     assert.equal(await runtime.activate(), true);
     t.after(async () => { hold = undefined; for (const finish of pending) finish(); (await runtime.compose().catch(() => undefined))?.transport.stop(); chrome.dispose(); root.cleanup(); });
@@ -217,6 +227,27 @@ test('B5-2 composed: an IHG account-phase tab.create or sdk.read timeout reaches
     assert.ok(pending.length > 0, 'Chrome was still creating the tab when the CLI gave up');
     assert.match(search.stderr, /^IHG HOTEL_SEARCH_TIMEOUT: .* Connector boundary: call\. Method: tab\.create\. Error: timeout\.\nDiagnostic: /);
     assert.equal(JSON.parse(fs.readFileSync(/Diagnostic: (.*)/.exec(search.stderr)![1]!.trim(), 'utf8')).step, 'connector-call-tab-create-timeout');
+
+    // B2-L: create first, then the next same-site command. Chrome finishes the create only after the
+    // CLI has ended; the connector closes that owned staging tab before the next command's account work.
+    const createStage = calls.length - calls.slice().reverse().findIndex(c => c.name === 'create') - 1;
+    const start = Date.now();
+    hold = undefined; for (const finish of pending.splice(0)) finish();
+    hold = 'sdk.read';
+    const next = await cli(['compare', ...stay, '--json']);
+    assert.equal(next.code, 1, next.stderr);
+    assert.ok(pending.length > 0, 'the next command reached account work');
+    const nextOutcome = JSON.parse(next.stdout).outcomes[0];
+    assert.deepEqual([nextOutcome.status, nextOutcome.error.code, nextOutcome.error.step], ['error', 'HOTEL_SEARCH_TIMEOUT', 'connector-call-sdk-read-timeout']);
+    const late = calls.slice(createStage), lateTab = late.find(c => c.name === 'remove')?.id;
+    const account = late.findIndex(c => c.name === 'account'), removed = late.findIndex(c => c.name === 'remove' && c.id === lateTab);
+    assert.ok(lateTab !== undefined && removed >= 0 && removed < account, 'the late tab closed before the next command held the same-site lease');
+    assert.ok(!chrome.tabs.has(lateTab!), 'the late staging tab is gone');
+    assert.ok(late[account]!.at - start < bounds.admissionDefaultMs, 'account work within the admission bound');
+    assert.equal(late.slice(0, account).filter(c => c.name === 'create').length, 2, 'exactly one create per command');
+    assert.ok(!late.some(c => c.id === lateTab && (c.name === 'update' || c.name === 'script' || c.name === 'account')), 'no navigation or injection in the late tab');
+    assert.ok(!calls.some(c => c.id === unrelated) && chrome.tabs.has(unrelated), 'no access to the unrelated tab');
+    hold = undefined; for (const finish of pending.splice(0)) finish();
 });
 
 // The real CLI error, comparison and diagnostic sinks with only the search engine replaced: a connector step,
