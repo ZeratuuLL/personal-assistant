@@ -19,9 +19,9 @@ import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {hiltonAccountErrorDisplay} from '../src/providers/hilton/account-errors.js';
-import {hiltonPricingStep, hiltonStopStep, labelHiltonStop, type HiltonStopLocation} from '../src/providers/hilton/connector-search.js';
+import {hiltonPricingStep, hiltonStopStep, labelHiltonStop, searchHiltonPrices, type HiltonSearchDiagnostic, type HiltonStopLocation} from '../src/providers/hilton/connector-search.js';
 import {clock, hiltonEntry, hiltonQuery, noGate} from './fixtures/account-diagnostics.js';
-import {configure as configureHilton, member, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+import {configure as configureHilton, FixtureOperation, member, salt, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
 
 const roomsCall = (h: {pages: {calls: {method: string; params: any}[]}}) => h.pages.calls.some(call => call.method === 'tab.navigate' && call.params.route === 'hilton.rooms');
 const isRoomsConfiguration = (h: Parameters<typeof roomsCall>[0], method: string, params: any) => method === 'sdk.read' && params.operation === 'hilton.configuration' && roomsCall(h);
@@ -176,4 +176,41 @@ test('composed runtime: a cancellation during the rooms configuration keeps the 
     assert.equal(log.requests.length, 0, 'no pricing fetch');
     for (const end = Date.now() + 5000; chrome.tabs.size && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(chrome.tabs.size, 0, 'the operation cancellation closed the owned tabs');
+});
+
+/** The engine over the page model, operated like LocalHotelOperation: once stopped, every call (tab.close included) is refused with the stop code. */
+async function engineStopped(stop: 'cancelled' | 'timeout', close: (stopped: boolean) => ConnectorError | undefined = stopped => stopped ? new ConnectorError(stop) : undefined) {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: Infinity}), controller = new AbortController();
+    Object.defineProperty(op, 'signal', {value: controller.signal});
+    const real = op.call.bind(op);
+    let stopped = false;
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'tab.close') { const refused = close(stopped); if (refused) throw refused; return real(method as never, params, options); }
+        if (stopped) throw new ConnectorError(stop);
+        if (method === 'sdk.read' && params.operation === 'hilton.configuration' && op.calls.some(call => call.method === 'tab.navigate')) { stopped = true; controller.abort(); throw new ConnectorError(stop); }
+        return real(method as never, params, options);
+    };
+    const {source: _source, profile, ...q} = hiltonQuery, diagnostic: HiltonSearchDiagnostic = {};
+    try { return {raw: await searchHiltonPrices(op, {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: q, maxDistanceKm: 48.28032, name: null, brand: null}, {diagnostic}), diagnostic, op}; } finally { op.close(); }
+}
+
+test('the engine: a tab.close refused because the operation stopped keeps the stop result, phase and step', async () => {
+    for (const stop of ['cancelled', 'timeout'] as const) {
+        const {raw, diagnostic, op} = await engineStopped(stop);
+        assert.equal(raw.status, stop, 'an operation timeout (which also aborts the signal) stays a timeout');
+        assert.equal(raw.phase, 'pricing');
+        assert.equal(diagnostic.step, `-hotel-1-reads-3-at-rooms-configuration-code-${stop}`);
+        assert.deepEqual(diagnostic.stopped, {phase: 'pricing', hotel: 1, retries: 0, reads: 3, at: 'rooms-configuration'});
+        assert.equal(op.requests.length, 0);
+    }
+});
+
+test('the engine: any other close failure, with or without a stop, is a cleanup failure', async t => {
+    const stopped = await engineStopped('cancelled', () => new ConnectorError('network-error'));
+    assert.equal(stopped.raw.status, 'cleanup-failed'); assert.equal(stopped.raw.phase, 'cleanup');
+    const h = await hiltonEntry(t, {}, method => { if (method === 'tab.close' && h.pages.requests.length) throw new ConnectorError('network-error'); });
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}));
+    assert.equal(error.code, 'HOTEL_CLEANUP_FAILED');
+    assert.equal(error.step, 'hilton-cleanup');
+    assert.ok(h.pages.requests.length > 0, 'the search priced before its close failed');
 });

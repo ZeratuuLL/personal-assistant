@@ -206,15 +206,17 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         }
     } catch (error) {
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
-        result = emptyPriceResult(req, op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : 'site-changed', phase);
+        result = emptyPriceResult(req, code === 'cancelled' ? 'cancelled' : code === 'timeout' || Date.now() >= deadline ? 'timeout' : op.signal.aborted ? 'cancelled' : 'site-changed', phase);
         if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }
     }
     if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
         options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` : '') : '') + settled;
     op.signal.removeEventListener('abort', stopped);
-    let cleanupComplete = true;
-    if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
-    return cleanupComplete ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
+    let cleanupComplete = true, refusedByStop = false;
+    if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, error => { refusedByStop = error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code); return false; });
+    // After a stop the operation refuses this close; its own cancellation performs and reports the remote cleanup.
+    // That refusal keeps the stop result. Any other close failure is a cleanup failure.
+    return cleanupComplete || refusedByStop && ['cancelled', 'timeout'].includes(result.status) ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
 }
 
 export interface HiltonSearchOperation extends HiltonOperation { readonly snapshot: {readonly binding?: unknown} }
