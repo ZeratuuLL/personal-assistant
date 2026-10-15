@@ -28,7 +28,7 @@ const readinessFacts = ['marriott.login-shape.reason', 'marriott.login-shape.for
 const responseFacts = ['marriott.login-shape.notice-class', 'marriott.login-shape.password-fill', 'marriott.login-event.input', 'marriott.login-event.change', 'marriott.login-event.click',
     'marriott.login-event.submit', 'marriott.login-event.submit-default', 'marriott.login-event.invalid', 'marriott.login-event.page-error', 'marriott.login-event.control-continuity'] as const satisfies readonly ProbeFact[];
 const observerKeys = ['path-class', 'other-auth-count', 'other-auth-method', 'other-auth-transport', 'other-auth-outcome', 'other-auth-http', 'other-auth-mime',
-    'unknown-count', 'unknown-outcome', 'unknown-http', 'userdetails-count', 'userdetails-outcome', 'identifier', 'password', 'window'] as const;
+    'unknown-count', 'unknown-outcome', 'unknown-http', 'userdetails-count', 'userdetails-outcome', 'identifier', 'password', 'window', 'pending'] as const;
 /** N4: the value-free trace of one saved-credential submission. `receipt` is the connector's
  * signed record (mechanics and its last phase); `settlement` is what this driver observed
  * afterwards, read-only, before the next account proof; `proof` is that proof's status. */
@@ -249,11 +249,12 @@ export class MarriottAccountDriver implements AccountDriver {
             if (!notice) { outcome = 'departed'; route = 'none'; break; }
             if (notice['notice-class'] !== 'none') { outcome = 'notice'; break; }
             observer = await this.readObserver(browser) ?? observer;
-            // An answer settles only after a quiet grace: any pending account-auth request holds the
-            // observation open (up to the bound), and any new traffic restarts the grace. In D3 prefix
-            // mode an earlier answer may be a preparation request before the login itself.
+            // An answer settles only after a quiet grace with nothing outstanding: the observer's
+            // aggregate `pending` (every captured request, not each class's last one) must read `no`
+            // throughout, and any new traffic restarts the grace. Otherwise the 12 s bound applies.
+            // In D3 prefix mode an earlier answer may be a preparation request before the login itself.
             const classes = ['other-auth', 'unknown'], signature = observerKeys.map(key => observer[key] ?? '').join('|');
-            if (classes.some(c => observer[c + '-outcome'] === 'pending') || !classes.some(c => (observer[c + '-count'] ?? 'none') !== 'none')) answered = undefined;
+            if (observer.pending !== 'no' || !classes.some(c => (observer[c + '-count'] ?? 'none') !== 'none')) answered = undefined;
             else if (answered === undefined || signature !== last) answered = Date.now();
             last = signature;
             if (answered !== undefined && Date.now() - answered >= grace) { outcome = 'response'; break; }

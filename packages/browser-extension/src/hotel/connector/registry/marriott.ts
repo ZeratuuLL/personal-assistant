@@ -93,7 +93,7 @@ const probeFacts = ['marriott.destination-hint', 'marriott.rate-hint', 'navigati
 // N1b (capture/marriott-login.ts marriottLoginObserverFacts): D3's account-auth observer facts.
 const loginClasses = ['userdetails', 'other-auth', 'unknown'] as const;
 export const loginObserverFacts = ['login.path-class', ...loginClasses.flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
-    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window'];
+    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window', 'login.pending'];
 const endpoint = (origin: string, path: string, method: 'GET' | 'POST', credentials: EndpointClass['credentials'], input: s.Schema<unknown>, output: EndpointClass['projection']): EndpointClass => sharedEndpoint(provider, '200', origin, path, method, credentials, input, output);
 const session: EndpointClass = {...endpoint(origins.marriott, '/mi/phoenix-gateway/session', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['data.consumerID', 'cacheData.data.consumerID']}), identities: ['marriott.consumer'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'session.authenticated', 'session.data-mem-state', 'session.cache-mem-state', 'session.consumer-paths-equal', 'session.data-consumer-class', 'session.cache-consumer-class', 'session.data-mem-state-exact', 'session.cache-mem-state-exact']};
 const endpoints = {

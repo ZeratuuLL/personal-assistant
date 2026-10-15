@@ -46,7 +46,7 @@ const pinned = {
 } as const;
 /** Marriott N1d: the Marriott account-auth observer (N1b, capture/marriott-login.ts), Marriott's
  * network entry. Hilton and IHG keep hotelNetworkObservation. */
-const marriottNetwork = {entry: 'marriottLoginObservation', digest: '5b11ab4d9014a6a49c200f3910839d417d1bc9fd996e6ec4e367a2238361cbd4', bytes: 16308} as const;
+const marriottNetwork = {entry: 'marriottLoginObservation', digest: 'f7a8e9bab88b93c1ab516ee633cbaa5168606ca939f7baa2f4bbe5cee9ed05ad', bytes: 16381} as const;
 const networkEntry = (provider: Provider) => provider === 'marriott' ? marriottNetwork.entry : legacy.network[1];
 /** Ruling 7 probe pins: the reviewed 901fbd2 executor-bundle dispatch texts (ruling7/b.md). */
 const probePins: Record<InlineProbe, {entry: string; text: string; digest: string; bytes: number}> = {

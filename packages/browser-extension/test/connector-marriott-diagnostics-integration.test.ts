@@ -30,7 +30,7 @@ test('N1d registrations equal the vocabularies N1a, N1b and N1c declared, and ev
     // The plan's list (merged-astra-2.md D3 and N1b): path class, per-class count/method/transport/
     // outcome/HTTP/MIME, the userDetails status predicate, the private field classes and endpoint-known.
     const planned = ['login.path-class', ...['userdetails', 'other-auth', 'unknown'].flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
-        'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window'];
+        'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window', 'login.pending'];
     assert.deepEqual(loginObserverFacts, planned); assert.deepEqual([...marriottLoginObserverFacts], planned);
     assert.deepEqual(marriottLoginObserverValues['endpoint-known'], ['yes', 'no']);
     for (const id of [...marriottLoginShapeFields.map(f => `marriott.login-shape.${f}`), ...loginEventFields.map(f => `marriott.login-event.${f}`)]) assert.ok((probeFacts as readonly string[]).includes(id), id);

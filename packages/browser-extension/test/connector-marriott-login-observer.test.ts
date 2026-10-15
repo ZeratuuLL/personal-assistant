@@ -279,3 +279,23 @@ test('more than 64 requests mark the observation incomplete', async () => {
     assert.equal(r.result.complete, false); assert.equal(r.result.limit, 'rows');
     assert.equal(facts(r)['login.userdetails-count'], 'many');
 });
+
+test('N4 login.pending reports any outstanding request, even when a newer one of the same class answered', async () => {
+    const p = page();
+    let release: () => void = () => undefined;
+    p.setRespond(async (_input, init) => {
+        if (init?.method === 'POST') await new Promise<void>(resolve => { release = resolve; });
+        return new Response('{}', {status: 200, headers: {'content-type': 'application/json'}});
+    });
+    p.call('start');
+    assert.equal(checked(p.call('read'))['login.pending'], 'no');
+    await p.win.fetch(other); await settle();
+    const post = p.win.fetch(other, {method: 'POST', body: '{}'}); await settle();
+    assert.equal(checked(p.call('read'))['login.pending'], 'yes');
+    await p.win.fetch(other); await settle();
+    const r = checked(p.call('read'));
+    assert.deepEqual([r['login.other-auth-outcome'], r['login.pending']], ['response', 'yes'], 'the newest outcome alone would hide the pending POST');
+    release(); await post; await settle();
+    assert.equal(checked(p.call('read'))['login.pending'], 'no');
+    p.call('stop');
+});
