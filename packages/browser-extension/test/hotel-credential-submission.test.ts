@@ -170,6 +170,19 @@ test('N4 Marriott: cancellation between the fill and the click clears the hold a
         assert.equal(await raw(f.pin.href, 'submit', {username: 'u', password: 'p'}, fill.args[3], fill.args[4]), 'unknown-page'); assert.equal(f.clicks(), 0);
     } finally {f.close();}
 });
+test('N4 Marriott: a cancellation racing a dispatched submit gives at most one click and unknown', async () => {
+    const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
+    f.w.document.querySelector('button')!.disabled = false;
+    // The submit injection is already queued when the operation is cancelled; the page call then runs.
+    f.api.scripting.executeScript = async options => {
+        if (options.args[1] === 'submit') { f.controller.abort(); await new Promise(resolve => setTimeout(resolve, 50)); }
+        return execute(options);
+    };
+    try {
+        assert.equal(await f.submit(), 'unknown'); assert.ok(f.clicks() <= 1); assert.equal(f.fixed.lastStage, 'submit');
+        assert.equal(f.calls.filter(c => c.args[1] === 'submit').length, 1, 'never replayed');
+    } finally {f.close();}
+});
 test('N4 Marriott: a lost reply after the click is unknown, recorded at the submit phase', async () => {
     const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
     f.w.document.querySelector('button')!.disabled = false;

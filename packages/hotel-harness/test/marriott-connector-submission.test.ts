@@ -154,6 +154,13 @@ test('N4 a quiet page is observed for the full bound before the proof, and a not
         assert.ok(proofAt - clickAt >= fastTiming.settleMs - 50, 'the proof waited for the bounded settlement');
         assert.ok(proofAt - clickAt < fastTiming.settleMs + 1500);
     });
+    await t.test('unknown (a cancellation raced the dispatched submit)', async child => {
+        const f = await marriottEngineFixture(child, pages);
+        const r = await run(f, () => undefined, {mechanical: 'unknown', stage: 'submit'});
+        await assert.rejects(r.result);
+        assert.equal(r.seen.invokes, 1, 'no replay');
+        assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'unknown keeps the marker');
+    });
     await t.test('not-submitted', async child => {
         const f = await marriottEngineFixture(child, pages);
         const r = await run(f, () => undefined, {mechanical: 'not-submitted', stage: 'readiness'});

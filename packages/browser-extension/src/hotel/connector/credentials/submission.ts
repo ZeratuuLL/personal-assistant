@@ -101,6 +101,12 @@ export class HotelFixedSubmission implements FixedSubmission {
                         // N4: the same fill, then the MAIN-world pre-click control read, then
                         // at most one click, all within that one expiry. The fill is held in
                         // the ISOLATED world under a fresh key and cleared unless dispatched.
+                        // Cancellation guarantee (an executeScript boundary): there is never a click
+                        // after the expiry, and none when cancellation is observed before the submit
+                        // injection is dispatched (the abort is rechecked immediately before
+                        // executeScript). A cancellation racing an already dispatched submit cannot
+                        // stop that page call: it may click once and is reported `unknown`, which
+                        // keeps the suppression marker and grants no replay.
                         marriottHold = randomHex();
                         at('fill');
                         if (await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'fill', {...secret}, expiry, marriottHold]) !== 'filled') return 'not-submitted';
