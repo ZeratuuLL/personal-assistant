@@ -1,0 +1,185 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ConnectorError} from '../src/connector/client.js';
+import type {CredentialRecovery} from '../src/connector/recovery.js';
+import type {ConsumedReceipt, ReceiptConsumer} from '../src/connector/receipts.js';
+import {verifyAccount, type ConnectorSeams} from '../src/providers/connector-run.js';
+import {HotelError} from '../src/errors.js';
+import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
+import {marriottMethods} from '../src/providers/marriott/account.js';
+import {fastTiming, marriottEngineFixture, member, userDetails, type Page, type Router} from './fixtures/marriott-connector.js';
+
+// N4: a saved-credential submission into the owned sign-in document, its signed receipt,
+// and the read-only post-click settlement that must end before the next account proof.
+const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><input type="text" name="userID"><input type="password" name="password"><button type="submit">Sign In</button></form></main>';
+const accountLanding = 'https://www.marriott.com/loyalty/myAccount/default.mi';
+const loginPath = '/mi/phoenix-account-auth/v1/login';
+type Site = Awaited<ReturnType<typeof marriottEngineFixture>>;
+/** The sign-in page's own login request goes through the page's (observable) fetch. */
+const pages: Router = href => new URL(href).pathname.startsWith('/sign-in.mi') ? {html: signIn, setup: page => {
+    const site = page.win.fetch;
+    Object.defineProperty(page.win, 'fetch', {configurable: true, writable: true, value: async (raw: string, init?: RequestInit) =>
+        new URL(raw, page.href).pathname === loginPath ? new Response(JSON.stringify({status: 'ok'}), {status: 200, headers: {'content-type': 'application/json'}}) : site(raw, init)});
+}} : {html: '<main><h1>Marriott Bonvoy</h1></main>'};
+const loginPage = (f: Site) => [...f.site.tabs.values()].find(tab => tab.page && new URL(tab.page.win.location.href).pathname === '/sign-in.mi')!.page!;
+
+/** The fake browser routes observer reads/stops to the document the observer was installed on. */
+function routeObservers(f: Site) {
+    const owners = new Map<string, Page>(), dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => {
+        if (method === 'network.read' || method === 'network.stop') {
+            f.site.calls.push({method, params: structuredClone(params)});
+            const page = owners.get(params.observer.id);
+            if (!page) throw Object.assign(new Error('unknown observer'), {code: 'stale-handle'});
+            return page.fixture.execute(method as never, params as never);
+        }
+        const result = await dispatch(method, params);
+        if (method === 'network.observe') owners.set((result as {observer: {id: string}}).observer.id, f.site.open().find(page => page.document?.id === params.document.id)!);
+        return result;
+    };
+}
+type Effect = (page: Page, f: Site) => void;
+/** A synthetic sealed channel: the document is requested exactly as production does, then the
+ * fixture applies the site's reaction to one click and signs the receipt's mechanics/stage. */
+function sealed(f: Site, effect: Effect, receipt: ConsumedReceipt = {mechanical: 'submitted', stage: 'done'}) {
+    const seen = {invokes: 0, clickedAt: 0, document: ''};
+    const credentials: NonNullable<ConnectorSeams['credentials']> = async (_operation, _directory, document) => ({
+        invoke: async () => {
+            seen.invokes++;
+            seen.document = (await document()).id;
+            seen.clickedAt = f.site.calls.length;
+            effect(loginPage(f), f);
+            return 'dispatched';
+        },
+        receipts: {consume: async () => receipt.mechanical, consumeReceipt: async () => receipt} as unknown as ReceiptConsumer,
+    }) satisfies CredentialRecovery;
+    return {seen, credentials};
+}
+async function run(f: Site, effect: Effect, receipt?: ConsumedReceipt) {
+    routeObservers(f);
+    // page-login signed-out before the submission: userDetails does not confirm, the sign-in form is stable.
+    f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
+    f.site.session = () => ({status: 500, body: {}});
+    const driver = new MarriottAccountDriver(fastTiming), summaries: string[] = [], s = sealed(f, effect, receipt);
+    const result = verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver,
+        onHumanLogin: () => undefined, onSubmission: line => summaries.push(line),
+        seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}});
+    return {result, driver, summaries, seen: s.seen};
+}
+const after = (f: Site, from: number) => f.site.calls.slice(from).map(call => call.method);
+const login = (page: Page, delayMs: number) => setTimeout(() => { void page.win.fetch(loginPath, {method: 'POST', body: JSON.stringify({userID: 'x', password: 'y'})}); }, delayMs);
+const signedIn = (f: Site) => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
+
+test('N4 delayed success: readiness, observer, one dispatch, settlement on departure, then the proof', async t => {
+    const f = await marriottEngineFixture(t, pages);
+    const r = await run(f, (page, site) => {
+        login(page, 30);
+        setTimeout(() => { signedIn(site); void site.site.load(page.tab, accountLanding); }, 120);
+    });
+    await r.result;
+    assert.equal(r.seen.invokes, 1);
+    const methods = after(f, r.seen.clickedAt), firstRead = methods.indexOf('fetch.read');
+    // No userDetails/session request races the login: only read-only tab/page/observer reads until settlement ends.
+    assert.ok(firstRead > 0);
+    assert.deepEqual([...new Set(methods.slice(0, firstRead))].sort(), ['document.probe', 'network.read', 'network.stop', 'tab.state']);
+    assert.ok(methods.slice(0, firstRead).includes('network.stop'), 'the observer stops before the proof');
+    const settlement = r.driver.submission!.settlement!;
+    assert.equal(settlement.outcome, 'departed');
+    assert.equal(settlement.observer['other-auth-count'], 'one'); assert.equal(settlement.observer['other-auth-outcome'], 'response'); assert.equal(settlement.observer['other-auth-http'], '2xx');
+    assert.equal(r.driver.submission!.proof, 'authenticated');
+    assert.deepEqual((await f.state.snapshot()).markers, {}, 'only the verified proof clears the attempt marker');
+    // Before the fill the observer was installed on the same owned document that was submitted into.
+    const observe = f.site.calls.find(call => call.method === 'network.observe')!.params as {document: {id: string}; endpoint: string};
+    assert.deepEqual([observe.document.id, observe.endpoint], [r.seen.document, 'marriott.login-observer']);
+    assert.equal(r.summaries.length, 1);
+    assert.match(r.summaries[0]!, /^Marriott saved sign-in: receipt submitted at done; after the click departed in \d+s \(route [a-z.]+\); account-auth other-account-auth, other one post response 2xx json, .*; next proof authenticated\.$/);
+    assert.doesNotMatch(r.summaries[0]!, /userID|SECRET|synthetic/);
+});
+
+test('N4 rejection and challenge: the notice settles the observation; no replay, suppression stays', async t => {
+    for (const [name, text, notice] of [['rejection', 'The email or password you entered is incorrect.', 'credential-rejected'], ['challenge', 'Verify you are human', 'challenge']] as const) await t.test(name, async child => {
+        const f = await marriottEngineFixture(child, pages);
+        const r = await run(f, page => {
+            login(page, 20);
+            setTimeout(() => { page.win.document.querySelector('main')!.insertAdjacentHTML('afterbegin', `<div role="alert">${text}</div>`); }, 60);
+        });
+        await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
+        assert.equal(r.seen.invokes, 1, 'exactly one submission, never replayed');
+        const settlement = r.driver.submission!.settlement!;
+        assert.equal(settlement.outcome, 'notice'); assert.equal(settlement.facts['notice-class'], notice);
+        assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'an unverified outcome keeps the attempt marker');
+        assert.match(r.summaries[0]!, new RegExp(`notice ${notice}`));
+    });
+});
+
+test('N4 a quiet page is observed for the full bound before the proof, and a not-submitted receipt is not observed', async t => {
+    await t.test('quiet', async child => {
+        const f = await marriottEngineFixture(child, pages);
+        let proofAt = 0, clickAt = 0;
+        const r = await run(f, () => { clickAt = Date.now(); });
+        const dispatch = f.site.dispatch.bind(f.site);
+        f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && clickAt && !proofAt) proofAt = Date.now(); return dispatch(method, params); };
+        await assert.rejects(r.result);
+        assert.equal(r.driver.submission!.settlement!.outcome, 'quiet');
+        assert.ok(proofAt - clickAt >= fastTiming.settleMs - 50, 'the proof waited for the bounded settlement');
+        assert.ok(proofAt - clickAt < fastTiming.settleMs + 1500);
+    });
+    await t.test('not-submitted', async child => {
+        const f = await marriottEngineFixture(child, pages);
+        const r = await run(f, () => undefined, {mechanical: 'not-submitted', stage: 'readiness'});
+        await assert.rejects(r.result);
+        assert.equal(r.driver.submission!.settlement!.outcome, 'not-submitted');
+        assert.match(r.summaries[0]!, /receipt not-submitted at readiness; no click to observe/);
+        assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'not-submitted never clears suppression or grants a replay');
+        assert.equal(r.seen.invokes, 1);
+    });
+});
+
+test('N4 readiness waits for the single sign-in form on one document before handing it over', async t => {
+    const f = await marriottEngineFixture(t, href => new URL(href).pathname.startsWith('/sign-in.mi') ? {html: '<main><h1>Sign In</h1></main>', setup: (page, site) => {
+        setTimeout(() => { page.win.document.querySelector('main')!.insertAdjacentHTML('beforeend', signIn); }, 100);
+        pages(href, site);
+    }} : {html: '<main></main>'});
+    // The sign-in page renders its form late: the D1 proof sees no form, the session read signs out.
+    routeObservers(f);
+    f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
+    f.site.session = () => ({status: 401, body: {}});
+    const driver = new MarriottAccountDriver(fastTiming), s = sealed(f, (page, site) => { void site.site.load(page.tab, accountLanding); signedIn(site); });
+    await verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
+        seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}});
+    assert.equal(s.seen.invokes, 1);
+    const probes = f.site.calls.filter(call => call.method === 'document.probe' && (call.params as {facts: string[]}).facts.includes('marriott.login-event.recorder'));
+    assert.ok(probes.length >= 2, 'two readiness reads (before the fill and after render) arm the recorder');
+});
+
+test('N4 a form that never becomes ready fails before dispatch, with the marker kept', async t => {
+    const f = await marriottEngineFixture(t, href => new URL(href).pathname.startsWith('/sign-in.mi') ? {html: '<main><h1>Sign In</h1><div role="alert">Your account is locked.</div>' + signIn.slice('<main><h1>Sign In</h1>'.length)} : {html: '<main></main>'});
+    routeObservers(f);
+    f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
+    f.site.session = () => ({status: 401, body: {}});
+    const driver = new MarriottAccountDriver(fastTiming);
+    let effects = 0;
+    const s = sealed(f, () => { effects++; });
+    await assert.rejects(verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, onHumanLogin: () => undefined, onSubmission: () => undefined,
+        seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}}),
+        (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'marriott-account-login-form-unavailable');
+    assert.equal(effects, 0, 'nothing was dispatched');
+    assert.equal(f.site.calls.some(call => call.method === 'network.observe'), false);
+    assert.notDeepEqual((await f.state.snapshot()).markers, {});
+});
+
+test('N4 cancellation during the settlement ends the run without a proof', async t => {
+    const f = await marriottEngineFixture(t, pages), controller = new AbortController();
+    routeObservers(f);
+    f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
+    f.site.session = () => ({status: 500, body: {}});
+    const driver = new MarriottAccountDriver(fastTiming);
+    let clicked = 0;
+    const s = sealed(f, () => { clicked = f.site.calls.length; setTimeout(() => controller.abort(), 50); });
+    await assert.rejects(verifyAccount({source: 'marriott', profile: 'personal', action: 'check', methods: marriottMethods, driver: () => driver, signal: controller.signal, onHumanLogin: () => undefined, onSubmission: () => undefined,
+        seams: {sessions: f.sessions, assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials: s.credentials}}),
+        (error: unknown) => error instanceof ConnectorError || error instanceof HotelError);
+    assert.equal(s.seen.invokes, 1);
+    assert.equal(after(f, clicked).includes('fetch.read'), false, 'no proof after a cancelled settlement');
+    assert.notDeepEqual((await f.state.snapshot()).markers, {});
+});

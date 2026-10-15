@@ -1,7 +1,8 @@
-import type {Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
+import type {ConsumedReceipt} from '../../connector/receipts.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
 import {HotelError} from '../../errors.js';
 import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
@@ -18,6 +19,24 @@ type LoginSample = DocumentHandle | null | 'context-changed';
 export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'session';
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
 const contextCodes = ['document-changed', 'unauthorized-origin', 'stale-handle'];
+type ObserverHandle = Handle & {kind: 'observer'};
+type ProbeFact = Params<'document.probe'>['facts'][number];
+/** Before the fill (and again after render): the single sign-in form the fixed fill resolves,
+ * with no notice. Reading a recorder fact arms the page's event recorder for this document. */
+const readinessFacts = ['marriott.login-shape.reason', 'marriott.login-shape.forms', 'marriott.login-shape.passwords', 'marriott.login-shape.notice-class', 'marriott.login-event.recorder'] as const satisfies readonly ProbeFact[];
+/** After the click, on a sign-in document that is still current. */
+const responseFacts = ['marriott.login-shape.notice-class', 'marriott.login-shape.password-fill', 'marriott.login-event.input', 'marriott.login-event.change', 'marriott.login-event.click',
+    'marriott.login-event.submit', 'marriott.login-event.submit-default', 'marriott.login-event.invalid', 'marriott.login-event.page-error', 'marriott.login-event.control-continuity'] as const satisfies readonly ProbeFact[];
+const observerKeys = ['path-class', 'other-auth-count', 'other-auth-method', 'other-auth-transport', 'other-auth-outcome', 'other-auth-http', 'other-auth-mime',
+    'unknown-count', 'unknown-outcome', 'unknown-http', 'userdetails-count', 'userdetails-outcome', 'identifier', 'password', 'window'] as const;
+/** N4: the value-free trace of one saved-credential submission. `receipt` is the connector's
+ * signed record (mechanics and its last phase); `settlement` is what this driver observed
+ * afterwards, read-only, before the next account proof; `proof` is that proof's status. */
+export interface MarriottSubmissionTrace {
+    receipt: ConsumedReceipt | 'missing';
+    settlement?: {outcome: 'departed' | 'notice' | 'response' | 'quiet' | 'not-submitted'; seconds: number; route: string; facts: Record<string, string>; observer: Record<string, string>};
+    proof?: AccountObservation['status'] | 'error';
+}
 
 /** Port of 0.3 `marriottAccountPage`/`performMarriottAccountProof` over fixed
  * `fetch.read` observations: userDetails, a fixed 3 s gap, then userDetails again.
@@ -31,8 +50,56 @@ export class MarriottAccountDriver implements AccountDriver {
     private human?: TabHandle;
     /** Why the last proof returned signed-out (diagnostics/tests only). */
     reason?: MarriottSignedOutReason;
+    /** The owned document a saved credential is submitted into, and its account-auth observer. */
+    private credential?: {tab: TabHandle; document: DocumentHandle; observer?: ObserverHandle};
+    private awaiting = false;
+    /** The latest submission's trace (diagnostics/tests only). */
+    submission?: MarriottSubmissionTrace;
+    private summary?: string;
     constructor(private readonly timing: MarriottTiming = marriottTiming) {}
+    /** After a submission, the post-click settlement runs first; the account proof starts only
+     * once it ends, so no userDetails/session request races the site's own login. */
     async prove(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
+        if (this.awaiting) { this.awaiting = false; await this.settleSubmission(op); }
+        const trace = this.submission && !this.submission.proof ? this.submission : undefined;
+        let status: MarriottSubmissionTrace['proof'] = 'error';
+        try { const result = await this.proof(op, salt); status = result.status; return result; }
+        finally { if (trace) { trace.proof = status; this.summary = summarize(trace); } }
+    }
+    /** Readiness: the owned sign-in tab shows the fixed fill's single form, unchanged across two
+     * reads of one complete document (before the fill and after render). The account-auth
+     * observer is installed on that document just before it is handed to the submission. */
+    async credentialDocument(op: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<DocumentHandle> {
+        const tab = await openTab() as TabHandle;
+        const browser = new MarriottBrowser(op, this.timing), until = Math.min(op.deadline, Date.now() + this.timing.settleMs);
+        let previous: string | undefined;
+        try {
+            for (;;) {
+                const state = await browser.ready(tab, until);
+                const document = state.route === 'marriott.login' && state.document ? state.document as DocumentHandle : undefined;
+                const facts = document ? await this.probe(browser, document, readinessFacts) : null;
+                const ready = !!facts && facts.forms === 'one' && facts.passwords === 'one' && facts['notice-class'] === 'none' && ['ready', 'submit-disabled'].includes(facts.reason!);
+                if (ready && previous === document!.id) {
+                    let observer: ObserverHandle | undefined;
+                    try { observer = (await browser.call('network.observe', {document: document!, endpoint: 'marriott.login-observer', durationMs: 30000})).observer as ObserverHandle; }
+                    catch (error) { if (!(error instanceof ConnectorError) || error.code === 'cancelled') throw error; }
+                    this.credential = {tab, document: document!, ...(observer ? {observer} : {})};
+                    return document!;
+                }
+                previous = ready ? document!.id : undefined;
+                await browser.pause(Math.min(this.timing.pollMs, Math.max(1, until - Date.now())));
+            }
+        } catch (error) {
+            if (error instanceof ConnectorError && error.code === 'timeout') throw new HotelError('SITE_CHANGED', 'marriott-account-login-form-unavailable');
+            throw error;
+        }
+    }
+    /** The signed receipt of the submission into `credentialDocument`. */
+    receipt(value: ConsumedReceipt | undefined): void { this.submission = {receipt: value ?? 'missing'}; }
+    submitted(): void { this.awaiting = true; }
+    /** The finished submission trace, once (connector-run reports it). */
+    takeSubmissionSummary(): string | undefined { const value = this.summary; this.summary = undefined; return value; }
+    private async proof(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
         this.reason = undefined;
         const browser = new MarriottBrowser(op, this.timing), until = Date.now() + this.timing.settleMs;
         let document: DocumentHandle;
@@ -79,6 +146,8 @@ export class MarriottAccountDriver implements AccountDriver {
         return created.tab;
     }
     async settle(op: LocalHotelOperation): Promise<void> {
+        await this.stopObserver(new MarriottBrowser(op, this.timing));
+        this.credential = undefined;
         for (const tab of [this.account, this.human]) if (tab) await op.call('tab.close', {tab});
         this.account = undefined; this.human = undefined;
     }
@@ -157,4 +226,74 @@ export class MarriottAccountDriver implements AccountDriver {
         if (typeof status !== 'number') return {kind: 'unavailable'};
         return {observation, status};
     }
+    /** Up to `settleMs` (12 s) of read-only observation of the sign-in tab after the click:
+     * it settles on a departure, a notice, or a quiet interval after an account-auth answer.
+     * Nothing here fills, clicks or fetches; the observer is stopped at the end. */
+    private async settleSubmission(op: LocalHotelOperation): Promise<void> {
+        const credential = this.credential, trace = this.submission ??= {receipt: 'missing'};
+        const browser = new MarriottBrowser(op, this.timing), started = Date.now();
+        const settled = (outcome: NonNullable<MarriottSubmissionTrace['settlement']>['outcome'], route: string, facts: Record<string, string>, observer: Record<string, string>) => {
+            trace.settlement = {outcome, seconds: Math.round((Date.now() - started) / 1000), route, facts, observer};
+        };
+        if (!credential) return;
+        if (trace.receipt !== 'missing' && trace.receipt.mechanical === 'not-submitted') {
+            await this.stopObserver(browser);
+            return settled('not-submitted', 'marriott.login', {}, {});
+        }
+        const end = Math.min(op.deadline, started + this.timing.settleMs), grace = Math.min(3000, this.timing.settleMs / 4);
+        let outcome: NonNullable<MarriottSubmissionTrace['settlement']>['outcome'] = 'quiet', route = 'marriott.login', observer: Record<string, string> = {}, answered: number | undefined;
+        while (Date.now() < end) {
+            const state = await this.tabState(browser, credential.tab);
+            if (!state || state.route !== 'marriott.login' || state.document?.id !== credential.document.id) { outcome = 'departed'; route = state?.route ?? 'none'; break; }
+            const notice = await this.probe(browser, credential.document, ['marriott.login-shape.notice-class']);
+            if (!notice) { outcome = 'departed'; route = 'none'; break; }
+            if (notice['notice-class'] !== 'none') { outcome = 'notice'; break; }
+            observer = await this.readObserver(browser) ?? observer;
+            if (answered === undefined && ['other-auth', 'unknown'].some(c => (observer[c + '-count'] ?? 'none') !== 'none' && observer[c + '-outcome'] !== 'pending')) answered = Date.now();
+            if (answered !== undefined && Date.now() - answered >= grace) { outcome = 'response'; break; }
+            await browser.pause(Math.min(this.timing.pollMs, Math.max(1, end - Date.now())));
+        }
+        let facts: Record<string, string> = {};
+        if (outcome !== 'departed') {
+            facts = await this.probe(browser, credential.document, responseFacts) ?? {};
+            observer = await this.readObserver(browser) ?? observer;
+        }
+        await this.stopObserver(browser);
+        settled(outcome, route, facts, observer);
+    }
+    private async tabState(browser: MarriottBrowser, tab: TabHandle): Promise<Results<'tab.state'> | null> {
+        try { return await browser.call('tab.state', {tab}); }
+        catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return null; throw error; }
+    }
+    /** Closed login-shape/login-event facts by field name; null once the document is gone. */
+    private async probe(browser: MarriottBrowser, document: DocumentHandle, ids: readonly ProbeFact[]): Promise<Record<string, string> | null> {
+        try {
+            const result = await browser.call('document.probe', {document, facts: [...ids]});
+            return Object.fromEntries(result.facts.map(item => [item.id.replace(/^marriott\.login-(?:shape|event)\./, ''), String(item.value)]));
+        } catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return null; throw error; }
+    }
+    private async readObserver(browser: MarriottBrowser): Promise<Record<string, string> | null> {
+        const observer = this.credential?.observer;
+        if (!observer) return null;
+        try {
+            const result = await browser.call('network.read', {observer});
+            const facts = new Map(result.facts.map(item => [item.id, String(item.value)]));
+            return Object.fromEntries(observerKeys.flatMap(key => facts.has('login.' + key) ? [[key, facts.get('login.' + key)!]] : []));
+        } catch (error) { if (error instanceof ConnectorError && error.code !== 'cancelled') return null; throw error; }
+    }
+    private async stopObserver(browser: MarriottBrowser): Promise<void> {
+        const observer = this.credential?.observer;
+        if (!observer) return;
+        delete this.credential!.observer;
+        try { await browser.call('network.stop', {observer}); } catch (error) { if (!(error instanceof ConnectorError) || error.code === 'cancelled') throw error; }
+    }
+}
+/** One value-free line: closed classes and a whole-second duration only. */
+function summarize(trace: MarriottSubmissionTrace): string {
+    const receipt = trace.receipt === 'missing' ? 'receipt missing' : `receipt ${trace.receipt.mechanical} at ${trace.receipt.stage ?? 'no stage'}`;
+    const s = trace.settlement, o = s?.observer ?? {}, f = s?.facts ?? {};
+    const after = !s ? 'no observation' : s.outcome === 'not-submitted' ? 'no click to observe'
+        : `after the click ${s.outcome} in ${s.seconds}s (route ${s.route}${f['notice-class'] ? `, notice ${f['notice-class']}` : ''}${f['password-fill'] ? `, password ${f['password-fill']}` : ''}${f.click ? `, click ${f.click}, submit ${f.submit}, submit-default ${f['submit-default']}` : ''})`
+            + (o['path-class'] ? `; account-auth ${o['path-class']}, other ${o['other-auth-count']} ${o['other-auth-method']} ${o['other-auth-outcome']} ${o['other-auth-http']} ${o['other-auth-mime']}, unknown ${o['unknown-count']}, userdetails ${o['userdetails-count']}, password ${o.password}, window ${o.window}` : '');
+    return `Marriott saved sign-in: ${receipt}; ${after}; next proof ${trace.proof ?? 'none'}.`;
 }

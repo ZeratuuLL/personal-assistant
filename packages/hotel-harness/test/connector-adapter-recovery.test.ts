@@ -143,7 +143,9 @@ const split = (rows: readonly string[]): RoomCard => {
 const cashRoom = split(observedRoomRows);
 const marriottSite: Router = (href, site) => href.startsWith(directHref) ? {html: resultsPage([jw]), setup: paginate} :
     href.includes('/search/availabilityCalendar.mi') ? {redirect: roomsHref} :
-    href === roomsHref ? {html: roomsPage(jw.name, [cashRoom]), setup: (page: Page, value) => { expandable(page, [cashRoom]); pointsForm(page, value, roomsHref + '&useRewardsPoints=true'); }} : {html: '<main></main>'};
+    href === roomsHref ? {html: roomsPage(jw.name, [cashRoom]), setup: (page: Page, value) => { expandable(page, [cashRoom]); pointsForm(page, value, roomsHref + '&useRewardsPoints=true'); }} :
+    // N4: the saved credential is filled only into a ready sign-in form.
+    new URL(href).pathname === '/sign-in.mi' ? {html: '<main><form action="/sign-in.mi" method="post"><input type="text"><input type="password"><button type="submit">Sign In</button></form></main>'} : {html: '<main></main>'};
 async function marriott(t: import('node:test').TestContext) {
     const f = await marriottEngineFixture(t, marriottSite);
     f.site.session = () => ({status: 401, body: {}});

@@ -28,7 +28,7 @@ export const marriottTiming: MarriottTiming = {
  * `requiredMethods` when they open the operation. */
 export const marriottSearchMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'document.probe', 'document.extract', 'document.scroll',
     'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read'] as const satisfies readonly Method[];
-export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'human.wait', 'consent.request'] as const satisfies readonly Method[];
+export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'network.observe', 'network.read', 'network.stop', 'human.wait', 'consent.request'] as const satisfies readonly Method[];
 
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'>;
 
