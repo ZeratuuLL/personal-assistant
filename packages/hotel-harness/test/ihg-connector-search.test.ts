@@ -478,3 +478,28 @@ test('a valid offers response delayed 31 s is accepted', async t => {
         assert.equal(raw.hotels.length, 1);
     } finally { done = true; await ticker; op.close(); }
 });
+
+test('B4: the results page rewriting its own URL before the results request follows the reviewed table', async () => {
+    // Keys sorted, duplicates kept in their order (a stable sort): the fixture redirect carries opaque=a&opaque=b.
+    const reorder = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').sort((a, b) => a.split('=')[0]! < b.split('=')[0]! ? -1 : a.split('=')[0]! > b.split('=')[0]! ? 1 : 0).join('&');
+    const atCatalog = (change: (href: string) => string) => (method: string, params: any, href: string) => method === 'fetch.read' && params.endpoint === 'ihg.catalog' ? change(href) : undefined;
+    const atOffers = (change: (href: string) => string) => (method: string, params: any, href: string) => method === 'fetch.read' && params.endpoint === 'ihg.offers' ? change(href) : undefined;
+    const baseline = await run({});
+    // Accepted: reorder, encoding of an equal value and the added singleton setPMCookies=true.
+    for (const rewrite of [atCatalog(href => reorder(href) + '&setPMCookies=true'), atCatalog(href => href.replace('qAdlt=2', 'qAdl%74=2')), atOffers(href => href.includes('setPMCookies') ? reorder(href) : href + '&setPMCookies=true')]) {
+        const {raw, op} = await run({rewrite});
+        assert.equal(raw.status, 'complete', String(raw.phase));
+        assert.deepEqual(raw.hotels, baseline.raw.hotels);
+        assert.equal(op.log.catalogs.length, 1); assert.equal(op.log.offers.length, baseline.op.log.offers.length);
+    }
+    // Rejected: an unsubstantiated added key (the synthetic qSrt=sBR), a changed registered value,
+    // a duplicate singleton, another value of the presentation key and an opaque key: a fixed
+    // value-free step, and the results request is never sent. Opaque values and duplicate order must stay.
+    for (const change of [(h: string) => h + '&qSrt=sBR', (h: string) => h.replace('qAdlt=2', 'qAdlt=1'), (h: string) => h + '&qRms=1', (h: string) => h + '&setPMCookies=false', (h: string) => h + '&opaque=private-canary', (h: string) => h.replace('opaque=a&opaque=b', 'opaque=b&opaque=a'), (h: string) => h.replace('opaque=a', 'opaque=private-canary')]) {
+        const op = bound(new IhgFixtureOperation({rewrite: atCatalog(change)}));
+        try {
+            await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'ihg-results-request-code-document-changed' && !/canary|https?:/.test(JSON.stringify({step: error.step, message: error.message})));
+            assert.equal(op.log.catalogs.length, 0);
+        } finally { op.close(); }
+    }
+});
