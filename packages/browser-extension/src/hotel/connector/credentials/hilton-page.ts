@@ -6,7 +6,7 @@ import { type HiltonSubmitCheckReason } from '../../recovery-protocol.js';
 export type HiltonRecoveryPageState = 'ready' | 'not-ready' | 'filled' | 'submitted' | 'native-invalid' | 'submit-not-reached' | 'submit-unhandled' | 'submit-dispatched' | 'submit-dispatched-error' | 'challenge' | 'access-denied' | 'unknown-page';
 // Serialized only into the top-level pinned ISOLATED document. The credential is
 // used by this one invocation and is never put in a page-global object or result.
-export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', credential?: {
+export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', credential?: null | {
     username: string;
     password: string;
 }, expiry = 0): HiltonRecoveryPageState {
@@ -34,7 +34,7 @@ export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', crede
         if (!trusted())
             return 'unknown-page';
         if (action === 'clear') {
-            for (const input of document.querySelectorAll<HTMLInputElement>('input[name="password"][type="password"]'))
+            for (const input of document.querySelectorAll<HTMLInputElement>('input[type="password"]'))
                 if (visible(input) && !input.disabled && !input.readOnly)
                     set(input, '');
             return 'ready';
@@ -53,7 +53,7 @@ export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', crede
             }
         };
         const ownTarget = (raw: string | null) => !raw || raw === '_self';
-        const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && !!form.querySelector('input[name="username"][type="text"]'));
+        const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && !!form.querySelector('input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]'));
         if (forms.length !== 1)
             return 'unknown-page';
         const form = forms[0]!;
@@ -63,9 +63,9 @@ export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', crede
             // A base target also governs an otherwise target-less form.
             if (!form.getAttribute('target') && !ownTarget(document.querySelector('base[target]')?.getAttribute('target') ?? null))
                 return null;
-            const users = [...form.querySelectorAll<HTMLInputElement>('input[name="username"][type="text"]')].filter(visible);
-            const passwords = [...form.querySelectorAll<HTMLInputElement>('input[name="password"][type="password"]')].filter(visible);
-            const buttons = [...form.querySelectorAll<HTMLButtonElement>('button[type="submit"]')].filter(e => visible(e) && (e.getAttribute('aria-label') ?? e.textContent ?? '').trim() === 'Sign In');
+            const users = [...form.querySelectorAll<HTMLInputElement>('input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]')].filter(visible);
+            const passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible);
+            const buttons = [...form.querySelectorAll<HTMLButtonElement>('button[type="submit"]')].filter(e => visible(e) && /^sign in$/i.test((e.getAttribute('aria-label') ?? e.textContent ?? '').replace(/\s+/g, ' ').trim()));
             if (users.length !== 1 || passwords.length !== 1 || buttons.length !== 1 || [...document.querySelectorAll('input[type="password"]')].filter(visible).length !== 1)
                 return null;
             const user = users[0]!, pass = passwords[0]!, button = buttons[0]!;
@@ -73,7 +73,7 @@ export function hiltonCredentialPage(action: 'inspect' | 'fill' | 'clear', crede
                 return null;
             if (!sameOrigin(button.getAttribute('formaction') || form.getAttribute('action')) || !ownTarget(button.getAttribute('formtarget')))
                 return null;
-            if ([...document.querySelectorAll<HTMLFormElement>('form')].filter(f => visible(f) && !!f.querySelector('input[name="username"][type="text"]')).length !== 1)
+            if ([...document.querySelectorAll<HTMLFormElement>('form')].filter(f => visible(f) && !!f.querySelector('input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]')).length !== 1)
                 return null;
             return { user, pass, button };
         };
@@ -149,14 +149,14 @@ export function hiltonCredentialSubmit(mode: 'check' | 'submit' = 'submit', expi
     try {
         if (!trusted())
             return fail('route');
-        const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && !!form.querySelector('input[name="username"][type="text"]'));
+        const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && !!form.querySelector('input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]'));
         if (forms.length !== 1)
             return fail('form-count');
         const form = forms[0]!;
         if (!sameOrigin(form.getAttribute('action')) || !ownTarget(form.getAttribute('target')) || !form.getAttribute('target') && !ownTarget(document.querySelector('base[target]')?.getAttribute('target') ?? null))
             return fail('form-target');
-        const users = [...form.querySelectorAll<HTMLInputElement>('input[name="username"][type="text"]')].filter(visible), passwords = [...form.querySelectorAll<HTMLInputElement>('input[name="password"][type="password"]')].filter(visible);
-        const buttons = [...form.querySelectorAll<HTMLButtonElement>('button[type="submit"]')].filter(e => visible(e) && (e.getAttribute('aria-label') ?? e.textContent ?? '').trim() === 'Sign In');
+        const users = [...form.querySelectorAll<HTMLInputElement>('input[type="text"][name="username"],input[type="email"][name="username"],input[type="text"][autocomplete="username"],input[type="email"][autocomplete="username"],input[type="email"][name="email"]')].filter(visible), passwords = [...form.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible);
+        const buttons = [...form.querySelectorAll<HTMLButtonElement>('button[type="submit"]')].filter(e => visible(e) && /^sign in$/i.test((e.getAttribute('aria-label') ?? e.textContent ?? '').replace(/\s+/g, ' ').trim()));
         if (users.length !== 1 || passwords.length !== 1 || buttons.length !== 1 || [...document.querySelectorAll('input[type="password"]')].filter(visible).length !== 1)
             return fail('control-count');
         const user = users[0]!, pass = passwords[0]!, button = buttons[0]!;

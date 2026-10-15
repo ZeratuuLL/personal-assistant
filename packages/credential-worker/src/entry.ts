@@ -57,7 +57,7 @@ async function run(): Promise<RecoveryResult> {
       args:['--restore-last-session'],viewport:{width:1440,height:1000},
     });
     if(source==='hilton'||source==='ihg'||source==='marriott'){
-      result=await recoverSealedHotel(directory,source,profile,credential,controller.signal);
+      result=await recoverSealedHotel(directory,source,profile,credential,controller.signal,step=>emit(`hotel-sealed-${step}`));
     } else if(source==='alaska') {
       result=await recoverManagedAccount(directory,source,profile,credential,{launch,onVerificationReady:()=>process.stdout.write('verification-ready\n'),inspectIdentity:readAlaskaIdentity,config,cancelled:()=>cancelled,onContext:value=>{context=value;},onEvent:emit});
     } else {

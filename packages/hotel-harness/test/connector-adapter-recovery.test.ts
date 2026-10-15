@@ -22,7 +22,7 @@ import type {Router as MarriottRouter} from './fixtures/marriott-connector.js';
 import {identity, legacyInstallationId, localFixture} from './fixtures/connector-operation.js';
 import {FixtureOperation, member, type Scenario} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
-import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, paginate, pointsForm, resultsPage, roomsPage, signedIn, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
+import {consumer, directHref, expandable, fastTiming, marriottEngineFixture, member as marriottMember, paginate, pointsForm, resultsPage, roomsPage, signedIn, userDetails, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
 const noGate = () => undefined;
@@ -147,7 +147,8 @@ const marriottSite: Router = (href, site) => href.startsWith(directHref) ? {html
 async function marriott(t: import('node:test').TestContext) {
     const f = await marriottEngineFixture(t, marriottSite);
     f.site.session = () => ({status: 401, body: {}});
-    const signIn = () => { f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
+    f.site.identity = () => ({status: 401, body: {}});
+    const signIn = () => { f.site.session = () => ({status: 200, body: signedIn(consumer)}); f.site.identity = () => ({status: 200, body: userDetails(marriottMember)}); };
     const client = ownedConnect((method, params) => f.site.dispatch(method, params));
     return {f, signIn, client};
 }

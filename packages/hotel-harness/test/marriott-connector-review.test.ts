@@ -9,7 +9,7 @@ import {readMarriottResults} from '../src/providers/marriott/connector-results.j
 import {searchMarriottThroughConnector, verifyMarriottAccount} from '../src/providers/marriott/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
 import {buildMarriottDirectResultsUrl} from '../../browser-extension/src/hotel/providers/marriott/query.js';
-import {consumer, directHref, fastTiming, homePage, marriottEngineFixture, query, resultsPage, signedIn, type Hotel, type Page, type Router} from './fixtures/marriott-connector.js';
+import {consumer, directHref, fastTiming, homePage, marriottEngineFixture, member, query, resultsPage, signedIn, userDetails, type Hotel, type Page, type Router} from './fixtures/marriott-connector.js';
 
 // Independent-review reproductions of 16b2aa4, kept as regressions.
 const hotel: Hotel = {name: 'JW Marriott Miami', code: 'MIAJW', amount: 401, miles: 1};
@@ -35,8 +35,9 @@ for (const mode of ['attach', 'check', 'login', 'new-human-binding'] as const) t
     const bound = mode === 'check' || mode === 'login';
     const f = await marriottEngineFixture(t, () => ({html: '<main><h1>Marriott</h1></main>'}), {bound});
     if (mode === 'login' || mode === 'new-human-binding') {
+        f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 200, body: {authenticated: false}});
-        f.site.onHuman = () => { f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
+        f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); f.site.session = () => ({status: 200, body: signedIn(consumer)}); };
     }
     const op = await openAlone(f, marriottAccountMethods, bound ? 'authentication' : 'binding');
     try { await verifyMarriottAccount(op, {timing: fastTiming, mode: 'manual'}); } finally { await op.close(); }

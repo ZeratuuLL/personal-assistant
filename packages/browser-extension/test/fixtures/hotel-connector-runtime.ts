@@ -111,10 +111,14 @@ export function chromeMock(options: ChromeMockOptions) {
         scripting: {
             executeScript: async (script: {target: {tabId: number; documentIds?: string[]; frameIds?: number[]}; world: string; func: (...args: any[]) => any; args: unknown[]}) => {
                 const text = Function.prototype.toString.call(script.func);
+                // Real Chrome refuses arguments it cannot serialize, such as undefined.
+                if ((script.args ?? []).some(arg => arg === undefined)) throw new Error('Error in invocation of scripting.executeScript: Value is unserializable.');
                 options.beforeScript?.(script);
                 scripts.push({tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args});
                 const current = documents.get(script.target.tabId);
-                if (!current || script.target.documentIds && script.target.documentIds[0] !== current.id) return [];
+                if (!current) return [];
+                // Real Chrome rejects a document the tab has navigated away from.
+                if (script.target.documentIds && script.target.documentIds[0] !== current.id) throw new Error(`No document with id '${script.target.documentIds[0]}' in tab with id ${script.target.tabId}.`);
                 let implementation = current.implementations.get(text);
                 if (!implementation) { implementation = current.dom.window.eval('(' + text + ')') as (...args: any[]) => any; current.implementations.set(text, implementation); }
                 const args = current.dom.window.JSON.parse(JSON.stringify(script.args));

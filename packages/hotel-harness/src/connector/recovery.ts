@@ -30,6 +30,13 @@ export interface AccountDriver {
     /** Confirm cleanup of account/consent resources before publishing proof or
      * clearing markers. Unconfirmed cleanup throws and keeps suppression. */
     settle(operation: LocalHotelOperation): Promise<void>;
+    /** Told once a saved credential was mechanically submitted in the owned tab, before the
+     * policy's next proof: the driver lets the site finish that sign-in in place instead of
+     * navigating away from it. */
+    submitted?(): void;
+    /** Optional: the owned document a saved credential is filled into, once the site's login
+     * form is ready. Without it the human sign-in tab's interactive document is used. */
+    credentialDocument?(operation: LocalHotelOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}>;
 }
 export interface CredentialRecovery {
     /** N5 authorizes the ticket for this same exclusive browser operation and
@@ -85,6 +92,7 @@ export class HotelRecoveryPolicy {
         if (outcome === 'credentials-unavailable') return this.human(salt);
         if (outcome !== 'dispatched') throw new ConnectorError('receipt-invalid');
         await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline));
+        this.driver.submitted?.();
         const proof = await this.prove(salt);
         return proof.status === 'authenticated' ? proof : this.human(salt);
     }

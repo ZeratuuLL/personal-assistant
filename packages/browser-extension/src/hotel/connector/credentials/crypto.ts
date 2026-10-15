@@ -1,7 +1,7 @@
 /** Shared WebCrypto only: usable in MV3 and the signed Node worker. No CLI
  * credential API, discovery trust, key generation on recovery, or exception text. */
 import * as s from '../schema.js';
-import {ownerSchema} from '../contract.js';
+import {ownerSchema, submissionStages} from '../contract.js';
 import type {EndpointIdentity, EndpointPin, EndpointRole, CredentialTicket, SealedCredentialEnvelope, SubmissionReceipt} from '../pairing.js';
 import {ConnectorError, randomHex} from '../transport/wire.js';
 
@@ -83,11 +83,11 @@ export const envelopeSchema = s.object({version: s.literal(1), suite: s.literal(
     senderKeyId: s.digest, recipientKeyId: s.digest, ephemeralPublicKey: key, nonce: s.text(24, 24, /^[a-f0-9]{24}$/),
     ciphertext: s.text(62000, 32, /^[a-f0-9]+$/), signature});
 export const ackSchema = s.object({type: s.literal('credential-ack'), ticket: ticketSchema, receiptId: s.id,
-    completedAt: s.timestamp, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), signature});
+    completedAt: s.timestamp, mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), stage: s.optional(s.enumeration(submissionStages)), signature});
 export type CredentialAck = s.Infer<typeof ackSchema>;
 export const receiptSchema = s.object({version: s.literal(1), receiptId: s.id, owner: ownerSchema, provider: s.enumeration(['hilton', 'ihg', 'marriott']),
     actionId: s.id, ticketId: s.id, workerKeyId: s.digest, connectorKeyId: s.digest, completedAt: s.timestamp,
-    mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), workerStatus: s.literal('failed'), signature});
+    mechanical: s.enumeration(['submitted', 'not-submitted', 'unknown']), stage: s.optional(s.enumeration(submissionStages)), workerStatus: s.literal('failed'), signature});
 export function liveTicket(ticket: unknown): void {
     if (!ticketSchema.check(ticket)) throw new ConnectorError('invalid-input');
     if (ticket.expiresAt <= Date.now()) throw new ConnectorError('timeout');

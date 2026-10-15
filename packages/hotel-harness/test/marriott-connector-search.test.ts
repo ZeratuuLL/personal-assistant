@@ -10,7 +10,7 @@ import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {authenticatedFixture} from './fixtures/result.js';
 import {observedRewardRoomRows, observedRoomName, observedRoomRows} from './marriott-room-rows.fixture.js';
-import {destinationForm, directHref, expandable, fastTiming, homePage, marriottEngineFixture, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard, type Router, type FakeMarriottSite} from './fixtures/marriott-connector.js';
+import {destinationForm, directHref, expandable, fastTiming, homePage, marriottEngineFixture, member, paginate, pointsForm, resultsPage, roomsPage, userDetails, type Hotel, type Page, type RoomCard, type Router, type FakeMarriottSite} from './fixtures/marriott-connector.js';
 
 const q: HotelQuery = {source: 'marriott', profile: 'personal', destination: 'Miami, FL, USA', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const cash = q, both: HotelQuery = {...q, payments: ['cash', 'points']};
@@ -53,8 +53,10 @@ test('direct engine search proves the account before and after retrieval and ret
     const nightly = result.hotels[0]!.offers.find(offer => offer.productLabel === 'Public nightly-from cash')!;
     assert.equal(nightly.cash!.amount, 401); assert.equal(nightly.cash!.total, undefined); assert.deepEqual(nightly.rooms, []); assert.deepEqual(nightly.cancellation, {});
     assert.match(notes(result), /Provider-reported straight-line distance from the resolved destination/);
-    // Session → identity → session, twice per proof; one proof before and one after retrieval.
-    assert.deepEqual(f.site.fetches.filter(path => path.endsWith('/session')).length, 8);
+    // userDetails twice per proof; one proof before and one after retrieval; a confirming
+    // userDetails answer never consults the session endpoint.
+    assert.deepEqual(f.site.fetches.filter(path => path.endsWith('/userDetails')).length, 4);
+    assert.equal(f.site.fetches.some(path => path.endsWith('/session')), false);
     assert.ok(f.site.calls.every(call => [...marriottSearchMethods, 'consent.request', 'human.wait'].includes(call.method as never)));
     assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
     // Background-only: every owned tab the run created was closed again.
@@ -116,8 +118,8 @@ test('unsupported queries are rejected before any browser work', async t => {
 });
 test('an identity change before the final proof releases no prices', async t => {
     const f = await marriottEngineFixture(t, site([jw])), op = await f.open();
-    let sessions = 0;
-    f.site.session = () => ({status: 200, body: {authenticated: true, data: {consumerID: ++sessions > 4 ? 'C-other' : 'C-100'}}});
+    let reads = 0;
+    f.site.identity = () => ({status: 200, body: userDetails(++reads > 2 ? '987654321' : member)});
     try { await assert.rejects(new HotelRecoveryPolicy(op, new MarriottAccountDriver(fastTiming)).run(o => readMarriottConnectorPrices(o, cash, {}, timing)), (error: unknown) => error instanceof HotelError && error.code === 'IDENTITY_MISMATCH'); }
     finally { await op.close(true); }
 });

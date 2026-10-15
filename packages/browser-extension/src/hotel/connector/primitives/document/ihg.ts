@@ -44,7 +44,7 @@ export function ihgDocument(ctx: DocumentContext): DocumentHooks {
                 return {
                     'visible-native-header': () => (ancestors(el).some(n => n.matches('header,[role="banner"]') && visible(n))), 'hooked-signin-anchor': () => (el.matches('a.login-signin')&&!el.hasAttribute('disabled')&&el.getAttribute('aria-disabled')!=='true'),
                     'exact-signin-or-account-home-fallback': () => ihgSigninKind(el)!=='none',
-                    'outside-form': () => (!form && !el.hasAttribute('form')), 'self-target': () => (el.tagName === 'A' && (!el.getAttribute('target') || el.getAttribute('target') === '_self') && (() => { const u = new URL(el.getAttribute('href') ?? '', document.baseURI); return u.origin === request.origin && !u.username && !u.password && /^(?:\/hotels\/us\/en\/(?:reservation|login)|\/rewardsclub\/us\/en\/login)(?:[/?#]|$)/.test(u.pathname); })()),
+                    'outside-form': () => (!form && !el.hasAttribute('form')), 'self-target': () => (el.tagName === 'A' && (!el.getAttribute('target') || el.getAttribute('target') === '_self') && (/^javascript:void\(0\);?$/.test((el.getAttribute('href') ?? '').trim()) || (() => { const u = new URL(el.getAttribute('href') ?? '', document.baseURI); return u.origin === request.origin && !u.username && !u.password && /^(?:\/hotels\/us\/en\/(?:reservation|login)|\/rewardsclub\/us\/en\/login)(?:[/?#]|$)/.test(u.pathname); })())),
                 };
             },
             orderSelected: (selected: Element[]) => { if(ctx.authority==='ihg.sign-in-entry')selected.sort((a,b)=>Number(ihgSigninKind(a)==='fallback')-Number(ihgSigninKind(b)==='fallback')); },

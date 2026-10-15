@@ -27,3 +27,10 @@ test('the shipped worker entry loads it with one synchronous importScripts befor
     const manifest = JSON.parse(fs.readFileSync(path.join(packageDirectory, 'manifest.hotel.json'), 'utf8'));
     assert.equal(manifest.background.type, undefined, 'classic worker (importScripts), not a module worker');
 });
+
+test('hotel-bundle.json ships the 1.0 self-reload page as an explicit asset, not the 0.3 one', () => {
+    assert.equal(inventory.assets['reload.html'], 'assets/hotel/reload.html');
+    assert.equal(inventory.assets['reload.js'], 'assets/hotel/reload.js');
+    assert.ok(!Object.hasOwn(inventory.scripts, 'reload.js'));
+    assert.match(fs.readFileSync(path.join(packageDirectory, 'assets/hotel/reload.js'), 'utf8'), /searchParams\.get\('build'\)/);
+});

@@ -72,6 +72,8 @@ export interface IhgAccountOptions {
     pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Poll window for a pending page (0.3: 35 s). */
     windowMs?: number;
+    /** How long a just-submitted sign-in may settle in place (default 25 s). */
+    submissionSettleMs?: number;
     /** Where the retained anchor reference is kept; omitted keeps none. */
     anchors?: IhgAnchorStore;
 }
@@ -85,6 +87,10 @@ export class IhgAccountDriver implements AccountDriver {
     private tab: TabHandle | undefined;
     private authenticated = false;
     private proofs = 0;
+    /** A saved credential was just submitted in this tab (observed live: navigating home right
+     * away interrupts IHG's sign-in, which then reads signed out). */
+    private afterSubmission = false;
+    submitted(): void { this.afterSubmission = true; }
     private readonly anchors: IhgAnchorStore;
     constructor(private readonly options: IhgAccountOptions = {}) { this.anchors = options.anchors ?? new IhgAnchorStore(); }
     private pause(op: IhgOperation, ms: number) { return (this.options.pause ?? delay)(ms, op.signal); }
@@ -105,6 +111,22 @@ export class IhgAccountDriver implements AccountDriver {
         const first = this.proofs++ === 0, end = Math.min(op.deadline, Date.now() + (this.options.windowMs ?? 35000));
         this.authenticated = false;
         if (!this.tab) this.tab = await this.acquire(op);
+        else if (this.afterSubmission) {
+            // Let the submitted sign-in finish in place: wait on the current page for the
+            // authenticated account, then fall back to the ordinary fresh home check.
+            this.afterSubmission = false;
+            const settleEnd = Math.min(end, Date.now() + (this.options.submissionSettleMs ?? 25000));
+            while (Date.now() < settleEnd) {
+                const state = await this.inspect(op, salt);
+                if (state.state === 'authenticated') {
+                    this.authenticated = true;
+                    return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result, legacyInstallationId: op.installationId};
+                }
+                if (state.state !== 'pending' && state.state !== 'signed-out') break;
+                await this.pause(op, 500);
+            }
+            await tabNavigate(op, this.tab, 'ihg.home', ihgHomeURL);
+        }
         else await tabNavigate(op, this.tab, 'ihg.home', ihgHomeURL);
         // Only the first proof may restore a lapsed site session: click Sign In once and re-read.
         let restoreAttempted = false, restorePending = false;

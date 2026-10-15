@@ -47,9 +47,10 @@ export function commandSignal(external?: AbortSignal): { signal: AbortSignal; di
 }
 
 // The sign-in tab is the document the sealed credential channel submits into.
-function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams): CredentialRecovery {
+function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, ready?: AccountDriver['credentialDocument']): CredentialRecovery {
  let real: Promise<CredentialRecovery> | undefined;
  const document = async () => {
+  if (ready) return ready(operation, () => humanTab(operation));
   const tab = await humanTab(operation);
   const state = await operation.call('tab.wait', { tab, ready: 'interactive' });
   if (!state.document) throw new HotelError('SITE_CHANGED', 'credential-document');
@@ -94,7 +95,7 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
    return humanTab(op);
   };
   // A shared `search` operation never recovers: it may not hold the exclusive credential or human steps.
-  const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams);
+  const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver));
   result = await body(operation, { directory, driver, credentials, mode });
  } catch (error) {
   await operation.close(true).catch(() => undefined);

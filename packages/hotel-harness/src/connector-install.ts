@@ -3,8 +3,9 @@
  * This is the only operator entrypoint to the 1.0 installer. Ordinary setup, search and
  * auth never import it. Every mode names its target explicitly (`--root` and
  * `--profile`); there is no default, so a dev or test installation can never fall back
- * to the everyday one. The command never launches Chrome: where Chrome must load or
- * reload the unpacked extension it prints one instruction and waits for the operator.
+ * to the everyday one. The CLI entry opens the reload and installation pages in Chrome
+ * through an injectable opener; a first load of the unpacked extension, and any case where
+ * the opener fails, prints one instruction and waits for the operator.
  *
  * install / upgrade order (Ruling 5 Q2/Q11): read the built release and check its
  * embedded build digest, write it, pair (re-pair only with `--re-pair`), publish
@@ -51,7 +52,8 @@ export const usage = `Usage: npm run hotel-connector -- <mode> --root <profiles-
 Deliberately installs, upgrades or restores the Hotels 1.0 connector for exactly one
 named profile. --root and --profile are always required; nothing has a default.
 The connection root is <profiles-root>/hilton/<name>/.hotel-browser-bridge.
-This command never opens Chrome; it prints what to do in Chrome and waits.
+On macOS it opens the reload and installation pages in Chrome itself; if that
+fails (or the running build has no reload page) it prints what to do and waits.
 
 There is one installation per device. Install dev versions with upgrade; do not
 create a second installation. Tests must use a temporary root and a synthetic worker.
@@ -125,6 +127,11 @@ export interface CommandDependencies {
     composition?: ConnectorComposition;
     /** Defaults to printing the page URL and waiting until the pairing exchange ends. */
     openInstallationPage?(url: string, signal: AbortSignal): Promise<void>;
+    /** Opens a URL in the user's Chrome (the CLI entry supplies `open -a "Google Chrome"`). When absent or
+     * when it rejects, the printed manual instructions are the fallback. Tests inject it; they never open Chrome. */
+    openBrowserUrl?(url: string): Promise<void>;
+    /** Pause after the reload page was opened, so the reloaded build is up before install.html opens. */
+    delay?(ms: number, signal: AbortSignal): Promise<void>;
     /** Builds the release and returns its directory. Defaults to the repository's hotel build. */
     buildRelease?(): Promise<string>;
     /** Verifies the worker bundle's signature and seal and that it has the accessor's
@@ -326,6 +333,17 @@ async function saveBackup(sessions: Sessions, profile: string, root: string, tar
 const loadInstruction = (extension: string) => `In the Chrome profile meant for this installation, open chrome://extensions, turn on Developer mode, choose Load unpacked and select ${extension}`;
 const reloadInstruction = (extensionId: string) => `In chrome://extensions, click Reload on Personal Assistant — Hotels (${extensionId})`;
 
+const reloadSettleMs = 4000;
+/** Opens the self-reload page of the build on disk. False (manual fallback) when there is no opener or it fails.
+ * A running build without a reload page cannot self-reload; the printed manual step then applies. */
+async function reloadThroughBrowser(extensionId: string, build: string, deps: CommandDependencies, signal: AbortSignal): Promise<boolean> {
+    if (!deps.openBrowserUrl) return false;
+    try { await deps.openBrowserUrl(`chrome-extension://${extensionId}/reload.html?build=${build}`); } catch { return false; }
+    deps.io.out('Opened the reload page in Chrome. If nothing happens (the running build has no reload page), reload manually: ' + reloadInstruction(extensionId) + '.');
+    await deps.delay?.(reloadSettleMs, signal);
+    return true;
+}
+
 async function installOrUpgrade(args: Arguments, deps: CommandDependencies, signal: AbortSignal): Promise<void> {
     const {io} = deps;
     const sessions = new Sessions(args.root);
@@ -370,10 +388,17 @@ async function installOrUpgrade(args: Arguments, deps: CommandDependencies, sign
     if (['prepared', 'release-writing', 'release-written'].includes(installer.phase)) {
         await installer.writeRelease(artifact);
         io.out(`Wrote release ${artifact.release} (build ${artifact.build}).`);
-        await deps.io.confirm((args.mode === 'install' ? loadInstruction(extension) : reloadInstruction(extensionId)) + ', then press Enter.', signal);
+        // First installation must be loaded by hand once; an upgrade reloads itself through the new build's reload page.
+        if (args.mode === 'install' || !await reloadThroughBrowser(extensionId, artifact.build, deps, signal)) {
+            await deps.io.confirm((args.mode === 'install' ? loadInstruction(extension) : reloadInstruction(extensionId)) + ', then press Enter.', signal);
+        }
     }
     const openInstallationPage = deps.openInstallationPage ?? (async (url: string, pageSignal: AbortSignal) => {
-        io.out(`Open this page in that Chrome profile within 60 seconds: ${url}`);
+        let opened = false;
+        if (deps.openBrowserUrl) {
+            try { await deps.openBrowserUrl(url); opened = true; io.out('Opened the installation page in Chrome.'); } catch { /* manual fallback below */ }
+        }
+        if (!opened) io.out(`Open this page in that Chrome profile within 60 seconds: ${url}`);
         await new Promise<void>(resolve => { if (pageSignal.aborted) resolve(); else pageSignal.addEventListener('abort', () => resolve(), {once: true}); });
     });
     if (installer.phase === 'release-written') {
@@ -451,7 +476,7 @@ async function restoreBackup(args: Arguments, deps: CommandDependencies, signal:
     });
     io.out(`Restored ${backup.size} files (release ${version}, ${protect ? 'protected 0500/0400' : 'writable 0700/0600 for 0.3'}).`);
     if (!published) { io.out(reloadInstruction(extensionId) + '.'); return; }
-    await io.confirm(reloadInstruction(extensionId) + ', then press Enter.', signal);
+    if (!await reloadThroughBrowser(extensionId, published.connector.build, deps, signal)) await io.confirm(reloadInstruction(extensionId) + ', then press Enter.', signal);
     let observed: ConnectorHello;
     try { observed = await deps.composition!.verifyHandshake(structuredClone(published), signal, root); }
     catch { throw new PairingDriverError(signal.aborted ? 'cancelled' : 'handshake-failed'); }
@@ -481,6 +506,16 @@ export async function runConnectorCommand(argv: readonly string[], deps: Command
     } finally { deps.signal?.removeEventListener('abort', abort); }
 }
 
+/** The CLI entry's real opener: the user's Chrome on macOS. Anything else rejects, which selects the manual fallback. */
+async function openInChrome(url: string): Promise<void> {
+    if (process.platform !== 'darwin') throw new Error('unsupported');
+    await execFileAsync('open', ['-a', 'Google Chrome', url], {timeout: 15000});
+}
+const realDelay = (ms: number, signal: AbortSignal) => new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, {once: true});
+});
+
 function terminalIO(): CommandIO {
     return {
         out: line => process.stdout.write(line.endsWith('\n') ? line : line + '\n'),
@@ -496,5 +531,5 @@ function terminalIO(): CommandIO {
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
     const controller = new AbortController();
     process.once('SIGINT', () => controller.abort());
-    void runConnectorCommand(process.argv.slice(2), {io: terminalIO(), composition: connectorComposition, signal: controller.signal}).then(code => { process.exitCode = code; });
+    void runConnectorCommand(process.argv.slice(2), {io: terminalIO(), composition: connectorComposition, openBrowserUrl: openInChrome, delay: realDelay, signal: controller.signal}).then(code => { process.exitCode = code; });
 }

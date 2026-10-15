@@ -37,7 +37,8 @@ export const wireFixtures: Record<Method, {provider: 'hilton' | 'ihg' | 'marriot
     'document.scroll': {provider:'marriott', params:{...effect,authority:'marriott.catalog',block:'end'}, result:action},
     'document.wait': {provider:'marriott', params:{...read,state:'visible'}, result:{matched:true,...evidence}},
     'sdk.read': {provider:'ihg', params:{document,salt,operation:'ihg.configuration'}, result:observation},
-    'fetch.read': {provider:'marriott', params:{document,salt,endpoint:'marriott.identity',input:{}}, result:observation},
+    // userDetails carries the bound member identity: its observation holds exactly that digest.
+    'fetch.read': {provider:'marriott', params:{document,salt,endpoint:'marriott.identity',input:{}}, result:{...observation,identities:[{id:'marriott.member',digest:salt,shape:'valid'}]}},
     'network.observe': {provider:'hilton', params:{document,endpoint:'hilton.login-observer'}, result:{observer:handle('observer'),expiresAt:20000}},
     'network.read': {provider:'hilton', params:{observer:handle('observer')}, result:{facts:[],result:null,...evidence}},
     'network.stop': {provider:'hilton', params:{observer:handle('observer')}, result:ack},

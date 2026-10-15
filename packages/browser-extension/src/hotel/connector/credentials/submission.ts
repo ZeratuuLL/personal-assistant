@@ -1,4 +1,4 @@
-import type {Handle} from '../contract.js';
+import type {Handle, SubmissionStage} from '../contract.js';
 import type {ExecutionContext} from '../transport/session.js';
 import type {HotelPrimitives} from '../primitives/executor.js';
 import {bounded, checkDeadline, pause} from '../primitives/common.js';
@@ -15,9 +15,16 @@ import {ConnectorError, randomHex} from '../transport/wire.js';
 /** Fixed code only, exact document IDs, same per-tab queue as public primitives.
  * Pending Chrome injections remain awaited so cancellation cannot release the
  * lease before an already dispatched page action reaches its absolute expiry. */
+const samePage = (current: string | undefined, pinned: string): boolean => {
+    try { const a = new URL(current ?? ''), b = new URL(pinned); return a.origin === b.origin && a.pathname === b.pathname; } catch { return false; }
+};
+
 export class HotelFixedSubmission implements FixedSubmission {
+    lastStage: SubmissionStage | undefined;
     constructor(private readonly api: HotelBrowserApi, private readonly documents: Pick<HotelPrimitives, 'credentialDocument'>) {}
     async submit(document: Handle & {kind: 'document'}, secret: Secret, context: ExecutionContext): Promise<'submitted' | 'not-submitted' | 'unknown'> {
+        this.lastStage = 'budget';
+        const at = (stage: SubmissionStage) => { this.lastStage = stage; };
         try {
             return await this.documents.credentialDocument(document, context, async pin => {
                 const recipe = credentialRecipes[context.provider];
@@ -27,13 +34,21 @@ export class HotelFixedSubmission implements FixedSubmission {
                 if (!permission) throw new ConnectorError('permission-required');
                 let dispatched = false, hiltonFilled = false, hiltonObserver = false;
                 const observationKey = randomHex();
+                let why: SubmissionStage = 'inspect-changed';
                 const inject = async <T>(world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[]): Promise<T> => {
+                    why = 'inspect-deadline'; checkDeadline(context.deadline, context.signal);
+                    why = 'inspect-tab'; const tab = await bounded(this.api.tabs.get(pin.tabId), context.deadline, context.signal);
+                    // Observed live: Hilton's sign-in page rewrites its own query after load. The
+                    // injection targets the exact pinned document; here the tab must still show the
+                    // same origin and path with no navigation pending.
+                    if (tab.pendingUrl) { why = 'inspect-pending'; throw new ConnectorError('document-changed'); }
+                    if (!samePage(tab.url, pin.href)) { why = 'inspect-path'; throw new ConnectorError('document-changed'); }
                     checkDeadline(context.deadline, context.signal);
-                    const tab = await bounded(this.api.tabs.get(pin.tabId), context.deadline, context.signal);
-                    if (tab.pendingUrl || tab.url !== pin.href) throw new ConnectorError('document-changed');
-                    checkDeadline(context.deadline, context.signal);
-                    const rows = await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world, func, args});
-                    if (rows.length !== 1 || rows[0]?.documentId !== pin.chromeDocument || rows[0].result === undefined) throw new ConnectorError('document-changed');
+                    why = 'inspect-script';
+                    const rows = await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world, func, args})
+                        .catch((error: unknown) => { if (/no document with id/i.test(String((error as {message?: unknown})?.message ?? error))) why = 'inspect-no-document'; throw error; });
+                    if (rows.length !== 1 || rows[0]?.documentId !== pin.chromeDocument) { why = 'inspect-rows'; throw new ConnectorError('document-changed'); }
+                    if (rows[0].result === undefined) { why = 'inspect-result'; throw new ConnectorError('document-changed'); }
                     checkDeadline(context.deadline, context.signal);
                     return rows[0].result;
                 };
@@ -42,14 +57,20 @@ export class HotelFixedSubmission implements FixedSubmission {
                         // Keep the existing independent readiness/submission/
                         // observation allowances before filling either field.
                         if (context.deadline - Date.now() < 17000) return 'not-submitted';
-                        if (await inject('ISOLATED', hiltonCredentialPage, ['inspect', undefined, context.deadline]) !== 'ready') return 'not-submitted';
+                        at('inspect');
+                        let inspected: string;
+                        try { inspected = await inject('ISOLATED', hiltonCredentialPage, ['inspect', null, context.deadline]); }
+                        catch (error) { at(why); throw error; }
+                        if (inspected !== 'ready') { at(inspected === 'challenge' ? 'inspect-challenge' : inspected === 'access-denied' ? 'inspect-access-denied' : 'inspect-unknown-page'); return 'not-submitted'; }
+                        at('observer');
                         if (await inject('MAIN', hiltonRecoveryObserver, ['install', observationKey]) !== 'installed') return 'not-submitted';
                         hiltonObserver = true;
                         if (context.deadline - Date.now() < 17000) return 'not-submitted';
-                        hiltonFilled = true;
+                        hiltonFilled = true; at('fill');
                         if (await inject('ISOLATED', hiltonCredentialPage, ['fill', {...secret}, context.deadline]) !== 'filled') return 'not-submitted';
                         // Preserve bounded read-only readiness waiting for React's
                         // existing combined form. Never add an identifier-only flow.
+                        at('readiness');
                         const readyEnd = Math.min(context.deadline, Date.now() + 2000);
                         for (;;) {
                             if (Date.now() >= readyEnd) return 'not-submitted';
@@ -59,14 +80,16 @@ export class HotelFixedSubmission implements FixedSubmission {
                             if (readiness !== 'handler-pending') return 'not-submitted';
                             await pause(200, readyEnd, context.signal);
                         }
-                        dispatched = true;
+                        dispatched = true; at('submit');
                         const state = await inject('MAIN', hiltonCredentialSubmit, ['submit', context.deadline]);
+                        at('observe');
                         // Preserve the existing fixed login observation; its
                         // account interpretation is deliberately not exported.
                         const observationEnd = Math.min(context.deadline, Date.now() + 12000);
                         while (await inject('MAIN', hiltonRecoveryObserver, ['read', observationKey]) === 'pending' && Date.now() + 200 < observationEnd) {
                             await pause(200, observationEnd, context.signal);
                         }
+                        at('done');
                         return state === 'submit-dispatched' ? 'submitted' : state === 'native-invalid' || state === 'submit-not-reached' ? 'not-submitted' : 'unknown';
                     }
                     // Marriott's same-button enable wait remains 1500ms within
@@ -74,18 +97,20 @@ export class HotelFixedSubmission implements FixedSubmission {
                     // each write and click. A delayed injection never renews it.
                     const expiry = context.provider === 'marriott' ? Math.min(context.deadline, Date.now() + 3500) : context.deadline;
                     dispatched = true;
+                    if (context.provider === 'ihg') at('submit');
                     const state = context.provider === 'marriott'
                         ? await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'fill-submit', {...secret}, expiry])
                         : await inject('MAIN', ihgCredentialPage, [pin.href, 'fill-submit', {...secret}, expiry]);
+                    if (context.provider === 'ihg') at('done');
                     return state === 'submitted' ? 'submitted' : state === 'submission-unknown' || state === 'unknown-page' ? 'unknown' : 'not-submitted';
-                } catch { return dispatched ? 'unknown' : 'not-submitted'; }
+                } catch { this.lastStage = this.lastStage === 'budget' ? 'error' : this.lastStage; return dispatched ? 'unknown' : 'not-submitted'; }
                 finally {
                     if (context.provider === 'hilton' && hiltonObserver) {
                         // Cleanup contains no credential payload, and shares the
                         // exact document target. It may clear after expiry, never
                         // fill or click. Await Chrome settlement before releasing.
                         try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: hiltonRecoveryObserver, args: ['stop', observationKey]}); } catch {}
-                        if (hiltonFilled && !dispatched) try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: hiltonCredentialPage, args: ['clear', undefined, context.deadline]}); } catch {}
+                        if (hiltonFilled && !dispatched) try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: hiltonCredentialPage, args: ['clear', null, context.deadline]}); } catch {}
                     }
                 }
             });
