@@ -9,7 +9,7 @@ import {factOf, identityOf, truncated, type HiltonOperation, type Observation} f
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
 export const hiltonLoginURL = 'https://www.hilton.com/en/hilton-honors/login/';
 /** Methods the account driver needs beyond the HotelRecoveryPolicy ones. */
-export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe'] as const satisfies readonly Method[];
+export const hiltonAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'private.release'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
 type Terminal = {state: 'signed-out' | 'access-denied' | 'challenge' | 'site-changed' | 'network-error'; stage?: HotelAccountStage};
@@ -81,6 +81,7 @@ export function interpretNativeRequest(r: Observation): HiltonInspection {
 
 type TabState = Results<'tab.state'>;
 type DocumentHandle = Handle & {kind: 'document'};
+type PrivateResult = Params<'private.release'>['result'];
 export const delay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
     if (signal.aborted) return reject(new ConnectorError('cancelled'));
     const done = () => { clearTimeout(timer); signal.removeEventListener('abort', onAbort); };
@@ -110,6 +111,8 @@ export class HiltonAccountDriver implements AccountDriver {
     private proven = false;
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
+    /** Results the current inspection received; released when it ends, except its authenticated candidate. */
+    private delivered: PrivateResult[] = [];
     /** How far the run got; read by the account and search entrypoints to label a failure. */
     readonly trace = new HiltonAccountTrace();
     constructor(private readonly options: HiltonAccountOptions = {}) {}
@@ -186,11 +189,12 @@ export class HiltonAccountDriver implements AccountDriver {
         const op = this.traced(operation);
         this.note(trace => trace.beginProof());
         const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));
+        let backoff = 150;
         if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
         // A document that already gave a proof is never read again: later proofs (after consent) start on a fresh account document.
         else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
         while (Date.now() < end) {
-            const state = await this.inspect(op, salt);
+            const state = await this.inspection(operation, op, salt);
             this.note(trace => trace.poll());
             if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result}; }
             this.note(trace => trace.inspected(state.stage));
@@ -202,15 +206,42 @@ export class HiltonAccountDriver implements AccountDriver {
                 const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
                 throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
             }
+            // Pending pause: 150 ms doubling to 1.5 s, reset each proof, clamped to the remaining
+            // window so it never waits past the proof or operation end.
+            const wait = Math.min(backoff, end - Date.now());
+            if (wait <= 0) break;
             this.note(trace => trace.enter('pause'));
-            await this.pause(op, 150);
+            await this.pause(op, wait);
+            backoff = Math.min(1500, backoff * 2);
         }
         // The window expired on a pending page: the trace keeps its last stage and document class.
         this.note(trace => trace.enter('expired'));
         return {status: 'unavailable'};
     }
 
-    private async read(op: HiltonOperation, document: DocumentHandle, salt: string, operation: Params<'sdk.read'>['operation']) { return op.call('sdk.read', {document, operation, salt}); }
+    /** One inspection that releases every result it received before it returns, except the one
+     * authenticated candidate it hands to the policy. The releases run outside inspect's
+     * read-error mapping: a release failure ends the proof, and when the inspection itself
+     * failed its own error is kept. Releases are not traced; a failed one is noted. */
+    private async inspection(raw: HiltonOperation, op: HiltonOperation, salt: string): Promise<HiltonInspection> {
+        const delivered: PrivateResult[] = this.delivered = [];
+        let state: HiltonInspection;
+        try { state = await this.inspect(op, salt); }
+        catch (error) { await this.release(raw, delivered).catch(() => {}); throw error; }
+        await this.release(raw, delivered, state.state === 'authenticated' ? state.observation.result : undefined);
+        return state;
+    }
+    private async release(op: HiltonOperation, results: PrivateResult[], keep?: Handle): Promise<void> {
+        for (const result of results.splice(0)) if (result.id !== keep?.id) {
+            try { await op.call('private.release', {result}); }
+            catch (error) { this.note(trace => { trace.call('private.release'); trace.failed(error); }); throw error; }
+        }
+    }
+    private async read(op: HiltonOperation, document: DocumentHandle, salt: string, operation: Params<'sdk.read'>['operation']) {
+        const observation = await op.call('sdk.read', {document, operation, salt});
+        this.delivered.push(observation.result);
+        return observation;
+    }
     private async sample(op: HiltonOperation, document: DocumentHandle): Promise<'same' | 'changed'> {
         const state = await op.call('tab.state', {tab: this.tab!});
         if (state.document && state.document.id !== document.id) this.note(trace => trace.replaced());
@@ -238,7 +269,10 @@ export class HiltonAccountDriver implements AccountDriver {
             if (inspection.state === 'pending' && inspection.stage === 'sdk-missing-login-app') {
                 const sampleLogin = async (): Promise<HiltonInspection | {state: 'eligible'; shape: string}> => {
                     if (await this.sample(op, document) === 'changed') return pending('document-changing');
-                    const [account, probe] = await Promise.all([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})]);
+                    // Both settle before a failure is mapped, so a delivered read is always released with this inspection.
+                    const settled = await Promise.allSettled([this.read(op, document, salt, 'hilton.session'), op.call('document.probe', {document, facts: ['login.shape', 'login.submit', 'login.settled']})] as const);
+                    for (const outcome of settled) if (outcome.status === 'rejected') throw outcome.reason;
+                    const [account, probe] = settled.map(outcome => (outcome as PromiseFulfilledResult<unknown>).value) as [Observation, Results<'document.probe'>];
                     const fact = (id: string) => String(probe.facts.find(v => v.id === id)?.value);
                     const shape = fact('login.shape');
                     if (shape === 'denied') return {state: 'access-denied'};
@@ -248,15 +282,18 @@ export class HiltonAccountDriver implements AccountDriver {
                     return fact('login.settled') === 'true' && ['identifier-only', 'combined', 'password-only'].includes(shape) ? {state: 'eligible', shape} : pending('sdk-missing-login-app');
                 };
                 // The first counted sample is delayed from the initial pin; the second must match.
+                // A sample that is not an eligible form is carried on, never returned early: an SDK
+                // false enters the stabilization below, and every outcome gets the final document check.
                 this.note(trace => trace.enter('login-sample'));
                 await this.pause(op, 3000);
                 const one = await sampleLogin();
-                if (one.state !== 'eligible') return one;
-                await this.pause(op, 1500);
-                const two = await sampleLogin();
-                if (two.state !== 'eligible') return two;
-                if (two.shape !== one.shape) return pending('sdk-missing-login-app');
-                inspection = {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
+                if (one.state !== 'eligible') inspection = one;
+                else {
+                    await this.pause(op, 1500);
+                    const two = await sampleLogin();
+                    inspection = two.state !== 'eligible' ? two : two.shape !== one.shape ? pending('sdk-missing-login-app') :
+                        {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
+                }
             }
             // SDK false with visible sign-in evidence is signed out only after two further
             // samples (1.5 s, then 3 s) read the same branch in the same complete document.
@@ -306,6 +343,7 @@ export class HiltonAccountDriver implements AccountDriver {
         if (this.human) this.humanNativeChecks++;
         try {
             const observation = await op.call('fetch.read', {document, endpoint: 'hilton.guest', input: {language: 'en'}, salt});
+            this.delivered.push(observation.result);
             const inspection = interpretNativeRequest(observation);
             return {inspection: inspection.state === 'pending' ? {state: 'network-error', stage: 'native-request-failed'} : inspection, attempted: true};
         } catch (error) {

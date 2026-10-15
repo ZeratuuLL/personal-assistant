@@ -46,6 +46,20 @@ test('G1: every fixed primitive has strict inputs, outputs, errors, capability a
     for (const forbidden of ['execute','evaluate','call','keys','select','submit','form.submit','cookie.read','storage.read','navigate-anywhere']) assert.equal(forbidden in c.methods,false);
 });
 
+test('private.release: one owned result, a local resource operation with strict schemas and its own capability', () => {
+    const policy=c.methods['private.release'];
+    assert.equal(policy.capability,'hotels.private.release.v1');
+    assert.ok(c.connectorCapabilities.includes('hotels.private.release.v1'));
+    assert.deepEqual([policy.cancellation,policy.lane,policy.lease,policy.defaultTimeoutMs,policy.maxTimeoutMs,policy.maxOutputBytes],['settle-resources','ordinary','site-sequence',2500,10000,16384]);
+    for (const params of [{},{result:handle('document')},{result:[handle('private-result')]},{result:handle('private-result'),document:handle('document')},{results:[handle('private-result')]}])
+        assert.equal(c.inputSchemas['private.release'].check(params),false,JSON.stringify(params));
+    for (const result of [{},{acknowledged:false},{acknowledged:true,released:1},{acknowledged:'true'}]) assert.equal(c.outputSchemas['private.release'].check(result),false,JSON.stringify(result));
+    assert.deepEqual(c.validateCommand(command('private.release'),{...context('private.release'),capabilities:c.connectorCapabilities.filter(v=>v!=='hotels.private.release.v1')}),{ok:false,code:'update-required'});
+    const hello={clientId:owner.clientId,logicVersion:'1.0.0',protocols:[{major:1,minMinor:0,maxMinor:0}],requiredCapabilities:['hotels.private.release.v1']};
+    const older={release:'1.0.0',build:'b'.repeat(64),protocol:{major:1,minor:0},capabilities:c.connectorCapabilities.filter(v=>v!=='hotels.private.release.v1'),registryVersion:1};
+    assert.deepEqual(c.negotiate(hello,older),{ok:false,code:'update-required'},'an older connector is never a silent fallback');
+});
+
 test('G1: two independent CLI logic versions negotiate the identical connector artifact without installation', () => {
     const artifact={release:'1.0.0',build:'b'.repeat(64),protocol:{major:1,minor:0},capabilities:c.connectorCapabilities,registryVersion:1};
     const bytes=JSON.stringify(artifact);

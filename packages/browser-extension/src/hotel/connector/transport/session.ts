@@ -1,5 +1,5 @@
 import type {CredentialTicket} from '../pairing.js';
-import {bounds, commandSchema, inputSchemas, methods, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
+import {bounds, commandSchema, inputSchemas, methods, outputSchemas, ownsHandle, replyMatchesCommand, resolveDeadline, validateCommand,
     type CapturedObservationPolicy, type Command, type ErrorCode, type Handle, type HandleBinding, type Method,
     type OperationOwner, type Params, type Reply} from '../contract.js';
 import {jsonBytes} from '../schema.js';
@@ -12,7 +12,8 @@ export interface ExecutionContext {
     bindHandle(binding: Omit<HandleBinding, 'owner' | 'provider'>): void;
     capture(policy: CapturedObservationPolicy): void;
     retainPrivateBytes(bytes: number): void;
-    /** Captures of a replaced document: nothing can read them again. */
+    /** Captures nothing can read again: a replaced document's (the handle bindings stay),
+     * or one explicitly retired by private.release (N1 then deletes that binding). */
     releaseCaptures?(ids: readonly string[]): void;
     report429(retryAfterMs?: number): Promise<void>;
 }
@@ -230,7 +231,8 @@ export class ConnectorSessions {
                 return {...prior.reply, requestId: c.requestId} as Reply;
             }
         }
-        await this.scheduler.beforeRequest(op.provider, deadline, op.controller.signal);
+        // private.release is local (no browser request): it neither waits for nor advances site pacing.
+        if (c.method !== 'private.release') await this.scheduler.beforeRequest(op.provider, deadline, op.controller.signal);
         if (Date.now() >= deadline) throw new ConnectorError('timeout');
         const controller = new AbortController();
         const abort = () => controller.abort(); op.controller.signal.addEventListener('abort', abort, {once: true});
@@ -261,7 +263,13 @@ export class ConnectorSessions {
             },
             releaseCaptures: ids => { for (const id of ids) { const prior = op.captures.get(id); if (prior) { op.captureBytes -= jsonBytes(prior); op.captures.delete(id); } } },
             retainPrivateBytes: bytes => this.privateBytes(op, bytes), report429: ms => this.scheduler.report429(op.provider, ms),
-        }));
+        })).then(result => {
+            // Inside the underlying task, so before any later command of this operation runs,
+            // and even when a timeout or disconnect already lost the reply: a validated release
+            // acknowledgement deletes the result's binding, and every consumer then refuses it.
+            if (c.method === 'private.release' && outputSchemas['private.release'].check(result)) op.handles.delete((c.params as Params<'private.release'>).result.id);
+            return result;
+        });
         op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {});
         try {
             const result = await Promise.race([task, interruption]);

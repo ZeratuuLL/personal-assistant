@@ -80,3 +80,63 @@ test('settled read replies stay unreachable and uncounted; duplicates in flight 
         assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.state', {tab}))).ok, true);
     } finally {sessions.stop();}
 });
+
+test('B1-release: through real ConnectorSessions a release frees both ledgers, deletes the binding and adds no site pacing', async t => {
+    const f = primitiveFixture({href: 'https://www.ihg.com/hotels/us/en/reservation', provider: 'ihg', html: ''}); t.after(f.close);
+    f.win.eval("window.APIGEE_ENDPOINT='https://apis.ihg.com/';window.APIGEE_APIKEY_VALUE='PRIVATE_KEY';window.IHG_Page={Data:{brand:'6c',country:'us',language:'en',locale:'us/en'}}");
+    f.win.fetch = async () => new Response(JSON.stringify([{clarifiedLocation: 'Miami', searchContext: {documentId: 'public-doc'}}]), {headers: {'content-type': 'application/json'}});
+    let lose = false;
+    const executor: PrimitiveExecutor = {capabilities: [...f.primitive.capabilities, methods['tab.create'].capability, methods['consent.request'].capability],
+        async execute(command, context) {
+            if (command.method === 'tab.create') {
+                context.bindHandle({handle: f.tab, connected: true, quarantined: false});
+                return {tab: f.tab, document: await f.primitive.documentForTab(f.tab, context), route: 'ihg.home', ready: 'complete', owned: true};
+            }
+            const result = await f.primitive.execute(command, context);
+            // A reply that arrives after the caller's timeout: the release itself still completes.
+            if (lose && command.method === 'private.release') await new Promise(resolve => setTimeout(resolve, 200));
+            return result;
+        }, settle: (owner, deadline) => f.primitive.settle(owner, deadline)};
+    // A one-second site interval: any pacing charge for release would be visible.
+    const scheduler = await ConnectorScheduler.create(memoryStore(), 1000), sessions = new ConnectorSessions(scheduler, executor);
+    t.after(() => sessions.stop());
+    const peer = {id: '4'.repeat(32), clientId: f.context.owner.clientId, lane: 'ordinary' as const};
+    f.setEpoch(sessions.epoch);
+    const send = (command: Command) => sessions.dispatch(peer, command);
+    assert.equal((await send(f.command('operation.open', {provider: 'ihg', purpose: 'authentication'}))).ok, true);
+    const created = await send(f.command('tab.create', {route: 'ihg.home', href: f.win.location.href, intentId: '5'.repeat(32)}));
+    assert.equal(created.ok, true); if (!created.ok) return;
+    const document = (created.result as any).document;
+    const read = async () => { const reply = await send(f.command('fetch.read', {document, endpoint: 'ihg.destinations', input: {destination: 'Miami', chainCode: '6c'}, salt})); assert.equal(reply.ok, true); return (reply as any).result; };
+    const n1 = [...(sessions as any).operations.values()][0], n3 = () => [...(f.primitive as any).operations.values()][0];
+    const ledgers = () => ({n1Captures: n1.captures.size, n1Bytes: n1.captureBytes, n1Private: n1.privateBytes, n3Captures: n3().captures.size, n3Bytes: n3().privateBytes});
+    const kept = await read();
+    const before = ledgers(), records = n1.publicBytes;
+    const polled = await read();
+    assert.equal(ledgers().n1Captures, before.n1Captures + 1);
+    const paced = (scheduler as any).nextRequestAt, started = Date.now();
+    const release = f.command('private.release', {result: polled.result});
+    const acknowledged = await send(release);
+    assert.deepEqual(acknowledged, {protocol: 1, requestId: release.requestId, owner: f.context.owner, method: 'private.release', ok: true, result: {acknowledged: true}});
+    assert.ok(Date.now() - started < 500, 'no site pacing wait'); assert.equal((scheduler as any).nextRequestAt, paced, 'the pacing timestamp did not move');
+    assert.deepEqual(ledgers(), before, 'both capture ledgers and their retained bytes return to their prior values');
+    assert.ok(n1.publicBytes > records, 'ordinary command record costs remain');
+    assert.equal(n1.handles.has(polled.result.id), false);
+    assert.deepEqual(await send(release), acknowledged, 'the same request ID replays its record');
+    const refused = async (method: any, params: unknown) => { const reply = await send(f.command(method, params)); assert.equal(!reply.ok && reply.error.code, 'ownership-mismatch', method); };
+    await refused('private.release', {result: polled.result});
+    await refused('private.prove', {result: polled.result});
+    await refused('consent.request', {provider: 'ihg', candidate: polled.result, purpose: 'new-account-binding', nonce: '6'.repeat(32)});
+    const catalog = {detailsInput: {rebrandStartDate: '2099-11-23', geoLocationDistance: {distanceType: 'STRAIGHT_LINE', distanceUnit: 'MI'}, size: 120, sortBy: 'DISTANCE'}};
+    await refused('fetch.read', {document, endpoint: 'ihg.catalog', input: catalog, salt, privateInputs: [{pair: 'ihg.search-context', result: polled.result, indices: [0]}]});
+    await refused('fetch.read', {document, endpoint: 'ihg.catalog', input: catalog, salt, configurationSource: polled.result});
+    await refused('url.observe', {document, source: 'ihg.redirect', result: polled.result});
+    const proof = await send(f.command('private.prove', {result: kept.result}));
+    assert.equal(proof.ok, true, 'an unrelated retained proof stays valid'); if (proof.ok) assert.deepEqual(proof.result, kept);
+    // A lost reply: the caller times out, yet the binding is deleted inside the task before the next command runs.
+    const late = await read(); lose = true;
+    const timed = await send(f.command('private.release', {result: late.result}, 50));
+    assert.equal(!timed.ok && timed.error.code, 'timeout');
+    await refused('private.prove', {result: late.result});
+    assert.equal(n1.captures.has(late.result.id), false);
+});
