@@ -11,7 +11,7 @@ import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
-import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes} from '../src/hotel/connector/url-policy.js';
+import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
 import {routeAllowed} from '../src/hotel/connector/security-registry.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 
@@ -91,6 +91,36 @@ test('B4 cache order: slot guards first, then the exact pinned document, then ro
         await assert.rejects(read(f, document));
         assert.equal(sent.length, 1);
     }
+});
+
+test('B4-labels: the pure refusal classifier returns one closed, value-free class or null', () => {
+    const opaque = results + '&x=a&x=b', marriott = 'https://www.marriott.com/search/findHotels.mi?destinationAddress.destination=Miami&fromDate=2026-11-23';
+    const cases: [string, string, string, string | null][] = [
+        // Accepted by the reviewed recipes: no class.
+        [results, reversed(results), 'ihg.search', null], [results, results + '&setPMCookies=true', 'ihg.search', null], [rooms, reversed(rooms), 'hilton.rooms', null],
+        [marriott, marriott + '#/2/', 'marriott.search', null],
+        // One class per refusal.
+        [results, results + '&qSrt=sBR', 'ihg.search', 'added-key'], [rooms, rooms + '&flow=rooms', 'hilton.rooms', 'added-key'], [results, results + '&setPMCookies=false', 'ihg.search', 'added-key'],
+        [results + '&setPMCookies=true', results, 'ihg.search', 'removed-key'], [rooms, rooms.replace('&displayCurrency=USD', ''), 'hilton.rooms', 'removed-key'],
+        [results, set(results, 'qAdlt', '1'), 'ihg.search', 'changed-value'], [opaque, opaque.replace('x=a', 'x=c'), 'ihg.search', 'changed-value'], [results, results + '&qRms=1', 'ihg.search', 'changed-value'],
+        [opaque, opaque.replace('x=a&x=b', 'x=b&x=a'), 'ihg.search', 'reordered-duplicate'],
+        [results, results.replace('hotel-search', 'select-roomrate'), 'ihg.search', 'path'], [rooms, rooms.replace('www.hilton.com', 'm.hilton.com'), 'hilton.rooms', 'origin'],
+        [results, results + '#top', 'ihg.search', 'fragment'], [marriott + '#/1/', marriott.replace('Miami', 'Boston') + '#/2/', 'marriott.search', 'changed-value'],
+        [results, results + '&bad=%FF', 'ihg.search', 'malformed'], [results, results + '&long=' + 'a'.repeat(8192), 'ihg.search', 'malformed'], [results, 'not a url', 'ihg.search', 'malformed'],
+        [results, results + '&nul=%00', 'ihg.search', 'added-key'], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&'), 'ihg.search', 'malformed'],
+    ];
+    for (const [before, after, route, expected] of cases) assert.equal(urlRefusalClass(before, after, route as never), expected, before + ' -> ' + after.slice(0, 200));
+    // Tamper: whatever the input, the result is null or one closed class; it never carries a key, value or URL, and never throws.
+    const canary = 'private-canary';
+    for (const after of [results + '&' + canary + '=1', results + '&qDest=' + canary, results.replace('hotel-search', canary), 'https://' + canary + '.example/', results + '#' + canary, results + '&a=%E0%A4%A', '', 'x'.repeat(9000)]) {
+        for (const route of ['ihg.search', 'hilton.rooms', 'marriott.search', 'ihg.home'] as const) {
+            const value = urlRefusalClass(results, after, route);
+            assert.ok(value === null || (urlRefusalClasses as readonly string[]).includes(value), String(value));
+            assert.doesNotMatch(String(value), /canary|https?:|qDest|=/);
+        }
+    }
+    assert.equal(urlRefusalClass(undefined as never, null as never, 'ihg.search'), 'malformed');
+    assert.equal(new Set(urlRefusalClasses).size, 10);
 });
 
 const build = 'c'.repeat(64);

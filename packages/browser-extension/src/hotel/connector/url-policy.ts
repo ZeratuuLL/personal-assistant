@@ -80,6 +80,53 @@ export function equivalentObservedUrls(beforeHref: string, afterHref: string, ro
     return a.size === b.size && [...a].every(([key, v]) => JSON.stringify(v) === JSON.stringify(b.get(key)));
 }
 
+/** B4-labels: closed, value-free classes of a refused same-document URL change. The URL
+ * classifier below returns the URL-derived ones; `pending-navigation` (tab.pendingUrl) and
+ * `document-replaced` (a different Chrome documentId) belong to their refusal sites. */
+export const urlRefusalClasses = ['added-key', 'removed-key', 'changed-value', 'reordered-duplicate', 'path', 'origin', 'fragment', 'pending-navigation', 'document-replaced', 'malformed'] as const;
+export type UrlRefusalClass = typeof urlRefusalClasses[number];
+/** Pure and non-throwing: null when the route's reviewed comparison accepts the change, else
+ * one closed class (never a key, value or URL). Precedence: malformed, origin, path, fragment,
+ * added-key, removed-key, changed-value (including a duplicated singleton), reordered-duplicate. */
+export function urlRefusalClass(beforeHref: string, afterHref: string, route: RouteClass): Exclude<UrlRefusalClass, 'pending-navigation' | 'document-replaced'> | null {
+    try {
+        if (equivalentObservedUrls(beforeHref, afterHref, route)) return null;
+        const raw = (href: string) => {
+            if (typeof href !== 'string' || !href || href.length > 8192 || /[\x00-\x20\x7f]/.test(href)) return null;
+            decodeURIComponent(href);
+            const u = new URL(href), query = href.split('#', 1)[0]!.split('?').slice(1).join('?'), segments = query ? query.split('&') : [];
+            if (segments.length > 128) return null;
+            const decode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' ')), values = new Map<string, string[]>();
+            for (const segment of segments) {
+                const at = segment.indexOf('='), key = decode(at < 0 ? segment : segment.slice(0, at));
+                const list = values.get(key) ?? []; list.push(decode(at < 0 ? '' : segment.slice(at + 1))); values.set(key, list);
+            }
+            return {origin: u.origin, pathname: u.pathname, hash: u.hash, values};
+        };
+        let a, b;
+        try { a = raw(beforeHref); b = raw(afterHref); } catch { return 'malformed'; }
+        if (!a || !b) return 'malformed';
+        if (a.origin !== b.origin) return 'origin';
+        if (a.pathname !== b.pathname) return 'path';
+        const fragment = Object.hasOwn(fragments, route) ? fragments[route] : undefined;
+        if (a.hash !== b.hash && !(fragment && [a.hash, b.hash].every(h => h === '' || fragment.test(h)))) return 'fragment';
+        const recipe = Object.entries(urlComparisonRecipes).find(([, r]) => (r.routes as readonly string[]).includes(route));
+        const rule = recipe ? comparisonRules[recipe[0]] : undefined;
+        for (const key of rule?.ignore ?? []) { a.values.delete(key); b.values.delete(key); }
+        for (const [key, value] of Object.entries(rule?.addedAfter ?? {})) if (!a.values.has(key) && JSON.stringify(b.values.get(key)) === JSON.stringify([value])) b.values.delete(key);
+        if ([...b.values.keys()].some(key => !a.values.has(key))) return 'added-key';
+        if ([...a.values.keys()].some(key => !b.values.has(key))) return 'removed-key';
+        let reordered = false;
+        for (const [key, before] of a.values) {
+            const after = b.values.get(key)!;
+            if (JSON.stringify(before) === JSON.stringify(after)) continue;
+            if (JSON.stringify([...before].sort()) !== JSON.stringify([...after].sort())) return 'changed-value';
+            reordered = true;
+        }
+        return reordered ? 'reordered-duplicate' : 'malformed';
+    } catch { return 'malformed'; }
+}
+
 export const urlTransformRecipes = assemble('urlTransformRecipes', tables('transformRecipes'));
 /** Each untouched segment, including duplicates and its spelling, survives.
  * No URLSearchParams serialization: equivalent is not permission to rewrite. */
