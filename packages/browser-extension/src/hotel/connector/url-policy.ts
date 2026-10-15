@@ -65,6 +65,8 @@ export function equivalentObservedUrls(beforeHref: string, afterHref: string, ro
     const before = parseObservedUrl(route, beforeHref), after = parseObservedUrl(route, afterHref);
     if (!before || !after) return false;
     if (beforeHref === afterHref) return true;
+    // One route regex does not prove one path: origin and path must be identical.
+    if (before.origin !== after.origin || before.pathname !== after.pathname) return false;
     const recipe = Object.entries(urlComparisonRecipes).find(([, r]) => (r.routes as readonly string[]).includes(route));
     if (!recipe) return false;
     const values = (url: ObservedUrl) => {
