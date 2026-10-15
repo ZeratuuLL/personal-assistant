@@ -11,6 +11,9 @@ export const hiltonPriceRequestCap = 60;
 export interface HiltonPricingTrace {at?: string; code?: string}
 type Pause = (ms: number, signal: AbortSignal) => Promise<void>;
 type TabState = Results<'tab.state'>;
+/** B3-H: retire one private result once its last local consumer has finished. A failure
+ * propagates and stops further work. */
+export const releaseResult = async (op: HiltonOperation, result: Handle & {kind: 'private-result'}): Promise<void> => { await op.call('private.release', {result}); };
 /** The outcome of reading the pinned document: `ok` only with exact-document evidence. */
 export interface PinnedDocumentCheck {ok: boolean; reason?: 'absent' | 'different'; state?: TabState}
 /** B3-H settling rule (A1): a bounded read-only ready/same probe of the exact pinned document.
@@ -78,12 +81,15 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     };
     // Heading evidence uses the registered page facts; a rate-limit heading without a
     // following 429 is not detected (accepted, P-H-1 disposition).
+    // B3-H: the metadata observation is released once its facts are read; a release failure stops.
     const refusal = async (): Promise<HiltonNativePriceStatus | null> => {
-        try {
-            const read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}, {timeoutMs: Math.max(1, Math.min(11500, deadline - Date.now()))});
-            const value = (id: string) => read.facts.find(f => f.id === id)?.value;
-            return value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
-        } catch { return null; }
+        let read: Observation;
+        try { read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}, {timeoutMs: Math.max(1, Math.min(11500, deadline - Date.now()))}); }
+        catch { return null; }
+        const value = (id: string) => read.facts.find(f => f.id === id)?.value;
+        const found = value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
+        await releaseResult(op, read.result);
+        return found;
     };
     let baseline: string | undefined;
     const continuity = async () => {
@@ -114,6 +120,11 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 if (found) fail(found);
                 return failureOf(error);
             }
+            // B3-H: no registered private source-to-sink consumer reads a pricing capture (the engine
+            // sends no privateInputs), so the response is released once it is parsed, on every path.
+            try { return interpret(observation); } finally { await releaseResult(op, observation.result); }
+        };
+        const interpret = (observation: Observation): Record<string, any> => {
             const status = factOf(observation, 'http.status');
             if (status !== 200) fail(status === 401 ? 'session-required' : status === 403 ? 'access-denied' : status === 429 ? 'rate-limited' : 'network-error');
             const meta = identityOf(observation, 'hilton.metadata');

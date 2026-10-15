@@ -12,11 +12,11 @@ import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cac
 import {delay, tabCreate, tabReady} from './connector-account.js';
 import {parseCatalog} from './connector-catalog.js';
 import type {HiltonOperation} from './connector-observation.js';
-import {hiltonConnectorPrices, probePinnedDocument, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
+import {hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
 import {assertHiltonQuerySupported, hiltonPriceFailureStep} from './search.js';
 
-export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe'] as const satisfies readonly Method[];
+export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'document.probe', 'private.release'] as const satisfies readonly Method[];
 export interface HiltonSearchOptions {
     budgetMs?: number; /** Per-document cap on waiting for the rooms pricing configuration (default 15 s). */ roomsConfigurationMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Receives the value-free step suffix of a booking or pricing failure, and where rooms work stood when the operation stopped. */
@@ -86,14 +86,19 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         for (const readyEnd = Math.min(deadline - 25000, Date.now() + 45000);;) {
             const config = await op.call('sdk.read', {document: ready.document, operation: 'hilton.configuration', salt});
             const fact = (id: string) => config.facts.find(f => f.id === id)?.value;
-            if (fact('config.present') === 'true' && fact('config.own-data') === 'true') break;
+            const present = fact('config.present') === 'true' && fact('config.own-data') === 'true';
+            // B3-H: every configuration observation is released once classified, the ready one included.
+            await releaseResult(op, config.result);
+            if (present) break;
             if (Date.now() >= readyEnd) throw new ConnectorError('timeout');
             await pause(750, op.signal);
         }
         let catalog: HiltonCatalog;
+        let catalogResult: Parameters<typeof releaseResult>[1] | undefined;
         try {
             progress = 'fetch-sent';
             const observation = await op.call('fetch.read', {document: ready.document, endpoint: 'hilton.catalog', input: {address: req.query.destination, language: 'en', placeId: null, queryLimit: 150}, salt});
+            catalogResult = observation.result;
             progress = 'response-received';
             catalog = parseCatalog(observation, req.query.destination);
         } catch (error) {
@@ -101,6 +106,8 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             const mapped = catalogError(error.code);
             catalog = {status: mapped.status, resolvedDestination: null, hotels: [], truncated: false, bounded: true, failure: mapped.failure};
         }
+        // B3-H: the catalog observation is released once parsed; nothing reads it as a private input.
+        if (catalogResult) await releaseResult(op, catalogResult);
         if (catalog.status !== 'ok') {
             result = emptyPriceResult(req, catalog.status as HiltonPriceResult['status'], phase);
             result.catalogProgress = progress;
@@ -138,8 +145,10 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                         for (;;) {
                             if (Date.now() >= end) throw new ConnectorError('timeout');
                             const config = await op.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
+                            const pricing = config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true';
+                            await releaseResult(op, config.result);
                             if (Date.now() > end) throw new ConnectorError('timeout');
-                            if (config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true') break;
+                            if (pricing) break;
                             await pause(Math.min(750, end - Date.now()), op.signal);
                         }
                         left(1);
