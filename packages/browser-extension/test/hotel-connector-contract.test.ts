@@ -237,7 +237,7 @@ test('every provider injection is mapped to fixed primitives and registered auth
         };visit(source);
     }
     assert.deepEqual([...injected].sort(),injectionInventory.map(row=>row.function).sort());
-    assert.equal(injectionInventory.length,27);
+    assert.equal(injectionInventory.length,28);
     const known=new Set(['probe',...Object.keys(authorities),...Object.keys(endpoints),...Object.keys(sdkOperations),...Object.keys(identityPaths),...Object.keys(privatePairs),...Object.keys(structuredAttributes),...Object.values(credentialRecipes).map(v=>v.id)]);
     for (const row of injectionInventory) {
         const found=functions.get(row.function);assert.ok(found,row.function);assert.equal(found.file,row.file);
@@ -246,7 +246,7 @@ test('every provider injection is mapped to fixed primitives and registered auth
         assert.ok(row.authority.length);for (const rule of row.authority) assert.ok(known.has(rule),rule);
         assert.ok(row.interpretation.length>40);
     }
-    assert.deepEqual(['hilton','ihg','marriott'].map(provider=>injectionInventory.filter(row=>row.provider===provider).length),[12,6,9]);
+    assert.deepEqual(['hilton','ihg','marriott'].map(provider=>injectionInventory.filter(row=>row.provider===provider).length),[12,6,10]);
 });
 
 test('connector contract modules have only pure dependencies and cannot install or dispatch the 0.3 extension', () => {

@@ -639,3 +639,7 @@ export function marriottLoginControlsPage(href: string): MarriottLoginControls {
         return unknown;
     }
 }
+// N4: the one call site of the MAIN-world control read, used by the sealed Marriott
+// submission (connector/credentials/submission.ts) between the held fill and the single
+// click. A confirmed `different` controlled value prevents the click; `unknown` does not.
+export const marriottLoginControlsInjection = (href: string) => ({ world: 'MAIN' as const, func: marriottLoginControlsPage, args: [href] as [string] });

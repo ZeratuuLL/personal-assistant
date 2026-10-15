@@ -6,7 +6,8 @@ import {credentialRecipes, routeAllowed, type RouteClass} from '../security-regi
 import type {HotelBrowserApi} from '../../runtime.js';
 import {hiltonCredentialPage, hiltonCredentialSubmit} from './hilton-page.js';
 import {ihgCredentialPage} from './ihg-page.js';
-import {marriottRecoveryPage} from '../../providers/marriott/account-page.js';
+import {marriottLoginControlsInjection, marriottRecoveryPage} from '../../providers/marriott/account-page.js';
+import {validMarriottLoginControls} from '../../recovery-protocol.js';
 import type {Secret} from './crypto.js';
 import type {FixedSubmission} from './channel.js';
 import {hiltonRecoveryObserver} from '../../providers/hilton/recovery-page.js';
@@ -32,7 +33,7 @@ export class HotelFixedSubmission implements FixedSubmission {
                 checkDeadline(context.deadline, context.signal);
                 const permission = await bounded(this.api.permissions.contains({permissions: ['scripting'], origins: [new URL(pin.href).origin + '/*']}), context.deadline, context.signal);
                 if (!permission) throw new ConnectorError('permission-required');
-                let dispatched = false, hiltonFilled = false, hiltonObserver = false;
+                let dispatched = false, hiltonFilled = false, hiltonObserver = false, marriottHold: string | undefined;
                 const observationKey = randomHex();
                 let why: SubmissionStage = 'inspect-changed';
                 const inject = async <T>(world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[]): Promise<T> => {
@@ -95,13 +96,38 @@ export class HotelFixedSubmission implements FixedSubmission {
                     // Marriott's same-button enable wait remains 1500ms within
                     // one absolute <=3500ms expiry, checked by page code before
                     // each write and click. A delayed injection never renews it.
-                    const expiry = context.provider === 'marriott' ? Math.min(context.deadline, Date.now() + 3500) : context.deadline;
+                    if (context.provider === 'marriott') {
+                        const expiry = Math.min(context.deadline, Date.now() + 3500);
+                        // N4: the same fill, then the MAIN-world pre-click control read, then
+                        // at most one click, all within that one expiry. The fill is held in
+                        // the ISOLATED world under a fresh key and cleared unless dispatched.
+                        marriottHold = randomHex();
+                        at('fill');
+                        if (await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'fill', {...secret}, expiry, marriottHold]) !== 'filled') return 'not-submitted';
+                        at('readiness');
+                        // A confirmed controlled-value mismatch (the site did not register the
+                        // fill) prevents the click; absent internals (`unknown`) do not. The read
+                        // is repeated briefly for a delayed registration, never past the expiry.
+                        const controls = marriottLoginControlsInjection(pin.href);
+                        for (;;) {
+                            const read = await inject(controls.world, controls.func, controls.args);
+                            if (!validMarriottLoginControls(read)) return 'not-submitted';
+                            if (read.usernameValue !== 'different' && read.passwordValue !== 'different') break;
+                            if (Date.now() + 200 >= expiry) return 'not-submitted';
+                            await pause(100, expiry, context.signal);
+                        }
+                        dispatched = true; at('submit');
+                        const state = await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'submit', {...secret}, expiry, marriottHold]);
+                        // The receipt ends at the connector's own last phase; the post-click
+                        // observation is the CLI's, after the receipt.
+                        at('done');
+                        return state === 'submitted' ? 'submitted' : state === 'unknown-page' ? 'unknown' : 'not-submitted';
+                    }
+                    const expiry = context.deadline;
                     dispatched = true;
-                    if (context.provider === 'ihg') at('submit');
-                    const state = context.provider === 'marriott'
-                        ? await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'fill-submit', {...secret}, expiry])
-                        : await inject('MAIN', ihgCredentialPage, [pin.href, 'fill-submit', {...secret}, expiry]);
-                    if (context.provider === 'ihg') at('done');
+                    at('submit');
+                    const state = await inject('MAIN', ihgCredentialPage, [pin.href, 'fill-submit', {...secret}, expiry]);
+                    at('done');
                     return state === 'submitted' ? 'submitted' : state === 'submission-unknown' || state === 'unknown-page' ? 'unknown' : 'not-submitted';
                 } catch { this.lastStage = this.lastStage === 'budget' ? 'error' : this.lastStage; return dispatched ? 'unknown' : 'not-submitted'; }
                 finally {
@@ -112,6 +138,9 @@ export class HotelFixedSubmission implements FixedSubmission {
                         try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'MAIN', func: hiltonRecoveryObserver, args: ['stop', observationKey]}); } catch {}
                         if (hiltonFilled && !dispatched) try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: hiltonCredentialPage, args: ['clear', null, context.deadline]}); } catch {}
                     }
+                    // A held Marriott fill that was not dispatched is cleared (no credential,
+                    // no click), even after the expiry and on cancellation.
+                    if (marriottHold && !dispatched) try { await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world: 'ISOLATED', func: marriottRecoveryPage, args: [pin.href, 'clear', null, 0, marriottHold]}); } catch {}
                 }
             });
         } finally { secret.username = ''; secret.password = ''; }

@@ -6,7 +6,7 @@ import {HotelFixedSubmission} from '../src/hotel/connector/credentials/submissio
 import {hiltonCredentialPage, hiltonCredentialSubmit} from '../src/hotel/connector/credentials/hilton-page.js';
 import {ihgCredentialPage} from '../src/hotel/connector/credentials/ihg-page.js';
 import {hiltonRecoveryObserver} from '../src/hotel/providers/hilton/recovery-page.js';
-import {marriottRecoveryPage} from '../src/hotel/providers/marriott/account-page.js';
+import {marriottLoginControlsPage, marriottRecoveryPage} from '../src/hotel/providers/marriott/account-page.js';
 import type {ExecutionContext} from '../src/hotel/connector/transport/session.js';
 import type {HotelBrowserApi} from '../src/hotel/runtime.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
@@ -16,6 +16,7 @@ const sources = new Map<Function, string>([
     [hiltonCredentialSubmit, serializeHotelPage(new URL('../src/hotel/connector/credentials/hilton-page.ts', import.meta.url), 'hiltonCredentialSubmit')],
     [ihgCredentialPage, serializeHotelPage(new URL('../src/hotel/connector/credentials/ihg-page.ts', import.meta.url), 'ihgCredentialPage')],
     [marriottRecoveryPage, serializeHotelPage(new URL('../src/hotel/providers/marriott/account-page.ts', import.meta.url), 'marriottRecoveryPage')],
+    [marriottLoginControlsPage, serializeHotelPage(new URL('../src/hotel/providers/marriott/account-page.ts', import.meta.url), 'marriottLoginControlsPage')],
 ]);
 const urls = {hilton: 'https://www.hilton.com/en/hilton-honors/login/', ihg: 'https://www.ihg.com/hotels/us/en/reservation', marriott: 'https://www.marriott.com/sign-in.mi'};
 const forms = {
@@ -90,7 +91,10 @@ test('G6 Marriott waits for the same button to enable and respects one absolute 
     try {
         setTimeout(() => {button.disabled = false;}, 150);
         assert.equal(await f.submit(), 'submitted'); assert.equal(f.clicks(), 1);
-        const call = f.calls[0]!; assert.equal(call.name, 'marriottRecoveryPage'); assert.equal(call.args[1], 'fill-submit'); assert.ok(call.args[3] <= f.context.deadline);
+        // N4: the held fill, the MAIN-world control read, then the single click, all under one expiry and key.
+        assert.deepEqual(f.calls.map(c => [c.name, c.args[1]]), [['marriottRecoveryPage', 'fill'], ['marriottLoginControlsPage', undefined], ['marriottRecoveryPage', 'submit']]);
+        const [fill, , submit] = f.calls; assert.ok(fill!.args[3] <= f.context.deadline); assert.equal(submit!.args[3], fill!.args[3]); assert.equal(submit!.args[4], fill!.args[4]);
+        assert.equal(f.fixed.lastStage, 'done');
     } finally {f.close();}
     const late = fixture('marriott');
     try {
@@ -101,8 +105,76 @@ test('G6 Marriott waits for the same button to enable and respects one absolute 
     const replaced = fixture('marriott');
     try {
         setTimeout(() => {replaced.w.document.querySelector('button')!.outerHTML = '<button type="submit">Sign In</button>';}, 50);
-        assert.equal(await replaced.submit(), 'unknown'); assert.equal(replaced.clicks(), 0);
+        // The fill refused before any click: definitely not submitted, recorded at the fill.
+        assert.equal(await replaced.submit(), 'not-submitted'); assert.equal(replaced.clicks(), 0); assert.equal(replaced.fixed.lastStage, 'fill');
     } finally {replaced.close();}
+});
+
+/** The site's React props on an input: registered (tracks the DOM value) or not. */
+function react(input: HTMLInputElement, registers: () => boolean) {
+    const props: {onChange(): void; value: string} = {onChange() {}, value: input.value};
+    (input as any).__reactProps$fixture = props;
+    input.addEventListener('input', () => { if (registers()) props.value = input.value; });
+    return props;
+}
+const filledValues = (f: ReturnType<typeof fixture>) => [...f.w.document.querySelectorAll('input')].map(input => (input as HTMLInputElement).value);
+
+test('N4 Marriott: a confirmed controlled-value mismatch prevents the click and clears the held fill', async () => {
+    const f = fixture('marriott'), [username, password] = [...f.w.document.querySelectorAll('input')] as HTMLInputElement[];
+    f.w.document.querySelector('button')!.disabled = false;
+    react(username!, () => true); react(password!, () => false);
+    try {
+        assert.equal(await f.submit(), 'not-submitted'); assert.equal(f.clicks(), 0);
+        assert.equal(f.fixed.lastStage, 'readiness');
+        assert.deepEqual(filledValues(f), ['', '']);
+        assert.ok(f.calls.some(c => c.name === 'marriottRecoveryPage' && c.args[1] === 'clear' && c.args[2] === null), 'cleared without a credential');
+        assert.equal(f.calls.some(c => c.args[1] === 'submit'), false);
+    } finally {f.close();}
+});
+test('N4 Marriott: absent React internals alone do not veto; a delayed registration still clicks once', async () => {
+    const unknown = fixture('marriott'); unknown.w.document.querySelector('button')!.disabled = false;
+    try { assert.equal(await unknown.submit(), 'submitted'); assert.equal(unknown.clicks(), 1); } finally {unknown.close();}
+    const delayed = fixture('marriott'), [username, password] = [...delayed.w.document.querySelectorAll('input')] as HTMLInputElement[];
+    delayed.w.document.querySelector('button')!.disabled = false;
+    react(username!, () => true);
+    const props = react(password!, () => false);
+    password!.addEventListener('input', () => { setTimeout(() => { props.value = password!.value; }, 250); });
+    try {
+        assert.equal(await delayed.submit(), 'submitted'); assert.equal(delayed.clicks(), 1);
+        assert.ok(delayed.calls.filter(c => c.name === 'marriottLoginControlsPage').length > 1);
+    } finally {delayed.close();}
+});
+test('N4 Marriott: a control read delayed past the expiry cannot click late, and the fill is cleared', async () => {
+    const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
+    f.w.document.querySelector('button')!.disabled = false;
+    f.api.scripting.executeScript = async options => {
+        const result = await execute(options);
+        if (options.func === marriottLoginControlsPage) await new Promise(resolve => setTimeout(resolve, 3600));
+        return result;
+    };
+    try {
+        assert.equal(await f.submit(), 'not-submitted'); assert.equal(f.clicks(), 0);
+        await new Promise(resolve => setTimeout(resolve, 100)); assert.equal(f.clicks(), 0, 'no late click');
+        assert.deepEqual(filledValues(f), ['', '']);
+    } finally {f.close();}
+});
+test('N4 Marriott: cancellation between the fill and the click clears the hold and never clicks', async () => {
+    const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
+    f.w.document.querySelector('button')!.disabled = false;
+    f.api.scripting.executeScript = async options => { const result = await execute(options); if (options.args[1] === 'fill') f.controller.abort(); return result; };
+    try {
+        assert.equal(await f.submit(), 'not-submitted'); assert.equal(f.clicks(), 0);
+        assert.deepEqual(filledValues(f), ['', '']);
+        // A late submit with the cleared key finds no hold.
+        const raw: any = f.w.eval('(' + sources.get(marriottRecoveryPage) + ')'), fill = f.calls.find(c => c.args[1] === 'fill')!;
+        assert.equal(await raw(f.pin.href, 'submit', {username: 'u', password: 'p'}, fill.args[3], fill.args[4]), 'unknown-page'); assert.equal(f.clicks(), 0);
+    } finally {f.close();}
+});
+test('N4 Marriott: a lost reply after the click is unknown, recorded at the submit phase', async () => {
+    const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
+    f.w.document.querySelector('button')!.disabled = false;
+    f.api.scripting.executeScript = async options => { const result = await execute(options); if (options.args[1] === 'submit') throw new Error('lost reply'); return result; };
+    try { assert.equal(await f.submit(), 'unknown'); assert.equal(f.clicks(), 1); assert.equal(f.fixed.lastStage, 'submit'); } finally {f.close();}
 });
 
 test('G6 all fixed recipes reject expired work before writing; Hilton and IHG recheck expiry between fields', async () => {
