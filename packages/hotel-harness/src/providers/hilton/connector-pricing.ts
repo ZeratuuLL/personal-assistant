@@ -1,4 +1,4 @@
-import type {Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {validHiltonNativePriceInput, type HiltonNativePriceInput, type HiltonNativePriceResult, type HiltonNativePriceQuote, type HiltonNativePriceStrategy, type HiltonNativePriceStatus, type HiltonNativePricePhase, type HiltonNativePriceReason, type HiltonNativeValidationReason, type HiltonNativeValidationEvidence} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
@@ -9,6 +9,35 @@ export const hiltonPriceRequestCap = 60;
  * `hilton.rooms` and `hilton.payment`; guest id, cache id and request metadata are
  * bound by the connector. Page facts replace the page-side cookie and heading reads. */
 export interface HiltonPricingTrace {at?: string; code?: string}
+type Pause = (ms: number, signal: AbortSignal) => Promise<void>;
+type TabState = Results<'tab.state'>;
+/** The outcome of reading the pinned document: `ok` only with exact-document evidence. */
+export interface PinnedDocumentCheck {ok: boolean; reason?: 'absent' | 'different'; state?: TabState}
+/** B3-H settling rule (A1): a bounded read-only ready/same probe of the exact pinned document.
+ * Success needs complete evidence from that document with an interactive or complete DOM,
+ * replied before `end`. A `document-changed` refusal is pending only while `tab.state` shows no
+ * document or the pinned one; a different document stops. Every other refusal is thrown. Each
+ * probe, state read and pause is clamped to `end`; nothing renews it, and polling never repeats a
+ * fetch, action or navigation. An absent document is never evidence of the same document. */
+export async function probePinnedDocument(op: HiltonOperation, tab: Handle & {kind: 'tab'}, document: Handle & {kind: 'document'}, end: number, pause: Pause): Promise<PinnedDocumentCheck> {
+    let state: TabState | undefined;
+    const left = () => end - Date.now();
+    while (left() > 0) {
+        try {
+            const probe = await op.call('document.probe', {document, facts: ['document.same', 'document.ready']}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
+            if (left() < 0) break; // A reply after the window is not accepted.
+            const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
+            if (probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready')))) return {ok: true};
+        } catch (error) {
+            if (!(error instanceof ConnectorError) || error.code !== 'document-changed') throw error;
+            state = await op.call('tab.state', {tab}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
+            if (state.document && state.document.id !== document.id) return {ok: false, reason: 'different', state};
+        }
+        if (left() <= 0) break;
+        await pause(Math.max(1, Math.min(250, left())), op.signal);
+    }
+    return {ok: false, reason: 'absent', ...state ? {state} : {}};
+}
 export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput, trace?: HiltonPricingTrace): Promise<HiltonNativePriceResult> {
     let input = rawInput;
     let phase: HiltonNativePricePhase = 'validation', requestCount = 0, cacheOrigin: HiltonNativePriceResult['cacheOrigin'] = null;
