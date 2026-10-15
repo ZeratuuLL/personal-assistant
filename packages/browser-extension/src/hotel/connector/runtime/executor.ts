@@ -8,8 +8,8 @@
  * ledger record. An operation is registered with N2 before its first browser
  * method. Tab results are bound to the operation and carry N3's pinned document
  * handle from the same execution context once Chrome reports the tab complete, or,
- * while Chrome still reports loading, once the committed document itself reports a
- * DOM that is at least interactive (`ready: 'interactive'`).
+ * while Chrome still reports loading, once a newly committed document itself reports
+ * readyState `interactive` (`ready: 'interactive'`).
  *
  * Settlement (C/README.md): primitives settle first (pending injections, observers,
  * isolated document state), then N2 `end` with the same absolute deadline. Only when
@@ -42,6 +42,8 @@ export class ComposedExecutor implements PrimitiveExecutor {
     readonly primitives: HotelPrimitives;
     readonly channel: HotelCredentialChannel;
     private readonly registered = new Set<string>();
+    /** Per owned tab: the document handle last seen while Chrome reported the tab complete. */
+    private readonly settled = new Map<string, string>();
     constructor(private readonly api: RuntimeApi, readonly lifecycle: HotelTabLifecycle, injections?: PrimitiveInjections) {
         const browser = api as unknown as HotelBrowserApi;
         this.primitives = new HotelPrimitives(browser, {
@@ -85,20 +87,28 @@ export class ComposedExecutor implements PrimitiveExecutor {
     }
     /** Bind the owned tab handle in this context, then pin its exact Chrome document:
      * once Chrome reports the tab complete, or while it reports loading, once the
-     * pinned document's own `document.readyState` is at least interactive. */
+     * pinned document is a newly committed one whose own `document.readyState` is
+     * `interactive`. */
     private async attach(state: Results<'tab.state'>, context: ExecutionContext): Promise<Results<'tab.state'>> {
         context.bindHandle({handle: state.tab, tab: state.tab.id, connected: true, quarantined: false});
         try {
             // N3 pins the committed provider-origin document (packaged pin probe; Chrome
             // reports its documentId) and refuses a pending navigation or foreign page.
             const document = await this.primitives.documentForTab(state.tab as Handle & {kind: 'tab'}, context);
-            if (state.ready === 'complete') return {...state, document};
-            // Chrome tab status has no interactive phase: ask the pinned document itself,
-            // through the documentIds-targeted read (a replacement fails it).
+            const key = ownerKey(context.owner) + ':' + state.tab.id;
+            if (state.ready === 'complete') { this.settled.set(key, document.id); return {...state, document}; }
+            // Chrome reports loading. Without the tabs permission a pending navigation to a
+            // foreign destination is hidden while the outgoing document stays current, so a
+            // missing pendingUrl proves nothing. Positive commit evidence instead: the
+            // document is not the one the tab showed when Chrome last reported it complete,
+            // and its own readyState is still `interactive` (it is mid-load itself; a complete
+            // DOM under a loading tab may be navigating away). Asked through the
+            // documentIds-targeted read of the pinned document (a replacement fails it).
+            if (this.settled.get(key) === document.id) return state;
             const probe = await this.primitives.execute({protocol: 1, requestId: randomHex(), owner: context.owner, method: 'document.probe', deadline: context.deadline,
                 params: {document, facts: ['document.ready']}}, context) as Results<'document.probe'>;
             const ready = probe.facts.find(fact => fact.id === 'document.ready')?.value;
-            return ready === 'interactive' || ready === 'complete' ? {...state, ready: 'interactive', document} : state;
+            return ready === 'interactive' ? {...state, ready: 'interactive', document} : state;
         } catch (error) {
             // An unregistered page, a pending navigation or a mid-replacement has no document yet.
             if (['unauthorized-origin', 'document-changed'].includes(fixed(error).code)) return state;
@@ -120,7 +130,7 @@ export class ComposedExecutor implements PrimitiveExecutor {
             } catch { tabs = false; }
         }
         if (!primitives && closed) { this.primitives.confirmClosedTabs(owner); primitives = true; }
-        if (tabs && primitives) this.registered.delete(key);
+        if (tabs && primitives) { this.registered.delete(key); for (const tab of [...this.settled.keys()]) if (tab.startsWith(key + ':')) this.settled.delete(tab); }
         return primitives && credentials && tabs;
     }
     /** Trusted startup hook for a durable site fence left by a previous worker

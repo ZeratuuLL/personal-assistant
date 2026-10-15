@@ -326,3 +326,32 @@ test('a document replaced while loading is refused: the old handle fails and the
     assert.equal(await probe(second.document!), 'interactive');
     assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
 });
+
+test('a hidden pending navigation is refused: the outgoing document never reads as interactive while Chrome loads', async t => {
+    const {f, client, reference, tab, tabId} = await heldIhg(t);
+    const first = await client.call(reference, 'tab.wait', {tab, ready: 'interactive'});
+    f.chrome.finishLoading(tabId());
+    assert.equal((await client.call(reference, 'tab.wait', {tab, ready: 'complete'})).document?.id, first.document!.id);
+    // A site-directed navigation to a destination outside the host permissions: Chrome keeps
+    // the old document and its committed URL, reports loading and hides the pending URL.
+    const id = tabId();
+    f.chrome.navigatePending(id, 'https://foreign.example/next');
+    const shown = await f.chrome.api.tabs.get(id);
+    assert.equal(shown.status, 'loading'); assert.equal(shown.url, ihgHome); assert.equal(shown.pendingUrl, undefined);
+    assert.ok(f.chrome.documents.has(id), 'the outgoing document is still current');
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'loading'); assert.equal(state.document, null, 'the document last seen complete is not a new commit');
+    await assert.rejects(client.call(reference, 'tab.wait', {tab, ready: 'interactive', pollMs: 100}, {timeoutMs: 400}), {code: 'timeout'});
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});
+
+test('a loading tab whose DOM is already complete is not interactive evidence (it may be navigating away unseen)', async t => {
+    const {f, client, reference, tab, tabId} = await heldIhg(t);
+    while (!f.chrome.documents.has(tabId())) await new Promise(resolve => setTimeout(resolve, 5));
+    f.chrome.setReady(tabId(), 'complete');
+    f.chrome.navigatePending(tabId(), 'https://foreign.example/next');
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'loading'); assert.equal(state.document, null);
+    await assert.rejects(client.call(reference, 'tab.wait', {tab, ready: 'interactive', pollMs: 100}, {timeoutMs: 400}), {code: 'timeout'});
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});

@@ -618,7 +618,7 @@ export class HotelTabLifecycle {
     /** R-compose `tab.wait`: poll the owned tab until Chrome reports it complete.
      * Chrome tab status has no interactive phase: while it reports loading, an
      * `interactive` wait asks `interactive` (the composition, which owns document
-     * identity) whether the committed document's DOM is at least interactive, and
+     * identity) whether a newly committed document's DOM is interactive, and
      * returns its answer. Without it, both levels wait for `complete`. The
      * absolute deadline bounds the wait. */
     async wait(owner: OperationOwner, params: Params<'tab.wait'>, deadline: LifecycleDeadline,

@@ -73,15 +73,20 @@ export function chromeMock(options: ChromeMockOptions) {
     // hidden staging page, "" for a tab with no committed page yet.
     const committed = new Map<number, string>();
     const view = (tab: HotelTab): HotelTab => pending.has(tab.id!) ? {...tab, url: committed.has(tab.id!) ? visible(committed.get(tab.id!)) : '', pendingUrl: visible(tab.url), status: 'loading'} : {...tab, url: visible(tab.url)};
-    const navigate = (tab: HotelTab) => {
+    // Like Chrome, the outgoing document stays current (scripts still run in it) until the
+    // navigation commits; only the commit replaces it.
+    const commits = new Map<number, () => void>();
+    const navigate = (tab: HotelTab, hold = false) => {
         pending.add(tab.id!); tab.status = 'loading';
-        documents.get(tab.id!)?.dom.window.close(); documents.delete(tab.id!);
         const target = tab.url;
-        setTimeout(() => {
+        const commit = () => {
+            commits.delete(tab.id!);
             if (!tabs.has(tab.id!) || tab.url !== target) return;
             const held = options.heldLoading?.(target!) === true;
             pending.delete(tab.id!); committed.set(tab.id!, target!); tab.status = held ? 'loading' : 'complete'; page(tab.id!, target!, held ? 'interactive' : undefined);
-        }, options.navigationMs ?? 15);
+        };
+        if (hold) commits.set(tab.id!, commit);
+        else setTimeout(commit, options.navigationMs ?? 15);
     };
     const api = {
         storage: {
@@ -177,6 +182,11 @@ export function chromeMock(options: ChromeMockOptions) {
         /** The tab showing the extension page `file`, if any. */
         pageTab: (file: string) => [...tabs.values()].find(tab => tab.url?.startsWith(origin + '/' + file)),
         sender: (tab: HotelTab, documentId = 'consent-document'): HotelSender => ({id: extensionId, url: tab.url, origin, frameId: 0, documentId, tab: {id: tab.id}}),
+        /** A site-directed navigation that stays pending until `commit`: the outgoing
+         * document stays current; a destination outside the host permissions is hidden
+         * (no pendingUrl) while the committed URL stays visible. */
+        navigatePending: (id: number, url: string) => { const tab = tabs.get(id)!; tab.url = url; navigate(tab, true); },
+        commit: (id: number) => commits.get(id)?.(),
         /** A held document's own readyState (the tab status is unchanged). */
         setReady: (id: number, ready: DocumentReadyState) => { documents.get(id)!.ready = ready; },
         /** A held load finishes: the same document (same documentId) reaches complete. */
