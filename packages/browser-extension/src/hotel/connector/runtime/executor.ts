@@ -96,7 +96,7 @@ export class ComposedExecutor implements PrimitiveExecutor {
             // reports its documentId) and refuses a pending navigation or foreign page.
             const document = await this.primitives.documentForTab(state.tab as Handle & {kind: 'tab'}, context);
             const key = ownerKey(context.owner) + ':' + state.tab.id;
-            if (state.ready === 'complete') { this.settled.set(key, document.id); return {...state, document}; }
+            if (state.ready === 'complete') { this.settled.set(key, document.id); this.primitives.refusals.documentReady(document.id, false); return {...state, document}; }
             // Chrome reports loading. Without the tabs permission a pending navigation to a
             // foreign destination is hidden while the outgoing document stays current, so a
             // missing pendingUrl proves nothing. Positive commit evidence instead: the
@@ -108,6 +108,8 @@ export class ComposedExecutor implements PrimitiveExecutor {
             const probe = await this.primitives.execute({protocol: 1, requestId: randomHex(), owner: context.owner, method: 'document.probe', deadline: context.deadline,
                 params: {document, facts: ['document.ready']}}, context) as Results<'document.probe'>;
             const ready = probe.facts.find(fact => fact.id === 'document.ready')?.value;
+            // B2-P diagnostics only: whether this document handle was first handed out at `interactive`.
+            if (ready === 'interactive') this.primitives.refusals.documentReady(document.id, true);
             return ready === 'interactive' ? {...state, ready: 'interactive', document} : state;
         } catch (error) {
             // An unregistered page, a pending navigation or a mid-replacement has no document yet.

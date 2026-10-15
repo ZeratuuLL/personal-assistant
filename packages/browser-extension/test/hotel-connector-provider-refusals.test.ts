@@ -110,8 +110,8 @@ test('B2-P recorder: IHG results sdk.read separates the page pin, a reported ine
     assert.deepEqual(rows['equivalent-sees'], ['ok', undefined]);
     const common = {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration'};
     assert.equal(rows['added-key-sees']![0], 'document-changed');
-    assert.deepEqual(pick(rows['added-key-sees']![1], 'provider', 'method', 'source', 'branch', 'code', 'refusalClass', 'visiblePending'),
-        {...common, branch: 'rebase-inequivalent', code: 'document-changed', refusalClass: 'added-key', visiblePending: false});
+    assert.deepEqual(pick(rows['added-key-sees']![1], 'provider', 'method', 'source', 'branch', 'code', 'refusalClass', 'visiblePending', 'handleReadyInteractive'),
+        {...common, branch: 'rebase-inequivalent', code: 'document-changed', refusalClass: 'added-key', visiblePending: false, handleReadyInteractive: false});
     for (const label of ['equivalent-lags', 'added-key-lags']) {
         assert.equal(rows[label]![0], 'unauthorized-origin');
         // The page's exact pin refused; the worker saw no URL change, so no class is claimed.
@@ -172,6 +172,17 @@ test('B2-P recorder: on, off or failing, it adds no Chrome read or injection and
     valueFree(seen);
 });
 
+test('B2-P recorder: a document handed out at interactive under a loading tab is marked so', async t => {
+    const seen = records(t);
+    const {open} = await runtimeFixture(t, url => url.startsWith('https://www.ihg.com/'));
+    const page = await open('ihg', 'ihg.search', results);
+    assert.equal(page.ready, 'interactive');
+    page.rewrite(reversed(results), false);
+    assert.equal(await page.code(page.call('sdk.read', {operation: 'ihg.configuration', salt})), 'unauthorized-origin');
+    assert.deepEqual(pick(seen.at(-1), 'branch', 'reply', 'handleReadyInteractive'), {branch: 'capture-reply', reply: 'unauthorized-origin', handleReadyInteractive: true});
+    valueFree(seen);
+});
+
 test('B2-P recorder: malicious diagnostic inputs cannot escape the closed fields, the caps or the recorder', () => {
     const seen: RefusalRecord[] = [];
     setRefusalSink(record => { seen.push(record); });
@@ -180,6 +191,7 @@ test('B2-P recorder: malicious diagnostic inputs cannot escape the closed fields
         const recorder = new RefusalRecorder();
         const hostile = (detail: Record<string, unknown>) => refuse('unauthorized-origin', detail as never);
         // Strings, objects, getters that throw, unregistered IDs and huge numbers in every field.
+        recorder.documentReady(canary, 'yes' as never);
         recorder.record('op', {provider: canary, method: canary, source: canary, document: canary, tabUrlRebased: canary as never, visiblePending: 1 as never, captureIndex: 1e12},
             hostile({branch: 'capture-reply', reply: canary, refusalClass: canary, selectionPresent: canary, slotUses: -5, slotAgeMs: canary, extra: canary, href: canary}), canary);
         recorder.record('op', {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration', captureIndex: 5.5}, hostile({branch: 'slot-route', slotUses: Number.MAX_SAFE_INTEGER, slotAgeMs: 1e9, refusalClass: 'added-key'}), 'unauthorized-endpoint');
@@ -190,7 +202,7 @@ test('B2-P recorder: malicious diagnostic inputs cannot escape the closed fields
         recorder.record('op', {}, hostile({branch: canary}), 'timeout'); // unknown branch: not recorded
         recorder.record('op', {}, null, 'timeout');
         assert.equal(seen.length, 2);
-        assert.deepEqual(seen[0], {provider: 'none', method: 'none', source: 'none', branch: 'capture-reply', code: 'internal-error', reply: 'absent', refusalClass: 'none', sequence: 0, captureIndex: 999});
+        assert.deepEqual(seen[0], {provider: 'none', method: 'none', source: 'none', branch: 'capture-reply', code: 'internal-error', reply: 'absent', refusalClass: 'none', sequence: 0, handleReadyInteractive: false, captureIndex: 999});
         assert.deepEqual(seen[1], {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration', branch: 'slot-route', code: 'unauthorized-endpoint', reply: 'absent', refusalClass: 'added-key', sequence: 1, slotUses: 999, slotAge: '>=240s'});
         assert.doesNotMatch(JSON.stringify(seen), /canary|https?:|secret/);
         // Per-operation cap, released at operation end; bounded number of operations.
