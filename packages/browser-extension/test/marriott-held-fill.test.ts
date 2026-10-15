@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {webcrypto} from 'node:crypto';
 import {serializeHotelPage} from './fixtures/hotel-page.js';
 
 // N4: `fill` holds the written controls under a key in the ISOLATED world; one `submit`
@@ -11,6 +12,8 @@ type Page = (href: string, action: string, credential?: {username: string; passw
 function fixture(html = '<form><input type="text"><input type="password"><button type="submit">Sign In</button></form>') {
     const dom = new JSDOM(html, {url: href, runScripts: 'outside-only'}), w = dom.window;
     w.HTMLElement.prototype.getClientRects = function() { return [{}] as any; };
+    // As in Chrome's isolated world: Web Crypto and the encoders.
+    Object.defineProperty(w, 'crypto', {configurable: true, value: webcrypto}); Object.assign(w, {TextEncoder});
     let clicks = 0;
     w.document.addEventListener('submit', event => event.preventDefault());
     w.document.querySelector('button')!.addEventListener('click', () => { clicks++; });
@@ -93,6 +96,8 @@ test('N4 review: a hold keeps no raw remembered username, only the node and its 
             seen.add(value); for (const entry of Object.values(value)) walk(entry, seen);
         };
         walk([...holds.values()]);
+        const hold = [...holds.values()][0] as {lockedSalt?: string; lockedDigest?: string};
+        assert.match(hold.lockedSalt ?? '', /^[a-f0-9]{32}$/); assert.match(hold.lockedDigest ?? '', /^[a-f0-9]{64}$/);
         assert.equal(strings.some(value => value.includes('REMEMBERED_MEMBER') || value.includes('SYNTHETIC_SECRET') || value.includes('synthetic-member')), false);
         // Unlocking the remembered field before submit is a structural change: no click.
         f.username.readOnly = false;
@@ -103,4 +108,14 @@ test('N4 review: a hold keeps no raw remembered username, only the node and its 
         assert.equal(await g.run(href, 'fill', credential(), expiry, key), 'filled');
         assert.equal(await g.run(href, 'submit', credential(), expiry, key), 'submitted'); assert.equal(g.clicks(), 1);
     } finally { g.close(); }
+});
+
+test('N4 re-review: a locked value changed between fill and submit is refused without a click', async () => {
+    const f = fixture('<form><input type="text" readonly value="REMEMBERED_MEMBER"><input type="password"><button type="submit">Sign In</button></form>'), expiry = Date.now() + 3500;
+    try {
+        assert.equal(await f.run(href, 'fill', credential(), expiry, key), 'filled');
+        f.username.value = 'OTHER_MEMBER';
+        assert.equal(await f.run(href, 'submit', credential(), expiry, key), 'unknown-page'); assert.equal(f.clicks(), 0);
+        assert.equal((f.w as any).__hotelMarriottFillV1.size, 0, 'the hold, salt and digest are gone');
+    } finally { f.close(); }
 });

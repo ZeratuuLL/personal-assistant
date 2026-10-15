@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
+import {webcrypto} from 'node:crypto';
 import {serializeHotelPage} from './fixtures/hotel-page.js';
 import {HotelFixedSubmission} from '../src/hotel/connector/credentials/submission.js';
 import {hiltonCredentialPage, hiltonCredentialSubmit} from '../src/hotel/connector/credentials/hilton-page.js';
@@ -27,6 +28,8 @@ const forms = {
 function fixture(provider: keyof typeof urls, html = forms[provider]) {
     const dom = new JSDOM(html, {url: urls[provider], runScripts: 'outside-only'}), w = dom.window;
     w.HTMLElement.prototype.getClientRects = function() {return this.closest('[hidden]') ? [] : [{}] as any;};
+    // As in Chrome's isolated world: Web Crypto and the encoders.
+    Object.defineProperty(w, 'crypto', {configurable: true, value: webcrypto}); Object.assign(w, {TextEncoder});
     const form = w.document.querySelector('form') as any;
     if (form && provider === 'hilton') {
         form.__reactProps$fixture = {onSubmit() {}};
@@ -204,6 +207,19 @@ test('N4 Marriott: a submit refused at its own tab checks is not dispatched and 
             assert.equal(f.fixed.lastStage, 'readiness', refusal);
         } finally {f.close();}
     }
+});
+test('N4 re-review: a locked username whose value changes before the click gives zero clicks and unknown', async () => {
+    const f = fixture('marriott', '<form><input type="text" readonly value="REMEMBERED_MEMBER"><input type="password"><button type="submit">Sign In</button></form>'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
+    const username = f.w.document.querySelector('input') as HTMLInputElement;
+    // The site rewrites the readonly field during the MAIN control read; it stays locked.
+    f.api.scripting.executeScript = async options => { if (options.func === marriottLoginControlsPage) username.value = 'OTHER_MEMBER'; return execute(options); };
+    try {
+        assert.equal(await f.submit(), 'unknown'); assert.equal(f.clicks(), 0);
+        assert.equal(username.readOnly, true);
+    } finally {f.close();}
+    // Unchanged, the locked field is submitted once.
+    const ok = fixture('marriott', '<form><input type="text" readonly value="REMEMBERED_MEMBER"><input type="password"><button type="submit">Sign In</button></form>');
+    try { assert.equal(await ok.submit(), 'submitted'); assert.equal(ok.clicks(), 1); } finally {ok.close();}
 });
 test('N4 Marriott: a lost reply after the click is unknown, recorded at the submit phase', async () => {
     const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);

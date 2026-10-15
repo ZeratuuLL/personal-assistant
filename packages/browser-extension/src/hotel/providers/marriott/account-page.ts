@@ -424,12 +424,17 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
         expiry: number;
         captured: Captured;
         touched: HTMLInputElement[];
+        // A locked field's continuity without its raw value: a fresh per-hold salt and
+        // SHA-256(salt + NUL + value), both dropped with the single-use hold.
+        lockedSalt?: string;
+        lockedDigest?: string;
     };
     // N4 holds live only in this extension's ISOLATED world, never on the page.
     const scope = globalThis as typeof globalThis & {
         __hotelMarriottFillV1?: Map<string, Hold>;
     };
     const holdKey = typeof key === 'string' && /^[a-f0-9]{32}$/.test(key) ? key : null;
+    const digest = async (salt: string, value: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(salt + '\0' + value)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     const take = (): Hold | undefined => { if (!holdKey)
         return undefined; const hold = scope.__hotelMarriottFillV1?.get(holdKey); scope.__hotelMarriottFillV1?.delete(holdKey); return hold; };
     try {
@@ -518,7 +523,16 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             // Past the hold's own expiry nothing is clicked.
             if (!validExpiry)
                 return 'submit-unavailable';
-            return click(hold.captured, expiry!);
+            // The locked value is read once here and compared, via the hold's salted digest, with
+            // the value at the fill; the click's structural check then requires that same value.
+            const captured: Captured = { ...hold.captured };
+            if (captured.locked) {
+                const current = captured.username.value;
+                if (!hold.lockedSalt || !hold.lockedDigest || await digest(hold.lockedSalt, current) !== hold.lockedDigest)
+                    return 'unknown-page';
+                captured.lockedValue = current;
+            }
+            return click(captured, expiry!);
         }
         const state = pageState();
         if (state)
@@ -573,10 +587,16 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             if (!structural(captured) || !filled(captured) || !enabled(button))
                 return pageState() ?? 'unknown-page';
             const holds = scope.__hotelMarriottFillV1 ??= new Map<string, Hold>();
-            // The hold keeps node references and booleans only: the locked field stays the same
-            // node and still locked and non-empty at submit, but its raw value is not retained.
-            const { lockedValue: _dropped, ...kept } = captured;
-            holds.set(holdKey!, { document, expiry: end, captured: kept, touched });
+            // The hold keeps node references and booleans only, plus a per-hold salted digest of a
+            // locked value (never the raw value).
+            const { lockedValue, ...kept } = captured;
+            const lockedSalt = locked ? [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
+            const lockedDigest = locked ? await digest(lockedSalt!, lockedValue!) : undefined;
+            if (Date.now() >= deadline)
+                return 'submit-unavailable';
+            if (!structural(captured) || !filled(captured) || !enabled(button))
+                return pageState() ?? 'unknown-page';
+            holds.set(holdKey!, { document, expiry: end, captured: kept, touched, ...(locked ? { lockedSalt, lockedDigest } : {}) });
             held = true;
             return 'filled';
         }
