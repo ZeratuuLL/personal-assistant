@@ -30,11 +30,19 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
     };
     // 9e2e6b27 account-page:312–389; fixed diagnostic only. Its policy
     // deliberately does not inherit N5 submission/enable-wait authority.
+    // N1a: the same read also yields the closed form facts below (declared in
+    // recovery-protocol.ts). Sign-in labels, the locked remembered username and the
+    // effective action/target follow the fill resolver (account-page.ts) exactly.
+    // Values, labels and notice text never leave this function; only the private
+    // control references reach the recorder.
+    type LoginControls={form:HTMLFormElement;username:HTMLInputElement;password:HTMLInputElement;button:HTMLElement};
+    let loginControls:LoginControls|undefined;
     const marriottLoginShape=()=>{
-        const {touch,setLimit,visible,norm,all,nativeValue}=ctx;
+        const {touch,setLimit,visible,norm,all,nativeValue,elements}=ctx;
         const u=new URL(request.href);
         if(u.origin!=='https://www.marriott.com'||u.pathname!=='/sign-in.mi'||u.search||u.hash||u.username||u.password)throw 'unauthorized-origin';
-        const shape:Record<string,string>={reason:'untrusted',forms:'none','username-text':'none','username-email':'none','username-other':'none',passwords:'none',submits:'none','sign-in-submits':'none','username-disabled':'false','password-disabled':'false','submit-disabled':'false','action-same-origin':'false','target-own':'false'};
+        const shape:Record<string,string>={reason:'untrusted',forms:'none','username-text':'none','username-email':'none','username-other':'none',passwords:'none',submits:'none','sign-in-submits':'none','username-disabled':'false','password-disabled':'false','submit-disabled':'false','action-same-origin':'false','target-own':'false',
+            'notice-class':'none','submit-label-source':'none','form-method':'none','effective-action':'none','effective-target':'none','username-state':'none','username-prefill':'none','hidden-identifier':'absent','password-role':'none','password-fill':'none','username-validity':'none','password-validity':'none','submit-enabled':'none'};
         const count=(n:number)=>n===0?'none':n===1?'one':'many',result=(reason:string)=>({...shape,reason});
         const diagnosticText=(root:Element)=>{
             let value='';const visit=(node:Node,depth:number):boolean=>{
@@ -45,24 +53,99 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
                 return [...el.childNodes].every(child=>visit(child,depth+1));
             };return visit(root,0)?norm(value):'';
         };
+        // Highest precedence first. A notice region that is too large stays unclassified
+        // rather than exhausting the whole read.
+        const noticeClass=()=>{
+            const classes:[string,RegExp][]=[['access-denied',/^(?:access denied|forbidden|request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i],
+                ['challenge',/^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are (?:a )?human|checking your browser)(?:[.!:]|$)/i],
+                ['locked',/\baccount (?:is |has been )?(?:locked|suspended|disabled|deactivated)\b|\blocked out\b/i],
+                ['rate-limited',/too many (?:requests|attempts|tries)|rate limit|try again (?:later|in \d)/i],
+                ['credential-rejected',/(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i],
+                ['cannot-sign-in',/\b(?:can(?:no|.)?t|can not|unable to|could(?:n.t| not))\b.{0,40}\b(?:log|sign)(?:\s+(?:you|me))?\s*(?:in|on)\b/i],
+                ['validation',/\b(?:is required|are required|required field|please (?:enter|provide|fill)|enter a valid|must (?:be|contain|include))\b/i]];
+            const read=(root:Element)=>{
+                let value='',ok=true;const visit=(node:Node,depth:number)=>{
+                    if(!ok)return;touch(node);if(depth>64){ok=false;return;}
+                    if(node.nodeType===3){value+=node.nodeValue??'';if(value.length>2048)ok=false;return;}
+                    if(node.nodeType!==1)return;const el=node as Element;
+                    if(!visible(el)||el.matches('script,style,template,noscript,input,textarea,select,iframe,svg'))return;
+                    for(const child of el.childNodes)visit(child,depth+1);
+                };visit(root,0);return ok?norm(value):null;
+            };
+            let best=classes.length+1;
+            if(all('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]').length)best=1;
+            const alerting=(el:Element)=>el.matches('[role="alert"],[aria-live="assertive"]')||/(?:^|[\s_-])(?:error|alert)(?:$|[\s_-])/i.test(el.getAttribute('class')??'');
+            for(const el of elements.filter(el=>(el.matches('h1,h2,[role="alert"],[role="status"],[aria-live="assertive"],[aria-live="polite"]')||alerting(el))&&visible(el))){
+                const value=read(el);if(!value)continue;
+                const found=classes.findIndex(([,pattern])=>pattern.test(value));
+                if(found>=0)best=Math.min(best,found);else if(alerting(el))best=Math.min(best,classes.length);
+            }
+            return best<classes.length?classes[best]![0]:best===classes.length?'other-alert':'none';
+        };
         try{
+            shape['notice-class']=noticeClass();
             const messages=all('h1,h2,[role="alert"]').map(diagnosticText);
             if(messages.some(value=>/^(?:Access Denied|Forbidden|Request (?:was )?(?:blocked|rejected))(?:[.!:]|$)/i.test(value)||/^(?:enter (?:your |the )?(?:verification|security) code|verify your identity|security check|verify (?:that )?you are human)(?:[.!:]|$)/i.test(value)||/(?:incorrect|invalid).*(?:email|member number|password)|(?:email|member number|password).*(?:incorrect|invalid)|we (?:don.t|do not) recognize/i.test(value))||all('input[autocomplete="one-time-code"],iframe[title*="challenge" i],iframe[title*="captcha" i]').length)return result('notice');
             const forms=all('form').filter(form=>all('input[type="password"]').some(el=>form.contains(el)));shape.forms=count(forms.length);
             if(forms.length!==1)return result(forms.length?'forms-many':'forms-none');
-            const form=forms[0]!,inputs=all('input').filter(el=>form.contains(el)) as HTMLInputElement[];
+            const form=forms[0]! as HTMLFormElement,inputs=all('input').filter(el=>form.contains(el)) as HTMLInputElement[];
             const texts=inputs.filter(el=>el.matches('input[type="text"]')),emails=inputs.filter(el=>el.type==='email'),others=inputs.filter(el=>!el.matches('input[type="text"]')&&!['email','password','hidden','submit','button','checkbox','radio','image','reset','file'].includes(el.type));
             const passwords=inputs.filter(el=>el.matches('input[type="password"]')),submits=all('button[type="submit"],input[type="submit"]').filter(el=>form.contains(el));
-            const signin=submits.filter(el=>{const raw=el.tagName==='INPUT'?nativeValue(el):diagnosticText(el);if(raw.length>8192){setLimit('bytes');throw 'incomplete';}return /^sign in$/i.test(norm(raw));});
+            // The fill resolver's label: an input's value, else innerText, aria-label, textContent.
+            const labelSource=(el:Element)=>el.tagName==='INPUT'?'value':(el as HTMLElement).innerText?'inner-text':el.getAttribute('aria-label')?'aria-label':'text-content';
+            const signin=submits.filter(el=>{const raw=(el.tagName==='INPUT'?nativeValue(el):(el as HTMLElement).innerText||el.getAttribute('aria-label')||el.textContent)??'';if(raw.length>8192){setLimit('bytes');throw 'incomplete';}return /^sign in$/i.test(raw.replace(/\s+/g,' ').trim());});
             Object.assign(shape,{'username-text':count(texts.length),'username-email':count(emails.length),'username-other':count(others.length),passwords:count(passwords.length),submits:count(submits.length),'sign-in-submits':count(signin.length)});
             const sameOrigin=(raw:string|null)=>{try{return new URL(raw||location.href,document.baseURI).origin==='https://www.marriott.com'}catch{return false}},ownTarget=(raw:string|null)=>!raw||raw==='_self';
             const username=texts.length===1?texts[0]:undefined,password=passwords.length===1?passwords[0]:undefined,button=signin.length===1?signin[0]:undefined;
             shape['username-disabled']=String(!!username&&(username.disabled||username.readOnly||username.matches(':disabled')));shape['password-disabled']=String(!!password&&(password.disabled||password.readOnly||password.matches(':disabled')));shape['submit-disabled']=String(!!button&&button.matches(':disabled'));
             shape['action-same-origin']=String(sameOrigin(form.getAttribute('action'))&&(!button||sameOrigin(button.getAttribute('formaction')||form.getAttribute('action'))));shape['target-own']=String(ownTarget(form.getAttribute('target'))&&(!button||ownTarget(button.getAttribute('formtarget'))));
+            // N1a form facts, all closed classes.
+            const keyword=(raw:string|null)=>{const v=(raw??'').trim().toLowerCase();return ['get','post','dialog'].includes(v)?v:null;};
+            shape['submit-label-source']=signin.length===1?labelSource(signin[0]!):signin.length?'many':'none';
+            shape['form-method']=button?.hasAttribute('formmethod')?keyword(button.getAttribute('formmethod'))??'get':keyword(form.getAttribute('method'))??'get';
+            shape['effective-action']=sameOrigin(button?.hasAttribute('formaction')?button.getAttribute('formaction'):form.getAttribute('action'))?'same-origin':'foreign';
+            const target=(button?.getAttribute('formtarget')??form.getAttribute('target')??document.querySelector('base[target]')?.getAttribute('target')??'').toLowerCase();
+            shape['effective-target']=target===''||target==='_self'?'own':'other';
+            const state=(el:HTMLInputElement)=>el.disabled||el.matches(':disabled')?'disabled':el.readOnly?'readonly':'editable';
+            if(username){shape['username-state']=state(username);shape['username-prefill']=nativeValue(username).length?'prefilled':'empty';shape['username-validity']=username.validity.valid?'valid':'invalid';}
+            if(password){const role=password.getAttribute('autocomplete');shape['password-role']=role==='current-password'||role==='new-password'?role:'unspecified';shape['password-fill']=nativeValue(password).length?'filled':'empty';shape['password-validity']=password.validity.valid?'valid':'invalid';}
+            if(button)shape['submit-enabled']=!button.matches(':disabled')&&button.getAttribute('aria-disabled')!=='true'?'enabled':'disabled';
+            const hidden=elements.filter(el=>el.matches('input[type="hidden"]')&&form.contains(el)) as HTMLInputElement[],named=hidden.filter(el=>/user|login|member|email|account|ident|consumer/i.test((el.getAttribute('name')??'')+' '+el.id));
+            shape['hidden-identifier']=named.length?named.some(el=>nativeValue(el).length)?'present':'empty':hidden.length?'unknown':'absent';
+            // The fill resolver keeps a locked, prefilled username untouched.
+            const locked=!!username&&shape['username-state']!=='editable'&&shape['username-prefill']==='prefilled';
             if(!username)return result('username-count');if(!password)return result('password-count');if(!button)return result('submit-count');
             if(!username.isConnected||!password.isConnected||!button.isConnected||username.form!==form||password.form!==form||(button as HTMLButtonElement).form!==form)return result('detached');
-            if(shape['username-disabled']==='true'||shape['password-disabled']==='true')return result('field-disabled');if(shape['submit-disabled']==='true')return result('submit-disabled');if(shape['action-same-origin']!=='true')return result('action-foreign');if(shape['target-own']!=='true')return result('target-foreign');return result('ready');
+            loginControls={form,username,password,button:button as HTMLElement};
+            if(shape['username-disabled']==='true'&&!locked||shape['password-disabled']==='true')return result('field-disabled');if(shape['submit-disabled']==='true')return result('submit-disabled');if(shape['action-same-origin']!=='true')return result('action-foreign');if(shape['target-own']!=='true')return result('target-foreign');return result('ready');
         }catch(error){if(['incomplete','timeout','document-changed','unauthorized-origin'].includes(error as string))throw error;return result('read-failed');}
+    };
+    // N1a event recorder, armed by the first read of a `marriott.login-event.*` fact
+    // in this document and kept for its lifetime (ISOLATED world, invisible to the
+    // page). It keeps closed flags only: never an event payload, target or value.
+    const loginEventNames=['focus','beforeinput','input','change','blur','click','submit','invalid'];
+    const loginEvents=(shape:Record<string,string>)=>{
+        type Recorder={controls:LoginControls|undefined;notice:string;events:Record<string,{trusted:boolean;synthetic:boolean}>;cancelled:boolean;proceeded:boolean;error:boolean};
+        const scope=globalThis as typeof globalThis&{__hotelMarriottLoginRecorderV1?:{document:Document;recorder:Recorder}};
+        let recorder=scope.__hotelMarriottLoginRecorderV1?.document===document?scope.__hotelMarriottLoginRecorderV1.recorder:undefined,armed=false;
+        if(!recorder){
+            const r:Recorder={controls:loginControls,notice:shape['notice-class']!,events:Object.fromEntries(loginEventNames.map(name=>[name,{trusted:false,synthetic:false}])),cancelled:false,proceeded:false,error:false};
+            // Events whose target lies in a form holding a password input.
+            const relevant=(event:Event)=>{const t=event.target as Element|null;const form=t&&typeof t.closest==='function'?t.closest('form'):null;return !!form&&!!form.querySelector('input[type="password"]');};
+            for(const name of loginEventNames)window.addEventListener(name,event=>{if(relevant(event))r.events[name]![event.isTrusted?'trusted':'synthetic']=true;},true);
+            window.addEventListener('submit',event=>{if(relevant(event)){if(event.defaultPrevented)r.cancelled=true;else r.proceeded=true;}},false);
+            // Script errors target the window; resource load errors target elements.
+            window.addEventListener('error',event=>{if(event.target===window)r.error=true;},true);
+            window.addEventListener('unhandledrejection',()=>{r.error=true;},true);
+            scope.__hotelMarriottLoginRecorderV1={document,recorder:r};recorder=r;armed=true;
+        }
+        const r=recorder,flag=(a:boolean,b:boolean,one:string,two:string)=>a&&b?'both':a?one:b?two:'not-seen';
+        const before=r.controls,now=loginControls;
+        const facts:Record<string,string>={recorder:armed?'armed':'recording','submit-default':flag(r.cancelled,r.proceeded,'cancelled','not-cancelled'),'page-error':r.error?'seen':'not-seen',
+            'control-continuity':!before||!now?'none':before.form===now.form&&before.username===now.username&&before.password===now.password&&before.button===now.button?'same':'replaced',
+            'notice-change':r.notice===shape['notice-class']?'unchanged':'changed'};
+        for(const name of loginEventNames)facts[name]=flag(r.events[name]!.trusted,r.events[name]!.synthetic,'trusted','synthetic');
+        return facts;
     };
     const probes=()=>{
         const {p,elements,safe,ancestors,all,clean,norm,text}=ctx;
@@ -119,6 +202,8 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
         const values:Record<string,()=>unknown>={'marriott.destination-hint':()=>String(hintDestination()),'marriott.rate-hint':()=>String(hintRate()),'navigation.response-status':responseStatus,'marriott.results-state':resultsState};
         let marriottShape:Record<string,string>|undefined;
         for(const id of p.facts)if(id.startsWith('marriott.login-shape.'))values[id]=()=>{marriottShape??=marriottLoginShape();return marriottShape[id.slice('marriott.login-shape.'.length)];};
+        let marriottEvents:Record<string,string>|undefined;
+        for(const id of p.facts)if(id.startsWith('marriott.login-event.'))values[id]=()=>{marriottShape??=marriottLoginShape();marriottEvents??=loginEvents(marriottShape);return marriottEvents[id.slice('marriott.login-event.'.length)];};
         return values;
         };
         return {values,
