@@ -85,6 +85,8 @@ function observerReads(f: Site, stallStateMs = 0) {
     };
     return {when: (test: (facts: Map<string, string>) => boolean) => new Promise<void>(resolve => { waiting.push({test, resolve}); })};
 }
+const hold = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const pendingLogin = (facts: Map<string, string>) => facts.get('pending') === 'yes';
 const answeredLogin = (facts: Map<string, string>) => facts.get('pending') === 'no' && facts.get('other-auth-method') === 'post' && facts.get('other-auth-outcome') === 'response';
 for (const [name, stallStateMs] of [['', 0], [' (settlement polling stalled)', 300]] as const) test(`N4 delayed success${name}: readiness, observer, one dispatch, settlement on departure, then the proof`, async t => {
     const f = await marriottEngineFixture(t, pages);
@@ -131,10 +133,12 @@ test('N4 review: a preparation answer followed by a pending login keeps the sett
     }} : {html: '<main><h1>Marriott Bonvoy</h1></main>'};
     const f = await marriottEngineFixture(t, gated);
     const r = await run(f, (page, site) => {
+        const reads = observerReads(site);
         setTimeout(() => { void page.win.fetch(prepare); }, 10);
         login(page, 100);
-        setTimeout(() => release(), 1200);
-        setTimeout(() => { signedIn(site); void site.site.load(page.tab, accountLanding); }, 1300);
+        // The login stays pending past the quiet grace once the observer has seen it pending, then answers.
+        void reads.when(pendingLogin).then(() => hold(2 * fastTiming.settleMs / 4 + 150)).then(() => release());
+        void reads.when(answeredLogin).then(() => { signedIn(site); void site.site.load(page.tab, accountLanding); });
     });
     const dispatch = f.site.dispatch.bind(f.site);
     f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && r.seen.invokes && !timeline.firstProof) timeline.firstProof = Date.now(); return dispatch(method, params); };
@@ -161,11 +165,12 @@ test('N4 re-review: a later answered GET does not hide a pending login POST', as
     // GET answered, then the login POST stays pending, then another GET answers (the newest
     // other-auth outcome reads `response` while the POST is still outstanding).
     const r = await run(f, (page, site) => {
+        const reads = observerReads(site);
         setTimeout(() => { void page.win.fetch(prepare); }, 10);
         login(page, 100);
-        setTimeout(() => { void page.win.fetch(prepare); }, 400);
-        setTimeout(() => release(), 1500);
-        setTimeout(() => { signedIn(site); void site.site.load(page.tab, accountLanding); }, 1600);
+        let released = false;
+        void reads.when(pendingLogin).then(() => { void page.win.fetch(prepare); return hold(2 * fastTiming.settleMs / 4 + 150); }).then(() => { released = true; release(); });
+        void reads.when(facts => released && facts.get('pending') === 'no').then(() => { signedIn(site); void site.site.load(page.tab, accountLanding); });
     });
     const dispatch = f.site.dispatch.bind(f.site);
     f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && r.seen.invokes && !timeline.firstProof) timeline.firstProof = Date.now(); return dispatch(method, params); };
