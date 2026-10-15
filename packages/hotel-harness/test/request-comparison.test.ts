@@ -124,6 +124,12 @@ test('comparison renders only a closed Hilton failure phase',async()=>{
  assert.doesNotMatch(renderComparison(unknownLanding),/Catalog failure:|Catalog landing:|landing-private/);
  const arbitrary=await compareHotels(request,{},async()=>{throw new HotelError('NETWORK_ERROR','private provider detail');});
  assert.doesNotMatch(renderComparison(arbitrary),/Stage:|private provider detail/);
+ const pricing=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-pricing-site-changed-shop-availability-hotel-3-reads-27-at-fetch-availability-code-buffer-exhausted');});
+ assert.match(renderComparison(pricing),/Stage: pricing\nStep: hilton-pricing-site-changed-shop-availability-hotel-3-reads-27-at-fetch-availability-code-buffer-exhausted/);
+ const bare=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-pricing-hotel-1-reads-9-at-document-absent-after-loading-route');});
+ assert.match(renderComparison(bare),/Step: hilton-pricing-hotel-1-reads-9-at-document-absent-after-loading-route/);
+ const open=await compareHotels(request,{},async()=>{throw new HotelError('SITE_CHANGED','hilton-pricing-MIABVHX');});
+ assert.doesNotMatch(renderComparison(open),/Step:|MIABVHX/);
 });
 
 test('Hilton accepts one-room mixed requests and rejects children before host work',async()=>{

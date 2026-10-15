@@ -8,7 +8,8 @@ export const hiltonPriceRequestCap = 60;
  * onto fetch.read observations. The three reads are `hilton.availability`,
  * `hilton.rooms` and `hilton.payment`; guest id, cache id and request metadata are
  * bound by the connector. Page facts replace the page-side cookie and heading reads. */
-export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput): Promise<HiltonNativePriceResult> {
+export interface HiltonPricingTrace {at?: string; code?: string}
+export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput, trace?: HiltonPricingTrace): Promise<HiltonNativePriceResult> {
     let input = rawInput;
     let phase: HiltonNativePricePhase = 'validation', requestCount = 0, cacheOrigin: HiltonNativePriceResult['cacheOrigin'] = null;
     let quotes: HiltonNativePriceQuote[] = [];
@@ -79,6 +80,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: Math.min(15000, Math.max(1, deadline - Date.now()))});
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+                if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; }
                 const found = await refusal();
                 if (found) fail(found);
                 return failureOf(error);

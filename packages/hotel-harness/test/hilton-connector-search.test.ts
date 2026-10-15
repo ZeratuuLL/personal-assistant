@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {priceResultMatchesRequest, type HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
+import {hiltonPricingStep, searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
@@ -179,4 +179,27 @@ test('a 10-hotel cash and points scan completes within one operation budget', as
     assert.deepEqual(raw.scan.attempts, {attempted: 10, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
     assert.ok(op.budget.peakCaptures < 64, 'replaced pages release their captures');
     assert.equal(priceResultMatchesRequest(raw, req), true);
+});
+const failedStep = async (op: FixtureOperation): Promise<string> => {
+    (op as any).snapshot = {binding: {salt, identityDigest: 'c'.repeat(64)}};
+    try { await searchHiltonConnector(op as any, query, {}); } catch (error) { if (error instanceof HotelError) return error.step ?? ''; throw error; } finally { op.close(); }
+    assert.fail('the search succeeded');
+};
+test('a pricing failure step names the property, the reads so far and the connector code, without values', async () => {
+    const step = await failedStep(new FixtureOperation({rows, pricing: r => codeOf(r.url) === 'MIAUNKX' ? new Response('x'.repeat(2097153), {headers: {'content-type': 'application/json'}}) : undefined}));
+    assert.match(step, /^hilton-pricing-oversized-shop-availability-hotel-2-reads-\d+-at-fetch-availability-code-oversized$/);
+    assert.equal(hiltonPricingStep.test(step), true);
+    assert.doesNotMatch(step, /MIA|https?:|\d{3,}/);
+});
+test('a missing document after pricing names the tab state without values', async () => {
+    const op = new FixtureOperation({rows}), real = op.call.bind(op);
+    let prices = 0;
+    (op as any).call = async (method: string, params: any, options: any) => {
+        const value: any = await real(method as any, params, options);
+        if (method === 'fetch.read') prices++;
+        return method === 'tab.state' && prices ? {...value, document: null, route: null} : value;
+    };
+    const step = await failedStep(op);
+    assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-document-absent-after-complete-no-route$/);
+    assert.equal(hiltonPricingStep.test(step), true);
 });
