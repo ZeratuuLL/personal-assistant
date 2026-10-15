@@ -1,8 +1,11 @@
 // F-ihg: the retained IHG anchor across worker and browser restarts, through the real CLI
 // process and the real composed 1.0 worker runtime (R-compose fixture, synthetic Chrome).
-// A worker restart keeps the browser session (ledger epoch) and adopts the anchor; a browser
-// restart that removed the anchor tab releases it and creates a new one; a browser restart
-// whose old tab ID now belongs to a human tab stays refused and never touches that tab.
+// A worker restart keeps the browser session (ledger epoch) and adopts the anchor. After a
+// ledger epoch change the accepted anchor rule applies: an extension self-reload keeps the
+// owned document, so the first check recovers the same tab by exact-document proof; a browser
+// restore gives the tab a new document (or its ID to a human tab), and an already-stranded
+// old-format record has no provenance, so the first check abandons the old metadata without
+// touching that tab and creates one fresh anchor. Each first check succeeds; the next adopts.
 // The CLI runs with a temporary HOME; nothing real is touched.
 import {isolatedHome} from '../../browser-extension/test/fixtures/legacy-install/isolated-home.js';
 import assert from 'node:assert/strict';
@@ -96,28 +99,88 @@ test('worker restart, same browser session: the next check adopts the anchor', a
     assert.deepEqual([...chrome.tabs.keys()], [tab], 'the anchor tab was adopted; nothing was created');
     assert.equal(anchorId(), before, 'the ledger keeps the same retained resource');
 });
-test('browser restart with the anchor tab gone: the anchor is released and a new one is created', async () => {
+/** The extension reloads itself (an upgrade): the worker dies and storage.session is cleared;
+ * every tab and its document stay. */
+const selfReload = async () => { await stopWorker(); for (const key of Object.keys(chrome.session)) delete chrome.session[key]; await start(); };
+const ledger = () => chrome.local[ownedTabLedgerKey] as {epoch: string; anchor: {state: string; documentId?: string; recoverable?: boolean; resource: {id: string}} | null; operations: {owner: {epoch: string}}[]};
+const anchorTab = () => { const state = ledger() as any; const op = state.operations.find((o: any) => o.owner.operationId === state.anchor.owner.operationId); return op.intents.find((i: any) => i.intentId === state.anchor.intentId).tabId as number; };
+/** The next check adopts the current anchor: same tab, no creation, account read executed there. */
+async function adoptsAgain() {
+    const tabs = [...chrome.tabs.keys()], tab = anchorTab(), executed = chrome.executed.length;
+    const result = await authCheck();
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual([...chrome.tabs.keys()], tabs, 'no further account tab');
+    assert.equal(anchorTab(), tab);
+    assert.ok(chrome.executed.slice(executed).some(script => script.tabId === tab), 'the proof ran in the adopted anchor');
+}
+const mark = () => ({executed: chrome.executed.length, scripts: chrome.scripts.length});
+/** Nothing ran in, navigated or closed the abandoned tab after `from`. */
+function untouched(id: number, before: unknown, from: ReturnType<typeof mark>) {
+    assert.deepEqual(chrome.tabs.get(id), before, 'the old tab is unchanged');
+    assert.ok(!chrome.executed.slice(from.executed).some(script => script.tabId === id), 'nothing executed in the old tab');
+    assert.ok(chrome.scripts.slice(from.scripts).every(script => script.tabId !== id || script.documentIds !== undefined && script.frameIds === undefined), 'never injected by tab ID');
+}
+
+test('extension self-reload (upgrade): the first check recovers the same anchor tab by document proof', async () => {
+    const tab = anchorTab(), before = anchorId(), document = ledger().anchor!.documentId, executed = chrome.executed.length;
+    assert.ok(document, 'retention recorded the owned document');
+    await selfReload();
+    assert.equal(ledger().anchor?.recoverable, true);
+    const result = await authCheck();
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual([...chrome.tabs.keys()], [tab], 'same tab, no replacement');
+    assert.equal(anchorId(), before, 'the ledger keeps the same retained resource');
+    const probe = chrome.executed.slice(executed).find(script => script.documentIds?.[0] === document);
+    assert.ok(probe && probe.tabId === tab && probe.frameIds === undefined && probe.world === 'ISOLATED', 'the exact-document probe executed');
+    await adoptsAgain();
+});
+test('browser restart restoring the tab with a new document: the first check abandons it and creates one fresh anchor', async () => {
+    const old = anchorTab(), before = anchorId();
+    await stopWorker(); chrome.restore(); await start();
+    const kept = structuredClone(chrome.tabs.get(old)), from = mark();
+    const result = await authCheck();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(chrome.tabs.size, 2, 'one new anchor beside the unproven restored tab');
+    assert.notEqual(anchorTab(), old);
+    assert.notEqual(anchorId(), before);
+    assert.ok(chrome.scripts.slice(from.scripts).some(script => script.tabId === old && script.documentIds !== undefined), 'the exact-document probe was attempted and refused');
+    untouched(old, kept, from);
+    assert.ok(ledger().operations.every(op => op.owner.epoch === ledger().epoch), 'expired IHG metadata is retired');
+    await adoptsAgain();
+    for (const id of [...chrome.tabs.keys()]) if (id !== anchorTab()) await chrome.api.tabs.remove(id); // the human closes the stale tab
+});
+test('browser restart with the old tab ID reused by a human tab: the human tab is never adopted or touched; a fresh anchor serves the check', async () => {
+    const old = anchorTab();
+    await stopWorker(); chrome.restore({[old]: 90}); await start();
+    const human = {id: old, windowId: 1, url: humanURL, status: 'complete', active: true};
+    chrome.tabs.set(old, {...human});
+    const from = mark();
+    const result = await authCheck();
+    assert.equal(result.code, 0, result.stderr);
+    untouched(old, human, from);
+    assert.ok(![old, 90].includes(anchorTab()));
+    await adoptsAgain();
+    for (const id of [...chrome.tabs.keys()]) if (id !== anchorTab()) await chrome.api.tabs.remove(id);
+});
+test('an already-stranded old-format record (no provenance) falls back to one fresh anchor in the first check', async () => {
+    const old = anchorTab(), state = ledger() as any;
+    // As the previous rule left it after an upgrade: quarantined, its operation stopped, no evidence.
+    delete state.anchor.documentId; delete state.anchor.recoverable; state.anchor.state = 'quarantined'; state.anchor.continuityProven = false;
+    for (const op of state.operations) { op.stopped = true; for (const i of op.intents) if (!i.closed) i.quarantined = true; }
+    await selfReload();
+    const kept = structuredClone(chrome.tabs.get(old)), from = mark();
+    const result = await authCheck();
+    assert.equal(result.code, 0, result.stderr);
+    untouched(old, kept, from);
+    assert.notEqual(anchorTab(), old);
+    await adoptsAgain();
+});
+test('browser restart with the anchor tab gone: the anchor is retired and a new one is created', async () => {
     const before = anchorId();
     await restartBrowser(); await start();
     const result = await authCheck();
     assert.equal(result.code, 0, result.stderr);
     assert.equal(chrome.tabs.size, 1, 'one new anchor tab');
-    assert.notEqual(anchorId(), before, 'a new anchor replaced the released one');
-});
-test('browser restart with the old tab ID reused by a human tab: refused, the human tab is never adopted or touched', async () => {
-    const [old] = [...chrome.tabs.keys()], reference0 = fs.readFileSync(reference, 'utf8');
-    await restartBrowser();
-    const human = {id: old!, windowId: 1, url: humanURL, status: 'complete', active: true};
-    chrome.tabs.set(old!, {...human});
-    await start();
-    const scripts = chrome.scripts.length;
-    const result = await authCheck();
-    assert.notEqual(result.code, 0, result.stdout); assert.equal(step(result.stderr), 'retained-resource-unresolved');
-    assert.deepEqual([...chrome.tabs.entries()], [[old, human]], 'no tab was created and the human tab is unchanged');
-    assert.equal(chrome.scripts.slice(scripts).length, 0, 'nothing ran in the human tab');
-    assert.equal(anchor()?.state, 'quarantined');
-    assert.equal(fs.readFileSync(reference, 'utf8'), reference0, 'the reference is kept and the next check is refused again');
-    const again = await authCheck();
-    assert.notEqual(again.code, 0); assert.equal(step(again.stderr), 'retained-resource-unresolved');
-    assert.deepEqual([...chrome.tabs.entries()], [[old, human]]);
+    assert.notEqual(anchorId(), before, 'a new anchor replaced the retired one');
+    await adoptsAgain();
 });

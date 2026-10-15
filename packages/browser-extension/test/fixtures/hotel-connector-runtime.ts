@@ -38,7 +38,8 @@ export function chromeMock(options: ChromeMockOptions) {
     const tabs = new Map<number, HotelTab>(), documents = new Map<number, {dom: JSDOM; id: string; implementations: Map<string, (...args: any[]) => any>}>();
     const listeners = {message: new Set<HotelMessageListener>(), connect: new Set<(port: IngressPort) => void>(), installed: new Set<() => void>(), startup: new Set<() => void>(),
         alarm: new Set<(alarm: {name: string}) => void>(), created: new Set<(tab: HotelTab) => void>(), removed: new Set<(id: number) => void>()};
-    const scripts: ScriptRecord[] = [], alarms = new Map<string, unknown>();
+    // `scripts` records every attempted injection; `executed` only those Chrome actually ran.
+    const scripts: ScriptRecord[] = [], executed: ScriptRecord[] = [], alarms = new Map<string, unknown>();
     let nextTab = 20, nextDocument = 1;
     const page = (id: number, url: string) => {
         documents.get(id)?.dom.window.close(); documents.delete(id);
@@ -114,11 +115,14 @@ export function chromeMock(options: ChromeMockOptions) {
                 // Real Chrome refuses arguments it cannot serialize, such as undefined.
                 if ((script.args ?? []).some(arg => arg === undefined)) throw new Error('Error in invocation of scripting.executeScript: Value is unserializable.');
                 options.beforeScript?.(script);
-                scripts.push({tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args});
+                const record: ScriptRecord = {tabId: script.target.tabId, world: script.world, func: script.func, text, frameIds: script.target.frameIds, documentIds: script.target.documentIds, args: script.args};
+                scripts.push(record);
+                if (!tabs.has(script.target.tabId)) throw absent(script.target.tabId);
                 const current = documents.get(script.target.tabId);
+                // Real Chrome rejects a document the tab no longer shows, before running anything.
+                if (script.target.documentIds && script.target.documentIds[0] !== current?.id) throw new Error(`No document with id '${script.target.documentIds[0]}' in tab with id ${script.target.tabId}.`);
                 if (!current) return [];
-                // Real Chrome rejects a document the tab has navigated away from.
-                if (script.target.documentIds && script.target.documentIds[0] !== current.id) throw new Error(`No document with id '${script.target.documentIds[0]}' in tab with id ${script.target.tabId}.`);
+                executed.push(record);
                 let implementation = current.implementations.get(text);
                 if (!implementation) { implementation = current.dom.window.eval('(' + text + ')') as (...args: any[]) => any; current.implementations.set(text, implementation); }
                 const args = current.dom.window.JSON.parse(JSON.stringify(script.args));
@@ -146,7 +150,21 @@ export function chromeMock(options: ChromeMockOptions) {
         for (const fn of listeners.message) fn(realm(value), realm(sender), reply => { replied = true; resolve(reply); });
         if (!replied) setTimeout(() => resolve(undefined), 20);
     });
-    return {api, local, session, tabs, documents, listeners, scripts, alarms, message,
+    return {api, local, session, tabs, documents, listeners, scripts, executed, alarms, message,
+        /** Browser restart with session restore: storage.session is gone, every tab is restored
+         * with the same page but a NEW document identity, optionally under a new tab ID. An
+         * extension self-reload, by contrast, only clears storage.session and keeps documents. */
+        restore: (remap: Record<number, number> = {}) => {
+            for (const key of Object.keys(session)) delete session[key];
+            const restored = [...tabs.values()].map(tab => ({tab, document: documents.get(tab.id!)}));
+            tabs.clear(); documents.clear();
+            for (const {tab, document} of restored) {
+                const id = remap[tab.id!] ?? tab.id!;
+                if (committed.has(tab.id!)) { const url = committed.get(tab.id!)!; committed.delete(tab.id!); committed.set(id, url); }
+                tabs.set(id, {...tab, id});
+                if (document) documents.set(id, {...document, id: 'chrome-document-' + nextDocument++, implementations: new Map()});
+            }
+        },
         /** Called when a navigation commits and its page document exists (fixture page scripts attach here). */
         onPage: (fn: (id: number, url: string) => void) => { pageListeners.add(fn); },
         /** The tab showing the extension page `file`, if any. */

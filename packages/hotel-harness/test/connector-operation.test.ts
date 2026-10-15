@@ -141,6 +141,25 @@ test('G4 an unresolved retained IHG reference prohibits creation until the ledge
         assert.equal(f.events.includes('tab.create'), true);
     } finally {await op.close();}
 });
+test('G4 a definitive missing-reference answer permits one creation; uncertain answers do not', async t => {
+    const f = await localFixture(t, 'ihg'), op = await f.open();
+    const create = () => op.call('tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()});
+    const creates = () => f.events.filter(e => e === 'tab.create').length;
+    try {
+        const ref = await op.retain({kind: 'tab', id: 'a'.repeat(32)});
+        for (const uncertain of ['effect-unknown', 'timeout', 'network-error'] as const) {
+            f.hooks.event = async event => {if (event === 'tab.adopt') throw new ConnectorError(uncertain);};
+            await assert.rejects(op.adopt(ref), {code: uncertain});
+            await assert.rejects(create(), {code: 'retained-resource-unresolved'}, uncertain);
+        }
+        assert.equal(creates(), 0);
+        // The ledger holds no such anchor: the local reference is stale, and creation is the ledger's decision.
+        f.hooks.event = async event => {if (event === 'tab.adopt') throw new ConnectorError('ownership-mismatch');};
+        await assert.rejects(op.adopt(ref), {code: 'ownership-mismatch'});
+        await create();
+        assert.equal(creates(), 1);
+    } finally {await op.close();}
+});
 test('Ruling 6 retained-reference adoption requires the identical 64-hex installation value carried by discovery', async t => {
     const f = await localFixture(t, 'ihg'), op = await f.open();
     try {
