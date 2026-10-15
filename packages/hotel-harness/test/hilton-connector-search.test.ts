@@ -203,3 +203,19 @@ test('a missing document after pricing names the tab state without values', asyn
     assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-document-absent-after-complete-no-route$/);
     assert.equal(hiltonPricingStep.test(step), true);
 });
+test('a tab that reads loading once after pricing is read again before the document check', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}]});
+    op.loading = 1;
+    try {
+        const raw = await searchHiltonPrices(op, request(), {pause: async () => {}});
+        assert.equal(raw.status, 'complete');
+        assert.equal(raw.hotels.length, 1);
+        assert.equal(op.loading, 0);
+        assert.equal(op.calls.filter(c => c.method === 'tab.state').length, 2);
+    } finally { op.close(); }
+});
+test('a tab still loading after the bounded wait fails with the loading step', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}]});
+    op.loading = 1000;
+    assert.match(await failedStep(op), /^hilton-pricing-hotel-1-reads-\d+-at-document-absent-after-loading-route$/);
+});

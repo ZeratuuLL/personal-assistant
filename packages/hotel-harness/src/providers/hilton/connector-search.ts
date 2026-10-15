@@ -100,7 +100,15 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                 const {destination: _destination, ...query} = req.query;
                 const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: Math.max(1000, within() - 25000)}, trace);
                 let after: Awaited<ReturnType<typeof tabReady>>;
-                try { after = await op.call('tab.state', {tab}); } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                try {
+                    // Subframe loads and same-document navigations report loading after the
+                    // document completed; each read already re-proved this exact document.
+                    after = await op.call('tab.state', {tab});
+                    for (const end = Date.now() + 3000; ['loading', 'interactive'].includes(after.ready) && Date.now() < end;) {
+                        await (options.pause ?? delay)(250, op.signal);
+                        after = await op.call('tab.state', {tab});
+                    }
+                } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
                 if (!after.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) settled = `-after-${after.ready}-${after.route ? 'route' : 'no-route'}`;
                 if (!validHiltonNativePriceResult(prices)) { trace.at = 'result'; delete trace.code; throw new ConnectorError('document-changed'); }
                 if (after.document?.id !== page.document.id) { trace.at = after.document ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
