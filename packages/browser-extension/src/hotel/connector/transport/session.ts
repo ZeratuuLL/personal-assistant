@@ -288,10 +288,13 @@ export class ConnectorSessions {
     async retryCleanup(provider?: Site): Promise<void> {
         const deadline = Date.now() + bounds.cleanupDefaultMs;
         const pending = [...this.operations.values()].filter(op => !op.cleanupComplete && (op.state === 'settling' || op.cleanup) && (provider === undefined || op.provider === provider));
-        await Promise.all(pending.map(async op => {
+        // The joined attempt and any fresh one share this single bound. A wait that expires
+        // leaves the underlying cleanup running and the lease held.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([Promise.all(pending.map(async op => {
             if (op.cleanup && await op.cleanup) return;
             await this.finish(op, deadline);
-        }));
+        })), new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, deadline - Date.now())); })]).finally(() => clearTimeout(timer));
     }
     private finish(op: Operation, deadline: number): Promise<boolean> {
         if (op.cleanupComplete) return Promise.resolve(true);

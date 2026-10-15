@@ -327,3 +327,30 @@ test('B5-3 S-15 a cancelled queued waiter releases nothing; the earlier lease st
         assert.deepEqual(s.leases(), [fourth.o.operationId]);
     } finally { s.stop(); }
 });
+
+test('B5-3 review: retryCleanup stops waiting at its own bound when it joins a maximum-duration close; the cleanup and lease stay', async t => {
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
+    const started = deferred<void>(), settlement = deferred<boolean>();
+    let settleCalls = 0;
+    const store = memoryStore();
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(store, 0), {
+        capabilities: [], async execute() { throw Error('unused'); },
+        async settle() { settleCalls++; started.resolve(); return settlement.promise; }});
+    const p = peer(), reference = await open(sessions, p, {provider: 'ihg'});
+    // A valid close may wait up to 30 s for settlement; the retry's own bound is 10 s.
+    const closing = sessions.dispatch(p, command(reference.owner, 'operation.close', {}, {timeoutMs: bounds.cleanupMaxMs}));
+    await started.promise;
+    let returned = false;
+    const retry = sessions.retryCleanup('ihg').then(() => { returned = true; });
+    try {
+        t.mock.timers.tick(bounds.cleanupDefaultMs + 1);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(returned, true, 'the retry returned at its own bound');
+        assert.equal(settleCalls, 1, 'the joined settlement keeps running; none was added');
+        assert.deepEqual(store.value!.leases.map(lease => lease.owner.operationId), [reference.owner.operationId], 'the lease stays held');
+        settlement.resolve(true);
+        const closed = await closing;
+        assert.equal(closed.ok && (closed.result as {cleanup: string}).cleanup, 'complete');
+        assert.deepEqual(store.value!.leases, []);
+    } finally { settlement.resolve(true); await closing; await retry; sessions.stop(); }
+});
