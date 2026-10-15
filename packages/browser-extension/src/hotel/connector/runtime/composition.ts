@@ -23,6 +23,7 @@ import {bounds} from '../contract.js';
 import {canonical} from '../credentials/crypto.js';
 import {registerInstallationIngress, type InstallationIngress} from '../credentials/installation-ingress.js';
 import type {PrimitiveInjections} from '../primitives/executor.js';
+import {packagedInjections} from '../primitives/packaged-injections.js';
 import {ConnectorScheduler, type LeaseStore, type Site} from '../transport/scheduler.js';
 import {ConnectorSessions} from '../transport/session.js';
 import {ConnectorTransport} from '../transport/worker.js';
@@ -111,9 +112,11 @@ export class ConnectorRuntime {
         try { installationId = await readInstallationId({get: key => storage.get(key)}, 'ordinary'); } catch { return; }
         if (installationId !== config.discovery.installationId) return;
         await storage.remove(legacyIhgOwnershipKey); // D-rest-1 I1
-        const lifecycle = new HotelTabLifecycle(this.api as unknown as HotelBrowserApi, installationId);
+        // One packaged injections object (Ruling 7) for the executor and the lifecycle's pin probe.
+        const injections = this.options.injections ?? packagedInjections();
+        const lifecycle = new HotelTabLifecycle(this.api as unknown as HotelBrowserApi, installationId, injections.probes.pin);
         await lifecycle.ledger.ready;
-        const executor = new ComposedExecutor(this.api, lifecycle, this.options.injections);
+        const executor = new ComposedExecutor(this.api, lifecycle, injections);
         const scheduler = await ConnectorScheduler.create(storageLeaseStore(storage), this.options.requestIntervalMs);
         for (const site of sites) await scheduler.settleRecovered(site, owner => executor.quiesceRecovered(owner, site, Date.now() + bounds.cleanupDefaultMs));
         const sessions = new ConnectorSessions(scheduler, executor);

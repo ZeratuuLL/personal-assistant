@@ -184,9 +184,12 @@ export class LocalHotelOperation {
             this.retainedUnresolved = false;
             return result;
         } catch (error) {
-            // The ledger refused adoption. A tab.create is then the ledger's decision too: it
-            // releases an anchor whose tab a browser restart removed, and otherwise refuses.
-            if (error instanceof ConnectorError && error.code === 'retained-resource-unresolved') this.retainedUnresolved = false;
+            // A definitive ledger answer: it refused adoption (`retained-resource-unresolved`) or
+            // holds no such anchor (`ownership-mismatch`). A tab.create is then the ledger's
+            // decision too: it retires an expired-epoch anchor it could not recover, and
+            // refuses while a current-epoch anchor is unresolved. Local validation failures
+            // and uncertain transport results never unlock creation.
+            if (error instanceof ConnectorError && (error.code === 'retained-resource-unresolved' || error.code === 'ownership-mismatch')) this.retainedUnresolved = false;
             throw error;
         }
     }

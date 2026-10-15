@@ -5,7 +5,7 @@ import {salt} from '../../browser-extension/test/fixtures/hotel-primitives.js';
 import {engineAccount, legacyAccount} from './fixtures/ihg-legacy.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {ConnectorError, randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ihgState} from '../../hotel-state/src/ihg.js';
 import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import {HotelError} from '../src/errors.js';
@@ -117,22 +117,65 @@ test('the next operation adopts the retained anchor instead of creating a tab', 
         assert.equal(calls.includes('tab.create:ihg.home'), false);
     } finally { await op.close(); }
 });
-test('a local reference the ledger no longer holds is dropped, and the next operation creates a fresh tab', async t => {
+test('a local reference the ledger no longer holds is dropped and the same command creates one fresh tab', async t => {
     const first = await harness(t, {});
-    first.anchors().write({installationId: legacyInstallationId, epoch: first.f.epoch, provider: 'ihg', purpose: 'ihg-anchor', resource: {kind: 'retained-resource', id: randomHex()}});
-    let op = await first.open();
+    const stale = {installationId: legacyInstallationId, epoch: first.f.epoch, provider: 'ihg' as const, purpose: 'ihg-anchor' as const, resource: {kind: 'retained-resource' as const, id: randomHex()}};
+    first.anchors().write(stale);
+    const op = await first.open();
     try {
-        // Adoption is the only way past a retained anchor, so this operation ends here...
-        await assert.rejects(search(op, new IhgAccountDriver({...quick, anchors: first.anchors()})), {code: 'ownership-mismatch'});
-        assert.equal(first.pages.calls.some(c => c.method === 'tab.create'), false);
-        assert.equal(fs.existsSync(first.reference), false);
+        const result = await search(op, new IhgAccountDriver({...quick, anchors: first.anchors()}));
+        assert.equal(result.accountContext, 'identity-verified');
+        const calls = first.pages.calls.filter(c => c.method === 'tab.adopt' || c.method === 'tab.create').map(c => c.method + (c.method === 'tab.create' ? ':' + c.params.route : ''));
+        assert.deepEqual(calls.slice(0, 2), ['tab.adopt', 'tab.create:ihg.home'], 'one ownership-mismatch adoption, then one creation');
+        assert.equal(calls.filter(c => c === 'tab.create:ihg.home').length, 1);
+        // Settlement saved the reference of the new anchor, not the stale one.
+        const saved = first.anchors().read()!;
+        assert.notEqual(saved.resource.id, stale.resource.id);
+        assert.equal(saved.resource.id, (first.pages as any).anchor.resource);
     } finally { await op.close(); }
-    // ...and the stale reference is gone for the next one.
-    op = await first.open();
-    try {
-        await search(op, new IhgAccountDriver({...quick, anchors: first.anchors()}));
-        assert.equal(first.pages.calls.filter(c => c.method === 'tab.create').map(c => c.params.route)[0], 'ihg.home');
-    } finally { await op.close(); }
+});
+test('an epoch change: the same command succeeds through recovery or through one fallback creation, and saves the new reference', async t => {
+    for (const outcome of ['recovered', 'abandoned'] as const) {
+        const first = await harness(t, {});
+        let op = await first.open();
+        try { await search(op, new IhgAccountDriver({...quick, anchors: first.anchors()})); } finally { await op.close(); }
+        const kept = first.anchors().read()!, before = first.pages.calls.length;
+        // The ledger refuses adoption of an anchor it cannot prove by document; its next
+        // creation retires that anchor (modelled here by forgetting it).
+        const call = first.pages.call.bind(first.pages);
+        if (outcome === 'abandoned') first.pages.call = (async (method: string, params: any, options: any) => {
+            if (method === 'tab.adopt') { (first.pages as any).anchor = undefined; throw new ConnectorError('retained-resource-unresolved'); }
+            return (call as any)(method, params, options);
+        }) as typeof first.pages.call;
+        op = await first.open();
+        try {
+            const result = await search(op, new IhgAccountDriver({...quick, anchors: first.anchors()}));
+            assert.equal(result.accountContext, 'identity-verified', outcome);
+            const creates = first.pages.calls.slice(before).filter(c => c.method === 'tab.create' && c.params.route === 'ihg.home').length;
+            assert.equal(creates, outcome === 'recovered' ? 0 : 1, outcome);
+            const saved = first.anchors().read()!;
+            if (outcome === 'recovered') assert.equal(saved.resource.id, kept.resource.id, 'the recovered anchor keeps its resource');
+            else assert.notEqual(saved.resource.id, kept.resource.id, 'the new anchor replaced the abandoned reference');
+        } finally { await op.close(); }
+    }
+});
+test('an uncertain adoption result never creates a tab; a navigation failure after adoption never creates another', async t => {
+    for (const failure of ['adopt effect-unknown', 'navigate after adopt'] as const) {
+        const first = await harness(t, {});
+        let op = await first.open();
+        try { await search(op, new IhgAccountDriver({...quick, anchors: first.anchors()})); } finally { await op.close(); }
+        const before = first.pages.calls.length, call = first.pages.call.bind(first.pages);
+        first.pages.call = (async (method: string, params: any, options: any) => {
+            if (failure === 'adopt effect-unknown' && method === 'tab.adopt') throw new ConnectorError('effect-unknown');
+            if (failure === 'navigate after adopt' && method === 'tab.navigate') throw new ConnectorError('retained-resource-unresolved');
+            return (call as any)(method, params, options);
+        }) as typeof first.pages.call;
+        op = await first.open();
+        try {
+            await assert.rejects(search(op, new IhgAccountDriver({...quick, anchors: first.anchors()})), failure);
+            assert.equal(first.pages.calls.slice(before).some(c => c.method === 'tab.create'), false, failure);
+        } finally { await op.close(); }
+    }
 });
 test('an unresolved anchor is terminal: no second anchor and no search', async t => {
     // The ledger refuses adoption, then refuses the one creation that lets it decide.

@@ -319,9 +319,29 @@ popup settlement and polling. A failed close stops further operation creation,
 including subsequent Marriott property enrichment. Chrome calls already dispatched
 cannot be cancelled; a late mutation cannot trigger additional calls, and an
 uncertain storage write disables that worker's lifecycle. IHG has one retained
-anchor slot per installation. Adoption requires the same proven epoch and a fully
-ended prior lease and issues a new operation-owned handle. Unresolved, quarantined
-or legacy anchors prohibit a replacement. Price pages cannot be presented through
+anchor slot per installation. Within a proven epoch, adoption requires a fully
+ended prior lease and issues a new operation-owned handle; unresolved, quarantined
+or legacy anchors in the current epoch prohibit a replacement.
+
+Across a ledger epoch change (every extension self-reload or upgrade, and a browser
+restart) the IHG anchor follows one agreed rule. At retention the lifecycle records
+the owned tab's top-level document ID with the packaged ISOLATED pin probe (Ruling 7:
+the same frozen injections object the executor uses, frame 0, pinned to the validated
+URL), between two ownership/URL reads that see the same URL. The epoch invalidation marks
+the anchor recoverable only if it was cleanly retained (lease and operation ended,
+root open, every other intent closed). The next adoption of that reference then
+runs the same pin probe at only that exact document (`documentIds`, never the tab ID
+alone, args `['']`); Chrome runs it nowhere else, so the proof is exactly one result
+from the recorded document. On proof and live-tab validation the root moves to the current
+operation with a fresh handle and the same resource, and the expired owner is
+retired (its old handles and other intents are never revived). Otherwise the next
+IHG `tab.create` durably retires every expired IHG operation, intent and the anchor,
+without reading, injecting, navigating or closing the old tab, and creates one fresh
+anchor. Three outcomes stay distinct: provenance recovery reuses the tab; abandonment
+only forgets metadata (an unproven old tab may remain beside the new anchor, and
+nothing cleans it up); confirmed closure is the only path that marks a tab closed.
+Records without document evidence, including those stranded by the earlier rule,
+are abandoned, never recovered. Price pages cannot be presented through
 the sign-in path; its persisted 15-minute maximum is never renewed by reconnect.
 
 Run these synthetic lifecycle and property-cleanup tests from the root:

@@ -6,6 +6,8 @@ import { routeAllowed, routeClasses } from './connector/security-registry.js';
 import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
 import { record } from './connector/schema.js';
 import {observedRoute, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
+import {packagedInjections} from './connector/primitives/packaged-injections.js';
+import type {documentPinProbe} from './connector/primitives/probe-page.js';
 
 const stopped = (op: TabOperation) => op.stopped || op.ended || op.intents.some(i => !i.closed && (i.quarantined || i.closing || i.stage !== 'navigated'));
 export const stagingPath = 'staging.html';
@@ -54,7 +56,9 @@ export class HotelTabLifecycle {
             if (complete) this.pendingLineage.delete(tab.id!);
         });
     };
-    constructor(readonly api: HotelBrowserApi, installationId: string) {
+    /** `pin` is the packaged document-pin probe (Ruling 7): composition passes the same frozen
+     * injections object the executor uses; by default it is read from the packaged global. */
+    constructor(readonly api: HotelBrowserApi, installationId: string, private readonly pin?: typeof documentPinProbe) {
         this.ledger = new HotelTabLedger(api, installationId);
         api.tabs.onRemoved?.addListener(this.onRemoved);
         api.tabs.onCreated.addListener(this.onCreated);
@@ -97,24 +101,27 @@ export class HotelTabLifecycle {
             if (value !== undefined && (!record(value) || Object.keys(value).length !== 0)) throw new TabLifecycleError('retained-resource-unresolved');
         } catch { throw new TabLifecycleError('retained-resource-unresolved'); }
     }
-    /** P-I-1: at IHG creation, an anchor quarantined by an epoch change (browser
-     * restart) is released only when Chrome proves its recorded tab absent. Its intent
-     * is then closed, so it no longer blocks creation. A present tab (including a
-     * reused ID), an anchor without a recorded tab ID, or an anchor quarantined within
-     * the current epoch stays quarantined and untouched. Adoption never releases. */
-    private async releaseAbsentAnchor(state: TabLedgerState, deadline: LifecycleDeadline, save: () => Promise<void>): Promise<boolean> {
-        const anchor = state.anchor;
-        if (!anchor || anchor.state !== 'quarantined' || anchor.epoch === state.epoch) return false;
-        const item = state.operations.find(o => sameTabOwner(o.owner, anchor.owner))?.intents.find(i => i.intentId === anchor.intentId);
-        if (!item || item.tabId === null) return false;
-        if (!this.removed.has(item.tabId)) {
-            try { await deadline.call(() => this.api.tabs.get(item.tabId!)); return false; }
-            catch (error) { if (!absentTab(error, item.tabId)) return false; }
-        }
-        item.closed = true; item.closing = false;
-        state.anchor = null;
+    /** Accepted IHG anchor rule, abandonment half: at IHG creation, every IHG operation,
+     * intent and anchor from an expired ledger epoch is forgotten, durably and before the
+     * new tab exists. The old tab is never read, injected, navigated or closed, and the
+     * forgotten intents are NOT reported closed (`allClosed`/settlement never see them).
+     * An unproven old tab may therefore coexist with the new anchor; nothing cleans it up.
+     * Current-epoch records (quarantine, uncertain cleanup) are untouched and still block. */
+    private async retireExpiredIhg(state: TabLedgerState, save: () => Promise<void>): Promise<void> {
+        const expired = (owner: OperationOwner) => owner.epoch !== state.epoch;
+        const anchor = state.anchor && expired(state.anchor.owner);
+        const kept = state.operations.filter(o => o.provider !== 'ihg' || !expired(o.owner));
+        if (!anchor && kept.length === state.operations.length) return;
+        state.operations = kept;
+        if (anchor) state.anchor = null;
         await save();
-        return true;
+    }
+    /** Provenance probe: the packaged ISOLATED pin probe (never a worker-defined function).
+     * It returns only whether the top frame shows `expected`; Chrome reports which document
+     * ran it. No page data is read. */
+    private probe(target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, expected: string, deadline: LifecycleDeadline) {
+        const pin = this.pin ?? packagedInjections().probes.pin;
+        return deadline.call(() => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]}));
     }
     private safeTab(tab: HotelTab, item: DurableTabIntent): boolean {
         const allowed = (href: string | undefined) => {
@@ -181,7 +188,7 @@ export class HotelTabLifecycle {
             const prior = op.intents.find(i => i.intentId === params.intentId);
             // Intent IDs are single use, even after confirmed close. Never recreate on reconnect.
             if (prior) throw new TabLifecycleError('effect-unknown');
-            if (op.provider === 'ihg') await this.releaseAbsentAnchor(state, deadline, save);
+            if (op.provider === 'ihg') await this.retireExpiredIhg(state, save);
             if (op.provider === 'ihg' && state.anchor && (!sameTabOwner(state.anchor.owner, owner) || state.anchor.state === 'quarantined' || state.anchor.state === 'close-unconfirmed')) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg' && state.operations.some(o => o.provider === 'ihg' && !sameTabOwner(o.owner, owner) && o.ended && o.intents.some(i => !i.closed))) throw new TabLifecycleError('retained-resource-unresolved');
             if (op.provider === 'ihg') await this.legacyAnchorAbsent(deadline);
@@ -407,10 +414,22 @@ export class HotelTabLifecycle {
             if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
             const prior = state.anchor;
             if (prior && (!sameTabOwner(prior.owner, owner) || prior.intentId !== item.intentId || !['retained', 'claimed'].includes(prior.state))) throw new TabLifecycleError('retained-resource-unresolved');
-            await this.read(item, deadline); check();
+            const shown = await this.read(item, deadline); check();
+            // Provenance for a later epoch: the top-level document of this owned tab, pinned to
+            // the validated URL (as the executor pins documents) between two ownership/URL
+            // validations that see the same URL. Without it the anchor is still retained, but a
+            // later epoch can only abandon it, never recover it.
+            let documentId: string | undefined;
+            try {
+                const results = await this.probe({tabId: item.tabId!, frameIds: [0]}, shown.url ?? '', deadline);
+                const [only] = results;
+                if (shown.url && results.length === 1 && only!.result === true && typeof only!.documentId === 'string' && only!.documentId.length > 0 && only!.documentId.length <= 128) documentId = only!.documentId;
+            } catch { /* no evidence */ }
+            const after = await this.read(item, deadline); check();
+            if (after.url !== shown.url || after.pendingUrl) documentId = undefined;
             const resource = prior?.resource ?? {kind: 'retained-resource' as const, id: lifecycleId()};
             state.anchor = {resource, installationId: state.installationId, epoch: state.epoch, provider: 'ihg', purpose: 'ihg-anchor',
-                state: 'retained', continuityProven: true, previousLeaseEnded: false, owner: {...owner}, intentId: item.intentId};
+                state: 'retained', continuityProven: true, previousLeaseEnded: false, owner: {...owner}, intentId: item.intentId, ...documentId ? {documentId} : {}};
             await save();
             return {resource: {...resource}};
         });
@@ -419,7 +438,9 @@ export class HotelTabLifecycle {
         return this.transaction(deadline, async (state, save, check) => {
             const op = this.operation(state, owner), anchor = state.anchor;
             if (op.provider !== 'ihg' || resource.kind !== 'retained-resource' || !anchor || anchor.resource.id !== resource.id) throw new TabLifecycleError('ownership-mismatch');
-            if (this.stopped(op) || !retainedResourceAdmissible(anchor, state.installationId, state.epoch)) throw new TabLifecycleError('retained-resource-unresolved');
+            if (this.stopped(op)) throw new TabLifecycleError('retained-resource-unresolved');
+            if (anchor.epoch !== state.epoch) return this.recover(state, op, anchor, deadline, save, check);
+            if (!retainedResourceAdmissible(anchor, state.installationId, state.epoch)) throw new TabLifecycleError('retained-resource-unresolved');
             const previous = state.operations.find(o => sameTabOwner(o.owner, anchor.owner));
             const old = previous?.intents.find(i => i.intentId === anchor.intentId);
             if (!old || !previous?.ended || previous.stopped || old.closed || old.quarantined || old.closing || previous.intents.some(i => i !== old && !i.closed)) throw new TabLifecycleError('retained-resource-unresolved');
@@ -462,22 +483,60 @@ export class HotelTabLifecycle {
                 await save();
                 throw new TabLifecycleError('retained-resource-unresolved');
             }
-            const oldOwner = {...anchor.owner};
-            if (this.closeClaims.has(this.ownerKey(oldOwner))) throw new TabLifecycleError('retained-resource-unresolved');
-            old.closed = true; // Atomic transfer; old handles lose authority.
-            const item: DurableTabIntent = {...old, owner: {...owner}, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), closed: false, providerNavigation: true};
-            op.intents.push(item);
-            Object.assign(anchor, {owner: {...owner}, intentId: item.intentId, previousLeaseEnded: false, state: 'claimed'});
-            await save();
-            // An event may have arrived while the transfer write was pending and
-            // captured the previous owner. Keep the slot blocked until settlement.
-            if (this.closeClaims.has(this.ownerKey(oldOwner))) {
-                op.stopped = true; anchor.state = 'close-unconfirmed';
-                await save();
-                throw new TabLifecycleError('retained-resource-unresolved');
-            }
-            return this.publicState(item, tab);
+            return this.transfer(state, op, anchor, previous, old, tab, false, save);
         });
+    }
+    /** Accepted IHG anchor rule, recovery half: after a ledger epoch change the retained anchor
+     * is reused ONLY when its recorded top-level document is positively identified by a
+     * documentIds-targeted, value-free probe (Chrome refuses to run it anywhere else) and the
+     * epoch invalidation found it cleanly retained. Tab-ID-only injection is never a fallback;
+     * a URL match alone never recovers. A missing tab, a replaced/restored document or a reused
+     * tab ID all fail the probe without executing anything and leave the record for the next
+     * tab.create to retire. Recovery transfers only the root tab to the current operation;
+     * the old operation, its handles and its other intents are retired, never revived. */
+    private async recover(state: TabLedgerState, op: TabOperation, anchor: NonNullable<TabLedgerState['anchor']>, deadline: LifecycleDeadline, save: () => Promise<void>, check: () => void): Promise<Results<'tab.adopt'>> {
+        const unresolved = () => new TabLifecycleError('retained-resource-unresolved');
+        const previous = state.operations.find(o => sameTabOwner(o.owner, anchor.owner));
+        const old = previous?.intents.find(i => i.intentId === anchor.intentId);
+        const documentId = anchor.documentId;
+        if (anchor.recoverable !== true || documentId === undefined || anchor.installationId !== state.installationId || !previous || !old || old.closed || old.closing || old.tabId === null || this.removed.has(old.tabId)) throw unresolved();
+        const tabId = old.tabId;
+        let results: Awaited<ReturnType<HotelTabLifecycle['probe']>>;
+        // The URL is unknown before proof (the tab is not read), so the pin's Boolean is
+        // meaningless here (args ['']); the proof is exactly one result from the recorded
+        // document, which Chrome guarantees only that document can produce.
+        try { results = await this.probe({tabId, documentIds: [documentId]}, '', deadline); } catch { throw unresolved(); }
+        check();
+        if (results.length !== 1 || results[0]!.documentId !== documentId) throw unresolved();
+        // Only after the document proof: the normal live-tab validation of the owned root.
+        let tab: HotelTab;
+        try { tab = await deadline.call(() => this.api.tabs.get(tabId)); } catch { throw unresolved(); }
+        check();
+        if (this.removed.has(tabId) || tab.pendingUrl || !this.safeTab(tab, old)) throw unresolved();
+        return this.transfer(state, op, anchor, previous, old, tab, true, save);
+    }
+    /** The one atomic anchor handoff (same-epoch adoption and cross-epoch recovery): the old
+     * root loses authority, the current operation gets a fresh intent and handle on the same
+     * physical tab, and the anchor is claimed in the current epoch under the same resource ID.
+     * `retire` removes the expired owner operation instead of keeping its closed root. */
+    private async transfer(state: TabLedgerState, op: TabOperation, anchor: NonNullable<TabLedgerState['anchor']>, previous: TabOperation, old: DurableTabIntent, tab: HotelTab, retire: boolean, save: () => Promise<void>): Promise<Results<'tab.adopt'>> {
+        const oldOwner = {...anchor.owner}, owner = op.owner;
+        if (this.closeClaims.has(this.ownerKey(oldOwner))) throw new TabLifecycleError('retained-resource-unresolved');
+        old.closed = true; // Atomic transfer; old handles lose authority.
+        const item: DurableTabIntent = {...old, owner: {...owner}, intentId: lifecycleId(), tab: {kind: 'tab', id: lifecycleId()}, stagingToken: lifecycleId(), closed: false, closing: false, quarantined: false, providerNavigation: true};
+        op.intents.push(item);
+        if (retire) state.operations = state.operations.filter(o => o !== previous);
+        Object.assign(anchor, {owner: {...owner}, epoch: owner.epoch, intentId: item.intentId, previousLeaseEnded: false, continuityProven: true, state: 'claimed'});
+        delete anchor.documentId; delete anchor.recoverable;
+        await save();
+        // An event may have arrived while the transfer write was pending and
+        // captured the previous owner. Keep the slot blocked until settlement.
+        if (this.closeClaims.has(this.ownerKey(oldOwner))) {
+            op.stopped = true; anchor.state = 'close-unconfirmed';
+            await save();
+            throw new TabLifecycleError('retained-resource-unresolved');
+        }
+        return this.publicState(item, tab);
     }
     /** N5 waits using this persisted absolute end. Reconnect/progress cannot renew
      * it. Presentation is authorized ONLY for sign-in; no price-page activation. */

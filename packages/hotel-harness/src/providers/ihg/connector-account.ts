@@ -80,8 +80,9 @@ export interface IhgAccountOptions {
 
 /** AccountDriver over the registered IHG reads. It keeps one owned account tab. After
  * an authenticated proof `settle` retains that tab as the session anchor (the next
- * operation adopts it); the tab is never duplicated: an anchor the ledger cannot release
- * is terminal. A human sign-in is presented on the home route (the human clicks Sign In) and
+ * operation adopts it). After an extension reload or browser restart the ledger recovers
+ * that anchor only by exact-document proof; otherwise it abandons it and this command
+ * creates one fresh tab. A current-epoch anchor the ledger cannot resolve is terminal. A human sign-in is presented on the home route (the human clicks Sign In) and
  * the following proof reads the page again. */
 export class IhgAccountDriver implements AccountDriver {
     private tab: TabHandle | undefined;
@@ -165,29 +166,30 @@ export class IhgAccountDriver implements AccountDriver {
         return {status: 'unavailable'};
     }
 
-    /** The retained anchor when the ledger holds it; otherwise a fresh tab. When the ledger
-     * has no such anchor (`ownership-mismatch`) the local reference is dropped and this
-     * operation ends. When it refuses adoption (`retained-resource-unresolved`) one tab.create
-     * follows and the ledger decides: it releases an anchor whose tab a browser restart
-     * removed, and refuses while that tab is present or quarantined (then terminal). */
+    /** The retained anchor when the ledger holds or recovers it; otherwise one fresh tab in
+     * the same command. One adoption attempt; on a definitive ledger answer (it refused
+     * adoption, or holds no such anchor) one ordinary tab.create follows and the ledger
+     * decides: it retires an expired-epoch anchor it could not prove by document and creates,
+     * or refuses while a current-epoch anchor is unresolved (then terminal). Uncertain
+     * results never create. A navigation failure of an adopted tab never creates another. */
     private async acquire(op: IhgAccountOperation): Promise<TabHandle> {
         if (this.tab) return this.tab;
         const reference = this.anchors.read();
         if (reference) {
-            try {
-                const adopted = await op.adopt(reference);
-                // The reference is consumed: `settle` writes the next one after the next proof.
-                this.anchors.clear();
-                this.tab = adopted.tab;
-                await tabNavigate(op, adopted.tab, 'ihg.home', ihgHomeURL);
-                return adopted.tab;
-            } catch (error) {
-                if (error instanceof ConnectorError && error.code === 'ownership-mismatch') this.anchors.clear();
-                if (!(error instanceof ConnectorError) || error.code !== 'retained-resource-unresolved') throw error;
+            let adopted: Results<'tab.adopt'>;
+            try { adopted = await op.adopt(reference); }
+            catch (error) {
+                if (!(error instanceof ConnectorError) || error.code !== 'retained-resource-unresolved' && error.code !== 'ownership-mismatch') throw error;
+                if (error.code === 'ownership-mismatch') this.anchors.clear(); // the ledger holds no such anchor
                 this.tab = (await tabCreate(op, 'ihg.home', ihgHomeURL)).tab;
-                this.anchors.clear(); // the ledger released the old anchor
+                this.anchors.clear(); // the ledger retired the old anchor; settle writes the new one
                 return this.tab;
             }
+            // The reference is consumed: `settle` writes the next one after the next proof.
+            this.anchors.clear();
+            this.tab = adopted.tab;
+            await tabNavigate(op, adopted.tab, 'ihg.home', ihgHomeURL);
+            return adopted.tab;
         }
         this.tab = (await tabCreate(op, 'ihg.home', ihgHomeURL)).tab;
         return this.tab;

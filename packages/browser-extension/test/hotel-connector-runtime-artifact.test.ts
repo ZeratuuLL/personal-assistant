@@ -22,6 +22,7 @@ import {bundleHotelScript, loadHotelScript, packagedInjections} from '../hotel-b
 import {artifactDigest} from '../src/hotel/connector/release/artifact-digest.mjs';
 import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
+import {ownedTabSessionKey} from '../src/hotel/owned-tab-ledger.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import type {Provider} from '../src/hotel/connector/policy-schema.js';
@@ -151,6 +152,28 @@ test('the untouched built worker.js connects to a fixture CLI host; every execut
         await call('network.observe', {document, endpoint: 'hilton.login-observer', durationMs: 2000});
         assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'}, provider);
     }
+    // The IHG anchor's lifecycle injections: retention captures the document with the packaged
+    // pin probe; after a ledger epoch change (runtime.onStartup) adoption recovers it with the
+    // same probe targeted at exactly that document.
+    const lifecycleScripts = chrome.scripts.length;
+    const retaining = await client.open({provider: 'ihg', purpose: 'authentication', admissionMs: 10000});
+    const anchorTab = await client.call(retaining, 'tab.create', {...providerPages.ihg, intentId: randomHex()});
+    await client.call(retaining, 'tab.wait', {tab: anchorTab.tab, ready: 'complete'});
+    const {resource} = await client.call(retaining, 'tab.retain', {tab: anchorTab.tab, purpose: 'ihg-anchor'});
+    assert.deepEqual(await client.finish(retaining), {closed: true, cleanup: 'complete'}, 'retained anchor');
+    const epochOf = () => (chrome.session[ownedTabSessionKey] as {epoch: string} | undefined)?.epoch;
+    const before = epochOf();
+    for (const fn of chrome.listeners.startup) fn();
+    for (let i = 0; i < 200 && epochOf() === before; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.notEqual(epochOf(), before, 'the ledger epoch changed');
+    const recovering = await client.open({provider: 'ihg', purpose: 'authentication', admissionMs: 10000});
+    const adopted = await client.call(recovering, 'tab.adopt', {resource, purpose: 'ihg-anchor'});
+    assert.equal(adopted.owned, true, 'the expired anchor was recovered by document proof');
+    assert.deepEqual(await client.finish(recovering), {closed: true, cleanup: 'complete'}, 'recovered anchor');
+    const lifecycle = chrome.scripts.slice(lifecycleScripts).filter(record => record.args.length === 1 && (record.args[0] === '' || record.args[0] === providerPages.ihg.href) && record.world === 'ISOLATED');
+    const retainProbe = lifecycle.find(record => record.frameIds?.[0] === 0 && record.args[0] === providerPages.ihg.href && chrome.executed.includes(record));
+    const recoverProbe = lifecycle.find(record => record.documentIds !== undefined && record.frameIds === undefined && record.args[0] === '' && chrome.executed.includes(record));
+    assert.ok(retainProbe, 'retention dispatched the pin probe'); assert.ok(recoverProbe, 'recovery dispatched the exact-document pin probe');
     const generated = generate({verify: true}).entries as Record<string, {text: string; digest: string}>;
     const packaged = vm.runInContext(`globalThis[${JSON.stringify(packagedInjections.global)}]`, realm);
     const expected = new Map<string, unknown>([
@@ -168,6 +191,7 @@ test('the untouched built worker.js connects to a fixture CLI host; every execut
         seen.add(name);
     }
     assert.deepEqual([...seen].sort(), [...expected.keys()].sort(), 'every C1b entry, probes included, was dispatched by the artifact');
+    for (const record of [retainProbe!, recoverProbe!]) assert.equal(record.func, packaged.probes.pin, 'the lifecycle dispatches the packaged pin probe object');
     for (const provider of ['ihg', 'marriott'] as const) {
         assert.equal(packaged.document[provider], packaged.document.hilton); assert.equal(packaged.capture[provider], packaged.capture.hilton);
     }
