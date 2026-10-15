@@ -531,6 +531,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const response = await this.inject(binding, context, 'MAIN', this.injections.capture[binding.provider], [request], true);
             if(pricingSlot){
                 const selection=response.pricingCache;
+                // A page refusal before any cache selection keeps its own fixed code; the slot
+                // stays pending (latched), so the document still refuses later pricing fetches.
+                if(!response.ok&&!selection)throw new PrimitiveError(response.code);
                 if(!selection||typeof selection.value!=='string'||!/^[A-Za-z0-9-]{1,128}$/.test(selection.value)||!['existing','ephemeral'].includes(selection.origin)||Object.keys(selection).sort().join(',')!=='origin,value'||pricingSlot.expiresAt<=Date.now())throw new PrimitiveError('unauthorized-endpoint');
                 if(pricingSlot.selection&&(pricingSlot.selection.value!==selection.value||pricingSlot.selection.origin!==selection.origin))throw new PrimitiveError('unauthorized-endpoint');
                 // Exact internal envelope; fixed reservation includes its copy.
