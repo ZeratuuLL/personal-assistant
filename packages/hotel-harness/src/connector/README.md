@@ -27,8 +27,9 @@ remain unchanged. State paths inside checkouts, including symlinked paths, fail
 before profile creation. Suppression is flushed to disk before dispatch.
 
 `HotelRecoveryPolicy.run` checks fresh evidence first, tries saved credentials only
-for a validated signed-out outcome when suppression is absent, and otherwise uses
-the owned human sign-in tab. Explicit `manual` mode never invokes credentials.
+for a validated signed-out outcome when suppression is absent (for Marriott, D1
+`page-login` is one), arming the attempt's own marker before dispatch, and otherwise
+uses the owned human sign-in tab. There is no submission opt-in flag. Explicit `manual` mode never invokes credentials.
 Suppressed requests accept fresh matching-account
 proof or a verified human completion, then execute their original work once.
 Suppression blocks saved credentials, not verification: an unbound suppressed

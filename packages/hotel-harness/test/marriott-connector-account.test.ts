@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorError} from '../src/connector/client.js';
+import type {CredentialRecovery} from '../src/connector/recovery.js';
+import type {ReceiptConsumer} from '../src/connector/receipts.js';
+import type {ConnectorSeams} from '../src/providers/connector-run.js';
 import {HotelError} from '../src/errors.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
 import {marriottAccount} from '../src/providers/marriott/account.js';
@@ -330,4 +333,63 @@ test('a human sign-in that lands on the account page counts only through the fre
         assert.deepEqual((await f.state.snapshot()).binding, before);
         assert.equal(humanWaits(f.site.calls), 1);
     });
+});
+
+// ---- N3: the finished product's automatic recovery stays reachable through page-login --------
+type Site = Awaited<ReturnType<typeof marriottEngineFixture>>;
+/** A synthetic sealed channel: one dispatch into the owned sign-in document, after which the site
+ * signs the browser in and lands on the account page. Records whether a marker was armed. */
+function savedCredentials(f: Site) {
+    const seen = {built: 0, invokes: 0, armed: [] as number[], document: '' as string};
+    const credentials: NonNullable<ConnectorSeams['credentials']> = async (_operation, _directory, document) => {
+        seen.built++;
+        return {invoke: async () => {
+            seen.invokes++;
+            seen.armed.push(Object.keys((await f.state.snapshot()).markers).length);
+            seen.document = (await document()).id;
+            f.site.identity = () => ({status: 200, body: userDetails(member)});
+            void f.site.load(loginTab(f.site)!, accountLanding);
+            return 'dispatched';
+        }, receipts: {consume: async () => undefined} as unknown as ReceiptConsumer} satisfies CredentialRecovery;
+    };
+    return {seen, credentials};
+}
+const pageLoginSignedOut = (f: Site) => { f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}}); f.site.session = () => ({status: 500, body: {}}); };
+const connectWith = (f: Site, action: 'attach' | 'check' | 'manual', credentials: NonNullable<ConnectorSeams['credentials']>) =>
+    marriottAccount.connect('personal', action, {sessions: f.sessions, onHumanLogin: () => undefined, onProgress: () => undefined,
+        connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming, credentials}});
+test('without a marker, a page-login signed-out proof dispatches saved credentials once with its own marker armed', async t => {
+    for (const bound of [true, false]) await t.test(bound ? 'check (bound)' : 'attach (new binding)', async child => {
+        const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f);
+        pageLoginSignedOut(f);
+        assert.deepEqual((await f.state.snapshot()).markers, {});
+        await connectWith(f, bound ? 'check' : 'attach', c.credentials);
+        assert.equal(c.seen.invokes, 1); assert.deepEqual(c.seen.armed, [1], 'the attempt armed its own marker before dispatch');
+        assert.equal(humanWaits(f.site.calls), 0);
+        assert.equal(f.site.calls.filter(call => call.method === 'consent.request').length, bound ? 0 : 1);
+        const state = await f.state.snapshot();
+        assert.deepEqual(state.markers, {}, 'verified() cleared the marker after proof');
+        assert.equal(state.binding!.identityDigest, (await hotelAccountProof(state.binding!.salt, member)).identityDigest);
+        // The sealed submission used the owned sign-in tab's document sampled by page-login.
+        assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
+    });
+});
+test('a pre-existing marker prevents saved credentials: page-login signed-out goes to the owned human tab', async t => {
+    for (const bound of [true, false]) await t.test(bound ? 'bound' : 'unbound', async child => {
+        const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f);
+        await f.suppress(); pageLoginSignedOut(f);
+        f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
+        await connectWith(f, bound ? 'check' : 'attach', c.credentials);
+        assert.equal(c.seen.invokes, 0);
+        assert.equal(humanWaits(f.site.calls), 1);
+        assert.deepEqual((await f.state.snapshot()).markers, {});
+    });
+});
+test('explicit manual sign-in never builds or invokes saved credentials', async t => {
+    const f = await marriottEngineFixture(t, sitePages('form')), c = savedCredentials(f);
+    pageLoginSignedOut(f);
+    f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
+    await connectWith(f, 'manual', c.credentials);
+    assert.equal(c.seen.built, 0); assert.equal(c.seen.invokes, 0);
+    assert.equal(humanWaits(f.site.calls), 1);
 });
