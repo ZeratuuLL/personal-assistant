@@ -642,3 +642,44 @@ test('N10a tab.state classifies a registered navigation target with the observat
     await f.lifecycle.navigateRegistered(owner,tab,{recipe:'ihg.redirect-results',sourceHref:'https://www.ihg.com/',href:results},async id=>{f.tabs.get(id)!.url=results;},within());
     assert.equal((await f.lifecycle.state(owner,tab,within())).route,'ihg.search');
 });
+
+// N3: Marriott's sign-in completes on the account landing; the wait ends there (the CLI proves
+// afresh), while a tab that already left the sign-in page is refused before presentation.
+const marriottLogin = (n = 1) => ({intentId: fixtureId(n), route: 'marriott.login' as const, href: 'https://www.marriott.com/sign-in.mi'});
+const settle = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+test('N3 a Marriott sign-in wait completes when the tab settles on the account landing', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');
+    const created = await f.lifecycle.create(owner, marriottLogin(), within());
+    const tabId = [...f.tabs.keys()][0]!;
+    let ended: string | undefined;
+    const waiting = f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within(bounds.humanWaitMs)).then(value => { ended = value; return value; });
+    await settle(600);
+    await f.api.tabs.update(tabId, {url: 'https://www.marriott.com/mi/phoenix-account-auth/unregistered.mi'});
+    await settle(1200);
+    assert.equal(ended, undefined, 'an unregistered page is followed, not completion');
+    await f.api.tabs.update(tabId, {url: 'https://www.marriott.com/loyalty/myAccount/default.mi'});
+    assert.equal(await waiting, 'completed');
+    assert.equal(f.tabs.get(tabId)!.active, true);
+    // The landing is no route at all: wait completion only (see runtime-marriott-landing for the pin).
+    assert.equal((await f.lifecycle.state(owner, created.tab, within())).route, null);
+});
+test('N3 a Marriott sign-in tab already on the account landing is refused before presentation', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');
+    const created = await f.lifecycle.create(owner, marriottLogin(), within());
+    const tabId = [...f.tabs.keys()][0]!;
+    await f.api.tabs.update(tabId, {url: 'https://www.marriott.com/loyalty/myAccount/default.mi'});
+    await assert.rejects(f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
+    assert.notEqual(f.tabs.get(tabId)!.active, true);
+});
+test('N3 review 2: a Marriott sign-in tab that redirects while being presented completes the wait (the CLI must prove)', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');
+    const created = await f.lifecycle.create(owner, marriottLogin(), within());
+    const tabId = [...f.tabs.keys()][0]!;
+    let raced = false;
+    f.setHook(async (point, value) => {
+        if (raced || point !== 'update.before' || (value as {active?: boolean})?.active !== true) return;
+        raced = true; f.tabs.get(tabId)!.url = 'https://www.marriott.com/loyalty/myAccount/default.mi';
+    });
+    assert.equal(await f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within(bounds.humanWaitMs)), 'completed');
+    assert.equal(raced, true);
+});

@@ -2,7 +2,7 @@ import type { HotelBrowserApi, HotelTab } from './runtime.js';
 import { HotelTabLedger, sameTabOwner, type DurableTabIntent, type TabLedgerState, type TabOperation } from './owned-tab-ledger.js';
 import { bounds, inputSchemas, ownerSchema, retainedResourceAdmissible, type Handle, type OperationOwner, type Params, type Results } from './connector/contract.js';
 import { origins, type Provider } from './connector/policy-schema.js';
-import { routeAllowed, routeClasses } from './connector/security-registry.js';
+import { routeAllowed, routeClasses, signInLanding } from './connector/security-registry.js';
 import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
 import { record } from './connector/schema.js';
 import {observedRoute, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
@@ -572,7 +572,7 @@ export class HotelTabLifecycle {
     async humanWait(owner: OperationOwner, params: Params<'human.wait'>, deadline: LifecycleDeadline): Promise<'completed' | 'closed'> {
         const {until, tabId, href, provider} = await this.present(owner, params, deadline);
         const human = new LifecycleDeadline(Math.min(deadline.end, until), deadline.signal);
-        const registered = (url: string) => (Object.keys(routeClasses) as (keyof typeof routeClasses)[]).some(route => routeClasses[route].provider === provider && routeAllowed(route, url));
+        const registered = (url: string) => (Object.keys(routeClasses) as (keyof typeof routeClasses)[]).some(route => routeClasses[route].provider === provider && routeAllowed(route, url)) || signInLanding(provider, url);
         let departed = false;
         for (;;) {
             if (this.removed.has(tabId)) return 'closed';

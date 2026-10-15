@@ -58,7 +58,7 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) {
             if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
             if (event === 'human.wait' && fault === 'cancel') controller.abort();
         };
-        const codes = {mismatch: 'IDENTITY_MISMATCH', 'bad-proof': 'UNEXPECTED_RESPONSE', historical: 'UNEXPECTED_RESPONSE', 'wrong-operation': 'UNEXPECTED_RESPONSE', network: 'network-error', permission: 'permission-required', refusal: 'access-denied', cleanup: 'cleanup-unconfirmed', 'human-timeout': 'timeout', cancel: 'cancelled', 'lost-after-human': 'SIGNED_OUT', 'marker-replaced': 'PROFILE_MISMATCH'};
+        const codes = {mismatch: 'IDENTITY_MISMATCH', 'bad-proof': 'UNEXPECTED_RESPONSE', historical: 'UNEXPECTED_RESPONSE', 'wrong-operation': 'UNEXPECTED_RESPONSE', network: 'network-error', permission: 'permission-required', refusal: 'access-denied', cleanup: 'cleanup-unconfirmed', 'human-timeout': 'timeout', cancel: 'cancelled', 'lost-after-human': source === 'marriott' ? 'SESSION_UNKNOWN' : 'SIGNED_OUT', 'marker-replaced': 'PROFILE_MISMATCH'};
         try {
             await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}), {code: codes[fault]});
             assert.equal(work, 0);
@@ -97,14 +97,33 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`G6 every new 
         if (source === 'ihg') assert.equal((await f.state.snapshot()).binding!.source, 'ihg');
     } finally {await op.close();}
 });
-test('G6 suppressed unbound Marriott requires owned human sign-in and confirmation even with authenticated initial proof', async t => {
+// N3: a leftover marker blocks saved credentials, not verification. An authenticated fresh
+// proof goes straight to the nonce-bound confirmation, its matching re-proof, cleanup and binding.
+test('G6 suppressed unbound Marriott with an authenticated proof needs consent, not human sign-in or credentials', async t => {
     const f = await localFixture(t, 'marriott', {bound: false}); await f.suppress(); const op = await f.open();
+    let consented = false, settled = 0;
+    f.hooks.event = async event => {
+        if (event === 'consent.request') consented = true;
+        if (event === 'settle' && ++settled === 1) {assert.equal(consented, true); assert.notDeepEqual((await f.state.snapshot()).markers, {}, 'markers survive until verified()');}
+    };
     try {
         await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {});
-        assert.equal(f.events.filter(event => event === 'human.wait').length, 1);
-        assert.equal(f.events.filter(event => event === 'consent.request').length, 1);
+        assert.deepEqual(f.events.filter(event => ['proof', 'human-tab', 'human.wait', 'consent.request', 'settle'].includes(event)), ['proof', 'consent.request', 'proof', 'settle', 'proof', 'settle']);
+        assert.equal((await f.state.snapshot()).binding!.identityDigest, identity.identityDigest);
         assert.deepEqual((await f.state.snapshot()).markers, {});
     } finally {await op.close();}
+});
+test('G6 suppressed unbound Marriott without an authenticated proof uses the owned human tab, never saved credentials', async t => {
+    for (const first of ['signed-out', 'unavailable', 'context-changed'] as const) {
+        const f = await localFixture(t, 'marriott', {bound: false}); await f.suppress(); const op = await f.open(); let reads = 0;
+        f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: first} : f.authenticated(operation, salt);
+        try {
+            await new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {});
+            assert.equal(f.events.filter(event => event === 'human.wait').length, 1);
+            assert.equal(f.events.filter(event => event === 'consent.request').length, 1);
+            assert.deepEqual((await f.state.snapshot()).markers, {});
+        } finally {await op.close();}
+    }
 });
 for (const source of ['hilton', 'ihg'] as const) test(`G6 unbound signed-out ${source} uses human sign-in before confirmation without inventing bootstrap suppression`, async t => {
     const f = await localFixture(t, source, {bound: false}), op = await f.open(); let reads = 0;
@@ -116,17 +135,20 @@ for (const source of ['hilton', 'ihg'] as const) test(`G6 unbound signed-out ${s
         assert.deepEqual((await f.state.snapshot()).markers, {});
     } finally {await op.close();}
 });
-for (const fault of ['decline', 'changed-proof', 'cancel-at-commit']) test(`G6 new Marriott ${fault} cannot establish binding or clear bootstrap suppression`, async t => {
+for (const fault of ['decline', 'unanswered', 'changed-proof', 'cleanup', 'cancel-at-commit'] as const) test(`G6 new Marriott ${fault} cannot establish binding or clear bootstrap suppression`, async t => {
     const f = await localFixture(t, 'marriott', {bound: false}); await f.suppress();
     const controller = new AbortController(), op = await f.open({signal: controller.signal}); let consent = false;
     f.hooks.event = async event => {
-        if (event === 'consent.request') {consent = true; if (fault === 'decline') throw new ConnectorError('cancelled');}
+        if (event === 'consent.request') {consent = true; if (fault === 'decline') throw new ConnectorError('cancelled'); if (fault === 'unanswered') throw new ConnectorError('timeout');}
+        if (event === 'settle' && fault === 'cleanup') throw new ConnectorError('cleanup-unconfirmed');
         if (event === 'settle' && fault === 'cancel-at-commit') controller.abort();
     };
     f.hooks.proof = async (operation, salt) => {const value = f.authenticated(operation, salt); if (fault === 'changed-proof' && consent && value.status === 'authenticated') value.proof.identityDigest = '9'.repeat(64); return value;};
+    const codes = {decline: 'cancelled', unanswered: 'timeout', 'changed-proof': 'IDENTITY_MISMATCH', cleanup: 'cleanup-unconfirmed', 'cancel-at-commit': 'cancelled'};
     try {
-        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: fault === 'changed-proof' ? 'IDENTITY_MISMATCH' : 'cancelled'});
+        await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => assert.fail()), {code: codes[fault]});
         const state = await f.state.snapshot(); assert.equal(state.binding, undefined); assert.notDeepEqual(state.markers, {});
+        assert.equal(f.events.includes('human.wait'), false);
     } finally {await op.close(true);}
 });
 test('G6 Marriott fresh bound proof clears bootstrap and account markers only after cleanup', async t => {
@@ -239,6 +261,41 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`G6 explicit $
         assert.deepEqual((await f.state.snapshot()).markers, {});
     } finally {await op.close();}
 });
+// N3: the connector refuses to present a sign-in tab that already left its page (redirected
+// before or during presentation). Only a fresh proof decides, never the redirect.
+for (const [name, after, code] of [['authenticated', 'authenticated', undefined], ['signed-out', 'signed-out', 'SESSION_UNKNOWN'], ['unavailable', 'unavailable', 'SESSION_UNKNOWN']] as const)
+    for (const bound of [true, false]) test(`G6 a refused sign-in presentation re-proves: ${name} ${bound ? 'bound' : 'unbound'} ${code ? 'is an explicit unknown' : 'continues'}`, async t => {
+        const f = await localFixture(t, 'marriott', {bound}); await f.suppress(); const op = await f.open(); let reads = 0, work = 0;
+        f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : after === 'authenticated' ? f.authenticated(operation, salt) : {status: after};
+        f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
+        const before = await f.state.snapshot();
+        try {
+            const run = new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;});
+            if (code) {
+                await assert.rejects(run, {code});
+                assert.equal(work, 0); assert.deepEqual((await f.state.snapshot()).markers, before.markers); assert.deepEqual((await f.state.snapshot()).binding, before.binding);
+            } else {
+                await run;
+                assert.equal(work, 1); assert.deepEqual((await f.state.snapshot()).markers, {});
+                assert.equal(f.events.filter(event => event === 'consent.request').length, bound ? 0 : 1);
+            }
+            assert.equal(reads, code ? 2 : bound ? 3 : 4);
+        } finally {await op.close(true);}
+    });
+// N3 review 3: the Marriott re-proof is scoped. For Hilton and IHG a refused presentation stays
+// terminal: no re-proof, no work, marker bytes preserved.
+for (const source of ['hilton', 'ihg'] as const) for (const mode of ['session-first', 'manual'] as const)
+    test(`G6 ${source} ${mode} refused sign-in presentation stays terminal with the marker preserved`, async t => {
+        const f = await localFixture(t, source); await f.suppress(); const op = await f.open(); let reads = 0, work = 0;
+        f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+        f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
+        const before = await f.state.snapshot();
+        try {
+            await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden, mode).run(async () => {work++;}), {code: 'unauthorized-action'});
+            assert.equal(reads, 1); assert.equal(work, 0);
+            assert.deepEqual((await f.state.snapshot()).markers, before.markers); assert.notDeepEqual(before.markers, {});
+        } finally {await op.close(true);}
+    });
 test('G6 search authority cannot create human recovery tabs or establish a new binding', async t => {
     const f = await localFixture(t, 'marriott', {bound: false}), op = await f.open({purpose: 'search'});
     try {

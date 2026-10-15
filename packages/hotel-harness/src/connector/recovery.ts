@@ -51,7 +51,9 @@ export interface CredentialRecovery {
 export class HotelRecoveryPolicy {
     private used = false;
     private submission = false;
-    constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials?: CredentialRecovery, private readonly mode: 'session-first' | 'manual' = 'session-first') {}
+    /** `onConsent` runs just before the binding confirmation page opens, so the caller can
+     * tell the human to click Confirm there. */
+    constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials?: CredentialRecovery, private readonly mode: 'session-first' | 'manual' = 'session-first', private readonly onConsent?: () => void) {}
     private async prove(salt: string): Promise<AccountObservation> {
         const start = Date.now();
         const evidence = await this.operation.outsideLocks(() => this.driver.prove(this.operation, salt));
@@ -76,9 +78,17 @@ export class HotelRecoveryPolicy {
     private async human(salt: string): Promise<Authenticated> {
         if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
         const tab = await this.operation.outsideLocks(() => this.driver.humanTab(this.operation));
-        await this.operation.waitForHuman(tab);
+        // Marriott only (Hilton/IHG keep a refused presentation terminal): the connector refuses to
+        // present a sign-in tab that already left its sign-in page, and a wait can complete because
+        // the tab redirected while being presented (a signed-in browser). Either way only a fresh
+        // proof decides, and a negative one is an explicit unknown, never SIGNED_OUT.
+        const marriott = this.operation.snapshot.source === 'marriott';
+        try { await this.operation.waitForHuman(tab); }
+        catch (error) { if (!marriott || !(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
         // Human completion and a settled departure are not account proof.
-        return this.authenticated(await this.prove(salt));
+        const after = await this.prove(salt);
+        if (marriott && after.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
+        return this.authenticated(after);
     }
     private async automatic(salt: string): Promise<Authenticated> {
         if (this.operation.suppressed || this.submission) throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');
@@ -103,10 +113,10 @@ export class HotelRecoveryPolicy {
         if (!initial.binding && this.operation.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
         const salt = initial.binding?.salt ?? randomBytes(32).toString('hex');
         let proof = await this.prove(salt);
-        // No existing identity can resolve a suppressed bootstrap by itself.
-        // It still needs owned human sign-in AND binding confirmation.
-        if (this.operation.suppressed && !initial.binding) proof = await this.human(salt);
-        else if (proof.status !== 'authenticated') {
+        // A suppressed profile never submits saved credentials again. An authenticated fresh
+        // proof resolves it (an unbound one through the binding confirmation below); anything
+        // else needs the owned human sign-in.
+        if (proof.status !== 'authenticated') {
             if (this.operation.suppressed || this.mode === 'manual') proof = await this.human(salt);
             else if (proof.status === 'signed-out') {
                 // Hilton/IHG have no unbound suppression format. Preserve that
@@ -119,6 +129,7 @@ export class HotelRecoveryPolicy {
         if (!initial.binding) {
             if (this.operation.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
             const nonce = randomHex();
+            this.onConsent?.();
             const consent = await this.operation.call('consent.request', {provider: initial.source, candidate: verified.candidate, purpose: 'new-account-binding', nonce});
             if (consent.nonce !== nonce || consent.decision !== 'confirmed') throw new ConnectorError('cancelled');
             const after = this.authenticated(await this.prove(salt));

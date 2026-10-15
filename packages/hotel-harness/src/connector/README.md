@@ -27,12 +27,15 @@ remain unchanged. State paths inside checkouts, including symlinked paths, fail
 before profile creation. Suppression is flushed to disk before dispatch.
 
 `HotelRecoveryPolicy.run` checks fresh evidence first, tries saved credentials only
-for a validated signed-out outcome when suppression is absent, and otherwise uses
-the owned human sign-in tab. Explicit `manual` mode never invokes credentials.
+for a validated signed-out outcome when suppression is absent (for Marriott, D1
+`page-login` is one), arming the attempt's own marker before dispatch, and otherwise
+uses the owned human sign-in tab. There is no submission opt-in flag. Explicit `manual` mode never invokes credentials.
 Suppressed requests accept fresh matching-account
 proof or a verified human completion, then execute their original work once.
-An unbound suppressed Marriott profile requires human sign-in and explicit binding
-consent. Every new provider binding requires nonce-bound consent and a second
+Suppression blocks saved credentials, not verification: an unbound suppressed
+Marriott profile whose fresh proof is authenticated goes straight to the binding
+consent; otherwise it uses the owned human sign-in first. Only
+`LocalHotelState.verified()` clears markers. Every new provider binding requires nonce-bound consent and a second
 matching proof. Existing bindings never silently change. Account-resource cleanup
 must succeed before binding publication or suppression clearance. Retrieval and
 final-proof errors cannot reopen recovery. Historical cache results are never
@@ -42,6 +45,12 @@ Human observation uses one operation-wide 15-minute window, shared with consent
 and retained across reconnect. The CLI waits on an owned tab handle, not a fill
 pin or recognized form. Loading/unknown readiness and login reloads must remain
 human-usable in the N3/N5 implementation; completion still requires fresh proof.
+For Marriott only (Hilton/IHG keep a refused presentation terminal), when the connector refuses to present a sign-in tab that already left its sign-in
+page (before or during presentation, e.g. a signed-in browser's redirect), the
+policy proves afresh: an authenticated proof continues, anything else is
+`SESSION_UNKNOWN`, never `unauthorized-action` or `SIGNED_OUT`. A Marriott wait can also
+complete because the tab redirected while being presented, so a negative Marriott
+proof after a completed wait is `SESSION_UNKNOWN` too.
 Provider DOM observation and automatic submission mechanics remain the
 N3/N5/provider nodes' responsibility. Unbound Hilton/IHG profiles use human sign-in
 before consent because their preserved state formats have no bootstrap marker.
