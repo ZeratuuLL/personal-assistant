@@ -11,6 +11,9 @@ import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
 import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
 import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
+import {RefusalRecorder, refuse, refusalBranches, setRefusalSink, slotAgeBuckets, type RefusalRecord} from '../src/hotel/connector/primitives/refusal-diagnostics.js';
+import {errorCodes, methods} from '../src/hotel/connector/contract.js';
+import {urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
 
 const build = 'c'.repeat(64);
 const rooms = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX&arrivalDate=2026-11-04&departureDate=2026-11-06&room1NumAdults=2&displayCurrency=USD';
@@ -22,9 +25,27 @@ const catalog = {address: 'Tampa, FL', language: 'en', placeId: null, queryLimit
 
 test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
-async function runtimeFixture(t: TestContext) {
+/** Capture the recorder's local output for one test; restores the console sink afterwards. */
+function records(t: TestContext): RefusalRecord[] {
+    const seen: RefusalRecord[] = [];
+    setRefusalSink(record => { seen.push(record); });
+    t.after(() => setRefusalSink(record => console.info('hotel-connector-refusal ' + JSON.stringify(record))));
+    return seen;
+}
+/** Nothing a record holds may carry a URL, query key or value, document/handle ID or selection. */
+function valueFree(seen: RefusalRecord[]) {
+    const text = JSON.stringify(seen);
+    assert.doesNotMatch(text, /https?:|hilton\.com|ihg\.com|Tampa|TPAHHHX|qSrt|sBR|2026|ctyhocn|chrome-document|[0-9a-f]{32}/);
+    for (const record of seen) {
+        assert.ok(Object.keys(record).every(key => ['provider', 'method', 'source', 'branch', 'code', 'reply', 'refusalClass', 'sequence', 'selectionPresent', 'hrefChangedSinceSlot', 'sameDocumentProbe',
+            'routeEquivalent', 'tabUrlRebased', 'visiblePending', 'handleReadyInteractive', 'slotUses', 'captureIndex', 'slotAge'].includes(key)), JSON.stringify(record));
+        assert.ok((refusalBranches as readonly string[]).includes(record.branch as string));
+    }
+}
+
+async function runtimeFixture(t: TestContext, heldLoading?: (url: string) => boolean) {
     const root = await connectionRoot(build);
-    const chrome = chromeMock({extensionId: root.connection.extensionId, pages});
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages, heldLoading});
     Object.assign(chrome.local, root.storage);
     const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => name === transportConfigurationFile ? root.configuration : undefined, socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
     const references = new Map<string, Awaited<ReturnType<HotelConnectorClient['open']>>>();
@@ -41,18 +62,19 @@ async function runtimeFixture(t: TestContext) {
         if (!references.has(provider)) references.set(provider, await client!.open({provider, purpose: 'search', admissionMs: 5000}));
         const reference = references.get(provider)!;
         const created = await client!.call(reference, 'tab.create', {route, href, intentId: randomHex()}) as any;
-        const ready = await client!.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'}) as any;
+        const ready = await client!.call(reference, 'tab.wait', {tab: created.tab, ready: heldLoading ? 'interactive' : 'complete'}) as any;
         const tabId = Math.max(...[...chrome.tabs.values()].map((tab: any) => tab.id));
         const win = () => chrome.documents.get(tabId)!.dom.window;
         const rewrite = (next: string, chromeSees: boolean) => { win().history.replaceState(null, '', next); if (chromeSees) chrome.tabs.get(tabId)!.url = next; };
         const call = (method: string, params: Record<string, unknown>) => client!.call(reference, method as never, {document: ready.document, ...params} as never);
         const code = (work: Promise<unknown>) => work.then(() => 'ok', (e: any) => e.code as string);
-        return {call, code, rewrite, win, replace: () => chrome.replaceDocument(tabId)};
+        return {call, code, rewrite, win, ready: ready.ready as string, replace: () => chrome.replaceDocument(tabId)};
     };
     return {chrome, open};
 }
 
 test('B2-P H-e: a Hilton pricing fetch refused by the page before any cache selection reports the page code and stays latched', async t => {
+    setRefusalSink(null); t.after(() => setRefusalSink(record => console.info('hotel-connector-refusal ' + JSON.stringify(record))));
     const {open} = await runtimeFixture(t);
     const page = await open('hilton', 'hilton.rooms', rooms);
     // Control: a non-pricing endpoint on the same disagreement already reported the page code.
@@ -64,4 +86,129 @@ test('B2-P H-e: a Hilton pricing fetch refused by the page before any cache sele
     // Chrome and the page agree again; the slot's pending reservation still refuses (fail closed).
     page.rewrite(rooms, true); page.win().history.replaceState(null, '', rooms);
     assert.equal(await page.code(page.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-endpoint');
+});
+
+const pick = (record: RefusalRecord | undefined, ...keys: string[]) => record && Object.fromEntries(keys.filter(key => key in record).map(key => [key, record[key]]));
+
+test('B2-P recorder: IHG results sdk.read separates the page pin, a reported inequivalent rewrite and a replaced document', async t => {
+    const seen = records(t);
+    const {open} = await runtimeFixture(t);
+    const rows: Record<string, [string, RefusalRecord | undefined]> = {};
+    for (const [label, next, chromeSees] of [
+        ['control', undefined, true], ['equivalent-sees', reversed(results) + '&setPMCookies=true', true], ['added-key-sees', results + '&qSrt=sBR', true],
+        ['equivalent-lags', reversed(results) + '&setPMCookies=true', false], ['added-key-lags', results + '&qSrt=sBR', false], ['replaced', undefined, true],
+    ] as const) {
+        const page = await open('ihg', 'ihg.search', results);
+        if (next) page.rewrite(next, chromeSees);
+        if (label === 'replaced') page.replace();
+        const before = seen.length;
+        const code = await page.code(page.call('sdk.read', {operation: 'ihg.configuration', salt}));
+        assert.ok(seen.length - before <= 1, label + ': one record per refusal');
+        rows[label] = [code, seen.length > before ? seen.at(-1) : undefined];
+    }
+    assert.deepEqual(rows.control, ['ok', undefined]);
+    assert.deepEqual(rows['equivalent-sees'], ['ok', undefined]);
+    const common = {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration'};
+    assert.equal(rows['added-key-sees']![0], 'document-changed');
+    assert.deepEqual(pick(rows['added-key-sees']![1], 'provider', 'method', 'source', 'branch', 'code', 'refusalClass', 'visiblePending'),
+        {...common, branch: 'rebase-inequivalent', code: 'document-changed', refusalClass: 'added-key', visiblePending: false});
+    for (const label of ['equivalent-lags', 'added-key-lags']) {
+        assert.equal(rows[label]![0], 'unauthorized-origin');
+        // The page's exact pin refused; the worker saw no URL change, so no class is claimed.
+        assert.deepEqual(pick(rows[label]![1], 'provider', 'method', 'source', 'branch', 'code', 'reply', 'refusalClass', 'tabUrlRebased', 'captureIndex'),
+            {...common, branch: 'capture-reply', code: 'unauthorized-origin', reply: 'unauthorized-origin', refusalClass: 'none', tabUrlRebased: false, captureIndex: 1});
+    }
+    assert.equal(rows.replaced![0], 'internal-error');
+    assert.deepEqual(pick(rows.replaced![1], 'branch', 'code', 'reply', 'refusalClass'), {branch: 'capture-reply', code: 'internal-error', reply: 'absent', refusalClass: 'none'});
+    valueFree(seen);
+});
+
+test('B2-P recorder: a Hilton pricing fetch on a lagging page records selection-missing with the page reply, then slot-pending', async t => {
+    const seen = records(t);
+    const {open} = await runtimeFixture(t);
+    const page = await open('hilton', 'hilton.rooms', rooms);
+    page.rewrite(reversed(rooms), false);
+    assert.equal(await page.code(page.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-origin');
+    page.rewrite(rooms, true); page.win().history.replaceState(null, '', rooms);
+    assert.equal(await page.code(page.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})), 'unauthorized-endpoint');
+    assert.equal(seen.length, 2);
+    const common = {provider: 'hilton', method: 'fetch.read', source: 'hilton.availability'};
+    assert.deepEqual(pick(seen[0], 'provider', 'method', 'source', 'branch', 'code', 'reply', 'selectionPresent', 'slotUses', 'slotAge', 'sequence'),
+        {...common, branch: 'selection-missing', code: 'unauthorized-origin', reply: 'unauthorized-origin', selectionPresent: false, slotUses: 1, slotAge: '<1s', sequence: 0});
+    assert.deepEqual(pick(seen[1], 'provider', 'method', 'source', 'branch', 'code', 'reply', 'selectionPresent', 'hrefChangedSinceSlot', 'slotUses', 'captureIndex', 'sequence'),
+        {...common, branch: 'slot-pending', code: 'unauthorized-endpoint', reply: 'absent', selectionPresent: false, hrefChangedSinceSlot: false, slotUses: 1, captureIndex: 2, sequence: 1});
+    valueFree(seen);
+});
+
+/** One fixed scenario of refusals and successes; returns the codes and Chrome's injection counts. */
+async function scenario(t: TestContext) {
+    const {chrome, open} = await runtimeFixture(t);
+    const codes: string[] = [];
+    const ihg = await open('ihg', 'ihg.search', results);
+    ihg.rewrite(results + '&qSrt=sBR', false);
+    codes.push(await ihg.code(ihg.call('sdk.read', {operation: 'ihg.configuration', salt})));
+    ihg.rewrite(results + '&qSrt=sBR', true);
+    codes.push(await ihg.code(ihg.call('sdk.read', {operation: 'ihg.configuration', salt})));
+    const hilton = await open('hilton', 'hilton.rooms', rooms);
+    hilton.rewrite(reversed(rooms), false);
+    codes.push(await hilton.code(hilton.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})));
+    codes.push(await hilton.code(hilton.call('fetch.read', {endpoint: 'hilton.availability', input: availability, salt})));
+    return {codes, scripts: chrome.scripts.length, executed: chrome.executed.length, tabs: chrome.tabs.size};
+}
+
+test('B2-P recorder: on, off or failing, it adds no Chrome read or injection and never changes a result', async t => {
+    const restore = () => setRefusalSink(record => console.info('hotel-connector-refusal ' + JSON.stringify(record)));
+    t.after(restore);
+    setRefusalSink(null);
+    const off = await scenario(t);
+    const seen: RefusalRecord[] = [];
+    setRefusalSink(record => { seen.push(record); });
+    const on = await scenario(t);
+    setRefusalSink(() => { throw new Error('sink failure https://www.ihg.com/'); });
+    const failing = await scenario(t);
+    assert.deepEqual(off.codes, ['unauthorized-origin', 'document-changed', 'unauthorized-origin', 'unauthorized-endpoint']);
+    assert.deepEqual(on, off); assert.deepEqual(failing, off);
+    assert.equal(seen.length, 4);
+    valueFree(seen);
+});
+
+test('B2-P recorder: malicious diagnostic inputs cannot escape the closed fields, the caps or the recorder', () => {
+    const seen: RefusalRecord[] = [];
+    setRefusalSink(record => { seen.push(record); });
+    try {
+        const canary = 'https://www.ihg.com/private-canary?qDest=secret';
+        const recorder = new RefusalRecorder();
+        const hostile = (detail: Record<string, unknown>) => refuse('unauthorized-origin', detail as never);
+        // Strings, objects, getters that throw, unregistered IDs and huge numbers in every field.
+        recorder.record('op', {provider: canary, method: canary, source: canary, document: canary, tabUrlRebased: canary as never, visiblePending: 1 as never, captureIndex: 1e12},
+            hostile({branch: 'capture-reply', reply: canary, refusalClass: canary, selectionPresent: canary, slotUses: -5, slotAgeMs: canary, extra: canary, href: canary}), canary);
+        recorder.record('op', {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration', captureIndex: 5.5}, hostile({branch: 'slot-route', slotUses: Number.MAX_SAFE_INTEGER, slotAgeMs: 1e9, refusalClass: 'added-key'}), 'unauthorized-endpoint');
+        const thrower = refuse('timeout', {branch: 'capture-reply'});
+        const trap = new Proxy({}, {get() { throw new Error(canary); }, ownKeys() { throw new Error(canary); }});
+        recorder.record('op', trap as never, thrower, 'timeout');
+        recorder.record('op', {}, Object.assign(new Error(canary), {code: 'timeout'}), 'timeout'); // untagged: not recorded
+        recorder.record('op', {}, hostile({branch: canary}), 'timeout'); // unknown branch: not recorded
+        recorder.record('op', {}, null, 'timeout');
+        assert.equal(seen.length, 2);
+        assert.deepEqual(seen[0], {provider: 'none', method: 'none', source: 'none', branch: 'capture-reply', code: 'internal-error', reply: 'absent', refusalClass: 'none', sequence: 0, captureIndex: 999});
+        assert.deepEqual(seen[1], {provider: 'ihg', method: 'sdk.read', source: 'ihg.configuration', branch: 'slot-route', code: 'unauthorized-endpoint', reply: 'absent', refusalClass: 'added-key', sequence: 1, slotUses: 999, slotAge: '>=240s'});
+        assert.doesNotMatch(JSON.stringify(seen), /canary|https?:|secret/);
+        // Per-operation cap, released at operation end; bounded number of operations.
+        const ok = () => refuse('timeout', {branch: 'capture-reply'});
+        for (let i = 0; i < 40; i++) recorder.record('capped', {}, ok(), 'timeout');
+        assert.equal(seen.filter(r => r.branch === 'capture-reply' && r.code === 'timeout').length, RefusalRecorder.perOperation);
+        recorder.release('capped'); recorder.record('capped', {}, ok(), 'timeout');
+        assert.equal(seen.at(-1)!.sequence, 0);
+        for (let i = 0; i < 300; i++) recorder.record('many-' + i, {}, ok(), 'timeout');
+        assert.ok(seen.length <= 2 + RefusalRecorder.perOperation + 1 + RefusalRecorder.operations);
+        // A sink that throws is contained.
+        setRefusalSink(() => { throw new Error(canary); });
+        assert.doesNotThrow(() => recorder.record('other', {}, ok(), 'timeout'));
+        for (const r of seen) {
+            assert.ok((errorCodes as readonly string[]).includes(r.code as string));
+            assert.ok(r.method === 'none' || Object.hasOwn(methods, r.method as string));
+            assert.ok(r.refusalClass === 'none' || (urlRefusalClasses as readonly string[]).includes(r.refusalClass as string));
+            assert.ok(!('slotAge' in r) || (slotAgeBuckets as readonly string[]).includes(r.slotAge as string));
+        }
+    } finally { setRefusalSink(record => console.info('hotel-connector-refusal ' + JSON.stringify(record))); }
 });
