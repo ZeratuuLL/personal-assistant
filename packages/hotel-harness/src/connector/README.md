@@ -31,8 +31,10 @@ for a validated signed-out outcome when suppression is absent, and otherwise use
 the owned human sign-in tab. Explicit `manual` mode never invokes credentials.
 Suppressed requests accept fresh matching-account
 proof or a verified human completion, then execute their original work once.
-An unbound suppressed Marriott profile requires human sign-in and explicit binding
-consent. Every new provider binding requires nonce-bound consent and a second
+Suppression blocks saved credentials, not verification: an unbound suppressed
+Marriott profile whose fresh proof is authenticated goes straight to the binding
+consent; otherwise it uses the owned human sign-in first. Only
+`LocalHotelState.verified()` clears markers. Every new provider binding requires nonce-bound consent and a second
 matching proof. Existing bindings never silently change. Account-resource cleanup
 must succeed before binding publication or suppression clearance. Retrieval and
 final-proof errors cannot reopen recovery. Historical cache results are never

@@ -103,10 +103,10 @@ export class HotelRecoveryPolicy {
         if (!initial.binding && this.operation.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
         const salt = initial.binding?.salt ?? randomBytes(32).toString('hex');
         let proof = await this.prove(salt);
-        // No existing identity can resolve a suppressed bootstrap by itself.
-        // It still needs owned human sign-in AND binding confirmation.
-        if (this.operation.suppressed && !initial.binding) proof = await this.human(salt);
-        else if (proof.status !== 'authenticated') {
+        // A suppressed profile never submits saved credentials again. An authenticated fresh
+        // proof resolves it (an unbound one through the binding confirmation below); anything
+        // else needs the owned human sign-in.
+        if (proof.status !== 'authenticated') {
             if (this.operation.suppressed || this.mode === 'manual') proof = await this.human(salt);
             else if (proof.status === 'signed-out') {
                 // Hilton/IHG have no unbound suppression format. Preserve that
