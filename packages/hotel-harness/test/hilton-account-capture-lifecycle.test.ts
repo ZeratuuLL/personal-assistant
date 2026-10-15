@@ -109,6 +109,31 @@ test('B1-1: the default 20 s window with absent SDK and configuration stays unav
     }
 });
 
+test('non-pending parity: outcomes, method sequences and pauses match the baseline driver; releases are the only added calls', async () => {
+    // Baseline rows recorded by the reviews (b1-r review-label-parity.json, baseline d20e9f2).
+    const baseline: Record<string, {scenario: Scenario; result: string; calls: string; pauses: number[]}> = {
+        sdk_in: {scenario: {}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
+        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
+        native_in: {scenario: {native: true}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.state tab.close', pauses: []},
+        denied: {scenario: {heading: 'Access Denied'}, result: 'ACCESS_DENIED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
+        native_mismatch: {scenario: {native: true, onGuest: () => ({data: {guest: {guestId: '999999999999', hhonors: {hhonorsNumber: member}}}})}, result: 'SITE_CHANGED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.close', pauses: []},
+    };
+    for (const [name, expected] of Object.entries(baseline)) {
+        const op = new FixtureOperation(expected.scenario), pauses: number[] = [];
+        const driver = new HiltonAccountDriver({pause: async ms => { pauses.push(ms); }});
+        try {
+            const result = await driver.prove(op, salt).then(value => value.status, (error: any) => error.code);
+            const retained = ledgers(op);
+            await driver.settle(op);
+            const calls = op.calls.filter(call => call.method !== 'private.release').map(call => call.method + ((call.params?.operation ?? call.params?.endpoint ?? call.params?.ready ?? call.params?.route) ? ':' + (call.params?.operation ?? call.params?.endpoint ?? call.params?.ready ?? call.params?.route) : '')).join(' ');
+            assert.deepEqual({result, calls, pauses}, {result: expected.result, calls: expected.calls, pauses: expected.pauses}, name);
+            const reads = op.calls.filter(call => call.method === 'sdk.read' || call.method === 'fetch.read').length, releases = op.calls.filter(call => call.method === 'private.release').length;
+            assert.equal(releases, reads - (result === 'authenticated' ? 1 : 0), name);
+            assert.deepEqual([retained.n1, retained.n3], result === 'authenticated' ? [1, 1] : [0, 0], name);
+        } finally { op.close(); }
+    }
+});
+
 // ---- Late SDK arrival, extended window, round trip and slow creation ----
 
 /** A native-pending page whose SDK (or native state) changes on the controlled clock. */
