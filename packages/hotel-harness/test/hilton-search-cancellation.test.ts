@@ -1,0 +1,179 @@
+// B2-C: a Hilton search stopped (cancelled or timed out) during rooms work keeps its stop class and its
+// validated rooms label through LocalHotelOperation, the recovery policy and the adapter. Synthetic pages only.
+import {isolatedHome} from '../../browser-extension/test/fixtures/legacy-install/isolated-home.js';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test, {type TestContext} from 'node:test';
+import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
+import {ConnectorRuntime} from '../../browser-extension/src/hotel/connector/runtime/composition.js';
+import {transportConfigurationFile} from '../../browser-extension/src/hotel/connector/runtime/configuration.js';
+import {randomHex} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {bundledPrimitiveInjections} from '../../browser-extension/test/fixtures/hotel-primitives.js';
+import {chromeMock, connectionRoot} from '../../browser-extension/test/fixtures/hotel-connector-runtime.js';
+import {hiltonState} from '../../hotel-state/src/hilton.js';
+import {hotelConnectionRoot} from '../src/browser-connection.js';
+import {connectorSidecarName} from '../src/connector/client-discovery.js';
+import {Sessions} from '../src/session.js';
+import {ConnectorError} from '../src/connector/client.js';
+import {HotelError} from '../src/errors.js';
+import {searchHilton} from '../src/providers/hilton/adapter.js';
+import {hiltonAccountErrorDisplay} from '../src/providers/hilton/account-errors.js';
+import {hiltonPricingStep, hiltonStopStep, labelHiltonStop, type HiltonStopLocation} from '../src/providers/hilton/connector-search.js';
+import {clock, hiltonEntry, hiltonQuery, noGate} from './fixtures/account-diagnostics.js';
+import {configure as configureHilton, member, type Scenario, type SentRequest} from './fixtures/hilton-connector.js';
+
+const roomsCall = (h: {pages: {calls: {method: string; params: any}[]}}) => h.pages.calls.some(call => call.method === 'tab.navigate' && call.params.route === 'hilton.rooms');
+const isRoomsConfiguration = (h: Parameters<typeof roomsCall>[0], method: string, params: any) => method === 'sdk.read' && params.operation === 'hilton.configuration' && roomsCall(h);
+const failure = (promise: Promise<unknown>) => promise.then(() => assert.fail('the search succeeded'), error => error as HotelError);
+
+/** A Hilton search whose rooms configuration never appears; `stop` runs at the first rooms configuration read. */
+async function stoppedInRooms(t: TestContext, stop: (controller: AbortController) => void, scenario: Scenario = {}) {
+    const controller = new AbortController();
+    let armed = false;
+    const h = await hiltonEntry(t, {roomsEnvDelayMs: Infinity, ...scenario}, (method, params) => {
+        if (!armed && isRoomsConfiguration(h, method, params)) { armed = true; stop(controller); }
+    });
+    const markers = await h.markers();
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
+    assert.equal(armed, true, 'stopped during the rooms configuration wait');
+    return {h, error, markers};
+}
+
+test('a cancellation during the rooms configuration keeps LOGIN_CANCELLED and the rooms step, with no pricing fetch or account attribution', async t => {
+    const {h, error, markers} = await stoppedInRooms(t, controller => setTimeout(() => controller.abort(), 20));
+    assert.equal(error.code, 'LOGIN_CANCELLED');
+    assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-cancelled$/);
+    assert.equal(hiltonPricingStep.test(error.step!), true);
+    assert.deepEqual(hiltonAccountErrorDisplay(error.step), [], 'not an account step');
+    assert.equal(h.pages.requests.length, 0, 'no pricing fetch');
+    assert.equal(h.sent.calls.invoked, 0, 'no credential dispatch');
+    assert.deepEqual(await h.markers(), markers, 'suppression unchanged');
+});
+
+test('a cancellation while the rooms read never settles returns at once with the same step; the browser promise is not awaited', async t => {
+    const controller = new AbortController();
+    let armed = false;
+    const h = await hiltonEntry(t, {roomsEnvDelayMs: Infinity}, async (method, params) => {
+        if (!armed && isRoomsConfiguration(h, method, params)) { armed = true; setTimeout(() => controller.abort(), 20); await new Promise(() => {}); }
+    });
+    const started = Date.now();
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
+    assert.ok(Date.now() - started < 10000);
+    assert.equal(error.code, 'LOGIN_CANCELLED');
+    assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-cancelled$/);
+    assert.equal(h.pages.requests.length, 0);
+});
+
+test('an operation timeout during the rooms configuration keeps HOTEL_SEARCH_TIMEOUT and the rooms step', async t => {
+    const c = clock(t);
+    let deadline = 0, armed = false;
+    const h = await hiltonEntry(t, {roomsEnvDelayMs: Infinity}, async (method, params) => {
+        // The rooms tab is ready; the operation's own deadline is now 300 ms away and the next read never answers.
+        if (method === 'tab.wait' && roomsCall(h) && !armed) { armed = true; c.skip(deadline - Date.now() - 300); return; }
+        if (armed && isRoomsConfiguration(h, method, params)) await new Promise(() => {});
+    });
+    // A connector-admitted deadline shorter than the engine's own budget: the operation's deadline is the one that ends.
+    const connect = h.connector.connect!;
+    h.connector.connect = async options => { const client = await connect(options); const open = client.open.bind(client); client.open = async params => { const reference = await open(params); deadline = reference.deadline = Math.min(reference.deadline, Date.now() + 200000); return reference; }; return client; };
+    const markers = await h.markers();
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, connector: h.connector}));
+    assert.equal(armed, true);
+    assert.equal(error.code, 'HOTEL_SEARCH_TIMEOUT');
+    assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
+    assert.equal(h.pages.requests.length, 0); assert.equal(h.sent.calls.invoked, 0);
+    assert.deepEqual(await h.markers(), markers);
+});
+
+test('a cancellation before provider work keeps the initial account label; one during the final proof keeps the final label', async t => {
+    for (const proof of [1, 2]) {
+        const controller = new AbortController();
+        let homes = 0;
+        const h = await hiltonEntry(t, {}, (method, params) => { if (method === 'tab.create' && params.route === 'hilton.home' && ++homes === proof) controller.abort(); });
+        const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
+        assert.equal(error.code, 'LOGIN_CANCELLED');
+        assert.match(error.step ?? '', proof === 1 ? /^hilton-account-initial-/ : /^hilton-account-final-/);
+        assert.equal(h.pages.catalogRequests.length, proof === 1 ? 0 : 1);
+        assert.equal(h.sent.calls.invoked, 0);
+    }
+});
+
+test('a cancellation racing the closing revalidation keeps the work failure and its step', async t => {
+    const controller = new AbortController();
+    let closing = false, transactions = 0;
+    const h = await hiltonEntry(t, {}, method => {
+        if (method === 'tab.wait' && roomsCall(h)) throw new ConnectorError('network-error');
+        if (method === 'tab.close' && roomsCall(h)) closing = true;
+    });
+    // After the search tab's close: its own closing transaction, then the work's closing revalidation.
+    const sessions = h.f.sessions, locked = sessions.locked.bind(sessions);
+    sessions.locked = (async (...args: Parameters<typeof locked>) => { if (closing && ++transactions === 2) controller.abort(); return locked(...args); }) as typeof sessions.locked;
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
+    assert.equal(controller.signal.aborted, true);
+    assert.equal(error.code, 'SITE_CHANGED');
+    assert.match(error.step ?? '', /^hilton-booking-hotel-1-reads-\d+$/);
+});
+
+test('an unconfirmed remote cleanup after the stop is not reported as success and keeps the stop class and step', async t => {
+    const cancels: string[] = [];
+    const controller = new AbortController();
+    let armed = false;
+    const h = await hiltonEntry(t, {roomsEnvDelayMs: Infinity}, (method, params) => { if (!armed && isRoomsConfiguration(h, method, params)) { armed = true; setTimeout(() => controller.abort(), 20); } });
+    const connect = h.connector.connect!;
+    h.connector.connect = async options => {
+        const client = await connect(options);
+        client.cancel = async () => { cancels.push('cancel'); return {cancelled: true, effects: 'unknown', cleanup: 'unconfirmed'} as never; };
+        client.finish = async () => { cancels.push('finish'); return {closed: true, cleanup: 'complete'}; };
+        return client;
+    };
+    const unconfirmed = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
+    assert.equal(unconfirmed.code, 'LOGIN_CANCELLED');
+    assert.match(unconfirmed.step ?? '', /-at-rooms-configuration-code-cancelled$/);
+    assert.deepEqual(cancels, ['cancel'], 'the operation was cancelled, never finished as complete');
+});
+
+test('the stop step is built only from its closed grammar; tampered locations and foreign steps are left alone', () => {
+    const location: HiltonStopLocation = {phase: 'pricing', hotel: 2, retries: 1, reads: 7, at: 'state'};
+    assert.equal(hiltonStopStep(location, 'timeout'), 'hilton-pricing-hotel-2-retry-1-reads-7-at-state-code-timeout');
+    assert.equal(hiltonStopStep({phase: 'booking', hotel: 1, retries: 0, reads: 2}, 'cancelled'), 'hilton-booking-hotel-1-reads-2');
+    for (const tampered of [{...location, phase: 'catalog'}, {...location, at: 'https://www.hilton.com/en/?id=8675309'}, {...location, reads: 876543219876}, {...location, hotel: 'Tampa'}, {...location, retries: 12}, {...location, at: 'state\nInjected: x'}] as unknown as HiltonStopLocation[])
+        assert.equal(hiltonStopStep(tampered, 'cancelled'), undefined, JSON.stringify(tampered));
+    const bare = new HotelError('LOGIN_CANCELLED', 'cancelled');
+    assert.equal((labelHiltonStop(bare, location) as HotelError).step, 'hilton-pricing-hotel-2-retry-1-reads-7-at-state-code-cancelled');
+    assert.equal((labelHiltonStop(new HotelError('HOTEL_SEARCH_TIMEOUT'), location) as HotelError).step, 'hilton-pricing-hotel-2-retry-1-reads-7-at-state-code-timeout');
+    for (const kept of [new HotelError('SITE_CHANGED', 'cancelled'), new HotelError('LOGIN_CANCELLED', 'hilton-account-initial-session-read'), new HotelError('LOGIN_CANCELLED', 'hilton-pricing-hotel-1-reads-3-at-fetch-rooms-code-cancelled'), new HotelError('HOTEL_CLEANUP_FAILED', 'hilton-cleanup')])
+        assert.equal(labelHiltonStop(kept, location), kept);
+    assert.equal(labelHiltonStop(bare, undefined), bare, 'no stop during rooms work');
+    assert.equal(labelHiltonStop(bare, {...location, at: 'https:' as never}), bare);
+});
+
+test('composed runtime: a cancellation during the rooms configuration keeps the stop class and rooms step, and the owned tabs close', async t => {
+    // The real N1 client, the composed 1.0 worker runtime with packaged injections, and synthetic Chrome pages.
+    const root = await connectionRoot('c'.repeat(64), randomHex(32));
+    const sessions = new Sessions(fs.mkdtempSync(path.join(isolatedHome, 'profiles-'))), hilton = sessions.ensure('hilton', 'transport'), bridge = hotelConnectionRoot(hilton);
+    fs.mkdirSync(path.join(bridge, 'extension'), {recursive: true, mode: 0o700});
+    for (const name of ['connection.json', connectorSidecarName]) { fs.copyFileSync(path.join(root.root, name), path.join(bridge, name)); fs.chmodSync(path.join(bridge, name), 0o600); }
+    hiltonState.writeHotelBrowserSettings(hilton, {version: 2, source: 'hilton', profile: 'transport'});
+    hiltonState.establishHotelBrowserBinding(hilton, {version: 1, source: 'hilton', profile: 'transport', extensionId: root.connection.extensionId, establishedAt: 1, ...await hotelAccountProof('a'.repeat(64), member)});
+    const log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]} = {requests: [], guest: [], catalogs: []};
+    const controller = new AbortController();
+    let rooms = 0;
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages: () => '<main></main>'});
+    Object.assign(chrome.local, root.storage);
+    chrome.onPage((id, url) => {
+        const dom = chrome.documents.get(id)?.dom;
+        if (!dom || new URL(url).hostname !== 'www.hilton.com') return;
+        configureHilton({win: dom.window, dom}, url, {roomsEnvDelayMs: Infinity}, log);
+        if (new URL(url).pathname === '/en/book/reservation/rooms/' && ++rooms === 1) setTimeout(() => controller.abort(), 300);
+    });
+    const runtime = new ConnectorRuntime(chrome.api, {build: 'c'.repeat(64), readFile: async name => name === transportConfigurationFile ? root.configuration : undefined, socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
+    assert.equal(await runtime.activate(), true);
+    t.after(async () => { (await runtime.compose().catch(() => undefined))?.transport.stop(); chrome.dispose(); root.cleanup(); });
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: {sessions, assertWorker: noGate}}));
+    assert.equal(rooms, 1);
+    assert.equal(error.code, 'LOGIN_CANCELLED');
+    assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-cancelled$/);
+    assert.equal(log.requests.length, 0, 'no pricing fetch');
+    for (const end = Date.now() + 5000; chrome.tabs.size && Date.now() < end;) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(chrome.tabs.size, 0, 'the operation cancellation closed the owned tabs');
+});
