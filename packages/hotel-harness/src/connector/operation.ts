@@ -50,6 +50,9 @@ export class LocalHotelOperation {
     private stoppedBy?: 'cancelled' | 'timeout';
     private retainedUnresolved = false;
     private abortListener: () => void;
+    /** This operation's local state transactions run one at a time (B5-1). Each is short
+     * and holds the file lock only inside it; another process still meets PROFILE_BUSY. */
+    private transactions: Promise<unknown> = Promise.resolve();
     private constructor(private readonly options: LocalOperationOptions) {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
@@ -120,7 +123,13 @@ export class LocalHotelOperation {
         if (Date.now() >= Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity)) throw new ConnectorError('timeout');
         if (this.terminal) throw new ConnectorError('effect-unknown');
     }
-    async revalidate(): Promise<void> {
+    private serial<T>(work: () => Promise<T>): Promise<T> {
+        const run = this.transactions.then(work, work);
+        this.transactions = run.catch(() => undefined);
+        return run;
+    }
+    revalidate(): Promise<void> { return this.serial(() => this.revalidateNow()); }
+    private async revalidateNow(): Promise<void> {
         this.check();
         await this.options.state.revalidate(this.current);
         const read = await readConnectorDiscovery(this.current.connectionRoot);
@@ -195,15 +204,19 @@ export class LocalHotelOperation {
     }
     async armSuppression(salt: string): Promise<void> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
-        await this.revalidate();
-        this.current = await this.options.state.arm(this.current, salt);
-        this.check();
+        await this.serial(async () => {
+            await this.revalidateNow();
+            this.current = await this.options.state.arm(this.current, salt);
+            this.check();
+        });
     }
     /** Binds/verifies with this operation's discovery installationId only. */
     async commitVerified(proof: Parameters<LocalHotelState['verified']>[1], confirmed: boolean): Promise<void> {
-        await this.revalidate();
-        this.current = await this.options.state.verified(this.current, proof, this.installationId, confirmed, () => this.check());
-        this.check();
+        await this.serial(async () => {
+            await this.revalidateNow();
+            this.current = await this.options.state.verified(this.current, proof, this.installationId, confirmed, () => this.check());
+            this.check();
+        });
     }
     /** Explicit listener replacement retains owner, deadline and human window.
      * It never replays a provider action or resets suppression. */
