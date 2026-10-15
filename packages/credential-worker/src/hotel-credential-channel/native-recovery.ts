@@ -24,7 +24,7 @@ export async function recoverSealedHotel(directory: string, source: 'hilton' | '
             const state = marriottState.read(directory, profile); transportProfile = state.route.transport.profile;
             if (!marriottState.accountSuppressed(directory, state) && !marriottState.suppressed(directory, state)) return 'failed';
         }
-        onStep?.('not-suppressed');
+        onStep?.('suppression-armed');
         const transport = path.join(path.dirname(path.dirname(directory)), 'hilton', transportProfile, '.hotel-browser-bridge');
         const {discovery, connection} = await readConnectorDiscovery(transport); onStep?.('discovery');
         return await submitHotelCredential({directory, store: fileIdentityStore(workerIdentityDirectory()), dispatch, credential,
