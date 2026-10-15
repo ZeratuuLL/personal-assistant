@@ -15,7 +15,8 @@ import {hiltonState} from '../../hotel-state/src/hilton.js';
 import {hotelConnectionRoot} from '../src/browser-connection.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {Sessions} from '../src/session.js';
-import {ConnectorError} from '../src/connector/client.js';
+import type {ConnectorSeams} from '../src/providers/connector-run.js';
+import {ConnectorError, HotelConnectorClient} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {hiltonAccountErrorDisplay} from '../src/providers/hilton/account-errors.js';
@@ -164,12 +165,23 @@ test('composed runtime: a cancellation during the rooms configuration keeps the 
         const dom = chrome.documents.get(id)?.dom;
         if (!dom || new URL(url).hostname !== 'www.hilton.com') return;
         configureHilton({win: dom.window, dom}, url, {roomsEnvDelayMs: Infinity}, log);
-        if (new URL(url).pathname === '/en/book/reservation/rooms/' && ++rooms === 1) setTimeout(() => controller.abort(), 300);
+        if (new URL(url).pathname === '/en/book/reservation/rooms/') rooms++;
     });
     const runtime = new ConnectorRuntime(chrome.api, {build: 'c'.repeat(64), readFile: async name => name === transportConfigurationFile ? root.configuration : undefined, socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
     assert.equal(await runtime.activate(), true);
     t.after(async () => { (await runtime.compose().catch(() => undefined))?.transport.stop(); chrome.dispose(); root.cleanup(); });
-    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: {sessions, assertWorker: noGate}}));
+    // The real N1 client, observed only: the stop arrives while the first rooms configuration read is in flight.
+    let navigated = false;
+    const connect: NonNullable<ConnectorSeams['connect']> = async options => {
+        const client = await HotelConnectorClient.connect(options), call = client.call.bind(client);
+        client.call = (async (reference, method, params, callOptions) => {
+            if (method === 'tab.navigate' && (params as {route?: string}).route === 'hilton.rooms') navigated = true;
+            if (navigated && method === 'sdk.read' && !controller.signal.aborted) setTimeout(() => controller.abort(), 20);
+            return call(reference, method, params, callOptions);
+        }) as typeof client.call;
+        return client;
+    };
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: {sessions, assertWorker: noGate, connect}}));
     assert.equal(rooms, 1);
     assert.equal(error.code, 'LOGIN_CANCELLED');
     assert.match(error.step ?? '', /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-cancelled$/);
@@ -182,13 +194,13 @@ test('composed runtime: a cancellation during the rooms configuration keeps the 
 async function engineStopped(stop: 'cancelled' | 'timeout', close: (stopped: boolean) => ConnectorError | undefined = stopped => stopped ? new ConnectorError(stop) : undefined) {
     const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: Infinity}), controller = new AbortController();
     Object.defineProperty(op, 'signal', {value: controller.signal});
-    const real = op.call.bind(op);
+    const real = op.call.bind(op) as (method: string, params: unknown, options: unknown) => Promise<unknown>;
     let stopped = false;
     (op as any).call = async (method: string, params: any, options: any) => {
-        if (method === 'tab.close') { const refused = close(stopped); if (refused) throw refused; return real(method as never, params, options); }
+        if (method === 'tab.close') { const refused = close(stopped); if (refused) throw refused; return real(method, params, options); }
         if (stopped) throw new ConnectorError(stop);
         if (method === 'sdk.read' && params.operation === 'hilton.configuration' && op.calls.some(call => call.method === 'tab.navigate')) { stopped = true; controller.abort(); throw new ConnectorError(stop); }
-        return real(method as never, params, options);
+        return real(method, params, options);
     };
     const {source: _source, profile, ...q} = hiltonQuery, diagnostic: HiltonSearchDiagnostic = {};
     try { return {raw: await searchHiltonPrices(op, {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: q, maxDistanceKm: 48.28032, name: null, brand: null}, {diagnostic}), diagnostic, op}; } finally { op.close(); }
