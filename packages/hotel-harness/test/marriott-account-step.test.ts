@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { errorCodes,methods } from '../../browser-extension/src/hotel/connector/contract.js';
+import { HotelError } from '../src/errors.js';
+import { marriottAccount } from '../src/providers/marriott/account.js';
+import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
+import { fastTiming,marriottEngineFixture,userDetails,member } from './fixtures/marriott-connector.js';
+
+const prefix = 'marriott-account-';
+const home = () => ({ html: '<main><h1>Marriott Bonvoy</h1></main>' });
+const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><input type="text" name="userID"><input type="password" name="password"><button type="submit">Sign In</button></form></main>';
+const pages = (href: string) => new URL(href).pathname.startsWith('/sign-in.mi') ? { html: signIn } : home();
+
+test('Marriott display accepts every phase and every closed suffix combination', () => {
+ for (const phase of marriottAccountPhases) {
+  assert.deepEqual(marriottErrorDisplay(prefix + phase), ['Stage: ' + phase]);
+  assert.deepEqual(marriottErrorDisplay(prefix + phase + '-at-tab-wait-code-timeout-http-none-identity-other-member-number'),
+   ['Stage: ' + phase, 'Method: tab.wait', 'Error: timeout', 'HTTP: none', 'Identity status: other', 'Member class: number']);
+ }
+ for (const method of Object.keys(methods)) assert.deepEqual(marriottErrorDisplay(prefix + 'identity-1-at-' + method.replace('.', '-')), ['Stage: identity-1', 'Method: ' + method]);
+ for (const code of errorCodes) assert.deepEqual(marriottErrorDisplay(prefix + 'consent-code-' + code), ['Stage: consent', 'Error: ' + code]);
+ for (const http of marriottHttpClasses) assert.deepEqual(marriottErrorDisplay(prefix + 'session-read-http-' + http), ['Stage: session-read', 'HTTP: ' + http]);
+ for (const status of marriottIdentityStatuses) for (const klass of marriottMemberClasses)
+  assert.deepEqual(marriottErrorDisplay(prefix + 'identity-2-identity-' + status + '-member-' + klass), ['Stage: identity-2', 'Identity status: ' + status, 'Member class: ' + klass]);
+ // Re-proof phases are distinct from first-proof phases.
+ assert.deepEqual(marriottErrorDisplay(prefix + 'reproof-identity-1'), ['Stage: reproof-identity-1']);
+ assert.equal(marriottHttpClass(204), '2xx'); assert.equal(marriottHttpClass(404), '4xx'); assert.equal(marriottHttpClass(503), '5xx');
+ assert.equal(marriottHttpClass(302), 'none'); assert.equal(marriottHttpClass(undefined), 'none');
+});
+test('Marriott display rejects arbitrary, out-of-order and value-bearing steps', () => {
+ const tampered = [undefined, '', 'marriott-account-', prefix + 'unknown', prefix + 'identity-1-secret', prefix + 'identity-1-member-123456789', prefix + 'identity-1-member-string-extra',
+  prefix + 'identity-1-code-timeout-at-tab-wait', prefix + 'identity-1-at-tab-wait\nInjected: x', prefix + 'identity-1\u0000', prefix + 'identity-1-at-secret-method',
+  prefix + 'identity-1-code-https://example.test/private', prefix + 'identity-1-http-200', prefix + 'identity-1-identity-success@example.test', 'x' + prefix + 'identity-1',
+  prefix + 'identity-1-code-timeout-Tampa', prefix + 'x'.repeat(1000), 'https://example.invalid/PrivateHotel?id=8675309'];
+ for (const step of tampered) assert.deepEqual(marriottErrorDisplay(step), [], String(step));
+});
+test('the trace labels only runs the driver reached and keeps foreign steps', () => {
+ const trace = new MarriottAccountTrace();
+ const early = new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
+ assert.equal(labelMarriottAccountError(early, trace), early);
+ trace.beginProof(); trace.enter('identity-1'); trace.call('fetch.read'); trace.fetched(503, 'secret-status', 'secret-class');
+ const foreign = new HotelError('SITE_CHANGED', 'credential-document');
+ assert.equal(labelMarriottAccountError(foreign, trace), foreign);
+ const labelled = labelMarriottAccountError(new HotelError('LOGIN_TIMEOUT'), trace) as HotelError;
+ assert.equal(labelled.code, 'LOGIN_TIMEOUT');
+ assert.equal(labelled.step, prefix + 'identity-1-at-fetch-read-code-timeout-http-5xx', 'unlisted fact values are dropped');
+ const foreignError = new Error('x'); assert.equal(labelMarriottAccountError(foreignError, trace), foreignError);
+});
+
+async function connect(t: import('node:test').TestContext, action: 'attach' | 'check' | 'manual', options: { bound?: boolean; timing?: typeof fastTiming; configure?: (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => void } = {}) {
+ const f = await marriottEngineFixture(t, pages, { bound: options.bound });
+ options.configure?.(f);
+ const progress: string[] = [];
+ const error = await marriottAccount.connect('personal', action, { sessions: f.sessions, onHumanLogin: () => progress.push('human'), onProgress: event => progress.push(event),
+  connector: { assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: options.timing ?? fastTiming } }).then(() => undefined, (caught: unknown) => caught);
+ return { f, error: error as HotelError, progress };
+}
+const signedOut = (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => { f.site.identity = () => ({ status: 200, body: { status: 'FAILURE' } }); f.site.session = () => ({ status: 500, body: {} }); };
+
+test('a home tab that never settles names the home-ready wait', async t => {
+ const { error } = await connect(t, 'manual', { timing: { ...fastTiming, settleMs: 0 } });
+ assert.equal(error.code, 'LOGIN_TIMEOUT');
+ assert.equal(error.step, prefix + 'home-ready-code-timeout');
+ assert.deepEqual(marriottErrorDisplay(error.step), ['Stage: home-ready', 'Error: timeout']);
+});
+test('a human wait that times out names the wait, the last http class and the identity classes', async t => {
+ const { error, progress } = await connect(t, 'manual', { configure: f => {
+  signedOut(f);
+  const dispatch = f.site.dispatch.bind(f.site);
+  f.site.dispatch = async (method, params) => { if (method === 'human.wait') throw Object.assign(new Error('timeout'), { code: 'timeout' }); return dispatch(method, params); };
+ } });
+ assert.equal(error.code, 'LOGIN_TIMEOUT');
+ assert.match(error.step!, /^marriott-account-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);
+ assert.ok(marriottErrorDisplay(error.step).includes('Stage: human-wait'));
+ assert.deepEqual(progress, ['human']);
+});
+test('a declined consent names the consent phase with the identity facts', async t => {
+ const { error, progress } = await connect(t, 'attach', { bound: false, configure: f => { f.site.consent = 'declined'; } });
+ assert.equal(error.code, 'LOGIN_CANCELLED');
+ assert.equal(error.step, prefix + 'consent-code-cancelled-http-2xx-identity-success-member-string');
+ assert.deepEqual(progress, ['account-confirmation']);
+});
+test('a refused identity read names the proof phase, the method and the 4xx class', async t => {
+ const { error } = await connect(t, 'check', { configure: f => { f.site.identity = () => ({ status: 403, body: {} }); } });
+ assert.equal(error.code, 'ACCESS_DENIED');
+ assert.equal(error.step, prefix + 'identity-1-at-fetch-read-http-4xx');
+});
+test('the second identity read and the re-proof are told apart', async t => {
+ let count = 0;
+ const { error } = await connect(t, 'check', { configure: f => { f.site.identity = () => ++count === 2 ? { status: 429, body: {} } : { status: 200, body: userDetails(member) }; } });
+ assert.equal(error.code, 'ACCESS_DENIED');
+ assert.equal(error.step, prefix + 'identity-2-at-fetch-read-http-4xx-identity-success-member-string');
+ count = 0;
+ const reproof = await connect(t, 'attach', { bound: false, configure: f => { f.site.identity = () => ++count === 3 ? { status: 403, body: {} } : { status: 200, body: userDetails(member) }; } });
+ assert.equal(reproof.error.step, prefix + 'reproof-identity-1-at-fetch-read-http-4xx');
+});
+test('failures before the driver runs carry no Marriott step', async t => {
+ const { error } = await connect(t, 'check', { bound: false });
+ assert.equal(error.code, 'HOTEL_ACCOUNT_CONNECT_REQUIRED');
+ assert.equal(error.step, undefined);
+});

@@ -35,8 +35,8 @@ type Operation = Pick<LocalHotelOperation, 'call' | 'check'>;
 /** Thin typed access to one local operation. Tabs stay inactive (the connector
  * lifecycle creates them in the background); nothing here is presentation. */
 export class MarriottBrowser {
-    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming) {}
-    call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> { return this.op.call(method, params); }
+    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly onCall?: (method: Method) => void) {}
+    call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> { this.onCall?.(method); return this.op.call(method, params); }
     async pause(ms: number): Promise<void> {
         this.op.check();
         await new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
