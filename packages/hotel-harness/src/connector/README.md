@@ -48,7 +48,9 @@ human-usable in the N3/N5 implementation; completion still requires fresh proof.
 When the connector refuses to present a sign-in tab that already left its sign-in
 page (before or during presentation, e.g. a signed-in browser's redirect), the
 policy proves afresh: an authenticated proof continues, anything else is
-`SESSION_UNKNOWN`, never `unauthorized-action` or `SIGNED_OUT`.
+`SESSION_UNKNOWN`, never `unauthorized-action` or `SIGNED_OUT`. A Marriott wait can also
+complete because the tab redirected while being presented, so a negative Marriott
+proof after a completed wait is `SESSION_UNKNOWN` too.
 Provider DOM observation and automatic submission mechanics remain the
 N3/N5/provider nodes' responsibility. Unbound Hilton/IHG profiles use human sign-in
 before consent because their preserved state formats have no bootstrap marker.

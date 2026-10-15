@@ -58,7 +58,7 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) {
             if (event === 'human.wait' && fault === 'human-timeout') throw new ConnectorError('timeout');
             if (event === 'human.wait' && fault === 'cancel') controller.abort();
         };
-        const codes = {mismatch: 'IDENTITY_MISMATCH', 'bad-proof': 'UNEXPECTED_RESPONSE', historical: 'UNEXPECTED_RESPONSE', 'wrong-operation': 'UNEXPECTED_RESPONSE', network: 'network-error', permission: 'permission-required', refusal: 'access-denied', cleanup: 'cleanup-unconfirmed', 'human-timeout': 'timeout', cancel: 'cancelled', 'lost-after-human': 'SIGNED_OUT', 'marker-replaced': 'PROFILE_MISMATCH'};
+        const codes = {mismatch: 'IDENTITY_MISMATCH', 'bad-proof': 'UNEXPECTED_RESPONSE', historical: 'UNEXPECTED_RESPONSE', 'wrong-operation': 'UNEXPECTED_RESPONSE', network: 'network-error', permission: 'permission-required', refusal: 'access-denied', cleanup: 'cleanup-unconfirmed', 'human-timeout': 'timeout', cancel: 'cancelled', 'lost-after-human': source === 'marriott' ? 'SESSION_UNKNOWN' : 'SIGNED_OUT', 'marker-replaced': 'PROFILE_MISMATCH'};
         try {
             await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;}), {code: codes[fault]});
             assert.equal(work, 0);

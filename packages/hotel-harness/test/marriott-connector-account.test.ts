@@ -408,3 +408,24 @@ test('the live path: a signed-in browser attaches through consent alone, with or
         assert.equal(state.binding!.identityDigest, (await hotelAccountProof(state.binding!.salt, member)).identityDigest);
     });
 });
+
+// ---- N3 review 2: a redirect during presentation that lets human.wait complete ----------------
+test('a sign-in tab redirected during presentation with a negative proof is SESSION_UNKNOWN, never SIGNED_OUT', async t => {
+    for (const [name, identity, session] of [
+        ['identity 401', {status: 401, body: {}}, {status: 500, body: {}}],
+        ['session false', {status: 200, body: {status: 'FAILURE'}}, {status: 200, body: {authenticated: false}}],
+    ] as const) for (const bound of [true, false]) await t.test(`${name} ${bound ? 'bound' : 'unbound'}`, async child => {
+        const f = await marriottEngineFixture(child, sitePages('form'), {bound}), c = savedCredentials(f);
+        await f.suppress();
+        const before = await f.state.snapshot();
+        f.site.identity = () => identity; f.site.session = () => session;
+        // The lifecycle's presentation race: the tab leaves the sign-in page while being activated, then settles.
+        f.site.onHuman = () => { void f.site.load(loginTab(f.site)!, accountLanding); };
+        const dispatch = f.site.dispatch.bind(f.site);
+        f.site.dispatch = async (method, params) => { const result = await dispatch(method, params); if (method === 'human.wait') await new Promise(resolve => setTimeout(resolve, 20)); return result; };
+        await assert.rejects(connectWith(f, bound ? 'check' : 'attach', c.credentials), (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
+        assert.equal(humanWaits(f.site.calls), 1); assert.equal(c.seen.invokes, 0);
+        const after = await f.state.snapshot();
+        assert.deepEqual(after.markers, before.markers); assert.deepEqual(after.binding, before.binding);
+    });
+});

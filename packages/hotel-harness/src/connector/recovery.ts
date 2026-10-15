@@ -88,8 +88,12 @@ export class HotelRecoveryPolicy {
             if (raced.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
             return raced;
         }
-        // Human completion and a settled departure are not account proof.
-        return this.authenticated(await this.prove(salt));
+        // Human completion and a settled departure are not account proof. For Marriott the wait can
+        // also complete because the tab redirected during presentation (a signed-in browser), so a
+        // negative proof after it is an explicit unknown, never SIGNED_OUT.
+        const after = await this.prove(salt);
+        if (this.operation.snapshot.source === 'marriott' && after.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
+        return this.authenticated(after);
     }
     private async automatic(salt: string): Promise<Authenticated> {
         if (this.operation.suppressed || this.submission) throw new HotelError('CREDENTIAL_RECOVERY_SUPPRESSED');

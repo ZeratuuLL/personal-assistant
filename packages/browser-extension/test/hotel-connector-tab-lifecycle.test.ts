@@ -671,3 +671,15 @@ test('N3 a Marriott sign-in tab already on the account landing is refused before
     await assert.rejects(f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within()), {code: 'unauthorized-action'});
     assert.notEqual(f.tabs.get(tabId)!.active, true);
 });
+test('N3 review 2: a Marriott sign-in tab that redirects while being presented completes the wait (the CLI must prove)', async () => {
+    const f = lifecycleFixture(), owner = await f.operation(1, 'marriott');
+    const created = await f.lifecycle.create(owner, marriottLogin(), within());
+    const tabId = [...f.tabs.keys()][0]!;
+    let raced = false;
+    f.setHook(async (point, value) => {
+        if (raced || point !== 'update.before' || (value as {active?: boolean})?.active !== true) return;
+        raced = true; f.tabs.get(tabId)!.url = 'https://www.marriott.com/loyalty/myAccount/default.mi';
+    });
+    assert.equal(await f.lifecycle.humanWait(owner, {tab: created.tab, purpose: 'sign-in'}, within(bounds.humanWaitMs)), 'completed');
+    assert.equal(raced, true);
+});
