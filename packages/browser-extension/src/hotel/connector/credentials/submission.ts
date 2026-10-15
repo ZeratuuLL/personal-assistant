@@ -97,9 +97,11 @@ export class HotelFixedSubmission implements FixedSubmission {
                     // each write and click. A delayed injection never renews it.
                     const expiry = context.provider === 'marriott' ? Math.min(context.deadline, Date.now() + 3500) : context.deadline;
                     dispatched = true;
+                    if (context.provider === 'ihg') at('submit');
                     const state = context.provider === 'marriott'
                         ? await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'fill-submit', {...secret}, expiry])
                         : await inject('MAIN', ihgCredentialPage, [pin.href, 'fill-submit', {...secret}, expiry]);
+                    if (context.provider === 'ihg') at('done');
                     return state === 'submitted' ? 'submitted' : state === 'submission-unknown' || state === 'unknown-page' ? 'unknown' : 'not-submitted';
                 } catch { this.lastStage = this.lastStage === 'budget' ? 'error' : this.lastStage; return dispatched ? 'unknown' : 'not-submitted'; }
                 finally {

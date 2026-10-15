@@ -53,7 +53,7 @@ function fixture(provider: keyof typeof urls, html = forms[provider]) {
     }}} as unknown as HotelBrowserApi;
     const fixed = new HotelFixedSubmission(api, {credentialDocument: async (_handle, _context, run) => run(pin)});
     const submit = () => fixed.submit({kind: 'document', id: randomHex()}, {username: 'synthetic-user', password: 'synthetic-pass'}, context);
-    return {w, form, pin, api, context, controller, calls, submit, clicks: () => clicks, close: () => w.close()};
+    return {w, form, pin, api, context, controller, calls, submit, fixed, clicks: () => clicks, close: () => w.close()};
 }
 
 test('G6 Hilton uses only the existing combined form, native setters and one validated MAIN submit', async () => {
@@ -65,6 +65,15 @@ test('G6 Hilton uses only the existing combined form, native setters and one val
     for (const html of [forms.hilton.replace('<input name="password" type="password">', ''), forms.hilton.replace('<form>', '<form action="https://foreign.example/">')]) {
         const f = fixture('hilton', html); try {assert.equal(await f.submit(), 'not-submitted'); assert.equal(f.clicks(), 0);} finally {f.close();}
     }
+});
+
+test('IHG records its real stage boundaries: submit once dispatched, done on completion', async () => {
+    const ok = fixture('ihg'); try {assert.equal(await ok.submit(), 'submitted'); assert.equal(ok.fixed.lastStage, 'done');} finally {ok.close();}
+    const lost = fixture('ihg'); try {
+        const run = lost.api.scripting.executeScript.bind(lost.api.scripting);
+        (lost.api.scripting as any).executeScript = async (options: any) => { if (options.args[1] === 'fill-submit') throw new Error('lost reply'); return run(options); };
+        assert.equal(await lost.submit(), 'unknown'); assert.equal(lost.fixed.lastStage, 'submit');
+    } finally {lost.close();}
 });
 
 test('G6 IHG fixed native form and fixed Gigya alternative each dispatch once; ambiguous surfaces never fall through', async () => {
