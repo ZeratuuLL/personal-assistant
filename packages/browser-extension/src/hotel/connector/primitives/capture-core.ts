@@ -222,7 +222,13 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
                 // on statuses whose provider reader consumes only status. No
                 // response identity or request metadata proof is manufactured.
                 statusOnly=rule.bodyStatus==='200'?status!==200:rule.bodyStatus==='2xx'?(status<200||status>=300):false;
-                if(statusOnly){out.value=undefined;out.before=undefined;out.configuration=undefined;fact('response.json','absent');}
+                // Fixed MIME class (never the header text), only for endpoints that register the fact.
+                const mimeFact=()=>{
+                    if(!rule.facts.includes('response.mime'))return;
+                    const type=(response!.headers.get('content-type')??'').split(';')[0]!.trim().toLowerCase();
+                    fact('response.mime',type===''?'empty':/^application\/(?:[a-z0-9.+-]+\+)?json$/.test(type)?'json':type==='text/html'||type==='application/xhtml+xml'?'html':type.startsWith('text/')?'text':type==='application/octet-stream'?'opaque':'other');
+                };
+                if(statusOnly){out.value=undefined;out.before=undefined;out.configuration=undefined;fact('response.json','absent');mimeFact();}
                 else {
                 const declared = rule.contentLength === 'streamed-only' ? null : response.headers.get('content-length');
                 if (declared && (!/^[0-9]+$/.test(declared) || Number(declared) > maxBytes)) { controller.abort(); return fail('oversized'); }
@@ -231,6 +237,7 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
                 if(hooks.statusOnlyCompleteness&&hooks.statusOnlyCompleteness(rule,completeness)){statusOnly=true;out.value=undefined;out.before=undefined;fact('response.json','absent');}
                 else {
                 const mime=response.headers.get('content-type');
+                mimeFact();
                 // Registered `json-or-absent` recipes accept absent MIME; body
                 // bytes still require fatal UTF-8 and strict JSON parsing.
                 responseBody=response.body;

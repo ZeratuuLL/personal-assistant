@@ -1,4 +1,4 @@
-import { type MarriottFormShape } from '../../recovery-protocol.js';
+import { type MarriottFormShape, type MarriottLoginControls } from '../../recovery-protocol.js';
 // `timeout`: the caller's page budget ran out before the fixed reads finished.
 // A signed-out result also names which fixed read produced it (diagnostic only;
 // every one of these remains signed-out exactly as before).
@@ -537,5 +537,48 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             credential.username = '';
             credential.password = '';
         }
+    }
+}
+// N1a: serialized alone into the owned Marriott sign-in document, MAIN world,
+// synchronously and read-only. It resolves the same controls as the fill (one
+// visible password form, one visible text username, one password) and compares
+// the site's rendered React props with the DOM, privately: only the closed classes
+// leave. No value is retained, written, dispatched or returned. Absent internals
+// are `unknown`, never "unhydrated"; the result never authenticates anything.
+export function marriottLoginControlsPage(href: string): MarriottLoginControls {
+    const unknown: MarriottLoginControls = { usernameHandler: 'unknown', usernameValue: 'unknown', passwordHandler: 'unknown', passwordValue: 'unknown' };
+    try {
+        const url = new URL(href);
+        if (window !== window.top || location.href !== href || url.origin !== 'https://www.marriott.com' || url.pathname !== '/sign-in.mi' || url.username || url.password || url.search || url.hash)
+            return unknown;
+        const visible = (element: Element) => element.isConnected && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
+        const forms = [...document.querySelectorAll<HTMLFormElement>('form')].filter(form => visible(form) && [...form.querySelectorAll('input[type="password"]')].some(visible));
+        if (forms.length !== 1)
+            return unknown;
+        const texts = [...forms[0]!.querySelectorAll<HTMLInputElement>('input[type="text"]')].filter(visible), passwords = [...forms[0]!.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible);
+        const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.get!;
+        const props = (input: HTMLInputElement): Record<string, unknown> | undefined => {
+            for (const key of Object.keys(input))
+                if (key.startsWith('__reactProps$') || key.startsWith('__reactEventHandlers$')) {
+                    const value = (input as unknown as Record<string, unknown>)[key];
+                    return value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+                }
+            return undefined;
+        };
+        const classify = (input: HTMLInputElement | undefined): [MarriottLoginControls['usernameHandler'], MarriottLoginControls['usernameValue']] => {
+            const own = input && props(input);
+            if (!input || !own)
+                return ['unknown', 'unknown'];
+            const handler = typeof own.onChange === 'function' || typeof own.onInput === 'function' ? 'present' : 'absent';
+            if (!Object.hasOwn(own, 'value'))
+                return [handler, 'uncontrolled'];
+            const rendered = own.value;
+            return [handler, (typeof rendered === 'string' || typeof rendered === 'number') && String(rendered) === native.call(input) ? 'equal' : 'different'];
+        };
+        const [usernameHandler, usernameValue] = classify(texts.length === 1 ? texts[0] : undefined), [passwordHandler, passwordValue] = classify(passwords.length === 1 ? passwords[0] : undefined);
+        return { usernameHandler, usernameValue, passwordHandler, passwordValue };
+    }
+    catch {
+        return unknown;
     }
 }

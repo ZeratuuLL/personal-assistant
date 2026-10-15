@@ -74,17 +74,33 @@ const echoControls = {
 // Echo reads are allowed even when the connector did not write the control.
 // A write invalidates independent echo authority for that exact document/control.
 const identityPaths = {
-    'marriott.consumer': {id: 'marriott.consumer', source: 'marriott.session', paths: ['data.consumerID', 'cacheData.data.consumerID'], validation: 'consumer-id-1-64', normalization: 'exact-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
+    'marriott.consumer': {id: 'marriott.consumer', source: 'marriott.session|marriott.session-plain', paths: ['data.consumerID', 'cacheData.data.consumerID'], validation: 'consumer-id-1-64', normalization: 'exact-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
     // Observed live: userDetails carries the member number shown on the sign-in page and keeps
     // answering while the session endpoint fails (HTTP 500) for an existing browser state.
     'marriott.member': {id: 'marriott.member', source: 'marriott.identity', paths: ['memberNumber'], validation: 'consumer-id-1-64', normalization: 'exact-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
 } as const;
-export const loginShapeFields=['reason','forms','username-text','username-email','username-other','passwords','submits','sign-in-submits','username-disabled','password-disabled','submit-disabled','action-same-origin','target-own'] as const;
-const probeFacts = ['marriott.destination-hint', 'marriott.rate-hint', 'navigation.response-status', 'marriott.results-state', ...loginShapeFields.map(field=>`marriott.login-shape.${field}` as const)] as const;
+// N1d: the N1a sign-in form keys (recovery-protocol.ts marriottLoginFormFacts) follow the
+// original 13 shape fields; the recorder keys are marriottLoginEventFacts. A document.probe
+// reads at most 16 facts, so callers split these across reads.
+export const loginShapeFields=['reason','forms','username-text','username-email','username-other','passwords','submits','sign-in-submits','username-disabled','password-disabled','submit-disabled','action-same-origin','target-own',
+    'notice-class','submit-label-source','form-method','effective-action','effective-target','username-state','username-prefill','hidden-identifier','password-role','password-fill','username-validity','password-validity','submit-enabled'] as const;
+export const loginEventFields=['recorder','focus','beforeinput','input','change','blur','click','submit','invalid','submit-default','page-error','control-continuity','notice-change'] as const;
+const probeFacts = ['marriott.destination-hint', 'marriott.rate-hint', 'navigation.response-status', 'marriott.results-state', ...loginShapeFields.map(field=>`marriott.login-shape.${field}` as const), ...loginEventFields.map(field=>`marriott.login-event.${field}` as const)] as const;
+// N1b (capture/marriott-login.ts marriottLoginObserverFacts): D3's account-auth observer facts.
+const loginClasses = ['userdetails', 'other-auth', 'unknown'] as const;
+export const loginObserverFacts = ['login.path-class', ...loginClasses.flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
+    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window'];
 const endpoint = (origin: string, path: string, method: 'GET' | 'POST', credentials: EndpointClass['credentials'], input: s.Schema<unknown>, output: EndpointClass['projection']): EndpointClass => sharedEndpoint(provider, '200', origin, path, method, credentials, input, output);
+const session: EndpointClass = {...endpoint(origins.marriott, '/mi/phoenix-gateway/session', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['data.consumerID', 'cacheData.data.consumerID']}), identities: ['marriott.consumer'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'session.authenticated', 'session.data-mem-state', 'session.cache-mem-state', 'session.consumer-paths-equal', 'session.data-consumer-class', 'session.cache-consumer-class', 'session.data-mem-state-exact', 'session.cache-mem-state-exact']};
 const endpoints = {
-    'marriott.session': {...endpoint(origins.marriott, '/mi/phoenix-gateway/session', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['data.consumerID', 'cacheData.data.consumerID']}), identities: ['marriott.consumer'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'document.same', 'session.authenticated', 'session.data-mem-state', 'session.cache-mem-state', 'session.consumer-paths-equal', 'session.data-consumer-class', 'session.cache-consumer-class', 'session.data-mem-state-exact', 'session.cache-mem-state-exact']},
-    'marriott.identity': {...endpoint(origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['memberNumber']}), identities: ['marriott.member'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'document.same', 'identity.status']},
+    'marriott.session': session,
+    // N1c/N1d: the fixed diagnostic GET variant (plan "GET headers"): the same session read
+    // without the Content-Type request header; every other request property is unchanged.
+    'marriott.session-plain': {...session, headers: {'accept': 'application/json'}},
+    'marriott.identity': {...endpoint(origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['memberNumber']}), identities: ['marriott.member'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'identity.status', 'identity.member-class', 'identity.member-decimal']},
+    // N1b/N1d (D3): one same-origin observer for the account-auth prefix. The path is a
+    // prefix class, not a proven login endpoint; the observer classifies paths itself.
+    'marriott.login-observer': {...endpoint(origins.marriott, '^/mi/phoenix-account-auth/', 'POST', 'include', s.object({}), emptyProjection), mode: 'observe', maxBodyBytes: 65536, defaultBodyBytes: 65536, timeoutMs: 15000, facts: loginObserverFacts},
 } as const satisfies Record<string, EndpointClass>;
 const credentialRecipe = {id: 'marriott.sign-in', routes: ['marriott.login'], sequence: ['inspect-same-form', 'fill-native-setter-input', 'wait-same-button-enabled', 'one-click'], alternatives: [], expiry: 'absolute-before-every-write-and-click', enableWaitMs: 1500} as const;
 const fidelityLimits = {marriottDestinationReacquisitionsBeforeWrite: 1} as const;

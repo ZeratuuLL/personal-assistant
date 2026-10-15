@@ -93,31 +93,32 @@ export async function observeBundledInjections({executor = bundleExecutor().text
         step = 'document.probe'; await execute('document.probe', {document, facts: ['document.ready']});
         step = 'url'; await execute('url.observe', {document, source: 'current-document'});
         step = 'capture'; await execute(captures[provider].method, {document, ...captures[provider].params});
-        step = 'network.observe'; await execute('network.observe', {document, endpoint: 'hilton.login-observer', durationMs: 2000});
+        // Each provider's own observe endpoint (IHG registers none and is refused before injection).
+        step = 'network.observe'; await execute('network.observe', {document, endpoint: provider === 'marriott' ? 'marriott.login-observer' : 'hilton.login-observer', durationMs: 2000});
         step = 'settle'; await primitive.settle(owner, Date.now() + 1000);
     }
     return {records, mapping: mapping!, packaged: vm.runInContext(`globalThis[${JSON.stringify(packagedInjections.global)}]`, realm)};
 }
 
-/** The bundled functions as constructor injections. Only Hilton has an observe
- * endpoint; the other providers' network slot is the bundle's own mapping. */
+/** The bundled functions as constructor injections. Hilton and Marriott (N1d)
+ * have observe endpoints; IHG's network slot is the bundle's mapping, Hilton's function. */
 export function injectionsFrom(records: BundledInjection[], bundle?: {network: Record<Provider, unknown>}): PrimitiveInjections {
     const pick = (kind: InjectedKind, provider: Provider) => {
         const funcs = [...new Set(records.filter(r => r.kind === kind && r.provider === provider).map(r => r.func))];
         if (funcs.length !== 1) throw new Error(`bundled ${kind}.${provider}: expected one observed function, saw ${funcs.length}`);
         return funcs[0]!;
     };
-    const network = pick('network', 'hilton');
+    const network = pick('network', 'hilton'), marriottNetwork = pick('network', 'marriott');
     const probe = (name: InlineProbe) => {
         const funcs = [...new Set(records.filter(r => r.kind === 'inline' && r.probe === name).map(r => r.func))];
         if (funcs.length !== 1) throw new Error(`bundled ${name} probe: expected one observed function, saw ${funcs.length}`);
         return funcs[0]!;
     };
-    if (bundle && (bundle.network.ihg !== network || bundle.network.marriott !== network)) throw new Error('bundled network mapping differs per provider');
+    if (bundle && (bundle.network.ihg !== network || bundle.network.marriott !== marriottNetwork)) throw new Error('bundled network mapping differs from the observed observers');
     return Object.freeze({
         document: Object.freeze({hilton: pick('document', 'hilton'), ihg: pick('document', 'ihg'), marriott: pick('document', 'marriott')}),
         capture: Object.freeze({hilton: pick('capture', 'hilton'), ihg: pick('capture', 'ihg'), marriott: pick('capture', 'marriott')}),
-        network: Object.freeze({hilton: network, ihg: network, marriott: network}),
+        network: Object.freeze({hilton: network, ihg: network, marriott: marriottNetwork}),
         probes: Object.freeze({pin: probe('pin'), href: probe('href'), same: probe('same')}),
     }) as unknown as PrimitiveInjections;
 }

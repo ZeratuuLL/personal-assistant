@@ -98,7 +98,7 @@ export const inputSchemas = {
     'document.wait': s.object({...scopedRead, state: s.enumeration(['present', 'absent', 'visible', 'enabled']), pollMs: s.optional(s.integer(bounds.pollMinMs, 1000))}),
     'sdk.read': s.object({...observationRequest, operation: sdk}),
     'fetch.read': s.object({...observationRequest, endpoint, input: s.schema<unknown>(() => true), query: s.optional(s.text(49152, 1)), privateInputs: s.optional(s.array(privateInput, 8)), continuation: s.optional(s.literal('ihg.destinations-catalog')), configurationSource: s.optional(privateResult), maxBodyBytes: s.optional(s.integer(1, bounds.ihgOffersMaxBytes)), publicPaths: s.optional(s.array(pathSchema, 256))}),
-    'network.observe': s.object({document, endpoint: s.literal('hilton.login-observer'), durationMs: s.optional(s.integer(1, 30000))}),
+    'network.observe': s.object({document, endpoint: s.enumeration(['hilton.login-observer', 'marriott.login-observer']), durationMs: s.optional(s.integer(1, 30000))}),
     'network.read': s.object({observer: handle('observer')}),
     'network.stop': s.object({observer: handle('observer')}),
     'private.prove': s.object({result: privateResult}), // The same captured observation; no new SDK/fetch and no caller paths/salt.

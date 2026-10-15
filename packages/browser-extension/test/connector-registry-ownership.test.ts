@@ -18,7 +18,7 @@ import {urlComparisonRecipes, urlNavigationRecipes, urlObserveSources, urlPresen
 const extension = path.resolve('packages/browser-extension');
 const connector = path.join(extension, 'src/hotel/connector');
 const table = JSON.parse(fs.readFileSync(path.join(connector, 'registry/ownership.json'), 'utf8')) as {
-    providers: Record<Provider, {module: string; documentModule: string; captureModule: string; pageOrigin: string; fetchOrigins: string[]; tests: string; fixtures: string}>;
+    providers: Record<Provider, {module: string; documentModule: string; captureModule: string; networkModule?: string; pageOrigin: string; fetchOrigins: string[]; tests: string; fixtures: string}>;
     core: {files: Record<string, string[]>}; pendingSplit: {files: Record<string, string[]>};
 };
 const modules: ProviderModules = {hilton, ihg, marriott};
@@ -56,6 +56,8 @@ test('ownership table matches the provider enumeration, modules, origins and tes
         assert.ok(fs.existsSync(path.join(extension, row.documentModule)), row.documentModule);
         assert.equal(row.captureModule, `src/hotel/connector/primitives/capture/${provider}.ts`);
         assert.ok(fs.existsSync(path.join(extension, row.captureModule)), row.captureModule);
+        // N1d: a provider's own network observer is a second capture-lane file.
+        if (row.networkModule !== undefined) { assert.equal(row.networkModule, `src/hotel/connector/primitives/capture/${provider}-login.ts`); assert.ok(fs.existsSync(path.join(extension, row.networkModule)), row.networkModule); }
     }
     const tests = fs.readdirSync(path.join(extension, 'test')).filter(f => f.endsWith('.test.ts'));
     assert.deepEqual(tests.filter(f => providers.some(p => f.startsWith(`hotel-connector-${p}-`))), [], 'provider connector tests live under connector-<provider>-*');
@@ -180,7 +182,7 @@ test('core files gain no provider-specific literals', () => {
     // recorded as the provider row's <kind>Module; generated/ is build output.
     for (const kind of fs.readdirSync(path.join(connector, 'primitives'), {withFileTypes: true}).filter(d => d.isDirectory() && d.name !== 'generated').map(d => d.name))
         for (const file of fs.readdirSync(path.join(connector, 'primitives', kind)))
-            assert.ok(providers.some(p => (table.providers[p] as unknown as Record<string, string>)[`${kind}Module`] === `src/hotel/connector/primitives/${kind}/${file}`), `unlisted provider primitive ${kind}/${file}`);
+            assert.ok(providers.some(p => [(table.providers[p] as unknown as Record<string, string>)[`${kind}Module`], ...(kind === 'capture' ? [table.providers[p].networkModule] : [])].includes(`src/hotel/connector/primitives/${kind}/${file}`)), `unlisted provider primitive ${kind}/${file}`);
 });
 
 /** Map §4.3 provider selectors/paths that must live only in provider primitive modules. */
@@ -204,8 +206,8 @@ test('provider document modules name no other provider and carry only type impor
 });
 
 test('provider capture modules name no other provider and carry only type imports; capture core files carry no provider route, selector or page global', () => {
-    for (const provider of providers) {
-        const file = path.join(extension, table.providers[provider].captureModule), text = fs.readFileSync(file, 'utf8');
+    for (const provider of providers) for (const module of [table.providers[provider].captureModule, ...(table.providers[provider].networkModule ? [table.providers[provider].networkModule!] : [])]) {
+        const file = path.join(extension, module), text = fs.readFileSync(file, 'utf8');
         assert.deepEqual(providerLiterals(file, text).filter(l => providers.some(p => p !== provider && mentions(l, p))), [], provider);
         assert.deepEqual(imports(file), [], `${provider}: runtime imports would become free identifiers`);
     }

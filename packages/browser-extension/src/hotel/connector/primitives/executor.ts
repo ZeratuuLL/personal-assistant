@@ -1,5 +1,5 @@
 import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
-    type Command, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
+    type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
 import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
@@ -11,7 +11,7 @@ import {PrimitiveError, publicValue, opaqueHandle, ownerKey, atPath, bounded, ch
 import {projectCapture, type CapturedRead, type Observation, type ProjectionPolicy} from './projection.js';
 import type {hotelDocumentPrimitive, DocumentRequest} from './document-page.js';
 import type {captureHotelRead, CaptureRequest, PricingCacheSelection} from './capture-page.js';
-import type {hotelNetworkObservation} from './network-page.js';
+import type {NetworkRequest} from './network-page.js';
 import type {documentPinProbe, currentHrefProbe, sameDocumentProbe} from './probe-page.js';
 import {packagedInjections} from './packaged-injections.js';
 import {LifecycleDeadline, TabLifecycleError, absentTab} from '../../tab-lifecycle-deadline.js';
@@ -27,6 +27,10 @@ interface PrivateCapture {document: string; source: EndpointId | SdkOperation; r
 interface PrivateUrl {document: string; value: ObservedUrl; source: string; sourceHref: string; node?: Handle; stay?: UrlStay; redirectInput?: Record<string, unknown>; consumed?: boolean}
 interface PricingCacheSlot {href:string;scope:string;expiresAt:number;uses:number;selection?:PricingCacheSelection;pending:boolean}
 interface OperationState {pricingCaches:Map<string,PricingCacheSlot>; owner: OperationOwner; urls: Map<string, PrivateUrl>; captures: Map<string, PrivateCapture>; actions: Map<string, {fingerprint: string; result?: unknown}>; privateBytes: number; handles: Set<string>; unknown: boolean; capturesSerial: Promise<unknown>}
+/** Marriott N1d: the reply every provider observer (Hilton and Marriott lanes) shares. Fact
+ * IDs and values are open strings at the page boundary; network.read's reply check
+ * (replyMatchesCommand) admits only registered observer facts and fact values. */
+export type NetworkObserverReply = {ok: true; result: {facts: {id: string; value: string | number}[]; result: Results<'network.read'>['result']; complete: boolean; limit: Results<'network.read'>['limit']}} | {ok: false; code: ErrorCode};
 interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt: number; key: string; bytes: number}
 /** Serialized page functions, per primitive and provider, plus the fixed
  * ISOLATED probes (probe-page.ts). The default is the frozen set the packaged
@@ -36,7 +40,7 @@ interface Observer {owner: OperationOwner; document: DocumentBinding; expiresAt:
 export interface PrimitiveInjections {
     readonly document: Readonly<Record<Provider, typeof hotelDocumentPrimitive>>;
     readonly capture: Readonly<Record<Provider, typeof captureHotelRead>>;
-    readonly network: Readonly<Record<Provider, typeof hotelNetworkObservation>>;
+    readonly network: Readonly<Record<Provider, (request: NetworkRequest) => NetworkObserverReply>>;
     readonly probes: {readonly pin: typeof documentPinProbe; readonly href: typeof currentHrefProbe; readonly same: typeof sameDocumentProbe};
 }
 
