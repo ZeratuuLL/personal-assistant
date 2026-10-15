@@ -96,6 +96,36 @@ test('N4 delayed success: readiness, observer, one dispatch, settlement on depar
     assert.doesNotMatch(r.summaries[0]!, /userID|SECRET|synthetic/);
 });
 
+test('N4 review: a preparation answer followed by a pending login keeps the settlement open until the login answers', async t => {
+    const prepare = '/mi/phoenix-account-auth/v1/key', timeline = {loginAnswered: 0, firstProof: 0};
+    let release: () => void = () => undefined;
+    // The site's own fetch, in place before the observer wraps it: a key request answers at once,
+    // the login stays pending until released.
+    const gated: Router = href => new URL(href).pathname.startsWith('/sign-in.mi') ? {html: signIn, setup: page => {
+        const site = page.win.fetch;
+        Object.defineProperty(page.win, 'fetch', {configurable: true, writable: true, value: async (raw: string, init?: RequestInit) => {
+            const path = new URL(raw, page.href).pathname;
+            if (path === prepare) return new Response('{}', {status: 200, headers: {'content-type': 'application/json'}});
+            if (path === loginPath) { await new Promise<void>(resolve => { release = resolve; }); timeline.loginAnswered = Date.now(); return new Response('{}', {status: 200, headers: {'content-type': 'application/json'}}); }
+            return site(raw, init);
+        }});
+    }} : {html: '<main><h1>Marriott Bonvoy</h1></main>'};
+    const f = await marriottEngineFixture(t, gated);
+    const r = await run(f, (page, site) => {
+        setTimeout(() => { void page.win.fetch(prepare); }, 10);
+        login(page, 100);
+        setTimeout(() => release(), 1200);
+        setTimeout(() => { signedIn(site); void site.site.load(page.tab, accountLanding); }, 1300);
+    });
+    const dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => { if (method === 'fetch.read' && r.seen.invokes && !timeline.firstProof) timeline.firstProof = Date.now(); return dispatch(method, params); };
+    await r.result;
+    assert.ok(timeline.loginAnswered > 0, 'the login answered');
+    assert.ok(timeline.firstProof >= timeline.loginAnswered, 'no userDetails/session read while the login was pending');
+    assert.equal(r.driver.submission!.settlement!.observer['other-auth-count'], 'many');
+    assert.notEqual(r.driver.submission!.settlement!.observer['other-auth-outcome'], 'pending');
+});
+
 test('N4 rejection and challenge: the notice settles the observation; no replay, suppression stays', async t => {
     for (const [name, text, notice] of [['rejection', 'The email or password you entered is incorrect.', 'credential-rejected'], ['challenge', 'Verify you are human', 'challenge']] as const) await t.test(name, async child => {
         const f = await marriottEngineFixture(child, pages);

@@ -241,7 +241,7 @@ export class MarriottAccountDriver implements AccountDriver {
             return settled('not-submitted', 'marriott.login', {}, {});
         }
         const end = Math.min(op.deadline, started + this.timing.settleMs), grace = Math.min(3000, this.timing.settleMs / 4);
-        let outcome: NonNullable<MarriottSubmissionTrace['settlement']>['outcome'] = 'quiet', route = 'marriott.login', observer: Record<string, string> = {}, answered: number | undefined;
+        let outcome: NonNullable<MarriottSubmissionTrace['settlement']>['outcome'] = 'quiet', route = 'marriott.login', observer: Record<string, string> = {}, answered: number | undefined, last = '';
         while (Date.now() < end) {
             const state = await this.tabState(browser, credential.tab);
             if (!state || state.route !== 'marriott.login' || state.document?.id !== credential.document.id) { outcome = 'departed'; route = state?.route ?? 'none'; break; }
@@ -249,7 +249,13 @@ export class MarriottAccountDriver implements AccountDriver {
             if (!notice) { outcome = 'departed'; route = 'none'; break; }
             if (notice['notice-class'] !== 'none') { outcome = 'notice'; break; }
             observer = await this.readObserver(browser) ?? observer;
-            if (answered === undefined && ['other-auth', 'unknown'].some(c => (observer[c + '-count'] ?? 'none') !== 'none' && observer[c + '-outcome'] !== 'pending')) answered = Date.now();
+            // An answer settles only after a quiet grace: any pending account-auth request holds the
+            // observation open (up to the bound), and any new traffic restarts the grace. In D3 prefix
+            // mode an earlier answer may be a preparation request before the login itself.
+            const classes = ['other-auth', 'unknown'], signature = observerKeys.map(key => observer[key] ?? '').join('|');
+            if (classes.some(c => observer[c + '-outcome'] === 'pending') || !classes.some(c => (observer[c + '-count'] ?? 'none') !== 'none')) answered = undefined;
+            else if (answered === undefined || signature !== last) answered = Date.now();
+            last = signature;
             if (answered !== undefined && Date.now() - answered >= grace) { outcome = 'response'; break; }
             await browser.pause(Math.min(this.timing.pollMs, Math.max(1, end - Date.now())));
         }
