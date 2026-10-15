@@ -155,8 +155,16 @@ export class LocalHotelOperation {
     outsideLocks<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>): Promise<T> { return this.guarded(work); }
     private async guarded<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>, method?: Method): Promise<T> {
         await this.revalidate('call-before', method);
-        try {return await this.bounded(() => work(this.signal, this.deadline));}
-        finally {await this.revalidate('call-after', method);}
+        let value: T;
+        try {value = await this.bounded(() => work(this.signal, this.deadline));}
+        catch (error) {
+            // B2-C: once the work has failed, the closing revalidation's stop refusal (cancelled/timeout)
+            // never replaces that failure; drift and lock failures still do.
+            await this.revalidate('call-after', method).catch(after => {if (!(after instanceof ConnectorError && ['cancelled', 'timeout'].includes(after.code))) throw after;});
+            throw error;
+        }
+        await this.revalidate('call-after', method);
+        return value;
     }
     /** One connector call; a failure without an earlier boundary is labelled with this call. */
     private remote<M extends Method, T>(method: M, work: () => Promise<T>, end?: number): Promise<T> {

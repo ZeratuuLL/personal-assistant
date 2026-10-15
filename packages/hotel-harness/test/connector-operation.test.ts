@@ -6,6 +6,7 @@ import {LocalHotelOperation} from '../src/connector/operation.js';
 import {LocalHotelState} from '../src/connector/state.js';
 import {Sessions} from '../src/session.js';
 import {ConnectorError} from '../src/connector/client.js';
+import {HotelError} from '../src/errors.js';
 import {connectorSidecarName} from '../src/connector/client-discovery.js';
 import {localFixture, TrackedSessions} from './fixtures/connector-operation.js';
 import {fixture as transportFixture} from '../../browser-extension/test/fixtures/hotel-connector-transport.js';
@@ -227,4 +228,28 @@ test('G1/G4 N4 uses the real N1 typed client for two logic versions and explicit
         assert.equal(fs.readFileSync(path.join(root, 'connection.json'), 'utf8'), original);
         assert.deepEqual(fs.readdirSync(path.join(root, 'extension')), []);
     } finally {await f.close();}
+});
+test('B2-C a stop during the closing revalidation never replaces the work failure, and never publishes a late success', async t => {
+    for (const outcome of ['failed', 'succeeded'] as const) {
+        const f = await localFixture(t, 'hilton'), controller = new AbortController(), op = await f.open({signal: controller.signal});
+        const sessions = f.sessions as TrackedSessions, locked = sessions.locked.bind(sessions);
+        let armed = false;
+        // The first transaction after the work settles is the closing revalidation; the stop arrives inside it.
+        sessions.locked = (async (...args: Parameters<typeof locked>) => {if (armed) {armed = false; controller.abort();} return locked(...args);}) as typeof sessions.locked;
+        const work = new HotelError('SITE_CHANGED', 'hilton-booking-hotel-1-reads-2');
+        try {
+            const result = op.outsideLocks(async () => {armed = true; if (outcome === 'failed') throw work; return 'late';});
+            if (outcome === 'failed') await assert.rejects(result, error => error === work);
+            else await assert.rejects(result, {code: 'cancelled'});
+            assert.equal(controller.signal.aborted, true);
+            await assert.rejects(op.outsideLocks(async () => assert.fail('no continuation after the stop')), {code: 'cancelled'});
+        } finally {await op.close(true);}
+    }
+});
+test('B2-C a drift or lock failure in the closing revalidation still wins over the work failure', async t => {
+    const f = await localFixture(t, 'hilton'), op = await f.open();
+    const mutate = () => {const file = path.join(f.bridge, 'connection.json'), value = JSON.parse(fs.readFileSync(file, 'utf8')); value.token = '9'.repeat(64); fs.writeFileSync(file, JSON.stringify(value));};
+    try {
+        await assert.rejects(op.outsideLocks(async () => {mutate(); throw new HotelError('SITE_CHANGED', 'hilton-booking-hotel-1-reads-2');}), {code: 'PROFILE_MISMATCH'});
+    } finally {await op.close(true);}
 });
