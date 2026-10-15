@@ -47,9 +47,17 @@ N3/N5/provider nodes' responsibility. Unbound Hilton/IHG profiles use human sign
 before consent because their preserved state formats have no bootstrap marker.
 
 `RetainedReference` carries N2's opaque IHG anchor reference, installation and
-epoch. Adoption consults the connector ledger. Failed or locally stale adoption
-blocks replacement creation in this context; metadata never authorizes adoption.
-The connector remains authoritative across process restarts.
+epoch. Adoption consults the connector ledger; the transport epoch is not the ledger
+epoch and decides nothing locally. A locally invalid reference or an uncertain
+adoption result blocks creation in this context. A definitive ledger answer, a
+refusal (`retained-resource-unresolved`) or no such anchor (`ownership-mismatch`),
+permits one ordinary `tab.create`, which the ledger decides: after an epoch change it
+retires an anchor it could not prove by document and creates a fresh one, and in the
+current epoch an unresolved anchor still refuses. The IHG driver therefore succeeds in
+the same command after either recovery or fallback, never creates a tab because an
+adopted tab failed to navigate, clears the stale reference after acquisition and
+writes the new one on authenticated settlement. The connector remains authoritative
+across process restarts.
 
 Integration points:
 
