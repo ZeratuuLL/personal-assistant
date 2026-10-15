@@ -66,6 +66,18 @@ test('Hilton account steps reach stderr, comparison output and the diagnostic on
   const pricing='hilton-pricing-hotel-1-reads-3-at-fetch-rooms-code-network-error';
   assert.doesNotMatch(run('SITE_CHANGED',pricing),/Stage:|hilton-pricing/);
   assert.equal(JSON.parse(diagnostic).step,pricing);
+  // B2-C: a stopped search keeps its stop class and rooms step; it is never printed as an account stage.
+  for(const [code,stop] of [['LOGIN_CANCELLED','cancelled'],['HOTEL_SEARCH_TIMEOUT','timeout']] as const){
+   const step=`hilton-pricing-hotel-1-reads-3-at-rooms-configuration-code-${stop}`,line=run(code,step);
+   assert.ok(line.startsWith(`Hilton ${code}: `),line);
+   assert.doesNotMatch(line,/Stage:|Method:|hilton-account|hilton-pricing/);
+   assert.equal(JSON.parse(diagnostic).code,code); assert.equal(JSON.parse(diagnostic).step,step);
+  }
+  for(const step of ['hilton-pricing-hotel-1-reads-3-at-rooms-configuration-code-cancelled\nInjected: canary@example.invalid','hilton-pricing-hotel-1-reads-3-at-https://www.hilton.com/x?id=8675309','hilton-pricing-hotel-1-reads-3-at-rooms-configuration-code-cancelled-Tampa']){
+   const line=run('LOGIN_CANCELLED',step);
+   assert.doesNotMatch(line,/Stage:|Step:|hilton-pricing/,step);
+   for(const canary of canaries)assert.ok(!line.includes(canary),canary+' '+step);
+  }
   // Auth: a clean trace labels the failure; a forged trace or stage collapses to no step.
   assert.match(run('SESSION_UNKNOWN','',{trace:'expired',stage:'sdk-pending'}),/ Stage: initial-expired\. Account stage: sdk-pending\.$/);
   assert.equal(JSON.parse(diagnostic).step,'hilton-account-initial-expired-stage-sdk-pending');
@@ -88,6 +100,13 @@ test('Hilton account steps reach stderr, comparison output and the diagnostic on
   assert.ok(text.includes('Stage: initial-expired\nAccount stage: sdk-missing\nDocument: complete\nPolls: 3'),text);
   assert.ok(text.includes('Stage: reproof-identity-1\nMethod: fetch.read\nError: network-error\nHTTP: none'),text);
   assert.deepEqual(JSON.parse(compare(true,pricing,'marriott-public-site-changed:stage=price-read')).outcomes.map((outcome:any)=>outcome.error.step),[pricing,'marriott-public-site-changed:stage=price-read']);
+  // B2-C: the comparison keeps the stop step in JSON and prints it only through the pricing grammar.
+  const stopped='hilton-pricing-hotel-1-reads-3-at-rooms-configuration-code-cancelled';
+  assert.deepEqual(JSON.parse(compare(true,stopped,marriottValid)).outcomes.map((outcome:any)=>outcome.error.step),[stopped,marriottValid]);
+  const stoppedText=compare(false,stopped,marriottValid);
+  assert.ok(stoppedText.includes('Stage: pricing\nStep: '+stopped),stoppedText);
+  const malformed=compare(false,stopped+'-https://www.hilton.com/x?id=8675309',marriottValid);
+  assert.ok(!malformed.includes('Step: ')&&!malformed.includes('8675309'),malformed);
   for(const step of tampered){
    const marriottStep='marriott-account'+step.slice('hilton-account'.length);
    const json=compare(true,step,marriottStep);
