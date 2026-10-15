@@ -7,18 +7,33 @@ import {HotelError} from '../../errors.js';
 import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 
 type Observation = Results<'fetch.read'>;
-type Read = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed' | 'server-error'};
+/** One userDetails read: `positive` is the established authentication predicate
+ * (status success, a string member and a valid exact-string digest); `nonconfirming`
+ * is D1's 401, complete 200/JSON with status other/absent, or 5xx. */
+type Identity = {kind: 'positive'; observation: Observation; digest: string} | {kind: 'nonconfirming'; status: number} | {kind: 'unavailable' | 'context-changed'};
+type Session = {kind: 'ok'; observation: Observation} | {kind: 'signed-out' | 'unavailable' | 'context-changed' | 'server-error'};
+/** One D1 sample of the owned sign-in tab: its document when settled on `marriott.login`
+ * with forms=one, passwords=one and notice-class=none; otherwise null. */
+type LoginSample = DocumentHandle | null | 'context-changed';
+export type MarriottSignedOutReason = 'page-login' | 'identity-401' | 'session';
 const fact = (observation: Observation, id: string) => observation.facts.find(value => value.id === id)?.value;
+const contextCodes = ['document-changed', 'unauthorized-origin', 'stale-handle'];
 
 /** Port of 0.3 `marriottAccountPage`/`performMarriottAccountProof` over fixed
  * `fetch.read` observations: userDetails, a fixed 3 s gap, then userDetails again.
- * The identity is the connector's salted `marriott.member` digest; equality across
- * reads is decided here. */
+ * Authenticated only from two positive reads with equal digests and a continuous
+ * document; that never reads the session endpoint. Signed-out needs positive evidence:
+ * D1 `page-login` (both nonconfirming reads paired with a stable sign-in form on the
+ * owned login tab) or an independently validated 401/session-false answer. A session
+ * 5xx is never evidence either way. */
 export class MarriottAccountDriver implements AccountDriver {
     private account?: TabHandle;
     private human?: TabHandle;
+    /** Why the last proof returned signed-out (diagnostics/tests only). */
+    reason?: MarriottSignedOutReason;
     constructor(private readonly timing: MarriottTiming = marriottTiming) {}
     async prove(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
+        this.reason = undefined;
         const browser = new MarriottBrowser(op, this.timing), until = Date.now() + this.timing.settleMs;
         let document: DocumentHandle;
         if (this.account) {
@@ -29,15 +44,31 @@ export class MarriottAccountDriver implements AccountDriver {
             this.account = opened.tab; document = opened.document;
         }
         if ((await browser.call('tab.state', {tab: this.account})).route !== 'marriott.home') return {status: 'context-changed'};
-        const first = await this.proof(browser, document, salt);
-        if (first.kind !== 'ok') return {status: first.kind === 'server-error' ? 'unavailable' : first.kind};
+        const first = await this.identity(browser, document, salt);
+        if (first.kind === 'unavailable' || first.kind === 'context-changed') return {status: first.kind};
+        // The sign-in tab is opened (or reused) only when userDetails does not confirm.
+        const page1 = first.kind === 'nonconfirming' ? await this.loginSample(browser, until) : null;
+        if (page1 === 'context-changed') return {status: 'context-changed'};
         await browser.pause(this.timing.accountGapMs);
-        const second = await this.proof(browser, document, salt);
-        if (second.kind !== 'ok') return {status: second.kind === 'server-error' ? 'unavailable' : second.kind};
-        if (this.digest(second.observation) !== this.digest(first.observation)) return {status: 'context-changed'};
-        try { await browser.call('document.probe', {document, facts: ['document.same']}); }
-        catch (error) { if (error instanceof ConnectorError && ['document-changed', 'unauthorized-origin', 'stale-handle'].includes(error.code)) return {status: 'context-changed'}; throw error; }
-        return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: this.digest(second.observation)!}, capturedAt: second.observation.capturedAt, candidate: second.observation.result};
+        const second = await this.identity(browser, document, salt);
+        if (second.kind === 'unavailable' || second.kind === 'context-changed') return {status: second.kind};
+        if (first.kind === 'positive') {
+            if (second.kind !== 'positive') return {status: 'unavailable'};
+            if (second.digest !== first.digest) return {status: 'context-changed'};
+            if (!await this.same(browser, document)) return {status: 'context-changed'};
+            return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: second.digest}, capturedAt: second.observation.capturedAt, candidate: second.observation.result};
+        }
+        // Mixed identity samples defeat every signed-out predicate.
+        if (second.kind !== 'nonconfirming') return {status: 'unavailable'};
+        const page2 = page1 ? await this.loginSample(browser, until, page1) : null;
+        if (page2 === 'context-changed') return {status: 'context-changed'};
+        if (!await this.same(browser, document)) return {status: 'context-changed'};
+        if (page1 && page2) return this.signedOut('page-login');
+        // Without page evidence, only independently validated answers sign out.
+        if (first.kind === 'nonconfirming' && first.status === 401 && second.status === 401) return this.signedOut('identity-401');
+        const session = await this.session(browser, document, salt);
+        if (session.kind === 'signed-out' || session.kind === 'ok' && fact(session.observation, 'session.authenticated') === 'false') return this.signedOut('session');
+        return {status: session.kind === 'context-changed' ? 'context-changed' : 'unavailable'};
     }
     async humanTab(op: LocalHotelOperation): Promise<Params<'human.wait'>['tab']> {
         if (this.human) return this.human;
@@ -51,36 +82,79 @@ export class MarriottAccountDriver implements AccountDriver {
         for (const tab of [this.account, this.human]) if (tab) await op.call('tab.close', {tab});
         this.account = undefined; this.human = undefined;
     }
-    private digest(observation: Observation): string | null {
+    private signedOut(reason: MarriottSignedOutReason): AccountObservation {
+        this.reason = reason;
+        return {status: 'signed-out'};
+    }
+    private async same(browser: MarriottBrowser, document: DocumentHandle): Promise<boolean> {
+        try { await browser.call('document.probe', {document, facts: ['document.same']}); return true; }
+        catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return false; throw error; }
+    }
+    /** D1: the owned sign-in tab settled on `marriott.login` with one form, one password and
+     * no notice. The second sample must show the same document as the first. */
+    private async loginSample(browser: MarriottBrowser, until: number, previous?: DocumentHandle): Promise<LoginSample> {
+        let state;
+        try {
+            if (!this.human) {
+                const created = await browser.call('tab.create', {route: 'marriott.login', href: 'https://www.marriott.com/sign-in.mi', intentId: randomHex()});
+                this.human = created.tab;
+            }
+            state = previous ? await browser.call('tab.state', {tab: this.human}) : await browser.ready(this.human, until);
+        } catch (error) {
+            if (!(error instanceof ConnectorError)) throw error;
+            if (error.code === 'timeout') return null;
+            // Losing the owned sign-in tab (or its context) is a changed context, never an escape.
+            if (contextCodes.includes(error.code)) { if (error.code === 'stale-handle') this.human = undefined; return 'context-changed'; }
+            throw error;
+        }
+        if (state.route !== 'marriott.login' || state.ready !== 'complete' || !state.document) return null;
+        if (previous && state.document.id !== previous.id) return 'context-changed';
+        let facts;
+        try { facts = (await browser.call('document.probe', {document: state.document, facts: ['marriott.login-shape.forms', 'marriott.login-shape.passwords', 'marriott.login-shape.notice-class']})).facts; }
+        catch (error) { if (error instanceof ConnectorError && contextCodes.includes(error.code)) return previous ? 'context-changed' : null; throw error; }
+        const value = (id: string) => facts.find(item => item.id === id)?.value;
+        return value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none' ? state.document as DocumentHandle : null;
+    }
+    /** userDetails. A numeric member (any status), or a successful status with a member that
+     * is not a string (empty, absent) or an invalid digest, is unavailable: never coerced and
+     * never anonymous. */
+    private async identity(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Identity> {
+        const read = await this.fetch(browser, document, 'marriott.identity', salt);
+        if (!('observation' in read)) return read;
+        const {observation, status} = read;
+        // An observed numeric member stops the proof before any other evidence counts,
+        // whatever the status: its representation is unresolved (no coercion, no anonymity).
+        if (fact(observation, 'identity.member-class') === 'number') return {kind: 'unavailable'};
+        if (status === 401 || status >= 500 && status < 600) return {kind: 'nonconfirming', status};
+        if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
+        if (fact(observation, 'identity.status') !== 'success') return {kind: 'nonconfirming', status};
         const identity = observation.identities.find(value => value.id === 'marriott.member');
-        return identity?.shape === 'valid' ? identity.digest : null;
+        if (fact(observation, 'identity.member-class') !== 'string' || identity?.shape !== 'valid' || !identity.digest) return {kind: 'unavailable'};
+        return {kind: 'positive', observation, digest: identity.digest};
     }
-    /** The account is the member number from userDetails (observed live: the session endpoint
-     * may answer HTTP 500 for an existing browser state while userDetails still answers). A
-     * session read is consulted only for signed-out evidence when userDetails does not confirm. */
-    private async proof(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Read> {
-        const identity = await this.read(browser, document, 'marriott.identity', salt);
-        if (identity.kind === 'ok' && fact(identity.observation, 'identity.status') === 'success')
-            return this.digest(identity.observation) === null ? {kind: 'unavailable'} : identity;
-        if (identity.kind === 'signed-out' || identity.kind === 'context-changed') return identity;
-        const session = await this.read(browser, document, 'marriott.session', salt);
-        if (session.kind === 'signed-out' || session.kind === 'server-error' || session.kind === 'ok' && fact(session.observation, 'session.authenticated') === 'false') return {kind: 'signed-out'};
-        return session.kind === 'context-changed' ? session : {kind: 'unavailable'};
+    /** The session endpoint: consulted only for independent signed-out evidence when the
+     * sign-in page does not establish it. 5xx is server-error, which signs nothing out. */
+    private async session(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Session> {
+        const read = await this.fetch(browser, document, 'marriott.session', salt);
+        if (!('observation' in read)) return read;
+        const {observation, status} = read;
+        if (status === 401) return {kind: 'signed-out'};
+        if (status >= 500 && status < 600) return {kind: 'server-error'};
+        if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
+        return {kind: 'ok', observation};
     }
-    private async read(browser: MarriottBrowser, document: DocumentHandle, endpoint: 'marriott.session' | 'marriott.identity', salt: string): Promise<Read> {
+    private async fetch(browser: MarriottBrowser, document: DocumentHandle, endpoint: 'marriott.session' | 'marriott.identity', salt: string): Promise<{observation: Observation; status: number} | {kind: 'unavailable' | 'context-changed'}> {
         let observation: Observation;
         try { observation = await browser.call('fetch.read', {document, endpoint, input: {}, salt}); }
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
-            if (['document-changed', 'unauthorized-origin', 'stale-handle'].includes(error.code)) return {kind: 'context-changed'};
+            if (contextCodes.includes(error.code)) return {kind: 'context-changed'};
             if (['network-error', 'oversized', 'redirect-refused', 'internal-error', 'incomplete'].includes(error.code)) return {kind: 'unavailable'};
             throw error;
         }
         const status = fact(observation, 'http.status');
-        if (status === 401) return {kind: 'signed-out'};
         if (status === 403 || status === 429) throw new HotelError('ACCESS_DENIED');
-        if (typeof status === 'number' && status >= 500 && status < 600) return {kind: 'server-error'};
-        if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
-        return {kind: 'ok', observation};
+        if (typeof status !== 'number') return {kind: 'unavailable'};
+        return {observation, status};
     }
 }
