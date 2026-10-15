@@ -126,6 +126,15 @@ export class HotelTabLifecycle {
         const pin = this.pin ?? packagedInjections().probes.pin;
         return deadline.call(() => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]}));
     }
+    /** Extension contexts are visible to the extension without the tabs permission
+     * (chrome.runtime.getContexts, Chrome 116+). Absent API or evidence is not proof. */
+    private async stagingShown(item: DurableTabIntent, tabId: number, deadline: LifecycleDeadline): Promise<boolean> {
+        const runtime = this.api.runtime as {getContexts?(filter: {contextTypes: ['TAB']; tabIds: number[]}): Promise<{tabId?: number; frameId?: number; documentUrl?: string}[]>};
+        if (!runtime.getContexts) return false;
+        const contexts = await deadline.call(() => runtime.getContexts!({contextTypes: ['TAB'], tabIds: [tabId]}));
+        const base = this.api.runtime.getURL(stagingPath);
+        return contexts.some(c => c.tabId === tabId && c.frameId === 0 && (c.documentUrl === this.staging(item) || c.documentUrl === base));
+    }
     private safeTab(tab: HotelTab, item: DurableTabIntent): boolean {
         const allowed = (href: string | undefined) => {
             if (href === this.staging(item)) return true;
@@ -309,12 +318,18 @@ export class HotelTabLifecycle {
             const createKey = this.ownerKey(item.owner) + ':' + item.intentId, created = this.creates.get(createKey);
             if (item.tabId === null && created) {
                 // Same worker and ledger epoch: settle the late completion of this intent's own create
-                // within the cleanup deadline. Its returned ID is the proof (hidden staging URL).
+                // within the cleanup deadline. Its returned ID identifies the tab this intent created.
                 // A rejected create leaves only the existing staging-URL recovery below.
                 const tab = await deadline.call(() => created.catch(() => undefined));
                 check();
-                if (tab) {
-                    if (!Number.isSafeInteger(tab.id) || tab.id! < 0 || this.removed.has(tab.id!)) throw new TabLifecycleError('cleanup-unconfirmed');
+                if (tab && (!Number.isSafeInteger(tab.id) || tab.id! < 0 || this.removed.has(tab.id!))) throw new TabLifecycleError('cleanup-unconfirmed');
+                // The ID proves which tab this intent created, not that it still shows staging: it may
+                // since have navigated to a hidden foreign or human page. Use it only with positive
+                // evidence that its top document is still this extension's staging page; otherwise
+                // only the existing exact staging-URL recovery below remains.
+                const shown = tab && await this.stagingShown(item, tab.id!, deadline);
+                check();
+                if (tab && shown) {
                     item.tabId = tab.id!;
                     item.tab = {kind: 'tab', id: lifecycleId()};
                     item.stage = 'staging-created';
