@@ -393,3 +393,18 @@ test('explicit manual sign-in never builds or invokes saved credentials', async 
     assert.equal(c.seen.built, 0); assert.equal(c.seen.invokes, 0);
     assert.equal(humanWaits(f.site.calls), 1);
 });
+test('the live path: a signed-in browser attaches through consent alone, with or without a leftover marker', async t => {
+    for (const suppressed of [false, true]) await t.test(suppressed ? 'leftover marker' : 'no marker', async child => {
+        const f = await marriottEngineFixture(child, sitePages('account'), {bound: false}), c = savedCredentials(f);
+        if (suppressed) await f.suppress();
+        f.site.session = () => ({status: 500, body: {}});
+        await connectWith(f, 'attach', c.credentials);
+        assert.equal(c.seen.invokes, 0); assert.equal(humanWaits(f.site.calls), 0);
+        const methods = f.site.calls.map(call => call.method), consent = methods.indexOf('consent.request');
+        assert.equal(methods.filter(method => method === 'consent.request').length, 1);
+        assert.deepEqual(reads(f.site.calls.slice(consent)).slice(0, 2), ['marriott.identity', 'marriott.identity'], 'a matching re-proof follows the Confirm');
+        const state = await f.state.snapshot();
+        assert.deepEqual(state.markers, {});
+        assert.equal(state.binding!.identityDigest, (await hotelAccountProof(state.binding!.salt, member)).identityDigest);
+    });
+});
