@@ -109,12 +109,16 @@ export class MarriottAccountDriver implements AccountDriver {
         const value = (id: string) => facts.find(item => item.id === id)?.value;
         return value('marriott.login-shape.forms') === 'one' && value('marriott.login-shape.passwords') === 'one' && value('marriott.login-shape.notice-class') === 'none' ? state.document as DocumentHandle : null;
     }
-    /** userDetails. A successful status with a member that is not a string (numeric, empty,
-     * absent) or an invalid digest is unavailable, never coerced and never anonymous. */
+    /** userDetails. A numeric member (any status), or a successful status with a member that
+     * is not a string (empty, absent) or an invalid digest, is unavailable: never coerced and
+     * never anonymous. */
     private async identity(browser: MarriottBrowser, document: DocumentHandle, salt: string): Promise<Identity> {
         const read = await this.fetch(browser, document, 'marriott.identity', salt);
         if (!('observation' in read)) return read;
         const {observation, status} = read;
+        // An observed numeric member stops the proof before any other evidence counts,
+        // whatever the status: its representation is unresolved (no coercion, no anonymity).
+        if (fact(observation, 'identity.member-class') === 'number') return {kind: 'unavailable'};
         if (status === 401 || status >= 500 && status < 600) return {kind: 'nonconfirming', status};
         if (status !== 200 || fact(observation, 'response.json') !== 'true' || !observation.complete) return {kind: 'unavailable'};
         if (fact(observation, 'identity.status') !== 'success') return {kind: 'nonconfirming', status};

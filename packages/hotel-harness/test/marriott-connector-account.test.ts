@@ -207,6 +207,25 @@ test('a success with a numeric, empty, null or absent member is unavailable: no 
         assert.deepEqual(r.endpoints, ['marriott.identity']);
     });
 });
+test('an observed numeric member stops the proof whatever the status, sample or other evidence', async t => {
+    const numeric = (status?: string) => ({status: 200, body: status === undefined ? {memberNumber: 123456789} : {status, memberNumber: 123456789}});
+    const other = {status: 200, body: {status: 'FAILURE'}};
+    for (const [name, login, samples, session] of [
+        ['status other, page evidence', 'form', [numeric('FAILURE'), numeric('FAILURE')], {status: 500, body: {}}],
+        ['status absent, page evidence', 'form', [numeric(), numeric()], {status: 500, body: {}}],
+        ['first sample only, page evidence', 'form', [numeric('FAILURE'), other], {status: 500, body: {}}],
+        ['second sample only, page evidence', 'form', [other, numeric()], {status: 500, body: {}}],
+        ['second sample only, session false', 'none', [other, numeric('FAILURE')], {status: 200, body: {authenticated: false}}],
+        ['status other, session false', 'none', [numeric('FAILURE'), numeric('FAILURE')], {status: 200, body: {authenticated: false}}],
+        ['status absent, session 401', 'none', [numeric(), numeric()], {status: 401, body: {}}],
+        ['second sample only, session 401', 'none', [other, numeric()], {status: 401, body: {}}],
+    ] as const) await t.test(name, async child => {
+        let count = 0;
+        const r = await proveOnce(child, login, site => { site.identity = () => samples[Math.min(count++, 1)]!; site.session = () => session; });
+        assert.equal(r.result.status, 'unavailable'); assert.equal(r.reason, undefined);
+        assert.equal(r.endpoints.includes('marriott.session'), false);
+    });
+});
 test('anonymous member presence never authenticates', async t => {
     for (const login of ['form', 'none'] as const) await t.test(login, async child => {
         const r = await proveOnce(child, login, site => { site.identity = () => ({status: 200, body: {status: 'FAILURE', memberNumber: member}}); site.session = () => ({status: 500, body: {}}); });
