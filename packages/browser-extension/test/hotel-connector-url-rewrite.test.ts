@@ -6,7 +6,7 @@
 import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
 import test, {type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
-import {bundledPrimitiveInjections} from './fixtures/hotel-primitives.js';
+import {bundledPrimitiveInjections, primitiveFixture, salt} from './fixtures/hotel-primitives.js';
 import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
@@ -48,6 +48,44 @@ test('B4 table: IHG results keep the reviewed presentation rule; qSrt=sBR is not
     for (const bad of [results + '&qSrt=sBR', results + '&setPMCookies=false', results + '&setPMCookies=true&setPMCookies=true', set(results, 'qAdlt', '1'), set(results, 'qDest', 'Miami'), results + '&qDest=Tampa',
         opaque.replace('x=a&x=b', 'x=b&x=a'), opaque.replace('x=a', 'x=c'), results.replace('hotel-search', 'select-roomrate'), results + '#top'])
         assert.equal(equivalentObservedUrls(results, bad, r) && equivalentObservedUrls(opaque, bad, r), false, bad);
+});
+
+test('B4 cache order: slot guards first, then the exact pinned document, then route equivalence; all before dispatch', async t => {
+    const input = {ctyhocn: 'TPAHHHX', arrivalDate: '2026-11-04', departureDate: '2026-11-06', language: 'en', displayCurrency: 'USD'};
+    const setup = () => {
+        const f = primitiveFixture({provider: 'hilton', href: rooms, html: ''}); t.after(f.close);
+        f.win.eval("window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer'}");
+        f.win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '12345678', webGuestTokenType: 'user', userRealm: 'guest'}));
+        const sent: string[] = [];
+        f.win.fetch = async (_url: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body)).variables.cacheId); return new Response('{}', {headers: {'content-type': 'application/json'}}); };
+        // Count the fixed same-document probe: the only injection whose source names a parameter `href` and nothing else.
+        const original = f.api.scripting.executeScript.bind(f.api.scripting); let probes = 0;
+        f.api.scripting.executeScript = (async (script: any) => { if (/^\(?href\)? =>/.test(String(script.func))) probes++; return original(script); }) as typeof original;
+        return {f, sent, probes: () => probes};
+    };
+    const read = (f: ReturnType<typeof primitiveFixture>, document: any, change = {}) => f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: {...input, ...change}, salt});
+    // Accepted: the slot survives a reorder after one exact-document probe.
+    {
+        const {f, sent, probes} = setup(); const document = await f.pin();
+        await read(f, document); f.win.history.replaceState(null, '', reversed(rooms));
+        const before = probes(); await read(f, document);
+        assert.equal(probes() - before, 1); assert.equal(sent.length, 2); assert.equal(new Set(sent).size, 1);
+    }
+    // A scope change after a rewrite fails on the slot guard, before the probe or the equivalence.
+    {
+        const {f, sent, probes} = setup(); const document = await f.pin();
+        await read(f, document); f.win.history.replaceState(null, '', reversed(rooms));
+        const before = probes();
+        await assert.rejects(read(f, document, {displayCurrency: 'EUR'}), (e: any) => e.code === 'unauthorized-endpoint');
+        assert.equal(probes(), before); assert.equal(sent.length, 1);
+    }
+    // A replaced Chrome document is never served from the old slot, and no slot is minted for it.
+    {
+        const {f, sent} = setup(); const document = await f.pin();
+        await read(f, document); f.replaceDocument();
+        await assert.rejects(read(f, document));
+        assert.equal(sent.length, 1);
+    }
 });
 
 const build = 'c'.repeat(64);
