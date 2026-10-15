@@ -37,7 +37,7 @@ async function runtimeFixture(t: TestContext) {
     });
     assert.equal(await runtime.activate(), true);
     client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000});
-    const open = async (provider: 'hilton' | 'ihg', route: string, href: string) => {
+    const open = async (provider: 'hilton' | 'ihg', route: 'hilton.rooms' | 'ihg.search', href: string) => {
         if (!references.has(provider)) references.set(provider, await client!.open({provider, purpose: 'search', admissionMs: 5000}));
         const reference = references.get(provider)!;
         const created = await client!.call(reference, 'tab.create', {route, href, intentId: randomHex()}) as any;
