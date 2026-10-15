@@ -87,7 +87,7 @@ test('an accepted rewrite while a pricing fetch is in flight is rebased from the
 });
 
 test('unreviewed rewrites fail closed with a value-free step and send no later pricing request', async () => {
-    const rejected: [string, Rewrite][] = [
+    const rejected: [string, (href: string) => string][] = [
         ['opaque key', href => href + '&placeId=private-canary'],
         ['numRooms', href => href + '&numRooms=1'],
         ['currency', href => href.replace('displayCurrency=USD', 'displayCurrency=EUR')],
