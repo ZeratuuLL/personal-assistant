@@ -36,12 +36,18 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * Capture re-pinned by C1b-4: the generated all-provider dispatcher composing
  * capture-core.ts with capture/{hilton,ihg,marriott}.ts (disposition C1b-3-1).
  * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts.
- * Document re-pinned by S-reg (shared connector corrections: P-M-1, P-M-2, Member-of name suffix). */
+ * Document re-pinned by S-reg (shared connector corrections: P-M-1, P-M-2, Member-of name suffix).
+ * Document and capture re-pinned once by Marriott N1d (Ruling 7) after integrating N1a (sign-in
+ * form/notice/recorder facts) and N1c (response MIME, member type/shape). */
 const pinned = {
-    document: {digest: 'bfbc035363f1f470982749807418524530cd734e78c0441641f8d256f5436cce', bytes: 83707},
-    capture: {digest: '6ba814248b364027232390a47258e1ddf72431787c5364136d79fb8852c53d4e', bytes: 49934},
+    document: {digest: '37f7785448189ca8e09da0075e3770d309d917a3e913141c4936238f1054bf40', bytes: 92864},
+    capture: {digest: 'd9ca26f886fbbc688aa579f186b14387cc7a4eeb801110eab1f8192ce6cc12e5', bytes: 51099},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
+/** Marriott N1d: the Marriott account-auth observer (N1b, capture/marriott-login.ts), Marriott's
+ * network entry. Hilton and IHG keep hotelNetworkObservation. */
+const marriottNetwork = {entry: 'marriottLoginObservation', digest: '5389a74514c6fc002cc7738768fc18fef269705e93c5b51eb29ba642008ae789', bytes: 15541} as const;
+const networkEntry = (provider: Provider) => provider === 'marriott' ? marriottNetwork.entry : legacy.network[1];
 /** Ruling 7 probe pins: the reviewed 901fbd2 executor-bundle dispatch texts (ruling7/b.md). */
 const probePins: Record<InlineProbe, {entry: string; text: string; digest: string; bytes: number}> = {
     pin: {entry: 'documentPinProbe', text: '(expected) => window === window.top && location.href === expected', digest: '4e397ec93b6e76da9041e7ae76e48be9bdb69b482b5e9e2aca10772b3919fe8c', bytes: 65},
@@ -64,7 +70,7 @@ const entries = (records: BundledInjection[], kind: Kind) => records.filter(r =>
 const verified = generate({verify: true});
 /** The generated reference of the entry a record's dispatch site must carry. */
 const referenceFor = (r: BundledInjection) => verified.entries[r.kind === 'inline' ? probeSpecs[r.probe!].entry : manifest[r.kind].providers[r.provider]]!;
-const pinFor = (r: BundledInjection) => r.kind === 'inline' ? probePins[r.probe!] : pinned[r.kind];
+const pinFor = (r: BundledInjection) => r.kind === 'inline' ? probePins[r.probe!] : r.kind === 'network' && r.provider === 'marriott' ? marriottNetwork : pinned[r.kind];
 /** Ruling 7 acceptance: byte identity of every observed function's intrinsic
  * source text with its generated reference, and its digest with the pin. No normalization. */
 function mismatches(records: BundledInjection[]): string[] {
@@ -96,8 +102,11 @@ test('C1b-1 references keep the pinned digests and the legacy module serializati
             for (const p of providers) assert.match(entry.text, new RegExp(`\\n    const ${p} = \\(function ${p}Document\\(ctx\\) \\{`), p);
             assert.ok(entry.text.endsWith('\n    return core(request, afterFocus, request.origin === "https://www.hilton.com" ? hilton : request.origin === "https://www.ihg.com" ? ihg : request.origin === "https://www.marriott.com" ? marriott : null, hotelDocumentPrimitive);\n  }'));
         }
-        for (const provider of providers) assert.equal(manifest[kind].providers[provider], name, kind === 'network' ? 'network: one observer for every provider' : `${kind}: one dispatcher for every provider`);
+        for (const provider of providers) assert.equal(manifest[kind].providers[provider], kind === 'network' ? networkEntry(provider) : name, kind === 'network' ? 'network: Hilton\'s observer, except Marriott\'s own' : `${kind}: one dispatcher for every provider`);
     }
+    const observer = verified.entries[marriottNetwork.entry]!;
+    assert.equal(observer.digest, marriottNetwork.digest); assert.equal(observer.bytes, marriottNetwork.bytes); assert.equal(observer.kind, 'network');
+    assert.equal(observer.text, serializeHotelPage(new URL('../src/hotel/connector/primitives/capture/marriott-login.ts', import.meta.url), marriottNetwork.entry), 'Marriott observer equals its source serialization');
     for (const probe of probes) {
         const pin = probePins[probe], entry = verified.entries[pin.entry]!;
         assert.equal(probeSpecs[probe].entry, pin.entry); assert.equal(probeSpecs[probe].world, 'ISOLATED');
@@ -105,7 +114,7 @@ test('C1b-1 references keep the pinned digests and the legacy module serializati
         assert.equal(sha256(pin.text), pin.digest); assert.equal(Buffer.byteLength(pin.text), pin.bytes);
         assert.equal(entry.text, serializeHotelPage(new URL('../src/hotel/connector/primitives/probe-page.ts', import.meta.url), pin.entry), `${probe} equals its source serialization`);
     }
-    assert.deepEqual(Object.keys(verified.entries).sort(), [...kinds.map(k => legacy[k][1]), ...probes.map(p => probePins[p].entry)].sort());
+    assert.deepEqual(Object.keys(verified.entries).sort(), [...kinds.map(k => legacy[k][1]), marriottNetwork.entry, ...probes.map(p => probePins[p].entry)].sort());
     assert.deepEqual([...generatorProviders], [...providers]);
 });
 
@@ -137,6 +146,10 @@ test('free identifiers stay within the allowlist and global references within th
         assert.deepEqual([...manifest[kind].globals].sort(), [...baselines[kind]].sort());
         assert.doesNotMatch(entry.text, helperPattern);
     }
+    // The Marriott observer reads a subset of the network baseline.
+    const observer = verified.entries[marriottNetwork.entry]!;
+    assert.deepEqual(observer.free, []); assert.deepEqual(observer.globals!.filter(name => !baselines.network.includes(name)), [], 'Marriott observer adds no global lookup');
+    assert.doesNotMatch(observer.text, helperPattern);
     for (const probe of probes) {
         const entry = verified.entries[probePins[probe].entry]!;
         assert.deepEqual(entry.free, [], probe); assert.deepEqual(entry.globals, probeBaselines[probe], probe); assert.deepEqual([...probeSpecs[probe].globals], probeBaselines[probe]);
@@ -144,7 +157,7 @@ test('free identifiers stay within the allowlist and global references within th
     }
     const seeded = (kind: Kind, contents: string): Record<string, KindSpec> => {
         const spec = manifest[kind], name = spec.legacyName;
-        return {[kind]: {...spec, entries: {[name]: {source: {contents, resolveDir: primitivesDirectory}, export: name}}}};
+        return {[kind]: {...spec, entries: {[name]: {source: {contents, resolveDir: primitivesDirectory}, export: name}}, providers: {hilton: name, ihg: name, marriott: name}}};
     };
     const refused = (options: Parameters<typeof generate>[0], rule: string, detail: RegExp = /./) => assert.throws(() => generate(options), (error: unknown) => error instanceof GenerationError && error.rule === rule && detail.test(error.message));
     refused({kinds: seeded('network', "import {schema} from '../schema.js';\nexport function hotelNetworkObservation(request: unknown) { return schema(() => true).check(request); }")}, 'free identifier', /schema/);
@@ -225,8 +238,8 @@ test('dispatch observation: every function the executor supplies to executeScrip
     for (const provider of providers) {
         assert.deepEqual(paths('document', provider), ['documentForTab:ISOLATED', 'document.probe:ISOLATED', 'settle:ISOLATED'], provider);
         assert.deepEqual(paths('capture', provider), ['capture:MAIN'], provider);
-        // Only Hilton registers an observe endpoint; the others are refused before any injection.
-        assert.deepEqual(paths('network', provider), provider === 'hilton' ? ['network.observe:MAIN', 'settle:MAIN'] : [], provider);
+        // Hilton and Marriott (N1d) register observe endpoints; IHG is refused before any injection.
+        assert.deepEqual(paths('network', provider), provider === 'ihg' ? [] : ['network.observe:MAIN', 'settle:MAIN'], provider);
     }
     for (const probe of probes) {
         const observed = records.filter(r => r.kind === 'inline' && r.probe === probe);
@@ -236,11 +249,15 @@ test('dispatch observation: every function the executor supplies to executeScrip
     }
     assert.deepEqual(records.filter(r => r.kind === 'inline' && !r.probe), [], 'every inline injection is classified');
     for (const kind of kinds) {
-        const funcs = new Set(entries(records, kind).map(r => r.func));
-        assert.equal(funcs.size, 1, kind === 'document' ? 'document: one packaged dispatcher for every provider' : `${kind}: one packaged function for every provider until the split`);
-        assert.equal(entries(records, kind)[0]!.func.name, legacy[kind][1], `${kind}: dispatch-visible name`);
-        for (const provider of providers) assert.equal(bundledPrimitiveInjections[kind][provider], [...funcs][0]);
+        const own = (provider: Provider) => entries(records, kind).filter(r => kind !== 'network' || (provider === 'marriott') === (r.provider === 'marriott'));
+        for (const provider of providers) {
+            const funcs = new Set(own(provider).map(r => r.func));
+            assert.equal(funcs.size, 1, kind === 'document' ? 'document: one packaged dispatcher for every provider' : kind === 'network' ? `network ${provider}: one packaged observer` : `${kind}: one packaged function for every provider`);
+            assert.equal([...funcs][0]!.name, legacy[kind][1], `${kind}: dispatch-visible name`);
+            assert.equal(bundledPrimitiveInjections[kind][provider], [...funcs][0]);
+        }
     }
+    assert.notEqual(bundledPrimitiveInjections.network.marriott, bundledPrimitiveInjections.network.hilton, 'Marriott packages its own observer');
 });
 
 test('dispatched functions are the packaged worker-realm objects captured by constructor wiring; a missing asset refuses', async () => {
