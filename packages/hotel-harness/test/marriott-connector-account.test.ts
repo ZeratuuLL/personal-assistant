@@ -63,7 +63,7 @@ test('unavailable, inconsistent and refused account reads are finite outcomes', 
     for (const [name, session, identity, code] of [
         ['identity status', undefined, failure, 'SESSION_UNKNOWN'],
         ['missing member', undefined, {status: 200, body: {status: 'SUCCESS'}}, 'SESSION_UNKNOWN'],
-        ['invalid member', undefined, {status: 200, body: {status: 'SUCCESS', memberNumber: 'M-1'}}, 'SESSION_UNKNOWN'],
+        ['invalid member', undefined, {status: 200, body: {status: 'SUCCESS', memberNumber: ''}}, 'SESSION_UNKNOWN'],
         ['unauthenticated memState', {status: 200, body: {authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'unauthenticated'}}}}, failure, 'SESSION_UNKNOWN'],
         ['identity server error', undefined, {status: 500, body: {}}, 'SESSION_UNKNOWN'],
         ['refused', undefined, {status: 403, body: {}}, 'ACCESS_DENIED'],

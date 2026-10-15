@@ -77,7 +77,7 @@ const identityPaths = {
     'marriott.consumer': {id: 'marriott.consumer', source: 'marriott.session', paths: ['data.consumerID', 'cacheData.data.consumerID'], validation: 'consumer-id-1-64', normalization: 'exact-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
     // Observed live: userDetails carries the member number shown on the sign-in page and keeps
     // answering while the session endpoint fails (HTTP 500) for an existing browser state.
-    'marriott.member': {id: 'marriott.member', source: 'marriott.identity', paths: ['memberNumber'], validation: 'decimal-member-4-32', normalization: 'decimal-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
+    'marriott.member': {id: 'marriott.member', source: 'marriott.identity', paths: ['memberNumber'], validation: 'consumer-id-1-64', normalization: 'exact-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
 } as const;
 export const loginShapeFields=['reason','forms','username-text','username-email','username-other','passwords','submits','sign-in-submits','username-disabled','password-disabled','submit-disabled','action-same-origin','target-own'] as const;
 const probeFacts = ['marriott.destination-hint', 'marriott.rate-hint', 'navigation.response-status', 'marriott.results-state', ...loginShapeFields.map(field=>`marriott.login-shape.${field}` as const)] as const;
