@@ -213,9 +213,10 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` : '') : '') + settled;
     op.signal.removeEventListener('abort', stopped);
     let cleanupComplete = true, refusedByStop = false;
-    if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, error => { refusedByStop = error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code); return false; });
-    // After a stop the operation refuses this close; its own cancellation performs and reports the remote cleanup.
-    // That refusal keeps the stop result. Any other close failure is a cleanup failure.
+    if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, error => { refusedByStop = op.signal.aborted && error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code); return false; });
+    // After a stop (the operation signal aborted) the operation refuses this close; its own cancellation performs and
+    // reports the remote cleanup. That refusal keeps the stop result. Any other close failure, including a dispatched
+    // close that times out while the operation is still active, is a cleanup failure.
     return cleanupComplete || refusedByStop && ['cancelled', 'timeout'].includes(result.status) ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
 }
 

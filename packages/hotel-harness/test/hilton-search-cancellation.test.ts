@@ -226,3 +226,18 @@ test('the engine: any other close failure, with or without a stop, is a cleanup 
     assert.equal(error.step, 'hilton-cleanup');
     assert.ok(h.pages.requests.length > 0, 'the search priced before its close failed');
 });
+
+test('the engine: on an active operation, a rooms read timeout followed by a dispatched close timeout is a cleanup failure', async t => {
+    let closes = 0;
+    const h = await hiltonEntry(t, {}, (method, params) => {
+        if (isRoomsConfiguration(h, method, params)) throw new ConnectorError('timeout');
+        if (method === 'tab.close' && roomsCall(h)) { closes++; throw new ConnectorError('timeout'); }
+    });
+    const controller = new AbortController();
+    const error = await failure(searchHilton(hiltonQuery, {refresh: true, signal: controller.signal, connector: h.connector}));
+    assert.equal(closes, 1, 'the close was dispatched');
+    assert.equal(controller.signal.aborted, false);
+    assert.equal(error.code, 'HOTEL_CLEANUP_FAILED');
+    assert.equal(error.step, 'hilton-cleanup');
+    assert.equal(h.pages.requests.length, 0);
+});
