@@ -10,11 +10,12 @@ import {command, deferred, memoryStore, owner, peer} from './fixtures/hotel-conn
 import {randomHex} from '../src/hotel/connector/transport/wire.js';
 
 function executor(settle: () => Promise<boolean>, work?: Promise<unknown>) {
+    const started = deferred<void>();
     const counts = {settles: 0, active: 0, maxActive: 0};
     const value: PrimitiveExecutor = {capabilities: [methods['tab.create'].capability],
-        execute: async () => { await work; throw new Error('synthetic'); },
+        execute: async () => { started.resolve(); await work; throw new Error('synthetic'); },
         settle: async () => { counts.settles++; counts.active++; counts.maxActive = Math.max(counts.maxActive, counts.active); try { return await settle(); } finally { counts.active--; } }};
-    return {value, counts};
+    return {value, counts, started: started.promise};
 }
 async function opened(sessions: ConnectorSessions, p = peer(), provider: 'ihg' | 'marriott' = 'ihg', admissionMs?: number) {
     const o = owner(sessions, p);
@@ -29,7 +30,7 @@ test('a timed-out cleanup keeps one attempt; a retry joins it, so settle never r
     const {o, p, reply} = await opened(sessions);
     assert.equal(reply.ok, true);
     void sessions.dispatch(p, command(o, 'tab.create', {route: 'ihg.home', href: 'https://www.ihg.com/hotels/us/en/reservation', intentId: randomHex()}));
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await f.started; // the primitive is in flight, so the close has work to wait for
     // The close bound expires while the attempt still waits for the in-flight work.
     const closed = await sessions.dispatch(p, command(o, 'operation.close', {}, {timeoutMs: 50}));
     assert.deepEqual(closed.ok && closed.result, {closed: true, cleanup: 'unconfirmed'});
