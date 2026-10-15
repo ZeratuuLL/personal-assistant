@@ -282,15 +282,18 @@ export class HiltonAccountDriver implements AccountDriver {
                     return fact('login.settled') === 'true' && ['identifier-only', 'combined', 'password-only'].includes(shape) ? {state: 'eligible', shape} : pending('sdk-missing-login-app');
                 };
                 // The first counted sample is delayed from the initial pin; the second must match.
+                // A sample that is not an eligible form is carried on, never returned early: an SDK
+                // false enters the stabilization below, and every outcome gets the final document check.
                 this.note(trace => trace.enter('login-sample'));
                 await this.pause(op, 3000);
                 const one = await sampleLogin();
-                if (one.state !== 'eligible') return one;
-                await this.pause(op, 1500);
-                const two = await sampleLogin();
-                if (two.state !== 'eligible') return two;
-                if (two.shape !== one.shape) return pending('sdk-missing-login-app');
-                inspection = {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
+                if (one.state !== 'eligible') inspection = one;
+                else {
+                    await this.pause(op, 1500);
+                    const two = await sampleLogin();
+                    inspection = two.state !== 'eligible' ? two : two.shape !== one.shape ? pending('sdk-missing-login-app') :
+                        {state: 'signed-out', stage: two.shape === 'identifier-only' ? 'sdk-missing-stable-identifier-form' : two.shape === 'password-only' ? 'sdk-missing-stable-password-form' : 'sdk-missing-stable-login-form'};
+                }
             }
             // SDK false with visible sign-in evidence is signed out only after two further
             // samples (1.5 s, then 3 s) read the same branch in the same complete document.
