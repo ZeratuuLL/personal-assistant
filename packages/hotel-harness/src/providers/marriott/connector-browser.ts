@@ -30,13 +30,21 @@ export const marriottSearchMethods = ['tab.create', 'tab.state', 'tab.wait', 'ta
     'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read'] as const satisfies readonly Method[];
 export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'human.wait', 'consent.request'] as const satisfies readonly Method[];
 
+export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'>;
 
 /** Thin typed access to one local operation. Tabs stay inactive (the connector
  * lifecycle creates them in the background); nothing here is presentation. */
 export class MarriottBrowser {
-    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming) {}
-    call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> { return this.op.call(method, params); }
+    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver) {}
+    /** The observer only labels: it can neither suppress nor replace the call, its result or its error. */
+    call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> {
+        try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
+        const result = this.op.call(method, params);
+        const fail = this.observer?.fail;
+        if (fail) result.then(undefined, error => { try { fail(error); } catch { /* observation never interferes */ } });
+        return result;
+    }
     async pause(ms: number): Promise<void> {
         this.op.check();
         await new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
