@@ -12,7 +12,7 @@ import { labelHiltonAccountError } from './account-errors.js';
 import { hiltonAccount,hiltonMethods } from './account.js';
 import { HiltonAccountDriver } from './connector-account.js';
 import { hiltonCacheKey,readHiltonCache,writeHiltonCache } from './connector-cache.js';
-import { authenticatedHiltonResult,searchHiltonConnector } from './connector-search.js';
+import { authenticatedHiltonResult,labelHiltonStop,searchHiltonConnector,type HiltonSearchDiagnostic } from './connector-search.js';
 import { validateHiltonEvidence } from './normalize.js';
 import { assertHiltonQuerySupported } from './search.js';
 
@@ -36,6 +36,8 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
  // One fresh driver per operation (the search operation, then any authentication operation);
  // an account failure is labelled from the latest driver's trace.
  let driver:HiltonAccountDriver|undefined;
+ // B2-C: where the work stood if the operation stopped during it (a stop that wins the race keeps that rooms step).
+ let work:HiltonSearchDiagnostic|undefined;
  try{
   const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,
    // The 15-minute raw-result cache is a separate path for unsuppressed bound profiles: a hit is a
@@ -46,14 +48,14 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
     return cached?authenticatedHiltonResult(query,cached,search,true):undefined;
    }},
    async (operation,parts)=>{
-    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true});
+    const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
     const binding=operation.snapshot.binding as Binding,request=priceRequest(query,search,binding),key=hiltonCacheKey(binding,request);
     published=()=>{const raw=readHiltonCache(staging,key,request);if(raw)writeHiltonCache(parts.directory,key,raw);};
     return value;
    });
   published?.();
   return result;
- }catch(error){throw labelHiltonAccountError(error,driver?.trace);}
+ }catch(error){throw labelHiltonAccountError(labelHiltonStop(error,work?.stopped),driver?.trace);}
  finally{dispose();fs.rmSync(staging,{recursive:true,force:true});}
 }
 export const hiltonProviderAdapter:HotelProviderAdapter={
