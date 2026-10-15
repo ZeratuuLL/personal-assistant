@@ -39,7 +39,7 @@ export class MarriottAccountDriver implements AccountDriver {
         this.reason = undefined;
         const trace = this.trace;
         trace.beginProof();
-        const browser = new MarriottBrowser(op, this.timing, method => trace.call(method)), until = Date.now() + this.timing.settleMs;
+        const browser = new MarriottBrowser(op, this.timing, trace.observer()), until = Date.now() + this.timing.settleMs;
         let document: DocumentHandle;
         if (this.account) {
             trace.enter('home-ready');

@@ -24,6 +24,7 @@ export const marriottHttpClass = (status: unknown): Listed<typeof marriottHttpCl
 export class MarriottAccountTrace {
     phase?: MarriottAccountPhase;
     method?: Method;
+    code?: Listed<typeof errorCodes>;
     http?: Listed<typeof marriottHttpClasses>;
     identity?: Listed<typeof marriottIdentityStatuses>;
     member?: Listed<typeof marriottMemberClasses>;
@@ -31,9 +32,17 @@ export class MarriottAccountTrace {
     beginProof(): void { this.proofs++; this.http = this.identity = this.member = undefined; }
     enter(phase: typeof proofPhases[number] | typeof otherPhases[number]): void {
         this.phase = (proofPhases as readonly string[]).includes(phase) && this.proofs > 1 ? 'reproof-' + phase as MarriottAccountPhase : phase;
-        this.method = undefined;
+        this.method = undefined; this.code = undefined;
     }
-    call(method: Method): void { this.method = method; }
+    call(method: Method): void { this.method = method; this.code = undefined; }
+    /** Remember the connector code of a failed call, including one the driver turns into an observation. */
+    failed(error: unknown): void {
+        const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        if (inList(errorCodes, code)) this.code = code;
+    }
+    observer(): { call: (method: Method) => void; fail: (error: unknown) => void } { return { call: method => this.call(method), fail: error => this.failed(error) }; }
+    /** A call outside the browser helper: record its method and any failure, and return it unchanged. */
+    watch<T>(method: Method, result: Promise<T>): Promise<T> { this.call(method); result.then(undefined, error => this.failed(error)); return result; }
     fetching(): void { this.http = 'none'; }
     fetched(status: unknown, identity?: unknown, member?: unknown): void {
         this.http = marriottHttpClass(status);
@@ -43,7 +52,7 @@ export class MarriottAccountTrace {
     /** The step for a failure, optionally with the connector error code. */
     step(code?: string): string | undefined {
         if (!this.phase) return undefined;
-        const step = prefix + this.phase + (this.method ? '-at-' + this.method.replace('.', '-') : '') + (inList(errorCodes, code) ? '-code-' + code : '') +
+        const step = prefix + this.phase + (this.method ? '-at-' + this.method.replace('.', '-') : '') + (inList(errorCodes, code ?? this.code) ? '-code-' + (code ?? this.code) : '') +
             (this.http ? '-http-' + this.http : '') + (this.identity ? '-identity-' + this.identity : '') + (this.member ? '-member-' + this.member : '');
         // A tampered field collapses to no step, never a retained string.
         return marriottErrorDisplay(step).length ? step : undefined;

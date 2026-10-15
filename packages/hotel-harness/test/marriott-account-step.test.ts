@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { errorCodes,methods } from '../../browser-extension/src/hotel/connector/contract.js';
+import { ConnectorError } from '../src/connector/client.js';
 import { HotelError } from '../src/errors.js';
+import { MarriottBrowser } from '../src/providers/marriott/connector-browser.js';
 import { marriottAccount } from '../src/providers/marriott/account.js';
 import { labelMarriottAccountError,marriottAccountPhases,marriottErrorDisplay,marriottHttpClass,MarriottAccountTrace,marriottHttpClasses,marriottIdentityStatuses,marriottMemberClasses } from '../src/providers/marriott/errors.js';
 import { fastTiming,marriottEngineFixture,userDetails,member } from './fixtures/marriott-connector.js';
@@ -114,4 +116,18 @@ test('failures before the driver runs carry no Marriott step', async t => {
  const { error } = await connect(t, 'check', { bound: false });
  assert.equal(error.code, 'HOTEL_ACCOUNT_CONNECT_REQUIRED');
  assert.equal(error.step, undefined);
+});
+
+test('a throwing observer neither suppresses nor replaces the call, its result or its error', async () => {
+ const params = { tab: { kind: 'tab', id: 'a' } } as never;
+ const calls: unknown[][] = [];
+ const result = { route: 'marriott.home' };
+ const ok = new MarriottBrowser({ call: ((method: string, p: unknown) => { calls.push([method, p]); return Promise.resolve(result); }) as never, check: () => undefined },
+  fastTiming, { call: () => { throw new Error('OBSERVER_CANARY'); }, fail: () => { throw new Error('OBSERVER_CANARY'); } });
+ assert.equal(await ok.call('tab.state', params), result);
+ assert.deepEqual(calls, [['tab.state', params]]);
+ const failure = new ConnectorError('network-error');
+ const bad = new MarriottBrowser({ call: (() => Promise.reject(failure)) as never, check: () => undefined }, fastTiming,
+  { call: () => { throw new Error('OBSERVER_CANARY'); }, fail: () => { throw new Error('OBSERVER_CANARY'); } });
+ await assert.rejects(bad.call('tab.state', params), error => error === failure);
 });
