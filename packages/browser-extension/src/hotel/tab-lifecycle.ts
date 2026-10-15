@@ -616,13 +616,19 @@ export class HotelTabLifecycle {
         });
     }
     /** R-compose `tab.wait`: poll the owned tab until Chrome reports it complete.
-     * Chrome tab status has no interactive phase, so both readiness levels wait
-     * for `complete`. The absolute deadline bounds the wait. */
-    async wait(owner: OperationOwner, params: Params<'tab.wait'>, deadline: LifecycleDeadline): Promise<Results<'tab.wait'>> {
+     * Chrome tab status has no interactive phase: while it reports loading, an
+     * `interactive` wait asks `interactive` (the composition, which owns document
+     * identity) whether the committed document's DOM is at least interactive, and
+     * returns its answer. Without it, both levels wait for `complete`. The
+     * absolute deadline bounds the wait. */
+    async wait(owner: OperationOwner, params: Params<'tab.wait'>, deadline: LifecycleDeadline,
+        interactive?: (current: Results<'tab.state'>) => Promise<Results<'tab.state'> | undefined>): Promise<Results<'tab.wait'>> {
         if (!inputSchemas['tab.wait'].check(params)) throw new TabLifecycleError('invalid-input');
         for (;;) {
             const current = await this.state(owner, params.tab, deadline);
             if (current.ready === 'complete') return current;
+            const ready = params.ready === 'interactive' ? await interactive?.(current) : undefined;
+            if (ready) return ready;
             await deadline.pause(params.pollMs ?? bounds.pollDefaultMs);
         }
     }

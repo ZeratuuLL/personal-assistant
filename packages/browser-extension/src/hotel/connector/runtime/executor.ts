@@ -6,8 +6,10 @@
  * carries its own browser-session epoch. The adapter keeps `clientId:operationId`
  * and substitutes the current ledger epoch, so each admitted operation has one
  * ledger record. An operation is registered with N2 before its first browser
- * method. Tab results are bound to the operation and, once Chrome reports the tab
- * complete, carry N3's pinned document handle from the same execution context.
+ * method. Tab results are bound to the operation and carry N3's pinned document
+ * handle from the same execution context once Chrome reports the tab complete, or,
+ * while Chrome still reports loading, once the committed document itself reports a
+ * DOM that is at least interactive (`ready: 'interactive'`).
  *
  * Settlement (C/README.md): primitives settle first (pending injections, observers,
  * isolated document state), then N2 `end` with the same absolute deadline. Only when
@@ -20,7 +22,7 @@ import {HotelCredentialChannel} from '../credentials/channel.js';
 import {HotelFixedSubmission} from '../credentials/submission.js';
 import {connectorIdentityStore} from '../credentials/bootstrap.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
-import {ConnectorError} from '../transport/wire.js';
+import {ConnectorError, randomHex} from '../transport/wire.js';
 import {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import {LifecycleDeadline} from '../../tab-lifecycle-deadline.js';
 import type {HotelBrowserApi} from '../../runtime.js';
@@ -65,7 +67,13 @@ export class ComposedExecutor implements PrimitiveExecutor {
                 case 'tab.create': return await this.attach(await this.lifecycle.create(owner, command.params as Params<'tab.create'>, deadline), context);
                 case 'tab.navigate': return await this.attach(await this.lifecycle.navigate(owner, command.params as Params<'tab.navigate'>, deadline), context);
                 case 'tab.state': return await this.attach(await this.lifecycle.state(owner, (command.params as Params<'tab.state'>).tab, deadline), context);
-                case 'tab.wait': return await this.attach(await this.lifecycle.wait(owner, command.params as Params<'tab.wait'>, deadline), context);
+                case 'tab.wait': {
+                    const state = await this.lifecycle.wait(owner, command.params as Params<'tab.wait'>, deadline, async current => {
+                        const attached = await this.attach(current, context);
+                        return attached.ready === 'interactive' ? attached : undefined;
+                    });
+                    return state.ready === 'complete' ? await this.attach(state, context) : state;
+                }
                 case 'tab.retain': return await this.lifecycle.retain(owner, (command.params as Params<'tab.retain'>).tab, deadline);
                 case 'tab.adopt': return await this.attach(await this.lifecycle.adopt(owner, (command.params as Params<'tab.adopt'>).resource, deadline), context);
                 case 'tab.close': return await this.lifecycle.close(owner, (command.params as Params<'tab.close'>).tab, deadline);
@@ -75,13 +83,24 @@ export class ComposedExecutor implements PrimitiveExecutor {
             }
         } catch (error) { throw fixed(error); }
     }
-    /** Bind the owned tab handle in this context, then pin its exact Chrome document once complete. */
+    /** Bind the owned tab handle in this context, then pin its exact Chrome document:
+     * once Chrome reports the tab complete, or while it reports loading, once the
+     * pinned document's own `document.readyState` is at least interactive. */
     private async attach(state: Results<'tab.state'>, context: ExecutionContext): Promise<Results<'tab.state'>> {
         context.bindHandle({handle: state.tab, tab: state.tab.id, connected: true, quarantined: false});
-        if (state.ready !== 'complete') return state;
-        try { return {...state, document: await this.primitives.documentForTab(state.tab as Handle & {kind: 'tab'}, context)}; }
-        catch (error) {
-            // A complete tab on an unregistered page or mid-replacement has no document yet.
+        try {
+            // N3 pins the committed provider-origin document (packaged pin probe; Chrome
+            // reports its documentId) and refuses a pending navigation or foreign page.
+            const document = await this.primitives.documentForTab(state.tab as Handle & {kind: 'tab'}, context);
+            if (state.ready === 'complete') return {...state, document};
+            // Chrome tab status has no interactive phase: ask the pinned document itself,
+            // through the documentIds-targeted read (a replacement fails it).
+            const probe = await this.primitives.execute({protocol: 1, requestId: randomHex(), owner: context.owner, method: 'document.probe', deadline: context.deadline,
+                params: {document, facts: ['document.ready']}}, context) as Results<'document.probe'>;
+            const ready = probe.facts.find(fact => fact.id === 'document.ready')?.value;
+            return ready === 'interactive' || ready === 'complete' ? {...state, ready: 'interactive', document} : state;
+        } catch (error) {
+            // An unregistered page, a pending navigation or a mid-replacement has no document yet.
             if (['unauthorized-origin', 'document-changed'].includes(fixed(error).code)) return state;
             throw error;
         }
