@@ -7,7 +7,7 @@ import type {NetworkRequest} from '../network-page.js';
 export const marriottLoginClasses = ['userdetails', 'other-auth', 'unknown'] as const;
 export const marriottLoginObserverFacts = ['login.path-class',
     ...marriottLoginClasses.flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
-    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known'] as const;
+    'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window'] as const;
 export const marriottLoginObserverValues: Readonly<Record<string, readonly string[]>> = Object.freeze({
     'path-class': ['none', 'userdetails', 'other-account-auth', 'unknown'],
     count: ['none', 'one', 'many'],
@@ -23,6 +23,8 @@ export const marriottLoginObserverValues: Readonly<Record<string, readonly strin
     preprocessing: ['observed', 'unknown'],
     // D3: whether the login endpoint is identified. N5a discovers it; until then the prefix observer reports no.
     'endpoint-known': ['yes', 'no'],
+    // The observation window itself: a page departure loses it even with no captured request.
+    window: ['intact', 'observation-lost'],
 });
 export interface MarriottLoginFact {id: string; value: string}
 export type MarriottLoginReply = {ok: true; result: {facts: MarriottLoginFact[]; result: null; complete: boolean; limit: 'rows' | 'bytes' | null}} | {ok: false; code: ErrorCode};
@@ -38,7 +40,7 @@ export type MarriottLoginReply = {ok: true; result: {facts: MarriottLoginFact[];
 export function marriottLoginObservation(request: NetworkRequest): MarriottLoginReply {
     type Kind = 'userdetails' | 'other-auth' | 'unknown';
     type Entry = {method: string; transport: string; outcome: string; http: string; mime: string; responseStatus: string};
-    type State = {href: string; expiresAt: number; total: number; latest: Kind | null; counts: Record<Kind, number>; last: Record<Kind, Entry | null>;
+    type State = {href: string; expiresAt: number; total: number; departed: boolean; latest: Kind | null; counts: Record<Kind, number>; last: Record<Kind, Entry | null>;
         identifier: string; password: string; publicKey: string; limit: 'rows' | 'bytes' | null; pending: Set<Entry>; stop: () => void};
     const scope = globalThis as typeof globalThis & {__hotelConnectorNetworkV1?: Map<string, State>};
     const states = scope.__hotelConnectorNetworkV1 ??= new Map<string, State>();
@@ -98,7 +100,7 @@ export function marriottLoginObservation(request: NetworkRequest): MarriottLogin
         if (states.size) return {ok: false, code: 'unauthorized-action'};
         const originalFetch = window.fetch, originalOpen = XMLHttpRequest.prototype.open, originalSend = XMLHttpRequest.prototype.send;
         const opened = new WeakMap<XMLHttpRequest, {kind: Kind; method: string}>(), listeners = new Map<XMLHttpRequest, () => void>(), readers = new Set<ReadableStreamDefaultReader<Uint8Array>>();
-        const current: State = {href: location.href, expiresAt: request.expiresAt, total: 0, latest: null, counts: {userdetails: 0, 'other-auth': 0, unknown: 0}, last: {userdetails: null, 'other-auth': null, unknown: null},
+        const current: State = {href: location.href, expiresAt: request.expiresAt, total: 0, departed: false, latest: null, counts: {userdetails: 0, 'other-auth': 0, unknown: 0}, last: {userdetails: null, 'other-auth': null, unknown: null},
             identifier: 'none', password: 'none', publicKey: 'unknown', limit: null, pending: new Set(), stop: () => {}};
         let stopped = false;
         const active = () => !stopped && Date.now() < current.expiresAt && location.href === current.href;
@@ -205,7 +207,8 @@ export function marriottLoginObservation(request: NetworkRequest): MarriottLogin
             const kind = kindOf(action);
             if (kind) record(kind, methodOf(method), 'navigation');
         };
-        const onPagehide = () => { for (const entry of [...current.pending]) settle(entry, 'observation-lost'); };
+        // Departure loses the window whether or not a request is pending; no request is invented.
+        const onPagehide = () => { if (!stopped) current.departed = true; for (const entry of [...current.pending]) settle(entry, 'observation-lost'); };
         let timer: ReturnType<typeof setTimeout>;
         current.stop = () => {
             if (stopped) return;
@@ -233,6 +236,6 @@ export function marriottLoginObservation(request: NetworkRequest): MarriottLogin
     }
     const ud = state.last.userdetails;
     facts.push({id: 'login.userdetails-response-status', value: ud ? ud.responseStatus : 'none'}, {id: 'login.identifier', value: state.identifier}, {id: 'login.password', value: state.password},
-        {id: 'login.public-key', value: state.publicKey}, {id: 'login.preprocessing', value: state.password === 'transformed' ? 'observed' : 'unknown'}, {id: 'login.endpoint-known', value: 'no'});
+        {id: 'login.public-key', value: state.publicKey}, {id: 'login.preprocessing', value: state.password === 'transformed' ? 'observed' : 'unknown'}, {id: 'login.endpoint-known', value: 'no'}, {id: 'login.window', value: state.departed ? 'observation-lost' : 'intact'});
     return {ok: true, result: {facts, result: null, complete: state.limit === null, limit: state.limit}};
 }

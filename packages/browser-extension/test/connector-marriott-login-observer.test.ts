@@ -198,7 +198,18 @@ test('native form submission is a navigation; page departure without a response 
     assert.deepEqual([r['login.other-auth-transport'], r['login.other-auth-method'], r['login.other-auth-outcome'], r['login.userdetails-outcome']], ['navigation', 'post', 'pending', 'pending']);
     p.win.dispatchEvent(new p.win.Event('pagehide'));
     r = checked(p.call('read'));
-    assert.deepEqual([r['login.other-auth-outcome'], r['login.userdetails-outcome'], r['login.userdetails-response-status']], ['observation-lost', 'observation-lost', 'none']);
+    assert.deepEqual([r['login.other-auth-outcome'], r['login.userdetails-outcome'], r['login.userdetails-response-status'], r['login.window']], ['observation-lost', 'observation-lost', 'none', 'observation-lost']);
+    checked(p.call('stop'));
+});
+
+test('departure with no captured request is observation-lost without inventing a request', () => {
+    const p = page();
+    p.call('start');
+    assert.equal(checked(p.call('read'))['login.window'], 'intact');
+    p.win.dispatchEvent(new p.win.Event('pagehide'));
+    const r = checked(p.call('read'));
+    assert.equal(r['login.window'], 'observation-lost'); assert.equal(r['login.path-class'], 'none');
+    for (const c of marriottLoginClasses) { assert.equal(r[`login.${c}-count`], 'none', c); assert.equal(r[`login.${c}-outcome`], 'none', c); assert.equal(r[`login.${c}-transport`], 'none', c); }
     checked(p.call('stop'));
 });
 

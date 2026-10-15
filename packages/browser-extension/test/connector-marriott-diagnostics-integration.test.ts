@@ -30,7 +30,7 @@ test('N1d registrations equal the vocabularies N1a, N1b and N1c declared, and ev
     // The plan's list (merged-astra-2.md D3 and N1b): path class, per-class count/method/transport/
     // outcome/HTTP/MIME, the userDetails status predicate, the private field classes and endpoint-known.
     const planned = ['login.path-class', ...['userdetails', 'other-auth', 'unknown'].flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
-        'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known'];
+        'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window'];
     assert.deepEqual(loginObserverFacts, planned); assert.deepEqual([...marriottLoginObserverFacts], planned);
     assert.deepEqual(marriottLoginObserverValues['endpoint-known'], ['yes', 'no']);
     for (const id of [...marriottLoginShapeFields.map(f => `marriott.login-shape.${f}`), ...loginEventFields.map(f => `marriott.login-event.${f}`)]) assert.ok((probeFacts as readonly string[]).includes(id), id);
@@ -82,11 +82,22 @@ test('typed observe, read and stop round-trip through the executor with value-fr
     assert.equal(facts['login.userdetails-response-status'], 'success'); assert.equal(facts['login.public-key'], 'true');
     assert.equal(facts['login.other-auth-count'], 'one'); assert.equal(facts['login.other-auth-method'], 'post'); assert.equal(facts['login.other-auth-http'], '401'); assert.equal(facts['login.other-auth-mime'], 'html');
     assert.equal(facts['login.identifier'], 'equal'); assert.equal(facts['login.password'], 'equal'); assert.equal(facts['login.unknown-count'], 'none');
-    assert.equal(facts['login.endpoint-known'], 'no', 'the prefix observer does not claim a known login endpoint');
+    assert.equal(facts['login.endpoint-known'], 'no', 'the prefix observer does not claim a known login endpoint'); assert.equal(facts['login.window'], 'intact');
     assert.doesNotMatch(JSON.stringify(result), SENTINEL);
     assert.deepEqual(await f.execute('network.stop', {observer: observed.observer}), {acknowledged: true});
     assert.equal(f.win.fetch, original);
     await assert.rejects(f.execute('network.read', {observer: observed.observer}), (e: any) => e.code === 'ownership-mismatch');
+});
+
+test('departure with no captured request reads observation-lost, not an intact empty window', async t => {
+    const f = primitiveFixture({href: signIn, html: form}); t.after(f.close);
+    const observed = await f.execute('network.observe', {document: await f.pin(), endpoint: 'marriott.login-observer', durationMs: 5000});
+    f.win.dispatchEvent(new f.win.Event('pagehide'));
+    const facts = Object.fromEntries((await f.execute('network.read', {observer: observed.observer})).facts.map((v: any) => [v.id, v.value]));
+    assert.equal(facts['login.window'], 'observation-lost');
+    assert.equal(facts['login.path-class'], 'none');
+    for (const c of ['userdetails', 'other-auth', 'unknown']) { assert.equal(facts[`login.${c}-count`], 'none', c); assert.equal(facts[`login.${c}-outcome`], 'none', c); }
+    await f.execute('network.stop', {observer: observed.observer});
 });
 
 test('other providers keep their observer: endpoints cross no provider boundary', async t => {
