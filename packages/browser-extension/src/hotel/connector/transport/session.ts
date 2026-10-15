@@ -281,10 +281,17 @@ export class ConnectorSessions {
         op.privateBytes = bytes;
     }
     /** Retry every unconfirmed cleanup (optionally of one site) within the default
-     * cleanup bound. Runs on wake and before a same-site admission; never rejects. */
+     * cleanup bound. Runs on wake and before a same-site admission; never rejects.
+     * A cleanup already in flight is joined; if it too ends unconfirmed, one fresh
+     * attempt runs within the same bound (S-15: a queued admission must not wait for
+     * a release that nothing retries). */
     async retryCleanup(provider?: Site): Promise<void> {
-        const pending = [...this.operations.values()].filter(op => op.state === 'settling' && !op.cleanupComplete && !op.cleanup && (provider === undefined || op.provider === provider));
-        await Promise.all(pending.map(op => this.finish(op, Date.now() + bounds.cleanupDefaultMs)));
+        const deadline = Date.now() + bounds.cleanupDefaultMs;
+        const pending = [...this.operations.values()].filter(op => !op.cleanupComplete && (op.state === 'settling' || op.cleanup) && (provider === undefined || op.provider === provider));
+        await Promise.all(pending.map(async op => {
+            if (op.cleanup && await op.cleanup) return;
+            await this.finish(op, deadline);
+        }));
     }
     private finish(op: Operation, deadline: number): Promise<boolean> {
         if (op.cleanupComplete) return Promise.resolve(true);
