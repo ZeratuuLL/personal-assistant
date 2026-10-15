@@ -123,6 +123,8 @@ export class FixtureOperation implements HiltonOperation {
     onHuman?: (tab: Handle) => Promise<void>;
     /** tab.state calls after the first fetch.read that report a loading tab with no document. */
     loading = 0;
+    /** tab.state calls after the first fetch.read that report a different, replaced document. */
+    replaced = 0;
     /** The operation budget as the session counts it: retained commands, non-read replies, private and capture bytes. */
     readonly budget = {publicBytes: 0, privateBytes: 0, captureBytes: 0, captures: new Map<string, number>(), peakCaptures: 0};
     private readonly tabs = new Map<string, {fixture: Fixture; document: Handle; href: string}>();
@@ -205,6 +207,7 @@ export class FixtureOperation implements HiltonOperation {
         if (method === 'consent.request') return {consent: {kind: 'consent', id: 'c'.repeat(32)}, nonce: p.nonce, decision: 'confirmed'} as any;
         if (method === 'human.wait') { await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
         if (method === 'tab.state' && this.loading > 0 && this.calls.some(c => c.method === 'fetch.read')) { this.loading--; return {...this.state(p.tab.id, this.tabs.get(p.tab.id)!), document: null, ready: 'loading'} as any; }
+        if (method === 'tab.state' && this.replaced > 0 && this.calls.some(c => c.method === 'fetch.read')) { this.replaced--; return {...this.state(p.tab.id, this.tabs.get(p.tab.id)!), document: opaqueHandle('document')} as any; }
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') { const entry = this.tabs.get(p.tab.id); entry?.fixture.close(); this.tabs.delete(p.tab.id); this.pages.delete(this.tabNumbers.get(p.tab.id)!); this.closed.push(p.tab.id); return {confirmed: true} as any; }
         return this.primitives.execute(command, this.context()) as Promise<Results<M>>;
