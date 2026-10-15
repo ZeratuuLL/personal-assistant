@@ -98,6 +98,9 @@ test('B4 composed: a Hilton rooms page that adds flow=rooms and reorders its que
     assert.deepEqual(after.public.map(v => v.key).sort(), ['arrivalDate', 'ctyhocn', 'departureDate', 'displayCurrency', 'flow', 'room1NumAdults']);
     // Every injection so far targeted the one pinned Chrome document.
     assert.equal(new Set(page.executedIn()).size, 1);
+    // Observation grants no construction or navigation authority for the presentation key.
+    await assert.rejects(client.call(page.reference, 'tab.navigate', {tab: page.tab, route: 'hilton.rooms', href: rooms + '&flow=rooms', actionId: randomHex()}), {code: 'unauthorized-origin'});
+    await assert.rejects(client.call(page.reference, 'tab.create', {route: 'hilton.rooms', href: rooms + '&flow=rooms', intentId: randomHex()}), {code: 'unauthorized-origin'});
     for (const bad of [rooms + '&flow=rooms&placeId=private-canary', set(rooms + '&flow=rooms', 'displayCurrency', 'EUR'), rooms + '&flow=rooms&ctyhocn=TPAHHHX', rooms]) {
         const fresh = await open('hilton', 'hilton.rooms', rooms);
         fresh.rewrite(rooms + '&flow=rooms');
