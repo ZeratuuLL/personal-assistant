@@ -69,12 +69,31 @@ async function run(f: Site, effect: Effect, receipt?: ConsumedReceipt) {
 const after = (f: Site, from: number) => f.site.calls.slice(from).map(call => call.method);
 const login = (page: Page, delayMs: number) => setTimeout(() => { void page.win.fetch(loginPath, {method: 'POST', body: JSON.stringify({userID: 'x', password: 'y'})}); }, delayMs);
 const signedIn = (f: Site) => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
-
-test('N4 delayed success: readiness, observer, one dispatch, settlement on departure, then the proof', async t => {
+/** Event barriers on the driver's own observer reads: `when` resolves on the first network.read whose
+ * facts satisfy the predicate, so the page's next step follows what the observer saw, not a timer.
+ * `stallStateMs` delays the settlement loop's tab.state call to model slow scheduling. */
+function observerReads(f: Site, stallStateMs = 0) {
+    const waiting: {test: (facts: Map<string, string>) => boolean; resolve: () => void}[] = [], dispatch = f.site.dispatch.bind(f.site);
+    f.site.dispatch = async (method, params) => {
+        if (method === 'tab.state' && stallStateMs) await new Promise(r => setTimeout(r, stallStateMs));
+        const result = await dispatch(method, params);
+        if (method === 'network.read') {
+            const facts = new Map((result as {facts: {id: string; value: unknown}[]}).facts.map(item => [item.id.replace(/^login\./, ''), String(item.value)]));
+            for (const [i, wait] of waiting.entries()) if (wait.test(facts)) { waiting.splice(i, 1); wait.resolve(); break; }
+        }
+        return result;
+    };
+    return {when: (test: (facts: Map<string, string>) => boolean) => new Promise<void>(resolve => { waiting.push({test, resolve}); })};
+}
+const answeredLogin = (facts: Map<string, string>) => facts.get('pending') === 'no' && facts.get('other-auth-method') === 'post' && facts.get('other-auth-outcome') === 'response';
+for (const [name, stallStateMs] of [['', 0], [' (settlement polling stalled)', 300]] as const) test(`N4 delayed success${name}: readiness, observer, one dispatch, settlement on departure, then the proof`, async t => {
     const f = await marriottEngineFixture(t, pages);
     const r = await run(f, (page, site) => {
+        // The departure follows the observed response, not a timer: observer installed, one dispatch,
+        // login observed, departure, observer stopped, then the fresh proof.
+        const reads = observerReads(site, stallStateMs);
         login(page, 30);
-        setTimeout(() => { signedIn(site); void site.site.load(page.tab, accountLanding); }, 120);
+        void reads.when(answeredLogin).then(() => { signedIn(site); void site.site.load(page.tab, accountLanding); });
     });
     await r.result;
     assert.equal(r.seen.invokes, 1);
