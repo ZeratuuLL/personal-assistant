@@ -202,8 +202,17 @@ export function marriottLoginObservation(request: NetworkRequest): MarriottLogin
             if (!active() || event.defaultPrevented) return;
             const form = event.target as HTMLFormElement | null;
             if (!form || form.tagName !== 'FORM') return;
+            // The effective action/method, as N1a resolves them (document/marriott.ts): a present
+            // submitter formaction/formmethod overrides the form's; an empty action is the document
+            // URL and an unrecognized method keyword is get.
             let action: unknown, method: unknown;
-            try { action = form.action; method = form.method; } catch { return; }
+            try {
+                const submitter = (event as SubmitEvent).submitter as Element | null | undefined;
+                const own = (name: string) => !!submitter && typeof submitter.hasAttribute === 'function' && submitter.hasAttribute(name);
+                const keyword = (raw: string | null) => { const v = (raw ?? '').trim().toLowerCase(); return ['get', 'post', 'dialog'].includes(v) ? v : 'get'; };
+                action = new URL((own('formaction') ? submitter!.getAttribute('formaction') : form.getAttribute('action')) || location.href, document.baseURI).href;
+                method = keyword(own('formmethod') ? submitter!.getAttribute('formmethod') : form.getAttribute('method'));
+            } catch { return; }
             const kind = kindOf(action);
             if (kind) record(kind, methodOf(method), 'navigation');
         };

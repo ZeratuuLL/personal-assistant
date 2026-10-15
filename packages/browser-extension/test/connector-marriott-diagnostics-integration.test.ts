@@ -100,6 +100,20 @@ test('departure with no captured request reads observation-lost, not an intact e
     await f.execute('network.stop', {observer: observed.observer});
 });
 
+test('a native submission is classified by its submitter overrides through the typed executor', async t => {
+    for (const [buttonAttrs, count, method] of [[' formaction="/mi/phoenix-account-auth/v1/native" formmethod="post"', 'one', 'post'], [' formaction="/sign-in.mi"', 'none', 'none']] as const) {
+        const f = primitiveFixture({href: signIn, html: form.replace('method="post" action="/mi/phoenix-account-auth/v1/native"', buttonAttrs.includes('/mi/') ? 'method="get" action="/sign-in.mi"' : 'method="post" action="/mi/phoenix-account-auth/v1/native"').replace('<button type="submit"', '<button type="submit"' + buttonAttrs)}); t.after(f.close);
+        const observed = await f.execute('network.observe', {document: await f.pin(), endpoint: 'marriott.login-observer', durationMs: 5000});
+        const element = f.win.document.querySelector('form')!, button = element.querySelector('button')!;
+        element.dispatchEvent(new f.win.SubmitEvent('submit', {bubbles: true, cancelable: true, submitter: button}));
+        f.win.dispatchEvent(new f.win.Event('pagehide'));
+        const facts = Object.fromEntries((await f.execute('network.read', {observer: observed.observer})).facts.map((v: any) => [v.id, v.value]));
+        assert.equal(facts['login.other-auth-count'], count, buttonAttrs); assert.equal(facts['login.other-auth-method'], method, buttonAttrs);
+        assert.equal(facts['login.other-auth-outcome'], count === 'one' ? 'observation-lost' : 'none', buttonAttrs); assert.equal(facts['login.window'], 'observation-lost');
+        await f.execute('network.stop', {observer: observed.observer});
+    }
+});
+
 test('other providers keep their observer: endpoints cross no provider boundary', async t => {
     const m = primitiveFixture({href: signIn, html: form}); t.after(m.close);
     await assert.rejects(m.execute('network.observe', {document: await m.pin(), endpoint: 'hilton.login-observer', durationMs: 2000}), (e: any) => e.code === 'unauthorized-endpoint');

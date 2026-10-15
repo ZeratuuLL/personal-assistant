@@ -202,6 +202,33 @@ test('native form submission is a navigation; page departure without a response 
     checked(p.call('stop'));
 });
 
+test('native submission uses the submitter formaction and formmethod overrides, as N1a resolves them', () => {
+    const cases: [string, Record<string, string>, Record<string, string>, Record<string, string>][] = [
+        // Positive: an off-prefix GET form whose submitter targets account-auth with POST.
+        ['positive', {action: '/sign-in.mi', method: 'get'}, {formaction: '/mi/phoenix-account-auth/v1/native', formmethod: 'post'}, {'login.other-auth-count': 'one', 'login.other-auth-method': 'post', 'login.other-auth-transport': 'navigation'}],
+        // Negative: an account-auth form whose submitter leaves the prefix is not counted.
+        ['negative', {action: '/mi/phoenix-account-auth/v1/native', method: 'post'}, {formaction: '/sign-in.mi'}, {'login.other-auth-count': 'none', 'login.unknown-count': 'none', 'login.path-class': 'none'}],
+        // Method-only override keeps the form action.
+        ['method-only', {action: '/mi/phoenix-account-auth/v1/native', method: 'post'}, {formmethod: 'GET'}, {'login.other-auth-count': 'one', 'login.other-auth-method': 'get'}],
+        // An unrecognized override keyword is get, and an empty formaction is the document URL (off-prefix).
+        ['bogus-method', {action: '/mi/phoenix-account-auth/v1/native', method: 'post'}, {formmethod: 'bogus'}, {'login.other-auth-method': 'get'}],
+        ['empty-action', {action: '/mi/phoenix-account-auth/v1/native', method: 'post'}, {formaction: ''}, {'login.other-auth-count': 'none'}],
+        // A submitter without overrides keeps the form's own action and method.
+        ['no-override', {action: '/mi/phoenix-account-auth/v1/native', method: 'post'}, {}, {'login.other-auth-count': 'one', 'login.other-auth-method': 'post'}],
+    ];
+    for (const [name, formAttrs, buttonAttrs, expected] of cases) {
+        const p = page();
+        const f = p.win.document.getElementById('f')!, button = f.querySelector('button')!;
+        for (const [k, v] of Object.entries(formAttrs)) f.setAttribute(k, v);
+        for (const [k, v] of Object.entries(buttonAttrs)) button.setAttribute(k, v);
+        p.call('start');
+        f.dispatchEvent(new p.win.SubmitEvent('submit', {bubbles: true, cancelable: true, submitter: button}));
+        const r = checked(p.call('read'));
+        for (const [k, v] of Object.entries(expected)) assert.equal(r[k], v, `${name} ${k}`);
+        checked(p.call('stop'));
+    }
+});
+
 test('departure with no captured request is observation-lost without inventing a request', () => {
     const p = page();
     p.call('start');
