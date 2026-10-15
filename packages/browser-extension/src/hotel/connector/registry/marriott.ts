@@ -75,13 +75,16 @@ const echoControls = {
 // A write invalidates independent echo authority for that exact document/control.
 const identityPaths = {
     'marriott.consumer': {id: 'marriott.consumer', source: 'marriott.session', paths: ['data.consumerID', 'cacheData.data.consumerID'], validation: 'consumer-id-1-64', normalization: 'exact-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
+    // Observed live: userDetails carries the member number shown on the sign-in page and keeps
+    // answering while the session endpoint fails (HTTP 500) for an existing browser state.
+    'marriott.member': {id: 'marriott.member', source: 'marriott.identity', paths: ['memberNumber'], validation: 'decimal-member-4-32', normalization: 'decimal-string', digest: 'sha256-salt-nul-value', consistency: 'all-present-paths-valid-and-equal'},
 } as const;
 export const loginShapeFields=['reason','forms','username-text','username-email','username-other','passwords','submits','sign-in-submits','username-disabled','password-disabled','submit-disabled','action-same-origin','target-own'] as const;
 const probeFacts = ['marriott.destination-hint', 'marriott.rate-hint', 'navigation.response-status', 'marriott.results-state', ...loginShapeFields.map(field=>`marriott.login-shape.${field}` as const)] as const;
 const endpoint = (origin: string, path: string, method: 'GET' | 'POST', credentials: EndpointClass['credentials'], input: s.Schema<unknown>, output: EndpointClass['projection']): EndpointClass => sharedEndpoint(provider, '200', origin, path, method, credentials, input, output);
 const endpoints = {
     'marriott.session': {...endpoint(origins.marriott, '/mi/phoenix-gateway/session', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['data.consumerID', 'cacheData.data.consumerID']}), identities: ['marriott.consumer'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'document.same', 'session.authenticated', 'session.data-mem-state', 'session.cache-mem-state', 'session.consumer-paths-equal', 'session.data-consumer-class', 'session.cache-consumer-class', 'session.data-mem-state-exact', 'session.cache-mem-state-exact']},
-    'marriott.identity': {...endpoint(origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), emptyProjection), maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'document.same', 'identity.status']},
+    'marriott.identity': {...endpoint(origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['memberNumber']}), identities: ['marriott.member'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'document.same', 'identity.status']},
 } as const satisfies Record<string, EndpointClass>;
 const credentialRecipe = {id: 'marriott.sign-in', routes: ['marriott.login'], sequence: ['inspect-same-form', 'fill-native-setter-input', 'wait-same-button-enabled', 'one-click'], alternatives: [], expiry: 'absolute-before-every-write-and-click', enableWaitMs: 1500} as const;
 const fidelityLimits = {marriottDestinationReacquisitionsBeforeWrite: 1} as const;

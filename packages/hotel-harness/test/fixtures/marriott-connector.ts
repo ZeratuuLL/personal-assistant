@@ -28,7 +28,7 @@ export class FakeMarriottSite {
     readonly calls: {method: Method; params: unknown}[] = [];
     readonly fetches: string[] = [];
     session: () => Json = () => ({status: 200, body: signedIn(consumer)});
-    identity: () => Json = () => ({status: 200, body: {status: 'SUCCESS'}});
+    identity: () => Json = () => ({status: 200, body: userDetails(member)});
     consent: 'confirmed' | 'declined' = 'confirmed';
     onHuman?: () => void;
     private pages: Page[] = [];
@@ -81,6 +81,9 @@ export class FakeMarriottSite {
     closeAll(): void { for (const page of this.pages) page.fixture.close(); }
 }
 export const consumer = 'C-100';
+/** The decimal member number userDetails carries: the bound Marriott account identity. */
+export const member = '123456789';
+export const userDetails = (member: string) => ({status: 'SUCCESS', memberNumber: member});
 export const signedIn = (consumer: string) => ({authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'authenticated'}}, cacheData: {data: {consumerID: consumer, AriesCommon: {memState: 'authenticated'}}}});
 export const fastTiming: MarriottTiming = {pollMs: 5, settleMs: 2000, accountGapMs: 5, prepareMs: 500, hintPollMs: 20, shortShellMs: 120, ordinaryShellMs: 400,
     expandMs: 2000, suggestionMs: 400, navigationMs: 2000, cashBudgetMs: 60000, ratesBudgetMs: 120000, rewardBudgetMs: 180000};
@@ -89,8 +92,8 @@ export const fastTiming: MarriottTiming = {pollMs: 5, settleMs: 2000, accountGap
  * dispatches to the fake browser; errors keep the connector's fixed codes. */
 export async function marriottEngineFixture(t: TestContext, router: Router, options: {bound?: boolean} = {}) {
     const local = await localFixture(t, 'marriott', {bound: false});
-    // Bound to the fake site's consumer: the connector's own salted digest.
-    if (options.bound !== false) marriottState.establish(local.directory, local.profile, marriottState.read(local.directory, local.profile), await hotelAccountProof(identity.salt, consumer));
+    // Bound to the fake site's member number: the connector's own salted digest.
+    if (options.bound !== false) marriottState.establish(local.directory, local.profile, marriottState.read(local.directory, local.profile), await hotelAccountProof(identity.salt, member));
     const site = new FakeMarriottSite(router);
     t.after(() => site.closeAll());
     const connect: NonNullable<LocalOperationOptions['connect']> = async connectOptions => {

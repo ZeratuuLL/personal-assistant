@@ -187,6 +187,10 @@ test('private projections, raw account values, arbitrary SDK paths and source/si
     assert.ok(identityPaths['hilton.guest'].paths.includes('data.guest.guestId'));
     assert.deepEqual(identityPaths['marriott.consumer'].paths,['data.consumerID','cacheData.data.consumerID']);
     assert.equal(publicPathAllowed(endpoints['marriott.session'].projection,['data','consumerID']),false);
+    assert.deepEqual(identityPaths['marriott.member'].paths,['memberNumber']);
+    assert.deepEqual(endpoints['marriott.identity'].identities,['marriott.member']);
+    assert.deepEqual(endpoints['marriott.identity'].projection.privatePaths,['memberNumber']);
+    assert.equal(publicPathAllowed(endpoints['marriott.identity'].projection,['memberNumber']),false);
     assert.equal(publicPathAllowed(endpoints['hilton.guest'].projection,['data','guest','hhonors','hhonorsNumber']),false);
     assert.equal(publicPathAllowed(endpoints['ihg.offers'].projection,['hotels',0,'propertyCurrency']),true);
     assert.equal(publicPathAllowed(endpoints['ihg.offers'].projection,['hotels','private','propertyCurrency']),false);

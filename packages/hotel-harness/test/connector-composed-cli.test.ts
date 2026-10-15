@@ -23,7 +23,7 @@ import {setupMarriottPublicRoute} from '../src/providers/marriott/state.js';
 import {Sessions} from '../src/session.js';
 import {configure as configureHilton, member} from './fixtures/hilton-connector.js';
 import {IhgFixtureOperation, uid} from './fixtures/ihg-connector.js';
-import {consumer} from './fixtures/marriott-connector.js';
+import {consumer, member as marriottMember, userDetails} from './fixtures/marriott-connector.js';
 import {directHref, expandable, paginate, pointsForm, resultsPage, roomsPage, type Hotel, type Page, type RoomCard} from './fixtures/marriott-connector.js';
 import {observedRoomRows} from './marriott-room-rows.fixture.js';
 
@@ -60,7 +60,7 @@ function sites(chrome: ReturnType<typeof chromeMock>) {
             Object.defineProperty(win, 'fetch', {configurable: true, value: async (raw: string) => {
                 const pathName = new URL(raw, url).pathname;
                 const body = pathName === '/mi/phoenix-gateway/session' ? {authenticated: true, data: {consumerID: consumer, AriesCommon: {memState: 'authenticated'}}, cacheData: {data: {consumerID: consumer, AriesCommon: {memState: 'authenticated'}}}} :
-                    pathName === '/mi/phoenix-account-auth/v2/userDetails' ? {status: 'SUCCESS'} : {};
+                    pathName === '/mi/phoenix-account-auth/v2/userDetails' ? userDetails(marriottMember) : {};
                 return new Response(JSON.stringify(body), {status: pathName.startsWith('/mi/') ? 200 : 404, headers: {'content-type': 'application/json'}});
             }});
             const page = {win, tab: id} as unknown as Page, site = {navigate: (tab: number, href: string, delay?: number) => navigate(tab, href, delay)} as never;
@@ -92,7 +92,7 @@ before(async () => {
     ihgState.writeIhgBinding(sessions.ensure('ihg', 'personal'), {version: 1, source: 'ihg', profile: 'personal', connectionDigest: ihgState.fingerprint(root.connection), installationId: root.installationId, establishedAt: 1, ...await hotelAccountProof(salt, uid)});
     await setupMarriottPublicRoute('personal', 'hilton', 'transport', sessions);
     const marriott = sessions.ensure('marriott', 'personal');
-    marriottState.establish(marriott, 'personal', marriottState.read(marriott, 'personal'), await hotelAccountProof(salt, consumer));
+    marriottState.establish(marriott, 'personal', marriottState.read(marriott, 'personal'), await hotelAccountProof(salt, marriottMember));
 
     const chrome = chromeMock({extensionId: root.connection.extensionId, pages: url => new URL(url).hostname === 'www.marriott.com' ? marriottHtml(url) : '<main></main>'});
     Object.assign(chrome.local, root.storage);
