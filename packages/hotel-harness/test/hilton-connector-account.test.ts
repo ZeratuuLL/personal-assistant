@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
-import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
+import {ConnectorError} from '../src/connector/client.js';
+import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
+import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
 import {HotelError} from '../src/errors.js';
+import {hiltonChrome, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
 import {FixtureOperation, guest, member, salt, type Scenario} from './fixtures/hilton-connector.js';
 
 const digest = (value: string) => createHash('sha256').update(salt + '\0' + value).digest('hex');
@@ -65,4 +68,103 @@ test('the human tab uses the login route and keeps a loaded login form', async (
     assert.equal(op.calls.filter(c => c.method === 'tab.navigate').length, 0);
     await driver.settle(op);
     op.close();
+});
+
+// ---- B1: Chrome-shaped documents under the composed executor and the real tab lifecycle ----
+// Loading tabs with a committed interactive DOM, configuration arriving later, a complete DOM in a
+// loading tab, same-URL replacement and a hidden foreign destination. Missing data stays unknown.
+const short = {windowMs: 1500, pause: (ms: number, signal: AbortSignal) => delay(Math.min(ms, 100), signal)};
+const sdkReads = (calls: {method: string; params: any}[]) => calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.session');
+const outcome = (driver: HiltonAccountDriver, op: HiltonOperation) => driver.prove(op, salt).then(value => value.status, (error: unknown) => error);
+
+test('a loading tab with a committed interactive DOM is proved in place', async t => {
+    const h = await hiltonChrome(t, {held: () => true, onPage: win => win.eval(signedInSdk())});
+    const driver = new HiltonAccountDriver(short);
+    assert.equal(await outcome(driver, h.op), 'authenticated');
+    assert.equal(h.chrome.tabs.get(h.tabId())!.status, 'loading', 'Chrome never reported complete');
+    assert.equal(sdkReads(h.calls).length, 1);
+    assert.equal(driver.trace.document, 'interactive');
+});
+test('an SDK that arrives later on the same Chrome document is proved on that document', async t => {
+    const h = await hiltonChrome(t, {held: () => true, onPage: win => setTimeout(() => { try { win.eval(signedInSdk()); } catch { /* closed */ } }, 400)});
+    const driver = new HiltonAccountDriver({...short, windowMs: 5000});
+    assert.equal(await outcome(driver, h.op), 'authenticated');
+    const documents = new Set(sdkReads(h.calls).map(c => c.params.document.id));
+    assert.equal(documents.size, 1, 'one Chrome document, one handle');
+    assert.ok(sdkReads(h.calls).length > 1, 'pending reads before the SDK arrived');
+    assert.equal(h.calls.some(c => c.method === 'tab.navigate'), false);
+});
+test('a complete DOM in a tab Chrome still reports loading is never read: the wait is a bounded timeout', async t => {
+    const h = await hiltonChrome(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedInSdk()); h.chrome.setReady(id, 'complete'); }});
+    h.state.deadline = Date.now() + 1500;
+    const driver = new HiltonAccountDriver(short);
+    const error = await outcome(driver, h.op);
+    assert.ok(error instanceof ConnectorError && error.code === 'timeout', String(error));
+    assert.equal(sdkReads(h.calls).length, 0);
+    assert.equal(driver.trace.step('timeout'), 'hilton-account-initial-tab-ready-at-tab-wait-code-timeout-document-none');
+});
+test('a same-URL replacement gets a new handle; the old one is refused and the proof uses the new document', async t => {
+    let pages = 0;
+    const h = await hiltonChrome(t, {held: () => true, onPage: win => { if (++pages > 1) win.eval(signedInSdk()); }});
+    let old: any;
+    const op: HiltonOperation = {...h.op, deadline: h.op.deadline, call: (async (method: string, params: any) => {
+        const result = await h.op.call(method as any, params);
+        if (method === 'sdk.read' && !old) { old = params.document; const id = h.tabId(); h.chrome.replaceDocument(id); setTimeout(() => h.chrome.setReady(id, 'interactive'), 50); }
+        return result;
+    }) as HiltonOperation['call']};
+    const driver = new HiltonAccountDriver({...short, windowMs: 5000});
+    assert.equal(await outcome(driver, op), 'authenticated');
+    const reads = sdkReads(h.calls).map(c => c.params.document.id);
+    assert.ok(new Set(reads).size >= 2 && reads.at(-1) !== old.id, 'the proof read the replacement document');
+    await assert.rejects(h.op.call('sdk.read', {document: old, operation: 'hilton.session', salt}), (error: unknown) => error instanceof ConnectorError);
+});
+test('a hidden foreign destination: the outgoing document is read until commit, then refused; the proof stays unknown', async t => {
+    const h = await hiltonChrome(t, {});
+    let old: any, executedAtCommit = -1;
+    const op: HiltonOperation = {...h.op, deadline: h.op.deadline, call: (async (method: string, params: any) => {
+        const result = await h.op.call(method as any, params);
+        if (method === 'sdk.read' && !old) {
+            old = params.document; const id = h.tabId();
+            h.chrome.navigatePending(id, 'https://foreign.example/');
+            assert.equal((await h.chrome.api.tabs.get(id)).pendingUrl, undefined, 'the destination is hidden');
+            assert.equal(h.chrome.documents.get(id)!.dom.window.location.href, h.home, 'the outgoing DOM stays current');
+            setTimeout(() => { executedAtCommit = h.chrome.executed.length; h.chrome.commit(id); }, 300);
+        }
+        return result;
+    }) as HiltonOperation['call']};
+    const driver = new HiltonAccountDriver(short);
+    assert.equal(await outcome(driver, op), 'unavailable', 'never signed-out or authenticated from missing data');
+    assert.ok(executedAtCommit >= 0);
+    assert.equal(h.chrome.executed.slice(executedAtCommit).some(record => /hilton\.session/.test(JSON.stringify(record.args))), false, 'no account read on the foreign document');
+    await assert.rejects(h.op.call('sdk.read', {document: old, operation: 'hilton.session', salt}), (error: unknown) => error instanceof ConnectorError);
+    assert.match(driver.trace.step()!, /^hilton-account-initial-expired-/);
+});
+test('genuine positive and negative SDK outcomes are retained; an unfinished or empty page stays unknown', async t => {
+    const prove = async (options: Parameters<typeof hiltonChrome>[1]) => { const h = await hiltonChrome(t, options); const driver = new HiltonAccountDriver(short); return {status: await outcome(driver, h.op), driver}; };
+    assert.equal((await prove({onPage: win => win.eval(signedInSdk())})).status, 'authenticated');
+    assert.equal((await prove({onPage: win => win.eval(signedOutSdk)})).status, 'signed-out');
+    let chrome: Awaited<ReturnType<typeof hiltonChrome>>['chrome'] | undefined;
+    const finishing = await hiltonChrome(t, {held: () => true, onPage: (win, _url, id) => { win.eval(signedOutSdk); setTimeout(() => chrome?.finishLoading(id), 300); }});
+    chrome = finishing.chrome;
+    assert.equal(await outcome(new HiltonAccountDriver({...short, windowMs: 5000}), finishing.op), 'signed-out', 'signed out once the same document completes');
+    const loading = await prove({held: () => true, onPage: win => win.eval(signedOutSdk)});
+    assert.equal(loading.status, 'unavailable');
+    assert.match(loading.driver.trace.step()!, /^hilton-account-initial-expired-stage-sdk-false-document-incomplete-document-interactive-polls-\d+$/);
+    const empty = await prove({});
+    assert.equal(empty.status, 'unavailable');
+    assert.match(empty.driver.trace.step()!, /^hilton-account-initial-expired-stage-native-config-pending-document-complete-polls-\d+$/);
+});
+test('a cached sign-in tab that is still loading is not a credential document until Chrome reports it complete', async t => {
+    const form = '<script id="__NEXT_DATA__" type="application/json">{}</script><form><input type="text" name="username"><input type="password" name="password"><button type="submit">Sign In</button></form>';
+    const h = await hiltonChrome(t, {held: url => url.startsWith('https://www.hilton.com/en/hilton-honors/login/'), login: form});
+    const created = await h.op.call('tab.create', {route: 'hilton.login', href: h.login, intentId: 'e'.repeat(32)});
+    const id = h.tabId();
+    const driver = new HiltonAccountDriver({...short, loginFormMs: 5000});
+    h.state.deadline = Date.now() + 800;
+    await assert.rejects(driver.credentialDocument(h.op, async () => created.tab), (error: unknown) => error instanceof ConnectorError && error.code === 'timeout');
+    assert.equal((h.chrome.documents.get(id)!.dom.window.document.querySelector('input[type=password]') as HTMLInputElement).value, '', 'nothing filled');
+    h.state.deadline = Date.now() + 20000;
+    h.chrome.finishLoading(id);
+    const document = await driver.credentialDocument(h.op, async () => created.tab);
+    assert.equal(document.kind, 'document');
 });
