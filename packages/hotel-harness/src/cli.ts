@@ -8,6 +8,7 @@ import { compareHotels,comparisonJSON,renderComparison } from './comparison.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
+import { ihgErrorDisplay } from './providers/ihg/errors.js';
 import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from './request.js';
 import { hotelJSON,renderHotels,searchHotels } from './search.js';
 import { HotelError,Sessions,validate } from './session.js';
@@ -118,6 +119,9 @@ main().catch(error => {
         publicSuffix=` Stage: ${stage}.`;
     }
   }
-  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
+  // Only a step matching the closed IHG grammar is printed (enums and counts only);
+  // every IHG step, ambiguity included, goes through this display alone.
+  if(selectedSource==='ihg'){const lines=ihgErrorDisplay(safe.step);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
+  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });

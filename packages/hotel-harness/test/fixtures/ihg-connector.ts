@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {primitiveFixture} from '../../../browser-extension/test/fixtures/hotel-primitives.js';
-import type {Handle, Method, OperationOwner, Params, Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, methods, type Handle, type Method, type OperationOwner, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {IhgAccountOperation} from '../../src/providers/ihg/connector-account.js';
 import type {RetainedReference} from '../../src/connector/operation.js';
@@ -68,8 +68,15 @@ export interface Scenario {
     signInNavigates?: boolean;
     /** Tab creation fails like a lifecycle that refuses a second anchor. */
     anchor?: 'unresolved';
+    /** Real Chrome: the public root commits but keeps loading optional resources. The
+     * composed lifecycle reports it `loading` with no document handle (attach pins only on
+     * `complete`), and `tab.wait` polls for `complete` until its deadline. */
+    rootLoad?: 'never-complete';
+    /** Real Chrome: once its configuration is ready, the results app rewrites its own URL
+     * (history.replaceState) before the results-page destinations lookup. */
+    resultsChurn?: (href: string) => string;
 }
-type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]};
+type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]; ready: 'loading' | 'complete'};
 type Fixture = ReturnType<typeof primitiveFixture>;
 const routeOf = (href: string): Params<'tab.create'>['route'] => {
     const path = new URL(href).pathname;
@@ -87,6 +94,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     readonly calls: {method: string; params: any}[] = [];
     readonly closed: string[] = [];
     deadline = Date.now() + 600000;
+    /** The connector's default `tab.wait` timeout; tests may shorten it (same deadline rule). */
+    waitDefaultMs: number = methods['tab.wait'].defaultTimeoutMs;
     onHuman?: (tab: Handle) => Promise<void>;
     humanShown = 0;
     consent: 'confirmed' | 'declined' = 'confirmed';
@@ -159,16 +168,17 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         assert.ok(impl);
         impl.assign = (value: string) => { destinations.push(value); };
         this.page(fixture.win, routeOf(href));
-        // A page outside every registered route has no document handle (the connector would refuse the pin).
-        const document = routeOf(href) === null ? null : await fixture.pin();
+        const ready = this.scenario.rootLoad === 'never-complete' && routeOf(href) === 'ihg.public-root' ? 'loading' as const : 'complete' as const;
+        // A page outside every registered route, or one still loading, has no document handle.
+        const document = routeOf(href) === null || ready === 'loading' ? null : await fixture.pin();
         if (document) this.byDocument.set(document.id, fixture);
-        const entry = {fixture, document, href, destinations};
+        const entry = {fixture, document, href, destinations, ready};
         const id = alias ?? fixture.tab.id;
         this.tabs.set(id, entry);
         return {id, entry};
     }
     private state(id: string, entry: TabEntry): Results<'tab.state'> {
-        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: 'complete', owned: true} as any;
+        return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: entry.ready, owned: true} as any;
     }
     async retain(tab: Handle & {kind: 'tab'}): Promise<RetainedReference> {
         const {resource} = await this.call('tab.retain', {tab, purpose: 'ihg-anchor'});
@@ -208,7 +218,17 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             const shown = this.tabs.get(p.tab.id);
             if (!shown || routeOf(shown.href) !== 'ihg.home') throw new ConnectorError('unauthorized-action');
             this.humanShown++; await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
-        if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
+        if (method === 'tab.wait') {
+            // The lifecycle polls Chrome until `complete`, bounded by min(operation, now + timeout).
+            const end = Math.min(this.deadline, Date.now() + (options.timeoutMs ?? this.waitDefaultMs));
+            for (;;) {
+                const entry = this.tabs.get(p.tab.id)!;
+                if (entry.ready === 'complete') return this.state(p.tab.id, entry) as any;
+                if (Date.now() >= end) throw new ConnectorError('timeout');
+                await new Promise(resolve => setTimeout(resolve, Math.max(1, Math.min(p.pollMs ?? bounds.pollDefaultMs, end - Date.now()))));
+            }
+        }
+        if (method === 'tab.state') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') {
             const entry = this.tabs.get(p.tab.id);
             entry?.fixture.close(); this.tabs.delete(p.tab.id); this.closed.push(p.tab.id);
@@ -217,6 +237,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         }
         const fixture = this.byDocument.get(p.document.id);
         assert.ok(fixture, 'document handle is not a fixture page: ' + method);
+        if (method === 'fetch.read' && p.continuation && this.scenario.resultsChurn) fixture.win.history.replaceState(null, '', this.scenario.resultsChurn(fixture.win.location.href));
         const result = await fixture.execute(method, params, options.timeoutMs);
         if (method === 'public.click' && this.navigateAfterClick) {
             this.navigateAfterClick = false;

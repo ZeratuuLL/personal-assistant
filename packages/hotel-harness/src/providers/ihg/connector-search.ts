@@ -1,4 +1,4 @@
-import {methods, type Handle, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {errorCodes, methods, type ErrorCode, type Handle, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {endpoints} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
@@ -25,6 +25,8 @@ export interface IhgSearchOptions {
     configWaitMs?: number;
     /** Bounded wait for the results page after the redirect navigation (0.3: 30 s). */
     navigationWaitMs?: number;
+    /** Receives the value-free step suffix of a failure: the connector code, and the method in flight. */
+    diagnostic?: {step?: string};
 }
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
@@ -37,6 +39,7 @@ const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
 // 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
 const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs);
+const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
 const serializedBytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const month = (date: string) => String(Number(date.slice(5, 7)) - 1).padStart(2, '0') + date.slice(0, 4);
 const day = (date: string) => String(Number(date.slice(8)));
@@ -82,14 +85,21 @@ const offersError = (error: unknown): IhgOffersPageResult | 'timeout' => {
 /** Silent distance-bounded IHG catalog and offers search through the connector. Account
  * proofs belong to HotelRecoveryPolicy (before and after this work). Resolves a result
  * for every outcome; only cancellation and operation timeout throw. */
-export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest, options: IhgSearchOptions = {}): Promise<IhgPriceResult> {
+export async function searchIhgPrices(operation: IhgOperation, request: IhgPriceRequest, options: IhgSearchOptions = {}): Promise<IhgPriceResult> {
+    // Value-free diagnostics: the connector method in flight when an error escapes.
+    let thrown: {method: Method; error: unknown} | undefined, suffix = '';
+    const op: IhgOperation = {
+        call: (async (method: Method, params: never, callOptions?: {timeoutMs?: number}) => { try { return await operation.call(method, params, callOptions); } catch (error) { thrown = {method, error}; throw error; } }) as IhgOperation['call'],
+        remaining: () => operation.remaining(), get signal() { return operation.signal; }, get deadline() { return operation.deadline; }, reference: operation.reference,
+    };
+    const readFailed = (error: unknown, at: Phase): IhgFailure => { const failure = readFailure(error, at); suffix = '-code-' + connectorCode(error); return failure; };
     const failed = (status: IhgPriceResult['status'], phase: Phase) => { const result = emptyIhgPriceResult(request, status, phase); return ihgPriceResultMatchesRequest(result, request) ? result : emptyIhgPriceResult(request, 'site-changed', phase); };
     if (!validIhgPriceRequest(request)) return failed('site-changed', 'initialization');
     const deadline = Date.now() + Math.min(options.budgetMs ?? 240000, op.remaining()), within = () => deadline - Date.now();
     const pause = (ms: number) => (options.pause ?? delay)(ms, op.signal);
     const salt = request.expected.salt, query = request.query;
     let phase: Phase = 'destination-clarify', result = failed('site-changed', phase), tab: TabHandle | undefined;
-    const fail = (failure: IhgFailure) => { phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
+    const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
     try {
         const created = await tabCreate(op, 'ihg.public-root', 'https://www.ihg.com/');
         tab = created.tab;
@@ -101,13 +111,13 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         if ('status' in home) return fail(home), finish();
         phase = 'destination-request';
         let rootRows: Observation;
-        try { rootRows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.config.brand}, salt}); } catch (error) { return fail(readFailure(error, phase)), finish(); }
+        try { rootRows = await op.call('fetch.read', {document: root, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: home.config.brand}, salt}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         const selected = selectRootDestination(rootRows, query.destination);
         if ('status' in selected) return fail(selected), finish();
         const resolved = selected.label;
         phase = 'redirect-request';
         let redirect: Observation;
-        try { redirect = await op.call('fetch.read', {document: root, endpoint: 'ihg.redirect', input: redirectInput(request, resolved, home.config), salt}); } catch (error) { return fail(readFailure(error, phase)), finish(); }
+        try { redirect = await op.call('fetch.read', {document: root, endpoint: 'ihg.redirect', input: redirectInput(request, resolved, home.config), salt}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         const refused = factOf(redirect, 'http.status');
         if (refused !== 200 || truncated(redirect) || factOf(redirect, 'response.json') !== 'true') return fail({status: refused === 403 ? 'access-denied' : refused === 429 ? 'rate-limited' : 'site-changed', phase: typeof refused === 'number' && refused >= 400 && refused < 500 ? 'redirect-response-4xx' : typeof refused === 'number' && refused >= 500 ? 'redirect-response-5xx' : 'redirect-response-body'}), finish();
         phase = 'redirect-proof';
@@ -135,7 +145,7 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         if ('status' in page) return fail(page), finish();
         phase = 'catalog-destination-request';
         let again: Observation;
-        try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { return fail(readFailure(error, phase)), finish(); }
+        try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         const row = selectResultsDestination(again, resolved);
         if ('status' in row) return fail(row), finish();
         phase = 'destination-proof';
@@ -146,7 +156,7 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
         phase = 'results-request';
         let list: Observation;
-        try { list = await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}}); } catch (error) { return fail(readFailure(error, phase)), finish(); }
+        try { list = await op.call('fetch.read', {document: results, endpoint: 'ihg.catalog', input: {detailsInput}, salt, configurationSource: again.result, ...context ? {privateInputs: [{pair: 'ihg.search-context' as const, result: again.result, indices: [row.index]}]} : {}}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         if (!await stable()) return fail({status: 'site-changed', phase: 'results-response-document'}), finish();
         const catalog = parseIhgCatalog(list, {query, resolved, name: request.name, brand: request.brand, maxDistanceKm: request.maxDistanceKm, extent: coordinates ? 'requested-radius' : 'provider-defined'});
         if ('status' in catalog) return fail(catalog), finish();
@@ -211,6 +221,8 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         result = ihgPriceResultMatchesRequest(assembled, request) ? assembled : failed('site-changed', 'property');
     } catch (error) {
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
+        const escaped = thrown as {method: Method; error: unknown} | undefined;
+        suffix = (escaped && escaped.error === error ? '-at-' + escaped.method.replace('.', '-') : '') + '-code-' + connectorCode(error);
         result = failed(op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : code === 'network-error' ? 'network-error' : 'site-changed', phase);
     }
     return await finish();
@@ -218,6 +230,8 @@ export async function searchIhgPrices(op: IhgOperation, request: IhgPriceRequest
         let cleanupComplete = true;
         if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
         tab = undefined;
+        if (!cleanupComplete) suffix = '';
+        if (options.diagnostic && !['complete', 'partial'].includes(result.status)) options.diagnostic.step = suffix;
         return cleanupComplete ? result : failed('cleanup-failed', 'cleanup');
     }
 }
@@ -232,11 +246,12 @@ export async function searchIhgConnector(op: IhgSearchOperation, query: HotelQue
     const binding = op.snapshot.binding as {salt: string; identityDigest: string} | undefined;
     if (!binding) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
     const request: IhgPriceRequest = {source: 'ihg', profile: query.profile, action: 'search-prices-v2', expected: {salt: binding.salt, identityDigest: binding.identityDigest}, query: {destination: query.destination, checkIn: query.checkIn, checkOut: query.checkOut, adults: query.occupancy[0]!.adults, currency: 'USD', payments: [...query.payments]}, maxDistanceKm: criteria.maxDistanceKm ?? defaultIhgMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null};
-    const raw = await searchIhgPrices(op, request, options);
+    const diagnostic: {step?: string} = {};
+    const raw = await searchIhgPrices(op, request, {...options, diagnostic});
     if (!['complete', 'partial'].includes(raw.status)) {
         const destinationFailure = raw.status === 'query-unverified' && destinationPhases.includes(raw.phase);
         const code = raw.status === 'query-unverified' ? (destinationFailure ? 'DESTINATION_AMBIGUOUS' : 'SITE_CHANGED') : statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED';
-        const step = 'ihg-' + raw.phase + (raw.accountStage ? '-' + raw.accountStage : '');
+        const step = 'ihg-' + raw.phase + (raw.accountStage ? '-' + raw.accountStage : '') + (diagnostic.step ?? '');
         throw new (raw.status === 'signed-out' && raw.phase !== 'initial-account' ? IhgRetrievalError : HotelError)(code, step);
     }
     const evidence = projectIhgPriceResult(query, raw, criteria);
