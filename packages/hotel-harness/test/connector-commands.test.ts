@@ -188,12 +188,13 @@ test('a changed request or a changed binding never reuses another context\'s cac
     const f = await localFixture(t, 'hilton', {bound: false});
     const bind = (salt: string) => hiltonState.establishHotelBrowserBinding(f.directory, {version: 1, source: 'hilton', profile: 'transport', extensionId: f.connection.extensionId, establishedAt: 1, salt, identityDigest: createHash('sha256').update(salt + '\0' + member).digest('hex')});
     bind('b'.repeat(64));
-    const pages = new FixtureOperation({});
-    t.after(() => pages.close());
+    const all: FixtureOperation[] = [];
+    let pages = new FixtureOperation({});
+    t.after(() => { for (const p of all) p.close(); });
     let admissions = 0;
     const connect = async (options: {hello: {clientId: string}}) => {
         const reference = {owner: {clientId: options.hello.clientId, operationId: randomHex(), epoch: randomHex()}, resumeProof: 'f'.repeat(64), deadline: 0};
-        return {async open(params: {durationMs?: number}) { admissions++; reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
+        return {async open(params: {durationMs?: number}) { admissions++; pages = new FixtureOperation({}); all.push(pages); reference.deadline = Date.now() + (params.durationMs ?? 60000); return reference; },
             call: async (_reference: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
             async resume() { return {state: 'active', deadline: reference.deadline, creationStopped: false}; },
             async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
