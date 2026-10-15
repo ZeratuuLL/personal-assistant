@@ -239,6 +239,39 @@ test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 erro
         try { await assert.rejects(searchIhgConnector(op, hotelQuery(), {}, fast), (error: unknown) => error instanceof HotelError && error.code === code && error.step === step, step); } finally { op.close(); }
     }
 });
+test('failure steps carry the connector code and the method in flight, value-free (real-Chrome shapes)', async () => {
+    const search = async (scenario: Scenario) => {
+        const op = bound(new IhgFixtureOperation(scenario));
+        try { return await searchIhgConnector(op, hotelQuery(), {}, fast).then(() => assert.fail('expected a failure'), (error: unknown) => { assert.ok(error instanceof HotelError); return {error, op}; }); } finally { op.close(); }
+    };
+    // Run 1: the public root never reaches Chrome `complete`; the lifecycle's tab.wait times out.
+    const slow = await search({rootLoad: 'never-complete'});
+    assert.equal(slow.error.code, 'HOTEL_SEARCH_TIMEOUT');
+    assert.equal(slow.error.step, 'ihg-destination-clarify-at-tab-wait-code-timeout');
+    assert.equal(slow.op.closed.length, 1, 'the root tab is still closed');
+    // Run 2: the results app rewrites its URL beyond the registered presentation key, so the
+    // real executor's refresh refuses the destinations continuation as a changed document.
+    const churn = await search({resultsChurn: href => href + '&qSrt=sBR'});
+    assert.equal(churn.error.code, 'SITE_CHANGED');
+    assert.equal(churn.error.step, 'ihg-catalog-destination-request-code-document-changed');
+    assert.equal(churn.op.log.catalogs.length, 0);
+    // The registered presentation key alone is equivalent: the same search completes.
+    const op = bound(new IhgFixtureOperation({resultsChurn: href => href + '&setPMCookies=true'}));
+    try { assert.equal((await searchIhgConnector(op, hotelQuery(), {}, fast)).hotels[0]!.code, 'MIABC'); } finally { op.close(); }
+    // An escaped error names the method; a provider outcome without one keeps its phase-only step.
+    const escaped = await search({redirect: () => ({redirectURL: 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search#private'})});
+    assert.match(escaped.error.step!, /^ihg-redirect-proof-at-url-observe-code-[a-z-]+$/);
+    const plain = await search({catalog: () => json({data: {getHotels: {}}})});
+    assert.equal(plain.error.step, 'ihg-results-shape');
+    for (const {error} of [slow, churn, escaped]) assert.doesNotMatch(error.step!, /https?:|Miami|qDest|\d{4}-/);
+    // compare prints the step only when it matches the closed grammar.
+    const query = hotelQuery();
+    const failing = (step: string) => compareHotels({targets: [{source: 'ihg', profile: query.profile}], destination: query.destination, occupancy: query.occupancy, currency: query.currency, payments: query.payments, stays: {checkIn: query.checkIn, checkOut: query.checkOut}}, {}, async () => { throw new HotelError('SITE_CHANGED', step); });
+    assert.match(renderComparison(await failing(churn.error.step!)), /Stage: catalog-destination-request\nStep: ihg-catalog-destination-request-code-document-changed/);
+    assert.match(renderComparison(await failing(slow.error.step!)), /Stage: destination-clarify\nStep: ihg-destination-clarify-at-tab-wait-code-timeout/);
+    for (const step of ['ihg-catalog-destination-request-code-secret', 'ihg-catalog-destination-request-at-fetch-read', 'ihg-destination-clarify-at-tab-wait-code-timeout-Miami', 'ihg-catalog-destination-request-code-https://x'])
+        assert.doesNotMatch(renderComparison(await failing(step)), /Step:/, step);
+});
 test('a stay, occupancy or distance the provider contract cannot serve is refused before any browser work', async () => {
     const op = bound(new IhgFixtureOperation({}));
     try {

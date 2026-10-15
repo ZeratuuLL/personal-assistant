@@ -68,6 +68,12 @@ export interface Scenario {
     signInNavigates?: boolean;
     /** Tab creation fails like a lifecycle that refuses a second anchor. */
     anchor?: 'unresolved';
+    /** Real Chrome: the public root keeps loading optional resources, so the composed
+     * lifecycle's `tab.wait` (which waits for Chrome `complete`) times out. */
+    rootLoad?: 'never-complete';
+    /** Real Chrome: once its configuration is ready, the results app rewrites its own URL
+     * (history.replaceState) before the results-page destinations lookup. */
+    resultsChurn?: (href: string) => string;
 }
 type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]};
 type Fixture = ReturnType<typeof primitiveFixture>;
@@ -208,6 +214,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
             const shown = this.tabs.get(p.tab.id);
             if (!shown || routeOf(shown.href) !== 'ihg.home') throw new ConnectorError('unauthorized-action');
             this.humanShown++; await this.onHuman?.(p.tab); return {ended: 'completed'} as any; }
+        if (method === 'tab.wait' && this.scenario.rootLoad === 'never-complete' && routeOf(this.tabs.get(p.tab.id)!.href) === 'ihg.public-root') throw new ConnectorError('timeout');
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') {
             const entry = this.tabs.get(p.tab.id);
@@ -217,6 +224,7 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         }
         const fixture = this.byDocument.get(p.document.id);
         assert.ok(fixture, 'document handle is not a fixture page: ' + method);
+        if (method === 'fetch.read' && p.continuation && this.scenario.resultsChurn) fixture.win.history.replaceState(null, '', this.scenario.resultsChurn(fixture.win.location.href));
         const result = await fixture.execute(method, params, options.timeoutMs);
         if (method === 'public.click' && this.navigateAfterClick) {
             this.navigateAfterClick = false;
