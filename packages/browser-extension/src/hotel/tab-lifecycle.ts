@@ -362,6 +362,14 @@ export class HotelTabLifecycle {
                     item.quarantined = true;
                     throw new TabLifecycleError('ownership-mismatch');
                 }
+                // With both URLs hidden, only the staging exception passed: the tab ID does not show that
+                // the tab still displays staging (it may have navigated to a hidden foreign or human
+                // page). Close it only on positive evidence; otherwise leave it, unconfirmed.
+                const hidden = (href: string | undefined) => href === undefined || href === '';
+                if (hidden(tab.url) && hidden(tab.pendingUrl)) {
+                    if (!await this.stagingShown(item, item.tabId, deadline)) throw new TabLifecycleError('cleanup-unconfirmed');
+                    check();
+                }
                 await deadline.call(() => this.api.tabs.remove(item.tabId!)).catch(error => { if (!absentTab(error, item.tabId!)) throw error; });
                 check();
                 // Confirm absence, including Chrome's acknowledged-but-not-yet-removed case.

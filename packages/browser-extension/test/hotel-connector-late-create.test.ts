@@ -14,12 +14,9 @@ const extensionId = 'a'.repeat(32);
 const within = (ms = 2000) => new LifecycleDeadline(Date.now() + ms);
 
 async function setup({contexts = true} = {}) {
-    const chrome = chromeMock({extensionId, pages: () => '<main></main>'});
+    // The fixture's Chrome reports the extension's own committed tab documents (runtime.getContexts).
+    const chrome = chromeMock({extensionId, pages: () => '<main></main>', extensionContexts: contexts});
     const tabs = chrome.api.tabs as any;
-    // Chrome reports the extension's own documents to it without the tabs permission.
-    if (contexts) (chrome.api.runtime as any).getContexts = async ({contextTypes, tabIds}: {contextTypes: string[]; tabIds: number[]}) =>
-        contextTypes.includes('TAB') ? tabIds.map(id => chrome.tabs.get(id)).filter(tab => tab?.url?.startsWith('chrome-extension://' + extensionId + '/'))
-            .map(tab => ({contextType: 'TAB', tabId: tab!.id, frameId: 0, documentUrl: tab!.url})) : [];
     // An unrelated tab that the lifecycle must never touch.
     const unrelated = (await tabs.create({windowId: 1, url: 'https://www.ihg.com/unrelated', active: false})).id as number;
     const calls: string[] = [];
@@ -33,7 +30,8 @@ async function setup({contexts = true} = {}) {
         return new Promise((resolve, reject) => { release = () => resolve(created); fail = reject; });
     };
     tabs.update = (id: number, value: unknown) => { calls.push('update:' + id); return update(id, value); };
-    tabs.get = (id: number) => { calls.push('get:' + id); return get(id); };
+    let getFails = false;
+    tabs.get = (id: number) => { calls.push('get:' + id); if (getFails) { getFails = false; return Promise.reject(new Error('get failed')); } return get(id); };
     let removeFails = false;
     tabs.remove = (id: number) => { calls.push('remove:' + id); return removeFails ? Promise.reject(new Error('remove failed')) : remove(id); };
     tabs.query = () => { calls.push('query'); return query(); };
@@ -67,8 +65,22 @@ async function setup({contexts = true} = {}) {
         chrome.onPage((id, committed) => { if (committed === url) resolve(); });
         void update(owned()[0], {url});
     });
-    return {chrome, calls, lifecycle, owner, intent, unrelated, owned, timedOut, nextIhgRefused, navigateAway,
-        resolve: () => release!(), reject: () => fail!(new Error('create failed')), failRemove: () => { removeFails = true; }};
+    // Barrier: the staging navigation of the owned tab has committed (its extension document exists).
+    const stagingCommitted = async () => {
+        for (;;) {
+            const id = owned()[0];
+            if (id !== undefined && (await chrome.api.runtime.getContexts!({contextTypes: ['TAB'], tabIds: [id]} as any)).length) return;
+            await new Promise(resolve => setTimeout(resolve, 2));
+        }
+    };
+    // The ordinary path: Chrome replies, the ID is recorded (staging-created), then the next read fails.
+    const failedAfterStaging = async () => {
+        getFails = true;
+        await assert.rejects(lifecycle.create(owner, params, within()), {code: 'cleanup-unconfirmed'});
+        assert.deepEqual([intent().stage, intent().providerNavigation, intent().tabId === owned()[0]], ['staging-created', false, true]);
+    };
+    return {chrome, calls, lifecycle, owner, intent, unrelated, owned, timedOut, nextIhgRefused, navigateAway, stagingCommitted, failedAfterStaging,
+        resolve: () => release!(), reject: () => fail!(new Error('create failed')), failRemove: (fails = true) => { removeFails = fails; }};
 }
 
 const untouched = (f: Awaited<ReturnType<typeof setup>>) => {
@@ -81,6 +93,7 @@ const untouched = (f: Awaited<ReturnType<typeof setup>>) => {
 test('late create: settlement awaits Chrome\'s own create and closes the hidden staging tab', async () => {
     const f = await setup();
     await f.timedOut();
+    await f.stagingCommitted();
     const ended = f.lifecycle.end(f.owner, within());
     f.resolve();
     assert.equal(await ended, true);
@@ -94,6 +107,7 @@ test('late create: an end that times out before Chrome resolves stays uncertain;
     await f.timedOut();
     assert.equal(await f.lifecycle.end(f.owner, within(300)), false);
     await f.nextIhgRefused();
+    await f.stagingCommitted();
     f.resolve();
     assert.equal(f.owned().length, 1);
     assert.equal(await f.lifecycle.end(f.owner, within()), true);
@@ -126,6 +140,7 @@ test('late create: a rejected create stays uncertain', async () => {
 test('late create: a failed close stays uncertain and keeps the tab', async () => {
     const f = await setup();
     await f.timedOut();
+    await f.stagingCommitted();
     f.failRemove();
     const ended = f.lifecycle.end(f.owner, within());
     f.resolve();
@@ -184,5 +199,47 @@ test('late create: without extension-context evidence the late tab is left alone
     assert.equal(await f.lifecycle.end(f.owner, within()), false);
     assert.equal(f.owned().length, 1);
     assert.equal(f.calls.some(c => c.startsWith('remove:')), false);
+    untouched(f);
+});
+
+test('late create: retrying the close of a recorded late tab leaves it once it shows a hidden foreign page', async () => {
+    const f = await setup();
+    await f.timedOut();
+    await f.stagingCommitted();
+    f.failRemove();
+    const ended = f.lifecycle.end(f.owner, within());
+    f.resolve();
+    assert.equal(await ended, false);
+    assert.equal(f.intent().stage, 'staging-created', 'recorded on positive staging evidence');
+    f.failRemove(false);
+    await f.navigateAway('https://example.invalid/human-page');
+    const removes = f.calls.filter(c => c.startsWith('remove:')).length;
+    assert.equal(await f.lifecycle.end(f.owner, within()), false);
+    assert.equal(f.owned().length, 1, 'the foreign page stays open');
+    assert.equal(f.calls.filter(c => c.startsWith('remove:')).length, removes, 'no close on retry');
+    assert.deepEqual([f.intent().closed, f.intent().quarantined], [false, false]);
+    await f.nextIhgRefused();
+    untouched(f);
+});
+
+test('ordinary create: a staging-created tab that shows a hidden foreign page is not closed', async () => {
+    const f = await setup();
+    await f.failedAfterStaging();
+    await f.navigateAway('https://example.invalid/human-page');
+    assert.equal(await f.lifecycle.end(f.owner, within()), false);
+    assert.equal(f.owned().length, 1);
+    assert.equal(f.calls.some(c => c.startsWith('remove:')), false);
+    assert.deepEqual([f.intent().closed, f.intent().quarantined], [false, false]);
+    await f.nextIhgRefused();
+    untouched(f);
+});
+
+test('ordinary create: a staging-created tab still on staging closes', async () => {
+    const f = await setup();
+    await f.failedAfterStaging();
+    await f.stagingCommitted();
+    assert.equal(await f.lifecycle.end(f.owner, within()), true);
+    assert.deepEqual(f.owned(), []);
+    assert.equal(f.intent().closed, true);
     untouched(f);
 });

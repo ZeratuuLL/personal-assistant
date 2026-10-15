@@ -30,7 +30,8 @@ export type Pages = (url: string) => string | undefined;
 export interface ChromeMockOptions {extensionId: string; pages?: Pages; /** Navigation commit delay (default 15 ms). */ navigationMs?: number; /** Host-permitted origins (manifest host_permissions). */ hostPermitted?: string[]; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void;
     /** Heavy pages: the navigation commits and its document exists, but Chrome keeps the tab
      * status `loading` (optional resources stream) while `document.readyState` is `interactive`,
-     * until `finishLoading`. */ heldLoading?(url: string): boolean}
+     * until `finishLoading`. */ heldLoading?(url: string): boolean;
+    /** Set false to model a Chrome without runtime.getContexts (default: present). */ extensionContexts?: boolean}
 
 export function chromeMock(options: ChromeMockOptions) {
     const {extensionId} = options;
@@ -149,6 +150,12 @@ export function chromeMock(options: ChromeMockOptions) {
             onConnect: {addListener: (fn: (port: IngressPort) => void) => { listeners.connect.add(fn); }},
             onInstalled: {addListener: (fn: () => void) => { listeners.installed.add(fn); }},
             onStartup: {addListener: (fn: () => void) => { listeners.startup.add(fn); }},
+            // Like Chrome (116+, no permission): the extension's own documents, here its tab pages.
+            // A tab's context is its committed top document; a pending navigation keeps the
+            // outgoing document, and a tab with nothing committed yet has none.
+            ...options.extensionContexts === false ? {} : {getContexts: async (filter: {contextTypes?: string[]; tabIds?: number[]; documentUrls?: string[]}) => realm([...tabs.keys()]
+                .filter(id => committed.get(id)?.startsWith(origin + '/') && (!filter.contextTypes || filter.contextTypes.includes('TAB')) && (!filter.tabIds || filter.tabIds.includes(id)) && (!filter.documentUrls || filter.documentUrls.includes(committed.get(id)!)))
+                .map(id => ({contextType: 'TAB', tabId: id, frameId: 0, documentUrl: committed.get(id)!})))},
         },
         alarms: {
             get: async (name: string) => realm(alarms.get(name)),
