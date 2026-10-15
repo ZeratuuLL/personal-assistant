@@ -14,7 +14,7 @@ import type {captureHotelRead, CaptureRequest, PricingCacheSelection} from './ca
 import type {hotelNetworkObservation} from './network-page.js';
 import type {documentPinProbe, currentHrefProbe, sameDocumentProbe} from './probe-page.js';
 import {packagedInjections} from './packaged-injections.js';
-import {LifecycleDeadline, TabLifecycleError} from '../../tab-lifecycle-deadline.js';
+import {LifecycleDeadline, TabLifecycleError, absentTab} from '../../tab-lifecycle-deadline.js';
 import type {HotelBrowserApi} from '../../runtime.js';
 import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
@@ -546,13 +546,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
     }
     /** Primitive cleanup only. The composed executor must ALSO await N2.end with
      * this same absolute deadline before releasing N1's site lease. */
-    /** True when the tab no longer shows `documentId` (it navigated on) or the tab is gone. */
+    /** True only on positive evidence: the tab shows a different document, or is confirmed missing. */
     private async replaced(tabId: number, documentId: string, deadline: number): Promise<boolean> {
         try {
             const current = await bounded(this.api.scripting.executeScript({target: {tabId, frameIds: [0]}, injectImmediately: true, world: 'ISOLATED', func: this.injections.probes.pin, args: ['']}), deadline);
             return typeof current[0]?.documentId === 'string' && current[0].documentId !== documentId;
         } catch {
-            try { await bounded(this.api.tabs.get(tabId), deadline); return false; } catch { return true; }
+            // Positive evidence only: a confirmed missing tab. Timeout or any other failure is unconfirmed.
+            try { await bounded(this.api.tabs.get(tabId), deadline); return false; } catch (error) { return absentTab(error, tabId); }
         }
     }
     async settle(owner: OperationOwner, deadline: number): Promise<boolean> {
