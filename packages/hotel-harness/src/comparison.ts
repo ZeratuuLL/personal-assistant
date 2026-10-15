@@ -2,7 +2,9 @@ import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalo
 import { pricePhases } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from './errors.js';
 import { budgetUnverifiedLine,renderOffers } from './offers.js';
+import { hiltonAccountErrorDisplay } from './providers/hilton/account-errors.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
+import { marriottErrorDisplay } from './providers/marriott/errors.js';
 import { hotelProvider } from './providers/index.js';
 import { hiltonPricingStep } from './providers/hilton/connector-search.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
@@ -14,6 +16,18 @@ import { scanBudgetUnverified } from './distance-scan.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
+/** Hilton and Marriott account steps leave the process (stderr, comparison output, diagnostic JSON)
+ * only as complete steps of their closed grammars; any other step with an account prefix is dropped.
+ * Other steps are unchanged. */
+export function validatedAccountStep(step:string|undefined):string|undefined{
+ if(step===undefined)return undefined;
+ // Any step in an account namespace, whatever follows the prefix, must be a complete grammar step.
+ if(step.startsWith('marriott-account'))return marriottErrorDisplay(step).length?step:undefined;
+ if(step.startsWith('hilton-account'))return hiltonAccountErrorDisplay(step).length?step:undefined;
+ return step;
+}
+/** The display lines of a validated account step (none for any other step). */
+export const accountStepLines=(step:string|undefined):string[]=>step?.startsWith('marriott-account')?marriottErrorDisplay(step):hiltonAccountErrorDisplay(step);
 export interface ComparisonPaymentPlan {requested:PaymentKind[];attempted:PaymentKind[];unsupported:PaymentKind[]}
 type Planned={query:HotelQuery;paymentPlan?:ComparisonPaymentPlan};
 export type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
@@ -45,7 +59,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
   // Each provider validates its own native distance evidence independently.
   const criteria=request.criteria;
   try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options})});}
-  catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:safe.step}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
+  catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
  }
  const paymentSummary=request.targets.map(target=>{const plan=comparisonPaymentPlan(target.source,request.payments);return `${target.source} attempted ${plan.attempted.join(', ')||'none'}${plan.unsupported.length?`; unsupported ${plan.unsupported.join(', ')}`:''}`;}).join('; ');
  const distanceProviders=request.targets.map(target=>target.source);
@@ -66,6 +80,7 @@ export function renderComparison(result:HotelComparisonResult):string {
    lines.push(`${outcome.error.code}: ${outcome.error.message}`);
    const step=outcome.error.step;
    if(outcome.query.source==='ihg')lines.push(...ihgErrorDisplay(step));
+   if(outcome.query.source==='hilton'||outcome.query.source==='marriott')lines.push(...accountStepLines(step));
    if(outcome.query.source==='hilton'&&step){
     const phase=pricePhases.find(candidate=>step===`hilton-${candidate}`||step.startsWith(`hilton-${candidate}-`));
     if(phase){

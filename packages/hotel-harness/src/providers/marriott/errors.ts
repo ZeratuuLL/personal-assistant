@@ -62,13 +62,16 @@ export class MarriottAccountTrace {
 /** Give a failed account run its step. Failures before the driver ran, and failures that already
  * carry their own step, are unchanged. A connector code survives as the mapped error's step. */
 export function labelMarriottAccountError(error: unknown, trace: MarriottAccountTrace): unknown {
-    if (!(error instanceof HotelError)) return error;
-    // A malformed Marriott account step collapses to no step; only a complete step of the closed grammar is retained.
-    if (error.step?.startsWith(prefix)) return marriottErrorDisplay(error.step).length ? error : new HotelError(error.code);
-    if (error.step !== undefined && !inList(errorCodes, error.step)) return error;
-    const code = error.step ?? (error.code === 'LOGIN_TIMEOUT' ? 'timeout' : undefined);
-    const step = trace.step(code);
-    return step ? new HotelError(error.code, step) : error;
+    try {
+        if (!(error instanceof HotelError)) return error;
+        // A malformed Marriott account step collapses to no step; only a complete step of the closed grammar is retained.
+        if (error.step?.startsWith(prefix)) return marriottErrorDisplay(error.step).length ? error : new HotelError(error.code);
+        if (error.step !== undefined && !inList(errorCodes, error.step)) return error;
+        const code = error.step ?? (error.code === 'LOGIN_TIMEOUT' || error.code === 'HOTEL_SEARCH_TIMEOUT' ? 'timeout' : undefined);
+        const step = trace.step(code);
+        return step ? new HotelError(error.code, step) : error;
+    // Labelling is diagnostics only: a failing trace keeps the original error.
+    } catch { return error; }
 }
 
 const any = (values: readonly string[]) => '(?:' + values.join('|') + ')';

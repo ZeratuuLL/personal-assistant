@@ -3,6 +3,7 @@ import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel
 import type {HotelAccountStage} from '../../../../browser-extension/src/hotel/protocol.js';
 import {HotelError} from '../../errors.js';
 import type {AccountDriver, AccountObservation} from '../../connector/recovery.js';
+import {HiltonAccountTrace} from './account-errors.js';
 import {factOf, identityOf, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
 
 export const hiltonHomeURL = 'https://www.hilton.com/en/hilton-honors/guest/my-account/';
@@ -109,30 +110,60 @@ export class HiltonAccountDriver implements AccountDriver {
     private proven = false;
     private readonly nativeDocuments = new Set<string>();
     private humanNativeChecks = 0;
+    /** How far the run got; read by the account and search entrypoints to label a failure. */
+    readonly trace = new HiltonAccountTrace();
     constructor(private readonly options: HiltonAccountOptions = {}) {}
     private pause(op: HiltonOperation, ms: number) { return (this.options.pause ?? delay)(ms, op.signal); }
+    /** Diagnostics only: a failing trace never changes a call, a result or an error. */
+    private note(record: (trace: HiltonAccountTrace) => void): void { try { record(this.trace); } catch { /* diagnostics only */ } }
+    /** The same operation, with every call recorded in the trace. No call is added or changed. */
+    private traced(op: HiltonOperation): HiltonOperation {
+        const note = this.note.bind(this);
+        return {
+            call: <M extends Method>(method: M, params: Params<M>, options?: {timeoutMs?: number}): Promise<Results<M>> => {
+                note(trace => trace.call(method));
+                const result = op.call(method, params, options);
+                result.then(value => note(trace => trace.succeeded(method, value)), error => note(trace => trace.failed(error)));
+                return result;
+            },
+            remaining: () => op.remaining(),
+            get signal() { return op.signal; },
+            get deadline() { return op.deadline; },
+            get reference() { return op.reference; },
+        };
+    }
 
-    async humanTab(op: HiltonOperation): Promise<Params<'human.wait'>['tab']> {
+    async humanTab(operation: HiltonOperation): Promise<Params<'human.wait'>['tab']> {
+        const op = this.traced(operation);
+        this.note(trace => trace.enter('human-tab'));
         this.human = true;
         // human.wait presents only a settled login route: wait for a pending navigation first.
-        if (!this.tab) { const created = await tabCreate(op, 'hilton.login', hiltonLoginURL); this.tab = created.tab; await tabReady(op, created.tab, 'complete'); return created.tab; }
+        if (!this.tab) { const created = await tabCreate(op, 'hilton.login', hiltonLoginURL); this.tab = created.tab; await tabReady(op, created.tab, 'complete'); return this.waiting(created.tab); }
         // Preserve a loaded login form and any forward destination the site selected.
         const state = await op.call('tab.state', {tab: this.tab});
         if (state.route !== 'hilton.login') { await tabNavigate(op, this.tab, 'hilton.login', hiltonLoginURL); await tabReady(op, this.tab, 'complete'); }
-        return this.tab;
+        return this.waiting(this.tab);
     }
-    async settle(op: HiltonOperation): Promise<void> {
+    /** The policy's human wait (or the saved-credential fill) follows the returned tab. */
+    private waiting<T>(tab: T): T { this.note(trace => { trace.enter('human-wait'); trace.call('human.wait'); }); return tab; }
+    submitted(): void { this.note(trace => trace.enter('credential-submitted')); }
+    async settle(operation: HiltonOperation): Promise<void> {
+        const op = this.traced(operation);
+        this.note(trace => trace.enter('cleanup'));
         const tab = this.tab;
         this.tab = undefined;
         // The human sign-in is over once its proof is settled; later proofs are ordinary.
         this.human = false; this.proven = false; this.humanNativeChecks = 0; this.nativeDocuments.clear();
         if (tab) await op.call('tab.close', {tab});
+        this.note(trace => trace.settledOnce());
     }
     /** Observed live: the sign-in tab reports complete before Hilton's login app renders its
      * form, and the fixed fill then finds no form. As in 0.3, wait for a combined form with
      * its Sign In control, read the same on two samples, before the credential is filled. */
-    async credentialDocument(op: HiltonOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}> {
+    async credentialDocument(operation: HiltonOperation, openTab: () => Promise<Params<'human.wait'>['tab']>): Promise<Handle & {kind: 'document'}> {
         const tab = await openTab();
+        const op = this.traced(operation);
+        this.note(trace => trace.enter('credential-form'));
         const end = Math.min(op.deadline, Date.now() + (this.options.loginFormMs ?? 20000));
         let previous: string | undefined;
         while (Date.now() < end) {
@@ -151,15 +182,18 @@ export class HiltonAccountDriver implements AccountDriver {
         }
         throw new HotelError('SITE_CHANGED', 'hilton-account-login-form-unavailable');
     }
-    async prove(op: HiltonOperation, salt: string): Promise<AccountObservation> {
+    async prove(operation: HiltonOperation, salt: string): Promise<AccountObservation> {
+        const op = this.traced(operation);
+        this.note(trace => trace.beginProof());
         const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));
-        if (!this.tab) this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab;
+        if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
         // A document that already gave a proof is never read again: later proofs (after consent) start on a fresh account document.
-        else if (!this.human || this.proven) await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL);
-        let last: Pending | undefined;
+        else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
         while (Date.now() < end) {
             const state = await this.inspect(op, salt);
+            this.note(trace => trace.poll());
             if (state.state === 'authenticated') { this.proven = true; return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result}; }
+            this.note(trace => trace.inspected(state.stage));
             if (state.state === 'signed-out') {
                 if (state.stage === 'sdk-missing-stable-identifier-form' || state.stage === 'sdk-missing-stable-password-form') throw new HotelError('CREDENTIAL_RECOVERY_UNAVAILABLE', 'hilton-account-' + state.stage);
                 return {status: 'signed-out'};
@@ -168,27 +202,33 @@ export class HiltonAccountDriver implements AccountDriver {
                 const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
                 throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
             }
-            last = state;
+            this.note(trace => trace.enter('pause'));
             await this.pause(op, 150);
         }
+        // The window expired on a pending page: the trace keeps its last stage and document class.
+        this.note(trace => trace.enter('expired'));
         return {status: 'unavailable'};
     }
 
     private async read(op: HiltonOperation, document: DocumentHandle, salt: string, operation: Params<'sdk.read'>['operation']) { return op.call('sdk.read', {document, operation, salt}); }
     private async sample(op: HiltonOperation, document: DocumentHandle): Promise<'same' | 'changed'> {
         const state = await op.call('tab.state', {tab: this.tab!});
+        if (state.document && state.document.id !== document.id) this.note(trace => trace.replaced());
         return state.document?.id === document.id && state.ready !== 'loading' && state.ready !== 'unavailable' ? 'same' : 'changed';
     }
     private async inspect(op: HiltonOperation, salt: string): Promise<HiltonInspection> {
         let nativeAttempted = false;
         const changed = (): HiltonInspection => nativeAttempted && !this.human ? siteChanged('native-session-changed') : pending('document-changing');
         try {
+            this.note(trace => trace.enter('tab-ready'));
             const first = await tabReady(op, this.tab!, 'interactive');
             if (!first.document || first.ready === 'loading' || first.ready === 'unavailable') return pending('document-changing');
             const document = first.document;
+            this.note(trace => trace.enter('session-read'));
             let inspection = interpretSession(await this.read(op, document, salt, 'hilton.session'));
             if (inspection.state === 'pending' && ['sdk-missing', 'sdk-missing-login-app', 'sdk-missing-login-page', 'sdk-missing-app-shell'].includes(inspection.stage)) {
                 const sdk = inspection;
+                this.note(trace => trace.enter('native-read'));
                 const native = await this.nativeInspect(op, document, salt, sdk);
                 nativeAttempted = native.attempted;
                 // Absent metadata is not positive signed-out evidence: keep the SDK stage.
@@ -208,6 +248,7 @@ export class HiltonAccountDriver implements AccountDriver {
                     return fact('login.settled') === 'true' && ['identifier-only', 'combined', 'password-only'].includes(shape) ? {state: 'eligible', shape} : pending('sdk-missing-login-app');
                 };
                 // The first counted sample is delayed from the initial pin; the second must match.
+                this.note(trace => trace.enter('login-sample'));
                 await this.pause(op, 3000);
                 const one = await sampleLogin();
                 if (one.state !== 'eligible') return one;
@@ -229,6 +270,7 @@ export class HiltonAccountDriver implements AccountDriver {
                     return next;
                 };
                 let stable = true;
+                this.note(trace => trace.enter('false-sample'));
                 for (const wait of [1500, 3000]) {
                     await this.pause(op, wait);
                     const next = await sampleFalse();
@@ -237,6 +279,7 @@ export class HiltonAccountDriver implements AccountDriver {
                 }
                 if (stable) inspection = {state: 'signed-out', stage: branch === 'sdk-false-password-field' ? 'sdk-false-stable-password-field' : 'sdk-false-stable-signin-control'};
             }
+            this.note(trace => trace.enter('document-sample'));
             if (await this.sample(op, document) === 'changed') return changed();
             return inspection;
         } catch (error) {

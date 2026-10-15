@@ -8,6 +8,7 @@ import { distanceScanPolicies } from '../../sources.js';
 import type { HotelQuery,HotelResult,SearchCriteria } from '../../types.js';
 import { commandSignal,runWork,type ConnectorSeams } from '../connector-run.js';
 import type { HotelProviderAdapter } from '../provider.js';
+import { labelHiltonAccountError } from './account-errors.js';
 import { hiltonAccount,hiltonMethods } from './account.js';
 import { HiltonAccountDriver } from './connector-account.js';
 import { hiltonCacheKey,readHiltonCache,writeHiltonCache } from './connector-cache.js';
@@ -32,8 +33,11 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
  // after the whole attested operation (final proof and cleanup included) has succeeded.
  const staging=fs.mkdtempSync(path.join(os.tmpdir(),'hilton-stage-'));
  let published:(()=>void)|undefined;
+ // One fresh driver per operation (the search operation, then any authentication operation);
+ // an account failure is labelled from the latest driver's trace.
+ let driver:HiltonAccountDriver|undefined;
  try{
-  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,
+  const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,
    // The 15-minute raw-result cache is a separate path for unsuppressed bound profiles: a hit is a
    // historical capture, never a fresh account observation.
    early:refresh?undefined:(snapshot,directory)=>{
@@ -49,7 +53,8 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
    });
   published?.();
   return result;
- }finally{dispose();fs.rmSync(staging,{recursive:true,force:true});}
+ }catch(error){throw labelHiltonAccountError(error,driver?.trace);}
+ finally{dispose();fs.rmSync(staging,{recursive:true,force:true});}
 }
 export const hiltonProviderAdapter:HotelProviderAdapter={
  assertQuerySupported:assertHiltonQuerySupported,

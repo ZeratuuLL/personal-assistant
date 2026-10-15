@@ -6,6 +6,7 @@ import { commandSignal,runConnector,type ConnectorSeams } from '../connector-run
 import type { HotelProviderAdapter } from '../provider.js';
 import { marriottAccount,marriottMethods } from './account.js';
 import { MarriottAccountDriver } from './connector-account.js';
+import { labelMarriottAccountError } from './errors.js';
 import { searchMarriottThroughConnector } from './connector-search.js';
 import { validateMarriottEvidence } from './evidence.js';
 import { assertMarriottPublicQuery } from './normalize.js';
@@ -19,10 +20,15 @@ export async function searchMarriott(query: HotelQuery, criteria: SearchCriteria
     criteria = { ...criteria, budgets: criteria.budgets ? structuredClone(criteria.budgets) : undefined };
     const { signal: external, onHumanLogin, connector, ...search } = criteria;
     const { signal, dispose } = commandSignal(external);
+    // One fresh driver per operation (search, then any authentication operation); an account
+    // failure, including SESSION_UNKNOWN after a proof returns unavailable, is labelled from the
+    // latest driver's trace. Search and pricing steps are kept as they are.
+    let driver: MarriottAccountDriver | undefined;
     try {
-        return await runConnector<HotelResult>({ source: 'marriott', profile: query.profile, action: 'search', methods: marriottMethods, driver: () => new MarriottAccountDriver(connector?.marriottTiming), signal, onHumanLogin, seams: connector },
+        return await runConnector<HotelResult>({ source: 'marriott', profile: query.profile, action: 'search', methods: marriottMethods, driver: () => driver = new MarriottAccountDriver(connector?.marriottTiming), signal, onHumanLogin, seams: connector },
             (operation, parts) => searchMarriottThroughConnector(operation, query, search, { driver: parts.driver as MarriottAccountDriver, credentials: parts.credentials, mode: parts.mode, timing: connector?.marriottTiming }), 'search');
-    } finally { dispose(); }
+    } catch (error) { throw driver ? labelMarriottAccountError(error, driver.trace) : error; }
+    finally { dispose(); }
 }
 
 export const marriottProviderAdapter: HotelProviderAdapter = {
