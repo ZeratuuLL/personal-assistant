@@ -108,18 +108,26 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     try {
                         // Subframe loads and same-document navigations report loading after the document
                         // completed; each read already re-proved this exact document.
-                        after = await op.call('tab.state', {tab: tab!});
-                        for (const end = Date.now() + Math.min(hotelReadyCapMs, within()); ['loading', 'interactive'].includes(after.ready) && Date.now() < end;) {
-                            await (options.pause ?? delay)(250, op.signal);
-                            after = await op.call('tab.state', {tab: tab!});
+                        // The window ends before the first read; every pause and read is clamped to it, and a
+                        // reply that arrives after it is not accepted as readiness.
+                        const end = Date.now() + Math.min(hotelReadyCapMs, within());
+                        const read = async () => {
+                            const state = await op.call('tab.state', {tab: tab!}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
+                            return Date.now() > end ? {...state, document: null} : state;
+                        };
+                        after = await read();
+                        while (['loading', 'interactive'].includes(after.ready) && Date.now() < end) {
+                            await (options.pause ?? delay)(Math.min(250, end - Date.now()), op.signal);
+                            after = await read();
                         }
                     } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
                     return {page, prices, after};
                 };
                 let {page, prices, after} = await priceOnce();
                 if (after.document?.id !== page.document!.id) {
-                    retries = 1; delete trace.at; delete trace.code;
-                    ({page, prices, after} = await priceOnce());
+                    retries = 1;
+                    // The retry needs the same budget as a new property; without it the run fails closed here.
+                    if (within() >= 45000) { delete trace.at; delete trace.code; ({page, prices, after} = await priceOnce()); }
                 }
                 if (!after.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) settled = `-after-${after.ready}-${after.route ? 'route' : 'no-route'}`;
                 if (after.document?.id !== page.document!.id) { trace.at = after.document ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }

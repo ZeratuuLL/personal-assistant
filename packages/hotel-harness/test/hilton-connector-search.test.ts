@@ -273,3 +273,39 @@ test('a retry in a 10-hotel scan stays inside the capture and byte budget', asyn
         assert.ok(op.budget.publicBytes + op.budget.privateBytes + op.budget.captureBytes <= 8 * 1024 * 1024);
     } finally { op.close(); }
 });
+test('delayed state reads and late readiness stay inside the 15 s window', async () => {
+    const op = one(), real = op.call.bind(op), timeouts: number[] = [];
+    op.loading = 1000;
+    let skew: (ms: number) => void = () => {};
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'tab.state' && op.calls.some(c => c.method === 'fetch.read')) { timeouts.push(options?.timeoutMs); skew(1500); }
+        return real(method as any, params, options);
+    };
+    const step = await withClock(async pause => { skew = ms => { pause(ms); }; return failedStep(op, {pause}); });
+    assert.match(step, /retry-1/);
+    assert.ok(timeouts.every(t => Number.isInteger(t) && t >= 1 && t <= 2500), 'every state read has a clamped timeout');
+    assert.ok(timeouts.length <= 2 * 10, 'reads stop once the window has expired: ' + timeouts.length);
+});
+test('a late complete reply after the window is not accepted as ready', async () => {
+    const op = one(), real = op.call.bind(op);
+    let late: (ms: number) => void = () => {};
+    (op as any).call = async (method: string, params: any, options: any) => {
+        const value = await real(method as any, params, options);
+        if (method === 'tab.state' && op.calls.some(c => c.method === 'fetch.read')) late(16000);
+        return value;
+    };
+    const step = await withClock(async pause => { late = ms => { pause(ms); }; return failedStep(op, {pause}); });
+    assert.match(step, /^hilton-pricing-hotel-1-retry-1-reads-\d+-at-document-absent-after-complete-route$/);
+});
+test('a nearly exhausted search budget skips the retry and fails closed with its label', async () => {
+    const op = one(), real = op.call.bind(op);
+    op.replaced = 1000;
+    let spend: (ms: number) => void = () => {}, spent = false;
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'tab.state' && !spent && op.calls.some(c => c.method === 'fetch.read')) { spent = true; spend(20000); }
+        return real(method as any, params, options);
+    };
+    const step = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(op, {pause, budgetMs: 60000}); });
+    assert.match(step, /^hilton-pricing-hotel-1-retry-1-reads-\d+-at-document-(?:different|absent)/);
+    assert.equal(op.calls.filter(c => c.method === 'tab.navigate').length, 1, 'no retry navigation');
+});
