@@ -11,6 +11,9 @@ const provider = 'marriott' as const;
 const routes = {
     'marriott.home': {provider: 'marriott', path: '^/(?:default\\.mi|[a-z]{2}[-_][a-z]{2}/default\\.mi)?$', query: []},
     'marriott.login': {provider: 'marriott', path: '^/sign-in\\.mi$', query: []},
+    // The account landing a completed (or already signed-in) sign-in settles on. It only ends
+    // a human sign-in wait; the CLI still proves the account afresh. No document authority.
+    'marriott.account': {provider: 'marriott', path: '^/loyalty/myAccount/[A-Za-z0-9_-]{1,64}\\.mi$', query: []},
     'marriott.search': {provider: 'marriott', path: '^/search/findHotels\\.mi$', query: ['destinationAddress.destination', 'fromDate', 'fromDateDefaultFormat', 't-start', 'toDate', 'toDateDefaultFormat', 'fromToDate_submit', 't-end', 'fromToDate', 'flexibleDateSearch', 'lengthOfStay', 'roomCount', 'numAdultsPerRoom', 'childrenCount', 'useRewardsPoints', 'recordsPerPage', 'searchType', 'isSearch', 'isInternalSearch', 'isRateCalendar', 'isTransient', 'sortOrder', 'page', 'destinationAddress.latitude', 'destinationAddress.longitude', 'destinationAddress.city', 'destinationAddress.stateProvince', 'destinationAddress.country', 'destinationAddress.postalCode']},
     'marriott.availability-calendar': {provider: 'marriott', path: '^/search/availabilityCalendar\\.mi$', query: ['propertyCode', 'fromDate', 'fromDateDefaultFormat', 't-start', 'toDate', 'toDateDefaultFormat', 'fromToDate_submit', 't-end', 'fromToDate', 'flexibleDateSearch', 'lengthOfStay', 'roomCount', 'numAdultsPerRoom', 'childrenCount', 'useRewardsPoints', 'isSearch', 'isInternalSearch', 'isRateCalendar', 'isTransient', 'clusterCode', 'corporateCode', 'groupCode']},
     'marriott.rooms': {provider: 'marriott', path: '^/reservation/rateListMenu\\.mi$', query: ['propertyCode', 'fromDate', 'toDate', 'roomCount', 'numAdultsPerRoom', 'childrenCount', 'useRewardsPoints', 'points']},

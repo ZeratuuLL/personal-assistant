@@ -279,7 +279,7 @@ test('a page-login signed-out proof recovers through the reused owned sign-in ta
 // ---- N3: a redirected sign-in tab is resolved by proof, never by the redirect itself ----------
 const humanWaits = (calls: {method: string}[]) => calls.filter(call => call.method === 'human.wait').length;
 test('a sign-in tab that redirects because the browser is signed in resolves by a fresh proof, not unauthorized-action', async t => {
-    for (const login of ['redirect'] as const) await t.test(login, async child => {
+    for (const login of ['account', 'redirect'] as const) await t.test(login, async child => {
         const f = await marriottEngineFixture(child, sitePages(login)), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
         // The first proof cannot confirm (userDetails 5xx); the browser is in fact signed in.
         let count = 0;
@@ -292,8 +292,8 @@ test('a sign-in tab that redirects because the browser is signed in resolves by 
     });
 });
 test('a redirected sign-in tab without a confirming proof is an explicit unknown, never SIGNED_OUT or a new binding', async t => {
-    for (const bound of [true, false]) await t.test(bound ? 'bound' : 'unbound', async child => {
-        const f = await marriottEngineFixture(child, sitePages('redirect'), {bound}), before = (await f.state.snapshot()).binding, op = await f.open(bound ? 'authentication' : 'binding');
+    for (const [login, bound] of [['account', true], ['account', false], ['redirect', true], ['redirect', false]] as const) await t.test(`${login} ${bound ? 'bound' : 'unbound'}`, async child => {
+        const f = await marriottEngineFixture(child, sitePages(login), {bound}), before = (await f.state.snapshot()).binding, op = await f.open(bound ? 'authentication' : 'binding');
         f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
         f.site.session = () => ({status: 200, body: {authenticated: false}});
         try { await rejects(verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
@@ -315,4 +315,19 @@ test('auth attach tells the human to Confirm exactly when the consent page opens
     assert.equal(before.some(call => call.method === 'consent.request'), false);
     assert.deepEqual(reads(before), ['marriott.identity', 'marriott.identity']);
     assert.ok((await f.state.snapshot()).binding);
+});
+test('a human sign-in that lands on the account page counts only through the fresh proof after it', async t => {
+    for (const after of ['positive', 'other'] as const) await t.test(after, async child => {
+        const f = await marriottEngineFixture(child, sitePages('form')), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
+        f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
+        f.site.session = () => ({status: 500, body: {}});
+        f.site.onHuman = () => {
+            void f.site.load(loginTab(f.site)!, accountLanding);
+            if (after === 'positive') f.site.identity = () => ({status: 200, body: userDetails(member)});
+        };
+        const run = verifyMarriottAccount(op, {driver: driver(), mode: 'manual'});
+        try { if (after === 'positive') await run; else await rejects(run, 'SESSION_UNKNOWN'); } finally { await op.close(true); }
+        assert.deepEqual((await f.state.snapshot()).binding, before);
+        assert.equal(humanWaits(f.site.calls), 1);
+    });
 });
