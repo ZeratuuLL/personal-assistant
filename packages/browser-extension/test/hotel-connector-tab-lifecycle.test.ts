@@ -660,7 +660,7 @@ test('N3 a Marriott sign-in wait completes when the tab settles on the account l
     await f.api.tabs.update(tabId, {url: 'https://www.marriott.com/loyalty/myAccount/default.mi'});
     assert.equal(await waiting, 'completed');
     assert.equal(f.tabs.get(tabId)!.active, true);
-    // The landing is no sign-in route and carries no document authority.
+    // The landing is no route at all: wait completion only (see runtime-marriott-landing for the pin).
     assert.equal((await f.lifecycle.state(owner, created.tab, within())).route, null);
 });
 test('N3 a Marriott sign-in tab already on the account landing is refused before presentation', async () => {

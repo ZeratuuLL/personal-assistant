@@ -17,6 +17,7 @@ import {hotelAccountProof} from '../../../browser-extension/src/hotel/proof.js';
  * extraction, predicates, actions and captures are the connector's own. Only
  * tab lifecycle (create/state/wait/close, navigation loading) is simulated. */
 type Fixture = ReturnType<typeof attachPrimitiveFixture>;
+/** `document` is null (despite the type) on an unregistered page, which the connector never pins. */
 export interface Page {fixture: Fixture; href: string; document: Handle & {kind: 'document'}; win: Fixture['win']; tab: FakeTab}
 export interface FakeTab {handle: Handle & {kind: 'tab'}; page: Page | null; history: string[]; closed: boolean}
 export interface SitePage {html: string; setup?: (page: Page, site: FakeMarriottSite) => void}
@@ -48,7 +49,9 @@ export class FakeMarriottSite {
                 const reply = path === '/mi/phoenix-gateway/session' ? this.session() : path === '/mi/phoenix-account-auth/v2/userDetails' ? this.identity() : {status: 404, body: {}};
                 return new Response(JSON.stringify(reply.body), {status: reply.status, headers: {'content-type': 'application/json'}});
             }});
-            const page: Page = {fixture, href, document: await fixture.pin() as Page['document'], win: fixture.win, tab};
+            // As the connector pins: an unregistered page (e.g. the account landing) has no document.
+            const document = (observedRoute(href, 'marriott') ? await fixture.pin() : null) as Page['document'];
+            const page: Page = {fixture, href, document, win: fixture.win, tab};
             tab.page = page; tab.history.push(href); this.pages.push(page);
             target.setup?.(page, this);
             return;
@@ -84,7 +87,7 @@ export class FakeMarriottSite {
             this.onHuman?.(); return {ended: 'completed'};
         }
         if (method === 'consent.request') return {consent: {kind: 'consent', id: randomHex()}, nonce: params.nonce, decision: this.consent};
-        const page = this.pages.find(value => value.document.id === params.document?.id);
+        const page = this.pages.find(value => value.document && value.document.id === params.document?.id);
         if (!page) throw Object.assign(new Error('unknown document'), {code: 'stale-handle'});
         return page.fixture.execute(method as never, (params.tab ? {...params, tab: page.fixture.tab} : params) as never);
     }
