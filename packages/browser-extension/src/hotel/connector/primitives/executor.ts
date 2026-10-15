@@ -166,10 +166,21 @@ export class HotelPrimitives implements PrimitiveExecutor {
             const reply = await this.page(binding, context, {operation: 'pin', params: {}});
             if (!reply.ok) throw new PrimitiveError(reply.code);
             const op = this.operation(context);
+            this.releaseReplaced(op, tab, context);
             context.retainPrivateBytes(op.privateBytes + 32768);
             this.bind(context, handle, tab, handle.id); op.privateBytes += 32768; this.documents.set(handle.id, binding);
             return handle;
         });
+    }
+    /** The tab now shows a new Chrome document. Every capture input, configuration
+     * source, URL observation and pricing slot is usable only on its own document, so
+     * the older documents' captures and pricing slots are released from the budget. */
+    private releaseReplaced(op: OperationState, tab: Handle, context: ExecutionContext): void {
+        const replaced = new Set([...this.documents.values()].filter(d => ownerKey(d.owner) === ownerKey(context.owner) && d.tab.id === tab.id).map(d => d.handle.id));
+        const released: string[] = [];
+        for (const [id, capture] of op.captures) if (replaced.has(capture.document)) { op.captures.delete(id); op.privateBytes -= capture.bytes; released.push(id); }
+        for (const id of replaced) { const slot = op.pricingCaches.get(id); if (slot) { op.pricingCaches.delete(id); op.privateBytes -= jsonBytes([slot.href, slot.scope]) + 512; } }
+        if (released.length) context.releaseCaptures?.(released);
     }
     /** Fixed credential mechanics share N3's tab queue and exact Chrome document.
      * Only connector-owned N5 code receives this port; it is never a wire API. */

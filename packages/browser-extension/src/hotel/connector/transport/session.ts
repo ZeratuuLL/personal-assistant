@@ -12,6 +12,8 @@ export interface ExecutionContext {
     bindHandle(binding: Omit<HandleBinding, 'owner' | 'provider'>): void;
     capture(policy: CapturedObservationPolicy): void;
     retainPrivateBytes(bytes: number): void;
+    /** Captures of a replaced document: nothing can read them again. */
+    releaseCaptures?(ids: readonly string[]): void;
     report429(retryAfterMs?: number): Promise<void>;
 }
 /** These callbacks are connector-owned browser code, never supplied by the CLI.
@@ -151,11 +153,14 @@ export class ConnectorSessions {
         };
         // Serialize all browser primitives per operation (stronger than per-tab).
         // Controls/resume bypass this chain so cancellation can abort pending work.
+        // A read's reply is not kept for replay: the fingerprint stays, and a
+        // repeated request ID is refused instead of answered from memory.
+        const read = methods[c.method].cancellation === 'stop-read';
         entry.pending = selected.serial.then(run).then(reply => {
             const size = jsonBytes(reply);
             if (selected.publicBytes + selected.privateBytes + selected.captureBytes + size + 1024 > bounds.operationBufferedBytes) reply = errorReply(c, 'buffer-exhausted');
-            else selected.publicBytes += size;
-            entry.reply = reply; return reply;
+            else if (!read) selected.publicBytes += size;
+            entry.reply = read ? errorReply(c, 'invalid-input') : reply; return reply;
         });
         // An uncertain result may be returned before browser execution settles.
         // Keep later primitives behind the underlying task, not just its reply.
@@ -249,6 +254,7 @@ export class ConnectorSessions {
                 if (total + op.privateBytes + op.publicBytes > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
                 op.captureBytes = total; op.captures.set(policy.result.id, copy);
             },
+            releaseCaptures: ids => { for (const id of ids) { const prior = op.captures.get(id); if (prior) { op.captureBytes -= jsonBytes(prior); op.captures.delete(id); } } },
             retainPrivateBytes: bytes => this.privateBytes(op, bytes), report429: ms => this.scheduler.report429(op.provider, ms),
         }));
         op.work.add(task); void task.finally(() => op.work.delete(task)).catch(() => {});

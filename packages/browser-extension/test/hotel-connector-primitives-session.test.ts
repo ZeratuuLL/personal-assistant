@@ -39,3 +39,27 @@ test('G8 N1 and N3 share retained capture, replay and pending-frame buffer accou
     }
     const closed = await send(f.command('operation.close', {})); assert.equal(closed.ok, true);
 });
+test('read replies are not retained for replay, and released captures leave the operation budget', async () => {
+    const {capability, command, open, peer} = await import('./fixtures/hotel-connector-transport.js');
+    const tab = {kind: 'tab' as const, id: '7'.repeat(32)}, state = {tab, document: null, route: 'marriott.home', ready: 'complete', owned: true};
+    let captured = 0, release = false; const ids: string[] = [];
+    const executor: PrimitiveExecutor = {capabilities: [capability('tab.create'), capability('tab.state')], async settle() {return true;},
+        async execute(c, context) {
+            if (c.method === 'tab.create') { context.bindHandle({handle: tab, connected: true, quarantined: false}); return state; }
+            if (release) context.releaseCaptures!(ids.splice(0));
+            const id = (++captured).toString(16).padStart(32, '0'); context.capture({result: {kind: 'private-result', id}} as any); ids.push(id);
+            return state;
+        }};
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), executor), p = peer();
+    try {
+        const op = await open(sessions, p);
+        assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.create', {route: 'marriott.home', href: 'https://www.marriott.com/', intentId: '8'.repeat(32)}))).ok, true);
+        const read = command(op.owner, 'tab.state', {tab});
+        assert.equal((await sessions.dispatch(p, read)).ok, true);
+        const again = await sessions.dispatch(p, read); assert.equal(!again.ok && again.error.code, 'invalid-input');
+        for (let i = 1; i < bounds.privateResultsPerOperation; i++) assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.state', {tab}))).ok, true);
+        const full = await sessions.dispatch(p, command(op.owner, 'tab.state', {tab})); assert.equal(!full.ok && full.error.code, 'buffer-exhausted');
+        release = true;
+        assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.state', {tab}))).ok, true);
+    } finally {sessions.stop();}
+});

@@ -169,3 +169,14 @@ test('a configuration that appears after document readiness is waited for with t
     assert.ok(op.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.configuration').length >= 2);
     assert.equal(op.catalogRequests.length, 1);
 });
+test('a 10-hotel cash and points scan completes within one operation budget', async () => {
+    const ten: CatalogRow[] = Array.from({length: 10}, (_, i) => ({ctyhocn: 'MIA' + String.fromCharCode(65 + i) + 'AHX', miles: 1 + i}));
+    const req = request({}, ['cash', 'points']);
+    const {raw, op} = await run({rows: ten}, req);
+    assert.equal(raw.status, 'complete', raw.phase + ' ' + JSON.stringify(raw.nativeFailure));
+    assert.equal(raw.hotels.length, 10);
+    assert.ok(raw.hotels.every(h => h.prices.quotes.some(q => q.strategy === 'points')));
+    assert.deepEqual(raw.scan.attempts, {attempted: 10, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+    assert.ok(op.budget.peakCaptures < 64, 'replaced pages release their captures');
+    assert.equal(priceResultMatchesRequest(raw, req), true);
+});
