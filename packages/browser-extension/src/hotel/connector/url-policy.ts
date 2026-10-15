@@ -32,7 +32,10 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
         const fragment = Object.hasOwn(fragments, route) ? fragments[route] : undefined;
         if (hashAt !== -1 && (!fragment || !fragment.test(href.slice(hashAt)))) return null;
         if (!rule || u.origin !== origins[rule.provider] || u.username || u.password || !new RegExp(rule.path).test(u.pathname) && !locationSearch) return null;
-        if (!observedRoutes.includes(route) && !locationSearch && !routeAllowed(route, href)) return null;
+        // A strict route admits its registered fixed presentation keys for parse only;
+        // routeAllowed stays strict for navigation, tab creation and fetch.
+        const strict = !observedRoutes.includes(route) && !locationSearch;
+        if (strict && !Object.hasOwn(presentation, route) && !routeAllowed(route, href)) return null;
         if(locationSearch&&u.search)return null;
         const rawQuery = href.split('#', 1)[0]!.split('?').slice(1).join('?');
         const rawSegments = rawQuery ? rawQuery.split('&') : [];
@@ -48,6 +51,10 @@ export function parseObservedUrl(route: RouteClass, href: string): ObservedUrl |
                 seen.add(key); pub.push({key, value});
             }
             segments.push({raw, key, value, public: registered});
+        }
+        if (strict && Object.hasOwn(presentation, route)) {
+            const kept = segments.filter(v => !Object.hasOwn(presentation[route]!, v.key)).map(v => v.raw);
+            if (!routeAllowed(route, href.split('?', 1)[0]! + (kept.length ? '?' + kept.join('&') : ''))) return null;
         }
         return {href, route, origin: u.origin, pathname: u.pathname, fragment: u.hash, segments, public: pub};
     } catch { return null; }

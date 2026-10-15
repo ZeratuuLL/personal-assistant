@@ -148,7 +148,14 @@ export const hilton = {
         // search-app guest read at this exact site-originated location page.
         // It is observation-only: routeAllowed and navigation stay unchanged.
         observationPaths: {'hilton.search': ['/en/locations/usa/florida/miami/']},
-        fragments: {}, presentation: {}, comparisonRecipes: {}, comparisonRules: {}, transformRecipes: {}, navigationRecipes: {}, observeSources: {},
+        // B4 (url-transformations.md): the rooms page may add the fixed singleton
+        // flow=rooms to its own URL (0.3 hiltonPriceURLMatches, hotel-price-flow.test.ts:134-138).
+        // Same-document reads and rebase only: routeAllowed, navigation and fetch stay strict;
+        // any other added key, and every registered or opaque value change, still differs.
+        fragments: {}, presentation: {'hilton.rooms': {flow: 'rooms'}},
+        comparisonRecipes: {'hilton.rooms-continuity': {provider: 'hilton', routes: ['hilton.rooms']}},
+        comparisonRules: {'hilton.rooms-continuity': {ignore: [], addedAfter: {flow: 'rooms'}}},
+        transformRecipes: {}, navigationRecipes: {}, observeSources: {},
         transforms: {}, retainedInputGuards: {},
     },
     worker: {
