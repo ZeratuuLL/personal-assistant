@@ -8,6 +8,8 @@ import { compareHotels,comparisonJSON,renderComparison } from './comparison.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
+import { ihgErrorDisplay } from './providers/ihg/errors.js';
+import { marriottErrorDisplay } from './providers/marriott/errors.js';
 import { boundedInteger,comparisonTargets,expandStays,parseMaxDistance,parseOccupancy,parsePayments,validateCriteria } from './request.js';
 import { hotelJSON,renderHotels,searchHotels } from './search.js';
 import { HotelError,Sessions,validate } from './session.js';
@@ -102,11 +104,13 @@ async function main(): Promise<void> {
 main().catch(error => {
   const safe = error instanceof HotelError ? error : new HotelError(typeof error?.code==='string'&&error.code.startsWith('ERR_PARSE_ARGS')?'INVALID_INPUT':'BROWSER_ERROR');
   let log = '';
+  // A Marriott account step reaches the diagnostic only if it is a complete step of the closed grammar.
+  const diagnosticStep = selectedSource==='marriott'&&safe.step?.startsWith('marriott-account-')&&!marriottErrorDisplay(safe.step).length?undefined:safe.step;
   try {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-harness-'));
     fs.chmodSync(directory, 0o700);
     log = path.join(directory, 'diagnostic.json');
-    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:safe.step, explanation: safe.message, capturedAt: new Date().toISOString()}), {mode: 0o600});
+    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString()}), {mode: 0o600});
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
   let publicSuffix='';
   if(selectedSource==='marriott'&&safe.step){
@@ -118,6 +122,11 @@ main().catch(error => {
         publicSuffix=` Stage: ${stage}.`;
     }
   }
-  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
+  // Marriott account steps print only through the closed grammar below (phase, method and class enums).
+  if(selectedSource==='marriott'&&safe.step?.startsWith('marriott-account-')){const lines=marriottErrorDisplay(safe.step);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
+  // Only a step matching the closed IHG grammar is printed (enums and counts only);
+  // every IHG step, ambiguity included, goes through this display alone.
+  if(selectedSource==='ihg'){const lines=ihgErrorDisplay(safe.step);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
+  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account-')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });

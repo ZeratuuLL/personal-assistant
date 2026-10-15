@@ -27,7 +27,10 @@ export interface ScriptRecord {tabId: number; world: string; func: (...args: any
 export type Pages = (url: string) => string | undefined;
 /** `toRealm` re-creates every value Chrome hands the worker in the worker's own realm
  * (a vm realm evaluating the built worker.js); the default is the test realm. */
-export interface ChromeMockOptions {extensionId: string; pages?: Pages; /** Navigation commit delay (default 15 ms). */ navigationMs?: number; /** Host-permitted origins (manifest host_permissions). */ hostPermitted?: string[]; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void}
+export interface ChromeMockOptions {extensionId: string; pages?: Pages; /** Navigation commit delay (default 15 ms). */ navigationMs?: number; /** Host-permitted origins (manifest host_permissions). */ hostPermitted?: string[]; toRealm?<T>(value: T): T; /** Throw to make Chrome reject an injection. */ beforeScript?(script: {world: string; args: unknown[]}): void;
+    /** Heavy pages: the navigation commits and its document exists, but Chrome keeps the tab
+     * status `loading` (optional resources stream) while `document.readyState` is `interactive`,
+     * until `finishLoading`. */ heldLoading?(url: string): boolean}
 
 export function chromeMock(options: ChromeMockOptions) {
     const {extensionId} = options;
@@ -35,13 +38,13 @@ export function chromeMock(options: ChromeMockOptions) {
     const realm = <T>(value: T): T => value === undefined ? value : options.toRealm ? options.toRealm(value) : value;
     const origin = 'chrome-extension://' + extensionId;
     const local: Record<string, unknown> = {}, session: Record<string, unknown> = {};
-    const tabs = new Map<number, HotelTab>(), documents = new Map<number, {dom: JSDOM; id: string; implementations: Map<string, (...args: any[]) => any>}>();
+    const tabs = new Map<number, HotelTab>(), documents = new Map<number, {dom: JSDOM; id: string; implementations: Map<string, (...args: any[]) => any>; ready?: DocumentReadyState}>();
     const listeners = {message: new Set<HotelMessageListener>(), connect: new Set<(port: IngressPort) => void>(), installed: new Set<() => void>(), startup: new Set<() => void>(),
         alarm: new Set<(alarm: {name: string}) => void>(), created: new Set<(tab: HotelTab) => void>(), removed: new Set<(id: number) => void>()};
     // `scripts` records every attempted injection; `executed` only those Chrome actually ran.
     const scripts: ScriptRecord[] = [], executed: ScriptRecord[] = [], alarms = new Map<string, unknown>();
     let nextTab = 20, nextDocument = 1;
-    const page = (id: number, url: string) => {
+    const page = (id: number, url: string, ready?: DocumentReadyState) => {
         documents.get(id)?.dom.window.close(); documents.delete(id);
         let html: string | undefined;
         try { html = new URL(url).protocol === 'https:' ? options.pages?.(url) : undefined; } catch { html = undefined; }
@@ -51,7 +54,10 @@ export function chromeMock(options: ChromeMockOptions) {
         Object.defineProperty(win, 'crypto', {value: {subtle: webcrypto.subtle, getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto)}});
         Object.assign(win, {TextEncoder, TextDecoder, AbortController, ReadableStream, Response, Request, Headers});
         win.HTMLElement.prototype.getClientRects = function() { return [{x: 0, y: 0, top: 0, left: 0, bottom: 20, right: 100, width: 100, height: 20}] as any; };
-        documents.set(id, {dom, id: 'chrome-document-' + nextDocument++, implementations: new Map()});
+        const entry: {dom: JSDOM; id: string; implementations: Map<string, (...args: any[]) => any>; ready?: DocumentReadyState} = {dom, id: 'chrome-document-' + nextDocument++, implementations: new Map(), ready};
+        // A held document reports its own readyState, independent of the tab status.
+        if (ready) Object.defineProperty(win.document, 'readyState', {configurable: true, get: () => entry.ready});
+        documents.set(id, entry);
         for (const fn of pageListeners) fn(id, url);
     };
     const absent = (id: number) => Error(`No tab with id: ${id}.`);
@@ -67,14 +73,20 @@ export function chromeMock(options: ChromeMockOptions) {
     // hidden staging page, "" for a tab with no committed page yet.
     const committed = new Map<number, string>();
     const view = (tab: HotelTab): HotelTab => pending.has(tab.id!) ? {...tab, url: committed.has(tab.id!) ? visible(committed.get(tab.id!)) : '', pendingUrl: visible(tab.url), status: 'loading'} : {...tab, url: visible(tab.url)};
-    const navigate = (tab: HotelTab) => {
+    // Like Chrome, the outgoing document stays current (scripts still run in it) until the
+    // navigation commits; only the commit replaces it.
+    const commits = new Map<number, () => void>();
+    const navigate = (tab: HotelTab, hold = false) => {
         pending.add(tab.id!); tab.status = 'loading';
-        documents.get(tab.id!)?.dom.window.close(); documents.delete(tab.id!);
         const target = tab.url;
-        setTimeout(() => {
+        const commit = () => {
+            commits.delete(tab.id!);
             if (!tabs.has(tab.id!) || tab.url !== target) return;
-            pending.delete(tab.id!); committed.set(tab.id!, target!); tab.status = 'complete'; page(tab.id!, target!);
-        }, options.navigationMs ?? 15);
+            const held = options.heldLoading?.(target!) === true;
+            pending.delete(tab.id!); committed.set(tab.id!, target!); tab.status = held ? 'loading' : 'complete'; page(tab.id!, target!, held ? 'interactive' : undefined);
+        };
+        if (hold) commits.set(tab.id!, commit);
+        else setTimeout(commit, options.navigationMs ?? 15);
     };
     const api = {
         storage: {
@@ -170,6 +182,18 @@ export function chromeMock(options: ChromeMockOptions) {
         /** The tab showing the extension page `file`, if any. */
         pageTab: (file: string) => [...tabs.values()].find(tab => tab.url?.startsWith(origin + '/' + file)),
         sender: (tab: HotelTab, documentId = 'consent-document'): HotelSender => ({id: extensionId, url: tab.url, origin, frameId: 0, documentId, tab: {id: tab.id}}),
+        /** A site-directed navigation that stays pending until `commit`: the outgoing
+         * document stays current; a destination outside the host permissions is hidden
+         * (no pendingUrl) while the committed URL stays visible. */
+        navigatePending: (id: number, url: string) => { const tab = tabs.get(id)!; tab.url = url; navigate(tab, true); },
+        commit: (id: number) => commits.get(id)?.(),
+        /** A held document's own readyState (the tab status is unchanged). */
+        setReady: (id: number, ready: DocumentReadyState) => { documents.get(id)!.ready = ready; },
+        /** A held load finishes: the same document (same documentId) reaches complete. */
+        finishLoading: (id: number) => { const document = documents.get(id); if (document?.ready) document.ready = 'complete'; tabs.get(id)!.status = 'complete'; },
+        /** The committed page is replaced at the same URL while the tab keeps loading:
+         * a new document (new documentId) whose readyState starts at `loading`. */
+        replaceDocument: (id: number) => { const tab = tabs.get(id)!; tab.status = 'loading'; page(id, committed.get(id)!, 'loading'); },
         /** Simulate the human closing a tab. */
         close: async (id: number) => { await api.tabs.remove(id); },
         dispose: () => { for (const {dom} of documents.values()) dom.window.close(); documents.clear(); },
