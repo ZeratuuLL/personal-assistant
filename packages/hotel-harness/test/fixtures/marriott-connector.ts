@@ -69,7 +69,12 @@ export class FakeMarriottSite {
             await this.load(tab, params.href);
             return this.state(tab);
         }
-        if (method === 'tab.state' || method === 'tab.wait') return this.state(this.tabs.get(params.tab.id)!);
+        if (method === 'tab.state' || method === 'tab.wait') {
+            // A removed tab answers as the lifecycle does: a stale handle.
+            const tab = this.tabs.get(params.tab.id);
+            if (!tab || tab.closed) throw Object.assign(new Error('stale tab'), {code: 'stale-handle'});
+            return this.state(tab);
+        }
         if (method === 'tab.close') { const tab = this.tabs.get(params.tab.id)!; tab.closed = true; return {confirmed: true}; }
         if (method === 'human.wait') { this.onHuman?.(); return {ended: 'completed'}; }
         if (method === 'consent.request') return {consent: {kind: 'consent', id: randomHex()}, nonce: params.nonce, decision: this.consent};

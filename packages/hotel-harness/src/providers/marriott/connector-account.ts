@@ -100,7 +100,13 @@ export class MarriottAccountDriver implements AccountDriver {
                 this.human = created.tab;
             }
             state = previous ? await browser.call('tab.state', {tab: this.human}) : await browser.ready(this.human, until);
-        } catch (error) { if (error instanceof ConnectorError && error.code === 'timeout') return null; throw error; }
+        } catch (error) {
+            if (!(error instanceof ConnectorError)) throw error;
+            if (error.code === 'timeout') return null;
+            // Losing the owned sign-in tab (or its context) is a changed context, never an escape.
+            if (contextCodes.includes(error.code)) { if (error.code === 'stale-handle') this.human = undefined; return 'context-changed'; }
+            throw error;
+        }
         if (state.route !== 'marriott.login' || state.ready !== 'complete' || !state.document) return null;
         if (previous && state.document.id !== previous.id) return 'context-changed';
         let facts;

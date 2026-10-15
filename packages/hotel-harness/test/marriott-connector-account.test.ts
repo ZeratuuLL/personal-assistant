@@ -165,6 +165,28 @@ test('D1: a sign-in tab that changes between the two samples is a changed contex
         assert.equal(r.result.status, 'unavailable');
     });
 });
+test('losing the owned sign-in tab is a changed context, never an escaping error', async t => {
+    await t.test('during the initial wait', async child => {
+        const r = await proveOnce(child, 'form', site => {
+            site.identity = nonconfirming['identity other']; site.session = () => ({status: 200, body: {authenticated: false}});
+            const dispatch = site.dispatch.bind(site);
+            site.dispatch = async (method, params) => {
+                const result = await dispatch(method, params);
+                if (method === 'tab.create' && params.route === 'marriott.login') site.tabs.delete((result as {tab: {id: string}}).tab.id);
+                return result;
+            };
+        });
+        assert.equal(r.result.status, 'context-changed'); assert.equal(r.reason, undefined);
+    });
+    await t.test('during the second sample', async child => {
+        let count = 0;
+        const r = await proveOnce(child, 'form', site => {
+            site.session = () => ({status: 200, body: {authenticated: false}});
+            site.identity = () => { if (++count === 2) site.tabs.delete(loginTab(site)!.handle.id); return {status: 200, body: {status: 'FAILURE'}}; };
+        });
+        assert.equal(r.result.status, 'context-changed'); assert.equal(r.reason, undefined);
+    });
+});
 test('mixed identity samples defeat both predicates', async t => {
     for (const order of [['positive', 'other'], ['other', 'positive'], ['positive', '5xx']] as const) await t.test(order.join(' then '), async child => {
         let count = 0;
