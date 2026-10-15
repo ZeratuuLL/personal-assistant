@@ -191,8 +191,12 @@ test('B5-2 composed: an IHG account-phase tab.create or sdk.read timeout reaches
     let hold: 'tabs.create' | 'sdk.read' | undefined;
     const pending: (() => void)[] = [], tabs = chrome.api.tabs as any, scripting = chrome.api.scripting as any;
     const create = tabs.create, execute = scripting.executeScript;
-    tabs.create = (value: unknown) => hold === 'tabs.create' ? new Promise(resolve => pending.push(() => resolve(create(value)))) : create(value);
+    // A held create materializes the tab in Chrome at once; only its reply is delayed.
+    tabs.create = (value: unknown) => { if (hold !== 'tabs.create') return create(value); const created = create(value); return new Promise(resolve => pending.push(() => resolve(created))); };
     scripting.executeScript = (script: {args?: unknown[]; world?: string}) => hold === 'sdk.read' && JSON.stringify(script.args ?? []).includes('ihg.account') ? new Promise(resolve => pending.push(() => resolve(execute(script)))) : execute(script);
+    // B2-L: Chrome reports the extension's own tab documents to it without the tabs permission.
+    (chrome.api.runtime as any).getContexts = async ({contextTypes, tabIds}: {contextTypes: string[]; tabIds?: number[]}) => contextTypes.includes('TAB') ? (tabIds ?? []).map(id => chrome.tabs.get(id))
+        .filter(tab => tab?.url?.startsWith('chrome-extension://' + root.connection.extensionId + '/')).map(tab => ({contextType: 'TAB', tabId: tab!.id, frameId: 0, documentUrl: tab!.url})) : [];
     // B2-L: Chrome calls in order, and an unrelated tab the connector must never touch.
     const unrelated = (await create({windowId: 1, url: 'https://www.ihg.com/unrelated', active: false})).id as number;
     const calls: {name: string; id?: number; at: number}[] = [], log = (name: string, id?: number) => { calls.push({name, id, at: Date.now()}); };
