@@ -5,6 +5,7 @@ import {immutableAccountSnapshot} from '../verified-account-work.js';
 import {HotelError} from '../errors.js';
 import {HotelConnectorClient, ConnectorError, type OperationReference} from './client.js';
 import {readConnectorDiscovery} from './client-discovery.js';
+import {markBoundary, marked, type ConnectorLockPhase} from './diagnostics.js';
 import {LocalHotelState, type LocalStateSnapshot} from './state.js';
 
 export type OperationClient = Pick<HotelConnectorClient, 'open' | 'call' | 'resume' | 'cancel' | 'finish' | 'close'>;
@@ -50,6 +51,9 @@ export class LocalHotelOperation {
     private stoppedBy?: 'cancelled' | 'timeout';
     private retainedUnresolved = false;
     private abortListener: () => void;
+    /** This operation's local state transactions run one at a time (B5-1). Each is short
+     * and holds the file lock only inside it; another process still meets PROFILE_BUSY. */
+    private transactions: Promise<unknown> = Promise.resolve();
     private constructor(private readonly options: LocalOperationOptions) {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
@@ -68,7 +72,7 @@ export class LocalHotelOperation {
         const op = new LocalHotelOperation(options);
         try {
             op.check();
-            op.current = await options.state.snapshot();
+            op.current = await marked(options.state.snapshot(), {at: 'lock', phase: 'snapshot'});
             const read = await readConnectorDiscovery(op.current.connectionRoot);
             if (!isDeepStrictEqual(read.connection, op.current.connection)) throw new HotelError('PROFILE_MISMATCH');
             op.discovery = immutableAccountSnapshot(read.discovery);
@@ -81,16 +85,16 @@ export class LocalHotelOperation {
             const admissionMs = Math.min(options.admissionMs ?? bounds.admissionDefaultMs, op.remaining());
             // No file lock survives snapshot(), including while all slots/site
             // leases are occupied or while Chrome is absent.
-            op.client = await (options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs, signal: op.signal});
-            await op.revalidate();
+            op.client = await marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs, signal: op.signal}), {at: 'connect'});
+            await op.revalidate('open-revalidate');
             const opening = op.opening = op.client.open({provider: options.state.source, purpose: options.purpose, durationMs: op.remaining(), admissionMs: Math.min(admissionMs, op.remaining())});
             // An abandoned admission may finish later. Cancel its exact owner;
             // never open another operation or silently release an uncertain lease.
-            const reference = await op.bounded(() => opening);
+            const reference = await marked(op.bounded(() => opening), {at: 'admission'});
             op.remoteDeadline = reference.deadline;
             op.referenceValue = immutableAccountSnapshot({...reference, deadline: Math.min(reference.deadline, op.deadline)});
             if (op.referenceValue.owner.clientId !== op.hello.clientId) throw new ConnectorError('invalid-result');
-            await op.revalidate();
+            await op.revalidate('open-revalidate');
             return op;
         } catch (error) {
             op.terminal = true;
@@ -120,9 +124,16 @@ export class LocalHotelOperation {
         if (Date.now() >= Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity)) throw new ConnectorError('timeout');
         if (this.terminal) throw new ConnectorError('effect-unknown');
     }
-    async revalidate(): Promise<void> {
+    private serial<T>(work: () => Promise<T>): Promise<T> {
+        const run = this.transactions.then(work, work);
+        this.transactions = run.catch(() => undefined);
+        return run;
+    }
+    revalidate(phase?: ConnectorLockPhase, method?: Method): Promise<void> { return this.serial(() => this.revalidateNow(phase, method)); }
+    private async revalidateNow(phase?: ConnectorLockPhase, method?: Method): Promise<void> {
         this.check();
-        await this.options.state.revalidate(this.current);
+        const transaction = this.options.state.revalidate(this.current);
+        await (phase ? marked(transaction, {at: 'lock', phase, ...method ? {method} : {}}) : transaction);
         const read = await readConnectorDiscovery(this.current.connectionRoot);
         if (!isDeepStrictEqual(read.connection, this.current.connection) || !isDeepStrictEqual(read.discovery, this.discovery)) throw new HotelError('PROFILE_MISMATCH');
         this.check();
@@ -141,10 +152,15 @@ export class LocalHotelOperation {
     }
     /** N5 accessor and N6–N8 engine seam. State is revalidated on both sides,
      * including failure; late completion can never publish a state mutation. */
-    async outsideLocks<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>): Promise<T> {
-        await this.revalidate();
+    outsideLocks<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>): Promise<T> { return this.guarded(work); }
+    private async guarded<T>(work: (signal: AbortSignal, deadline: number) => Promise<T>, method?: Method): Promise<T> {
+        await this.revalidate('call-before', method);
         try {return await this.bounded(() => work(this.signal, this.deadline));}
-        finally {await this.revalidate();}
+        finally {await this.revalidate('call-after', method);}
+    }
+    /** One connector call; a failure without an earlier boundary is labelled with this call. */
+    private remote<M extends Method, T>(method: M, work: () => Promise<T>, end?: number): Promise<T> {
+        return marked(this.guarded(() => end === undefined ? work() : this.bounded(work, end), method), {at: 'call', method});
     }
     async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number; capture?: CapturedObservationPolicy} = {}): Promise<Results<M>> {
         if (!this.hello.requiredCapabilities.includes(methods[method].capability)) throw new ConnectorError('update-required');
@@ -157,9 +173,9 @@ export class LocalHotelOperation {
             this.humanEnd ??= Math.min(this.deadline, Date.now() + bounds.humanWaitMs);
             const end = this.humanEnd;
             if (end <= Date.now()) throw new ConnectorError('timeout');
-            return this.outsideLocks(() => this.bounded(() => this.client.call(this.referenceValue, method, params, {...options, timeoutMs: Math.min(options.timeoutMs ?? bounds.humanWaitMs, end - Date.now())}), end));
+            return this.remote(method, () => this.client.call(this.referenceValue, method, params, {...options, timeoutMs: Math.min(options.timeoutMs ?? bounds.humanWaitMs, end - Date.now())}), end);
         }
-        return this.outsideLocks(() => this.client.call(this.referenceValue, method, params, options));
+        return this.remote(method, () => this.client.call(this.referenceValue, method, params, options));
     }
     async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
@@ -167,7 +183,7 @@ export class LocalHotelOperation {
         this.humanEnd ??= Math.min(this.deadline, Date.now() + bounds.humanWaitMs);
         const end = this.humanEnd;
         if (end <= Date.now()) throw new ConnectorError('timeout');
-        const result = await this.outsideLocks(() => this.bounded(() => this.client.call(this.referenceValue, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - Date.now()}, {timeoutMs: end - Date.now()}), end));
+        const result = await this.remote('human.wait', () => this.client.call(this.referenceValue, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - Date.now()}, {timeoutMs: end - Date.now()}), end);
         if (result.ended !== 'completed') throw new ConnectorError('cancelled');
     }
     async retain(tab: Params<'tab.retain'>['tab']): Promise<RetainedReference> {
@@ -195,15 +211,19 @@ export class LocalHotelOperation {
     }
     async armSuppression(salt: string): Promise<void> {
         if (this.purpose === 'search') throw new ConnectorError('unauthorized-action');
-        await this.revalidate();
-        this.current = await this.options.state.arm(this.current, salt);
-        this.check();
+        await this.serial(async () => {
+            await this.revalidateNow();
+            this.current = await this.options.state.arm(this.current, salt);
+            this.check();
+        });
     }
     /** Binds/verifies with this operation's discovery installationId only. */
     async commitVerified(proof: Parameters<LocalHotelState['verified']>[1], confirmed: boolean): Promise<void> {
-        await this.revalidate();
-        this.current = await this.options.state.verified(this.current, proof, this.installationId, confirmed, () => this.check());
-        this.check();
+        await this.serial(async () => {
+            await this.revalidateNow();
+            this.current = await this.options.state.verified(this.current, proof, this.installationId, confirmed, () => this.check());
+            this.check();
+        });
     }
     /** Explicit listener replacement retains owner, deadline and human window.
      * It never replays a provider action or resets suppression. */
@@ -220,6 +240,9 @@ export class LocalHotelOperation {
         try {
             const result = cancel || this.signal.aborted || this.terminal ? await this.client.cancel(this.referenceValue) : await this.client.finish(this.referenceValue);
             if (result.cleanup !== 'complete') throw new ConnectorError('cleanup-unconfirmed');
+        } catch (error) {
+            markBoundary(error, {at: 'cleanup'});
+            throw error;
         } finally {
             this.terminal = true;
             this.options.signal?.removeEventListener('abort', this.abortListener);

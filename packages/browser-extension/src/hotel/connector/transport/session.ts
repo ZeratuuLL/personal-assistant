@@ -281,10 +281,20 @@ export class ConnectorSessions {
         op.privateBytes = bytes;
     }
     /** Retry every unconfirmed cleanup (optionally of one site) within the default
-     * cleanup bound. Runs on wake and before a same-site admission; never rejects. */
+     * cleanup bound. Runs on wake and before a same-site admission; never rejects.
+     * A cleanup already in flight is joined; if it too ends unconfirmed, one fresh
+     * attempt runs within the same bound (S-15: a queued admission must not wait for
+     * a release that nothing retries). */
     async retryCleanup(provider?: Site): Promise<void> {
-        const pending = [...this.operations.values()].filter(op => op.state === 'settling' && !op.cleanupComplete && !op.cleanup && (provider === undefined || op.provider === provider));
-        await Promise.all(pending.map(op => this.finish(op, Date.now() + bounds.cleanupDefaultMs)));
+        const deadline = Date.now() + bounds.cleanupDefaultMs;
+        const pending = [...this.operations.values()].filter(op => !op.cleanupComplete && (op.state === 'settling' || op.cleanup) && (provider === undefined || op.provider === provider));
+        // The joined attempt and any fresh one share this single bound. A wait that expires
+        // leaves the underlying cleanup running and the lease held.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([Promise.all(pending.map(async op => {
+            if (op.cleanup && await op.cleanup) return;
+            await this.finish(op, deadline);
+        })), new Promise<void>(resolve => { timer = setTimeout(resolve, Math.max(1, deadline - Date.now())); })]).finally(() => clearTimeout(timer));
     }
     private finish(op: Operation, deadline: number): Promise<boolean> {
         if (op.cleanupComplete) return Promise.resolve(true);

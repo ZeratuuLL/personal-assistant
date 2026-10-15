@@ -66,6 +66,27 @@ for (const boundary of ['connect', 'admission', 'human.wait', 'accessor']) test(
         } finally {await op.close(true);}
     }
 });
+test('B5-1 concurrent calls on one operation never contend with themselves for the real profile lock', async t => {
+    const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
+    const outcome = (p: Promise<unknown>) => p.then(() => 'ok', (error: {code?: string}) => String(error?.code));
+    const codes: string[] = [];
+    try {
+        for (let i = 0; i < 20; i++) codes.push(...await Promise.all([outcome(op.call('operation.state', {})), outcome(op.call('operation.state', {}))]));
+    } finally {await op.close();}
+    assert.deepEqual(codes, Array(40).fill('ok'));
+});
+test('B5-1 a real lock held by another holder still fails at once with PROFILE_BUSY', async t => {
+    const f = await localFixture(t, 'hilton', {realLocks: true}), op = await f.open();
+    try {
+        let started = 0, ended = 0;
+        await f.sessions.locked('hilton', 'transport', async () => {
+            started = Date.now();
+            await assert.rejects(op.call('operation.state', {}), {code: 'PROFILE_BUSY'});
+            ended = Date.now();
+        });
+        assert.ok(ended - started < 5000);
+    } finally {await op.close(true);}
+});
 test('G4 operation deadline includes admission and reconnect cannot renew it', async t => {
     const f = await localFixture(t, 'hilton'), op = await f.open({durationMs: 15000});
     try {

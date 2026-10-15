@@ -25,6 +25,11 @@ import {fileIdentityStore} from '../../credential-worker/src/hotel-credential-ch
 import {memoryIdentityStore, memoryStorage, portPair} from '../../browser-extension/test/fixtures/connector-pairing-ingress.js';
 import {modelSealVerifier, workerBundle} from '../../browser-extension/test/fixtures/worker-bundle.js';
 import type {ConnectorHello} from '../../browser-extension/src/hotel/connector/transport/wire.js';
+import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
+import {hiltonState} from '../../hotel-state/src/hilton.js';
+import {LocalHotelOperation} from '../src/connector/operation.js';
+import {LocalHotelState} from '../src/connector/state.js';
+import {Sessions} from '../src/session.js';
 
 const testOptions = {timeout: 180000};
 const zero = '0'.repeat(64);
@@ -177,6 +182,30 @@ test('first install then upgrade: release, pairing, publication and handshake in
     for (const row of invocations) assert.deepEqual([row.node, row.entry], [path.join(f.executable, 'Contents/MacOS/node'), path.join(f.executable, 'Contents/Resources/worker/entry.js')]);
 });
 
+test('B5-2: after a deliberate upgrade completes, the first ordinary operation is admitted within its existing deadline with no added delay', testOptions, async t => {
+    const f = await commandFixture(t);
+    assert.equal(await f.run(['install', ...f.base('1.0.0')], '1.0.0'), 0, f.err.join('\n'));
+    assert.equal(await f.run(['upgrade', ...f.base('1.0.1')], '1.0.1'), 0, f.err.join('\n'));
+    assert.match(f.out.at(-1)!, /^Upgraded to release 1\.0\.1 for profile dev-test\.$/);
+    const completed = Date.now();
+    // An ordinary bound Hilton profile on the upgraded root, with the real profile locks.
+    const sessions = new Sessions(f.profilesRoot), directory = sessions.directory('hilton', f.profile), connection = readDeviceConnection(f.root);
+    hiltonState.writeHotelBrowserSettings(directory, {version: 2, source: 'hilton', profile: f.profile});
+    hiltonState.establishHotelBrowserBinding(directory, {version: 1, source: 'hilton', profile: f.profile, extensionId: connection.extensionId, establishedAt: 1, salt: 'b'.repeat(64), identityDigest: 'c'.repeat(64)});
+    const admissions: number[] = [];
+    const op = await LocalHotelOperation.open({state: new LocalHotelState('hilton', f.profile, sessions), logicVersion: '1.0.0', purpose: 'search', requiredMethods: ['tab.create'],
+        connect: async options => {
+            admissions.push(options.admissionMs!);
+            const reference = {owner: {clientId: options.hello.clientId, operationId: 'a'.repeat(32), epoch: 'b'.repeat(32)}, resumeProof: 'f'.repeat(64), deadline: Date.now() + bounds.operationDefaultMs};
+            return {open: async () => reference, call: async () => ({}) as never, resume: async () => ({state: 'active', deadline: reference.deadline, creationStopped: false}),
+                cancel: async () => ({cancelled: true, effects: 'none', cleanup: 'complete'}), finish: async () => ({closed: true, cleanup: 'complete'}), close: async () => {}};
+        }});
+    const admitted = Date.now();
+    await op.close();
+    assert.equal(op.installationId, f.storage.data[installationStorageKey], 'the upgraded discovery is the one admitted');
+    assert.deepEqual(admissions, [bounds.admissionDefaultMs], 'the existing admission deadline, unchanged');
+    assert.ok(admitted - completed < 5000, `admitted ${admitted - completed} ms after completion`);
+});
 test('install pairs with the real worker entry, launched from a bundle laid out as build-install.sh packages it', testOptions, async t => {
     const f = await commandFixture(t, true);
     t.after(() => fs.rmSync(f.workerDirectory, {recursive: true, force: true}));

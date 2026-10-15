@@ -243,3 +243,114 @@ test('G4 suspended rate-limit timers recheck actual dispatch time instead of rel
         assert.ok(releases[1]! - releases[0]! >= 25); assert.ok(releases[2]! - releases[1]! >= 25);
     } finally {scheduler.stop();}
 });
+
+// B5-3 (S-15): a same-site admission that arrives while an earlier unconfirmed cleanup attempt is
+// still in flight joins it, and when that attempt also ends unconfirmed it runs one fresh settlement
+// within the same bound. Barrier-controlled: settle #1 fails, settle #2 is held, no sleep decides order.
+async function inflightCleanup() {
+    let calls = 0, faulty = true;
+    const second = deferred<boolean>(), secondStarted = deferred<void>();
+    const executor: PrimitiveExecutor = {capabilities: [], async execute() { throw Error('unused'); },
+        async settle() { calls++; if (calls === 1) return false; if (calls === 2) { secondStarted.resolve(); return second.promise; } return !faulty; }};
+    const store = memoryStore(), sessions = new ConnectorSessions(await ConnectorScheduler.create(store, 0), executor);
+    const openOp = (p: ReturnType<typeof peer>, admissionMs: number) => {
+        const o = owner(sessions, p);
+        return {o, reply: sessions.dispatch(p, command(o, 'operation.open', {provider: 'ihg', purpose: 'search', admissionMs}))};
+    };
+    const leases = () => store.value!.leases.map(lease => lease.owner.operationId);
+    const p1 = peer(), first = openOp(p1, 1000);
+    assert.equal((await first.reply).ok, true);
+    const closed = await sessions.dispatch(p1, command(first.o, 'operation.close'));
+    assert.equal(closed.ok && (closed.result as {cleanup: string}).cleanup, 'unconfirmed');
+    assert.deepEqual(leases(), [first.o.operationId], 'the lease stays held while cleanup is unconfirmed');
+    // Attempt #2 starts under the fault (a second admission retries it) and stays in flight.
+    const r2 = openOp(peer(), 200);
+    await secondStarted.promise;
+    const failed = await r2.reply;
+    assert.equal(failed.ok ? '' : failed.error.code, 'admission-timeout');
+    assert.deepEqual(leases(), [first.o.operationId]);
+    faulty = false;
+    return {sessions, store, first, second, openOp, leases, settles: () => calls,
+        stop: () => { second.resolve(false); sessions.stop(); }};
+}
+
+test('B5-3 S-15 straddle: a queued admission joins the in-flight unconfirmed cleanup and re-runs settlement once', async () => {
+    const s = await inflightCleanup();
+    try {
+        const third = s.openOp(peer(), 1000);
+        s.second.resolve(false);                       // #2 ends unconfirmed after #3 is queued
+        const reply = await third.reply;
+        assert.equal(reply.ok, true, reply.ok ? '' : reply.error.code);
+        assert.equal(s.settles(), 3, 'one fresh settlement after the joined attempt');
+        assert.deepEqual(s.leases(), [third.o.operationId], 'only the new operation owns the lease');
+    } finally { s.stop(); }
+});
+
+test('B5-3 S-15 control: attempt #2 ends before the next admission, which retries and is admitted', async () => {
+    const s = await inflightCleanup();
+    try {
+        s.second.resolve(false);
+        await new Promise(resolve => setImmediate(resolve));
+        const third = s.openOp(peer(), 1000), reply = await third.reply;
+        assert.equal(reply.ok, true, reply.ok ? '' : reply.error.code);
+        assert.equal(s.settles(), 3);
+        assert.deepEqual(s.leases(), [third.o.operationId]);
+    } finally { s.stop(); }
+});
+
+test('B5-3 S-15 an overlapping wake during the in-flight attempt adds no second settlement', async () => {
+    const s = await inflightCleanup();
+    try {
+        const wake = s.sessions.retryCleanup();
+        const third = s.openOp(peer(), 1000);
+        const wakeAgain = s.sessions.retryCleanup();
+        s.second.resolve(false);
+        const reply = await third.reply; await wake; await wakeAgain;
+        assert.equal(reply.ok, true, reply.ok ? '' : reply.error.code);
+        assert.equal(s.settles(), 3, 'the joined callers share one fresh settlement');
+        assert.deepEqual(s.leases(), [third.o.operationId]);
+    } finally { s.stop(); }
+});
+
+test('B5-3 S-15 a cancelled queued waiter releases nothing; the earlier lease stays held until settlement confirms', async () => {
+    const s = await inflightCleanup();
+    try {
+        const p3 = peer(), third = s.openOp(p3, 1000);
+        const cancelled = await s.sessions.dispatch(p3, command(third.o, 'operation.cancel'));
+        assert.equal(cancelled.ok, true);
+        const reply = await third.reply;
+        assert.equal(reply.ok ? '' : reply.error.code, 'cancelled');
+        assert.deepEqual(s.leases(), [s.first.o.operationId], 'the cancelled waiter neither released nor took the lease');
+        s.second.resolve(false);
+        const fourth = s.openOp(peer(), 1000), admitted = await fourth.reply;
+        assert.equal(admitted.ok, true, admitted.ok ? '' : admitted.error.code);
+        assert.deepEqual(s.leases(), [fourth.o.operationId]);
+    } finally { s.stop(); }
+});
+
+test('B5-3 review: retryCleanup stops waiting at its own bound when it joins a maximum-duration close; the cleanup and lease stay', async t => {
+    t.mock.timers.enable({apis: ['Date', 'setTimeout'], now: Date.now()});
+    const started = deferred<void>(), settlement = deferred<boolean>();
+    let settleCalls = 0;
+    const store = memoryStore();
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(store, 0), {
+        capabilities: [], async execute() { throw Error('unused'); },
+        async settle() { settleCalls++; started.resolve(); return settlement.promise; }});
+    const p = peer(), reference = await open(sessions, p, {provider: 'ihg'});
+    // A valid close may wait up to 30 s for settlement; the retry's own bound is 10 s.
+    const closing = sessions.dispatch(p, command(reference.owner, 'operation.close', {}, {timeoutMs: bounds.cleanupMaxMs}));
+    await started.promise;
+    let returned = false;
+    const retry = sessions.retryCleanup('ihg').then(() => { returned = true; });
+    try {
+        t.mock.timers.tick(bounds.cleanupDefaultMs + 1);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(returned, true, 'the retry returned at its own bound');
+        assert.equal(settleCalls, 1, 'the joined settlement keeps running; none was added');
+        assert.deepEqual(store.value!.leases.map(lease => lease.owner.operationId), [reference.owner.operationId], 'the lease stays held');
+        settlement.resolve(true);
+        const closed = await closing;
+        assert.equal(closed.ok && (closed.result as {cleanup: string}).cleanup, 'complete');
+        assert.deepEqual(store.value!.leases, []);
+    } finally { settlement.resolve(true); await closing; await retry; sessions.stop(); }
+});
