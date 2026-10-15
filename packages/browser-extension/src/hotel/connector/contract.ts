@@ -102,6 +102,8 @@ export const inputSchemas = {
     'network.read': s.object({observer: handle('observer')}),
     'network.stop': s.object({observer: handle('observer')}),
     'private.prove': s.object({result: privateResult}), // The same captured observation; no new SDK/fetch and no caller paths/salt.
+    // Retire one owned result: no injection, fetch, SDK call or navigation; every consumer refuses it afterwards.
+    'private.release': s.object({result: privateResult}),
     'public.click': s.object({...effect, observe: s.optional(s.object({root: node, authority, selectors: s.array(selector, bounds.selectors, 1), ...domLimits, waitMs: s.integer(1, 8000)}))}),
     'public.fill': s.object({...effect, value: s.publicText(160, 1)}),
     'consent.request': s.object({provider: providerSchema, candidate: privateResult, purpose: s.literal('new-account-binding'), nonce: s.id}),
@@ -124,7 +126,7 @@ export const outputSchemas = {
     'document.probe': s.object({document, facts: s.array(fact, 16), visitedNodes: s.integer(0, bounds.domMaxNodes), ...evidence}),
     'document.extract': domResult, 'document.snapshot': domResult, 'document.scroll': actionResult,
     'document.wait': s.object({matched: s.boolean, ...evidence}),
-    'sdk.read': observation, 'fetch.read': observation, 'private.prove': observation,
+    'sdk.read': observation, 'fetch.read': observation, 'private.prove': observation, 'private.release': ack,
     'network.observe': s.object({observer: handle('observer'), expiresAt: s.timestamp}),
     'network.read': s.object({facts: s.array(fact, 32), result: s.nullable(privateResult), ...evidence}), 'network.stop': ack,
     'public.click': actionResult, 'public.fill': actionResult,
@@ -136,7 +138,7 @@ export type Results<M extends Method> = s.Infer<typeof outputSchemas[M]>;
 export type Params<M extends Method> = s.Infer<typeof inputSchemas[M]>;
 export interface MethodPolicy {capability: string; defaultTimeoutMs: number; maxTimeoutMs: number; maxOutputBytes: number; cancellation: 'stop-read' | 'settle-resources' | 'effect-unknown-after-dispatch'; lane: 'ordinary' | 'credential'; lease: 'site-sequence' | 'exclusive-auth'; errors: typeof errorCodes}
 const effectMethods: readonly Method[] = ['tab.navigate', 'url.navigate', 'document.scroll', 'public.click', 'public.fill', 'credentials.submit'];
-const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'consent.request', 'human.wait', 'network.observe', 'network.stop'];
+const resourceMethods: readonly Method[] = ['operation.open', 'operation.cancel', 'operation.close', 'tab.create', 'tab.close', 'tab.retain', 'tab.adopt', 'consent.request', 'human.wait', 'network.observe', 'network.stop', 'private.release'];
 const timeouts: Partial<Record<Method, [number, number]>> = {
     'operation.open': [45000, 120000], 'operation.close': [10000, 30000], 'operation.cancel': [10000, 30000],
     'tab.create': [15000, 30000], 'tab.navigate': [15000, 30000], 'tab.wait': [30000, 60000], 'tab.close': [10000, 30000],

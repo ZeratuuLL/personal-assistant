@@ -43,6 +43,7 @@ export const wireFixtures: Record<Method, {provider: 'hilton' | 'ihg' | 'marriot
     'network.read': {provider:'hilton', params:{observer:handle('observer')}, result:{facts:[],result:null,...evidence}},
     'network.stop': {provider:'hilton', params:{observer:handle('observer')}, result:ack},
     'private.prove': {provider:'marriott', params:{result}, result:observation},
+    'private.release': {provider:'hilton', params:{result}, result:ack},
     'public.click': {provider:'marriott', params:effect, result:action},
     'public.fill': {provider:'marriott', params:{...effect,authority:'marriott.destination',value:'Miami'}, result:action},
     'consent.request': {provider:'marriott', params:{provider:'marriott',candidate:result,purpose:'new-account-binding',nonce:id}, result:{consent:handle('consent'),nonce:id,decision:'confirmed'}},
