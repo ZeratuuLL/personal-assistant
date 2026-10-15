@@ -309,3 +309,21 @@ test('a nearly exhausted search budget skips the retry and fails closed with its
     assert.match(step, /^hilton-pricing-hotel-1-retry-1-reads-\d+-at-document-(?:different|absent)/);
     assert.equal(op.calls.filter(c => c.method === 'tab.navigate').length, 1, 'no retry navigation');
 });
+test('an admitted retry is capped by the search deadline and no price is accepted after it', async () => {
+    const op = one(), real = op.call.bind(op), timeouts: number[] = [];
+    op.replaced = 1;
+    let spend: (ms: number) => void = () => {}, navigations = 0;
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'tab.navigate' && ++navigations === 2) { timeouts.push(options?.timeoutMs); spend(40000); }
+        if (method === 'tab.wait' && navigations === 2) { timeouts.push(options?.timeoutMs); spend(20000); }
+        return real(method as any, params, options);
+    };
+    try {
+        const raw = await withClock(async pause => { spend = ms => { pause(ms); }; return searchHiltonPrices(op, request(), {pause, budgetMs: 50000}); });
+        assert.equal(raw.status, 'timeout');
+        assert.equal(raw.hotels.length, 0, 'no price after the deadline');
+        assert.equal(timeouts[0], 15000);
+        assert.ok(timeouts[1]! <= 10000, 'readiness is capped by the time left: ' + timeouts[1]);
+        assert.equal(op.calls.filter(c => c.method === 'fetch.read' && c.params.endpoint !== 'hilton.catalog').length, 6, 'only the first attempt priced');
+    } finally { op.close(); }
+});

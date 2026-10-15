@@ -1,5 +1,5 @@
 import {errorCodes, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
-import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
+import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
 import {defaultHiltonMaxDistanceKm, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonPriceRequest, type HiltonPriceRequest, type HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type {HiltonCatalog, HiltonCatalogFailureReason} from '../../../../browser-extension/src/hotel/providers/hilton/search-page.js';
@@ -9,7 +9,7 @@ import {validatePriceEvidence} from '../../result.js';
 import {distanceScanPolicies} from '../../sources.js';
 import type {HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
 import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cache.js';
-import {delay, tabCreate, tabNavigate, tabReady} from './connector-account.js';
+import {delay, tabCreate, tabReady} from './connector-account.js';
 import {parseCatalog} from './connector-catalog.js';
 import type {HiltonOperation} from './connector-observation.js';
 import {hiltonConnectorPrices, type HiltonPricingTrace} from './connector-pricing.js';
@@ -96,21 +96,23 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                 if (within() < 45000) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
                 // A slow page must not fail the search: wait for readiness up to the per-hotel cap, and when the
                 // document is absent or replaced, read this one hotel again in a fresh document.
+                // Every call is capped by the time left in the search; an expired search fails closed.
+                const left = (cap: number) => { const remaining = deadline - Date.now(); if (remaining <= 0) throw new ConnectorError('timeout'); return Math.min(cap, remaining); };
                 const priceOnce = async () => {
                     phase = 'booking';
-                    await tabNavigate(op, tab!, 'hilton.rooms', hiltonBookingURL(hotel.code, req.query));
-                    const page = await tabReady(op, tab!, 'interactive');
+                    await op.call('tab.navigate', {tab: tab!, route: 'hilton.rooms', href: hiltonBookingURL(hotel.code, req.query), actionId: randomHex()}, {timeoutMs: left(15000)});
+                    const page = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: left(30000)});
                     if (!page.document) throw new ConnectorError('document-changed');
                     phase = 'pricing';
                     const {destination: _destination, ...query} = req.query;
-                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: Math.max(1000, within() - 25000)}, trace);
+                    const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - 25000))}, trace);
                     let after: Awaited<ReturnType<typeof tabReady>>;
                     try {
                         // Subframe loads and same-document navigations report loading after the document
                         // completed; each read already re-proved this exact document.
                         // The window ends before the first read; every pause and read is clamped to it, and a
                         // reply that arrives after it is not accepted as readiness.
-                        const end = Date.now() + Math.min(hotelReadyCapMs, within());
+                        const end = Date.now() + left(hotelReadyCapMs);
                         const read = async () => {
                             const state = await op.call('tab.state', {tab: tab!}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
                             return Date.now() > end ? {...state, document: null} : state;
@@ -121,6 +123,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                             after = await read();
                         }
                     } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                    left(1);
                     return {page, prices, after};
                 };
                 let {page, prices, after} = await priceOnce();

@@ -51,7 +51,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     // following 429 is not detected (accepted, P-H-1 disposition).
     const refusal = async (): Promise<HiltonNativePriceStatus | null> => {
         try {
-            const read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt});
+            const read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}, {timeoutMs: Math.max(1, Math.min(11500, deadline - Date.now()))});
             const value = (id: string) => read.facts.find(f => f.id === id)?.value;
             return value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
         } catch { return null; }
