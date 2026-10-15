@@ -76,7 +76,13 @@ export class FakeMarriottSite {
             return this.state(tab);
         }
         if (method === 'tab.close') { const tab = this.tabs.get(params.tab.id)!; tab.closed = true; return {confirmed: true}; }
-        if (method === 'human.wait') { this.onHuman?.(); return {ended: 'completed'}; }
+        if (method === 'human.wait') {
+            // As the lifecycle presents: only a tab still showing the sign-in page.
+            const tab = this.tabs.get(params.tab.id);
+            if (!tab || tab.closed) throw Object.assign(new Error('stale tab'), {code: 'stale-handle'});
+            if (new URL(tab.page!.win.location.href).pathname !== '/sign-in.mi') throw Object.assign(new Error('departed'), {code: 'unauthorized-action'});
+            this.onHuman?.(); return {ended: 'completed'};
+        }
         if (method === 'consent.request') return {consent: {kind: 'consent', id: randomHex()}, nonce: params.nonce, decision: this.consent};
         const page = this.pages.find(value => value.document.id === params.document?.id);
         if (!page) throw Object.assign(new Error('unknown document'), {code: 'stale-handle'});

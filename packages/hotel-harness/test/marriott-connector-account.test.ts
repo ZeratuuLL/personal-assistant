@@ -94,10 +94,13 @@ test('a session read failing with 500 while userDetails confirms the member is a
 });
 // ---- N2: positive identity proof and the D1 page-login predicate --------------------------------
 const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><input type="text" name="userID"><input type="password" name="password"><button type="submit">Sign In</button></form></main>';
-type Login = 'form' | 'redirect' | 'none' | 'notice' | 'two-forms';
+type Login = 'form' | 'redirect' | 'account' | 'none' | 'notice' | 'two-forms';
+/** The account page a signed-in browser's sign-in tab lands on. */
+const accountLanding = 'https://www.marriott.com/loyalty/myAccount/default.mi';
 const sitePages = (login: Login) => (href: string) => {
     if (!new URL(href).pathname.startsWith('/sign-in.mi')) return home();
     if (login === 'redirect') return {redirect: 'https://www.marriott.com/'};
+    if (login === 'account') return {redirect: accountLanding};
     if (login === 'none') return {html: '<main><h1>Sign In</h1></main>'};
     if (login === 'notice') return {html: signIn.replace('<form', '<div role="alert">The email or password you entered is incorrect.</div><form')};
     if (login === 'two-forms') return {html: signIn + signIn};
@@ -270,4 +273,30 @@ test('a page-login signed-out proof recovers through the reused owned sign-in ta
     assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
     assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 1);
     assert.equal(reads(f.site.calls).includes('marriott.session'), false);
+});
+
+// ---- N3: a redirected sign-in tab is resolved by proof, never by the redirect itself ----------
+const humanWaits = (calls: {method: string}[]) => calls.filter(call => call.method === 'human.wait').length;
+test('a sign-in tab that redirects because the browser is signed in resolves by a fresh proof, not unauthorized-action', async t => {
+    for (const login of ['redirect'] as const) await t.test(login, async child => {
+        const f = await marriottEngineFixture(child, sitePages(login)), before = (await f.state.snapshot()).binding, op = await f.open('authentication');
+        // The first proof cannot confirm (userDetails 5xx); the browser is in fact signed in.
+        let count = 0;
+        f.site.identity = () => ++count <= 2 ? {status: 503, body: {}} : {status: 200, body: userDetails(member)};
+        f.site.session = () => ({status: 500, body: {}});
+        try { await verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}); } finally { await op.close(); }
+        assert.deepEqual((await f.state.snapshot()).binding, before);
+        assert.equal(humanWaits(f.site.calls), 1, 'the refused presentation was attempted once');
+        assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+    });
+});
+test('a redirected sign-in tab without a confirming proof is an explicit unknown, never SIGNED_OUT or a new binding', async t => {
+    for (const bound of [true, false]) await t.test(bound ? 'bound' : 'unbound', async child => {
+        const f = await marriottEngineFixture(child, sitePages('redirect'), {bound}), before = (await f.state.snapshot()).binding, op = await f.open(bound ? 'authentication' : 'binding');
+        f.site.identity = () => ({status: 200, body: {status: 'FAILURE'}});
+        f.site.session = () => ({status: 200, body: {authenticated: false}});
+        try { await rejects(verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}), 'SESSION_UNKNOWN'); } finally { await op.close(true); }
+        assert.deepEqual((await f.state.snapshot()).binding, before);
+        assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
+    });
 });

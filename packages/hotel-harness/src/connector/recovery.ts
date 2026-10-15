@@ -76,7 +76,16 @@ export class HotelRecoveryPolicy {
     private async human(salt: string): Promise<Authenticated> {
         if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
         const tab = await this.operation.outsideLocks(() => this.driver.humanTab(this.operation));
-        await this.operation.waitForHuman(tab);
+        try { await this.operation.waitForHuman(tab); }
+        catch (error) {
+            if (!(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error;
+            // The connector refuses to present a sign-in tab that already left its sign-in page,
+            // before or during presentation (e.g. it redirected because the browser is signed in).
+            // Only a fresh proof decides; the redirect itself is neither sign-in nor sign-out.
+            const raced = await this.prove(salt);
+            if (raced.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
+            return raced;
+        }
         // Human completion and a settled departure are not account proof.
         return this.authenticated(await this.prove(salt));
     }

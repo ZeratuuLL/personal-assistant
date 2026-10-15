@@ -135,7 +135,7 @@ for (const source of ['hilton', 'ihg'] as const) test(`G6 unbound signed-out ${s
         assert.deepEqual((await f.state.snapshot()).markers, {});
     } finally {await op.close();}
 });
-for (const fault of ['decline', 'unanswered', 'changed-proof', 'cleanup', 'cancel-at-commit']) test(`G6 new Marriott ${fault} cannot establish binding or clear bootstrap suppression`, async t => {
+for (const fault of ['decline', 'unanswered', 'changed-proof', 'cleanup', 'cancel-at-commit'] as const) test(`G6 new Marriott ${fault} cannot establish binding or clear bootstrap suppression`, async t => {
     const f = await localFixture(t, 'marriott', {bound: false}); await f.suppress();
     const controller = new AbortController(), op = await f.open({signal: controller.signal}); let consent = false;
     f.hooks.event = async event => {
@@ -261,6 +261,27 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) test(`G6 explicit $
         assert.deepEqual((await f.state.snapshot()).markers, {});
     } finally {await op.close();}
 });
+// N3: the connector refuses to present a sign-in tab that already left its page (redirected
+// before or during presentation). Only a fresh proof decides, never the redirect.
+for (const [name, after, code] of [['authenticated', 'authenticated', undefined], ['signed-out', 'signed-out', 'SESSION_UNKNOWN'], ['unavailable', 'unavailable', 'SESSION_UNKNOWN']] as const)
+    for (const bound of [true, false]) test(`G6 a refused sign-in presentation re-proves: ${name} ${bound ? 'bound' : 'unbound'} ${code ? 'is an explicit unknown' : 'continues'}`, async t => {
+        const f = await localFixture(t, 'marriott', {bound}); await f.suppress(); const op = await f.open(); let reads = 0, work = 0;
+        f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : after === 'authenticated' ? f.authenticated(operation, salt) : {status: after};
+        f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
+        const before = await f.state.snapshot();
+        try {
+            const run = new HotelRecoveryPolicy(op, f.driver, forbidden).run(async () => {work++;});
+            if (code) {
+                await assert.rejects(run, {code});
+                assert.equal(work, 0); assert.deepEqual((await f.state.snapshot()).markers, before.markers); assert.deepEqual((await f.state.snapshot()).binding, before.binding);
+            } else {
+                await run;
+                assert.equal(work, 1); assert.deepEqual((await f.state.snapshot()).markers, {});
+                assert.equal(f.events.filter(event => event === 'consent.request').length, bound ? 0 : 1);
+            }
+            assert.equal(reads, code ? 2 : bound ? 3 : 4);
+        } finally {await op.close(true);}
+    });
 test('G6 search authority cannot create human recovery tabs or establish a new binding', async t => {
     const f = await localFixture(t, 'marriott', {bound: false}), op = await f.open({purpose: 'search'});
     try {
