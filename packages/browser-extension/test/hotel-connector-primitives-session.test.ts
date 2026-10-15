@@ -39,3 +39,44 @@ test('G8 N1 and N3 share retained capture, replay and pending-frame buffer accou
     }
     const closed = await send(f.command('operation.close', {})); assert.equal(closed.ok, true);
 });
+test('settled read replies stay unreachable and uncounted; duplicates in flight join; released captures leave the budget', async () => {
+    const {capability, command, deferred, open, peer} = await import('./fixtures/hotel-connector-transport.js');
+    const {jsonBytes} = await import('../src/hotel/connector/schema.js');
+    const tab = {kind: 'tab' as const, id: '7'.repeat(32)}, document = {kind: 'document' as const, id: '9'.repeat(32)};
+    const state = {tab, document: null, route: 'marriott.home', ready: 'complete', owned: true};
+    // About 400 KB of public text per read: 21 settled reads exceed 8 MB if any stay reachable.
+    const snapshot = {document, rows: Array.from({length: 50}, () => ({text: 'public text '.repeat(660)})), visitedNodes: 50, complete: true, limit: null};
+    let captured = 0, release = false, gate: Promise<void> | undefined; const ids: string[] = [];
+    const executor: PrimitiveExecutor = {capabilities: [capability('tab.create'), capability('tab.state'), capability('document.snapshot')], async settle() {return true;},
+        async execute(c, context) {
+            if (c.method === 'tab.create') { context.bindHandle({handle: tab, connected: true, quarantined: false}); context.bindHandle({handle: document, tab: tab.id, document: document.id, connected: true, quarantined: false}); return state; }
+            if (c.method === 'document.snapshot') { await gate; return structuredClone(snapshot); }
+            if (release) context.releaseCaptures!(ids.splice(0));
+            const id = (++captured).toString(16).padStart(32, '0'); context.capture({result: {kind: 'private-result', id}} as any); ids.push(id);
+            return state;
+        }};
+    const sessions = new ConnectorSessions(await ConnectorScheduler.create(memoryStore(), 0), executor), p = peer();
+    try {
+        const op = await open(sessions, p);
+        assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.create', {route: 'marriott.home', href: 'https://www.marriott.com/', intentId: '8'.repeat(32)}))).ok, true);
+        const read = () => command(op.owner, 'document.snapshot', {document, authority: 'marriott.catalog', selectors: ['.property-card']});
+        // A duplicate that arrives while the read runs joins it.
+        const running = deferred<void>(); gate = running.promise;
+        const first = read(), joined = [sessions.dispatch(p, first), sessions.dispatch(p, first)];
+        running.resolve(); const [a, b] = await Promise.all(joined); gate = undefined;
+        assert.equal(a!.ok && b!.ok, true); assert.equal(a, b);
+        for (let i = 0; i < 20; i++) assert.equal((await sessions.dispatch(p, read())).ok, true);
+        const again = await sessions.dispatch(p, first); assert.equal(!again.ok && again.error.code, 'invalid-input');
+        // What the operation still holds is what it counts: no settled record reaches a reply body.
+        const operation = [...(sessions as any).operations.values()][0];
+        const retained = (await Promise.all([...operation.records.values()].map(async (r: any) => [r.reply, await r.pending]))).flat();
+        assert.ok(retained.every((reply: any) => !reply?.ok || reply.method !== 'document.snapshot'));
+        const held = retained.reduce((sum: number, reply: unknown) => sum + jsonBytes(reply ?? null), 0);
+        assert.ok(held <= operation.publicBytes + operation.privateBytes + operation.captureBytes, `${held} retained bytes are counted`);
+        assert.ok(operation.publicBytes < 1024 * 1024, 'read replies are not charged');
+        for (let i = 0; i < bounds.privateResultsPerOperation; i++) assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.state', {tab}))).ok, true);
+        const full = await sessions.dispatch(p, command(op.owner, 'tab.state', {tab})); assert.equal(!full.ok && full.error.code, 'buffer-exhausted');
+        release = true;
+        assert.equal((await sessions.dispatch(p, command(op.owner, 'tab.state', {tab}))).ok, true);
+    } finally {sessions.stop();}
+});

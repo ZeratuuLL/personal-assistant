@@ -1,7 +1,7 @@
-import type {Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {errorCodes, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
-import {defaultHiltonMaxDistanceKm, priceResponseLimit, priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonPriceRequest, type HiltonPriceRequest, type HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {defaultHiltonMaxDistanceKm, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonPriceRequest, type HiltonPriceRequest, type HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type {HiltonCatalog, HiltonCatalogFailureReason} from '../../../../browser-extension/src/hotel/providers/hilton/search-page.js';
 import {emptyPriceResult, hiltonBookingURL} from '../../../../browser-extension/src/hotel/providers/hilton/search.js';
 import {HotelError} from '../../errors.js';
@@ -12,12 +12,23 @@ import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cac
 import {delay, tabCreate, tabNavigate, tabReady} from './connector-account.js';
 import {parseCatalog} from './connector-catalog.js';
 import type {HiltonOperation} from './connector-observation.js';
-import {hiltonConnectorPrices} from './connector-pricing.js';
+import {hiltonConnectorPrices, type HiltonPricingTrace} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
 import {assertHiltonQuerySupported, hiltonPriceFailureStep} from './search.js';
 
 export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read'] as const satisfies readonly Method[];
-export interface HiltonSearchOptions {budgetMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>}
+export interface HiltonSearchOptions {
+    budgetMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>;
+    /** Receives the value-free step suffix of a booking or pricing failure. */
+    diagnostic?: {step?: string};
+}
+const fatal: {[key: string]: HiltonPriceResult['status']} = {'session-required': 'signed-out', 'account-changed': 'identity-mismatch', 'access-denied': 'access-denied', 'rate-limited': 'rate-limited', 'challenge': 'challenge', 'site-changed': 'site-changed', 'query-unverified': 'site-changed', 'oversized': 'site-changed', 'config-unsupported': 'site-changed', 'invalid-input': 'site-changed'};
+const any = (values: readonly string[]) => '(?:' + values.join('|') + ')';
+/** The closed grammar of a booking or pricing step: enums and counts only. */
+export const hiltonPricingStep = new RegExp('^hilton-(?:booking|pricing)' +
+    `(?:-${any(Object.keys(fatal))}-${any(['validation', 'configuration', 'session', 'shop-availability', 'room-rates', 'payment-totals', 'mixed-totals', 'completed'])}(?:-${any([...hiltonNativePriceReasons, ...hiltonNativeShopReasons, ...hiltonNativeRoomReasons])})?)?` +
+    `(?:-hotel-\\d{1,3})?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state)-code-${any(errorCodes)}|-at-result|-at-document-(?:absent|different))?` +
+    '(?:-after-(?:loading|interactive|complete|unavailable)-(?:route|no-route))?$');
 
 const catalogError = (code: string): {status: HiltonCatalog['status']; failure: HiltonCatalogFailureReason} =>
     code === 'network-error' ? {status: 'network-error', failure: 'request-failed'} : code === 'access-denied' ? {status: 'access-denied', failure: 'http-response'} : code === 'rate-limited' ? {status: 'rate-limited', failure: 'http-response'} :
@@ -26,7 +37,14 @@ const catalogError = (code: string): {status: HiltonCatalog['status']; failure: 
 
 /** Hilton catalog, distance selection and per-property pricing through the connector.
  * Account proofs belong to HotelRecoveryPolicy (before and after this work). */
-export async function searchHiltonPrices(op: HiltonOperation, req: HiltonPriceRequest, options: HiltonSearchOptions = {}): Promise<HiltonPriceResult> {
+export async function searchHiltonPrices(operation: HiltonOperation, req: HiltonPriceRequest, options: HiltonSearchOptions = {}): Promise<HiltonPriceResult> {
+    // D1 diagnostics: the failing property, the reads so far, where it failed and the tab state after.
+    let reads = 0, hotelNumber = 0, settled = '';
+    const trace: HiltonPricingTrace = {};
+    const op: HiltonOperation = {
+        call: ((method: Method, params: never, callOptions?: {timeoutMs?: number}) => { if (method === 'sdk.read' || method === 'fetch.read') reads++; return operation.call(method, params, callOptions); }) as HiltonOperation['call'],
+        remaining: () => operation.remaining(), get signal() { return operation.signal; }, get deadline() { return operation.deadline; }, reference: operation.reference,
+    };
     if (!validHiltonPriceRequest(req)) return emptyPriceResult(req, 'site-changed');
     const deadline = Date.now() + Math.min(options.budgetMs ?? 240000, op.remaining()), within = () => Math.max(1, deadline - Date.now());
     let phase: HiltonPriceResult['phase'] = 'initialization', result = emptyPriceResult(req, 'site-changed');
@@ -72,6 +90,7 @@ export async function searchHiltonPrices(op: HiltonOperation, req: HiltonPriceRe
             const ledger = new ScanLedger();
             for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
                 const hotel = selected[hotelIndex]!;
+                hotelNumber = hotelIndex + 1; delete trace.at; delete trace.code; settled = '';
                 if (within() < 45000) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
                 phase = 'booking';
                 await tabNavigate(op, tab, 'hilton.rooms', hiltonBookingURL(hotel.code, req.query));
@@ -79,10 +98,20 @@ export async function searchHiltonPrices(op: HiltonOperation, req: HiltonPriceRe
                 if (!page.document) throw new ConnectorError('document-changed');
                 phase = 'pricing';
                 const {destination: _destination, ...query} = req.query;
-                const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: Math.max(1000, within() - 25000)});
-                const after = await op.call('tab.state', {tab});
-                if (!validHiltonNativePriceResult(prices) || after.document?.id !== page.document.id) throw new ConnectorError('document-changed');
-                const fatal: {[key: string]: HiltonPriceResult['status']} = {'session-required': 'signed-out', 'account-changed': 'identity-mismatch', 'access-denied': 'access-denied', 'rate-limited': 'rate-limited', 'challenge': 'challenge', 'site-changed': 'site-changed', 'query-unverified': 'site-changed', 'oversized': 'site-changed', 'config-unsupported': 'site-changed', 'invalid-input': 'site-changed'};
+                const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: Math.max(1000, within() - 25000)}, trace);
+                let after: Awaited<ReturnType<typeof tabReady>>;
+                try {
+                    // Subframe loads and same-document navigations report loading after the
+                    // document completed; each read already re-proved this exact document.
+                    after = await op.call('tab.state', {tab});
+                    for (const end = Date.now() + 3000; ['loading', 'interactive'].includes(after.ready) && Date.now() < end;) {
+                        await (options.pause ?? delay)(250, op.signal);
+                        after = await op.call('tab.state', {tab});
+                    }
+                } catch (error) { trace.at = 'state'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
+                if (!after.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) settled = `-after-${after.ready}-${after.route ? 'route' : 'no-route'}`;
+                if (!validHiltonNativePriceResult(prices)) { trace.at = 'result'; delete trace.code; throw new ConnectorError('document-changed'); }
+                if (after.document?.id !== page.document.id) { trace.at = after.document ? 'document-different' : 'document-absent'; delete trace.code; throw new ConnectorError('document-changed'); }
                 if (fatal[prices.status]) {
                     result = emptyPriceResult(req, fatal[prices.status]!, phase);
                     result.nativeFailure = {status: prices.status, phase: prices.phase, ...prices.reason ? {reason: prices.reason} : {}};
@@ -119,6 +148,8 @@ export async function searchHiltonPrices(op: HiltonOperation, req: HiltonPriceRe
         result = emptyPriceResult(req, op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : 'site-changed', phase);
         if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }
     }
+    if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
+        options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` : '') : '') + settled;
     let cleanupComplete = true;
     if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
     return cleanupComplete ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
@@ -151,8 +182,9 @@ export async function searchHiltonConnector(op: HiltonSearchOperation, query: Ho
         const cached = readHiltonCache(deps.cacheDirectory, key, request);
         if (cached) return authenticatedHiltonResult(query, cached, criteria, true);
     }
-    const raw = await searchHiltonPrices(op, request, deps);
-    if (!['complete', 'partial'].includes(raw.status)) throw new HotelError(statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED', hiltonPriceFailureStep(raw));
+    const diagnostic: {step?: string} = {};
+    const raw = await searchHiltonPrices(op, request, {...deps, diagnostic});
+    if (!['complete', 'partial'].includes(raw.status)) throw new HotelError(statusCodes[raw.status as keyof typeof statusCodes] ?? 'SITE_CHANGED', hiltonPriceFailureStep(raw) + (raw.phase === 'booking' || raw.phase === 'pricing' ? diagnostic.step ?? '' : ''));
     const result = authenticatedHiltonResult(query, raw, criteria);
     if (deps.cacheDirectory) writeHiltonCache(deps.cacheDirectory, key, raw);
     return result;

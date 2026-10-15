@@ -4,6 +4,7 @@ import { HotelError } from './errors.js';
 import { budgetUnverifiedLine,renderOffers } from './offers.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
 import { hotelProvider } from './providers/index.js';
+import { hiltonPricingStep } from './providers/hilton/connector-search.js';
 import { comparisonTargets,expandStays,occupancyLabel,validateCriteria,validateQuery } from './request.js';
 import { hotelJSON,hotelQuoteCapture,renderScanCoverage,searchHotels } from './search.js';
 import type { HotelQuery,HotelResult,PaymentKind,SearchCriteria,StaySelection } from './types.js';
@@ -69,6 +70,7 @@ export function renderComparison(result:HotelComparisonResult):string {
     const phase=pricePhases.find(candidate=>step===`hilton-${candidate}`||step.startsWith(`hilton-${candidate}-`));
     if(phase){
      lines.push(`Stage: ${phase}`);
+     if(hiltonPricingStep.test(step))lines.push(`Step: ${step}`);
      if(phase==='catalog'){
       // An optional trailing landing class follows a failure reason.
       const landing=hiltonCatalogLandings.find(value=>step.endsWith(`-landing-${value}`)),core=landing?step.slice(0,-`-landing-${landing}`.length):step;

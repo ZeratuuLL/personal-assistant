@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import {priceResultMatchesRequest, type HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
-import {searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
+import {hiltonPricingStep, searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
@@ -168,4 +168,55 @@ test('a configuration that appears after document readiness is waited for with t
     assert.equal(raw.status, 'complete');
     assert.ok(op.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.configuration').length >= 2);
     assert.equal(op.catalogRequests.length, 1);
+});
+test('a 10-hotel cash and points scan completes within one operation budget', async () => {
+    const ten: CatalogRow[] = Array.from({length: 10}, (_, i) => ({ctyhocn: 'MIA' + String.fromCharCode(65 + i) + 'AHX', miles: 1 + i}));
+    const req = request({}, ['cash', 'points']);
+    const {raw, op} = await run({rows: ten}, req);
+    assert.equal(raw.status, 'complete', raw.phase + ' ' + JSON.stringify(raw.nativeFailure));
+    assert.equal(raw.hotels.length, 10);
+    assert.ok(raw.hotels.every(h => h.prices.quotes.some(q => q.strategy === 'points')));
+    assert.deepEqual(raw.scan.attempts, {attempted: 10, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
+    assert.ok(op.budget.peakCaptures < 64, 'replaced pages release their captures');
+    assert.ok(op.budget.publicBytes > 0 && op.budget.publicBytes + op.budget.privateBytes + op.budget.captureBytes <= 8 * 1024 * 1024, 'commands and non-read replies are charged within the operation cap');
+    assert.equal(priceResultMatchesRequest(raw, req), true);
+});
+const failedStep = async (op: FixtureOperation): Promise<string> => {
+    (op as any).snapshot = {binding: {salt, identityDigest: 'c'.repeat(64)}};
+    try { await searchHiltonConnector(op as any, query, {}); } catch (error) { if (error instanceof HotelError) return error.step ?? ''; throw error; } finally { op.close(); }
+    assert.fail('the search succeeded');
+};
+test('a pricing failure step names the property, the reads so far and the connector code, without values', async () => {
+    const step = await failedStep(new FixtureOperation({rows, pricing: r => codeOf(r.url) === 'MIAUNKX' ? new Response('x'.repeat(2097153), {headers: {'content-type': 'application/json'}}) : undefined}));
+    assert.match(step, /^hilton-pricing-oversized-shop-availability-hotel-2-reads-\d+-at-fetch-availability-code-oversized$/);
+    assert.equal(hiltonPricingStep.test(step), true);
+    assert.doesNotMatch(step, /MIA|https?:|\d{3,}/);
+});
+test('a missing document after pricing names the tab state without values', async () => {
+    const op = new FixtureOperation({rows}), real = op.call.bind(op);
+    let prices = 0;
+    (op as any).call = async (method: string, params: any, options: any) => {
+        const value: any = await real(method as any, params, options);
+        if (method === 'fetch.read') prices++;
+        return method === 'tab.state' && prices ? {...value, document: null, route: null} : value;
+    };
+    const step = await failedStep(op);
+    assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-document-absent-after-complete-no-route$/);
+    assert.equal(hiltonPricingStep.test(step), true);
+});
+test('a tab that reads loading once after pricing is read again before the document check', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}]});
+    op.loading = 1;
+    try {
+        const raw = await searchHiltonPrices(op, request(), {pause: async () => {}});
+        assert.equal(raw.status, 'complete');
+        assert.equal(raw.hotels.length, 1);
+        assert.equal(op.loading, 0);
+        assert.equal(op.calls.filter(c => c.method === 'tab.state').length, 2);
+    } finally { op.close(); }
+});
+test('a tab still loading after the bounded wait fails with the loading step', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}]});
+    op.loading = 1000;
+    assert.match(await failedStep(op), /^hilton-pricing-hotel-1-reads-\d+-at-document-absent-after-loading-route$/);
 });
