@@ -48,6 +48,8 @@ export interface MarriottSubmissionTrace {
  * 5xx is never evidence either way. */
 export class MarriottAccountDriver implements AccountDriver {
     private account?: TabHandle;
+    /** The account tab's document an earlier proof of this run acquired and read. */
+    private accountDocument?: DocumentHandle;
     private human?: TabHandle;
     /** Why the last proof returned signed-out (diagnostics/tests only). */
     reason?: MarriottSignedOutReason;
@@ -78,7 +80,7 @@ export class MarriottAccountDriver implements AccountDriver {
         let previous: string | undefined;
         try {
             for (;;) {
-                const state = await browser.ready(tab, until);
+                const state = await browser.ready(tab, until, undefined, 'complete');
                 const document = state.route === 'marriott.login' && state.document ? state.document as DocumentHandle : undefined;
                 const facts = document ? await this.probe(browser, document, readinessFacts) : null;
                 const ready = !!facts && facts.forms === 'one' && facts.passwords === 'one' && facts['notice-class'] === 'none' && ['ready', 'submit-disabled'].includes(facts.reason!);
@@ -106,26 +108,31 @@ export class MarriottAccountDriver implements AccountDriver {
         this.reason = undefined;
         const trace = this.trace;
         trace.beginProof();
-        const browser = new MarriottBrowser(op, this.timing, trace.observer()), until = Date.now() + this.timing.settleMs;
+        const browser = new MarriottBrowser(op, this.timing, trace.observer()), until = Math.min(op.deadline, Date.now() + this.timing.settleMs);
+        // The home page is only read: a connector-proven interactive document suffices, and a
+        // document an earlier proof read may continue through its exact-document probe.
+        const home = {read: 'marriott.home' as const, ...(this.accountDocument ? {verified: this.accountDocument} : {})};
         let document: DocumentHandle;
         if (this.account) {
             trace.enter('home-ready');
-            const state = await browser.ready(this.account, until);
+            const state = await browser.ready(this.account, until, undefined, home);
             document = state.document!;
         } else {
             trace.enter('home-create');
             const created = await browser.call('tab.create', {route: 'marriott.home', href: 'https://www.marriott.com/', intentId: randomHex()});
             trace.enter('home-ready');
-            document = (await browser.ready(created.tab, until)).document!;
+            document = (await browser.ready(created.tab, until, undefined, home)).document!;
             this.account = created.tab;
         }
+        this.accountDocument = document;
         trace.enter('route-check');
         if ((await browser.call('tab.state', {tab: this.account})).route !== 'marriott.home') return {status: 'context-changed'};
         trace.enter('identity-1');
         const first = await this.identity(browser, document, salt);
         if (first.kind === 'unavailable' || first.kind === 'context-changed') return {status: first.kind};
         // The sign-in tab is opened (or reused) only when userDetails does not confirm.
-        const page1 = first.kind === 'nonconfirming' ? await this.loginSample(browser, until) : null;
+        // Its own bounded window from now, within the operation: never the spent home cutoff.
+        const page1 = first.kind === 'nonconfirming' ? await this.loginSample(browser, Math.min(op.deadline, Date.now() + this.timing.settleMs)) : null;
         if (page1 === 'context-changed') return {status: 'context-changed'};
         trace.enter('gap');
         await browser.pause(this.timing.accountGapMs);
@@ -142,7 +149,7 @@ export class MarriottAccountDriver implements AccountDriver {
         // Mixed identity samples defeat every signed-out predicate.
         if (second.kind !== 'nonconfirming') return {status: 'unavailable'};
         if (page1) trace.enter('login-shape-2');
-        const page2 = page1 ? await this.loginSample(browser, until, page1) : null;
+        const page2 = page1 ? await this.loginSample(browser, 0, page1) : null;
         if (page2 === 'context-changed') return {status: 'context-changed'};
         trace.enter('document-same');
         if (!await this.same(browser, document)) return {status: 'context-changed'};
@@ -170,7 +177,7 @@ export class MarriottAccountDriver implements AccountDriver {
         await this.stopObserver(new MarriottBrowser(op, this.timing));
         this.credential = undefined;
         for (const tab of [this.account, this.human]) if (tab) await this.trace.watch('tab.close', op.call('tab.close', {tab}));
-        this.account = undefined; this.human = undefined;
+        this.account = undefined; this.accountDocument = undefined; this.human = undefined;
         this.trace.enter('post-proof');
     }
     private signedOut(reason: MarriottSignedOutReason): AccountObservation {
@@ -192,7 +199,7 @@ export class MarriottAccountDriver implements AccountDriver {
                 this.human = created.tab;
             }
             if (!previous) this.trace.enter('login-ready');
-            state = previous ? await browser.call('tab.state', {tab: this.human}) : await browser.ready(this.human, until);
+            state = previous ? await browser.call('tab.state', {tab: this.human}) : await browser.ready(this.human, until, undefined, 'complete');
         } catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             if (error.code === 'timeout') return null;
