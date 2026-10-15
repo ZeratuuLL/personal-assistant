@@ -325,12 +325,14 @@ or legacy anchors in the current epoch prohibit a replacement.
 
 Across a ledger epoch change (every extension self-reload or upgrade, and a browser
 restart) the IHG anchor follows one agreed rule. At retention the lifecycle records
-the owned tab's top-level document ID with a fixed, value-free isolated probe
-(`() => true`, frame 0), between two ownership/URL reads. The epoch invalidation marks
+the owned tab's top-level document ID with the packaged ISOLATED pin probe (Ruling 7:
+the same frozen injections object the executor uses, frame 0, pinned to the validated
+URL), between two ownership/URL reads that see the same URL. The epoch invalidation marks
 the anchor recoverable only if it was cleanly retained (lease and operation ended,
 root open, every other intent closed). The next adoption of that reference then
-probes only that exact document (`documentIds`, never the tab ID alone); Chrome runs
-it nowhere else. On proof and live-tab validation the root moves to the current
+runs the same pin probe at only that exact document (`documentIds`, never the tab ID
+alone, args `['']`); Chrome runs it nowhere else, so the proof is exactly one result
+from the recorded document. On proof and live-tab validation the root moves to the current
 operation with a fresh handle and the same resource, and the expired owner is
 retired (its old handles and other intents are never revived). Otherwise the next
 IHG `tab.create` durably retires every expired IHG operation, intent and the anchor,

@@ -4,6 +4,10 @@ import { LifecycleDeadline } from '../../src/hotel/tab-lifecycle-deadline.js';
 import { ownedTabLedgerKey, type TabLedgerState } from '../../src/hotel/owned-tab-ledger.js';
 import type { OperationOwner, Params } from '../../src/hotel/connector/contract.js';
 import type { Provider } from '../../src/hotel/connector/policy-schema.js';
+import { bundledPrimitiveInjections } from './hotel-primitives.js';
+
+/** The bundled pin probe, the same generated reference the packaged injections object holds. */
+export const pinProbe = bundledPrimitiveInjections.probes.pin;
 
 export const fixtureId = (n: number) => n.toString(16).padStart(32, '0');
 /** Ruling 6: the ledger is bound to the stored 64-hex hotelInstallationIdV1. */
@@ -28,7 +32,7 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
     let nextId = 10, nextDocument = 1;
     const documents = new WeakMap<HotelTab, string>();
     const documentOf = (tab: HotelTab) => { let id = documents.get(tab); if (!id) documents.set(tab, id = 'document-' + nextDocument++); return id; };
-    const attempted: {tabId: number; documentIds?: string[]; frameIds?: number[]; world: string}[] = [], executed: {tabId: number; documentId: string; text: string}[] = [];
+    const attempted: {tabId: number; documentIds?: string[]; frameIds?: number[]; world: string}[] = [], executed: {tabId: number; documentId: string; text: string; func: unknown; args: unknown[]}[] = [];
     let hook: (point: string, value?: unknown) => void | Promise<void> = () => {};
     const emit = async (point: string, value?: unknown) => { await hook(point, value); };
     const api: HotelBrowserApi = {
@@ -76,12 +80,16 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
             const tab = tabs.get(tabId); if (!tab) throw Error(`No tab with id: ${tabId}.`);
             const documentId = documentOf(tab);
             if (documentIds && documentIds[0] !== documentId) throw Error(`No document with id '${documentIds[0]}' in tab with id ${tabId}.`);
-            executed.push({tabId, documentId, text: String(script.func)});
-            return [{documentId, result: await script.func(...script.args) as never}];
+            executed.push({tabId, documentId, text: String(script.func), func: script.func, args: script.args});
+            // Run the supplied function's own text against a minimal top-frame page realm.
+            const page = {location: {href: tab.url ?? ''}} as {location: {href: string}; top?: unknown};
+            page.top = page;
+            const run = new Function('window', 'top', 'location', 'return (' + String(script.func) + ')')(page, page, page.location) as (...args: unknown[]) => unknown;
+            return [{documentId, result: await run(...script.args) as never}];
         }},
         runtime: {id: 'synthetic', getURL: path => 'chrome-extension://synthetic/' + path, onMessage: {addListener: () => {}, removeListener: () => {}}},
     };
-    let lifecycle = new HotelTabLifecycle(api, installationId);
+    let lifecycle = new HotelTabLifecycle(api, installationId, pinProbe);
     return {
         api, local, session, tabs, calls, removed, created, attempted, executed,
         /** The top-level document of a tab, as Chrome would report it. */
@@ -92,7 +100,7 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
         async reload(clearSession = false, nextInstallationId = installationId) {
             lifecycle.dispose();
             if (clearSession) for (const key of Object.keys(session)) delete session[key];
-            lifecycle = new HotelTabLifecycle(api, nextInstallationId); await lifecycle.ledger.ready; return lifecycle;
+            lifecycle = new HotelTabLifecycle(api, nextInstallationId, pinProbe); await lifecycle.ledger.ready; return lifecycle;
         },
         /** Browser restart with session restore: the worker and storage.session are gone and
          * every restored tab shows a new document; `remap` moves tabs to new IDs. */

@@ -6,6 +6,8 @@ import { routeAllowed, routeClasses } from './connector/security-registry.js';
 import { LifecycleDeadline, TabLifecycleError, absentTab, lifecycleId } from './tab-lifecycle-deadline.js';
 import { record } from './connector/schema.js';
 import {observedRoute, parseObservedUrl, urlNavigationRecipes} from './connector/url-policy.js';
+import {packagedInjections} from './connector/primitives/packaged-injections.js';
+import type {documentPinProbe} from './connector/primitives/probe-page.js';
 
 const stopped = (op: TabOperation) => op.stopped || op.ended || op.intents.some(i => !i.closed && (i.quarantined || i.closing || i.stage !== 'navigated'));
 export const stagingPath = 'staging.html';
@@ -54,7 +56,9 @@ export class HotelTabLifecycle {
             if (complete) this.pendingLineage.delete(tab.id!);
         });
     };
-    constructor(readonly api: HotelBrowserApi, installationId: string) {
+    /** `pin` is the packaged document-pin probe (Ruling 7): composition passes the same frozen
+     * injections object the executor uses; by default it is read from the packaged global. */
+    constructor(readonly api: HotelBrowserApi, installationId: string, private readonly pin?: typeof documentPinProbe) {
         this.ledger = new HotelTabLedger(api, installationId);
         api.tabs.onRemoved?.addListener(this.onRemoved);
         api.tabs.onCreated.addListener(this.onCreated);
@@ -112,9 +116,12 @@ export class HotelTabLifecycle {
         if (anchor) state.anchor = null;
         await save();
     }
-    /** Value-free provenance probe: Chrome reports which document ran it, never page data. */
-    private probe(target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, deadline: LifecycleDeadline) {
-        return deadline.call(() => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: () => true, args: []}));
+    /** Provenance probe: the packaged ISOLATED pin probe (never a worker-defined function).
+     * It returns only whether the top frame shows `expected`; Chrome reports which document
+     * ran it. No page data is read. */
+    private probe(target: {tabId: number; frameIds?: number[]; documentIds?: string[]}, expected: string, deadline: LifecycleDeadline) {
+        const pin = this.pin ?? packagedInjections().probes.pin;
+        return deadline.call(() => this.api.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, func: pin, args: [expected]}));
     }
     private safeTab(tab: HotelTab, item: DurableTabIntent): boolean {
         const allowed = (href: string | undefined) => {
@@ -407,17 +414,19 @@ export class HotelTabLifecycle {
             if (this.stopped(op)) throw new TabLifecycleError('cleanup-unconfirmed');
             const prior = state.anchor;
             if (prior && (!sameTabOwner(prior.owner, owner) || prior.intentId !== item.intentId || !['retained', 'claimed'].includes(prior.state))) throw new TabLifecycleError('retained-resource-unresolved');
-            await this.read(item, deadline); check();
-            // Provenance for a later epoch: the top-level document of this owned tab, read only
-            // between two ownership/URL validations. Without it the anchor is still retained,
-            // but a later epoch can only abandon it, never recover it.
+            const shown = await this.read(item, deadline); check();
+            // Provenance for a later epoch: the top-level document of this owned tab, pinned to
+            // the validated URL (as the executor pins documents) between two ownership/URL
+            // validations that see the same URL. Without it the anchor is still retained, but a
+            // later epoch can only abandon it, never recover it.
             let documentId: string | undefined;
             try {
-                const results = await this.probe({tabId: item.tabId!, frameIds: [0]}, deadline);
+                const results = await this.probe({tabId: item.tabId!, frameIds: [0]}, shown.url ?? '', deadline);
                 const [only] = results;
-                if (results.length === 1 && only!.result === true && typeof only!.documentId === 'string' && only!.documentId.length > 0 && only!.documentId.length <= 128) documentId = only!.documentId;
+                if (shown.url && results.length === 1 && only!.result === true && typeof only!.documentId === 'string' && only!.documentId.length > 0 && only!.documentId.length <= 128) documentId = only!.documentId;
             } catch { /* no evidence */ }
-            await this.read(item, deadline); check();
+            const after = await this.read(item, deadline); check();
+            if (after.url !== shown.url || after.pendingUrl) documentId = undefined;
             const resource = prior?.resource ?? {kind: 'retained-resource' as const, id: lifecycleId()};
             state.anchor = {resource, installationId: state.installationId, epoch: state.epoch, provider: 'ihg', purpose: 'ihg-anchor',
                 state: 'retained', continuityProven: true, previousLeaseEnded: false, owner: {...owner}, intentId: item.intentId, ...documentId ? {documentId} : {}};
@@ -493,9 +502,12 @@ export class HotelTabLifecycle {
         if (anchor.recoverable !== true || documentId === undefined || anchor.installationId !== state.installationId || !previous || !old || old.closed || old.closing || old.tabId === null || this.removed.has(old.tabId)) throw unresolved();
         const tabId = old.tabId;
         let results: Awaited<ReturnType<HotelTabLifecycle['probe']>>;
-        try { results = await this.probe({tabId, documentIds: [documentId]}, deadline); } catch { throw unresolved(); }
+        // The URL is unknown before proof (the tab is not read), so the pin's Boolean is
+        // meaningless here (args ['']); the proof is exactly one result from the recorded
+        // document, which Chrome guarantees only that document can produce.
+        try { results = await this.probe({tabId, documentIds: [documentId]}, '', deadline); } catch { throw unresolved(); }
         check();
-        if (results.length !== 1 || results[0]!.documentId !== documentId || results[0]!.result !== true) throw unresolved();
+        if (results.length !== 1 || results[0]!.documentId !== documentId) throw unresolved();
         // Only after the document proof: the normal live-tab validation of the owned root.
         let tab: HotelTab;
         try { tab = await deadline.call(() => this.api.tabs.get(tabId)); } catch { throw unresolved(); }

@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {ownedTabLedgerKey, type TabLedgerState} from '../src/hotel/owned-tab-ledger.js';
-import {createParams, lifecycleFixture, within} from './fixtures/hotel-lifecycle.js';
+import {createParams, lifecycleFixture, pinProbe, within} from './fixtures/hotel-lifecycle.js';
 
 type Fixture = ReturnType<typeof lifecycleFixture>;
 async function retained() {
@@ -27,11 +27,12 @@ function untouched(f: Fixture, id: number, from: ReturnType<typeof mark>) {
     assert.ok(!f.executed.slice(from.executed).some(e => e.tabId === id), 'nothing executed in the old tab');
 }
 
-test('retain captures the top-level document with a fixed isolated probe', async () => {
+test('retain captures the top-level document with the packaged pin probe, pinned to the validated URL', async () => {
     const {f, anchorTab} = await retained();
     assert.equal(f.saved.anchor?.documentId, f.documentOf(anchorTab));
     assert.deepEqual(f.attempted, [{tabId: anchorTab, frameIds: [0], documentIds: undefined, world: 'ISOLATED'}]);
-    assert.equal(f.executed[0]!.text.replace(/\s/g, ''), '()=>true');
+    assert.equal(f.executed[0]!.func, pinProbe, 'the packaged reference itself, never a worker-defined function');
+    assert.deepEqual(f.executed[0]!.args, [f.tabs.get(anchorTab)!.url]);
 });
 
 test('extension reload, same document: the clean anchor is recovered on the same physical tab with a new handle', async () => {
@@ -45,6 +46,8 @@ test('extension reload, same document: the clean anchor is recovered on the same
     assert.equal(await f.lifecycle.resolve(owner, adopted.tab, within()), anchorTab);
     await assert.rejects(f.lifecycle.resolve(owner, first.tab, within()), {code: 'ownership-mismatch'});
     assert.deepEqual(f.attempted.slice(before.attempted), [{tabId: anchorTab, documentIds: [f.documentOf(anchorTab)], frameIds: undefined, world: 'ISOLATED'}]);
+    const probe = f.executed.at(-1)!;
+    assert.equal(probe.func, pinProbe); assert.deepEqual(probe.args, ['']);
     assert.ok(!f.calls.slice(before.calls).some(c => ['create', 'remove', 'update'].includes(c.name)));
     const saved = f.saved;
     assert.equal(saved.anchor?.state, 'claimed'); assert.equal(saved.anchor?.epoch, saved.epoch);
