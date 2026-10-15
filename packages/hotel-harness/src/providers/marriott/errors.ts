@@ -43,8 +43,10 @@ export class MarriottAccountTrace {
     /** The step for a failure, optionally with the connector error code. */
     step(code?: string): string | undefined {
         if (!this.phase) return undefined;
-        return prefix + this.phase + (this.method ? '-at-' + this.method.replace('.', '-') : '') + (inList(errorCodes, code) ? '-code-' + code : '') +
+        const step = prefix + this.phase + (this.method ? '-at-' + this.method.replace('.', '-') : '') + (inList(errorCodes, code) ? '-code-' + code : '') +
             (this.http ? '-http-' + this.http : '') + (this.identity ? '-identity-' + this.identity : '') + (this.member ? '-member-' + this.member : '');
+        // A tampered field collapses to no step, never a retained string.
+        return marriottErrorDisplay(step).length ? step : undefined;
     }
 }
 
@@ -52,6 +54,8 @@ export class MarriottAccountTrace {
  * carry their own step, are unchanged. A connector code survives as the mapped error's step. */
 export function labelMarriottAccountError(error: unknown, trace: MarriottAccountTrace): unknown {
     if (!(error instanceof HotelError)) return error;
+    // A malformed Marriott account step collapses to no step; only a complete step of the closed grammar is retained.
+    if (error.step?.startsWith(prefix)) return marriottErrorDisplay(error.step).length ? error : new HotelError(error.code);
     if (error.step !== undefined && !inList(errorCodes, error.step)) return error;
     const code = error.step ?? (error.code === 'LOGIN_TIMEOUT' ? 'timeout' : undefined);
     const step = trace.step(code);

@@ -47,6 +47,22 @@ test('the trace labels only runs the driver reached and keeps foreign steps', ()
  const foreignError = new Error('x'); assert.equal(labelMarriottAccountError(foreignError, trace), foreignError);
 });
 
+test('a malformed account step or a tampered trace collapses to no step', () => {
+ const trace = new MarriottAccountTrace();
+ trace.beginProof(); trace.enter('identity-1');
+ for (const step of [prefix + 'identity-1\n-canary@example.invalid', prefix + 'identity-1-member-123456789', prefix + 'x'.repeat(2000), prefix]) {
+  const labelled = labelMarriottAccountError(new HotelError('LOGIN_TIMEOUT', step), trace) as HotelError;
+  assert.equal(labelled.code, 'LOGIN_TIMEOUT'); assert.equal(labelled.step, undefined, step);
+ }
+ const valid = new HotelError('LOGIN_TIMEOUT', prefix + 'identity-1-code-timeout');
+ assert.equal(labelMarriottAccountError(valid, trace), valid);
+ (trace as unknown as { phase: string }).phase = 'identity-1\n-canary@example.invalid';
+ assert.equal(trace.step('timeout'), undefined);
+ assert.equal((labelMarriottAccountError(new HotelError('LOGIN_TIMEOUT'), trace) as HotelError).step, undefined);
+ (trace as unknown as { phase: string; member: string }).phase = 'identity-1'; (trace as unknown as { member: string }).member = '123456789';
+ assert.equal(trace.step(), undefined);
+});
+
 async function connect(t: import('node:test').TestContext, action: 'attach' | 'check' | 'manual', options: { bound?: boolean; timing?: typeof fastTiming; configure?: (f: Awaited<ReturnType<typeof marriottEngineFixture>>) => void } = {}) {
  const f = await marriottEngineFixture(t, pages, { bound: options.bound });
  options.configure?.(f);

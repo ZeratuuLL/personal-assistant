@@ -104,11 +104,13 @@ async function main(): Promise<void> {
 main().catch(error => {
   const safe = error instanceof HotelError ? error : new HotelError(typeof error?.code==='string'&&error.code.startsWith('ERR_PARSE_ARGS')?'INVALID_INPUT':'BROWSER_ERROR');
   let log = '';
+  // A Marriott account step reaches the diagnostic only if it is a complete step of the closed grammar.
+  const diagnosticStep = selectedSource==='marriott'&&safe.step?.startsWith('marriott-account-')&&!marriottErrorDisplay(safe.step).length?undefined:safe.step;
   try {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hotel-harness-'));
     fs.chmodSync(directory, 0o700);
     log = path.join(directory, 'diagnostic.json');
-    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:safe.step, explanation: safe.message, capturedAt: new Date().toISOString()}), {mode: 0o600});
+    fs.writeFileSync(log, JSON.stringify({source:selectedSource, code: safe.code, step:diagnosticStep, explanation: safe.message, capturedAt: new Date().toISOString()}), {mode: 0o600});
   } catch { /* Preserve the original error even when diagnostics cannot be written. */ }
   let publicSuffix='';
   if(selectedSource==='marriott'&&safe.step){
