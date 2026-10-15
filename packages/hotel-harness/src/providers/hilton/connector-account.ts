@@ -189,6 +189,7 @@ export class HiltonAccountDriver implements AccountDriver {
         const op = this.traced(operation);
         this.note(trace => trace.beginProof());
         const started = Date.now(), end = Math.min(op.deadline, started + (this.options.windowMs ?? 20000));
+        let backoff = 150;
         if (!this.tab) { this.note(trace => trace.enter('tab-create')); this.tab = (await tabCreate(op, 'hilton.home', hiltonHomeURL)).tab; }
         // A document that already gave a proof is never read again: later proofs (after consent) start on a fresh account document.
         else if (!this.human || this.proven) { this.note(trace => trace.enter('tab-navigate')); await tabNavigate(op, this.tab, 'hilton.home', hiltonHomeURL); }
@@ -205,8 +206,13 @@ export class HiltonAccountDriver implements AccountDriver {
                 const step = 'hilton-account' + (state.stage ? '-' + state.stage : '');
                 throw new HotelError(state.state === 'access-denied' ? 'ACCESS_DENIED' : state.state === 'challenge' ? 'VERIFICATION_REQUIRED' : state.state === 'network-error' ? 'NETWORK_ERROR' : 'SITE_CHANGED', step);
             }
+            // Pending pause: 150 ms doubling to 1.5 s, reset each proof, clamped to the remaining
+            // window so it never waits past the proof or operation end.
+            const wait = Math.min(backoff, end - Date.now());
+            if (wait <= 0) break;
             this.note(trace => trace.enter('pause'));
-            await this.pause(op, 150);
+            await this.pause(op, wait);
+            backoff = Math.min(1500, backoff * 2);
         }
         // The window expired on a pending page: the trace keeps its last stage and document class.
         this.note(trace => trace.enter('expired'));

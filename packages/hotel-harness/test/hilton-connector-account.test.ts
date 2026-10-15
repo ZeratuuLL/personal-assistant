@@ -5,7 +5,7 @@ import {ConnectorError} from '../src/connector/client.js';
 import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
 import {HotelError} from '../src/errors.js';
-import {hiltonChrome, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
+import {clock, hiltonChrome, pendingHome, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
 import {FixtureOperation, guest, member, salt, type Scenario} from './fixtures/hilton-connector.js';
 
 const digest = (value: string) => createHash('sha256').update(salt + '\0' + value).digest('hex');
@@ -80,6 +80,25 @@ test('a release failure ends the proof instead of becoming another pending poll;
     await assert.rejects(new HiltonAccountDriver(quick).prove(both, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled');
     assert.ok(both.calls.some(c => c.method === 'private.release'), 'cleanup was attempted');
     both.close();
+});
+test('the pending pause doubles from 150 ms to 1.5 s, resets for each proof and is clamped to the window end', async t => {
+    const c = clock(t), pauses: number[][] = [[], []];
+    const op = new FixtureOperation(pendingHome);
+    let proof = 0;
+    const driver = new HiltonAccountDriver({windowMs: 8000, pause: async ms => { pauses[proof]!.push(ms); c.skip(ms); }});
+    try {
+        for (; proof < 2; proof++) {
+            const started = Date.now();
+            assert.equal((await driver.prove(op, salt)).status, 'unavailable');
+            assert.ok(Date.now() - started <= 8000, 'never waits past the window');
+            await driver.settle(op);
+        }
+    } finally { op.close(); }
+    for (const sequence of pauses) {
+        assert.deepEqual(sequence.slice(0, 6), [150, 300, 600, 1200, 1500, 1500]);
+        assert.ok(sequence.every(ms => ms > 0 && ms <= 1500));
+        assert.equal(sequence.reduce((a, b) => a + b, 0) <= 8000, true);
+    }
 });
 test('a signed-out SDK with visible sign-in evidence is signed out only after the stability samples', async () => {
     const {evidence, op} = await prove({signedIn: false});
