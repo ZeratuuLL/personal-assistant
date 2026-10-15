@@ -20,7 +20,7 @@ export const marriottAccount = {
   validate('marriott',profile);
   const {signal,dispose}=commandSignal(options.signal);
   const driver=new MarriottAccountDriver(options.connector?.marriottTiming);
-  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:()=>driver,signal,onHumanLogin:options.onHumanLogin,onBinding:()=>{driver.trace.enter('consent');options.onProgress?.('account-confirmation');},seams:withSessions(options.connector,options.sessions)});}
+  try{await verifyAccount({source:'marriott',profile,action:action==='setup'?'attach':action,methods:marriottMethods,driver:()=>driver,signal,onHumanLogin:options.onHumanLogin,onBinding:()=>{driver.trace.enter('consent');driver.trace.call('consent.request');options.onProgress?.('account-confirmation');},seams:withSessions(options.connector,options.sessions)});}
   catch(error){throw labelMarriottAccountError(error,driver.trace);}
   finally{dispose();}
   return `Marriott profile ${profile}: account verified; owned tabs closed.`;

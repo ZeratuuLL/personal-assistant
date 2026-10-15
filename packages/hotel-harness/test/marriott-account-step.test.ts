@@ -88,14 +88,14 @@ test('a human wait that times out names the wait, the last http class and the id
   f.site.dispatch = async (method, params) => { if (method === 'human.wait') throw Object.assign(new Error('timeout'), { code: 'timeout' }); return dispatch(method, params); };
  } });
  assert.equal(error.code, 'LOGIN_TIMEOUT');
- assert.match(error.step!, /^marriott-account-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);
+ assert.match(error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-http-2xx-identity-other-member-[a-z]+$/);
  assert.ok(marriottErrorDisplay(error.step).includes('Stage: human-wait'));
  assert.deepEqual(progress, ['human']);
 });
 test('a declined consent names the consent phase with the identity facts', async t => {
  const { error, progress } = await connect(t, 'attach', { bound: false, configure: f => { f.site.consent = 'declined'; } });
  assert.equal(error.code, 'LOGIN_CANCELLED');
- assert.equal(error.step, prefix + 'consent-code-cancelled-http-2xx-identity-success-member-string');
+ assert.equal(error.step, prefix + 'consent-at-consent-request-code-cancelled-http-2xx-identity-success-member-string');
  assert.deepEqual(progress, ['account-confirmation']);
 });
 test('a refused identity read names the proof phase, the method and the 4xx class', async t => {
@@ -130,4 +130,26 @@ test('a throwing observer neither suppresses nor replaces the call, its result o
  const bad = new MarriottBrowser({ call: (() => Promise.reject(failure)) as never, check: () => undefined }, fastTiming,
   { call: () => { throw new Error('OBSERVER_CANARY'); }, fail: () => { throw new Error('OBSERVER_CANARY'); } });
  await assert.rejects(bad.call('tab.state', params), error => error === failure);
+});
+
+const failing = (f: Awaited<ReturnType<typeof marriottEngineFixture>>, method: string, code: string, when?: (params: any) => boolean) => {
+ const dispatch = f.site.dispatch.bind(f.site);
+ f.site.dispatch = async (name, params) => { if (name === method && (!when || when(params))) throw Object.assign(new Error(code), { code }); return dispatch(name, params); };
+};
+test('converted fetch failures keep the connector code', async t => {
+ const { error } = await connect(t, 'check', { configure: f => failing(f, 'fetch.read', 'network-error') });
+ assert.equal(error.code, 'SESSION_UNKNOWN');
+ assert.equal(error.step, prefix + 'identity-1-at-fetch-read-code-network-error-http-none');
+});
+test('direct calls carry their method and code: consent, human wait and cleanup', async t => {
+ const consent = await connect(t, 'attach', { bound: false, configure: f => failing(f, 'consent.request', 'timeout') });
+ assert.equal(consent.error.code, 'LOGIN_TIMEOUT');
+ assert.equal(consent.error.step, prefix + 'consent-at-consent-request-code-timeout-http-2xx-identity-success-member-string');
+ const human = await connect(t, 'manual', { configure: f => { signedOut(f); failing(f, 'human.wait', 'timeout'); } });
+ assert.match(human.error.step!, /^marriott-account-human-wait-at-human-wait-code-timeout-/);
+ const cleanup = await connect(t, 'check', { configure: f => failing(f, 'tab.close', 'cleanup-unconfirmed') });
+ assert.equal(cleanup.error.code, 'HOTEL_CLEANUP_FAILED');
+ assert.match(cleanup.error.step!, /^marriott-account-cleanup-at-tab-close-code-cleanup-unconfirmed-/);
+ const tab = await connect(t, 'manual', { configure: f => { signedOut(f); failing(f, 'tab.wait', 'timeout', params => params.ready === 'complete' && f.site.calls.some(call => call.method === 'tab.create' && (call.params as { route: string }).route === 'marriott.login')); } });
+ assert.ok(tab.error, 'a failing sign-in tab wait fails the run');
 });

@@ -88,21 +88,20 @@ export class MarriottAccountDriver implements AccountDriver {
         return {status: session.kind === 'context-changed' ? 'context-changed' : 'unavailable'};
     }
     async humanTab(op: LocalHotelOperation): Promise<Params<'human.wait'>['tab']> {
-        if (this.human) { this.trace.enter('human-wait'); return this.human; }
+        if (this.human) { this.trace.enter('human-wait'); this.trace.call('human.wait'); return this.human; }
         this.trace.enter('human-create');
-        this.trace.call('tab.create');
-        const created = await op.call('tab.create', {route: 'marriott.login', href: 'https://www.marriott.com/sign-in.mi', intentId: randomHex()});
+        const created = await this.trace.watch('tab.create', op.call('tab.create', {route: 'marriott.login', href: 'https://www.marriott.com/sign-in.mi', intentId: randomHex()}));
         // human.wait presents only a settled login route: wait for the pending navigation first.
-        this.trace.enter('human-ready'); this.trace.call('tab.wait');
-        await op.call('tab.wait', {tab: created.tab, ready: 'complete'});
+        this.trace.enter('human-ready');
+        await this.trace.watch('tab.wait', op.call('tab.wait', {tab: created.tab, ready: 'complete'}));
         this.human = created.tab;
-        this.trace.enter('human-wait');
+        this.trace.enter('human-wait'); this.trace.call('human.wait');
         return created.tab;
     }
     submitted(): void { this.trace.enter('credential-submitted'); }
     async settle(op: LocalHotelOperation): Promise<void> {
         this.trace.enter('cleanup');
-        for (const tab of [this.account, this.human]) if (tab) await op.call('tab.close', {tab});
+        for (const tab of [this.account, this.human]) if (tab) await this.trace.watch('tab.close', op.call('tab.close', {tab}));
         this.account = undefined; this.human = undefined;
         this.trace.enter('post-proof');
     }
