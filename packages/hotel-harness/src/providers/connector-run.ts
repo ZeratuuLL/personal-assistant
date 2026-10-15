@@ -47,16 +47,22 @@ export function commandSignal(external?: AbortSignal): { signal: AbortSignal; di
  return { signal: controller.signal, dispose: () => { process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', interrupt); } };
 }
 
+/** The document the sealed credential channel submits into: the provider's own
+ * `credentialDocument` (with its own readiness checks), otherwise the sign-in tab once
+ * Chrome reports it complete. Never an `interactive` page that is still loading: a
+ * cached sign-in tab may never have been waited on. */
+export async function credentialDocument(operation: LocalHotelOperation, humanTab: AccountDriver['humanTab'], ready?: AccountDriver['credentialDocument']): Promise<Handle & { kind: 'document' }> {
+ if (ready) return ready(operation, () => humanTab(operation));
+ const tab = await humanTab(operation);
+ const state = await operation.call('tab.wait', { tab, ready: 'complete' });
+ if (!state.document) throw new HotelError('SITE_CHANGED', 'credential-document');
+ return state.document as Handle & { kind: 'document' };
+}
+
 // The sign-in tab is the document the sealed credential channel submits into.
 function lazyCredentials(operation: LocalHotelOperation, directory: string, humanTab: AccountDriver['humanTab'], seams: ConnectorSeams, ready?: AccountDriver['credentialDocument']): CredentialRecovery {
  let real: Promise<CredentialRecovery> | undefined;
- const document = async () => {
-  if (ready) return ready(operation, () => humanTab(operation));
-  const tab = await humanTab(operation);
-  const state = await operation.call('tab.wait', { tab, ready: 'interactive' });
-  if (!state.document) throw new HotelError('SITE_CHANGED', 'credential-document');
-  return state.document as Handle & { kind: 'document' };
- };
+ const document = () => credentialDocument(operation, humanTab, ready);
  const get = () => real ??= (seams.credentials ?? ((op, dir, doc) => connectorCredentials({ operation: op, directory: dir, document: doc })))(operation, directory, document);
  return { invoke: async (ticket, signal, deadline) => (await get()).invoke(ticket, signal, deadline),
   receipts: { consume: async (ticket: Parameters<ReceiptConsumer['consume']>[0], dispatchedAt: number, deadline: number) => (await get()).receipts.consume(ticket, dispatchedAt, deadline) } as unknown as ReceiptConsumer };

@@ -24,10 +24,10 @@ const hiltonLogin = 'https://www.hilton.com/en/hilton-honors/login/';
 const pages = (url: string) => url.startsWith('https://www.hilton.com/') || url.startsWith('https://www.ihg.com/') ? '<main><h1>Hilton Honors</h1><form><label for="u">Username</label><input id="u"></form></main>' : undefined;
 const packageDirectory = path.resolve(import.meta.dirname, '..');
 
-async function runtimeFixture(t: TestContext, options: {configured?: boolean; installation?: boolean; hello?: string; beforeScript?(script: {world: string; args: unknown[]}): void} = {}) {
+async function runtimeFixture(t: TestContext, options: {configured?: boolean; installation?: boolean; hello?: string; beforeScript?(script: {world: string; args: unknown[]}): void; heldLoading?(url: string): boolean} = {}) {
     const root = await connectionRoot(options.hello ?? build);
     const files: Record<string, string> = options.configured === false ? {} : {[transportConfigurationFile]: root.configuration};
-    const chrome = chromeMock({extensionId: root.connection.extensionId, pages, beforeScript: options.beforeScript});
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages, beforeScript: options.beforeScript, heldLoading: options.heldLoading});
     if (options.installation !== false) Object.assign(chrome.local, root.storage);
     const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => files[name], socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
     const clients: HotelConnectorClient[] = [];
@@ -254,4 +254,104 @@ test('a retained IHG anchor with successful primitive settlement completes clean
     assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
     assert.equal(f.chrome.tabs.size, 1, 'the retained anchor stays open by design');
     assert.deepEqual((f.chrome.local[leaseStorageKey] as {leases: unknown[]}).leases, []);
+});
+
+// L-ready: heavy provider pages commit and become interactive long before Chrome reports
+// the tab complete (0.3 accepted such committed documents). Modelled like real Chrome:
+// tab status stays `loading` while the committed document's readyState is `interactive`.
+const ihgHome = 'https://www.ihg.com/hotels/us/en/reservation';
+async function heldIhg(t: TestContext) {
+    const f = await runtimeFixture(t, {heldLoading: url => url === ihgHome});
+    assert.equal(await f.runtime.wake(), true);
+    const client = await f.connect();
+    const reference = await client.open({provider: 'ihg', purpose: 'search', admissionMs: 5000});
+    const created = await client.call(reference, 'tab.create', {route: 'ihg.home', href: ihgHome, intentId: randomHex()});
+    const tabId = () => [...f.chrome.tabs.values()].find(tab => tab.url === ihgHome)!.id!;
+    const probe = async (document: NonNullable<typeof created.document>) => (await client.call(reference, 'document.probe', {document, facts: ['document.ready']})).facts[0]!.value;
+    return {f, client, reference, tab: created.tab, tabId, probe};
+}
+
+test('a tab Chrome still reports loading gives an interactive handle once its committed document is interactive; complete keeps its meaning', async t => {
+    const {f, client, reference, tab, tabId, probe} = await heldIhg(t);
+    const waited = await client.call(reference, 'tab.wait', {tab, ready: 'interactive'});
+    assert.equal(waited.ready, 'interactive'); assert.equal(waited.route, 'ihg.home');
+    assert.equal(waited.document?.kind, 'document', 'the committed interactive document is pinned');
+    assert.equal(f.chrome.tabs.get(tabId())!.status, 'loading', 'Chrome still reports loading');
+    assert.equal(await probe(waited.document!), 'interactive', 'reads target the exact pinned document');
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'interactive'); assert.equal(state.document?.id, waited.document!.id, 'tab.state sees the same document while loading');
+    await assert.rejects(client.call(reference, 'tab.wait', {tab, ready: 'complete'}, {timeoutMs: 400}), {code: 'timeout'}, 'complete still waits for Chrome complete');
+    f.chrome.finishLoading(tabId());
+    const complete = await client.call(reference, 'tab.wait', {tab, ready: 'complete'});
+    assert.equal(complete.ready, 'complete');
+    assert.equal(complete.document?.id, waited.document!.id, 'one document keeps one handle across loading -> complete');
+    assert.equal(await probe(complete.document!), 'complete');
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});
+
+test('a committed document still in readyState loading gives no handle; the wait returns once that document is interactive', async t => {
+    const {f, client, reference, tab, tabId} = await heldIhg(t);
+    while (!f.chrome.documents.has(tabId())) await new Promise(resolve => setTimeout(resolve, 5));
+    f.chrome.setReady(tabId(), 'loading');
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'loading'); assert.equal(state.document, null);
+    const pending = client.call(reference, 'tab.wait', {tab, ready: 'interactive', pollMs: 100});
+    await new Promise(resolve => setTimeout(resolve, 200));
+    const before = f.chrome.documents.get(tabId())!.id;
+    f.chrome.setReady(tabId(), 'interactive');
+    const waited = await pending;
+    assert.equal(waited.ready, 'interactive'); assert.ok(waited.document);
+    assert.equal(f.chrome.documents.get(tabId())!.id, before, 'the same Chrome document');
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});
+
+test('a document replaced while loading is refused: the old handle fails and the new document gets its own handle only once interactive', async t => {
+    const {f, client, reference, tab, tabId, probe} = await heldIhg(t);
+    const first = await client.call(reference, 'tab.wait', {tab, ready: 'interactive'});
+    assert.ok(first.document);
+    f.chrome.replaceDocument(tabId());
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'loading'); assert.equal(state.document, null, 'the replacement is still loading: no handle');
+    // Chrome itself refuses the documentIds-targeted read of a document the tab no longer
+    // shows (N3 reports that refusal as internal-error); a URL change gives document-changed.
+    const refused = (error: {code?: string}) => ['document-changed', 'internal-error'].includes(error.code ?? '');
+    await assert.rejects(probe(first.document!), refused, 'the replaced document handle is refused');
+    const pending = client.call(reference, 'tab.wait', {tab, ready: 'interactive', pollMs: 100});
+    await new Promise(resolve => setTimeout(resolve, 150));
+    f.chrome.setReady(tabId(), 'interactive');
+    const second = await pending;
+    assert.equal(second.ready, 'interactive'); assert.ok(second.document);
+    assert.notEqual(second.document!.id, first.document!.id, 'a new document never inherits the old handle');
+    await assert.rejects(probe(first.document!), refused);
+    assert.equal(await probe(second.document!), 'interactive');
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});
+
+test('a hidden pending navigation is refused: the outgoing document never reads as interactive while Chrome loads', async t => {
+    const {f, client, reference, tab, tabId} = await heldIhg(t);
+    const first = await client.call(reference, 'tab.wait', {tab, ready: 'interactive'});
+    f.chrome.finishLoading(tabId());
+    assert.equal((await client.call(reference, 'tab.wait', {tab, ready: 'complete'})).document?.id, first.document!.id);
+    // A site-directed navigation to a destination outside the host permissions: Chrome keeps
+    // the old document and its committed URL, reports loading and hides the pending URL.
+    const id = tabId();
+    f.chrome.navigatePending(id, 'https://foreign.example/next');
+    const shown = await f.chrome.api.tabs.get(id);
+    assert.equal(shown.status, 'loading'); assert.equal(shown.url, ihgHome); assert.equal(shown.pendingUrl, undefined);
+    assert.ok(f.chrome.documents.has(id), 'the outgoing document is still current');
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'loading'); assert.equal(state.document, null, 'the document last seen complete is not a new commit');
+    await assert.rejects(client.call(reference, 'tab.wait', {tab, ready: 'interactive', pollMs: 100}, {timeoutMs: 400}), {code: 'timeout'});
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
+});
+
+test('a loading tab whose DOM is already complete is not interactive evidence (it may be navigating away unseen)', async t => {
+    const {f, client, reference, tab, tabId} = await heldIhg(t);
+    while (!f.chrome.documents.has(tabId())) await new Promise(resolve => setTimeout(resolve, 5));
+    f.chrome.setReady(tabId(), 'complete');
+    f.chrome.navigatePending(tabId(), 'https://foreign.example/next');
+    const state = await client.call(reference, 'tab.state', {tab});
+    assert.equal(state.ready, 'loading'); assert.equal(state.document, null);
+    await assert.rejects(client.call(reference, 'tab.wait', {tab, ready: 'interactive', pollMs: 100}, {timeoutMs: 400}), {code: 'timeout'});
+    assert.deepEqual(await client.finish(reference), {closed: true, cleanup: 'complete'});
 });
