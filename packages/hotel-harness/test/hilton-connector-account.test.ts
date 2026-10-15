@@ -5,7 +5,7 @@ import {ConnectorError} from '../src/connector/client.js';
 import {delay, HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
 import type {HiltonOperation} from '../src/providers/hilton/connector-observation.js';
 import {HotelError} from '../src/errors.js';
-import {clock, hiltonChrome, pendingHome, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
+import {hiltonChrome, pendingHome, signedInSdk, signedOutSdk} from './fixtures/account-diagnostics.js';
 import {FixtureOperation, guest, member, salt, type Scenario} from './fixtures/hilton-connector.js';
 
 const digest = (value: string) => createHash('sha256').update(salt + '\0' + value).digest('hex');
@@ -82,7 +82,9 @@ test('a release failure ends the proof instead of becoming another pending poll;
     both.close();
 });
 test('the pending pause doubles from 150 ms to 1.5 s, resets for each proof and is clamped to the window end', async t => {
-    const c = clock(t), pauses: number[][] = [[], []];
+    // A fully controlled clock: only the requested pauses move time (real elapsed time never counts).
+    let now = Date.now(); t.mock.method(Date, 'now', () => now);
+    const c = {skip: (ms: number) => { now += ms; }}, pauses: number[][] = [[], []];
     const op = new FixtureOperation(pendingHome);
     let proof = 0;
     const driver = new HiltonAccountDriver({windowMs: 8000, pause: async ms => { pauses[proof]!.push(ms); c.skip(ms); }});
