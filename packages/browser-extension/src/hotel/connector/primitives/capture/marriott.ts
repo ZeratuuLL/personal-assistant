@@ -8,7 +8,7 @@ export function marriottCapture(ctx: CaptureContext): CaptureHooks {
     return {
         rootCheck: undefined, renderedSelector: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined,
         responseFacts: value => {
-            if (request.source === 'marriott.session') {
+            if (String(request.source).startsWith('marriott.session')) {
                 fact('session.authenticated', truth(own(value, 'authenticated')));
                 for (const [id, keys] of [['session.data-mem-state', ['data', 'AriesCommon', 'memState']], ['session.cache-mem-state', ['cacheData', 'data', 'AriesCommon', 'memState']]] as const) {
                     const v = path(value, [...keys]); fact(id, v === undefined ? 'absent' : v === 'authenticated' ? 'authenticated' : v === 'REMEMBERED_STATE' || v === 'remembered' ? 'remembered' : v === 'UNAUTHENTICATED' || v === 'unauthenticated' ? 'unauthenticated' : 'other');
@@ -24,7 +24,15 @@ export function marriottCapture(ctx: CaptureContext): CaptureHooks {
                 const a = path(value, ['data', 'consumerID']), b = path(value, ['cacheData', 'data', 'consumerID']);
                 fact('session.consumer-paths-equal', a === undefined || b === undefined ? 'absent' : a === b ? 'equal' : 'different');
             }
-            if (request.source === 'marriott.identity') { const status = own(value, 'status'); fact('identity.status', status === undefined ? 'absent' : typeof status === 'string' && status.toLowerCase() === 'success' ? 'success' : 'other'); }
+            if (request.source === 'marriott.identity') {
+                const status = own(value, 'status'); fact('identity.status', status === undefined ? 'absent' : typeof status === 'string' && status.toLowerCase() === 'success' ? 'success' : 'other');
+                // Member type/shape as fixed classes only; the value is never compared or exported.
+                if (request.fetch?.rule.facts.includes('identity.member-class')) {
+                    const member = own(value, 'memberNumber');
+                    fact('identity.member-class', member === undefined ? 'absent' : member === null ? 'null' : typeof member === 'string' ? member === '' ? 'empty' : member.length <= 64 && !/[\x00-\x1f\x7f]/.test(member) ? 'string' : 'other' : typeof member === 'number' ? 'number' : 'other');
+                    fact('identity.member-decimal', typeof member === 'string' && member !== '' ? /^[0-9]+$/.test(member) ? 'true' : 'false' : 'absent');
+                }
+            }
         },
     };
 }
