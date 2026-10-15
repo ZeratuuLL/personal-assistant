@@ -22,24 +22,23 @@ const set = (href: string, key: string, value: string) => { const u = new URL(hr
 
 test('HOME is isolated', () => { assert.ok(isolatedHome); });
 
-test('B4 table: Hilton rooms accepts reorder, encoding and an added flow=rooms only', () => {
+test('B4 table: Hilton rooms accepts only reorder and encoding of equal values', () => {
     const r = 'hilton.rooms';
     assert.ok(Object.hasOwn(urlComparisonRecipes, 'hilton.rooms-continuity'));
-    for (const accepted of [reversed(rooms), rooms.replace('ctyhocn=', 'c%74yhocn='), rooms + '&flow=rooms', reversed(rooms + '&flow=rooms'), rooms + '&fl%6Fw=rooms'])
+    for (const accepted of [reversed(rooms), rooms.replace('ctyhocn=', 'c%74yhocn='), reversed(rooms.replace('USD', '%55SD'))])
         assert.equal(equivalentObservedUrls(rooms, accepted, r), true, accepted);
+    const removed = (key: string) => { const u = new URL(rooms); u.searchParams.delete(key); return u.href; };
     const rejected = [
-        rooms + '&placeId=private-canary', rooms + '&numRooms=1', rooms + '&qSrt=sBR', rooms + '&flow=book', rooms + '&flow=rooms&flow=rooms', rooms + '&flow=ROOMS',
+        // No added key is evidenced: flow=rooms (legacy synthetic example) is refused like any other.
+        rooms + '&flow=rooms', reversed(rooms) + '&flow=rooms', rooms + '&fl%6Fw=rooms', rooms + '&flow=book',
+        rooms + '&placeId=private-canary', rooms + '&numRooms=1', rooms + '&qSrt=sBR',
         set(rooms, 'ctyhocn', 'TPADTHF'), set(rooms, 'arrivalDate', '2026-11-05'), set(rooms, 'departureDate', '2026-11-07'), set(rooms, 'room1NumAdults', '1'), set(rooms, 'displayCurrency', 'EUR'),
-        rooms.replace('&displayCurrency=USD', ''), rooms + '&ctyhocn=TPAHHHX', rooms + '&room2NumAdults=1',
+        ...['ctyhocn', 'arrivalDate', 'departureDate', 'room1NumAdults', 'displayCurrency'].map(removed), rooms + '&ctyhocn=TPAHHHX', rooms + '&room2NumAdults=1',
         rooms.replace('/rooms/', '/rooms/x/'), rooms.replace('www.hilton.com', 'www.hilton.com.example'), rooms + '#rooms', rooms + '&bad=%FF', rooms + '&long=' + 'a'.repeat(8192), rooms + '&nul=%00',
     ];
     for (const bad of rejected) assert.equal(equivalentObservedUrls(rooms, bad, r), false, bad);
-    // Removing the presentation key again is a difference.
-    assert.equal(equivalentObservedUrls(rooms + '&flow=rooms', rooms, r), false);
-    // The presentation key is admitted for observed reads only: construction and fetch stay strict.
-    assert.equal(routeAllowed(r, rooms + '&flow=rooms'), false);
-    assert.equal(parseObservedUrl(r, rooms + '&flow=rooms')?.public.at(-1)?.key, 'flow');
-    assert.equal(parseObservedUrl(r, rooms + '&placeId=x'), null);
+    // Construction, fetch and observation stay strict: no unregistered key parses on this route.
+    for (const extra of ['&flow=rooms', '&placeId=x']) { assert.equal(routeAllowed(r, rooms + extra), false); assert.equal(parseObservedUrl(r, rooms + extra), null); }
 });
 
 test('B4 table: IHG results keep the reviewed presentation rule; qSrt=sBR is not substantiated', () => {
@@ -87,23 +86,23 @@ async function runtimeFixture(t: TestContext) {
     return {chrome, client, open};
 }
 
-test('B4 composed: a Hilton rooms page that adds flow=rooms and reorders its query keeps its document; other rewrites are refused', async t => {
+test('B4 composed: a Hilton rooms page that reorders and re-encodes its query keeps its document; other rewrites are refused', async t => {
     const {client, open} = await runtimeFixture(t);
     const page = await open('hilton', 'hilton.rooms', rooms);
     const here = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
-    page.rewrite(reversed(rooms + '&flow=rooms'));
+    page.rewrite(reversed(rooms.replace('USD', '%55SD')));
     assert.equal((await page.probe()).facts[0]!.value, 'complete');
     assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'hilton.rooms-continuity'})).relation, 'equivalent');
     const after = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
-    assert.deepEqual(after.public.map(v => v.key).sort(), ['arrivalDate', 'ctyhocn', 'departureDate', 'displayCurrency', 'flow', 'room1NumAdults']);
+    assert.deepEqual(after.public.map(v => v.key).sort(), ['arrivalDate', 'ctyhocn', 'departureDate', 'displayCurrency', 'room1NumAdults']);
     // Every injection so far targeted the one pinned Chrome document.
     assert.equal(new Set(page.executedIn()).size, 1);
-    // Observation grants no construction or navigation authority for the presentation key.
+    // An accepted rewrite grants no construction or navigation authority.
     await assert.rejects(client.call(page.reference, 'tab.navigate', {tab: page.tab, route: 'hilton.rooms', href: rooms + '&flow=rooms', actionId: randomHex()}), {code: 'unauthorized-origin'});
     await assert.rejects(client.call(page.reference, 'tab.create', {route: 'hilton.rooms', href: rooms + '&flow=rooms', intentId: randomHex()}), {code: 'unauthorized-origin'});
-    for (const bad of [rooms + '&flow=rooms&placeId=private-canary', set(rooms + '&flow=rooms', 'displayCurrency', 'EUR'), rooms + '&flow=rooms&ctyhocn=TPAHHHX', rooms]) {
+    for (const bad of [reversed(rooms) + '&flow=rooms', reversed(rooms) + '&placeId=private-canary', set(rooms, 'displayCurrency', 'EUR'), rooms + '&ctyhocn=TPAHHHX']) {
         const fresh = await open('hilton', 'hilton.rooms', rooms);
-        fresh.rewrite(rooms + '&flow=rooms');
+        fresh.rewrite(reversed(rooms));
         await fresh.probe();
         fresh.rewrite(bad);
         await assert.rejects(fresh.probe(), (e: any) => ['document-changed', 'unauthorized-origin'].includes(e.code) && !/canary|https?:/.test(JSON.stringify(e)), bad);

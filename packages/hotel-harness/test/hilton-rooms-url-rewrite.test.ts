@@ -1,7 +1,7 @@
 // B4: the Hilton rooms page rewrites its own URL on the same document (history.replaceState)
 // between and during the availability/rooms/payment reads. The Hilton engine runs over the
 // real HotelPrimitives (fixtures/hilton-connector.ts, read only). The reviewed table
-// (batch1/url-transformations.md) accepts reorder, encoding and an added flow=rooms; every
+// (batch1/url-transformations.md) accepts only reorder and encoding of equal values; every
 // other change fails closed with a value-free step. Pricing-cache scope, use count and the
 // request cap are unchanged.
 import assert from 'node:assert/strict';
@@ -46,7 +46,6 @@ class RewritingOperation extends FixtureOperation {
     }
 }
 const reorder = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
-const add = (extra: string) => (href: string) => href + (href.includes(extra) ? '' : '&' + extra);
 const cacheIds = (requests: SentRequest[]) => [...new Set(requests.map(r => r.variables.cacheId))];
 
 async function priced(between?: Rewrite, during?: Rewrite, scenario: Scenario = {}) {
@@ -64,8 +63,8 @@ test('accepted rewrites between availability, rooms and payment reads price exac
     const baseline = await priced();
     assert.equal(baseline.raw.status, 'complete');
     const cases: Rewrite[] = [
-        (href, read) => read === 2 ? href + '&flow=rooms' : undefined,
-        (href, read) => read === 2 ? add('flow=rooms')(href) : read >= 3 ? reorder(href) : undefined,
+        (href, read) => read === 2 ? reorder(href) : undefined,
+        (href, read) => read >= 2 ? reorder(href) : undefined,
         (href, read) => read >= 2 ? href.replace('displayCurrency=USD', 'displayCurrency=%55SD') : undefined,
     ];
     for (const between of cases) {
@@ -80,7 +79,7 @@ test('accepted rewrites between availability, rooms and payment reads price exac
 });
 
 test('an accepted rewrite while a pricing fetch is in flight is rebased from the capture', async () => {
-    const {raw, op} = await priced(undefined, (href, index) => index === 1 ? href + '&flow=rooms' : undefined);
+    const {raw, op} = await priced(undefined, (href, index) => index === 1 ? reorder(href) : undefined);
     assert.equal(raw.status, 'complete');
     assert.equal(raw.hotels.length, 2);
     assert.equal(cacheIds(op.requests.filter(r => r.url.searchParams.get('ctyhocn') === 'MIABVHX')).length, 1);
@@ -93,7 +92,7 @@ test('unreviewed rewrites fail closed with a value-free step and send no later p
         ['currency', href => href.replace('displayCurrency=USD', 'displayCurrency=EUR')],
         ['stay', href => href.replace('arrivalDate=2026-11-23', 'arrivalDate=2026-11-24')],
         ['duplicate singleton', href => href + '&ctyhocn=MIABVHX'],
-        ['duplicate presentation', href => href + '&flow=rooms&flow=rooms'],
+        ['flow=rooms (not evidenced)', href => href + '&flow=rooms'],
         ['other flow', href => href + '&flow=book'],
         ['fragment', href => href + '#private-canary'],
     ];
@@ -104,8 +103,8 @@ test('unreviewed rewrites fail closed with a value-free step and send no later p
         assert.doesNotMatch(JSON.stringify({step: error.step, message: error.message}), /canary|https?:|MIA|placeId|EUR/, name);
         assert.equal(op.requests.length, 1, name + ': only the read before the rewrite was sent');
     }
-    // A removed presentation key after it was accepted is a change too.
-    const {error} = await failed((href, read) => read === 2 ? href + '&flow=rooms' : read === 3 ? href.replace('&flow=rooms', '') : undefined);
+    // A refusal after an accepted reorder.
+    const {error} = await failed((href, read) => read === 2 ? reorder(href) : read === 3 ? href + '&flow=rooms' : undefined);
     assert.equal(error.code, 'SITE_CHANGED');
 });
 
