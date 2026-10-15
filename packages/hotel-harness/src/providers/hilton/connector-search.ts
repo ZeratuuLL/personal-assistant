@@ -18,7 +18,7 @@ import {assertHiltonQuerySupported, hiltonPriceFailureStep} from './search.js';
 
 export const hiltonSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read'] as const satisfies readonly Method[];
 export interface HiltonSearchOptions {
-    budgetMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>;
+    budgetMs?: number; /** Per-document cap on waiting for the rooms pricing configuration (default 15 s). */ roomsConfigurationMs?: number; /** Configuration-readiness poll pause (0.3: 750 ms). */ pause?: (ms: number, signal: AbortSignal) => Promise<void>;
     /** Receives the value-free step suffix of a booking or pricing failure. */
     diagnostic?: {step?: string};
 }
@@ -27,7 +27,7 @@ const any = (values: readonly string[]) => '(?:' + values.join('|') + ')';
 /** The closed grammar of a booking or pricing step: enums and counts only. */
 export const hiltonPricingStep = new RegExp('^hilton-(?:booking|pricing)' +
     `(?:-${any(Object.keys(fatal))}-${any(['validation', 'configuration', 'session', 'shop-availability', 'room-rates', 'payment-totals', 'mixed-totals', 'completed'])}(?:-${any([...hiltonNativePriceReasons, ...hiltonNativeShopReasons, ...hiltonNativeRoomReasons])})?)?` +
-    `(?:-hotel-\\d{1,3})?(?:-retry-[1-9])?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state)-code-${any(errorCodes)}|-at-result|-at-document-(?:absent|different))?` +
+    `(?:-hotel-\\d{1,3})?(?:-retry-[1-9])?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state|rooms-configuration)-code-${any(errorCodes)}|-at-result|-at-document-(?:absent|different))?` +
     '(?:-after-(?:loading|interactive|complete|unavailable)-(?:route|no-route))?$');
 
 /** Per-hotel cap on waiting for a loading tab to settle after pricing. */
@@ -104,6 +104,19 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     const page = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: left(30000)});
                     if (!page.document) throw new ConnectorError('document-changed');
                     phase = 'pricing';
+                    // Hilton initializes __ENV after the document is ready: this document's pricing profile must be
+                    // published before its first pricing fetch. Read-only, capped, inside the search deadline.
+                    try {
+                        const end = Date.now() + left(options.roomsConfigurationMs ?? 15000);
+                        for (;;) {
+                            if (Date.now() >= end) throw new ConnectorError('timeout');
+                            const config = await op.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
+                            if (Date.now() > end) throw new ConnectorError('timeout');
+                            if (config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true') break;
+                            await (options.pause ?? delay)(Math.min(750, end - Date.now()), op.signal);
+                        }
+                        left(1);
+                    } catch (error) { trace.at = 'rooms-configuration'; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; throw error; }
                     const {destination: _destination, ...query} = req.query;
                     const prices = await hiltonConnectorPrices(op, page.document, salt, {...query, ctyhocn: hotel.code, timeoutMs: left(Math.max(1, within() - 25000))}, trace);
                     let after: Awaited<ReturnType<typeof tabReady>>;
