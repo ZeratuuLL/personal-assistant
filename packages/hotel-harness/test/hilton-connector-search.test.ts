@@ -366,7 +366,7 @@ test('an absent or invalid rooms configuration fails with a bounded labelled ste
     for (const scenario of [{roomsEnvDelayMs: Infinity}, {roomsEnv: "window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',APP_VER:'not a version!'}"}, {roomsEnv: "window.__ENV={DX_GRAPHQL_CLIENT_URI:'https://evil.example/graphql'}"}]) {
         const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], ...scenario});
         const started = Date.now();
-        const step = await failedStep(op, {pause: quick, roomsConfigurationMs: 150});
+        const step = await failedStep(op, {pause: (ms: number) => new Promise<void>(r => setTimeout(r, ms)), roomsConfigurationMs: 150});
         assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
         assert.equal(hiltonPricingStep.test(step), true);
         assert.ok(Date.now() - started < 5000, 'bounded');

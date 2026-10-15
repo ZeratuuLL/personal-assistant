@@ -109,10 +109,10 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     try {
                         const end = Date.now() + left(options.roomsConfigurationMs ?? 15000);
                         for (;;) {
+                            if (Date.now() >= end) throw new ConnectorError('timeout');
                             const config = await op.call('sdk.read', {document: page.document, operation: 'hilton.configuration', salt}, {timeoutMs: Math.max(1, Math.min(2500, end - Date.now()))});
                             if (Date.now() > end) throw new ConnectorError('timeout');
                             if (config.facts.find(f => f.id === 'config.profile-pricing')?.value === 'true') break;
-                            if (Date.now() >= end) throw new ConnectorError('timeout');
                             await (options.pause ?? delay)(Math.min(750, end - Date.now()), op.signal);
                         }
                         left(1);
