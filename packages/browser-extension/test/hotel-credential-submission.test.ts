@@ -183,6 +183,28 @@ test('N4 Marriott: a cancellation racing a dispatched submit gives at most one c
         assert.equal(f.calls.filter(c => c.args[1] === 'submit').length, 1, 'never replayed');
     } finally {f.close();}
 });
+test('N4 Marriott: a submit refused at its own tab checks is not dispatched and the hold is cleared', async () => {
+    for (const refusal of ['cancelled', 'pending', 'path'] as const) {
+        const f = fixture('marriott'), get = f.api.tabs.get.bind(f.api.tabs);
+        f.w.document.querySelector('button')!.disabled = false;
+        let reads = 0;
+        // The third tab read precedes the final submit injection (fill, controls, submit).
+        (f.api.tabs as any).get = async (id: number) => {
+            const tab = await get(id);
+            if (++reads !== 3) return tab;
+            if (refusal === 'cancelled') { f.controller.abort(); return tab; }
+            return refusal === 'pending' ? {...tab, pendingUrl: 'https://www.marriott.com/'} : {...tab, url: 'https://www.marriott.com/default.mi'};
+        };
+        try {
+            assert.equal(await f.submit(), 'not-submitted', refusal); assert.equal(f.clicks(), 0, refusal);
+            assert.equal(f.calls.some(c => c.args[1] === 'submit'), false, refusal);
+            assert.ok(f.calls.some(c => c.args[1] === 'clear'), refusal);
+            assert.deepEqual(filledValues(f), ['', ''], refusal);
+            assert.equal((f.w as any).__hotelMarriottFillV1?.size ?? 0, 0, refusal);
+            assert.equal(f.fixed.lastStage, 'readiness', refusal);
+        } finally {f.close();}
+    }
+});
 test('N4 Marriott: a lost reply after the click is unknown, recorded at the submit phase', async () => {
     const f = fixture('marriott'), execute = f.api.scripting.executeScript.bind(f.api.scripting);
     f.w.document.querySelector('button')!.disabled = false;

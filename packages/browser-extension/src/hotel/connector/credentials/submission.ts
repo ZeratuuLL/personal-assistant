@@ -36,7 +36,7 @@ export class HotelFixedSubmission implements FixedSubmission {
                 let dispatched = false, hiltonFilled = false, hiltonObserver = false, marriottHold: string | undefined;
                 const observationKey = randomHex();
                 let why: SubmissionStage = 'inspect-changed';
-                const inject = async <T>(world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[]): Promise<T> => {
+                const inject = async <T>(world: 'MAIN' | 'ISOLATED', func: (...args: any[]) => T | Promise<T>, args: unknown[], onDispatch?: () => void): Promise<T> => {
                     why = 'inspect-deadline'; checkDeadline(context.deadline, context.signal);
                     why = 'inspect-tab'; const tab = await bounded(this.api.tabs.get(pin.tabId), context.deadline, context.signal);
                     // Observed live: Hilton's sign-in page rewrites its own query after load. The
@@ -46,6 +46,8 @@ export class HotelFixedSubmission implements FixedSubmission {
                     if (!samePage(tab.url, pin.href)) { why = 'inspect-path'; throw new ConnectorError('document-changed'); }
                     checkDeadline(context.deadline, context.signal);
                     why = 'inspect-script';
+                    // Marks the actual dispatch, after every tab and cancellation check.
+                    onDispatch?.();
                     const rows = await this.api.scripting.executeScript({target: {tabId: pin.tabId, documentIds: [pin.chromeDocument]}, injectImmediately: true, world, func, args})
                         .catch((error: unknown) => { if (/no document with id/i.test(String((error as {message?: unknown})?.message ?? error))) why = 'inspect-no-document'; throw error; });
                     if (rows.length !== 1 || rows[0]?.documentId !== pin.chromeDocument) { why = 'inspect-rows'; throw new ConnectorError('document-changed'); }
@@ -122,8 +124,9 @@ export class HotelFixedSubmission implements FixedSubmission {
                             if (Date.now() + 200 >= expiry) return 'not-submitted';
                             await pause(100, expiry, context.signal);
                         }
-                        dispatched = true; at('submit');
-                        const state = await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'submit', {...secret}, expiry, marriottHold]);
+                        // Dispatched only once executeScript is really called: a tab check or
+                        // cancellation refusing before that leaves the hold for the credential-free clear.
+                        const state = await inject('ISOLATED', marriottRecoveryPage, [pin.href, 'submit', {...secret}, expiry, marriottHold], () => { dispatched = true; at('submit'); });
                         // The receipt ends at the connector's own last phase; the post-click
                         // observation is the CLI's, after the receipt.
                         at('done');
