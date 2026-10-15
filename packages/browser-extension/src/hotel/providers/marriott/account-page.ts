@@ -296,7 +296,9 @@ export async function marriottAccountPage(href: string, salt: string, budgetMs: 
 }
 // `submit-unavailable`: both fields were filled but the site never enabled the
 // same button within the wait; nothing was clicked and the fields were cleared.
-export type MarriottRecoveryPageState = 'ready' | 'submitted' | 'submit-unavailable' | 'challenge' | 'credential-rejected' | 'access-denied' | 'unknown-page';
+// `filled` (N4 `fill` only): both values were written, the same button is enabled
+// and the fill is held for one `submit`; `cleared` (N4 `clear`): any held fill is gone.
+export type MarriottRecoveryPageState = 'ready' | 'filled' | 'cleared' | 'submitted' | 'submit-unavailable' | 'challenge' | 'credential-rejected' | 'access-denied' | 'unknown-page';
 // Serialized into one pinned, owned Marriott sign-in document. Credential
 // values stay inside this invocation. Only fields this invocation wrote are
 // cleared on a non-submit path; inspect and refused fills leave the page's own
@@ -304,17 +306,25 @@ export type MarriottRecoveryPageState = 'ready' | 'submitted' | 'submit-unavaila
 // v4: readiness is structural. A disabled "Sign In" button does not block
 // inspect or the fill; after both values match, the page's own enabling of the
 // same button is awaited for at most 1500ms, then exactly one click or none.
-// `expiry` (fill-submit only) is the caller's absolute submission deadline in
-// epoch ms. It is checked before and after every write, on every poll and
-// immediately before the click, so a late-running script can never click.
+// `expiry` (fill-submit, fill and submit) is the caller's absolute submission
+// deadline in epoch ms. It is checked before and after every write, on every poll
+// and immediately before the click, so a late-running script can never click.
+// N4 splits `fill-submit` around the MAIN-world pre-click control read: `fill`
+// performs the same writes and enable wait and holds the captured controls (node
+// references and the locked state only, never a value it wrote) in this extension's
+// ISOLATED world under `key`; one `submit` with the same credential, expiry and key
+// rechecks everything and clicks at most once; `clear` (no credential) drops the
+// hold and clears what the fill wrote. A hold is single-use and bound to its
+// document and its expiry, which a later call cannot renew.
 export function marriottRecoveryPage(href: string, action: 'shape'): Promise<MarriottFormShape>;
-export function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit', credential?: { username: string; password: string }, expiry?: number): Promise<MarriottRecoveryPageState>;
-export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit' | 'shape', credential?: {
+export function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit' | 'fill' | 'submit' | 'clear', credential?: { username: string; password: string } | null, expiry?: number, key?: string): Promise<MarriottRecoveryPageState>;
+export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fill-submit' | 'fill' | 'submit' | 'clear' | 'shape', credential?: {
     username: string;
     password: string;
-}, expiry?: number): Promise<MarriottRecoveryPageState | MarriottFormShape> {
-    let submitted = false;
-    const touched: HTMLInputElement[] = [], capturedDocument = document;
+} | null, expiry?: number, key?: string): Promise<MarriottRecoveryPageState | MarriottFormShape> {
+    let submitted = false, held = false;
+    let touched: HTMLInputElement[] = [];
+    const capturedDocument = document;
     const visible = (element: Element) => element.isConnected && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden';
     const trusted = () => { try {
         const url = new URL(href);
@@ -396,18 +406,49 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             return 'credential-rejected';
         return null;
     };
+    type Controls = {
+        form: HTMLFormElement;
+        username: HTMLInputElement;
+        password: HTMLInputElement;
+        button: HTMLElement;
+    };
+    type Captured = Controls & {
+        action: string;
+        target: string;
+        locked: boolean;
+        lockedValue: string;
+    };
+    type Hold = {
+        document: Document;
+        expiry: number;
+        captured: Captured;
+        touched: HTMLInputElement[];
+    };
+    // N4 holds live only in this extension's ISOLATED world, never on the page.
+    const scope = globalThis as typeof globalThis & {
+        __hotelMarriottFillV1?: Map<string, Hold>;
+    };
+    const holdKey = typeof key === 'string' && /^[a-f0-9]{32}$/.test(key) ? key : null;
+    const take = (): Hold | undefined => { if (!holdKey)
+        return undefined; const hold = scope.__hotelMarriottFillV1?.get(holdKey); scope.__hotelMarriottFillV1?.delete(holdKey); return hold; };
     try {
+        if (action === 'clear') {
+            // Cleanup carries no credential and may run after expiry: it never fills or clicks.
+            const hold = take();
+            if (hold && hold.document === document)
+                touched = hold.touched;
+            return 'cleared';
+        }
+        const validCredential = !!credential && typeof credential.username === 'string' && credential.username.length >= 1 && credential.username.length <= 1024 && typeof credential.password === 'string' && credential.password.length >= 1 && credential.password.length <= 4096;
+        // The shared absolute expiry: absent, invalid, past or implausibly far is
+        // refused before any write. Every later step re-checks it.
+        const validExpiry = typeof expiry === 'number' && Number.isSafeInteger(expiry) && expiry > Date.now() && expiry - Date.now() <= 4000;
+        // A submit consumes its hold first, so it is single-use whatever happens next.
+        const hold = action === 'submit' ? take() : undefined;
+        if (hold && hold.document === document)
+            touched = hold.touched;
         if (!trusted())
             return 'unknown-page';
-        const state = pageState();
-        if (state)
-            return state;
-        type Controls = {
-            form: HTMLFormElement;
-            username: HTMLInputElement;
-            password: HTMLInputElement;
-            button: HTMLElement;
-        };
         // Resolved from scratch each time: exactly one visible password form with one
         // visible text username, one password and one exact "Sign In" submit.
         const resolve = (): Controls | null => {
@@ -445,12 +486,6 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
         // notice, the freshly resolved unique controls are the captured nodes, both
         // fields editable (including fieldset inheritance), and the effective action and
         // own target exactly equal to those captured at the start.
-        type Captured = Controls & {
-            action: string;
-            target: string;
-            locked: boolean;
-            lockedValue: string;
-        };
         const structural = (captured: Captured) => {
             if (!trusted() || pageState())
                 return false;
@@ -461,6 +496,32 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             return username.form === form && password.form === form && (button as HTMLButtonElement).form === form && (captured.locked ? remembered(username) && username.value === captured.lockedValue : editable(username)) && editable(password) && !!now && now.action === captured.action && now.target === captured.target;
         };
         const enabled = (button: HTMLElement) => !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true';
+        // matches-fill: the password (and an unlocked username) still equal what was written.
+        const filled = (captured: Captured) => (captured.locked || captured.username.value === credential!.username) && captured.password.value === credential!.password;
+        // Immediately before the single click, everything is checked once more, and
+        // the deadline again after that (possibly slow) final structural read.
+        const click = (captured: Captured, deadline: number): MarriottRecoveryPageState => {
+            if (Date.now() >= deadline)
+                return 'submit-unavailable';
+            if (!structural(captured) || !filled(captured) || !enabled(captured.button))
+                return pageState() ?? 'unknown-page';
+            if (Date.now() >= deadline)
+                return 'submit-unavailable';
+            submitted = true;
+            HTMLElement.prototype.click.call(captured.button);
+            return 'submitted';
+        };
+        if (action === 'submit') {
+            if (!hold || hold.document !== document || !validCredential || hold.expiry !== expiry)
+                return 'unknown-page';
+            // Past the hold's own expiry nothing is clicked.
+            if (!validExpiry)
+                return 'submit-unavailable';
+            return click(hold.captured, expiry!);
+        }
+        const state = pageState();
+        if (state)
+            return state;
         const resolved = resolve(), initial = resolved && effective(resolved);
         if (!resolved || !initial)
             return 'unknown-page';
@@ -470,62 +531,58 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             return 'unknown-page';
         if (action === 'inspect')
             return 'ready';
-        if (action !== 'fill-submit' || !credential || typeof credential.username !== 'string' || credential.username.length < 1 || credential.username.length > 1024 || typeof credential.password !== 'string' || credential.password.length < 1 || credential.password.length > 4096)
+        if (action !== 'fill-submit' && action !== 'fill' || !validCredential || !validExpiry || action === 'fill' && !holdKey)
             return 'unknown-page';
-        // The shared absolute expiry: absent, invalid, past or implausibly far is
-        // refused before any write. Every later step re-checks it.
-        if (typeof expiry !== 'number' || !Number.isSafeInteger(expiry) || expiry <= Date.now() || expiry - Date.now() > 4000)
-            return 'unknown-page';
-        const live = () => Date.now() < expiry;
-        const { username, password, button } = captured, filled = () => (locked || username.value === credential.username) && password.value === credential.password;
+        const end = expiry!, live = () => Date.now() < end;
+        const { username, password, button } = captured;
         // Mark before writing so a write that throws part-way is still cleaned up.
         if (!live())
             return 'unknown-page';
         if (!locked) {
             touched.push(username);
-            set(username, credential.username);
+            set(username, credential!.username);
             if (!live())
                 return 'submit-unavailable';
-            if (!structural(captured) || username.value !== credential.username)
+            if (!structural(captured) || username.value !== credential!.username)
                 return pageState() ?? 'unknown-page';
         }
         if (!live())
             return 'submit-unavailable';
         touched.push(password);
-        set(password, credential.password);
+        set(password, credential!.password);
         if (!live())
             return 'submit-unavailable';
-        if (!structural(captured) || !filled())
+        if (!structural(captured) || !filled(captured))
             return pageState() ?? 'unknown-page';
         // Bounded wait for the site to enable the same button: min(1500ms, expiry).
         // The deadline is checked before readiness on every poll.
-        const deadline = Math.min(Date.now() + 1500, expiry);
+        const deadline = Math.min(Date.now() + 1500, end);
         for (;;) {
             if (Date.now() >= deadline)
                 return 'submit-unavailable';
-            if (!structural(captured) || !filled())
+            if (!structural(captured) || !filled(captured))
                 return pageState() ?? 'unknown-page';
             if (enabled(button))
                 break;
             await new Promise<void>(resolve => setTimeout(resolve, Math.max(1, Math.min(100, deadline - Date.now()))));
         }
-        // Immediately before the single click, everything is checked once more, and
-        // the deadline again after that (possibly slow) final structural read.
-        if (Date.now() >= deadline)
-            return 'submit-unavailable';
-        if (!structural(captured) || !filled() || !enabled(button))
-            return pageState() ?? 'unknown-page';
-        if (Date.now() >= deadline)
-            return 'submit-unavailable';
-        submitted = true;
-        HTMLElement.prototype.click.call(button);
-        return 'submitted';
+        if (action === 'fill') {
+            if (Date.now() >= deadline)
+                return 'submit-unavailable';
+            if (!structural(captured) || !filled(captured) || !enabled(button))
+                return pageState() ?? 'unknown-page';
+            const holds = scope.__hotelMarriottFillV1 ??= new Map<string, Hold>();
+            holds.set(holdKey!, { document, expiry: end, captured, touched });
+            held = true;
+            return 'filled';
+        }
+        return click(captured, deadline);
     }
     catch {
         return 'unknown-page';
     }
     finally {
-        if (!submitted)
+        if (!submitted && !held)
             for (const input of touched) {
                 try {
                     if (input.isConnected)
