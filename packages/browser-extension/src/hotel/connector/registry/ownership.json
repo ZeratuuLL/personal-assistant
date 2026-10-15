@@ -43,6 +43,7 @@
       "src/hotel/connector/primitives/packaged-injections.ts": [],
       "src/hotel/connector/primitives/executor.ts": [],
       "src/hotel/connector/primitives/projection.ts": [],
+      "src/hotel/connector/primitives/refusal-diagnostics.ts": [],
       "src/hotel/connector/primitives/document-page.ts": [],
       "src/hotel/connector/primitives/document-core.ts": [],
       "src/hotel/connector/primitives/capture-page.ts": [],
