@@ -145,7 +145,7 @@ test('an epoch change: the same command succeeds through recovery or through one
         const call = first.pages.call.bind(first.pages);
         if (outcome === 'abandoned') first.pages.call = (async (method: string, params: any, options: any) => {
             if (method === 'tab.adopt') { (first.pages as any).anchor = undefined; throw new ConnectorError('retained-resource-unresolved'); }
-            return call(method as never, params, options);
+            return (call as any)(method, params, options);
         }) as typeof first.pages.call;
         op = await first.open();
         try {
@@ -168,7 +168,7 @@ test('an uncertain adoption result never creates a tab; a navigation failure aft
         first.pages.call = (async (method: string, params: any, options: any) => {
             if (failure === 'adopt effect-unknown' && method === 'tab.adopt') throw new ConnectorError('effect-unknown');
             if (failure === 'navigate after adopt' && method === 'tab.navigate') throw new ConnectorError('retained-resource-unresolved');
-            return call(method as never, params, options);
+            return (call as any)(method, params, options);
         }) as typeof first.pages.call;
         op = await first.open();
         try {
