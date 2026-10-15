@@ -51,7 +51,9 @@ export interface CredentialRecovery {
 export class HotelRecoveryPolicy {
     private used = false;
     private submission = false;
-    constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials?: CredentialRecovery, private readonly mode: 'session-first' | 'manual' = 'session-first') {}
+    /** `onConsent` runs just before the binding confirmation page opens, so the caller can
+     * tell the human to click Confirm there. */
+    constructor(private readonly operation: LocalHotelOperation, private readonly driver: AccountDriver, private readonly credentials?: CredentialRecovery, private readonly mode: 'session-first' | 'manual' = 'session-first', private readonly onConsent?: () => void) {}
     private async prove(salt: string): Promise<AccountObservation> {
         const start = Date.now();
         const evidence = await this.operation.outsideLocks(() => this.driver.prove(this.operation, salt));
@@ -128,6 +130,7 @@ export class HotelRecoveryPolicy {
         if (!initial.binding) {
             if (this.operation.purpose !== 'binding') throw new ConnectorError('unauthorized-action');
             const nonce = randomHex();
+            this.onConsent?.();
             const consent = await this.operation.call('consent.request', {provider: initial.source, candidate: verified.candidate, purpose: 'new-account-binding', nonce});
             if (consent.nonce !== nonce || consent.decision !== 'confirmed') throw new ConnectorError('cancelled');
             const after = this.authenticated(await this.prove(salt));

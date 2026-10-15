@@ -31,12 +31,13 @@ export interface ConnectorRun {
  driver: AccountDriver | ((directory: string) => AccountDriver);
  signal?: AbortSignal;
  onHumanLogin?: (message: string) => void;
+ /** Called just before a new binding's confirmation page opens (the visible Confirm instruction). */
  onBinding?: () => void;
  seams?: ConnectorSeams;
  /** Runs before any browser admission, on an unsuppressed bound snapshot (the Hilton cache). */
  early?: (snapshot: LocalStateSnapshot, directory: string) => Promise<unknown> | unknown;
 }
-export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; mode: 'session-first' | 'manual' }
+export interface RunParts { directory: string; driver: AccountDriver; credentials?: CredentialRecovery; mode: 'session-first' | 'manual'; onConsent?: () => void }
 
 // An abortable signal that also reacts to Ctrl-C for the lifetime of one command.
 export function commandSignal(external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
@@ -77,7 +78,6 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  }
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
  const purpose = forced ?? (snapshot.binding ? 'authentication' : 'binding');
- if (purpose === 'binding') run.onBinding?.();
  const mode = run.action === 'manual' ? 'manual' : 'session-first';
  const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, signal: run.signal, connect: seams.connect });
  let result: T;
@@ -96,7 +96,7 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
   };
   // A shared `search` operation never recovers: it may not hold the exclusive credential or human steps.
   const credentials = mode === 'manual' || purpose === 'search' ? undefined : lazyCredentials(operation, directory, humanTab, seams, driver.credentialDocument?.bind(driver));
-  result = await body(operation, { directory, driver, credentials, mode });
+  result = await body(operation, { directory, driver, credentials, mode, onConsent: run.onBinding });
  } catch (error) {
   await operation.close(true).catch(() => undefined);
   throw error;
@@ -128,12 +128,12 @@ export async function runConnector<T>(run: ConnectorRun, body: (operation: Local
 
 /** `auth attach|check|login|setup`: proof, recovery and (for a new binding) consent. */
 export function verifyAccount(run: ConnectorRun): Promise<void> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode).run(async () => undefined), 'account');
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode, parts.onConsent).run(async () => undefined), 'account');
 }
 
 /** A search: original work runs once inside the policy, after proof and any recovery. */
 export function runWork<T>(run: ConnectorRun, work: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>): Promise<T> {
- return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode).run(op => work(op, parts)), 'search');
+ return runConnector(run, (operation, parts) => new HotelRecoveryPolicy(operation, parts.driver, parts.credentials, parts.mode, parts.onConsent).run(op => work(op, parts)), 'search');
 }
 
 export const withSessions = (seams: ConnectorSeams | undefined, sessions: Sessions | undefined): ConnectorSeams | undefined => sessions ? { ...seams, sessions: seams?.sessions ?? sessions } : seams;

@@ -4,6 +4,7 @@ import {hotelAccountProof} from '../../browser-extension/src/hotel/proof.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
 import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
+import {marriottAccount} from '../src/providers/marriott/account.js';
 import {verifyMarriottAccount} from '../src/providers/marriott/connector-search.js';
 import {consumer, fastTiming, marriottEngineFixture, member, signedIn, userDetails} from './fixtures/marriott-connector.js';
 
@@ -299,4 +300,19 @@ test('a redirected sign-in tab without a confirming proof is an explicit unknown
         assert.deepEqual((await f.state.snapshot()).binding, before);
         assert.equal(f.site.calls.some(call => call.method === 'consent.request'), false);
     });
+});
+
+// ---- N3: the visible Confirm instruction appears when the confirmation page opens ------------
+test('auth attach tells the human to Confirm exactly when the consent page opens, after the proof', async t => {
+    const f = await marriottEngineFixture(t, home, {bound: false});
+    const shown: number[] = [];
+    await marriottAccount.connect('personal', 'attach', {sessions: f.sessions, onHumanLogin: () => assert.fail('no human sign-in'),
+        onProgress: event => { assert.equal(event, 'account-confirmation'); shown.push(f.site.calls.length); },
+        connector: {assertWorker: () => undefined, connect: f.siteConnect, marriottTiming: fastTiming}});
+    assert.equal(shown.length, 1);
+    const before = f.site.calls.slice(0, shown[0]), next = f.site.calls[shown[0]!]!;
+    assert.equal(next.method, 'consent.request');
+    assert.equal(before.some(call => call.method === 'consent.request'), false);
+    assert.deepEqual(reads(before), ['marriott.identity', 'marriott.identity']);
+    assert.ok((await f.state.snapshot()).binding);
 });
