@@ -78,21 +78,16 @@ export class HotelRecoveryPolicy {
     private async human(salt: string): Promise<Authenticated> {
         if (this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
         const tab = await this.operation.outsideLocks(() => this.driver.humanTab(this.operation));
+        // Marriott only (Hilton/IHG keep a refused presentation terminal): the connector refuses to
+        // present a sign-in tab that already left its sign-in page, and a wait can complete because
+        // the tab redirected while being presented (a signed-in browser). Either way only a fresh
+        // proof decides, and a negative one is an explicit unknown, never SIGNED_OUT.
+        const marriott = this.operation.snapshot.source === 'marriott';
         try { await this.operation.waitForHuman(tab); }
-        catch (error) {
-            if (!(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error;
-            // The connector refuses to present a sign-in tab that already left its sign-in page,
-            // before or during presentation (e.g. it redirected because the browser is signed in).
-            // Only a fresh proof decides; the redirect itself is neither sign-in nor sign-out.
-            const raced = await this.prove(salt);
-            if (raced.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
-            return raced;
-        }
-        // Human completion and a settled departure are not account proof. For Marriott the wait can
-        // also complete because the tab redirected during presentation (a signed-in browser), so a
-        // negative proof after it is an explicit unknown, never SIGNED_OUT.
+        catch (error) { if (!marriott || !(error instanceof ConnectorError && error.code === 'unauthorized-action')) throw error; }
+        // Human completion and a settled departure are not account proof.
         const after = await this.prove(salt);
-        if (this.operation.snapshot.source === 'marriott' && after.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
+        if (marriott && after.status !== 'authenticated') throw new HotelError('SESSION_UNKNOWN');
         return this.authenticated(after);
     }
     private async automatic(salt: string): Promise<Authenticated> {

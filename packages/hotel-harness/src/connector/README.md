@@ -45,7 +45,7 @@ Human observation uses one operation-wide 15-minute window, shared with consent
 and retained across reconnect. The CLI waits on an owned tab handle, not a fill
 pin or recognized form. Loading/unknown readiness and login reloads must remain
 human-usable in the N3/N5 implementation; completion still requires fresh proof.
-When the connector refuses to present a sign-in tab that already left its sign-in
+For Marriott only (Hilton/IHG keep a refused presentation terminal), when the connector refuses to present a sign-in tab that already left its sign-in
 page (before or during presentation, e.g. a signed-in browser's redirect), the
 policy proves afresh: an authenticated proof continues, anything else is
 `SESSION_UNKNOWN`, never `unauthorized-action` or `SIGNED_OUT`. A Marriott wait can also

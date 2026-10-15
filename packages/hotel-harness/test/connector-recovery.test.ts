@@ -282,6 +282,20 @@ for (const [name, after, code] of [['authenticated', 'authenticated', undefined]
             assert.equal(reads, code ? 2 : bound ? 3 : 4);
         } finally {await op.close(true);}
     });
+// N3 review 3: the Marriott re-proof is scoped. For Hilton and IHG a refused presentation stays
+// terminal: no re-proof, no work, marker bytes preserved.
+for (const source of ['hilton', 'ihg'] as const) for (const mode of ['session-first', 'manual'] as const)
+    test(`G6 ${source} ${mode} refused sign-in presentation stays terminal with the marker preserved`, async t => {
+        const f = await localFixture(t, source); await f.suppress(); const op = await f.open(); let reads = 0, work = 0;
+        f.hooks.proof = async (operation, salt) => ++reads === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+        f.hooks.event = async event => {if (event === 'human.wait') throw new ConnectorError('unauthorized-action');};
+        const before = await f.state.snapshot();
+        try {
+            await assert.rejects(new HotelRecoveryPolicy(op, f.driver, forbidden, mode).run(async () => {work++;}), {code: 'unauthorized-action'});
+            assert.equal(reads, 1); assert.equal(work, 0);
+            assert.deepEqual((await f.state.snapshot()).markers, before.markers); assert.notDeepEqual(before.markers, {});
+        } finally {await op.close(true);}
+    });
 test('G6 search authority cannot create human recovery tabs or establish a new binding', async t => {
     const f = await localFixture(t, 'marriott', {bound: false}), op = await f.open({purpose: 'search'});
     try {
