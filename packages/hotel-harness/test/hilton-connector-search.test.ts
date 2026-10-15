@@ -178,6 +178,7 @@ test('a 10-hotel cash and points scan completes within one operation budget', as
     assert.ok(raw.hotels.every(h => h.prices.quotes.some(q => q.strategy === 'points')));
     assert.deepEqual(raw.scan.attempts, {attempted: 10, noVerifiedPrice: 0, failed: 0, stopReason: 'completed'});
     assert.ok(op.budget.peakCaptures < 64, 'replaced pages release their captures');
+    assert.ok(op.budget.publicBytes > 0 && op.budget.publicBytes + op.budget.privateBytes + op.budget.captureBytes <= 8 * 1024 * 1024, 'commands and non-read replies are charged within the operation cap');
     assert.equal(priceResultMatchesRequest(raw, req), true);
 });
 const failedStep = async (op: FixtureOperation): Promise<string> => {

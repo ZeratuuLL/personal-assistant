@@ -154,18 +154,23 @@ export class ConnectorSessions {
         // Serialize all browser primitives per operation (stronger than per-tab).
         // Controls/resume bypass this chain so cancellation can abort pending work.
         // A read's reply is not kept for replay: the fingerprint stays, and a
-        // repeated request ID is refused instead of answered from memory.
+        // repeated request ID is refused instead of answered from memory. While
+        // the read runs, a duplicate joins it; once settled, the record holds
+        // only the refusal, so no reply body stays reachable from it.
         const read = methods[c.method].cancellation === 'stop-read';
-        entry.pending = selected.serial.then(run).then(reply => {
+        const delivery = selected.serial.then(run).then(reply => {
             const size = jsonBytes(reply);
             if (selected.publicBytes + selected.privateBytes + selected.captureBytes + size + 1024 > bounds.operationBufferedBytes) reply = errorReply(c, 'buffer-exhausted');
             else if (!read) selected.publicBytes += size;
-            entry.reply = read ? errorReply(c, 'invalid-input') : reply; return reply;
+            entry.reply = read ? errorReply(c, 'invalid-input') : reply;
+            if (read) entry.pending = Promise.resolve(entry.reply);
+            return reply;
         });
+        entry.pending = delivery;
         // An uncertain result may be returned before browser execution settles.
         // Keep later primitives behind the underlying task, not just its reply.
-        selected.serial = entry.pending.then(() => Promise.allSettled([...selected.work])).catch(() => {});
-        return entry.pending;
+        selected.serial = delivery.then(() => Promise.allSettled([...selected.work])).catch(() => {});
+        return delivery;
     }
     private open(peer: Peer, c: Command): Operation {
         if (this.seen.has(operationKey(c.owner))) throw new ConnectorError('effect-unknown');

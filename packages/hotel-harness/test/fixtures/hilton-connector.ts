@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {bundledPrimitiveInjections, primitiveFixture} from '../../../browser-extension/test/fixtures/hotel-primitives.js';
-import {bounds, type Command, type Handle, type Method, type OperationOwner, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, methods, type Command, type Handle, type Method, type OperationOwner, type Params, type Results} from '../../../browser-extension/src/hotel/connector/contract.js';
 import {HotelPrimitives, primitiveCapabilities} from '../../../browser-extension/src/hotel/connector/primitives/executor.js';
 import {opaqueHandle, PrimitiveError} from '../../../browser-extension/src/hotel/connector/primitives/common.js';
+import {ConnectorError} from '../../../browser-extension/src/hotel/connector/transport/wire.js';
 import type {ExecutionContext} from '../../../browser-extension/src/hotel/connector/transport/session.js';
 import type {HotelBrowserApi, HotelScript} from '../../../browser-extension/src/hotel/runtime.js';
 import type {HiltonOperation} from '../../src/providers/hilton/connector-observation.js';
@@ -122,8 +123,8 @@ export class FixtureOperation implements HiltonOperation {
     onHuman?: (tab: Handle) => Promise<void>;
     /** tab.state calls after the first fetch.read that report a loading tab with no document. */
     loading = 0;
-    /** The operation budget as the session counts it. */
-    readonly budget = {privateBytes: 0, captureBytes: 0, captures: new Map<string, number>(), peakCaptures: 0};
+    /** The operation budget as the session counts it: retained commands, non-read replies, private and capture bytes. */
+    readonly budget = {publicBytes: 0, privateBytes: 0, captureBytes: 0, captures: new Map<string, number>(), peakCaptures: 0};
     private readonly tabs = new Map<string, {fixture: Fixture; document: Handle; href: string}>();
     /** Chrome tab number to its current page and Chrome document id. */
     private readonly pages = new Map<number, {fixture: Fixture; chromeDocument: string}>();
@@ -155,11 +156,11 @@ export class FixtureOperation implements HiltonOperation {
             capture: policy => {
                 if (!b.captures.has(policy.result.id) && b.captures.size >= bounds.privateResultsPerOperation) throw new PrimitiveError('buffer-exhausted');
                 const bytes = size(policy), total = b.captureBytes + bytes - (b.captures.get(policy.result.id) ?? 0);
-                if (total + b.privateBytes > limit) throw new PrimitiveError('buffer-exhausted');
+                if (total + b.privateBytes + b.publicBytes > limit) throw new PrimitiveError('buffer-exhausted');
                 b.captureBytes = total; b.captures.set(policy.result.id, bytes); b.peakCaptures = Math.max(b.peakCaptures, b.captures.size);
             },
             releaseCaptures: ids => { for (const id of ids) { b.captureBytes -= b.captures.get(id) ?? 0; b.captures.delete(id); } },
-            retainPrivateBytes: bytes => { if (bytes < 0 || bytes + b.captureBytes > limit) throw new PrimitiveError('buffer-exhausted'); b.privateBytes = bytes; },
+            retainPrivateBytes: bytes => { if (bytes < 0 || bytes + b.captureBytes + b.publicBytes > limit) throw new PrimitiveError('buffer-exhausted'); b.privateBytes = bytes; },
             report429: async () => {}};
     }
     remaining() { return this.deadline - Date.now(); }
@@ -181,6 +182,17 @@ export class FixtureOperation implements HiltonOperation {
         return {tab: {kind: 'tab', id}, document: entry.document as any, route: routeOf(entry.href), ready: 'complete', owned: true} as any;
     }
     async call<M extends Method>(method: M, params: Params<M>, options: {timeoutMs?: number} = {}): Promise<Results<M>> {
+        // The session charges three copies of every command and keeps non-read replies.
+        const b = this.budget, size = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+        const command: Command = {protocol: 1, owner, requestId: opaqueHandle('node').id, method, params, deadline: this.deadline, ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs})};
+        const charged = 3 * size(command);
+        if (b.publicBytes + b.privateBytes + b.captureBytes + charged + 1024 > bounds.operationBufferedBytes) throw new ConnectorError('buffer-exhausted');
+        b.publicBytes += charged;
+        const result = await this.dispatch(command, method, params);
+        if (methods[method].cancellation !== 'stop-read') b.publicBytes += size({protocol: 1, requestId: command.requestId, owner, method, ok: true, result});
+        return result;
+    }
+    private async dispatch<M extends Method>(command: Command, method: M, params: Params<M>): Promise<Results<M>> {
         const p = params as any;
         this.calls.push({method, params});
         if (method === 'tab.create') { const {id, entry} = await this.open(p.href); return this.state(id, entry) as any; }
@@ -195,7 +207,6 @@ export class FixtureOperation implements HiltonOperation {
         if (method === 'tab.state' && this.loading > 0 && this.calls.some(c => c.method === 'fetch.read')) { this.loading--; return {...this.state(p.tab.id, this.tabs.get(p.tab.id)!), document: null, ready: 'loading'} as any; }
         if (method === 'tab.state' || method === 'tab.wait') { const entry = this.tabs.get(p.tab.id)!; return this.state(p.tab.id, entry) as any; }
         if (method === 'tab.close') { const entry = this.tabs.get(p.tab.id); entry?.fixture.close(); this.tabs.delete(p.tab.id); this.pages.delete(this.tabNumbers.get(p.tab.id)!); this.closed.push(p.tab.id); return {confirmed: true} as any; }
-        const command: Command = {protocol: 1, owner, requestId: opaqueHandle('node').id, method, params, deadline: this.deadline, ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs})};
         return this.primitives.execute(command, this.context()) as Promise<Results<M>>;
     }
     close() { for (const f of this.all) f.close(); }
