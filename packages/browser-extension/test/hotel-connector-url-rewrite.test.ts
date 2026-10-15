@@ -45,9 +45,14 @@ test('B4 table: IHG results keep the reviewed presentation rule; qSrt=sBR is not
     const r = 'ihg.search', opaque = results + '&x=a&x=b';
     for (const [from, to] of [[results, reversed(results)], [results, results.replace('Tampa%2C%20FL', 'Tampa,+FL')], [results, results + '&setPMCookies=true'], [opaque, reversed(results) + '&setPMCookies=true&x=a&x=b']])
         assert.equal(equivalentObservedUrls(from!, to!, r), true, to);
-    for (const bad of [results + '&qSrt=sBR', results + '&setPMCookies=false', results + '&setPMCookies=true&setPMCookies=true', set(results, 'qAdlt', '1'), set(results, 'qDest', 'Miami'), results + '&qDest=Tampa',
-        opaque.replace('x=a&x=b', 'x=b&x=a'), opaque.replace('x=a', 'x=c'), results.replace('hotel-search', 'select-roomrate'), results + '#top'])
-        assert.equal(equivalentObservedUrls(results, bad, r) && equivalentObservedUrls(opaque, bad, r), false, bad);
+    // Explicit (before, after) pairs: each comparison under test must be false on its own.
+    const rejected: [string, string][] = [
+        [results, results + '&qSrt=sBR'], [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=true&setPMCookies=true'],
+        [results, set(results, 'qAdlt', '1')], [results, set(results, 'qDest', 'Miami')], [results, results + '&qDest=Tampa'],
+        [opaque, opaque.replace('x=a&x=b', 'x=b&x=a')], [opaque, opaque.replace('x=a', 'x=c')], [opaque, opaque.replace('&x=b', '')], [opaque, opaque + '&x=c'],
+        [results, results.replace('hotel-search', 'select-roomrate')], [results, results + '#top'], [results + '&setPMCookies=true', results],
+    ];
+    for (const [before, after] of rejected) assert.equal(equivalentObservedUrls(before, after, r), false, before + ' -> ' + after);
 });
 
 test('B4 cache order: slot guards first, then the exact pinned document, then route equivalence; all before dispatch', async t => {
