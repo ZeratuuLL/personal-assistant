@@ -6,7 +6,9 @@ import {errorCodes, methods} from '../../browser-extension/src/hotel/connector/c
 import {hotelAccountStages} from '../../browser-extension/src/hotel/protocol.js';
 import {ConnectorError} from '../src/connector/client.js';
 import {HotelError} from '../src/errors.js';
-import {hiltonAccount} from '../src/providers/hilton/account.js';
+import {hiltonAccount, hiltonMethods} from '../src/providers/hilton/account.js';
+import {HiltonAccountDriver} from '../src/providers/hilton/connector-account.js';
+import {verifyAccount} from '../src/providers/connector-run.js';
 import {searchHilton} from '../src/providers/hilton/adapter.js';
 import {HiltonAccountTrace, hiltonAccountErrorDisplay, hiltonAccountPhases, hiltonDocumentClasses, labelHiltonAccountError} from '../src/providers/hilton/account-errors.js';
 import {clock, hiltonEntry, hiltonQuery, pendingHome} from './fixtures/account-diagnostics.js';
@@ -166,15 +168,37 @@ test('labels change no call, no result and no error code, and a throwing trace c
     assert.deepEqual(normal.map(value => value.outcome), ['Hilton profile transport: account verified; owned tabs closed.', 1, 'SESSION_UNKNOWN', 'SESSION_UNKNOWN']);
 });
 
-test('a pending proof that exhausts the operation capture budget is labelled with the refused call, not as a missing session', async t => {
-    // Discovery B1-1: each pending inspection's reads stay captured on the same document; once the
-    // operation's private-result budget is spent, the reads are refused and the window expires.
+test('a pending proof that polls past the 64-capture budget releases each inspection and expires with its own stage', async t => {
+    // Discovery B1-1: pending reads used to stay captured until the budget refused every read.
+    // Each inspection now releases what it read, so the window expires on the page's own stage.
     const c = clock(t);
-    let waits = 0;
-    const h = await hiltonEntry(t, {...pendingHome}, method => { if (method === 'tab.wait' && ++waits === 30) c.skip(25000); });
-    const error = await hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, connector: h.connector}).then(() => undefined, caught => caught as HotelError);
+    const h = await hiltonEntry(t, {...pendingHome});
+    let driver: HiltonAccountDriver | undefined, reads = 0, peak = 0;
+    const call = h.pages.call.bind(h.pages);
+    h.pages.call = (async (method: any, params: any, options: any) => {
+        if (method === 'sdk.read' || method === 'fetch.read') reads++;
+        const result = await call(method, params, options);
+        peak = Math.max(peak, h.pages.budget.captures.size);
+        return result;
+    }) as typeof h.pages.call;
+    const error = await verifyAccount({source: 'hilton', profile: 'transport', action: 'check', methods: hiltonMethods, signal: new AbortController().signal, seams: h.connector,
+        driver: () => driver = new HiltonAccountDriver({windowMs: 45000, pause: async ms => { c.skip(ms); }})}).then(() => undefined, caught => labelHiltonAccountError(caught, driver?.trace) as HotelError);
     assert.equal(error?.code, 'SESSION_UNKNOWN');
-    assert.match(error!.step!, /^hilton-account-initial-expired-at-(?:tab-wait|sdk-read)-code-buffer-exhausted-stage-scripting-failure-document-complete-polls-\d+$/);
-    assert.equal(h.pages.budget.peakCaptures, 64);
+    assert.match(error!.step!, /^hilton-account-initial-expired-stage-sdk-missing-document-complete-polls-\d+$/);
+    assert.ok(reads > 64, `${reads} reads`);
+    assert.ok(peak <= 3, `at most one inspection's captures were held (${peak})`);
+    assert.equal(h.pages.budget.captures.size, 0);
     assert.equal(h.sent.calls.invoked, 0);
+});
+
+test('both entrypoints require private.release: an older connector is update-required, never a fallback', async t => {
+    for (const entry of ['check', 'search'] as const) {
+        const h = await hiltonEntry(t, {});
+        await h.f.writeDiscovery({...h.f.discovery, connector: {...h.f.discovery.connector, capabilities: h.f.discovery.connector.capabilities.filter(c => c !== methods['private.release'].capability)}});
+        const run = entry === 'check' ? hiltonAccount.connect('transport', 'check', {sessions: h.f.sessions, connector: h.connector}) : searchHilton(hiltonQuery, {refresh: true, connector: h.connector});
+        const error = await run.then(() => undefined, caught => caught);
+        assert.ok(error instanceof HotelError || error instanceof ConnectorError, String(error));
+        assert.match(String((error as {code?: string}).code), /UPDATE_REQUIRED|update-required/, entry);
+        assert.equal(h.client.stats.admissions, 0, 'no operation opened'); assert.equal(h.pages.calls.length, 0);
+    }
 });

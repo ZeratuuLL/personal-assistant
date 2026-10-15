@@ -50,6 +50,37 @@ test('an invalid member number is a stage, not an identity', async () => {
     await assert.rejects(driver.prove(op, salt), (error: unknown) => error instanceof HotelError && error.code === 'SITE_CHANGED' && error.step === 'hilton-account-member-identity-invalid');
     op.close();
 });
+test('each inspection releases every result it read except the authenticated candidate handed to the policy', async () => {
+    const op = new FixtureOperation({native: true}), driver = new HiltonAccountDriver(quick);
+    try {
+        const evidence = await driver.prove(op, salt);
+        assert.equal(evidence.status, 'authenticated');
+        if (evidence.status !== 'authenticated') return;
+        const reads = op.calls.filter(c => c.method === 'sdk.read' || c.method === 'fetch.read').length;
+        const released = op.calls.filter(c => c.method === 'private.release').map(c => c.params.result);
+        assert.equal(reads, 4, 'session, configuration, metadata and guest reads');
+        assert.equal(released.length, reads - 1);
+        assert.equal(released.some(r => r.id === evidence.candidate.id), false);
+        assert.deepEqual([...op.budget.captures.keys()], [evidence.candidate.id], 'only the candidate stays in the ledger');
+        assert.equal((await op.call('private.prove', {result: evidence.candidate})).result.id, evidence.candidate.id);
+        await assert.rejects(op.call('private.prove', {result: released[0]}), (error: unknown) => error instanceof ConnectorError && error.code === 'ownership-mismatch');
+    } finally { await driver.settle(op); op.close(); }
+});
+test('a release failure ends the proof instead of becoming another pending poll; an inspection failure is kept over its cleanup failure', async () => {
+    const failing = (scenario: Scenario, fail: (method: string, params: any) => string | undefined) => {
+        const op = new FixtureOperation(scenario), call = op.call.bind(op);
+        op.call = (async (method: any, params: any, options: any) => { const code = fail(method, params); if (code) { op.calls.push({method, params}); throw new ConnectorError(code as never); } return call(method, params, options); }) as typeof op.call;
+        return op;
+    };
+    const release = failing({native: true, signedIn: false}, method => method === 'private.release' ? 'internal-error' : undefined);
+    await assert.rejects(new HiltonAccountDriver(quick).prove(release, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'internal-error');
+    assert.equal(release.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.session').length, 1, 'no further poll');
+    release.close();
+    const both = failing({native: true}, (method, params) => method === 'private.release' ? 'internal-error' : method === 'fetch.read' && params.endpoint === 'hilton.guest' ? 'cancelled' : undefined);
+    await assert.rejects(new HiltonAccountDriver(quick).prove(both, salt), (error: unknown) => error instanceof ConnectorError && error.code === 'cancelled');
+    assert.ok(both.calls.some(c => c.method === 'private.release'), 'cleanup was attempted');
+    both.close();
+});
 test('a signed-out SDK with visible sign-in evidence is signed out only after the stability samples', async () => {
     const {evidence, op} = await prove({signedIn: false});
     assert.deepEqual(evidence, {status: 'signed-out'});
