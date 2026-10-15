@@ -92,15 +92,141 @@ test('a session read failing with 500 while userDetails confirms the member is a
     assert.equal(f.site.calls.some(call => call.method === 'human.wait' || call.method === 'consent.request'), false);
     assert.ok(reads(f.site.calls).every(endpoint => endpoint === 'marriott.identity'));
 });
-test('a userDetails read that does not confirm while the session read answers 500 is signed out and recovers', async t => {
-    for (const [name, identity] of [['both reads fail with 500', {status: 500, body: {}}], ['userDetails is not a success', {status: 200, body: {status: 'FAILURE'}}]] as const) await t.test(name, async child => {
-        const f = await marriottEngineFixture(child, home), op = await f.open('authentication');
-        f.site.identity = () => identity;
-        f.site.session = () => ({status: 500, body: {}});
-        f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
-        try { await verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}); } finally { await op.close(); }
-        const human = f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login');
-        assert.equal(human.length, 1); assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 1);
-        assert.deepEqual(reads(f.site.calls).slice(0, 2), ['marriott.identity', 'marriott.session']);
+// ---- N2: positive identity proof and the D1 page-login predicate --------------------------------
+const signIn = '<main><h1>Sign In</h1><form action="/sign-in.mi" method="post"><input type="text" name="userID"><input type="password" name="password"><button type="submit">Sign In</button></form></main>';
+type Login = 'form' | 'redirect' | 'none' | 'notice' | 'two-forms';
+const sitePages = (login: Login) => (href: string) => {
+    if (!new URL(href).pathname.startsWith('/sign-in.mi')) return home();
+    if (login === 'redirect') return {redirect: 'https://www.marriott.com/'};
+    if (login === 'none') return {html: '<main><h1>Sign In</h1></main>'};
+    if (login === 'notice') return {html: signIn.replace('<form', '<div role="alert">The email or password you entered is incorrect.</div><form')};
+    if (login === 'two-forms') return {html: signIn + signIn};
+    return {html: signIn};
+};
+const salt = 'b'.repeat(64);
+async function proveOnce(t: import('node:test').TestContext, login: Login, configure: (site: Awaited<ReturnType<typeof marriottEngineFixture>>['site']) => void) {
+    const f = await marriottEngineFixture(t, sitePages(login)), op = await f.open('authentication'), d = driver();
+    configure(f.site);
+    try { return {result: await d.prove(op, salt), reason: d.reason, site: f.site, endpoints: reads(f.site.calls)}; }
+    finally { await d.settle(op).catch(() => {}); await op.close(true); }
+}
+const loginTab = (site: Awaited<ReturnType<typeof marriottEngineFixture>>['site']) => [...site.tabs.values()].find(tab => tab.page && new URL(tab.page.href).pathname === '/sign-in.mi');
+const nonconfirming = {
+    'identity other': () => ({status: 200, body: {status: 'FAILURE'}}),
+    'identity absent status': () => ({status: 200, body: {}}),
+    'identity 5xx': () => ({status: 503, body: {}}),
+    'identity 401': () => ({status: 401, body: {}}),
+} as const;
+
+test('D1: nonconfirming userDetails paired with a stable sign-in form twice is signed-out, reason page-login, with no session read', async t => {
+    for (const [name, identity] of Object.entries(nonconfirming)) await t.test(name, async child => {
+        const r = await proveOnce(child, 'form', site => { site.identity = identity; site.session = () => ({status: 500, body: {}}); });
+        assert.deepEqual([r.result.status, r.reason], ['signed-out', 'page-login']);
+        assert.deepEqual(r.endpoints, ['marriott.identity', 'marriott.identity']);
+        assert.equal(r.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
     });
+});
+test('D1: a redirect, a missing form, two forms or a notice on the sign-in tab defeats page-login; a session 5xx signs nothing out', async t => {
+    for (const login of ['redirect', 'none', 'two-forms', 'notice'] as const) for (const [name, identity] of Object.entries(nonconfirming)) {
+        if (name === 'identity 401') continue;
+        await t.test(`${login}, ${name}`, async child => {
+            const r = await proveOnce(child, login, site => { site.identity = identity; site.session = () => ({status: 500, body: {}}); });
+            assert.equal(r.result.status, 'unavailable'); assert.equal(r.reason, undefined);
+        });
+    }
+});
+test('D1: identity other plus a redirect stays unavailable even when the session read says authenticated', async t => {
+    const r = await proveOnce(t, 'redirect', site => { site.identity = nonconfirming['identity other']; });
+    assert.equal(r.result.status, 'unavailable');
+});
+test('D1: a sign-in tab that changes between the two samples is a changed context or unavailable, never signed-out', async t => {
+    await t.test('the sign-in document is replaced', async child => {
+        let count = 0;
+        const r = await proveOnce(child, 'form', site => {
+            site.session = () => ({status: 500, body: {}});
+            site.identity = () => { if (++count === 2) void site.load(loginTab(site)!, 'https://www.marriott.com/sign-in.mi'); return {status: 200, body: {status: 'FAILURE'}}; };
+        });
+        assert.equal(r.result.status, 'context-changed');
+    });
+    await t.test('the sign-in tab leaves the login route', async child => {
+        let count = 0;
+        const r = await proveOnce(child, 'form', site => {
+            site.session = () => ({status: 500, body: {}});
+            site.identity = () => { if (++count === 2) loginTab(site)!.page!.win.history.replaceState({}, '', '/sign-in.mi?next=1'); return {status: 200, body: {status: 'FAILURE'}}; };
+        });
+        assert.equal(r.result.status, 'unavailable');
+    });
+    await t.test('a notice appears before the second sample', async child => {
+        let count = 0;
+        const r = await proveOnce(child, 'form', site => {
+            site.session = () => ({status: 500, body: {}});
+            site.identity = () => { if (++count === 2) loginTab(site)!.page!.win.document.querySelector('main')!.insertAdjacentHTML('afterbegin', '<div role="alert">The email or password you entered is incorrect.</div>'); return {status: 200, body: {status: 'FAILURE'}}; };
+        });
+        assert.equal(r.result.status, 'unavailable');
+    });
+});
+test('mixed identity samples defeat both predicates', async t => {
+    for (const order of [['positive', 'other'], ['other', 'positive'], ['positive', '5xx']] as const) await t.test(order.join(' then '), async child => {
+        let count = 0;
+        const r = await proveOnce(child, 'form', site => {
+            site.session = () => ({status: 500, body: {}});
+            site.identity = () => { const kind = order[count++]; return kind === 'positive' ? {status: 200, body: userDetails(member)} : kind === '5xx' ? {status: 500, body: {}} : {status: 200, body: {status: 'FAILURE'}}; };
+        });
+        assert.equal(r.result.status, 'unavailable');
+    });
+});
+test('5xx userDetails without page evidence is unavailable, whatever the session answers', async t => {
+    for (const session of [{status: 500, body: {}}, {status: 200, body: signedIn(consumer)}]) await t.test(String(session.status), async child => {
+        const r = await proveOnce(child, 'none', site => { site.identity = () => ({status: 500, body: {}}); site.session = () => session; });
+        assert.equal(r.result.status, 'unavailable');
+    });
+});
+test('independently validated signed-out answers remain supported without page evidence', async t => {
+    for (const [name, identity, session, reason] of [
+        ['userDetails 401 twice', {status: 401, body: {}}, {status: 500, body: {}}, 'identity-401'],
+        ['session 401', {status: 200, body: {status: 'FAILURE'}}, {status: 401, body: {}}, 'session'],
+        ['session authenticated false', {status: 500, body: {}}, {status: 200, body: {authenticated: false}}, 'session'],
+    ] as const) await t.test(name, async child => {
+        const r = await proveOnce(child, 'none', site => { site.identity = () => identity; site.session = () => session; });
+        assert.deepEqual([r.result.status, r.reason], ['signed-out', reason]);
+    });
+});
+test('positive proof: exact-string members authenticate from userDetails alone, with no session read and no sign-in tab', async t => {
+    for (const value of ['00123', 'AB-12x', member]) await t.test(value, async child => {
+        const r = await proveOnce(child, 'form', site => { site.identity = () => ({status: 200, body: userDetails(value)}); site.session = () => ({status: 500, body: {}}); });
+        assert.equal(r.result.status, 'authenticated');
+        assert.equal(r.result.status === 'authenticated' && r.result.proof.identityDigest, (await hotelAccountProof(salt, value)).identityDigest);
+        assert.deepEqual(r.endpoints, ['marriott.identity', 'marriott.identity']);
+        assert.equal(r.site.calls.some(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login'), false);
+    });
+});
+test('a success with a numeric, empty, null or absent member is unavailable: no coercion, never anonymous', async t => {
+    for (const memberNumber of [123456789, '', null, undefined]) await t.test(String(memberNumber), async child => {
+        const r = await proveOnce(child, 'form', site => { site.identity = () => ({status: 200, body: {status: 'SUCCESS', memberNumber}}); site.session = () => ({status: 401, body: {}}); });
+        assert.equal(r.result.status, 'unavailable');
+        assert.deepEqual(r.endpoints, ['marriott.identity']);
+    });
+});
+test('anonymous member presence never authenticates', async t => {
+    for (const login of ['form', 'none'] as const) await t.test(login, async child => {
+        const r = await proveOnce(child, login, site => { site.identity = () => ({status: 200, body: {status: 'FAILURE', memberNumber: member}}); site.session = () => ({status: 500, body: {}}); });
+        assert.equal(r.result.status, login === 'form' ? 'signed-out' : 'unavailable');
+    });
+});
+test('a changed account document across the gap is a changed context', async t => {
+    let count = 0;
+    const r = await proveOnce(t, 'form', site => {
+        site.identity = () => { if (++count === 2) [...site.tabs.values()][0]!.page!.win.history.replaceState({}, '', '/changed'); return {status: 200, body: userDetails(member)}; };
+    });
+    assert.equal(r.result.status, 'context-changed');
+});
+test('a page-login signed-out proof recovers through the reused owned sign-in tab', async t => {
+    const f = await marriottEngineFixture(t, sitePages('form')), op = await f.open('authentication');
+    f.site.identity = () => ({status: 500, body: {}});
+    f.site.session = () => ({status: 500, body: {}});
+    f.site.onHuman = () => { f.site.identity = () => ({status: 200, body: userDetails(member)}); };
+    try { await verifyMarriottAccount(op, {driver: driver(), mode: 'manual'}); } finally { await op.close(); }
+    assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.login').length, 1);
+    assert.equal(f.site.calls.filter(call => call.method === 'human.wait').length, 1);
+    assert.equal(reads(f.site.calls).includes('marriott.session'), false);
 });
