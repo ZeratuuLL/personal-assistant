@@ -47,17 +47,17 @@ test('Marriott account error output prints only a step matching the closed gramm
   assert.match(run('ACCESS_DENIED','marriott-account-reproof-identity-2-at-fetch-read-http-4xx'),/ Stage: reproof-identity-2\. Method: fetch\.read\. HTTP: 4xx\.$/);
   const tampered=['marriott-account-identity-1-code-secret','marriott-account-identity-1-member-123456789','marriott-account-identity-1-code-timeout-Tampa','marriott-account-identity-1-code-https://x',
    'marriott-account-identity-1-identity-success@example.test','https://example.invalid/PrivateHotel?destination=CanaryCity&id=8675309','marriott-account-identity-1\nInjected: CanaryCity',
-   'marriott-account-identity-1-http-https://example.invalid/PrivateHotel?id=8675309'];
+   'marriott-account-identity-1-http-https://example.invalid/PrivateHotel?id=8675309','marriott-account\nInjected: CanaryCity','marriott-account secret-canary','marriott-accountsecret'];
   // Even the code that appends a raw step elsewhere never prints a Marriott account step.
   // (Marriott search destination ambiguity prints its own raw step; that existing behaviour is search-owned.)
-  for(const code of ['SITE_CHANGED','LOGIN_TIMEOUT','DESTINATION_AMBIGUOUS'])for(const step of tampered.filter(value=>code!=='DESTINATION_AMBIGUOUS'||value.startsWith('marriott-account-')))
+  for(const code of ['SITE_CHANGED','LOGIN_TIMEOUT','DESTINATION_AMBIGUOUS'])for(const step of tampered.filter(value=>code!=='DESTINATION_AMBIGUOUS'||value.startsWith('marriott-account')))
    assert.doesNotMatch(run(code,step),/Stage:|Method:|Error:|HTTP:|Identity|Member|secret|Tampa|https:|example|PrivateHotel|CanaryCity|8675309|Injected|123456789/,code+' '+step);
   assert.doesNotMatch(run('DESTINATION_AMBIGUOUS','marriott-account-identity-1-http-2xx'),/marriott-account/);
  // The diagnostic file is a sink too: a malformed Marriott account step is never retained there.
   const canaries=['canary@example.invalid','\\n','\\u2028','https:','8675309','secret','123456789'];
   const valid='marriott-account-identity-1-at-fetch-read-code-network-error-http-none';
   assert.equal(JSON.parse((run('SESSION_UNKNOWN',valid),diagnostic)).step,valid);
-  for(const step of ['marriott-account-identity-1\n-canary@example.invalid','marriott-account-identity-1\u2028secret','marriott-account-identity-1-code-https://x/8675309','marriott-account-human-wait-member-123456789','marriott-account-'+'x'.repeat(5000)])
+  for(const step of ['marriott-account-identity-1\n-canary@example.invalid','marriott-account-identity-1\u2028secret','marriott-account-identity-1-code-https://x/8675309','marriott-account-human-wait-member-123456789','marriott-account-'+'x'.repeat(5000),'marriott-account\n-canary@example.invalid','marriott-account secret'])
    for(const auth of [undefined,{}]){
     const line=run('LOGIN_TIMEOUT',step,auth);
     assert.equal(JSON.parse(diagnostic).step,undefined,step);

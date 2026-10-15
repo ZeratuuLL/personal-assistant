@@ -12,7 +12,7 @@ import test from 'node:test';
 const canaries=['canary@example.invalid','\\n','\\u2028','https:','8675309','876543219876','secret','Tampa','Injected','PrivateHotel'];
 const tampered=['hilton-account-initial-expired\nInjected: canary@example.invalid','hilton-account-initial-expired secret','hilton-account-initial-expired-code-https://www.hilton.com/x?id=8675309',
  'hilton-account-initial-expired-stage-876543219876','hilton-account-initial-expired-polls-8675309','hilton-account-initial-expired-code-timeout-Tampa','hilton-account-sdk-missing','hilton-account',
- 'hilton-account-'+'x'.repeat(5000),'hilton-account-initial-expired-at-secret-method','hilton-account-initial-expired-document-PrivateHotel'];
+ 'hilton-account-'+'x'.repeat(5000),'hilton-account\nInjected: canary@example.invalid','hilton-account secret-canary','hilton-accountsecret','hilton-account\u2028Injected','hilton-account-initial-expired-at-secret-method','hilton-account-initial-expired-document-PrivateHotel'];
 const valid='hilton-account-initial-expired-stage-sdk-missing-document-complete-polls-3';
 const validLines=' Stage: initial-expired. Account stage: sdk-missing. Document: complete. Polls: 3.';
 
@@ -89,7 +89,7 @@ test('Hilton account steps reach stderr, comparison output and the diagnostic on
   assert.ok(text.includes('Stage: reproof-identity-1\nMethod: fetch.read\nError: network-error\nHTTP: none'),text);
   assert.deepEqual(JSON.parse(compare(true,pricing,'marriott-public-site-changed:stage=price-read')).outcomes.map((outcome:any)=>outcome.error.step),[pricing,'marriott-public-site-changed:stage=price-read']);
   for(const step of tampered){
-   const marriottStep='marriott-account-'+step.slice('hilton-account-'.length);
+   const marriottStep='marriott-account'+step.slice('hilton-account'.length);
    const json=compare(true,step,marriottStep);
    assert.deepEqual(JSON.parse(json).outcomes.map((outcome:any)=>outcome.error.step),[undefined,undefined],step);
    const plain=compare(false,step,marriottStep);

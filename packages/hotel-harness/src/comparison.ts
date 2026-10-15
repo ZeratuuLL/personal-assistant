@@ -21,12 +21,13 @@ export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'o
  * Other steps are unchanged. */
 export function validatedAccountStep(step:string|undefined):string|undefined{
  if(step===undefined)return undefined;
- if(step.startsWith('marriott-account-'))return marriottErrorDisplay(step).length?step:undefined;
- if(step==='hilton-account'||step.startsWith('hilton-account-'))return hiltonAccountErrorDisplay(step).length?step:undefined;
+ // Any step in an account namespace, whatever follows the prefix, must be a complete grammar step.
+ if(step.startsWith('marriott-account'))return marriottErrorDisplay(step).length?step:undefined;
+ if(step.startsWith('hilton-account'))return hiltonAccountErrorDisplay(step).length?step:undefined;
  return step;
 }
 /** The display lines of a validated account step (none for any other step). */
-export const accountStepLines=(step:string|undefined):string[]=>step?.startsWith('marriott-account-')?marriottErrorDisplay(step):hiltonAccountErrorDisplay(step);
+export const accountStepLines=(step:string|undefined):string[]=>step?.startsWith('marriott-account')?marriottErrorDisplay(step):hiltonAccountErrorDisplay(step);
 export interface ComparisonPaymentPlan {requested:PaymentKind[];attempted:PaymentKind[];unsupported:PaymentKind[]}
 type Planned={query:HotelQuery;paymentPlan?:ComparisonPaymentPlan};
 export type HotelComparisonOutcome=Planned&({status:'success';result:HotelResult}|{status:'unsupported';reason:{code:'PAYMENT_UNSUPPORTED';message:string}}|{status:'not-run';reason:{code:string;message:string};blockedBy:{checkIn:string;checkOut:string}}|{status:'error';error:{code:string;message:string;step?:string}});
