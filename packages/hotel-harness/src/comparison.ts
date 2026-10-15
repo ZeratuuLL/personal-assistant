@@ -1,6 +1,7 @@
 import { hiltonCatalogContinuityReasons,hiltonCatalogFailureReasons,hiltonCatalogLandings } from '../../browser-extension/src/hotel/providers/hilton/search-page.js';
 import { pricePhases } from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from './errors.js';
+import { connectorStepLines,validConnectorStep,withConnectorStep } from './connector/diagnostics.js';
 import { budgetUnverifiedLine,renderOffers } from './offers.js';
 import { hiltonAccountErrorDisplay } from './providers/hilton/account-errors.js';
 import { ihgErrorDisplay } from './providers/ihg/errors.js';
@@ -16,11 +17,12 @@ import { scanBudgetUnverified } from './distance-scan.js';
 export interface HotelComparisonRequest extends Pick<HotelQuery,'destination'|'occupancy'|'currency'|'payments'> {
  targets:Pick<HotelQuery,'source'|'profile'>[];stays:StaySelection;criteria?:SearchCriteria;
 }
-/** Hilton and Marriott account steps leave the process (stderr, comparison output, diagnostic JSON)
- * only as complete steps of their closed grammars; any other step with an account prefix is dropped.
- * Other steps are unchanged. */
+/** Hilton and Marriott account steps and connector boundary steps leave the process (stderr, comparison
+ * output, diagnostic JSON) only as complete steps of their closed grammars; any other step with one of
+ * those prefixes is dropped. Other steps are unchanged. */
 export function validatedAccountStep(step:string|undefined):string|undefined{
  if(step===undefined)return undefined;
+ if(step.startsWith('connector'))return validConnectorStep(step)?step:undefined;
  // Any step in an account namespace, whatever follows the prefix, must be a complete grammar step.
  if(step.startsWith('marriott-account'))return marriottErrorDisplay(step).length?step:undefined;
  if(step.startsWith('hilton-account'))return hiltonAccountErrorDisplay(step).length?step:undefined;
@@ -59,7 +61,7 @@ export async function compareHotels(request:HotelComparisonRequest,options:{head
   // Each provider validates its own native distance evidence independently.
   const criteria=request.criteria;
   try{outcomes.push({query,status:'success',paymentPlan,result:await search(query,{...criteria,...options})});}
-  catch(error){const safe=error instanceof HotelError?error:new HotelError('BROWSER_ERROR');outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
+  catch(error){const safe=withConnectorStep(error instanceof HotelError?error:new HotelError('BROWSER_ERROR'));outcomes.push({query,status:'error',paymentPlan,error:{code:safe.code,message:safe.message,step:validatedAccountStep(safe.step)}});if(query.source==='hilton'||!mayContinue.has(safe.code))stopped.set(key,{code:safe.code,message:safe.message,checkIn:query.checkIn,checkOut:query.checkOut});}
  }
  const paymentSummary=request.targets.map(target=>{const plan=comparisonPaymentPlan(target.source,request.payments);return `${target.source} attempted ${plan.attempted.join(', ')||'none'}${plan.unsupported.length?`; unsupported ${plan.unsupported.join(', ')}`:''}`;}).join('; ');
  const distanceProviders=request.targets.map(target=>target.source);
@@ -81,6 +83,7 @@ export function renderComparison(result:HotelComparisonResult):string {
    const step=outcome.error.step;
    if(outcome.query.source==='ihg')lines.push(...ihgErrorDisplay(step));
    if(outcome.query.source==='hilton'||outcome.query.source==='marriott')lines.push(...accountStepLines(step));
+   lines.push(...connectorStepLines(step));
    if(outcome.query.source==='hilton'&&step){
     const phase=pricePhases.find(candidate=>step===`hilton-${candidate}`||step.startsWith(`hilton-${candidate}-`));
     if(phase){

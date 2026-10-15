@@ -6,6 +6,7 @@ import { BridgeError } from '../../browser-extension/src/errors.js';
 import { HotelHostError } from '../../browser-extension/src/hotel/host.js';
 import { ConnectorError } from './connector/client.js';
 import { readConnectorDiscovery } from './connector/client-discovery.js';
+import { attachConnectorStep,boundaryStep } from './connector/diagnostics.js';
 import { readDeviceConnection } from '../../browser-extension/src/install.js';
 import { hotelAccountLoginURL } from './account-routes.js';
 import { HotelError } from './errors.js';
@@ -19,14 +20,17 @@ const assertSource:typeof assertHotelBrowserSource=assertHotelBrowserSource;
 const readSettings=readHotelBrowserSettings;
 export { mapError as hotelBrowserError };
 const connectorCodes:Record<string,HotelError['code']>={'update-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pairing-required':'HOTEL_BROWSER_UPDATE_REQUIRED','pin-mismatch':'HOTEL_BROWSER_UPDATE_REQUIRED','admission-timeout':'HOTEL_BROWSER_CONNECTION_REQUIRED','permission-required':'HOTEL_BROWSER_PERMISSION_REQUIRED','cancelled':'LOGIN_CANCELLED','network-error':'NETWORK_ERROR','rate-limited':'ACCESS_DENIED','access-denied':'ACCESS_DENIED','cleanup-unconfirmed':'HOTEL_CLEANUP_FAILED','retained-resource-unresolved':'HOTEL_CLEANUP_FAILED','unauthorized-action':'HOTEL_ACCOUNT_CONNECT_REQUIRED'};
-/** Connector failures keep their fixed codes; everything else maps as before. */
+/** Connector failures keep their fixed codes; everything else maps as before. A failure that crossed a
+ * recorded local connector boundary also carries its closed step beside the error (B5-2). */
 export function mapConnectorError(error:unknown,kind:'search'|'account'):HotelError {
  if(error instanceof ConnectorError){
-  if(error.code==='timeout')return new HotelError(kind==='search'?'HOTEL_SEARCH_TIMEOUT':'LOGIN_TIMEOUT');
+  const step=boundaryStep(error,error.code);
+  if(error.code==='timeout')return attachConnectorStep(new HotelError(kind==='search'?'HOTEL_SEARCH_TIMEOUT':'LOGIN_TIMEOUT'),step);
   const code=connectorCodes[error.code];
-  return code?new HotelError(code,error.code):new HotelError('UNEXPECTED_RESPONSE',error.code);
+  return attachConnectorStep(code?new HotelError(code,error.code):new HotelError('UNEXPECTED_RESPONSE',error.code),step);
  }
- return mapError(error);
+ const mapped=mapError(error);
+ return mapped===error?attachConnectorStep(mapped,boundaryStep(error)):mapped;
 }
 
 const exec=promisify(execFile);

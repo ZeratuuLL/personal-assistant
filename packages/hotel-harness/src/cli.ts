@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { marriottPublicPriceStages } from '../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import { installerGuidance,openHotelBrowser } from './browser-connection.js';
 import { accountStepLines,compareHotels,comparisonJSON,renderComparison,validatedAccountStep } from './comparison.js';
+import { connectorStepLines,withConnectorStep } from './connector/diagnostics.js';
 import { hotelCredentials } from './credentials.js';
 import { refuseManagedHotelBrowser } from './ordinary-only.js';
 import { hotelProvider } from './providers/index.js';
@@ -102,7 +103,7 @@ async function main(): Promise<void> {
   throw new HotelError('INVALID_INPUT');
 }
 main().catch(error => {
-  const safe = error instanceof HotelError ? error : new HotelError(typeof error?.code==='string'&&error.code.startsWith('ERR_PARSE_ARGS')?'INVALID_INPUT':'BROWSER_ERROR');
+  const safe = withConnectorStep(error instanceof HotelError ? error : new HotelError(typeof error?.code==='string'&&error.code.startsWith('ERR_PARSE_ARGS')?'INVALID_INPUT':'BROWSER_ERROR'));
   let log = '';
   // A Hilton or Marriott account step reaches the diagnostic only if it is a complete step of its closed grammar.
   const diagnosticStep = validatedAccountStep(safe.step);
@@ -129,6 +130,8 @@ main().catch(error => {
   // Only a step matching the closed IHG grammar is printed (enums and counts only);
   // every IHG step, ambiguity included, goes through this display alone.
   if(selectedSource==='ihg'){const lines=ihgErrorDisplay(safe.step);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
-  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
+  // A connector boundary step prints only through its closed grammar (phase, method and code enums).
+  {const lines=connectorStepLines(diagnosticStep);if(lines.length)publicSuffix=' '+lines.join('. ')+'.';}
+  console.error(`${selectedSource?hotelSourceCatalog[selectedSource].label:'Hotel'} ${safe.code}: ${safe.message}${publicSuffix}${safe.code==='DESTINATION_AMBIGUOUS'&&safe.step&&selectedSource!=='ihg'&&!safe.step.startsWith('marriott-account')&&!safe.step.startsWith('hilton-account')&&!safe.step.startsWith('connector')?' '+safe.step:''}\n${log ? `Diagnostic: ${log}` : 'Diagnostic log could not be written.'}`);
   process.exitCode = 1;
 });
