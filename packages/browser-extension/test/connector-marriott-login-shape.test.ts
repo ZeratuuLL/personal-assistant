@@ -8,7 +8,8 @@ import {marriottLoginShapeFields} from '../src/hotel/connector/security-registry
 import {bounds} from '../src/hotel/connector/contract.js';
 
 const href='https://www.marriott.com/sign-in.mi',html='<form><input type="text"><input type="password"><button type="submit">Sign In</button></form>';
-const facts=marriottLoginShapeFields.map(field=>`marriott.login-shape.${field}` as const);
+// The original 13 shape fields; N1d appends the N1a form keys after them.
+const facts=marriottLoginShapeFields.slice(0,13).map(field=>`marriott.login-shape.${field}` as const);
 const source=bundledPrimitiveRecords.find(r=>r.kind==='document')!.text;
 const file=new URL('./marriott-recovery-page.test.ts',import.meta.url);
 const names=['Marriott form shape names the first failing check without touching the page','shape retains its distinct submit, target and action policies without delaying its read'];
@@ -79,7 +80,7 @@ import {marriottLoginFormFacts,marriottLoginEventFacts,validMarriottLoginControl
 // Chrome receives only func.toString(): evaluate exactly that text in the page realm.
 const pageModule=vm.createContext({module:{exports:{}},exports:{}});vm.runInContext(transformSync(readFileSync(new URL('../src/hotel/providers/marriott/account-page.ts',import.meta.url),'utf8'),{loader:'ts',format:'cjs',target:'chrome120'}).code,pageModule);
 const pageFunction=(name:string)=>{const text=vm.runInContext(`module.exports.${name}.toString()`,pageModule) as string;assert.doesNotMatch(text,/\b__name\b/);return text;};
-const formIds=[...marriottLoginShapeFields,...Object.keys(marriottLoginFormFacts)].map(f=>`marriott.login-shape.${f}`),eventIds=Object.keys(marriottLoginEventFacts).map(f=>`marriott.login-event.${f}`);
+const formIds=[...new Set([...marriottLoginShapeFields,...Object.keys(marriottLoginFormFacts)])].map(f=>`marriott.login-shape.${f}`),eventIds=Object.keys(marriottLoginEventFacts).map(f=>`marriott.login-event.${f}`);
 const declared:Record<string,readonly string[]>={...marriottLoginFormFacts,...marriottLoginEventFacts};
 function reader(f:ReturnType<typeof primitiveFixture>){
  const kernel=f.win.eval('('+source+')') as (...args:any[])=>any,base={owner:'n1a-fixture',document:{kind:'document',id:'7'.repeat(32)},href:f.win.location.href,origin:'https://www.marriott.com',maxNodes:bounds.domDefaultNodes,maxRows:bounds.documentRows,maxBytes:bounds.domExportBytes};

@@ -92,8 +92,10 @@ export const manifest = Object.freeze({
     network: {legacyName: 'hotelNetworkObservation', world: 'MAIN', type: {module: '../network-page.js', export: 'hotelNetworkObservation'},
         freeAllowlist: [], globals: networkGlobals,
         // C1b-4 (map 3.4): the Hilton login observer, moved verbatim into its lane file; network-page.ts is its facade.
-        entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hotelNetworkObservation'}},
-        providers: {hilton: 'hotelNetworkObservation', ihg: 'hotelNetworkObservation', marriott: 'hotelNetworkObservation'}},
+        // Marriott N1d: its own account-auth observer (capture/marriott-login.ts, plan N1b/D3).
+        entries: {hotelNetworkObservation: {source: 'src/hotel/connector/primitives/capture/hilton.ts', export: 'hotelNetworkObservation'},
+            marriottLoginObservation: {source: 'src/hotel/connector/primitives/capture/marriott-login.ts', export: 'marriottLoginObservation'}},
+        providers: {hilton: 'hotelNetworkObservation', ihg: 'hotelNetworkObservation', marriott: 'marriottLoginObservation'}},
 });
 
 /** The fixed ISOLATED probes (Ruling 7 item 1): arrow entries in the same

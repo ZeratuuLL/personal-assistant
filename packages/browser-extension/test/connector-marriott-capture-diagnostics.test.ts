@@ -49,9 +49,11 @@ test('MIME class is a fixed enum for JSON, HTML, text, empty, opaque and other r
 });
 
 test('diagnostic facts are not emitted for rules that do not register them', async () => {
-    const r = await run('marriott.identity', {status: 500, type: 'text/html'}, {facts: [...(endpoints['marriott.identity'] as any).facts]});
+    // N1d registers them on the Marriott endpoints; a rule without them stays silent.
+    const unregistered = (endpoints['marriott.identity'] as any).facts.filter((f: string) => !diagnostic.includes(f));
+    const r = await run('marriott.identity', {status: 500, type: 'text/html'}, {facts: unregistered});
     assert.ok(!Object.keys(facts(r)).some(k => /^(response\.mime|identity\.member)/.test(k)));
-    const ok = await run('marriott.identity', {status: 200, body: '{"status":"success","memberNumber":"1"}'}, {facts: [...(endpoints['marriott.identity'] as any).facts]});
+    const ok = await run('marriott.identity', {status: 200, body: '{"status":"success","memberNumber":"1"}'}, {facts: unregistered});
     assert.ok(!Object.keys(facts(ok)).some(k => /^(response\.mime|identity\.member)/.test(k)));
 });
 

@@ -141,7 +141,7 @@ test('the Hilton observer moved verbatim: the facade re-exports the lane functio
     assert.equal(sha256(network.text), network.digest);
     assert.equal((manifest.network.entries.hotelNetworkObservation as {source: string}).source, 'src/hotel/connector/primitives/capture/hilton.ts');
     for (const file of ['network-page.ts', 'capture/hilton.ts']) assert.equal(serializeHotelPage(new URL(`../src/hotel/connector/primitives/${file}`, import.meta.url), 'hotelNetworkObservation'), network.text, file);
-    // Every provider slot still carries the one observer; it alone refuses off-Hilton documents.
-    for (const provider of providers) assert.equal(manifest.network.providers[provider], 'hotelNetworkObservation');
+    // Hilton and IHG slots carry this observer, which refuses off-Hilton documents; Marriott N1d packages its own.
+    for (const provider of providers) assert.equal(manifest.network.providers[provider], provider === 'marriott' ? 'marriottLoginObservation' : 'hotelNetworkObservation');
     assert.ok(network.text.includes('location.origin !== "https://www.hilton.com"'));
 });

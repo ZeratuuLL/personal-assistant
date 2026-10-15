@@ -10,7 +10,7 @@ import {endpoints,type EndpointId} from '../src/hotel/connector/security-registr
 // Marriott account-page:136–142. These statuses are not body evidence.
 const ihg=fixtureDeclarations(new URL('./hotel-connector-provider-compatibility.test.ts',import.meta.url),['ihgInputs'],{ihgOfferInput}).ihgInputs;
 const shop={ctyhocn:'MIAAA',arrivalDate:'2026-11-23',departureDate:'2026-11-26',language:'en'};
-const inputs:Partial<Record<EndpointId,any>>={...ihg,'hilton.guest':{language:'en'},'hilton.catalog':{address:'Miami',language:'en',placeId:null,queryLimit:150},'hilton.availability':shop,'hilton.rooms':shop,'hilton.payment':shop,'marriott.session':{},'marriott.identity':{}};
+const inputs:Partial<Record<EndpointId,any>>={...ihg,'hilton.guest':{language:'en'},'hilton.catalog':{address:'Miami',language:'en',placeId:null,queryLimit:150},'hilton.availability':shop,'hilton.rooms':shop,'hilton.payment':shop,'marriott.session':{},'marriott.session-plain':{},'marriott.identity':{}};
 function fixture(endpoint:EndpointId){
  const provider=endpoints[endpoint].provider;
  const f=primitiveFixture({provider,html:'',href:provider==='hilton'?'https://www.hilton.com/en/search/?query=Miami':provider==='ihg'?'https://www.ihg.com/hotels/us/en/reservation':'https://www.marriott.com/'});
@@ -25,12 +25,14 @@ for(const endpoint of Object.keys(inputs) as EndpointId[])test('R2 fixed HTTP st
  const f=fixture(endpoint);try{
   const document=await f.pin();let calls=0;
   for(const status of [201,204,299,400,401,403,429,500]){
-   const skip=endpoints[endpoint].provider!=='ihg'||status>=400;let bodyReads=0,headerReads=0;
-   f.win.fetch=async()=>{calls++;return {status,url:'',redirected:false,type:'basic',get headers(){headerReads++;if(skip)throw Error('PRIVATE_HEADER');return new Headers({'content-type':'application/json'})},get body(){bodyReads++;if(skip)throw Error('PRIVATE_BODY');return new Response('{}').body}} as Response};
+   // N1c/N1d: an endpoint registering response.mime reads only the content-type header, never the body.
+   const skip=endpoints[endpoint].provider!=='ihg'||status>=400,mime=(endpoints[endpoint].facts as readonly string[]).includes('response.mime');let bodyReads=0,headerReads=0;
+   f.win.fetch=async()=>{calls++;return {status,url:'',redirected:false,type:'basic',get headers(){headerReads++;if(skip&&!mime)throw Error('PRIVATE_HEADER');return new Headers({'content-type':'application/json'})},get body(){bodyReads++;if(skip)throw Error('PRIVATE_BODY');return new Response('{}').body}} as Response};
    const result=await f.execute('fetch.read',{document,endpoint,input:structuredClone(inputs[endpoint]),salt});
    assert.equal(result.facts.find((f:any)=>f.id==='http.status').value,status);
    assert.equal(result.facts.find((f:any)=>f.id==='response.json').value,skip?'absent':'true');
-   if(skip){assert.equal(bodyReads,0);assert.equal(headerReads,0);assert.deepEqual(result.public,[]);assert.ok(result.identities.every((id:any)=>id.shape==='absent'&&id.digest===null));assert.ok(!result.facts.some((f:any)=>/^(graphql\.|session\.|identity\.|metadata\.)/.test(f.id)));}
+   assert.equal(result.facts.find((f:any)=>f.id==='response.mime')?.value,mime?'json':undefined);
+   if(skip){assert.equal(bodyReads,0);assert.equal(headerReads,mime?1:0);assert.deepEqual(result.public,[]);assert.ok(result.identities.every((id:any)=>id.shape==='absent'&&id.digest===null));assert.ok(!result.facts.some((f:any)=>/^(graphql\.|session\.|identity\.|metadata\.)/.test(f.id)));}
    else assert.ok(bodyReads>0&&headerReads>0);
   }
   assert.equal(calls,8);assert.equal(f.throttles,1);
@@ -40,10 +42,12 @@ for(const endpoint of Object.keys(inputs) as EndpointId[])test('R2 fixed HTTP st
 test('R2 status-only responses retain redirect document and expiry refusal before any body read',async()=>{
  for(const kind of ['302','redirected','opaque','foreign','document','expired']){
   const f=fixture('marriott.session');try{
-   const document=await f.pin();let reads=0,calls=0;
-   f.win.fetch=async()=>{calls++;if(kind==='document')f.dom.reconfigure({url:'https://other.example/'});if(kind==='expired')Object.defineProperty(f.win.Date,'now',{value:()=>f.context.deadline+1});return {status:kind==='302'?302:403,redirected:kind==='redirected',type:kind==='opaque'?'opaqueredirect':'basic',url:kind==='foreign'?'https://other.example/':'',get body(){reads++;throw Error('PRIVATE')},get headers(){reads++;throw Error('PRIVATE')}} as unknown as Response};
+   const document=await f.pin();let reads=0,headerReads=0,calls=0;
+   // N1c/N1d: marriott.session registers response.mime, so a status-only 403 reads the
+   // content-type header (never the body); a refused redirect reads neither.
+   f.win.fetch=async()=>{calls++;if(kind==='document')f.dom.reconfigure({url:'https://other.example/'});if(kind==='expired')Object.defineProperty(f.win.Date,'now',{value:()=>f.context.deadline+1});return {status:kind==='302'?302:403,redirected:kind==='redirected',type:kind==='opaque'?'opaqueredirect':'basic',url:kind==='foreign'?'https://other.example/':'',get body(){reads++;throw Error('PRIVATE')},get headers(){headerReads++;return new Headers({'content-type':'text/html'})}} as unknown as Response};
    await assert.rejects(f.execute('fetch.read',{document,endpoint:'marriott.session',input:{},salt}),(e:any)=>e.code===(kind==='document'?'document-changed':kind==='expired'?'timeout':'redirect-refused'));
-   assert.equal(calls,1);assert.equal(reads,0);
+   assert.equal(calls,1);assert.equal(reads,0);assert.equal(headerReads,['document','expired'].includes(kind)?1:0,kind);
   }finally{f.close();}
  }
 });
