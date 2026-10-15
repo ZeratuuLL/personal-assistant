@@ -95,13 +95,16 @@ const loginClasses = ['userdetails', 'other-auth', 'unknown'] as const;
 export const loginObserverFacts = ['login.path-class', ...loginClasses.flatMap(c => ['count', 'method', 'transport', 'outcome', 'http', 'mime'].map(f => `login.${c}-${f}`)),
     'login.userdetails-response-status', 'login.identifier', 'login.password', 'login.public-key', 'login.preprocessing', 'login.endpoint-known', 'login.window', 'login.pending'];
 const endpoint = (origin: string, path: string, method: 'GET' | 'POST', credentials: EndpointClass['credentials'], input: s.Schema<unknown>, output: EndpointClass['projection']): EndpointClass => sharedEndpoint(provider, '200', origin, path, method, credentials, input, output);
-const session: EndpointClass = {...endpoint(origins.marriott, '/mi/phoenix-gateway/session', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['data.consumerID', 'cacheData.data.consumerID']}), identities: ['marriott.consumer'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'session.authenticated', 'session.data-mem-state', 'session.cache-mem-state', 'session.consumer-paths-equal', 'session.data-consumer-class', 'session.cache-consumer-class', 'session.data-mem-state-exact', 'session.cache-mem-state-exact']};
+// B3-M: the bodyless account GETs carry no connector-supplied header (0.3's plain
+// `fetch(path, {credentials, redirect, cache})`); fetch's own browser headers are untouched.
+const bodylessGet = {} as const;
+const session: EndpointClass = {...endpoint(origins.marriott, '/mi/phoenix-gateway/session', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['data.consumerID', 'cacheData.data.consumerID']}), headers: bodylessGet, identities: ['marriott.consumer'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'session.authenticated', 'session.data-mem-state', 'session.cache-mem-state', 'session.consumer-paths-equal', 'session.data-consumer-class', 'session.cache-consumer-class', 'session.data-mem-state-exact', 'session.cache-mem-state-exact']};
 const endpoints = {
     'marriott.session': session,
-    // N1c/N1d: the fixed diagnostic GET variant (plan "GET headers"): the same session read
-    // without the Content-Type request header; every other request property is unchanged.
+    // N1c/N1d: the registered compatibility variant (plan "GET headers"): the same session read
+    // with only an Accept request header; every other request property is unchanged.
     'marriott.session-plain': {...session, headers: {'accept': 'application/json'}},
-    'marriott.identity': {...endpoint(origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['memberNumber']}), identities: ['marriott.member'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'identity.status', 'identity.member-class', 'identity.member-decimal']},
+    'marriott.identity': {...endpoint(origins.marriott, '/mi/phoenix-account-auth/v2/userDetails', 'GET', 'include', s.object({}), {...emptyProjection, privatePaths: ['memberNumber']}), headers: bodylessGet, identities: ['marriott.member'], maxBodyBytes: 65536, defaultBodyBytes: 65536, facts: ['http.status', 'response.json', 'response.mime', 'document.same', 'identity.status', 'identity.member-class', 'identity.member-decimal']},
     // N1b/N1d (D3): one same-origin observer for the account-auth prefix. The path is a
     // prefix class, not a proven login endpoint; the observer classifies paths itself.
     'marriott.login-observer': {...endpoint(origins.marriott, '^/mi/phoenix-account-auth/', 'POST', 'include', s.object({}), emptyProjection), mode: 'observe', maxBodyBytes: 65536, defaultBodyBytes: 65536, timeoutMs: 15000, facts: loginObserverFacts},
