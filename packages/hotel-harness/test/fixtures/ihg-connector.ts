@@ -75,6 +75,9 @@ export interface Scenario {
     /** Real Chrome: once its configuration is ready, the results app rewrites its own URL
      * (history.replaceState) before the results-page destinations lookup. */
     resultsChurn?: (href: string) => string;
+    /** B4: the page's own history.replaceState on the same document, just before a primitive
+     * command reaches it (for example the results request). Return undefined for no change. */
+    rewrite?: (method: string, params: any, href: string) => string | undefined;
 }
 type TabEntry = {fixture: Fixture; document: Handle | null; href: string; destinations: string[]; ready: 'loading' | 'complete'};
 type Fixture = ReturnType<typeof primitiveFixture>;
@@ -238,6 +241,8 @@ export class IhgFixtureOperation implements IhgAccountOperation {
         const fixture = this.byDocument.get(p.document.id);
         assert.ok(fixture, 'document handle is not a fixture page: ' + method);
         if (method === 'fetch.read' && p.continuation && this.scenario.resultsChurn) fixture.win.history.replaceState(null, '', this.scenario.resultsChurn(fixture.win.location.href));
+        const rewritten = this.scenario.rewrite?.(method, params, fixture.win.location.href);
+        if (rewritten) fixture.win.history.replaceState(null, '', rewritten);
         const result = await fixture.execute(method, params, options.timeoutMs);
         if (method === 'public.click' && this.navigateAfterClick) {
             this.navigateAfterClick = false;

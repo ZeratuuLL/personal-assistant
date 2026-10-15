@@ -148,7 +148,13 @@ export const hilton = {
         // search-app guest read at this exact site-originated location page.
         // It is observation-only: routeAllowed and navigation stay unchanged.
         observationPaths: {'hilton.search': ['/en/locations/usa/florida/miami/']},
-        fragments: {}, presentation: {}, comparisonRecipes: {}, comparisonRules: {}, transformRecipes: {}, navigationRecipes: {}, observeSources: {},
+        // B4 (url-transformations.md): a same-document rooms URL may change only in key
+        // order and in the encoding of equal decoded values (Ruling 1 Q1). Observed reads and
+        // rebase only; routeAllowed, navigation and fetch stay strict. No added key is evidenced.
+        fragments: {}, presentation: {},
+        comparisonRecipes: {'hilton.rooms-continuity': {provider: 'hilton', routes: ['hilton.rooms']}},
+        comparisonRules: {'hilton.rooms-continuity': {ignore: [], addedAfter: {}}},
+        transformRecipes: {}, navigationRecipes: {}, observeSources: {},
         transforms: {}, retainedInputGuards: {},
     },
     worker: {

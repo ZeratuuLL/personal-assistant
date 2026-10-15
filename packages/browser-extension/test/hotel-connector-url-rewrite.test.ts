@@ -1,0 +1,226 @@
+// B4: the reviewed URL transformation table (batch1/url-transformations.md) for same-document
+// rewrites of the IHG results and Hilton rooms pages. Policy cases, then the composed runtime
+// (ConnectorRuntime over a Chrome-shaped mock, packaged injections): the page rewrites its own
+// URL with history.replaceState and Chrome reports the new tab URL. Exact Chrome document
+// identity is checked first; equivalence is an additional guard. Rule 11: temporary roots only.
+import {isolatedHome} from './fixtures/legacy-install/isolated-home.js';
+import test, {type TestContext} from 'node:test';
+import assert from 'node:assert/strict';
+import {bundledPrimitiveInjections, primitiveFixture, salt} from './fixtures/hotel-primitives.js';
+import {allCapabilitiesHello, chromeMock, connectionRoot} from './fixtures/hotel-connector-runtime.js';
+import {randomHex} from '../src/hotel/connector/transport/wire.js';
+import {ConnectorRuntime} from '../src/hotel/connector/runtime/composition.js';
+import {transportConfigurationFile} from '../src/hotel/connector/runtime/configuration.js';
+import {equivalentObservedUrls, parseObservedUrl, urlComparisonRecipes, urlRefusalClass, urlRefusalClasses} from '../src/hotel/connector/url-policy.js';
+import {routeAllowed} from '../src/hotel/connector/security-registry.js';
+import {HotelConnectorClient} from '../../hotel-harness/src/connector/client.js';
+
+const rooms = 'https://www.hilton.com/en/book/reservation/rooms/?ctyhocn=TPAHHHX&arrivalDate=2026-11-04&departureDate=2026-11-06&room1NumAdults=2&displayCurrency=USD';
+const results = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Tampa%2C%20FL&qCiD=4&qCoD=6&qCiMy=102026&qCoMy=102026&qAdlt=2&qRms=1&qChld=0&qRtP=6CBARC';
+const reversed = (href: string) => href.split('?')[0] + '?' + href.split('?')[1]!.split('&').reverse().join('&');
+const set = (href: string, key: string, value: string) => { const u = new URL(href); u.searchParams.set(key, value); return u.href; };
+
+test('HOME is isolated', () => { assert.ok(isolatedHome); });
+
+test('B4 table: Hilton rooms accepts only reorder and encoding of equal values', () => {
+    const r = 'hilton.rooms';
+    assert.ok(Object.hasOwn(urlComparisonRecipes, 'hilton.rooms-continuity'));
+    for (const accepted of [reversed(rooms), rooms.replace('ctyhocn=', 'c%74yhocn='), reversed(rooms.replace('USD', '%55SD'))])
+        assert.equal(equivalentObservedUrls(rooms, accepted, r), true, accepted);
+    const removed = (key: string) => { const u = new URL(rooms); u.searchParams.delete(key); return u.href; };
+    const rejected = [
+        // No added key is evidenced: flow=rooms (legacy synthetic example) is refused like any other.
+        rooms + '&flow=rooms', reversed(rooms) + '&flow=rooms', rooms + '&fl%6Fw=rooms', rooms + '&flow=book',
+        rooms + '&placeId=private-canary', rooms + '&numRooms=1', rooms + '&qSrt=sBR',
+        set(rooms, 'ctyhocn', 'TPADTHF'), set(rooms, 'arrivalDate', '2026-11-05'), set(rooms, 'departureDate', '2026-11-07'), set(rooms, 'room1NumAdults', '1'), set(rooms, 'displayCurrency', 'EUR'),
+        ...['ctyhocn', 'arrivalDate', 'departureDate', 'room1NumAdults', 'displayCurrency'].map(removed), rooms + '&ctyhocn=TPAHHHX', rooms + '&room2NumAdults=1',
+        rooms.replace('/rooms/', '/rooms/x/'), rooms.replace('www.hilton.com', 'www.hilton.com.example'), rooms + '#rooms', rooms + '&bad=%FF', rooms + '&long=' + 'a'.repeat(8192), rooms + '&nul=%00',
+    ];
+    for (const bad of rejected) assert.equal(equivalentObservedUrls(rooms, bad, r), false, bad);
+    // Construction, fetch and observation stay strict: no unregistered key parses on this route.
+    for (const extra of ['&flow=rooms', '&placeId=x']) { assert.equal(routeAllowed(r, rooms + extra), false); assert.equal(parseObservedUrl(r, rooms + extra), null); }
+});
+
+test('B4 table: IHG results keep the reviewed presentation rule; qSrt=sBR is not substantiated', () => {
+    const r = 'ihg.search', opaque = results + '&x=a&x=b';
+    for (const [from, to] of [[results, reversed(results)], [results, results.replace('Tampa%2C%20FL', 'Tampa,+FL')], [results, results + '&setPMCookies=true'], [opaque, reversed(results) + '&setPMCookies=true&x=a&x=b']])
+        assert.equal(equivalentObservedUrls(from!, to!, r), true, to);
+    // Explicit (before, after) pairs: each comparison under test must be false on its own.
+    const rejected: [string, string][] = [
+        [results, results + '&qSrt=sBR'], [results, results + '&setPMCookies=false'], [results, results + '&setPMCookies=true&setPMCookies=true'],
+        [results, set(results, 'qAdlt', '1')], [results, set(results, 'qDest', 'Miami')], [results, results + '&qDest=Tampa'],
+        [opaque, opaque.replace('x=a&x=b', 'x=b&x=a')], [opaque, opaque.replace('x=a', 'x=c')], [opaque, opaque.replace('&x=b', '')], [opaque, opaque + '&x=c'],
+        [results, results.replace('hotel-search', 'select-roomrate')], [results, results + '#top'], [results + '&setPMCookies=true', results],
+    ];
+    for (const [before, after] of rejected) assert.equal(equivalentObservedUrls(before, after, r), false, before + ' -> ' + after);
+});
+
+test('B4 cache order: slot guards first, then the exact pinned document, then route equivalence; all before dispatch', async t => {
+    const input = {ctyhocn: 'TPAHHHX', arrivalDate: '2026-11-04', departureDate: '2026-11-06', language: 'en', displayCurrency: 'USD'};
+    const setup = () => {
+        const f = primitiveFixture({provider: 'hilton', href: rooms, html: ''}); t.after(f.close);
+        f.win.eval("window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer'}");
+        f.win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '12345678', webGuestTokenType: 'user', userRealm: 'guest'}));
+        const sent: string[] = [];
+        f.win.fetch = async (_url: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body)).variables.cacheId); return new Response('{}', {headers: {'content-type': 'application/json'}}); };
+        // Count the fixed same-document probe: the only injection whose source names a parameter `href` and nothing else.
+        const original = f.api.scripting.executeScript.bind(f.api.scripting); let probes = 0;
+        f.api.scripting.executeScript = (async (script: any) => { if (/^\(?href\)? =>/.test(String(script.func))) probes++; return original(script); }) as typeof original;
+        return {f, sent, probes: () => probes};
+    };
+    const read = (f: ReturnType<typeof primitiveFixture>, document: any, change = {}) => f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: {...input, ...change}, salt});
+    // Accepted: the slot survives a reorder after one exact-document probe.
+    {
+        const {f, sent, probes} = setup(); const document = await f.pin();
+        await read(f, document); f.win.history.replaceState(null, '', reversed(rooms));
+        const before = probes(); await read(f, document);
+        assert.equal(probes() - before, 1); assert.equal(sent.length, 2); assert.equal(new Set(sent).size, 1);
+    }
+    // A scope change after a rewrite fails on the slot guard, before the probe or the equivalence.
+    {
+        const {f, sent, probes} = setup(); const document = await f.pin();
+        await read(f, document); f.win.history.replaceState(null, '', reversed(rooms));
+        const before = probes();
+        await assert.rejects(read(f, document, {displayCurrency: 'EUR'}), (e: any) => e.code === 'unauthorized-endpoint');
+        assert.equal(probes(), before); assert.equal(sent.length, 1);
+    }
+    // A replaced Chrome document is never served from the old slot, and no slot is minted for it.
+    {
+        const {f, sent} = setup(); const document = await f.pin();
+        await read(f, document); f.replaceDocument();
+        await assert.rejects(read(f, document));
+        assert.equal(sent.length, 1);
+    }
+});
+
+test('B4-labels: the pure refusal classifier returns one closed, value-free class or null', () => {
+    const opaque = results + '&x=a&x=b', marriott = 'https://www.marriott.com/search/findHotels.mi?destinationAddress.destination=Miami&fromDate=2026-11-23';
+    const cases: [string, string, string, string | null][] = [
+        // Accepted by the reviewed recipes: no class.
+        [results, reversed(results), 'ihg.search', null], [results, results + '&setPMCookies=true', 'ihg.search', null], [rooms, reversed(rooms), 'hilton.rooms', null],
+        [marriott, marriott + '#/2/', 'marriott.search', null],
+        // One class per refusal.
+        [results, results + '&qSrt=sBR', 'ihg.search', 'added-key'], [rooms, rooms + '&flow=rooms', 'hilton.rooms', 'added-key'], [results, results + '&setPMCookies=false', 'ihg.search', 'added-key'],
+        [results + '&setPMCookies=true', results, 'ihg.search', 'removed-key'], [rooms, rooms.replace('&displayCurrency=USD', ''), 'hilton.rooms', 'removed-key'],
+        [results, set(results, 'qAdlt', '1'), 'ihg.search', 'changed-value'], [opaque, opaque.replace('x=a', 'x=c'), 'ihg.search', 'changed-value'], [results, results + '&qRms=1', 'ihg.search', 'changed-value'],
+        [opaque, opaque.replace('x=a&x=b', 'x=b&x=a'), 'ihg.search', 'reordered-duplicate'],
+        [results, results.replace('hotel-search', 'select-roomrate'), 'ihg.search', 'path'], [rooms, rooms.replace('www.hilton.com', 'm.hilton.com'), 'hilton.rooms', 'origin'],
+        [results, results + '#top', 'ihg.search', 'fragment'], [marriott + '#/1/', marriott.replace('Miami', 'Boston') + '#/2/', 'marriott.search', 'changed-value'],
+        [results, results + '&bad=%FF', 'ihg.search', 'malformed'], [results, results + '&long=' + 'a'.repeat(8192), 'ihg.search', 'malformed'], [results, 'not a url', 'ihg.search', 'malformed'],
+        [results, results + '&nul=%00', 'ihg.search', 'added-key'], [results, results + '&' + Array.from({length: 130}, (_, i) => 'k' + i).join('&'), 'ihg.search', 'malformed'],
+    ];
+    for (const [before, after, route, expected] of cases) assert.equal(urlRefusalClass(before, after, route as never), expected, before + ' -> ' + after.slice(0, 200));
+    // Tamper: whatever the input, the result is null or one closed class; it never carries a key, value or URL, and never throws.
+    const canary = 'private-canary';
+    for (const after of [results + '&' + canary + '=1', results + '&qDest=' + canary, results.replace('hotel-search', canary), 'https://' + canary + '.example/', results + '#' + canary, results + '&a=%E0%A4%A', '', 'x'.repeat(9000)]) {
+        for (const route of ['ihg.search', 'hilton.rooms', 'marriott.search', 'ihg.home'] as const) {
+            const value = urlRefusalClass(results, after, route);
+            assert.ok(value === null || (urlRefusalClasses as readonly string[]).includes(value), String(value));
+            assert.doesNotMatch(String(value), /canary|https?:|qDest|=/);
+        }
+    }
+    assert.equal(urlRefusalClass(undefined as never, null as never, 'ihg.search'), 'malformed');
+    assert.equal(new Set(urlRefusalClasses).size, 10);
+});
+
+const build = 'c'.repeat(64);
+const pages = (url: string) => /^https:\/\/www\.(hilton|ihg)\.com\//.test(url) ? '<main><h1>Results</h1></main>' : undefined;
+
+async function runtimeFixture(t: TestContext) {
+    const root = await connectionRoot(build);
+    const chrome = chromeMock({extensionId: root.connection.extensionId, pages});
+    Object.assign(chrome.local, root.storage);
+    const runtime = new ConnectorRuntime(chrome.api, {build, readFile: async name => name === transportConfigurationFile ? root.configuration : undefined, socketFactory: root.socketFactory, injections: bundledPrimitiveInjections, requestIntervalMs: 0});
+    const clients: HotelConnectorClient[] = [];
+    const references = new Map<string, Awaited<ReturnType<HotelConnectorClient['open']>>>();
+    t.after(async () => {
+        for (const client of clients) for (const reference of references.values()) await client.finish(reference).catch(() => {});
+        for (const client of clients) await client.close();
+        (await runtime.compose().catch(() => undefined))?.transport.stop();
+        chrome.dispose(); root.cleanup();
+    });
+    assert.equal(await runtime.activate(), true);
+    const client = await HotelConnectorClient.connect({enabled: true, root: root.root, hello: allCapabilitiesHello(), admissionMs: 8000});
+    clients.push(client);
+    /** One owned, pinned provider page. `rewrite` is the page's own history.replaceState, which Chrome reports as the tab URL. */
+    const open = async (provider: 'hilton' | 'ihg', route: 'hilton.rooms' | 'ihg.search', href: string) => {
+        if (!references.has(provider)) references.set(provider, await client.open({provider, purpose: 'search', admissionMs: 5000}));
+        const reference = references.get(provider)!;
+        const created = await client.call(reference, 'tab.create', {route, href, intentId: randomHex()});
+        const ready = await client.call(reference, 'tab.wait', {tab: created.tab, ready: 'complete'});
+        assert.equal(ready.route, route); assert.ok(ready.document);
+        const tabId = [...chrome.tabs.values()].find(tab => tab.url === href)!.id!;
+        const rewrite = (next: string) => { chrome.documents.get(tabId)!.dom.window.history.replaceState(null, '', next); chrome.tabs.get(tabId)!.url = next; };
+        const probe = () => client.call(reference, 'document.probe', {document: ready.document!, facts: ['document.ready']});
+        const executedIn = () => chrome.executed.filter(s => s.tabId === tabId).map(s => s.documentIds?.[0]).filter(Boolean);
+        const close = () => client.call(reference, 'tab.close', {tab: created.tab}).catch(() => undefined);
+        return {reference, tab: created.tab, document: ready.document!, tabId, rewrite, probe, executedIn, close};
+    };
+    return {chrome, client, open};
+}
+
+test('B4 composed: a Hilton rooms page that reorders and re-encodes its query keeps its document; other rewrites are refused', async t => {
+    const {client, open} = await runtimeFixture(t);
+    const page = await open('hilton', 'hilton.rooms', rooms);
+    const here = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
+    page.rewrite(reversed(rooms.replace('USD', '%55SD')));
+    assert.equal((await page.probe()).facts[0]!.value, 'complete');
+    assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'hilton.rooms-continuity'})).relation, 'equivalent');
+    const after = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
+    assert.deepEqual(after.public.map(v => v.key).sort(), ['arrivalDate', 'ctyhocn', 'departureDate', 'displayCurrency', 'room1NumAdults']);
+    // Every injection so far targeted the one pinned Chrome document.
+    assert.equal(new Set(page.executedIn()).size, 1);
+    // An accepted rewrite grants no construction or navigation authority.
+    await assert.rejects(client.call(page.reference, 'tab.navigate', {tab: page.tab, route: 'hilton.rooms', href: rooms + '&flow=rooms', actionId: randomHex()}), {code: 'unauthorized-origin'});
+    await assert.rejects(client.call(page.reference, 'tab.create', {route: 'hilton.rooms', href: rooms + '&flow=rooms', intentId: randomHex()}), {code: 'unauthorized-origin'});
+    for (const bad of [reversed(rooms) + '&flow=rooms', reversed(rooms) + '&placeId=private-canary', set(rooms, 'displayCurrency', 'EUR'), rooms + '&ctyhocn=TPAHHHX']) {
+        const fresh = await open('hilton', 'hilton.rooms', rooms);
+        fresh.rewrite(reversed(rooms));
+        await fresh.probe();
+        fresh.rewrite(bad);
+        await assert.rejects(fresh.probe(), (e: any) => ['document-changed', 'unauthorized-origin'].includes(e.code) && !/canary|https?:/.test(JSON.stringify(e)), bad);
+        await fresh.close();
+    }
+    await page.close();
+});
+
+test('B4 composed: IHG results accept setPMCookies and reorder; qSrt=sBR, another path and a replaced document are refused', async t => {
+    const {chrome, client, open} = await runtimeFixture(t);
+    const page = await open('ihg', 'ihg.search', results);
+    const here = await client.call(page.reference, 'url.observe', {document: page.document, source: 'current-document'});
+    page.rewrite(reversed(results) + '&setPMCookies=true');
+    await page.probe();
+    assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'equivalent');
+    page.rewrite(reversed(results) + '&setPMCookies=true&qSrt=sBR');
+    assert.equal((await client.call(page.reference, 'url.compare', {document: page.document, url: here.url, recipe: 'ihg.search-presentation'})).relation, 'different');
+    await assert.rejects(page.probe(), {code: 'document-changed'});
+    // A foreign path on the same origin.
+    const other = await open('ihg', 'ihg.search', results);
+    other.rewrite(results.replace('/hotel-search?', '/hotel-search-other?'));
+    await assert.rejects(other.probe(), (e: any) => ['document-changed', 'unauthorized-origin'].includes(e.code));
+    // A different Chrome document at the identical URL: the old handle never reaches it.
+    const replaced = await open('ihg', 'ihg.search', results);
+    const before = replaced.executedIn().at(-1);
+    chrome.replaceDocument(replaced.tabId);
+    await assert.rejects(replaced.probe());
+    assert.ok(replaced.executedIn().every(id => id === before), 'no injection reached the replacement');
+    for (const p of [page, other, replaced]) await p.close();
+});
+
+test('B4 composed: a visible pending navigation is refused; a hidden foreign destination cannot carry an injection across', async t => {
+    const {chrome, client, open} = await runtimeFixture(t);
+    const visible = await open('hilton', 'hilton.rooms', rooms);
+    chrome.navigatePending(visible.tabId, set(rooms, 'ctyhocn', 'TPADTHF'));
+    await assert.rejects(visible.probe(), {code: 'document-changed'});
+    chrome.commit(visible.tabId);
+    await assert.rejects(visible.probe());
+    const hidden = await open('hilton', 'hilton.rooms', rooms);
+    const pinned = hidden.executedIn().at(-1);
+    chrome.navigatePending(hidden.tabId, 'https://example.org/foreign');
+    // The outgoing document is still current: the read runs there, and only there.
+    await hidden.probe();
+    chrome.commit(hidden.tabId);
+    await assert.rejects(hidden.probe());
+    assert.ok(hidden.executedIn().every(id => id === pinned), 'every injection targeted the pinned document');
+    for (const p of [visible, hidden]) await p.close();
+});

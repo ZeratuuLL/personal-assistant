@@ -175,6 +175,16 @@ test('4a equivalence recipes preserve ordered opaque multivalues and accept only
     for (const bad of ['false', 'TRUE', 'true&setPMCookies=true']) assert.equal(equivalentObservedUrls(ihg, ihg + '&setPMCookies=' + bad, 'ihg.search'), false);
 });
 
+test('B4 equivalence requires an identical origin and path, not only a route parse', () => {
+    const ihg = 'https://www.ihg.com/hotels/us/en/find-hotels/hotel-search?qDest=Miami&x=a';
+    for (const [route, base] of [['marriott.search', href], ['ihg.search', ihg], ['ihg.rooms', ihg.replace('hotel-search', 'select-roomrate')]] as const) {
+        const u = new URL(base);
+        assert.equal(equivalentObservedUrls(base, base.split('?')[0] + '?' + base.split('?')[1]!.split('&').reverse().join('&'), route), true, route);
+        for (const other of [base.replace(u.pathname, u.pathname + '/'), base.replace(u.pathname, u.pathname.toUpperCase()), base.replace(u.pathname, '/x' + u.pathname), base.replace(u.origin, u.origin.replace('www.', 'm.')), base.replace('https:', 'http:')])
+            assert.equal(equivalentObservedUrls(base, other, route), false, route + ' ' + other);
+    }
+});
+
 test('4a private URL handles bind source document and operation, expose no opaque data, and confer no fetch authority', async t => {
     const f = primitiveFixture({href: href + opaque}); t.after(f.close); const document = await f.pin();
     const result = await f.execute('url.observe', {document, source: 'current-document'});
