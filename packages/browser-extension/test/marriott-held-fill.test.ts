@@ -80,3 +80,27 @@ test('N4 Marriott fill waits for the same button like fill-submit and holds noth
         assert.equal(await f.run(href, 'submit', credential(), Date.now() + 3000, key), 'unknown-page'); assert.equal(f.clicks(), 0);
     } finally { f.close(); }
 });
+
+test('N4 review: a hold keeps no raw remembered username, only the node and its locked state', async () => {
+    const f = fixture('<form><input type="text" readonly value="REMEMBERED_MEMBER"><input type="password"><button type="submit">Sign In</button></form>'), expiry = Date.now() + 3500;
+    try {
+        assert.equal(await f.run(href, 'fill', credential(), expiry, key), 'filled');
+        const holds = (f.w as any).__hotelMarriottFillV1 as Map<string, unknown>;
+        const strings: string[] = [];
+        const walk = (value: unknown, seen = new Set<unknown>()) => {
+            if (typeof value === 'string') strings.push(value);
+            if (!value || typeof value !== 'object' || seen.has(value) || value instanceof f.w.Node) return;
+            seen.add(value); for (const entry of Object.values(value)) walk(entry, seen);
+        };
+        walk([...holds.values()]);
+        assert.equal(strings.some(value => value.includes('REMEMBERED_MEMBER') || value.includes('SYNTHETIC_SECRET') || value.includes('synthetic-member')), false);
+        // Unlocking the remembered field before submit is a structural change: no click.
+        f.username.readOnly = false;
+        assert.equal(await f.run(href, 'submit', credential(), expiry, key), 'unknown-page'); assert.equal(f.clicks(), 0);
+    } finally { f.close(); }
+    const g = fixture('<form><input type="text" readonly value="REMEMBERED_MEMBER"><input type="password"><button type="submit">Sign In</button></form>');
+    try {
+        assert.equal(await g.run(href, 'fill', credential(), expiry, key), 'filled');
+        assert.equal(await g.run(href, 'submit', credential(), expiry, key), 'submitted'); assert.equal(g.clicks(), 1);
+    } finally { g.close(); }
+});

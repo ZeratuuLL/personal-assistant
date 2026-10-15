@@ -416,7 +416,8 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
         action: string;
         target: string;
         locked: boolean;
-        lockedValue: string;
+        // The locked value, compared only within one invocation; a hold never keeps it.
+        lockedValue?: string;
     };
     type Hold = {
         document: Document;
@@ -493,7 +494,7 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             if (!current || current.form !== captured.form || current.username !== captured.username || current.password !== captured.password || current.button !== captured.button)
                 return false;
             const { form, username, password, button } = captured, now = effective(captured);
-            return username.form === form && password.form === form && (button as HTMLButtonElement).form === form && (captured.locked ? remembered(username) && username.value === captured.lockedValue : editable(username)) && editable(password) && !!now && now.action === captured.action && now.target === captured.target;
+            return username.form === form && password.form === form && (button as HTMLButtonElement).form === form && (captured.locked ? remembered(username) && (captured.lockedValue === undefined || username.value === captured.lockedValue) : editable(username)) && editable(password) && !!now && now.action === captured.action && now.target === captured.target;
         };
         const enabled = (button: HTMLElement) => !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true';
         // matches-fill: the password (and an unlocked username) still equal what was written.
@@ -572,7 +573,10 @@ export async function marriottRecoveryPage(href: string, action: 'inspect' | 'fi
             if (!structural(captured) || !filled(captured) || !enabled(button))
                 return pageState() ?? 'unknown-page';
             const holds = scope.__hotelMarriottFillV1 ??= new Map<string, Hold>();
-            holds.set(holdKey!, { document, expiry: end, captured, touched });
+            // The hold keeps node references and booleans only: the locked field stays the same
+            // node and still locked and non-empty at submit, but its raw value is not retained.
+            const { lockedValue: _dropped, ...kept } = captured;
+            holds.set(holdKey!, { document, expiry: end, captured: kept, touched });
             held = true;
             return 'filled';
         }
