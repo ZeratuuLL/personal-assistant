@@ -20,7 +20,7 @@ import type {HotelTabLifecycle} from '../../tab-lifecycle.js';
 import type {ExecutionContext, PrimitiveExecutor} from '../transport/session.js';
 import {ConnectorError} from '../transport/wire.js';
 
-const primitiveMethods = ['destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
+const primitiveMethods = ['destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'document.probe', 'document.extract', 'document.snapshot', 'document.wait', 'document.scroll', 'sdk.read', 'fetch.read', 'private.prove', 'private.release', 'network.observe', 'network.read', 'network.stop', 'public.click', 'public.fill'] as const;
 export const primitiveCapabilities = primitiveMethods.map(method => methods[method].capability);
 interface DocumentBinding {handle: Handle & {kind: 'document'}; owner: OperationOwner; provider: Provider; tab: Handle; tabId: number; chromeDocument: string; href: string}
 interface PrivateCapture {document: string; source: EndpointId | SdkOperation; raw: CapturedRead; observation: Observation; policy: CapturedObservationPolicy; graph?: ReadDocument; redirectInput?: Record<string, unknown>; configurationConsumed?:boolean; bytes: number}
@@ -186,6 +186,22 @@ export class HotelPrimitives implements PrimitiveExecutor {
         for (const id of replaced) { const slot = op.pricingCaches.get(id); if (slot) { op.pricingCaches.delete(id); op.privateBytes -= jsonBytes([slot.href, slot.scope]) + 512; } }
         if (released.length) context.releaseCaptures?.(released);
     }
+    /** private.release: retire one owned result. Its raw capture, stored observation and
+     * retained bytes, and N1's matching policy/observation (releaseCaptures), go together
+     * or not at all. A result whose document replacement already released the capture is
+     * still this operation's handle and is acknowledged without mutation. */
+    private release(op: OperationState, id: string, context: ExecutionContext): Results<'private.release'> {
+        if (!context.releaseCaptures) throw new PrimitiveError('internal-error');
+        const capture = op.captures.get(id);
+        if (!capture) {
+            if (!op.handles.has(id)) throw new PrimitiveError('ownership-mismatch');
+            return {acknowledged: true};
+        }
+        context.retainPrivateBytes(op.privateBytes - capture.bytes);
+        op.captures.delete(id); op.privateBytes -= capture.bytes;
+        context.releaseCaptures([id]);
+        return {acknowledged: true};
+    }
     /** Fixed credential mechanics share N3's tab queue and exact Chrome document.
      * Only connector-owned N5 code receives this port; it is never a wire API. */
     credentialDocument<T>(handle: Handle, context: ExecutionContext, run: (document: {tabId: number; chromeDocument: string; href: string}) => Promise<T>): Promise<T> {
@@ -253,6 +269,9 @@ export class HotelPrimitives implements PrimitiveExecutor {
                 // Deliberately no document lookup/injection: this is the original
                 // observation even if the provider's data has since changed.
                 result = structuredClone(capture.observation);
+            } else if (command.method === 'private.release') {
+                // Behind this operation's in-flight capture work; no document lookup or injection.
+                result = await this.capturedSerial(op, context, async () => this.release(op, p.result.id, context));
             } else {
                 const observer = p.observer ? this.observers.get(p.observer.id) : undefined;
                 if (p.observer && (!observer || ownerKey(observer.owner) !== ownerKey(context.owner))) throw new PrimitiveError('ownership-mismatch');

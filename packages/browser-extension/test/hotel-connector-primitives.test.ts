@@ -420,3 +420,57 @@ test('G2 public action sequences preserve recognized controls without laundering
     const echoes = await g.execute('document.extract', {document: gd, authority: 'marriott.query-echo', selectors: ['input'], fields: ['echo']});
     assert.deepEqual(echoes.rows.map((row: any) => row.echo.id).sort(), ['marriott.dates', 'marriott.guests']);
 });
+
+test('B1-release: private.release retires one capture from both ledgers, all or nothing, with no injection', async t => {
+    const f = primitiveFixture({href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', provider: 'hilton', html: ''}); t.after(f.close);
+    const released: string[] = [];
+    const context = {...f.context, releaseCaptures: (ids: readonly string[]) => { for (const id of ids) { released.push(id); f.captures.delete(id); } }};
+    const run = (method: any, params: any) => f.primitive.execute(f.command(method, params), context) as Promise<any>;
+    const document = await f.primitive.documentForTab(f.tab, context);
+    f.win.eval(`window.authClient={getIsLoggedIn(){return true}, guestInfoPromise:Promise.resolve({guest:{hhonors:{hhonorsNumber:'123456789'}}})};`);
+    const op = () => [...(f.primitive as any).operations.values()][0];
+    const before = {captures: op().captures.size, bytes: op().privateBytes};
+    const kept = await run('sdk.read', {document, operation: 'hilton.session', salt});
+    const afterKept = {captures: op().captures.size, bytes: op().privateBytes};
+    const polled = await run('sdk.read', {document, operation: 'hilton.session', salt});
+    // Unrelated operation state stays exactly as it was.
+    op().pricingCaches.set('slot', {href: 'x', scope: 'y', expiresAt: Date.now() + 60000, uses: 3, pending: false});
+    op().actions.set('action', {fingerprint: 'f', result: {done: true}});
+    const unrelated = JSON.stringify([[...op().pricingCaches], [...op().actions]]);
+    // The accounting hook is required before any mutation: no partial release.
+    await rejectsCode(f.primitive.execute(f.command('private.release', {result: polled.result}), {...f.context, releaseCaptures: undefined}), 'internal-error');
+    assert.equal(op().captures.has(polled.result.id), true);
+    const injections = f.injections;
+    assert.deepEqual(await run('private.release', {result: polled.result}), {acknowledged: true});
+    assert.equal(f.injections, injections, 'no injection, fetch or SDK call');
+    assert.deepEqual(released, [polled.result.id]);
+    assert.deepEqual({captures: op().captures.size, bytes: op().privateBytes}, afterKept, 'capture and its retained bytes return to their prior values');
+    assert.equal(JSON.stringify([[...op().pricingCaches], [...op().actions]]), unrelated);
+    await rejectsCode(run('private.prove', {result: polled.result}), 'ownership-mismatch');
+    assert.deepEqual(await run('private.prove', {result: kept.result}), kept, 'an unrelated retained proof stays valid');
+    await rejectsCode(run('private.release', {result: opaqueHandle('private-result')}), 'ownership-mismatch');
+    // A result its document replacement already released is still owned: acknowledged without mutation.
+    f.replaceDocument(); await f.primitive.documentForTab(f.tab, context);
+    assert.equal(op().captures.has(kept.result.id), false);
+    const replaced = released.length;
+    assert.deepEqual(await run('private.release', {result: kept.result}), {acknowledged: true});
+    assert.equal(released.length, replaced, 'no second ledger release');
+    assert.ok(before.captures === 0 && afterKept.bytes > before.bytes);
+});
+
+test('B1-release: capture/release cycles beyond 64 reads stay bounded; an unreleased 65th capture still fails', async t => {
+    const f = primitiveFixture({href: 'https://www.hilton.com/en/hilton-honors/guest/my-account/', provider: 'hilton', html: ''}); t.after(f.close);
+    const context = {...f.context, releaseCaptures: (ids: readonly string[]) => { for (const id of ids) f.captures.delete(id); }};
+    const run = (method: any, params: any) => f.primitive.execute(f.command(method, params), context) as Promise<any>;
+    const document = await f.primitive.documentForTab(f.tab, context);
+    f.win.eval(`window.authClient={getIsLoggedIn(){return false}};`);
+    const op = () => [...(f.primitive as any).operations.values()][0];
+    for (let i = 0; i < 2 * bounds.privateResultsPerOperation; i++) {
+        const read = await run('sdk.read', {document, operation: 'hilton.session', salt});
+        assert.equal(op().captures.size, 1);
+        await run('private.release', {result: read.result});
+    }
+    assert.equal(op().captures.size, 0);
+    for (let i = 0; i < bounds.privateResultsPerOperation; i++) await run('sdk.read', {document, operation: 'hilton.session', salt});
+    await rejectsCode(run('sdk.read', {document, operation: 'hilton.session', salt}), 'buffer-exhausted');
+});
