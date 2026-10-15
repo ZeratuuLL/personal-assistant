@@ -412,7 +412,7 @@ test('every configuration read and pause is clamped to the window and the search
         if (method === 'sdk.read' && params.operation === 'hilton.configuration' && op.calls.some(c => c.method === 'tab.navigate')) { timeouts.push(options?.timeoutMs); spend(2000); }
         return real(method as any, params, options);
     };
-    const step = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(op, {pause: async ms => { pauses.push(ms); await pause(ms); }}); });
+    const step = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(op, {pause: async (ms: number) => { pauses.push(ms); await pause(ms); }}); });
     assert.match(step, /at-rooms-configuration-code-timeout$/);
     assert.ok(timeouts.every(t => Number.isInteger(t) && t >= 1 && t <= 2500), 'clamped SDK calls: ' + timeouts);
     assert.ok(pauses.every(p => p >= 1 && p <= 750));
