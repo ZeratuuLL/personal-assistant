@@ -24,12 +24,23 @@ test('IHG search error output prints only a step matching the closed grammar',as
    const home=fs.mkdtempSync(path.join(root,'home-'));
    const child=spawnSync(process.execPath,[outfile,'search','--source','ihg','--profile','synthetic','--destination','Tampa, FL','--check-in','2099-11-04','--check-out','2099-11-06','--adults','2'],{encoding:'utf8',timeout:10000,env:{...process.env,HOME:home,TMPDIR:home,SYNTHETIC_CODE:code,SYNTHETIC_STEP:step}});
    assert.equal(child.status,1,child.stderr);
-   return child.stderr.split('\n')[0]!;
+   // The whole stderr: one error line, then only the diagnostic path line.
+   const lines=child.stderr.split('\n');
+   assert.equal(lines.length,3,child.stderr);
+   assert.match(lines[1]!,/^Diagnostic: \S+diagnostic\.json$/);
+   assert.equal(lines[2],'');
+   return lines[0]!;
   };
   assert.match(run('SITE_CHANGED','ihg-catalog-destination-request-code-document-changed'),/^IHG SITE_CHANGED: .* Stage: catalog-destination-request\. Step: ihg-catalog-destination-request-code-document-changed\.$/);
   assert.match(run('HOTEL_SEARCH_TIMEOUT','ihg-destination-clarify-at-tab-wait-code-timeout'),/ Stage: destination-clarify\. Step: ihg-destination-clarify-at-tab-wait-code-timeout\.$/);
   assert.match(run('SITE_CHANGED','ihg-results-shape'),/ Stage: results-shape\.$/);
-  for(const step of ['ihg-catalog-destination-request-code-secret','ihg-destination-clarify-at-tab-wait-code-timeout-Tampa','ihg-catalog-destination-request-code-https://x'])
-   assert.doesNotMatch(run('SITE_CHANGED',step),/Stage:|Step:|secret|Tampa|https:/,step);
+  // Destination ambiguity prints only the validated stage, never the raw step.
+  const ambiguous=run('DESTINATION_AMBIGUOUS','ihg-destination-selection');
+  assert.match(ambiguous,/ Stage: destination-selection\.$/);
+  assert.equal(ambiguous.split('ihg-destination-selection').length,1,'the raw step is not appended');
+  const tampered=['ihg-catalog-destination-request-code-secret','ihg-destination-clarify-at-tab-wait-code-timeout-Tampa','ihg-catalog-destination-request-code-https://x',
+   'https://example.invalid/PrivateHotel?destination=CanaryCity&id=8675309','ihg-destination-selection-https://example.invalid/PrivateHotel?id=8675309','ihg-destination-selection\nInjected: CanaryCity'];
+  for(const code of ['SITE_CHANGED','DESTINATION_AMBIGUOUS'])for(const step of tampered)
+   assert.doesNotMatch(run(code,step),/Stage:|Step:|secret|Tampa|https:|example|PrivateHotel|CanaryCity|8675309|Injected/,code+' '+step);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
