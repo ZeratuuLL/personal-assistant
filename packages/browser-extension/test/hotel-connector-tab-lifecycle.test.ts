@@ -88,20 +88,27 @@ test('N2 delayed startup beyond three seconds after onInstalled never sweeps or 
     const {resource} = await f.lifecycle.retain(owner, first.tab, within());
     await f.lifecycle.end(owner, within());
     const old = f.saved, url = f.tabs.get(10)!.url;
-    f.tabs.set(10, {id: 10, windowId: 1, url}); // a different human tab reuses the old ID and URL
+    const human = {id: 10, windowId: 1, url};
+    f.tabs.set(10, {...human}); // a different human tab (new document) reuses the old ID and URL
     f.calls.length = 0;
+    const scripts = f.attempted.length, executed = f.executed.length;
     await f.reload(true);
     f.lifecycle.ledger.installed('update');
     t.mock.timers.tick(10000);
     const beforeStartup = await f.operation(2, 'ihg');
+    // Accepted anchor rule: the exact-document proof fails in the human tab, so adoption is
+    // refused; creation then retires the expired IHG metadata and opens one fresh tab.
     await assert.rejects(f.lifecycle.adopt(beforeStartup, resource, within()), {code: 'retained-resource-unresolved'});
-    await assert.rejects(f.lifecycle.create(beforeStartup, createParams(2, 'ihg'), within()), {code: 'retained-resource-unresolved'});
-    assert.equal(f.saved.operations[0]!.intents[0]!.quarantined, true);
+    assert.equal((await f.lifecycle.create(beforeStartup, createParams(2, 'ihg'), within())).owned, true);
+    assert.ok(f.saved.operations.every(o => o.owner.epoch !== old.epoch), 'expired IHG records are retired, not adopted');
     assert.notEqual(f.saved.epoch, old.epoch);
     await f.lifecycle.ledger.startup();
-    assert.equal(f.tabs.size, 1);
-    // P-I-1 / R-compose-3: only read-only absence probes; never a remove, create or update.
-    assert.deepEqual(f.calls.filter(c => c.name !== 'get'), [], 'no tab effect against an unknown/old epoch');
+    assert.equal(f.tabs.size, 2);
+    assert.deepEqual(f.tabs.get(10), human);
+    // The reused ID is never read, navigated, closed, injected by tab ID or executed in.
+    assert.ok(!f.calls.some(c => c.id === 10), 'no tab effect against an unknown/old epoch');
+    assert.ok(f.attempted.slice(scripts).every(a => a.tabId !== 10 || a.documentIds !== undefined && a.frameIds === undefined));
+    assert.ok(!f.executed.slice(executed).some(e => e.tabId === 10));
 });
 
 test('N2 missing startup, installed-only and old epochs quarantine records without dropping them', async () => {
@@ -604,9 +611,16 @@ test('Ruling 6 missing, malformed or mismatched session markers advance the epoc
         assert.equal(after.anchor?.state, 'quarantined', name); assert.equal(after.anchor?.continuityProven, false, name);
         assert.ok(after.operations.every(op => op.stopped && op.intents.every(i => i.closed || i.quarantined)), name);
         assert.deepEqual(f.session[ownedTabSessionKey], {installationId: fixtureInstallationId, epoch: after.epoch}, name);
-        const next = await f.operation(3, 'ihg');
-        await assert.rejects(f.lifecycle.adopt(next, resource, within()), {code: 'retained-resource-unresolved'}, name);
-        assert.deepEqual(f.calls, [], name);
+        assert.equal(after.anchor?.recoverable, true, name);
+        // Accepted anchor rule: only session evidence changed and the owned document is
+        // unchanged, so adoption recovers the same tab by exact-document proof. Before that
+        // proof nothing touched the tab; afterwards there is no navigation, close or creation,
+        // and the tab is never injected by tab ID.
+        const next = await f.operation(3, 'ihg'), scripts = f.attempted.length;
+        const adopted = await f.lifecycle.adopt(next, resource, within());
+        assert.equal(adopted.owned, true, name);
+        assert.deepEqual(f.attempted.slice(scripts).map(a => [a.tabId, a.documentIds, a.frameIds]), [[10, [f.documentOf(10)], undefined]], name);
+        assert.deepEqual(f.calls, [{name: 'get', id: 10}], name);
     }
 });
 

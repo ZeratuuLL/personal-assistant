@@ -13,14 +13,22 @@ export const createParams = (n = 1, provider: Provider = 'marriott'): Params<'ta
     intentId: fixtureId(n), route: provider === 'marriott' ? 'marriott.search' : provider === 'ihg' ? 'ihg.home' : 'hilton.login',
     href: provider === 'marriott' ? 'https://www.marriott.com/search/findHotels.mi' : provider === 'ihg' ? 'https://www.ihg.com/hotels/us/en/reservation' : 'https://www.hilton.com/en/hilton-honors/login/',
 });
-/** Entirely synthetic Chrome: storage copies values, worker reload keeps session,
- * browser restart drops session, and fault hooks can crash at either side of an API. */
+/** Entirely synthetic Chrome: storage copies values, worker reload keeps session, an
+ * extension reload drops session but keeps every tab and document, a browser restore drops
+ * session and gives every tab a new document (optionally a new tab ID), and fault hooks can
+ * crash at either side of an API. Each tab object has one top-level document: a navigation or
+ * a different tab object under the same ID (a human tab reusing it) is a new document.
+ * executeScript records every attempted target, rejects a mismatched `documentIds` target
+ * before running anything, and records the functions it actually executed separately. */
 export function lifecycleFixture(installationId = fixtureInstallationId) {
     const local: Record<string, unknown> = {}, session: Record<string, unknown> = {};
     const tabs = new Map<number, HotelTab>();
     const created = new Set<(tab: HotelTab) => void>(), removed = new Set<(id: number) => void>();
     const calls: {name: string; id?: number; url?: string}[] = [];
-    let nextId = 10;
+    let nextId = 10, nextDocument = 1;
+    const documents = new WeakMap<HotelTab, string>();
+    const documentOf = (tab: HotelTab) => { let id = documents.get(tab); if (!id) documents.set(tab, id = 'document-' + nextDocument++); return id; };
+    const attempted: {tabId: number; documentIds?: string[]; frameIds?: number[]; world: string}[] = [], executed: {tabId: number; documentId: string; text: string}[] = [];
     let hook: (point: string, value?: unknown) => void | Promise<void> = () => {};
     const emit = async (point: string, value?: unknown) => { await hook(point, value); };
     const api: HotelBrowserApi = {
@@ -48,7 +56,8 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
             update: async (id, options) => {
                 await emit('update.before', options); calls.push({name: 'update', id, url: options.url});
                 const tab = tabs.get(id); if (!tab) throw Error(`No tab with id: ${id}.`);
-                Object.assign(tab, options); await emit('update.after', options); return {...tab};
+                Object.assign(tab, options); if (options.url !== undefined) documents.set(tab, 'document-' + nextDocument++);
+                await emit('update.after', options); return {...tab};
             },
             get: async id => {
                 calls.push({name: 'get', id}); await emit('get', id);
@@ -61,12 +70,22 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
                 await emit('remove.after', id);
             },
         },
-        scripting: {executeScript: async () => { throw Error('Lifecycle must not inject page markers'); }},
+        scripting: {executeScript: async script => {
+            const {tabId, documentIds, frameIds} = script.target;
+            attempted.push({tabId, documentIds, frameIds, world: script.world}); await emit('script', script.target);
+            const tab = tabs.get(tabId); if (!tab) throw Error(`No tab with id: ${tabId}.`);
+            const documentId = documentOf(tab);
+            if (documentIds && documentIds[0] !== documentId) throw Error(`No document with id '${documentIds[0]}' in tab with id ${tabId}.`);
+            executed.push({tabId, documentId, text: String(script.func)});
+            return [{documentId, result: await script.func(...script.args) as never}];
+        }},
         runtime: {id: 'synthetic', getURL: path => 'chrome-extension://synthetic/' + path, onMessage: {addListener: () => {}, removeListener: () => {}}},
     };
     let lifecycle = new HotelTabLifecycle(api, installationId);
     return {
-        api, local, session, tabs, calls, removed, created,
+        api, local, session, tabs, calls, removed, created, attempted, executed,
+        /** The top-level document of a tab, as Chrome would report it. */
+        documentOf: (id: number) => documentOf(tabs.get(id)!),
         get lifecycle() { return lifecycle; },
         get saved() { return structuredClone(local[ownedTabLedgerKey]) as TabLedgerState; },
         setHook(fn: typeof hook) { hook = fn; },
@@ -74,6 +93,14 @@ export function lifecycleFixture(installationId = fixtureInstallationId) {
             lifecycle.dispose();
             if (clearSession) for (const key of Object.keys(session)) delete session[key];
             lifecycle = new HotelTabLifecycle(api, nextInstallationId); await lifecycle.ledger.ready; return lifecycle;
+        },
+        /** Browser restart with session restore: the worker and storage.session are gone and
+         * every restored tab shows a new document; `remap` moves tabs to new IDs. */
+        async restore(remap: Record<number, number> = {}) {
+            const restored = [...tabs.values()].map(tab => ({...tab, id: remap[tab.id!] ?? tab.id}));
+            tabs.clear();
+            for (const tab of restored) tabs.set(tab.id!, tab);
+            return this.reload(true);
         },
         async operation(n = 1, provider: Provider = 'marriott'): Promise<OperationOwner> {
             await lifecycle.ledger.ready;

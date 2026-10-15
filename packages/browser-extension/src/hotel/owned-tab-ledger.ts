@@ -28,7 +28,11 @@ export interface TabOperation {
     ended: boolean;
     intents: DurableTabIntent[];
 }
-export interface AnchorRecord extends RetainedResourceBinding { owner: OperationOwner; intentId: string }
+/** Extension-private provenance (never on the wire). `documentId` is the top-level Chrome
+ * document the owned anchor tab showed at retention, captured by a value-free probe.
+ * `recoverable` is set only by an epoch invalidation that found a cleanly retained anchor
+ * (see `recoveryEligible`); records without these fields are never recovered, only abandoned. */
+export interface AnchorRecord extends RetainedResourceBinding { owner: OperationOwner; intentId: string; documentId?: string; recoverable?: boolean }
 export interface TabLedgerState {
     version: 1;
     installationId: string;
@@ -51,12 +55,23 @@ const anchorSchema = s.object({
     epoch: s.id, provider: s.literal('ihg'), purpose: s.literal('ihg-anchor'),
     state: s.enumeration(['retained', 'claimed', 'quarantined', 'close-unconfirmed']),
     continuityProven: s.boolean, previousLeaseEnded: s.boolean, owner: ownerSchema, intentId: s.id,
+    documentId: s.optional(s.cleanText(128, 1)), recoverable: s.optional(s.boolean),
 });
 const stateSchema = s.bounded(s.object({
     version: s.literal(1), installationId: s.installationId, epoch: s.id,
     operations: s.array(s.object({owner: ownerSchema, provider: providerSchema, stopped: s.boolean, ended: s.boolean, intents: s.array(intentSchema, bounds.handlesPerOperation)}), 256),
     anchor: s.nullable(anchorSchema),
 }), 2 * 1024 * 1024);
+/** A retained anchor that a later epoch may recover by document provenance: retained under
+ * proven continuity, its lease ended, its operation ended and not stopped, its root open and
+ * settled, and every other intent of that operation closed. Evaluated BEFORE an epoch
+ * invalidation overwrites the stop/quarantine flags. */
+function recoveryEligible(state: TabLedgerState): boolean {
+    const a = state.anchor;
+    if (!a || a.state !== 'retained' || !a.continuityProven || !a.previousLeaseEnded) return false;
+    const op = state.operations.find(o => sameTabOwner(o.owner, a.owner)), root = op?.intents.find(i => i.intentId === a.intentId);
+    return !!op && !!root && op.ended && !op.stopped && !root.closed && !root.closing && !root.quarantined && op.intents.every(i => i === root || i.closed);
+}
 export const sameTabOwner = (a: OperationOwner, b: OperationOwner): boolean => a.clientId === b.clientId && a.operationId === b.operationId && a.epoch === b.epoch;
 function validState(value: unknown): value is TabLedgerState {
     if (!stateSchema.check(value)) return false;
@@ -89,7 +104,10 @@ function validState(value: unknown): value is TabLedgerState {
 
 /** One instance per worker, constructed at top level. Only storage.session proves
  * continuity across a worker wake. onInstalled and event timing prove NOTHING.
- * Missing/mismatched session evidence quarantines all previous records forever.
+ * Missing/mismatched session evidence quarantines all previous records. A cleanly
+ * retained IHG anchor is marked `recoverable`; the lifecycle may later recover it only by
+ * exact-document provenance (tab.adopt), and otherwise retires expired IHG metadata at the
+ * next IHG tab.create without touching the tab. Other providers' records stay quarantined.
  * Ruling 6: persisted ledger/anchor state that is malformed (including a 32-hex
  * installationId) or bound to another installation value is `epoch-unknown`; a
  * missing/malformed/mismatched session marker only advances the epoch and
@@ -136,12 +154,15 @@ export class HotelTabLedger {
             const continuous = !forceNew && old && s.object({installationId: s.installationId, epoch: s.id}).check(marker) && marker.installationId === this.installationId && marker.epoch === old.epoch;
             const next: TabLedgerState = old ? structuredClone(old) : {version: 1, installationId: this.installationId, epoch: lifecycleId(), operations: [], anchor: null};
             if (!continuous) {
+                // An unresolved candidate from an earlier invalidation stays one; nothing else
+                // becomes one merely because this initializer sets every stop flag below.
+                const recoverable = next.anchor && (next.anchor.recoverable === true && next.anchor.state === 'quarantined' || recoveryEligible(next));
                 next.epoch = lifecycleId();
                 for (const op of next.operations) {
                     op.stopped = true;
                     for (const item of op.intents) if (!item.closed) item.quarantined = true;
                 }
-                if (next.anchor) Object.assign(next.anchor, {state: 'quarantined', continuityProven: false});
+                if (next.anchor) Object.assign(next.anchor, {state: 'quarantined', continuityProven: false, recoverable: !!recoverable});
                 await deadline.call(() => storage.local.set({[ownedTabLedgerKey]: next}));
                 await deadline.call(() => storage.session.set({[ownedTabSessionKey]: {installationId: this.installationId, epoch: next.epoch}}));
             }
