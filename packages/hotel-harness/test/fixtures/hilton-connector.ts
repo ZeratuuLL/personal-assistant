@@ -16,7 +16,7 @@ export const salt = 'a'.repeat(64);
 export const owner = {clientId: '1'.repeat(32), operationId: '2'.repeat(32), epoch: '3'.repeat(32)} satisfies OperationOwner;
 export const cookie = (id = guest, extra: Record<string, unknown> = {}) => 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: id, webGuestTokenType: 'user', userRealm: 'guest', private: privateValue, ...extra}));
 export const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
-export interface SentRequest {url: URL; init: RequestInit; query: string; operationName: string; variables: Record<string, any>}
+export interface SentRequest {url: URL; init: RequestInit; query: string; operationName: string; variables: Record<string, any>; at?: number}
 export const policy = (nonRefundable = false) => ({nonRefundable, isAfterCxlDeadline: false, cxlPolicyDesc: nonRefundable ? 'Cancellation is not refundable.' : 'Cancel before the policy deadline for a refund.', guarPolicyDesc: 'A guarantee is required.'});
 export const room = {roomTypeCode: 'K1', roomTypeName: 'One King Bed', roomOccupancy: 4};
 export const plan = (ratePlanCode: string) => ({ratePlanCode, ratePlanName: ratePlanCode === 'AWARD' ? 'Standard Room Reward' : 'Room rate', redemptionType: ratePlanCode === 'AWARD' ? 'standard' : null, confidentialRates: false, specialRateType: null, serviceChargePeriods: []});
@@ -61,6 +61,10 @@ export interface Scenario {
     cacheId?: string | null;
     /** The search-app configuration appears this long after the document is ready. */
     envDelayMs?: number;
+    /** The rooms-document configuration appears this long after the document is ready (0: immediately; Infinity: never). */
+    roomsEnvDelayMs?: number | ((index: number) => number);
+    /** Replaces the rooms configuration source (default: a valid pricing profile). */
+    roomsEnv?: string;
     onGuest?: (request: SentRequest, page: {cookie: (value: string) => void}) => Response | object | undefined;
 }
 const routeOf = (href: string): Params<'tab.create'>['route'] => {
@@ -68,7 +72,7 @@ const routeOf = (href: string): Params<'tab.create'>['route'] => {
     return path === '/en/hilton-honors/guest/my-account/' ? 'hilton.home' : path === '/en/hilton-honors/login/' ? 'hilton.login' : path === '/en/search/' ? 'hilton.search' : 'hilton.rooms';
 };
 type Fixture = ReturnType<typeof primitiveFixture>;
-export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scenario, log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]}) {
+export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scenario, log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]; rooms?: number; published?: number[]}) {
     const route = routeOf(href), win = f.win as any;
     if (s.heading) f.dom.window.document.body.innerHTML = `<h1>${s.heading}</h1>`;
     // Real Hilton sign-in pages render a combined Next.js login form; the saved-credential fill waits for it.
@@ -82,7 +86,8 @@ export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scen
         }
     }
     if (route === 'hilton.rooms') {
-        win.eval("window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer'}");
+        const roomsEnv = s.roomsEnv ?? "window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer'}", delayOf = typeof s.roomsEnvDelayMs === 'function' ? s.roomsEnvDelayMs(log.rooms = (log.rooms ?? 0) + 1) : s.roomsEnvDelayMs ?? 0;
+        if (delayOf > 0) { if (delayOf !== Infinity) setTimeout(() => { try { win.eval(roomsEnv); (log.published ??= []).push(Date.now()); } catch { /* window closed */ } }, delayOf); } else { win.eval(roomsEnv); (log.published ??= []).push(Date.now()); }
         if (s.cacheId !== undefined) Object.defineProperty(win, 'sessionStorage', {value: {getItem: () => s.cacheId, setItem() { assert.fail('no storage write'); }}});
     } else {
         const env = "window.__ENV={APP_NAME:'dx_shop_search_app',DX_GRAPHQL_CLIENT_URI:'/graphql/customer',BROWSER_DX_GQL_URI:'/graphql/customer',DX_AUTH_API_CUSTOMER_APP_ID:'fixture-app'}";
@@ -99,7 +104,7 @@ export function configure(f: Pick<Fixture, 'win' | 'dom'>, href: string, s: Scen
             if (r instanceof Response) return r;
             return json(r ?? catalogPayload(s.rows ?? [{ctyhocn: 'MIABVHX', miles: 2.5}]));
         }
-        log.requests.push(request); index++;
+        request.at = Date.now(); log.requests.push(request); index++;
         const custom = await s.pricing?.(request, index, {cookie: value => { f.win.document.cookie = value; }, href: () => f.win.location.href});
         if (custom) return custom;
         const result = JSON.parse(JSON.stringify(pricingPayload(request, s.currency)));
@@ -119,6 +124,7 @@ export class FixtureOperation implements HiltonOperation {
     readonly catalogRequests: SentRequest[] = [];
     readonly calls: {method: string; params: any}[] = [];
     readonly closed: string[] = [];
+    readonly log: {requests: SentRequest[]; guest: SentRequest[]; catalogs: SentRequest[]; rooms?: number; published?: number[]} = {requests: this.requests, guest: this.guestRequests, catalogs: this.catalogRequests};
     deadline = Date.now() + 600000;
     onHuman?: (tab: Handle) => Promise<void>;
     /** tab.state calls after the first fetch.read that report a loading tab with no document. */
@@ -169,7 +175,7 @@ export class FixtureOperation implements HiltonOperation {
     private async open(href: string, alias?: string) {
         const fixture = primitiveFixture({provider: 'hilton', href, html: ''});
         this.all.push(fixture);
-        configure(fixture, href, this.scenario, {requests: this.requests, guest: this.guestRequests, catalogs: this.catalogRequests});
+        configure(fixture, href, this.scenario, this.log);
         if (fixture.dom.window.document.readyState !== 'complete') await new Promise<void>(resolve => fixture.dom.window.addEventListener('load', () => resolve(), {once: true}));
         const id = alias ?? opaqueHandle('tab').id;
         if (!this.tabNumbers.has(id)) this.tabNumbers.set(id, 5 + this.tabNumbers.size);

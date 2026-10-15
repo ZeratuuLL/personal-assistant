@@ -6,6 +6,7 @@ import test from 'node:test';
 import {priceResultMatchesRequest, type HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {hiltonPricingStep, searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
+import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {HotelError} from '../src/errors.js';
 import type {HotelQuery} from '../src/types.js';
 import {FixtureOperation, json, salt, type CatalogRow, type Scenario} from './fixtures/hilton-connector.js';
@@ -325,5 +326,104 @@ test('an admitted retry is capped by the search deadline and no price is accepte
         assert.equal(timeouts[0], 15000);
         assert.ok(timeouts[1]! <= 10000, 'readiness is capped by the time left: ' + timeouts[1]);
         assert.equal(op.calls.filter(c => c.method === 'fetch.read' && c.params.endpoint !== 'hilton.catalog').length, 6, 'only the first attempt priced');
+    } finally { op.close(); }
+});
+
+// Rooms configuration readiness: each newly navigated rooms document publishes its pricing profile before its first pricing fetch.
+const quick = (ms: number) => new Promise<void>(r => setTimeout(r, Math.min(ms, 15)));
+const configReads = (op: FixtureOperation) => op.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'hilton.configuration');
+const roomsDocuments = (op: FixtureOperation) => new Set(op.calls.filter(c => c.method === 'fetch.read' && c.params.endpoint !== 'hilton.catalog').map(c => c.params.document.id));
+test('a rooms configuration published after interactive on the same document is waited for before any pricing fetch', async () => {
+    const req = request({}, ['cash', 'points']);
+    const {raw, op} = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: 120}, req, {pause: quick});
+    assert.equal(raw.status, 'complete');
+    assert.ok(raw.hotels[0]!.prices.quotes.some(q => q.strategy === 'points') && raw.hotels[0]!.prices.quotes.some(q => q.strategy === 'cash-refundable'));
+    assert.equal(op.log.published!.length, 1);
+    assert.ok(op.requests.length > 0 && op.requests.every(r => r.at! >= op.log.published![0]!), 'no pricing fetch before the configuration');
+    assert.ok(configReads(op).length >= 3, 'the catalog and the rooms document poll the registered configuration');
+    assert.equal(priceResultMatchesRequest(raw, req), true);
+});
+test('a second hotel and the existing retry each wait on their own document', async () => {
+    const two = await run({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}], roomsEnvDelayMs: 60}, request(), {pause: quick});
+    assert.equal(two.raw.status, 'complete');
+    assert.equal(two.raw.hotels.length, 2);
+    assert.equal(two.op.log.published!.length, 2, 'every rooms document published its own configuration');
+    assert.equal(roomsDocuments(two.op).size, 2);
+    const documents = new Set(configReads(two.op).map(c => c.params.document.id));
+    assert.equal(documents.size, 3, 'catalog document plus one per rooms document');
+    for (const r of two.op.requests) assert.ok(r.at! >= Math.min(...two.op.log.published!));
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: 60});
+    op.replaced = 1;
+    try {
+        const raw = await searchHiltonPrices(op, request(), {pause: quick});
+        assert.equal(raw.status, 'complete');
+        assert.equal(op.calls.filter(c => c.method === 'tab.navigate').length, 2);
+        assert.equal(op.log.published!.length, 2, 'the retry document waited for its own configuration');
+        assert.equal(configReads(op).filter(c => !roomsDocuments(op).has(c.params.document.id) === false).length >= 2, true);
+    } finally { op.close(); }
+});
+test('an absent or invalid rooms configuration fails with a bounded labelled step and no pricing fetch', async () => {
+    for (const scenario of [{roomsEnvDelayMs: Infinity}, {roomsEnv: "window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',APP_VER:'not a version!'}"}, {roomsEnv: "window.__ENV={DX_GRAPHQL_CLIENT_URI:'https://evil.example/graphql'}"}]) {
+        const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], ...scenario});
+        const started = Date.now();
+        const step = await failedStep(op, {pause: quick, roomsConfigurationMs: 150});
+        assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
+        assert.equal(hiltonPricingStep.test(step), true);
+        assert.ok(Date.now() - started < 5000, 'bounded');
+        assert.equal(op.requests.length, 0, 'no pricing fetch');
+    }
+});
+test('cancellation, replacement and a late reply during the rooms configuration wait fail without a pricing fetch', async () => {
+    // cancellation
+    const cancel = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: Infinity}), controller = new AbortController();
+    Object.defineProperty(cancel, 'signal', {value: controller.signal});
+    try {
+        const raw = await searchHiltonPrices(cancel, request(), {pause: async () => { controller.abort(); throw new ConnectorError('cancelled'); }});
+        assert.equal(raw.status, 'cancelled');
+        assert.equal(cancel.requests.length, 0);
+        assert.equal(cancel.closed.length, 1);
+    } finally { cancel.close(); }
+    // replacement: the document goes away while the wait polls
+    const replaced = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: Infinity}), real = replaced.call.bind(replaced);
+    (replaced as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'sdk.read' && params.operation === 'hilton.configuration' && replaced.calls.some(c => c.method === 'tab.navigate')) throw new ConnectorError('document-changed');
+        return real(method as any, params, options);
+    };
+    const step = await failedStep(replaced, {pause: quick});
+    assert.match(step, /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-document-changed$/);
+    assert.equal(hiltonPricingStep.test(step), true);
+    assert.equal(replaced.requests.length, 0);
+    // late reply: the valid configuration arrives after the window
+    const late = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}]}), lateReal = late.call.bind(late);
+    let spend: (ms: number) => void = () => {};
+    (late as any).call = async (method: string, params: any, options: any) => {
+        const value = await lateReal(method as any, params, options);
+        if (method === 'sdk.read' && params.operation === 'hilton.configuration' && late.calls.some(c => c.method === 'tab.navigate')) spend(16000);
+        return value;
+    };
+    const lateStep = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(late, {pause}); });
+    assert.match(lateStep, /^hilton-pricing-hotel-1-reads-\d+-at-rooms-configuration-code-timeout$/);
+    assert.equal(late.requests.length, 0);
+});
+test('every configuration read and pause is clamped to the window and the search deadline', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], roomsEnvDelayMs: Infinity}), real = op.call.bind(op), timeouts: number[] = [], pauses: number[] = [];
+    let spend: (ms: number) => void = () => {};
+    (op as any).call = async (method: string, params: any, options: any) => {
+        if (method === 'sdk.read' && params.operation === 'hilton.configuration' && op.calls.some(c => c.method === 'tab.navigate')) { timeouts.push(options?.timeoutMs); spend(2000); }
+        return real(method as any, params, options);
+    };
+    const step = await withClock(async pause => { spend = ms => { pause(ms); }; return failedStep(op, {pause: async ms => { pauses.push(ms); await pause(ms); }}); });
+    assert.match(step, /at-rooms-configuration-code-timeout$/);
+    assert.ok(timeouts.every(t => Number.isInteger(t) && t >= 1 && t <= 2500), 'clamped SDK calls: ' + timeouts);
+    assert.ok(pauses.every(p => p >= 1 && p <= 750));
+    assert.ok(timeouts.length <= 8, 'polling stops at the 15 s window: ' + timeouts.length);
+    assert.equal(op.requests.length, 0);
+});
+test('a configuration that changes after the wait still fails the pricing primitive guard', async () => {
+    const op = new FixtureOperation({rows: [{ctyhocn: 'MIABVHX', miles: 2.5}], pricing: () => { (op as any).all.at(-1).win.eval("window.__ENV={DX_GRAPHQL_CLIENT_URI:'/graphql/customer',APP_VER:'dx-res-ui:9.9.9'}"); return undefined; }});
+    try {
+        const raw = await searchHiltonPrices(op, request(), {pause: quick});
+        assert.notEqual(raw.status, 'complete');
+        assert.equal(raw.hotels.length, 0);
     } finally { op.close(); }
 });
