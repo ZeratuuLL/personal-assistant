@@ -127,7 +127,7 @@ test('a permitted rewrite between the samples resets the candidate; a non-equiva
         op.hook = rewriteAtFirstCompare(change);
         const error = await failing(op);
         assert.equal(error.code, 'SITE_CHANGED');
-        assert.equal(error.step, 'ihg-results-navigation');
+        assert.equal(error.step, 'ihg-results-navigation-exit-compare-different');
         assert.equal(op.resultsReads(), 0, 'no read of the results document');
         assert.equal(op.log.catalogs.length, 0);
     }
@@ -141,7 +141,7 @@ test('a replacement at the identical URL during acquisition is refused, never ad
         return undefined;
     };
     const error = await failing(op);
-    assert.equal(error.step, 'ihg-results-navigation');
+    assert.equal(error.step, 'ihg-results-navigation-exit-replaced');
     assert.equal(op.resultsReads(), 0, 'neither results document is read');
     assert.equal(op.log.catalogs.length, 0);
     assert.equal(op.closed.length, 1);
@@ -176,7 +176,7 @@ test('a lag that never clears ends the acquisition window with every call clampe
     const started = Date.now();
     const error = await failing(op, {navigationWaitMs: 300});
     assert.ok(Date.now() - started < 3000, 'bounded by the window');
-    assert.equal(error.step, 'ihg-results-navigation');
+    assert.match(error.step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/, 'the window ends between pending samples');
     assert.ok(asked.length > 3 && asked.every(ms => typeof ms === 'number' && ms <= 300), 'clamped: ' + asked);
     assert.equal(op.resultsReads(), 0);
 });
@@ -319,7 +319,7 @@ test('a comparison that arrives after its settling window is refused, even an eq
     };
     const error = await failing(acquisition, {navigationWaitMs: 300});
     assert.ok(late);
-    assert.equal(error.step, 'ihg-results-navigation');
+    assert.equal(error.step, 'ihg-results-navigation-exit-late');
     assert.equal(acquisition.resultsReads(), 0, 'no results-page read');
     assert.equal(acquisition.count('url.compare'), 1, 'no new comparison after the window');
     // Continuity before the catalog: the pre-fetch equal comparison is delivered after its allowance.
@@ -397,4 +397,57 @@ test('a repeated configuration poll is never sent with a deadline it cannot meet
     assert.ok(asked.length >= 2 && asked[0] === undefined, 'polled: ' + asked);
     assert.ok(asked.slice(1).every(ms => typeof ms === 'number' && ms >= 95), 'repeated polls: ' + asked);
     assert.equal(op.log.destinations.length, 0);
+});
+
+test('live 4.3 model: each results-navigation exit names itself, value-free', async () => {
+    // The results app rewrites its URL after the first pin to one that is not equivalent (an
+    // unregistered key); Chrome reports it. The pinned handle cannot be rebased, every sample is
+    // a document-changed with no document, and the window ends on that signature.
+    const inequivalent = new Chrome({hotels});
+    let page: any;
+    inequivalent.hook = (method, params, _options, chrome) => {
+        if (!page && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { page = chrome.pageOf(params.document); chrome.rewrite(page, unregistered); chrome.publish(page); }
+        return undefined;
+    };
+    const stuck = await failing(inequivalent, {navigationWaitMs: 400});
+    assert.match(stuck.step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/, stuck.step);
+    assert.equal(inequivalent.resultsReads(), 0);
+    // The redirect lands on another route: no results document is ever seen.
+    const elsewhere = new Chrome({hotels});
+    elsewhere.hook = (method, params, options, chrome) => chrome.navigated && method === 'tab.wait' ? chrome.forward(method, params, options).then((state: any) => ({...state, route: 'ihg.home'})) : undefined;
+    const lost = await failing(elsewhere, {navigationWaitMs: 400});
+    assert.equal(lost.step, 'ihg-results-navigation-exit-no-results-document-route');
+    // The results document never commits: Chrome still shows the root.
+    const unmoved = new Chrome({hotels});
+    unmoved.hook = (method, params, options, chrome) => chrome.navigated && method === 'tab.wait' ? chrome.forward(method, params, options).then((state: any) => ({...state, route: 'ihg.search', document: {kind: 'document', id: chrome.root}})) : undefined;
+    const root = await failing(unmoved, {navigationWaitMs: 400});
+    assert.equal(root.step, 'ihg-results-navigation-exit-no-results-document-root');
+    // The stay in the observed URL is not the requested one.
+    const stay = new Chrome({hotels});
+    let changed = false;
+    stay.hook = (method, params, _options, chrome) => {
+        if (!changed && method === 'url.observe' && params.source === 'current-document' && chrome.resultsPage(params)) { changed = true; const results = chrome.pageOf(params.document); chrome.rewrite(results, href => href.replace('qAdlt=2', 'qAdlt=1')); chrome.publish(results); }
+        return undefined;
+    };
+    // An adult-count change is not equivalent either: the pinned handle cannot follow it.
+    assert.match((await failing(stay, {navigationWaitMs: 400})).step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/);
+});
+
+test('live 4.3 model: a results URL that keeps drifting equivalently is named, never adopted unsettled', async () => {
+    // Each second sample finds the page on another equivalent form (key order and encoding),
+    // which Chrome reports, until the results page is first read.
+    const op = new Chrome({hotels});
+    let original: string | undefined, flip = false;
+    op.hook = (method, params, _options, chrome) => {
+        if (method !== 'url.compare' || !chrome.resultsPage(params) || chrome.resultsReads() > 0) return undefined;
+        const page = chrome.pageOf(params.document);
+        original ??= page.win.location.href;
+        flip = !flip;
+        chrome.rewrite(page, () => flip ? symmetric(original!) : original!);
+        chrome.publish(page);
+        return undefined;
+    };
+    const error = await failing(op, {navigationWaitMs: 600});
+    assert.equal(error.step, 'ihg-results-navigation-exit-unsettled-equivalent');
+    assert.equal(op.resultsReads(), 0);
 });
