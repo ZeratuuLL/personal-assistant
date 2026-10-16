@@ -193,7 +193,9 @@ test('results configuration polling treats a page-pin origin refusal as pending 
     const never = new Chrome({hotels});
     never.hook = lag(atResultsConfig, symmetric);
     const expired = await failing(never, {configWaitMs: 100});
-    assert.equal(expired.step, 'ihg-property-projection-at-sdk-read-code-unauthorized-origin');
+    // A repeated poll still in flight when the window ends leaves the preceding refusal standing,
+    // without the method marker (the method in flight was that poll).
+    assert.ok(['ihg-property-projection-at-sdk-read-code-unauthorized-origin', 'ihg-property-projection-code-unauthorized-origin'].includes(expired.step!), expired.step);
     assert.equal(never.log.destinations.length, 1, 'no results-page request');
     // The tab shows another document meanwhile: the refusal stands at once.
     const other = new Chrome({hotels});
@@ -321,4 +323,47 @@ test('a comparison that arrives after its settling window is refused, even an eq
     assert.equal(continuity.log.catalogs.length, 0, 'no catalog request');
     assert.equal(continuity.log.offers.length, 0);
     assert.equal(continuity.closed.length, 1);
+});
+
+test('configuration polling starts no read after its window, clamps each repeated poll to it and refuses a late ready reply', async () => {
+    const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    const configReads = (op: Chrome) => op.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'ihg.configuration' && c.params.document.id !== op.root);
+    // The reviewer's reproduction: a pending origin refusal, then a pause that outlasts the window (150 ms here: the fixture's reads need more than 30 ms once clamped).
+    const retry = new Chrome({hotels});
+    let refused = false, pauseLate = false;
+    retry.hook = (method, params, _options, chrome) => {
+        if (!refused && method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params)) { refused = pauseLate = true; throw new ConnectorError('unauthorized-origin'); }
+        return undefined;
+    };
+    const stood = await failing(retry, {configWaitMs: 150, pause: async (ms: number) => { if (pauseLate) { pauseLate = false; await sleep(200); } else await quick(ms); }});
+    assert.ok(refused, stood.step);
+    assert.equal(stood.step, 'ihg-property-projection-at-sdk-read-code-unauthorized-origin', 'the refusal stands');
+    assert.equal(retry.calls.filter(c => c.method === 'sdk.read' && c.params.operation === 'ihg.configuration' && c.params.document.id !== retry.root).length, 0, 'no new read after the window');
+    assert.equal(retry.log.catalogs.length, 0);
+    // Every repeated configuration poll is clamped to the time left in its window.
+    const clamped = new Chrome({hotels});
+    const asked: (number | undefined)[] = [];
+    const lagged = lag((method, params, chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params), symmetric, 4);
+    clamped.hook = (method, params, options, chrome) => { if (method === 'sdk.read' && params.operation === 'ihg.configuration' && chrome.resultsPage(params)) asked.push(options?.timeoutMs); return lagged(method, params, options, chrome); };
+    assert.equal((await run(clamped, {configWaitMs: 2000})).status, 'complete');
+    assert.ok(asked.length >= 2 && asked[0] === undefined && asked.slice(1).every(ms => typeof ms === 'number' && ms >= 1 && ms <= 2000), 'clamped: ' + asked);
+    // A repeated poll after a pending refusal whose ready reply is delivered after the window is
+    // the window's timeout; its capture is released.
+    const late = new Chrome({hotels});
+    let pendingOnce = false;
+    late.hook = async (method, params, options, chrome) => {
+        if (method !== 'sdk.read' || params.operation !== 'ihg.configuration' || !chrome.resultsPage(params)) return undefined;
+        if (!pendingOnce) { pendingOnce = true; throw new ConnectorError('unauthorized-origin'); }
+        // The page answers ready (unclamped here, so a loaded machine cannot turn it into a timeout); the reply is then delivered late.
+        const reply = await chrome.forward(method, params, {});
+        await sleep(options.timeoutMs + 30);
+        return reply;
+    };
+    const timedOut = await failing(late, {configWaitMs: 100});
+    assert.equal(timedOut.step, 'ihg-catalog-config-timeout-page', 'the window timeout, not the late ready configuration');
+    assert.equal(configReads(late).length, 1, 'one repeated read, no further re-entry');
+    const released = late.calls.filter(c => c.method === 'private.release').map(c => c.params.result.id);
+    assert.ok(late.calls.some(c => c.method === 'sdk.read' && c.params.document.id !== late.root) && released.length >= 1, 'the late capture is released');
+    assert.equal(late.log.destinations.length, 1, 'no results-page request');
+    assert.equal(late.log.catalogs.length, 0);
 });
