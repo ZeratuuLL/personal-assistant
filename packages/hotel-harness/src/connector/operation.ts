@@ -58,6 +58,8 @@ export class LocalHotelOperation {
     /** This operation's local state transactions run one at a time (B5-1). Each is short
      * and holds the file lock only inside it; another process still meets PROFILE_BUSY. */
     private transactions: Promise<unknown> = Promise.resolve();
+    /** B3-F: connector command records this operation may have used (see `commands`). */
+    private issued = 0;
     private constructor(private readonly options: LocalOperationOptions) {
         const duration = options.durationMs ?? bounds.operationDefaultMs;
         if (!Number.isSafeInteger(duration) || duration < 1 || duration > bounds.operationMaxMs) throw new ConnectorError('invalid-input');
@@ -84,6 +86,7 @@ export class LocalHotelOperation {
             if (!compatible.ok) throw new ConnectorError(compatible.code);
             op.check();
             const admissionMs = Math.min(options.admissionMs ?? bounds.admissionDefaultMs, op.remaining());
+            op.issued = 1; // `operation.open` takes the operation's first record.
             // No file lock survives snapshot(), including while all slots/site
             // leases are occupied or while Chrome is absent.
             op.client = await marked((options.connect ?? HotelConnectorClient.connect)({enabled: true, root: op.current.connectionRoot, hello: op.hello, admissionMs, signal: op.signal}), {at: 'connect'});
@@ -119,6 +122,13 @@ export class LocalHotelOperation {
     get purpose(): LocalOperationOptions['purpose'] { return this.options.purpose; }
     /** The attempt ID this operation reserved before its one credential dispatch. */
     get reservedAttempt(): string | undefined { return this.reserved; }
+    /** A conservative local count of the connector command records (`bounds.handlesPerOperation`)
+     * this operation may have used: `operation.open`, then one before submitting each ordinary
+     * call, human wait and resume, whether it succeeds or fails, and one for the reserved-lane
+     * credential submission. `operation.state/cancel/close` and resume take no record and
+     * a resume is counted anyway. Scheduling information only: no wire field, never reset,
+     * and it neither bypasses nor replaces the connector's own record, memory or deadline checks. */
+    get commands(): number { return this.issued; }
     remaining(): number { this.check(); return Math.min(this.deadline, this.referenceValue?.deadline ?? Infinity) - Date.now(); }
     check(): void {
         if (this.stoppedBy) throw new ConnectorError(this.stoppedBy);
@@ -179,6 +189,7 @@ export class LocalHotelOperation {
         if (method === 'human.wait') throw new ConnectorError('unauthorized-action'); // fixed window below
         if (method.startsWith('operation.') && method !== 'operation.state') throw new ConnectorError('unauthorized-action');
         if (method === 'tab.create' && this.retainedUnresolved) throw new ConnectorError('retained-resource-unresolved');
+        this.issued++;
         return this.remote(method, () => this.client.call(this.referenceValue, method, params, options));
     }
     async waitForHuman(tab: Params<'human.wait'>['tab']): Promise<void> {
@@ -187,6 +198,7 @@ export class LocalHotelOperation {
         this.humanEnd ??= Math.min(this.deadline, Date.now() + bounds.humanWaitMs);
         const end = this.humanEnd;
         if (end <= Date.now()) throw new ConnectorError('timeout');
+        this.issued++;
         const result = await this.remote('human.wait', () => this.client.call(this.referenceValue, 'human.wait', {tab, purpose: 'sign-in', durationMs: end - Date.now()}, {timeoutMs: end - Date.now()}), end);
         if (result.ended !== 'completed') throw new ConnectorError('cancelled');
     }
@@ -221,6 +233,7 @@ export class LocalHotelOperation {
             await this.revalidateNow();
             this.current = await this.options.state.reserve(this.current, ticket.ticket.id);
             this.reserved = ticket.ticket.id;
+            this.issued++; // the one `credentials.submit` the reserved lane sends for this ticket
             this.check();
         });
     }
@@ -230,6 +243,7 @@ export class LocalHotelOperation {
         await this.revalidate();
         await this.client.close();
         this.client = await (this.options.connect ?? HotelConnectorClient.connect)({enabled: true, root: this.current.connectionRoot, hello: this.hello, admissionMs: Math.min(bounds.admissionDefaultMs, this.remaining()), signal: this.signal});
+        this.issued++;
         const state = await this.outsideLocks(() => this.client.resume(this.referenceValue));
         if (state.deadline !== this.remoteDeadline || state.state !== 'active') throw new ConnectorError('effect-unknown');
     }

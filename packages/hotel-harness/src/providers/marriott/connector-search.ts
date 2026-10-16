@@ -7,9 +7,9 @@ import {HotelRecoveryPolicy, type CredentialRecovery} from '../../connector/reco
 import {HotelError} from '../../errors.js';
 import {defaultMarriottMaxDistanceKm, marriottMaxDistanceKm, validateCriteria} from '../../request.js';
 import type {HotelPriceEvidence, HotelQuery, HotelResult, SearchCriteria} from '../../types.js';
-import {actionId, MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
+import {actionId, MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 import {MarriottAccountDriver} from './connector-account.js';
-import {readMarriottResults, requestedStay} from './connector-results.js';
+import {readMarriottResults, requestedStay, resultsRead, settledRequestedStay} from './connector-results.js';
 import {marriottRateLanding, marriottRoomPoints} from './connector-rooms.js';
 import {attestHotelResult} from './evidence.js';
 import {assertMarriottPublicQuery, normalizeMarriottPublicPrices} from './normalize.js';
@@ -35,10 +35,9 @@ class MarriottSearchRun {
     private stage: Stage = 'initialize';
     constructor(private readonly b: MarriottBrowser, private readonly request: MarriottPublicPriceRequest) {}
     private get q(): MarriottPublicQuery { return this.request.query; }
-    private async open(route: 'marriott.search' | 'marriott.home', href: string, until: number) {
-        const opened = await this.b.open(route, href, until);
-        this.tabs.add(opened.tab);
-        return opened;
+    /** The home form is acted on (complete); a results document is only read. */
+    private open(route: 'marriott.search' | 'marriott.home', href: string, until: number) {
+        return this.b.open(route, href, until, route === 'marriott.search' ? resultsRead : 'complete', tab => this.tabs.add(tab));
     }
     private async close(tab: TabHandle): Promise<void> {
         this.tabs.delete(tab);
@@ -47,7 +46,7 @@ class MarriottSearchRun {
     private diagnostic(): MarriottPublicPriceDiagnostic { return {stage: this.stage, directSettling: this.stage === 'direct-settle' ? {lastState: null} : null, priceRead: null, selection: null}; }
     async run(): Promise<Attempt> {
         const started = Date.now(), t = this.b.timing, deadline = started + t.cashBudgetMs;
-        let result = emptyMarriottPublicPrices(this.request, 'site-changed'), staticShell = false;
+        let result = emptyMarriottPublicPrices(this.request, 'site-changed'), staticShell = false, budget: MarriottBudgetStop | undefined;
         try {
             if (this.request.action === 'search-public-prices-direct-v1') {
                 this.stage = 'direct-navigation';
@@ -72,7 +71,7 @@ class MarriottSearchRun {
                     if (find.length !== 1) throw new Failure('site-changed');
                     await this.b.call('public.click', {document: home.document, node: find[0]!.node!, authority: 'marriott.find-hotels', actionId: actionId(), guards: [{kind: 'text-equals', value: 'Find Hotels'}]});
                     this.stage = 'default-settle';
-                    let state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), home.document);
+                    let state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), home.document, resultsRead);
                     if (state.route !== 'marriott.search') throw new Failure('site-changed');
                     if (!await this.requested(state.document!, selected.label)) {
                         this.stage = 'requested-navigation';
@@ -80,8 +79,9 @@ class MarriottSearchRun {
                         const transformed = await this.b.call('url.transform', {document: state.document!, url: observed.url, recipe: 'marriott.requested-stay', input: {destination: selected.label, checkIn: this.q.checkIn, checkOut: this.q.checkOut, adults: this.q.adults}});
                         await this.b.call('url.navigate', {document: state.document!, url: transformed.url, tab: home.tab, recipe: 'marriott.requested-results', actionId: actionId()});
                         this.stage = 'requested-settle';
-                        state = await this.b.ready(home.tab, Math.min(deadline, Date.now() + t.navigationMs), state.document);
-                        if (state.route !== 'marriott.search' || !await this.requested(state.document!, selected.label)) throw new Failure('site-changed');
+                        const until = Math.min(deadline, Date.now() + t.navigationMs);
+                        state = await this.b.ready(home.tab, until, state.document, resultsRead);
+                        if (state.route !== 'marriott.search' || !await settledRequestedStay(this.b, state.document!, this.q, selected.label, until)) throw new Failure('site-changed');
                     }
                     this.stage = 'price-read';
                     const read = await readMarriottResults(this.b, home.tab, state.document!, this.q, {label: selected.label, maxDistanceKm: this.request.maxDistanceKm, name: this.request.name, brand: this.request.brand, short: false}, deadline);
@@ -95,6 +95,8 @@ class MarriottSearchRun {
                 result = {...emptyMarriottPublicPrices(this.request, 'site-changed'), diagnostic: this.diagnostic()};
             }
         } catch (error) {
+            // A budget stop reaching here came before verified cash: no result, after cleanup.
+            if (error instanceof MarriottBudgetStop) budget = error;
             result = {...emptyMarriottPublicPrices(this.request, Date.now() >= deadline ? 'timeout' : statusOf(error)), diagnostic: this.diagnostic()};
             staticShell = false;
         }
@@ -102,6 +104,8 @@ class MarriottSearchRun {
         // A cancelled or expired operation cannot issue cleanup itself; the
         // operation's own cancellation settles its tabs.
         const clean = await this.cleanup();
+        // An unconfirmed cleanup outranks the stop: it is reported as cleanup-failed below.
+        if (budget && clean) throw budget;
         return clean || ['cancelled', 'timeout'].includes(result.status) ? {result, staticShell} : {result: {...emptyMarriottPublicPrices(this.request, 'cleanup-failed'), diagnostic: this.diagnostic()}, staticShell: false};
     }
     private async cleanup(): Promise<boolean> {
@@ -112,8 +116,8 @@ class MarriottSearchRun {
         const href = buildMarriottDirectResultsUrl(this.q);
         if (!href) throw new Failure('site-changed');
         this.stage = 'direct-settle';
-        const opened = await this.open('marriott.search', href, Math.min(deadline, Date.now() + this.b.timing.navigationMs));
-        if (opened.state.route !== 'marriott.search' || !await this.requested(opened.document, this.q.destination)) throw new Failure('site-changed');
+        const until = Math.min(deadline, Date.now() + this.b.timing.navigationMs), opened = await this.open('marriott.search', href, until);
+        if (opened.state.route !== 'marriott.search' || !await settledRequestedStay(this.b, opened.document, this.q, this.q.destination, until)) throw new Failure('site-changed');
         return opened;
     }
     private requested(document: DocumentHandle, label: string): Promise<boolean> { return requestedStay(this.b, document, this.q, label); }
@@ -165,14 +169,16 @@ class MarriottSearchRun {
                 continue;
             }
             if (bytes() > 104 * 1024) { result.attempts.stopReason = 'result-budget'; break; }
-            const href = buildMarriottDirectResultsUrl(this.q)!, opened = await this.open('marriott.search', href, Math.min(ratesDeadline, Date.now() + t.navigationMs));
+            const href = buildMarriottDirectResultsUrl(this.q)!;
+            let tab: TabHandle | undefined, counted = false, stopped = false;
             try {
+                const opened = await this.b.open('marriott.search', href, Math.min(ratesDeadline, Date.now() + t.navigationMs), resultsRead, created => { tab = created; this.tabs.add(created); });
                 const read = await readMarriottResults(this.b, opened.tab, opened.document, this.q, {label: this.q.destination, maxDistanceKm: request.maxDistanceKm, name: request.name, brand: request.brand, short: false, stopAtPage: property.sourcePage}, ratesDeadline);
                 const observed = read.page.properties.find(candidate => candidate.propertyCode === property.propertyCode);
                 if (!observed || observed.sourcePage !== property.sourcePage || observed.name !== property.name || observed.amount !== property.amount) throw new Failure('site-changed');
                 const before = {...detail}, reached: Parameters<typeof marriottRateLanding>[7] = {landing: null};
                 detail.rates = await marriottRateLanding(this.b, opened.tab, read.document, property.name, property.amount, this.q, ratesDeadline, reached);
-                result.attempts.attempted++; result.attempts.noVerifiedPrice++;
+                result.attempts.attempted++; result.attempts.noVerifiedPrice++; counted = true;
                 if (request.roomPoints) {
                     const rates = detail.rates, cashRoom = rates.room;
                     detail.roomPoints = reached.landing && marriottRoomPageReasons.includes(rates.reason as never) ? await marriottRoomPoints(this.b, reached.landing, this.q, property.name, {name: cashRoom?.name ?? null, rows: cashRoom ? [...cashRoom.rows] : null}, pointsDeadline) : unverifiedMarriottRoomPoints('rates-not-reached');
@@ -183,11 +189,22 @@ class MarriottSearchRun {
                     result.attempts.stopReason = result.attempts.attempted < selected ? 'result-budget' : 'completed';
                     break;
                 }
+            } catch (error) {
+                if (!(error instanceof MarriottBudgetStop)) throw error;
+                // The collection ceiling was reached inside this property: it is unfinished (its
+                // rates, else its points, say result-budget) and no later property is attempted.
+                if (counted) { if (request.roomPoints) detail.roomPoints = unverifiedMarriottRoomPoints('result-budget'); }
+                else {
+                    Object.assign(detail, {rates: unverifiedMarriottRates('result-budget'), ...(request.roomPoints ? {roomPoints: unverifiedMarriottRoomPoints('result-budget')} : {})});
+                    result.attempts.attempted++; result.attempts.failed++;
+                }
+                result.attempts.stopReason = result.attempts.attempted < selected ? 'result-budget' : 'completed';
+                stopped = true;
             } finally {
                 // A fresh navigation per property keeps its own evidence; never hold two.
-                await this.close(opened.tab);
+                if (tab) await this.close(tab);
             }
-            if (this.leaked) break;
+            if (stopped || this.leaked) break;
         }
         if (result.attempts.attempted < selected && result.attempts.stopReason !== 'result-budget') result.attempts.stopReason = 'time-budget';
         else if (result.attempts.attempted === selected) result.attempts.stopReason = 'completed';
@@ -206,7 +223,8 @@ export async function readMarriottConnectorPrices(op: LocalHotelOperation, query
     assertMarriottPublicQuery(query);
     validateCriteria(criteria);
     if ((criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm) > marriottMaxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
-    const b = new MarriottBrowser(op, options.timing ?? marriottTiming);
+    // Collection stops before the completion reserve; the account driver's proofs use their own browser.
+    const b = new MarriottBrowser(op, options.timing ?? marriottTiming, undefined, marriottCommandBudget.ceiling);
     let request = priceRequest(query, criteria, 'search-public-prices-direct-v1'), attempt = await new MarriottSearchRun(b, request).run();
     let directRetry: string | undefined, directShell: Attempt | undefined;
     if (attempt.result.status !== 'ready' && attempt.staticShell) {
