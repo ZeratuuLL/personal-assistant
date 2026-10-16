@@ -32,22 +32,25 @@ const sameAttempt = (a: AuthAttempt | undefined, b: AuthAttempt | undefined) => 
 export function automaticAttemptOpen(attempt: AuthAttempt | undefined, now: number): boolean {
     return !attempt || now >= attempt.attemptedAt + automaticAttemptIntervalMs;
 }
-// Legacy suppression markers that may carry attempt history. Exact key sets
-// identify their known formats; any other safely readable content is treated
-// conservatively as an attempt at migration time.
-const marriottAccountKeys = ['version', 'source', 'profile', 'transport', 'bindingFingerprint', 'reason', 'createdAt'];
-const legacyMarkers: Record<AuthAttemptSource, { file: string[]; formats: string[][] }[]> = {
+// Legacy suppression markers that may carry attempt history. A known format is
+// an exact (version, key set, reason) combination; any other safely readable
+// content, including an unknown version, counts as an attempt at migration time.
+type LegacyFormat = { version: number; keys: string[] };
+const hiltonV1Keys = ['version', 'source', 'profile', 'extensionId', 'bindingFingerprint', 'reason', 'createdAt'];
+const legacyMarkers: Record<AuthAttemptSource, { file: string[]; formats: LegacyFormat[] }[]> = {
     hilton: [{ file: ['.hotel-browser-bridge', 'recovery-suppression.json'], formats: [
-        ['version', 'source', 'profile', 'extensionId', 'bindingFingerprint', 'reason', 'createdAt'],
-        ['version', 'source', 'profile', 'extensionId', 'bindingFingerprint', 'reason', 'createdAt', 'attemptId'],
+        { version: 1, keys: hiltonV1Keys },
+        { version: 2, keys: [...hiltonV1Keys, 'attemptId'] },
     ] }],
     ihg: [{ file: ['.ihg-recovery-suppression.json'], formats: [
-        ['version', 'source', 'profile', 'connectionDigest', 'installationId', 'bindingFingerprint', 'reason', 'createdAt'],
+        { version: 1, keys: ['version', 'source', 'profile', 'connectionDigest', 'installationId', 'bindingFingerprint', 'reason', 'createdAt'] },
     ] }],
     marriott: [
-        { file: ['.marriott-recovery-suppression.json'], formats: [marriottAccountKeys] },
+        { file: ['.marriott-recovery-suppression.json'], formats: [
+            { version: 1, keys: ['version', 'source', 'profile', 'transport', 'bindingFingerprint', 'reason', 'createdAt'] },
+        ] },
         { file: ['.marriott-bootstrap-suppression.json'], formats: [
-            ['version', 'source', 'profile', 'transport', 'extensionId', 'salt', 'stateFingerprint', 'reason', 'createdAt'],
+            { version: 1, keys: ['version', 'source', 'profile', 'transport', 'extensionId', 'salt', 'stateFingerprint', 'reason', 'createdAt'] },
         ] },
     ],
 };
@@ -125,7 +128,7 @@ export function createAuthAttemptState(error: StateErrorFactory = stateError) {
                 value = undefined;
             }
             const record = value as Record<string, unknown> | undefined;
-            const known = marker.formats.some(keys => exactKeys(value, keys)) && record!.source === source && record!.profile === profile && timestamp(record!.createdAt);
+            const known = marker.formats.some(format => exactKeys(value, format.keys) && record!.version === format.version) && record!.reason === 'password-effect-unknown' && record!.source === source && record!.profile === profile && timestamp(record!.createdAt);
             const time = known ? Number(record!.createdAt) : now;
             latest = latest === undefined ? time : Math.max(latest, time);
         }

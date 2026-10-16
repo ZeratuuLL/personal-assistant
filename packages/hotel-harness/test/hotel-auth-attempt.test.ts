@@ -117,13 +117,34 @@ test('unusable legacy contents start the interval at migration time; unsafe file
     const f = fixture();
     t.after(f.close);
     const marker = path.join(f.ihg, '.ihg-recovery-suppression.json');
-    for (const contents of ['not json', '{}', JSON.stringify({ ...ihgV1(5), createdAt: 'yesterday' }), JSON.stringify({ ...ihgV1(5), profile: 'other' }), JSON.stringify({ ...ihgV1(5), unknown: 1 }), JSON.stringify(hiltonV1(5))]) {
+    for (const contents of ['not json', '{}', JSON.stringify({ ...ihgV1(5), createdAt: 'yesterday' }), JSON.stringify({ ...ihgV1(5), profile: 'other' }), JSON.stringify({ ...ihgV1(5), unknown: 1 }), JSON.stringify(hiltonV1(5)),
+        JSON.stringify({ ...ihgV1(5), version: 99 }), JSON.stringify({ ...ihgV1(5), version: null }), JSON.stringify({ ...ihgV1(5), version: '1' }), JSON.stringify({ ...ihgV1(5), version: 2 }),
+        JSON.stringify({ ...ihgV1(5), reason: 'other' })]) {
         fs.rmSync(path.join(f.ihg, authAttemptName), { force: true });
         fs.rmSync(marker, { force: true });
         f.write(marker, contents);
         assert.equal(state.loadAuthAttempt(f.ihg, 'ihg', 'personal', 42_000)!.attemptedAt, 42_000, contents);
         assert.equal(fs.readFileSync(marker, 'utf8'), contents);
     }
+    // Mismatched version/key-set combinations in the other formats are unknown too.
+    const hiltonMarker = path.join(f.bridge, 'recovery-suppression.json');
+    for (const contents of [{ ...hiltonV1(5), version: 2 }, { ...hiltonV2(5), version: 1 }, { ...hiltonV1(5), version: 3 }, { ...hiltonV1(5), version: true }]) {
+        fs.rmSync(path.join(f.hilton, authAttemptName), { force: true });
+        fs.rmSync(hiltonMarker, { force: true });
+        f.write(hiltonMarker, contents);
+        const attempt = state.loadAuthAttempt(f.hilton, 'hilton', 'transport', 1_700_000_000_000)!;
+        assert.equal(attempt.attemptedAt, 1_700_000_000_000, JSON.stringify(contents));
+        assert.equal(automaticAttemptOpen(attempt, 1_700_000_000_000), false);
+    }
+    fs.rmSync(hiltonMarker);
+    for (const [file, contents] of [['.marriott-recovery-suppression.json', { ...marriottAccount(5), version: 2 }], ['.marriott-bootstrap-suppression.json', { ...marriottBootstrap(5), version: 0 }]] as const) {
+        fs.rmSync(path.join(f.marriott, authAttemptName), { force: true });
+        for (const name of ['.marriott-recovery-suppression.json', '.marriott-bootstrap-suppression.json']) fs.rmSync(path.join(f.marriott, name), { force: true });
+        f.write(path.join(f.marriott, file), contents);
+        assert.equal(state.loadAuthAttempt(f.marriott, 'marriott', 'personal', 42_000)!.attemptedAt, 42_000, file);
+    }
+    fs.rmSync(path.join(f.marriott, authAttemptName), { force: true });
+    for (const name of ['.marriott-recovery-suppression.json', '.marriott-bootstrap-suppression.json']) fs.rmSync(path.join(f.marriott, name), { force: true });
     // A malformed marker never lowers a valid one's later timestamp, and vice versa.
     fs.rmSync(path.join(f.marriott, authAttemptName), { force: true });
     f.write(path.join(f.marriott, '.marriott-recovery-suppression.json'), 'garbage');
