@@ -1,4 +1,4 @@
-import type {Params} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRatesPart, type MarriottRoomEvidence, type MarriottRoomPointsPart, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
@@ -17,6 +17,9 @@ const rateButton = 'button[data-testid="rate-button"]';
 type Landing = {tab: TabHandle; document: DocumentHandle};
 const quiet = (error: unknown) => { if (error instanceof ConnectorError && ['cancelled'].includes(error.code)) throw error; };
 
+/** A landing is only read: interactive suffices on the room page; a complete document
+ * elsewhere (calendar, sign-in, search, foreign) is still returned to be classified. */
+const roomsRead = {read: 'marriott.rooms', other: 'complete'} as const;
 const pathClass = (route: string | null): typeof marriottRateLandingPaths[number] => route === 'marriott.rooms' ? 'reservation' : route === 'marriott.availability-calendar' ? 'availability-calendar' : route === 'marriott.search' ? 'search-results' : route === 'marriott.login' ? 'sign-in' : 'other';
 
 /** The verified hotel's own rate link on the cash results document, one
@@ -25,15 +28,15 @@ export async function marriottRateLanding(b: MarriottBrowser, tab: TabHandle, ca
     try {
         const links = await b.rows({document: cash, authority: 'marriott.rate-link', selectors: ['a'], fields: ['text', 'node'], context: {kind: 'marriott-rate', hotel: name, amount}});
         if (!links.length) return unverifiedMarriottRates('link-not-found');
-        const url = await b.call('url.observe', {document: cash, source: 'marriott.rate-link', node: links[0]!.node!});
+        const url = await rateLink(b, cash, links[0]!.node!, Math.min(end, Date.now() + b.timing.navigationMs));
         try { await b.call('url.navigate', {document: cash, url: url.url, tab, recipe: 'marriott.selected-rate', actionId: actionId()}); }
         catch (error) { quiet(error); if (!(error instanceof ConnectorError) || error.code !== 'effect-unknown') return unverifiedMarriottRates('navigation-unverified'); }
         let state;
-        try { state = await b.ready(tab, Math.min(end, Date.now() + b.timing.settleMs), cash); }
+        try { state = await b.ready(tab, Math.min(end, Date.now() + b.timing.settleMs), cash, roomsRead); }
         catch (error) { quiet(error); return unverifiedMarriottRates('landing-unverified'); }
         // The calendar link redirects to the room page; settle on that document.
         if (state.route === 'marriott.availability-calendar') {
-            try { state = await b.ready(tab, Math.min(end, Date.now() + b.timing.settleMs), state.document); } catch (error) { quiet(error); }
+            try { state = await b.ready(tab, Math.min(end, Date.now() + b.timing.settleMs), state.document, roomsRead); } catch (error) { quiet(error); }
         }
         if (state.route === null) return unverifiedMarriottRates('landing-unverified');
         const landing = {pathClass: pathClass(state.route)};
@@ -46,6 +49,17 @@ export async function marriottRateLanding(b: MarriottBrowser, tab: TabHandle, ca
     } catch (error) {
         quiet(error);
         return unverifiedMarriottRates('context-changed');
+    }
+}
+/** The rate link's URL: bounded read settling when the page's URL lags the confirmed document;
+ * the observation repeats within `until`, the navigation is still issued once. */
+async function rateLink(b: MarriottBrowser, document: DocumentHandle, node: NodeHandle, until: number): Promise<Results<'url.observe'>> {
+    for (;;) {
+        try { return await b.call('url.observe', {document, source: 'marriott.rate-link', node}); }
+        catch (error) {
+            if (!(error instanceof ConnectorError) || !['document-changed', 'unauthorized-origin'].includes(error.code) || Date.now() + b.timing.pollMs >= until) throw error;
+        }
+        await b.pause(b.timing.pollMs);
     }
 }
 async function checked(b: MarriottBrowser, document: DocumentHandle, authority: 'marriott.taxes' | 'marriott.points-toggle', context: Context): Promise<{node: NodeHandle; checked: boolean} | null> {
@@ -185,7 +199,7 @@ export async function marriottRoomPoints(b: MarriottBrowser, landing: Landing, q
         try { await b.call('public.click', {document, node: submit, authority: 'marriott.update-search', context, actionId: actionId(), guards: []}); } catch (error) { quiet(error); }
         stage = 'mode';
         let state;
-        try { state = await b.ready(landing.tab, Math.min(end, Date.now() + 12000), landing.document); }
+        try { state = await b.ready(landing.tab, Math.min(end, Date.now() + 12000), landing.document, roomsRead); }
         catch (error) { quiet(error); return stop('landing-unverified'); }
         if (state.route === null) return stop('foreign-landing');
         if (state.route !== 'marriott.rooms') return stop('landing-unverified');

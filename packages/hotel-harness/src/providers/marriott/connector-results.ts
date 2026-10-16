@@ -168,10 +168,24 @@ export async function readMarriottResults(b: MarriottBrowser, tab: TabHandle, do
  * identically twice. Its catalog echoes are then checked against that URL. */
 async function adoptReplacement(b: MarriottBrowser, tab: TabHandle, old: DocumentHandle, q: MarriottPublicQuery, label: string, until: number): Promise<DocumentHandle | null> {
     try {
-        const state = await b.ready(tab, until, old);
+        const state = await b.ready(tab, until, old, resultsRead);
         if (state.route !== 'marriott.search' || !state.document) return null;
         return await requestedStay(b, state.document, q, label) ? state.document : null;
     } catch (error) { if (error instanceof ConnectorError && ['timeout', 'document-changed', 'stale-handle'].includes(error.code)) return null; throw error; }
+}
+/** Read readiness for a results document: interactive suffices on the search route; a
+ * complete document elsewhere is still returned for the caller's route check. */
+export const resultsRead = {read: 'marriott.search', other: 'complete'} as const;
+/** Bounded read settling for the requested-stay check of an already requested navigation: the
+ * page's URL may lag the document the connector confirmed. Only observations repeat, within
+ * `until` (the caller's existing window); nothing navigates or clicks again. */
+export async function settledRequestedStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, label: string, until: number): Promise<boolean> {
+    for (;;) {
+        try { if (await requestedStay(b, document, q, label)) return true; }
+        catch (error) { if (!(error instanceof ConnectorError) || !['document-changed', 'unauthorized-origin'].includes(error.code)) throw error; }
+        if (Date.now() + b.timing.pollMs >= until) return false;
+        await b.pause(b.timing.pollMs);
+    }
 }
 /** matchesMarriottRequestedUrl over the browser-observed public URL projection. */
 export async function requestedStay(b: MarriottBrowser, document: DocumentHandle, q: MarriottPublicQuery, label: string): Promise<boolean> {
@@ -200,7 +214,8 @@ async function paginate(b: MarriottBrowser, tab: TabHandle, document: DocumentHa
         while (Date.now() < until) {
             await b.pause(b.timing.pollMs);
             const state = await b.call('tab.state', {tab});
-            if (!state.document || state.ready !== 'complete' || state.route !== 'marriott.search') continue;
+            // A read: the connector-proven interactive document suffices; range progression decides.
+            if (!state.document || (state.ready !== 'complete' && state.ready !== 'interactive') || state.route !== 'marriott.search') continue;
             current = state.document;
             try {
                 await prepare(b, current, Math.min(until, Date.now() + b.timing.prepareMs));

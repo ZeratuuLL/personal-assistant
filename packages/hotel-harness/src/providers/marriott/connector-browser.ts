@@ -30,8 +30,10 @@ export const marriottSearchMethods = ['tab.create', 'tab.state', 'tab.wait', 'ta
     'public.click', 'public.fill', 'destination.observe', 'url.observe', 'url.transform', 'url.compare', 'url.navigate', 'fetch.read', 'private.release'] as const satisfies readonly Method[];
 export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 'tab.close', 'fetch.read', 'document.probe', 'network.observe', 'network.read', 'network.stop', 'human.wait', 'private.release'] as const satisfies readonly Method[];
 
-/** `complete` (Chrome's tab complete), or a read-only wait on the expected route. */
-export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']>; verified?: DocumentHandle};
+/** `complete` (Chrome's tab complete), or a read-only wait on the expected route. With
+ * `other: 'complete'` a Chrome-complete document on any other route is also returned, as the
+ * default returns it, so a caller that classifies where a navigation landed still can. */
+export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']>; verified?: DocumentHandle; other?: 'complete'};
 
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
 type Operation = Pick<LocalHotelOperation, 'call' | 'check'>;
@@ -53,10 +55,14 @@ export class MarriottBrowser {
         await new Promise(resolve => setTimeout(resolve, Math.max(0, ms)));
         this.op.check();
     }
-    async open(route: Params<'tab.create'>['route'], href: string, until: number): Promise<{tab: TabHandle; document: DocumentHandle; state: TabState}> {
-        const created = await this.call('tab.create', {route, href, intentId: randomHex()});
-        const state = await this.ready(created.tab, until);
-        return {tab: created.tab, document: state.document!, state};
+    /** `owned` learns the new tab before any wait, so a failed wait still leaves it to cleanup. A
+     * read requirement on the created route may continue the document the creation confirmed. */
+    async open(route: Params<'tab.create'>['route'], href: string, until: number, requirement: ReadyRequirement = 'complete', owned?: (tab: TabHandle) => void): Promise<{tab: TabHandle; document: DocumentHandle; state: TabState}> {
+        const created = await this.call('tab.create', {route, href, intentId: randomHex()}), tab = created.tab as TabHandle;
+        owned?.(tab);
+        const confirmed = requirement !== 'complete' && created.document && created.route === requirement.read && (created.ready === 'interactive' || created.ready === 'complete') ? created.document as DocumentHandle : undefined;
+        const state = await this.ready(tab, until, undefined, confirmed && requirement !== 'complete' ? {...requirement, verified: confirmed} : requirement);
+        return {tab, document: state.document!, state};
     }
     /** A document on the tab, read twice identically (same document id and route), never
      * `previous`. The default `complete` requirement needs Chrome's tab complete: credentials,
@@ -80,7 +86,7 @@ export class MarriottBrowser {
                     const prior = latest ?? requirement.verified, ready = prior && prior.id !== previous?.id ? await this.readable(prior) : null;
                     sample = ready ? {...state, document: prior!, ready} : null;
                 }
-            }
+            } else if (requirement.other === 'complete' && state.document && state.ready === 'complete') sample = state;
             const document = sample?.document as DocumentHandle | null | undefined;
             const key = document && document.id !== previous?.id ? JSON.stringify([document.id, sample!.route]) : null;
             if (key !== null && key === candidate) return sample!;

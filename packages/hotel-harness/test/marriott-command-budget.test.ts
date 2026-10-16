@@ -40,23 +40,40 @@ export function catalog(): {pages: Hotel[][]; matching: Hotel[]} {
     return {pages, matching};
 }
 const roomsHref = (code: string) => `https://www.marriott.com/reservation/rateListMenu.mi?propertyCode=${code}`;
-export function budgetSite(hotels = catalog()): Router {
+export function budgetSite(hotels = catalog(), o: {perPage?: number; total?: number; rooms?: RoomCard[]} = {}): Router {
     const byCode = new Map(hotels.pages.flat().map(hotel => [hotel.code, hotel]));
     return (href) => {
         const url = new URL(href);
         if (href.startsWith(directHref)) {
             const page = url.searchParams.get('page') === '2' ? 2 : 1;
-            return {html: resultsPage(hotels.pages[page - 1]!, {page, perPage: 40, total: 120}), setup: paginate};
+            return {html: resultsPage(hotels.pages[page - 1]!, {page, perPage: o.perPage ?? 40, total: o.total ?? 120}), setup: paginate};
         }
         const code = url.searchParams.get('propertyCode') ?? '', hotel = byCode.get(code);
         if (url.pathname === '/search/availabilityCalendar.mi' && hotel) return {redirect: roomsHref(code)};
         if (url.pathname === '/reservation/rateListMenu.mi' && hotel) {
-            const cash = [cashRoom, ...others], reward = [rewardRoom, ...others];
+            const cash = [cashRoom, ...o.rooms ?? others], reward = [rewardRoom, ...o.rooms ?? others];
             if (url.searchParams.get('useRewardsPoints') === 'true')
                 return {html: nestedPage(hotel.name, reward, {form: true, points: true, taxes: true}), setup: (page: Page) => expandable(page, reward)};
             return {html: nestedPage(hotel.name, cash), setup: (page: Page, site) => { expandable(page, cash); pointsForm(page, site, roomsHref(code) + '&useRewardsPoints=true'); }};
         }
         return {html: '<main></main>'};
+    };
+}
+/** These pages carry no stylesheet, and the primitives read only `display` and `visibility`
+ * from computed style: answer those as the user-agent sheet would, without JSDOM's full
+ * cascade (which dominates a 40-card page's per-read cost). A composed run outlasts the
+ * fixture's one-minute primitive context, so each page's context lives as long as the run's
+ * operation. Everything else is unchanged. */
+const unstyled = /^(?:SCRIPT|STYLE|TEMPLATE|HEAD|META|LINK|TITLE|NOSCRIPT)$/;
+export function testPages(router: Router): Router {
+    return (href, site) => {
+        const target = router(href, site);
+        if ('redirect' in target) return target;
+        return {html: target.html, setup: (page, s) => {
+            page.fixture.context.deadline = Date.now() + 1800000;
+            Object.defineProperty(page.win, 'getComputedStyle', {configurable: true, value: (el: HTMLElement) => ({display: el.hasAttribute('hidden') || unstyled.test(el.tagName) ? 'none' : el.style?.display || 'block', visibility: el.style?.visibility || 'visible'})});
+            target.setup?.(page, s);
+        }};
     };
 }
 /** Delayed readiness: each new document is first reported loading without a document, then
@@ -82,12 +99,16 @@ export function meter(site: FakeMarriottSite) {
     };
     return m;
 }
-async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1]) {
-    const f = await marriottEngineFixture(t, router), m = meter(f.site);
+/** Fast polls, with windows and budgets wide enough for slow JSDOM reads of 40-card pages
+ * under a loaded root gate: waits end on their conditions, not on these bounds. */
+export const roomyTiming = {...fastTiming, settleMs: 15000, navigationMs: 15000, expandMs: 15000, prepareMs: 3000, cashBudgetMs: 1200000, ratesBudgetMs: 1500000, rewardBudgetMs: 1700000};
+async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; site?: (site: FakeMarriottSite) => void} = {}) {
+    const f = await marriottEngineFixture(t, testPages(router)), m = meter(f.site);
     delayedReadiness(f.site, ready);
+    o.site?.(f.site);
     const op = await f.open();
     let result: HotelResult;
-    try { result = await searchMarriottThroughConnector(op, q, {brand: 'Courtyard'}, {timing: fastTiming}); }
+    try { result = await searchMarriottThroughConnector(op, q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming}); }
     finally { await op.close(); }
     return {f, m, op, result};
 }
@@ -96,10 +117,10 @@ async function composed(t: TestContext, router: Router, ready?: Parameters<typeo
 // Room candidates: the lazy traversal chooses exactly the card the full one chose.
 const context = {kind: 'marriott-stay' as const, hotel: 'Courtyard Miami 1', checkIn: stay.checkIn, checkOut: stay.checkOut, adults: stay.adults};
 async function roomPage(t: TestContext, html: string, setup?: (page: Page, site: FakeMarriottSite) => void, other: Router = () => ({html: '<main></main>'})) {
-    const href = roomsHref('MIA001'), f = await marriottEngineFixture(t, (h, site) => h === href ? {html, ...(setup ? {setup} : {})} : other(h, site)), op = await f.open();
+    const href = roomsHref('MIA001'), f = await marriottEngineFixture(t, testPages((h, site) => h === href ? {html, ...(setup ? {setup} : {})} : other(h, site))), op = await f.open();
     t.after(() => op.close(true));
     const created = await op.call('tab.create', {route: 'marriott.rooms', href, intentId: 'a'.repeat(32)});
-    return {f, op, b: new MarriottBrowser(op, {...fastTiming, expandMs: 8000}), tab: created.tab as TabHandle, document: created.document as DocumentHandle, page: f.site.open().at(-1)!};
+    return {f, op, b: new MarriottBrowser(op, roomyTiming), tab: created.tab as TabHandle, document: created.document as DocumentHandle, page: f.site.open().at(-1)!};
 }
 const few = others.slice(0, 3);
 const scoped = (f: {site: FakeMarriottSite}, selector: string) => f.site.calls.filter(call => call.method === 'document.extract' && (call.params as {root?: unknown; selectors: string[]}).root && (call.params as {selectors: string[]}).selectors.includes(selector)).length;
@@ -146,4 +167,47 @@ test('points choose the cash room card wherever it is, else the first named card
         assert.equal(part.reason, 'points-unparsed', JSON.stringify(part));
         assert.equal(part.room!.name, expected); assert.equal(part.room!.match, match);
     }
+});
+
+// Read readiness and bounded settling: a small two-page catalog.
+const small = (): ReturnType<typeof catalog> => {
+    const hotel = (i: number, miles: number): Hotel => ({name: `Courtyard Miami ${i}`, code: `MIA00${i}`, amount: 150 + i, miles, brand: 'Courtyard'});
+    const pages = [[hotel(1, 0.5), hotel(2, 1)], [hotel(3, 2), hotel(4, 40)]];
+    return {pages, matching: pages.flat().slice(0, 3)};
+};
+const smallSite = (extra?: (h: string, site: FakeMarriottSite) => ReturnType<Router> | null) => { const base = budgetSite(small(), {perPage: 2, total: 6, rooms: few}); return extra ? ((h: string, site: FakeMarriottSite) => extra(h, site) ?? base(h, site)) as Router : base; };
+const evidence = (result: HotelResult) => result.hotels.map(hotel => hotel.offers.map(offer => offer.providerEvidence?.kind ?? offer.productLabel));
+test('results, pagination and landings are read while Chrome never reports complete', async t => {
+    const {f, result} = await composed(t, smallSite(), {loading: 1, interactive: Infinity});
+    assert.equal(result.scan.catalog.stopReason, 'completed'); assert.equal(result.scan.attempts.stopReason, 'completed');
+    assert.equal(result.scan.attempts.attempted, 3);
+    // Every property reached its cash room and its points room.
+    for (const offers of evidence(result)) assert.ok(offers.includes('reward-room-points') && offers.filter(kind => kind !== 'reward-room-points').length >= 2, JSON.stringify(offers));
+    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+});
+test('a lagging page URL settles by observation only; the direct navigation is not repeated', async t => {
+    let lagged = 0;
+    const router = smallSite((href, site) => {
+        if (!href.startsWith(directHref) || href.includes('page=') || lagged++) return null;
+        const page = budgetSite(small(), {perPage: 2, total: 6, rooms: few})(href, site) as {html: string; setup: (page: Page, site: FakeMarriottSite) => void};
+        return {html: page.html, setup: (value, s) => { page.setup(value, s); const real = value.win.location.href; value.win.history.replaceState(null, '', real.replace('numAdultsPerRoom=2', 'numAdultsPerRoom=1')); setTimeout(() => value.win.history.replaceState(null, '', real), 40); }};
+    });
+    const {f, result} = await composed(t, router);
+    assert.equal(result.scan.attempts.attempted, 3);
+    // One results tab for the catalog and one per property: no repeated creation or navigation.
+    assert.equal(f.site.calls.filter(call => call.method === 'tab.create' && (call.params as {route: string}).route === 'marriott.search').length, 4);
+    assert.ok(f.site.calls.filter(call => call.method === 'url.observe').length > 4);
+});
+test('a refused rate-link observation settles; the selected-rate navigation is still issued once', async t => {
+    const {f, result} = await composed(t, smallSite(), undefined, {site: site => {
+        const dispatch = site.dispatch.bind(site);
+        let refused = 0;
+        site.dispatch = async (method: Method, params: any) => {
+            if (method === 'url.observe' && params.source === 'marriott.rate-link' && refused++ < 2) { site.calls.push({method, params}); throw Object.assign(new Error('lag'), {code: 'document-changed'}); }
+            return dispatch(method, params);
+        };
+    }});
+    assert.equal(result.scan.attempts.attempted, 3);
+    assert.ok(evidence(result)[0]!.includes('reward-room-points'));
+    assert.equal(f.site.calls.filter(call => call.method === 'url.navigate' && (call.params as {recipe: string}).recipe === 'marriott.selected-rate').length, 3);
 });
