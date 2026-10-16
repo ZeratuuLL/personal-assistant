@@ -15,9 +15,20 @@ type TabState = Results<'tab.state'>;
  * and the pricing calls an earlier attempt for this hotel already spent from the 60-request cap.
  * The search engine always supplies it; without it no pre-fetch document read is made. */
 export interface HiltonPricingContext {tab: Handle & {kind: 'tab'}; pause: Pause; spent?: number}
-/** B3-H: retire one private result once its last local consumer has finished. A failure
- * propagates and stops further work. */
-export const releaseResult = async (op: HiltonOperation, result: Handle & {kind: 'private-result'}): Promise<void> => { await op.call('private.release', {result}); };
+/** B3-H: a failed release. It is terminal: it crosses the pricing result boundary unchanged, so
+ * no earlier fetch diagnostic can turn it into a retry. */
+export class HiltonReleaseFailure extends Error {
+    constructor(readonly code: string) { super('release-failed'); }
+}
+/** B3-H: retire one private result once its last local consumer has finished. A failure stops
+ * further work (a cancellation stays a cancellation). */
+export const releaseResult = async (op: HiltonOperation, result: Handle & {kind: 'private-result'}): Promise<void> => {
+    try { await op.call('private.release', {result}); }
+    catch (error) {
+        if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+        throw new HiltonReleaseFailure(error instanceof ConnectorError ? error.code : 'internal-error');
+    }
+};
 /** The outcome of reading the pinned document: `ok` only with exact-document evidence. */
 export interface PinnedDocumentCheck {ok: boolean; reason?: 'absent' | 'different'; state?: TabState}
 /** B3-H settling rule (A1): a bounded read-only ready/same probe of the exact pinned document.
@@ -621,7 +632,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         return finish(quotes.length === 0 ? (coverage.every(c => c.status === 'unavailable') ? 'unavailable' : 'partial') : coverage.every(c => c.status === 'quoted') && !input.payments.includes('cash_points') ? 'complete' : 'partial');
     }
     catch (error) {
-        if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+        if (error instanceof ConnectorError && error.code === 'cancelled' || error instanceof HiltonReleaseFailure) throw error;
         const status = obj(error)?.nativePriceFailure;
         const allowed: HiltonNativePriceStatus[] = ['config-unsupported', 'session-required', 'account-changed', 'access-denied', 'rate-limited', 'challenge', 'site-changed', 'timeout', 'network-error', 'query-unverified', 'oversized'];
         const safeStatus = allowed.includes(status) ? status as HiltonNativePriceStatus : 'site-changed';

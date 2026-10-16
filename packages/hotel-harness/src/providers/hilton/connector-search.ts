@@ -12,7 +12,7 @@ import {hiltonCacheKey, readHiltonCache, writeHiltonCache} from './connector-cac
 import {delay, tabCreate, tabReady} from './connector-account.js';
 import {parseCatalog} from './connector-catalog.js';
 import type {HiltonOperation} from './connector-observation.js';
-import {hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
+import {HiltonReleaseFailure, hiltonConnectorPrices, probePinnedDocument, releaseResult, type HiltonPricingTrace, type PinnedDocumentCheck} from './connector-pricing.js';
 import {hiltonResult, validateHiltonEvidence} from './normalize.js';
 import {assertHiltonQuerySupported, hiltonPriceFailureStep} from './search.js';
 
@@ -213,6 +213,8 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             }
         }
     } catch (error) {
+        // B3-H: a failed release ends the run; an earlier fetch or read diagnostic does not describe it.
+        if (error instanceof HiltonReleaseFailure) { delete trace.at; delete trace.code; settled = ''; }
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
         result = emptyPriceResult(req, code === 'cancelled' ? 'cancelled' : code === 'timeout' || Date.now() >= deadline ? 'timeout' : op.signal.aborted ? 'cancelled' : 'site-changed', phase);
         if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }

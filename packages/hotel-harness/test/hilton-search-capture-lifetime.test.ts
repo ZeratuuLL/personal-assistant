@@ -139,3 +139,23 @@ test('a failed release stops further work, and cleanup still runs', async () => 
         assert.equal(op.closed.length, 1, 'the search tab is closed');
     }
 });
+
+test('review P1: a failed metadata release after a continuity refusal stops the run and authorizes no retry', async () => {
+    for (const code of ['document-changed', 'unauthorized-origin'] as const) {
+        const op = new Tracked({rows: ten.slice(0, 1)});
+        let refused = false, failedAt = -1;
+        op.hook = (method, params, _options, chrome) => {
+            if (isPricing(method, params) && !refused) { refused = true; throw new ConnectorError(code); }
+            // The release that follows the refusal's metadata read fails.
+            if (method === 'private.release' && refused && failedAt < 0 && chrome.handed.at(-1)?.source === 'hilton.native-metadata') { failedAt = chrome.calls.length; throw new ConnectorError('internal-error'); }
+            if (method === 'tab.state' && refused) return {tab: params.tab, document: opaqueHandle('document'), route: 'hilton.rooms', ready: 'complete', owned: true};
+            return undefined;
+        };
+        const raw = await run(op);
+        assert.ok(failedAt >= 0, code + ': the metadata release failed');
+        assert.equal(raw.status, 'site-changed', code);
+        assert.equal(op.calls.filter(c => c.method === 'tab.navigate').length, 1, code + ': no retry navigation');
+        assert.equal(op.requests.length, 0, code + ': no pricing request');
+        assert.deepEqual(op.calls.slice(failedAt).map(c => c.method), ['tab.close'], code + ': nothing but cleanup after the failed release');
+    }
+});
