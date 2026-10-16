@@ -9,7 +9,7 @@
  * exception text: every field is re-validated against its closed set here, whatever a
  * caller passes. `visiblePending: false` records only that Chrome showed no pendingUrl,
  * not that no navigation was pending. Recorder failure never changes execution. */
-import {errorCodes, methods, type ErrorCode} from '../contract.js';
+import {errorCodes, methods, type ErrorCode, type RefusalDiagnostic} from '../contract.js';
 import {providers} from '../policy-schema.js';
 import {endpoints, sdkOperations} from '../security-registry.js';
 import {urlRefusalClasses} from '../url-policy.js';
@@ -36,9 +36,11 @@ export let refusalSink: ((record: RefusalRecord) => void) | null = record => con
 export function setRefusalSink(sink: typeof refusalSink): void { refusalSink = sink; }
 
 const details = new WeakMap<object, RefusalDetail>();
-/** A PrimitiveError carrying its refusal branch for the recorder. */
-export function refuse(code: ErrorCode, detail: RefusalDetail): PrimitiveError {
-    const error = new PrimitiveError(code); details.set(error, detail); return error;
+/** A PrimitiveError carrying its refusal branch for the recorder. `exported` (2.7.1) is the
+ * separate closed diagnostic that crosses the wire; only executor.ts `rebase()` supplies it,
+ * at its failed equivalence check. The recorder never reads it. */
+export function refuse(code: ErrorCode, detail: RefusalDetail, exported?: RefusalDiagnostic): PrimitiveError {
+    const error = new PrimitiveError(code, exported); details.set(error, detail); return error;
 }
 /** Tag an already-thrown error (a page or Chrome refusal) with its branch, once. */
 export function tagged(error: unknown, detail: RefusalDetail): unknown {
