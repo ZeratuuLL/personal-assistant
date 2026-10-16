@@ -51,7 +51,7 @@ class Tracked extends IhgFixtureOperation {
         }
         const read = method === 'sdk.read' || method === 'fetch.read';
         if (read && this.live.size >= bounds.privateResultsPerOperation) { this.exhausted++; throw new ConnectorError('buffer-exhausted'); }
-        const result: any = await super.call(method as never, params, options);
+        const result: any = await super.call(method as never, params as never, options);
         if (read) {
             this.pages.set(result.result.id, (this as any).byDocument.get(params.document.id));
             this.handed.push({id: result.result.id, source: sourceOf(params)}); this.live.add(result.result.id); this.peak = Math.max(this.peak, this.live.size);
