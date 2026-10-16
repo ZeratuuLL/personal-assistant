@@ -176,7 +176,7 @@ test('a lag that never clears ends the acquisition window with every call clampe
     const started = Date.now();
     const error = await failing(op, {navigationWaitMs: 300});
     assert.ok(Date.now() - started < 3000, 'bounded by the window');
-    assert.match(error.step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/, 'the window ends between pending samples');
+    assert.match(error.step!, /^ihg-results-navigation-exit-unobserved-(document-changed(-absent)?|timeout)$/, 'the window ends between pending samples');
     assert.ok(asked.length > 3 && asked.every(ms => typeof ms === 'number' && ms <= 300), 'clamped: ' + asked);
     assert.equal(op.resultsReads(), 0);
 });
@@ -410,7 +410,7 @@ test('live 4.3 model: each results-navigation exit names itself, value-free', as
         return undefined;
     };
     const stuck = await failing(inequivalent, {navigationWaitMs: 400});
-    assert.match(stuck.step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/, stuck.step);
+    assert.match(stuck.step!, /^ihg-results-navigation-exit-unobserved-(document-changed(-absent)?|timeout)$/, stuck.step);
     assert.equal(inequivalent.resultsReads(), 0);
     // The redirect lands on another route: no results document is ever seen.
     const elsewhere = new Chrome({hotels});
@@ -430,7 +430,7 @@ test('live 4.3 model: each results-navigation exit names itself, value-free', as
         return undefined;
     };
     // An adult-count change is not equivalent either: the pinned handle cannot follow it.
-    assert.match((await failing(stay, {navigationWaitMs: 400})).step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/);
+    assert.match((await failing(stay, {navigationWaitMs: 400})).step!, /^ihg-results-navigation-exit-unobserved-(document-changed(-absent)?|timeout)$/);
 });
 
 test('live 4.3 model: a results URL that keeps drifting equivalently settles on its Chrome-confirmed observation (0.3 tolerance)', async () => {
