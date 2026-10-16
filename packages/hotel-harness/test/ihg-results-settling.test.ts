@@ -455,3 +455,24 @@ test('live 4.3 model: a results URL that keeps drifting equivalently settles on 
     assert.equal(op.count('url.compare', op.calls.findIndex(c => c.method === 'url.navigate')) >= 1, true);
     assert.equal(op.log.catalogs.length, 1, 'one catalog request');
 });
+
+test('ihg-rewrite-1: a results read refused document-changed names its cause, value-free', async () => {
+    const atResultsConfig = (method: string, params: any, op: Chrome) => method === 'sdk.read' && params.operation === 'ihg.configuration' && op.resultsPage(params);
+    const classified = async (setup: (page: any, op: Chrome) => void) => {
+        const op = new Chrome({hotels});
+        let done = false;
+        op.hook = (method, params, _options, chrome) => { if (!done && atResultsConfig(method, params, chrome)) { done = true; setup(chrome.pageOf(params.document), chrome); } return undefined; };
+        const error = await failing(op, {configWaitMs: 300});
+        assert.equal(op.log.catalogs.length, 0);
+        assert.doesNotMatch(error.step!, /https?:|qSrt|sBR|Miami|\d{4}-/);
+        assert.deepEqual(ihgErrorDisplay(error.step), ['Stage: property-projection', 'Step: ' + error.step], error.step);
+        return error.step!;
+    };
+    const step = (cause: string) => new RegExp('^ihg-property-projection(?:-at-sdk-read)?-code-document-changed-url-' + cause + '$');
+    // The page rewrote its own URL non-equivalently (an unregistered key) and Chrome reports it.
+    assert.match(await classified((page, op) => { op.rewrite(page, unregistered); op.publish(page); }), step('different-tab-absent'));
+    // The page did not move; Chrome reports another URL (its side moved: a URL the page does not show).
+    assert.match(await classified(page => { const href = page.win.location.href; page.api.tabs.get = async () => ({id: 5, url: unregistered(href)}); }), step('equal-tab-absent'));
+    // The page drifted equivalently while Chrome reports a non-equivalent URL.
+    assert.match(await classified((page, op) => { const href = page.win.location.href; op.rewrite(page, symmetric); page.api.tabs.get = async () => ({id: 5, url: unregistered(href)}); }), step('equivalent-tab-absent'));
+});

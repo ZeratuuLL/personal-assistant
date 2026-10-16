@@ -94,7 +94,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         call: (async (method: Method, params: never, callOptions?: {timeoutMs?: number}) => { try { return await operation.call(method, params, callOptions); } catch (error) { thrown = {method, error}; throw error; } }) as IhgOperation['call'],
         remaining: () => operation.remaining(), get signal() { return operation.signal; }, get deadline() { return operation.deadline; }, reference: operation.reference,
     };
-    const readFailed = (error: unknown, at: Phase): IhgFailure => { const failure = readFailure(error, at); suffix = '-code-' + connectorCode(error); return failure; };
+    // The pinned results document and its observed URL, once acquired: a document-changed refusal
+    // of a results read is then classified (value-free) before cleanup.
+    let pinned: {document: DocumentHandle; url: UrlObservation['url']} | undefined, classify = false;
+    const readFailed = (error: unknown, at: Phase): IhgFailure => { const failure = readFailure(error, at); suffix = '-code-' + connectorCode(error); if (pinned && connectorCode(error) === 'document-changed') classify = true; return failure; };
     const failed = (status: IhgPriceResult['status'], phase: Phase) => { const result = emptyIhgPriceResult(request, status, phase); return ihgPriceResultMatchesRequest(result, request) ? result : emptyIhgPriceResult(request, 'site-changed', phase); };
     if (!validIhgPriceRequest(request)) return failed('site-changed', 'initialization');
     const deadline = Date.now() + Math.min(options.budgetMs ?? 240000, op.remaining()), within = () => deadline - Date.now();
@@ -203,6 +206,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         await release(redirect.result);
         if ('exit' in acquired) { suffix = '-exit-' + acquired.exit; return fail({status: 'site-changed', phase}), finish(); }
         const results = acquired.document, here = acquired.here;
+        pinned = {document: results, url: here.url};
         // After acquisition the pinned results document and its observed URL are the reference;
         // Chrome `complete` is not required to keep reading it. Before each next fetch an exact
         // ready/same read of that document (it passes the worker's refresh against Chrome's URL,
@@ -347,10 +351,24 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
         const escaped = thrown as {method: Method; error: unknown} | undefined;
         suffix = (escaped && escaped.error === error ? '-at-' + escaped.method.replace('.', '-') : '') + '-code-' + connectorCode(error);
+        if (pinned && connectorCode(error) === 'document-changed') classify = true;
         result = failed(op.signal.aborted || code === 'cancelled' ? 'cancelled' : Date.now() >= deadline || code === 'timeout' ? 'timeout' : code === 'network-error' ? 'network-error' : 'site-changed', phase);
     }
     return await finish();
     async function finish(): Promise<IhgPriceResult> {
+        // ihg-rewrite-1 (option C): a results read refused document-changed. Two existing,
+        // value-free reads tell its cause apart: url.compare of the page's own URL against the
+        // pinned observation (equal: the page did not rewrite, Chrome's side moved; equivalent;
+        // different: the page rewrote non-equivalently), and tab.state's document (same, absent,
+        // other). Either failing leaves the step as it was.
+        if (classify && pinned && tab && suffix.endsWith('-code-document-changed') && !op.signal.aborted) {
+            const timeoutMs = Math.max(1, Math.min(2000, op.remaining()));
+            try {
+                const {relation} = await op.call('url.compare', {document: pinned.document, url: pinned.url, recipe: 'ihg.search-presentation'}, {timeoutMs});
+                const state = await op.call('tab.state', {tab}, {timeoutMs});
+                suffix += '-url-' + relation + '-tab-' + (state.document?.id === pinned.document.id ? 'same' : state.document ? 'other' : 'absent');
+            } catch { /* unclassified */ }
+        }
         let cleanupComplete = true;
         if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, () => false);
         tab = undefined;

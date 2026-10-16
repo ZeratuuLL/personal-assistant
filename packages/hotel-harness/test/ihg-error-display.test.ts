@@ -54,3 +54,21 @@ test('IHG display names each results-navigation acquisition exit and rejects tam
   'ihg-results-navigation-exit-late-code-timeout',
  ])assert.deepEqual(ihgErrorDisplay(step),[],step);
 });
+test('IHG display names the classified document-changed refusal of a results read and rejects tampered classes',()=>{
+ for(const at of ['','-at-sdk-read','-at-fetch-read'])for(const url of ['equal','equivalent','different'])for(const tab of ['same','absent','other']){
+  const step='ihg-property-projection'+at+'-code-document-changed-url-'+url+'-tab-'+tab;
+  assert.deepEqual(ihgErrorDisplay(step),['Stage: property-projection','Step: '+step],step);
+ }
+ for(const step of [
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-different',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-different-tab-',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-added-key-tab-same',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-different-tab-same-qSrt',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-qSrt-tab-same',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-different-tab-same\nInjected: CanaryCity',
+  'ihg-property-projection-at-sdk-read-code-document-changed-url-https://example.invalid/?qSrt=sBR-tab-same',
+  'ihg-property-projection-at-sdk-read-code-timeout-url-different-tab-same',
+  'ihg-property-projection-at-sdk-read-code-document-changed-tab-same-url-different',
+ ])assert.deepEqual(ihgErrorDisplay(step),[],step);
+});

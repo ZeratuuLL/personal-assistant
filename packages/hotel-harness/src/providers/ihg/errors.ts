@@ -14,7 +14,9 @@ for(const account of [null,...hotelAccountStages])for(const reward of [null,...i
 // A search failure suffix: the connector code, after the method in flight when
 // the error escaped. Closed grammar: connector method and error-code enums only.
 const any=(values:readonly string[])=>'(?:'+values.join('|')+')';
-const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?-code-'+any(errorCodes)+'$');
+// A results read refused document-changed may carry its value-free classification
+// (ihg-rewrite-1): the url.compare relation and the tab.state document.
+const searchSuffix=new RegExp('^(?:-at-'+any(Object.keys(methods).map(method=>method.replace('.','-')))+')?(?:-code-'+any(errorCodes)+'|-code-document-changed-url-'+any(['equal','equivalent','different'])+'-tab-'+any(['same','absent','other'])+')$');
 // Results acquisition refusals (B3-I): one fixed, value-free exit label after the
 // results-navigation stage. Closed vocabulary; the window-end exits name the last sample.
 const lastSamples=['none','absent','root','route','observed','timeout','document-changed','document-changed-absent','document-changed-same'];
