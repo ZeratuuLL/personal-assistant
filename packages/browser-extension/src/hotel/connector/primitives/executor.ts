@@ -518,7 +518,12 @@ export class HotelPrimitives implements PrimitiveExecutor {
                     if(pricingSlot.expiresAt<=Date.now())throw refuse('unauthorized-endpoint',{branch:'slot-expired',...slot});
                     if(pricingSlot.uses>=pricingCache.maxDispatches)throw refuse('unauthorized-endpoint',{branch:'slot-uses',...slot});
                     if(pricingSlot.href!==binding.href){
-                        if(await this.inject(binding,context,'ISOLATED',this.injections.probes.same,[binding.href])!==true)throw refuse('unauthorized-endpoint',{branch:'slot-document-probe',...slot,sameDocumentProbe:false});
+                        const location=await this.inject(binding,context,'ISOLATED',this.injections.probes.href,[]);
+                        const continuity=Object.hasOwn(readContinuitySources,request.source)?readContinuitySources[request.source]:undefined;
+                        const bindingRoute=observedRoute(binding.href,binding.provider);
+                        let accepted=location===binding.href;
+                        if(!accepted&&continuity&&bindingRoute&&typeof location==='string')accepted=continuity.method===command.method&&continuity.route===bindingRoute&&equivalentObservedUrls(binding.href,location,bindingRoute);
+                        if(!accepted)throw refuse('unauthorized-endpoint',{branch:'slot-document-probe',...slot,sameDocumentProbe:false});
                         // Both URLs this guard compares already exist; only the closed class is recorded.
                         const route=observedRoute(pricingSlot.href,binding.provider);
                         if(!this.sameRoute(pricingSlot.href,binding))throw refuse('unauthorized-endpoint',{branch:'slot-route',...slot,sameDocumentProbe:true,routeEquivalent:false,refusalClass:route?urlRefusalClass(pricingSlot.href,binding.href,route)??undefined:undefined});

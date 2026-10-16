@@ -549,20 +549,29 @@ const beforePayment = (before: (win: any) => void): Hook => (method, params, _op
     return undefined;
 };
 /** Candidate 1: availability at A; the page reorders its keys (B) and Chrome publishes B; the rooms
- * capture rebases the binding to B. After rooms the page rewrites again to an equivalent C that Chrome
- * never publishes. The pre-fetch probe reads across C (B3-U), but the worker's pricing slot still runs
- * its exact same-document probe against B and refuses before the payment fetch. */
-function doubleRewrite(op: Chrome, afterRooms: (win: any) => void = () => {}) {
-    let first = '', second = '';
-    op.tabUrl = href => second ? first : href;
+ * capture rebases the binding to B. After rooms the page rewrites again to equivalent C while Chrome
+ * keeps B through the pre-fetch probe. Chrome publishes the page once the payment fetch is attempted. */
+function doubleRewrite(op: Chrome, beforePayment: (href: string) => string = href => href) {
+    let first = '', second = '', payment = false, published = false;
+    op.tabUrl = href => second ? published ? second : first : href;
     op.hook = async (method, params, options, chrome) => {
         if (isPricing(method, params) && chrome.requests.length < 2) {
             const value = await chrome.real(method, params, options);
             const win = chrome.win(params.document.id), href = win.location.href;
             if (chrome.requests.length === 1) { first = reordered(href); win.history.replaceState(null, '', first); }
-            else { second = href.replace(/displayCurrency=USD/, 'displayCurrency=%55SD'); assert.notEqual(second, href); win.history.replaceState(null, '', second); afterRooms(win); }
+            else { second = href.replace(/displayCurrency=USD/, 'displayCurrency=%55SD'); assert.notEqual(second, href); win.history.replaceState(null, '', second); }
             return value;
         }
+        if (isPricing(method, params) && params.endpoint === 'hilton.payment' && chrome.requests.length === 2) {
+            const win = chrome.win(params.document.id), href = win.location.href, rewritten = beforePayment(href);
+            if (rewritten !== href) win.history.replaceState(null, '', rewritten);
+            payment = true;
+        }
+        if (method === 'sdk.read' && params.operation === 'hilton.native-metadata' && payment) {
+            chrome.win(params.document.id).history.replaceState(null, '', second);
+            published = true;
+        }
+        if (method === 'document.probe' && payment) published = true;
         return undefined;
     };
 }
@@ -586,16 +595,22 @@ test('B3-H live label: a page refusal on a withdrawn pricing configuration is ob
     assert.equal(await observed(op), 'after-fetch-metadata-ok');
 });
 
-test('B3-H live residual (candidate 1): a second unpublished equivalent rewrite refuses the payment fetch; observed as after-fetch-metadata-ok', async () => {
+test('B3-H candidate 1: a second unpublished equivalent rewrite permits the payment fetch', async () => {
     const op = new Chrome();
     doubleRewrite(op);
-    assert.equal(await observed(op), 'after-fetch-metadata-ok');
+    const raw = await run(op, request(['points']));
+    assert.equal(raw.status, 'complete');
+    assert.equal(op.requests.length, 3, 'availability, rooms and payment reached the network');
+    assert.equal(cacheIds(op.requests).length, 1, 'one pricing cache selection');
 });
 
-test('B3-H live label: the candidate-1 refusal with guest metadata turned unusable afterwards is observed as after-fetch-metadata-unusable', async () => {
+test('B3-H candidate 1: a second unpublished non-equivalent rewrite still refuses the payment fetch', async () => {
     const op = new Chrome();
-    doubleRewrite(op, win => { win.document.cookie = appCookie; });
-    assert.equal(await observed(op), 'after-fetch-metadata-unusable');
+    doubleRewrite(op, href => href + '&unregistered=1');
+    const step = await failed(op);
+    assert.match(step, /^hilton-pricing-site-changed-payment-totals-hotel-1-reads-\d+-at-fetch-payment-code-unauthorized-endpoint/);
+    assert.equal(op.requests.length, 2, 'no payment request reached the network');
+    assert.equal(op.count('tab.navigate'), 1, 'unauthorized-endpoint is never retried');
 });
 
 test('B3-H live label: the grammar admits only the closed observation suffixes', () => {

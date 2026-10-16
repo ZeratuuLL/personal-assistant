@@ -55,7 +55,7 @@ test('B4 table: IHG results keep the reviewed presentation rule; qSrt=sBR is not
     for (const [before, after] of rejected) assert.equal(equivalentObservedUrls(before, after, r), false, before + ' -> ' + after);
 });
 
-test('B4 cache order: slot guards first, then the exact pinned document, then route equivalence; all before dispatch', async t => {
+test('B4 cache order: slot guards first, then the pinned document page href, then route equivalence; all before dispatch', async t => {
     const input = {ctyhocn: 'TPAHHHX', arrivalDate: '2026-11-04', departureDate: '2026-11-06', language: 'en', displayCurrency: 'USD'};
     const setup = () => {
         const f = primitiveFixture({provider: 'hilton', href: rooms, html: ''}); t.after(f.close);
@@ -63,13 +63,13 @@ test('B4 cache order: slot guards first, then the exact pinned document, then ro
         f.win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '12345678', webGuestTokenType: 'user', userRealm: 'guest'}));
         const sent: string[] = [];
         f.win.fetch = async (_url: unknown, init?: RequestInit) => { sent.push(JSON.parse(String(init?.body)).variables.cacheId); return new Response('{}', {headers: {'content-type': 'application/json'}}); };
-        // Count the fixed same-document probe: the only injection whose source names a parameter `href` and nothing else.
+        // Count the fixed, documentIds-targeted page-href probe.
         const original = f.api.scripting.executeScript.bind(f.api.scripting); let probes = 0;
-        f.api.scripting.executeScript = (async (script: any) => { if (/^\(?href\)? =>/.test(String(script.func))) probes++; return original(script); }) as typeof original;
+        f.api.scripting.executeScript = (async (script: any) => { if (script.func === bundledPrimitiveInjections.probes.href) probes++; return original(script); }) as typeof original;
         return {f, sent, probes: () => probes};
     };
     const read = (f: ReturnType<typeof primitiveFixture>, document: any, change = {}) => f.execute('fetch.read', {document, endpoint: 'hilton.availability', input: {...input, ...change}, salt});
-    // Accepted: the slot survives a reorder after one exact-document probe.
+    // Accepted: the slot survives a reorder after one page-href probe of the pinned document.
     {
         const {f, sent, probes} = setup(); const document = await f.pin();
         await read(f, document); f.win.history.replaceState(null, '', reversed(rooms));
