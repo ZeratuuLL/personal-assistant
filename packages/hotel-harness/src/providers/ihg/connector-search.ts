@@ -202,7 +202,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                     if (left() >= 0 && probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready'))))
                         return (await op.call('url.compare', {document: results, url: here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'))).relation !== 'different';
                 } catch (error) {
-                    if (connectorCode(error) !== 'document-changed') throw error;
+                    const code = connectorCode(error);
+                    // A probe clamped to the allowance that runs out is the allowance's end, not an operation timeout.
+                    if (code === 'timeout' && !op.signal.aborted && op.remaining() > 0) return false;
+                    if (code !== 'document-changed') throw error;
                     if (left() <= 0) return false;
                     const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
                     if (state.document && state.document.id !== results.id) return false;
@@ -216,7 +219,9 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // pending inside its 10 s window while the tab shows no document or the same results
         // document (B3-I; U handles allowed injection-time drift).
         const sameResults = async (leftMs: number) => {
-            const state = await op.call('tab.state', {tab: tab!}, {timeoutMs: Math.max(1, Math.min(methods['tab.state'].defaultTimeoutMs, leftMs))});
+            let state: Results<'tab.state'>;
+            try { state = await op.call('tab.state', {tab: tab!}, {timeoutMs: Math.max(1, Math.min(methods['tab.state'].defaultTimeoutMs, leftMs))}); }
+            catch (error) { if (connectorCode(error) === 'timeout' && !op.signal.aborted && op.remaining() > 0) return false; throw error; }
             return !state.document || state.document.id === results.id && state.route === 'ihg.search';
         };
 

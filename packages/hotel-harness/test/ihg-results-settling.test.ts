@@ -230,6 +230,14 @@ test('a capture that rebased the binding ahead of Chrome is settled by an exact 
     assert.equal(raw.status, 'site-changed');
     assert.equal(raw.phase, 'results-response-document');
     assert.equal(op.log.offers.length, 0);
+    // A probe clamped to the end of the allowance that times out is that allowance ending (an
+    // honest refusal), not an operation timeout.
+    const clamped = new Chrome({hotels});
+    clamped.hook = (method, _params, _options, chrome) => { if (method === 'document.probe' && chrome.log.catalogs.length) throw new ConnectorError('timeout'); return undefined; };
+    const ended = await run(clamped);
+    assert.equal(ended.status, 'site-changed');
+    assert.equal(ended.phase, 'results-response-document');
+    assert.equal(clamped.log.offers.length, 0);
 });
 
 test('a one-shot continuation or catalog read refused at the page pin is never retried', async () => {
