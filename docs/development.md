@@ -190,9 +190,24 @@ and remaining work. The model decides whether the plan needs one file or several
 when to extract subsections into documents or nested folders, and when to combine
 or reorganize them. There are no fixed file-count, length, or depth thresholds.
 Use relative paths for links within the plan; when restructuring, repair affected
-incoming and outgoing links and navigation. Keep the problem hierarchy connected
-to the execution DAG: sections explain each task's purpose, while dependencies
-show the order in which tasks can proceed.
+incoming and outgoing links and navigation.
+
+The persistent plan includes an explicit execution DAG as its authoritative task
+and dependency structure. Numbered sections organize problems and context; their
+nesting or document order does not establish execution dependencies. Link each
+executable task to its section and record its dependency edges and status in the
+plan. Keep the DAG current when adding, splitting, or reorganizing tasks, and
+check that dependency changes preserve acyclicity. The entry document shows or
+links to the current DAG and identifies ready, running, blocked, and completed
+nodes so workers can find available work without reading every section.
+
+A node is ready when all prerequisites have passed their acceptance checks and
+required outputs are available; implementation nodes also require their
+dependencies to have landed in the feature branch. Schedule ready independent
+nodes concurrently wherever worker capacity, file ownership, and integration
+constraints permit. After completion or a dependency change, recompute which
+nodes are ready. A shared parent section does not require sequential execution,
+and tasks in different sections may still depend on one another.
 
 Add newly discovered problems under the relevant section, or add a first-level
 section when they affect the overall objective. Apply the scope and replanning
