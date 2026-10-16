@@ -168,9 +168,23 @@ observation.
 
 ## Active work and evidence
 
-Complex work uses one persistent plan in an ignored task folder such as
-`.dev/<task>/`, or in private storage outside the checkout. Small changes update
-an existing owner and do not create a plan for ceremony. The plan is the shared
+Complex work uses one persistent plan in `.dev/<task>/` inside the active
+feature branch's integration worktree. For work performed directly on an isolated
+development branch, use `.dev/<task>/` in that branch's checkout. Do not put the
+plan in the `main` checkout or create separate authoritative plans in subtask
+worktrees. Give workers access to the shared plan and identify its location in
+each assignment. Private storage outside the checkout remains an option when
+required for sensitive content or shared coordination; identify that single
+location explicitly.
+
+The plan belongs to the development effort but remains ignored and untracked;
+it is not committed to the development branch. Ignored files are local to a
+checkout, remain there across branch switches, and are not carried into clones or
+new worktrees. Before switching that checkout away from the development effort,
+transfer or remove its plan. When moving work, explicitly transfer the current
+plan to the new active development checkout,
+update its location in assignments, and retire the old copy as an authoritative
+source. Small changes update an existing owner and do not create a plan for ceremony. The plan is the shared
 working source for the whole effort, including investigations, implementation,
 review fixes, and verification; conversation memory is not its substitute.
 
