@@ -187,8 +187,14 @@ test('N4 rejection and challenge: the notice settles the observation; no replay,
             login(page, 20);
             setTimeout(() => { page.win.document.querySelector('main')!.insertAdjacentHTML('afterbegin', `<div role="alert">${text}</div>`); }, 60);
         });
+        // The notice fails the saved layer; the check enters the one human wait, whose completion is
+        // not a session: the post-wait proof still sees the signed-out page, an explicit unknown.
         await assert.rejects(r.result, (error: unknown) => error instanceof HotelError && error.code === 'SESSION_UNKNOWN');
         assert.equal(r.seen.invokes, 1, 'exactly one submission, never replayed');
+        const calls = f.site.calls.map(call => call.method), wait = calls.indexOf('human.wait');
+        assert.equal(calls.filter(method => method === 'human.wait').length, 1, 'one bounded human wait');
+        assert.ok(wait > 0 && calls.slice(wait + 1).includes('fetch.read'), 'a fresh proof follows the wait');
+        assert.doesNotMatch(String(await r.result.then(() => '', (error: Error) => error.message)), /wrong|incorrect/i);
         const settlement = r.driver.submission!.settlement!;
         assert.equal(settlement.outcome, 'notice'); assert.equal(settlement.facts['notice-class'], notice);
         assert.ok((await f.state.snapshot()).attempt, 'an unverified outcome keeps the attempt record');

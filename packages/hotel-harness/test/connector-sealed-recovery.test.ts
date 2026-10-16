@@ -37,8 +37,15 @@ for (const source of ['hilton', 'ihg', 'marriott'] as const) for (const fault of
             }});
         try {
             const run = new HotelRecoveryPolicy(op, f.driver, credentials).run(async () => {work++; return 'verified-work';});
-            if (fault === 'cancelled') {await assert.rejects(run); assert.equal(work, 0); assert.equal(proofs, 1);}
-            else {assert.equal(await run, 'verified-work'); assert.equal(proofs, 3); assert.equal(work, 1);}
+            const waits = () => f.events.filter(event => event === 'human.wait').length;
+            if (fault === 'cancelled') {await assert.rejects(run); assert.equal(work, 0); assert.equal(proofs, 1); assert.equal(waits(), 0, 'an uncertain dispatch is terminal');}
+            else if (fault === 'none') {assert.equal(await run, 'verified-work'); assert.equal(proofs, 3); assert.equal(work, 1); assert.equal(waits(), 0, 'an accepted receipt needs only the fresh proof');}
+            else {
+                // A rejected receipt never authenticates: the human layer runs once, then its fresh proof decides.
+                assert.equal(await run, 'verified-work'); assert.equal(work, 1); assert.equal(waits(), 1);
+                assert.equal(proofs, 3, 'initial, post-wait and final proofs; no automatic proof after the rejected receipt');
+                assert.ok(f.events.indexOf('human.wait') < f.events.lastIndexOf('proof'));
+            }
             assert.equal(invocation, 1);
             assert.ok(authAttemptState.readAuthAttempt(f.directory, source, f.profile), 'no outcome clears the record');
             assert.equal(f.events.includes('consent.request'), false);
