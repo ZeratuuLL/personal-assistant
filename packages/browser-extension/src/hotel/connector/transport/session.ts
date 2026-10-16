@@ -44,6 +44,10 @@ export const peerFailure = (peer: Pick<Peer, 'refusalDiagnostic'>, error: unknow
     const failure = fixedFailure(error);
     return peer.refusalDiagnostic === true ? failure : {code: failure.code};
 };
+/** The final delivery boundary: whichever peer started the request, a reply handed to this
+ * receiving peer (resolved or a joined pending one) keeps its diagnostic only if this peer opted in. */
+export const replyForPeer = (peer: Pick<Peer, 'refusalDiagnostic'>, reply: Reply): Reply =>
+    reply.ok || peer.refusalDiagnostic === true || !Object.hasOwn(reply.error, 'diagnostic') ? reply : {...reply, error: {code: reply.error.code}} as Reply;
 const errorReply = (c: Command, error: ErrorCode | ReturnType<typeof fixedFailure>): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: false, error: typeof error === 'string' ? {code: error} : error} as Reply);
 const successReply = (c: Command, result: unknown): Reply => ({protocol: 1, requestId: c.requestId, owner: c.owner, method: c.method, ok: true, result} as Reply);
 const operationMethods = Object.keys(methods).filter(m => m.startsWith('operation.')) as Method[];
@@ -102,7 +106,9 @@ export class ConnectorSessions {
     async dispatch(peer: Peer, value: unknown): Promise<Reply> {
         if (!commandSchema.check(value)) throw new ConnectorError(jsonBytes(value) > bounds.commandBytes ? 'oversized' : 'invalid-input');
         const command = structuredClone(value);
-        try { return await this.accept(peer, command); } catch (error) { return errorReply(command, peerFailure(peer, error)); }
+        let reply: Reply;
+        try { reply = await this.accept(peer, command); } catch (error) { reply = errorReply(command, fixedFailure(error)); }
+        return replyForPeer(peer, reply);
     }
     private async accept(peer: Peer, c: Command): Promise<Reply> {
         if (this.stopped) throw new ConnectorError('effect-unknown');
@@ -156,7 +162,7 @@ export class ConnectorSessions {
                 if (selected.controller.signal.aborted) throw new ConnectorError('cancelled');
                 if (c.method === 'operation.open') return successReply(c, {owner: selected.owner, resumeProof: selected.proof, deadline: selected.deadline});
                 return await this.execute(selected, c, validation.deadline);
-            } catch (error) { return errorReply(c, peerFailure(peer, error)); }
+            } catch (error) { return errorReply(c, fixedFailure(error)); }
         };
         // Serialize all browser primitives per operation (stronger than per-tab).
         // Controls/resume bypass this chain so cancellation can abort pending work.

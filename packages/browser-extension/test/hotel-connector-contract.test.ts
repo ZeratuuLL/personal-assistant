@@ -83,16 +83,11 @@ test('2.7.1: a document-changed error may carry only the closed, value-free refu
 });
 
 test('2.7.1 compatibility: the error diagnostic reaches only a client that opted in; frozen 4068c26 readers keep working both ways', async () => {
-    const {execFileSync} = await import('node:child_process');
-    const {buildSync} = await import('esbuild');
     const {ConnectorError} = await import('../src/hotel/connector/transport/wire.js');
-    const {peerFailure} = await import('../src/hotel/connector/transport/session.js');
+    const {peerFailure, replyForPeer} = await import('../src/hotel/connector/transport/session.js');
+    const {frozenBaseContract} = await import('./fixtures/frozen-contract.js');
     // The frozen base contract (before 2.7.1), bundled in memory against today's registry modules.
-    const repository = path.resolve(import.meta.dirname, '../../..'), directory = path.resolve(import.meta.dirname, '../src/hotel/connector');
-    const source = execFileSync('git', ['show', '4068c26:packages/browser-extension/src/hotel/connector/contract.ts'], {cwd: repository, encoding: 'utf8'});
-    assert.doesNotMatch(source, /refusalDiagnostic/);
-    const bundled = buildSync({stdin: {contents: source, resolveDir: directory, sourcefile: 'contract-4068c26.ts', loader: 'ts'}, bundle: true, format: 'esm', platform: 'node', write: false}).outputFiles[0]!.text;
-    const base = await import('data:text/javascript;base64,' + Buffer.from(bundled).toString('base64')) as typeof c;
+    const base = await frozenBaseContract();
     const capabilities = ['hotels.sdk.read.v1'];
     const connector = {release: '1.0.0', build: 'c'.repeat(64), protocol: c.connectorProtocol, capabilities, registryVersion: 1 as const};
     const baseHello = {clientId: owner.clientId, logicVersion: '1.0.0', protocols: [{major: 1, minMinor: 0, maxMinor: 0}], requiredCapabilities: capabilities};
@@ -128,6 +123,11 @@ test('2.7.1 compatibility: the error diagnostic reaches only a client that opted
     for (const peer of [{}, {refusalDiagnostic: false}, {refusalDiagnostic: 'true' as never}]) assert.deepEqual(peerFailure(peer, new ConnectorError('document-changed', diagnostic)), {code: 'document-changed'});
     assert.deepEqual(peerFailure({refusalDiagnostic: true}, new ConnectorError('timeout')), {code: 'timeout'});
     assert.deepEqual(peerFailure({refusalDiagnostic: true}, new Error('raw https://www.ihg.com/')), {code: 'internal-error'});
+    // The delivery boundary strips per receiver and never mutates the shared reply.
+    const shared = reply({refusalDiagnostic: true}) as unknown as c.Reply;
+    assert.deepEqual((replyForPeer({refusalDiagnostic: false}, shared) as any).error, {code: 'document-changed'});
+    assert.deepEqual((shared as any).error, {code: 'document-changed', diagnostic});
+    assert.equal(replyForPeer({refusalDiagnostic: true}, shared), shared);
 });
 
 test('private.release: one owned result, a local resource operation with strict schemas and its own capability', () => {
