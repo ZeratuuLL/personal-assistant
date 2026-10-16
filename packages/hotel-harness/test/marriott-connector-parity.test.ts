@@ -70,7 +70,7 @@ test('equal provider data renders identically through the 0.3 result and the eng
         details: [{propertyCode: 'MIAJW', rates: {status: 'unverified' as const, reason: 'rates-unparsed' as const, landing: {pathClass: 'reservation' as const}, room}}, {propertyCode: 'MIACY', rates: {status: 'unverified' as const, reason: 'catalog-price-missing' as const, landing: null}}]};
     const evidence = normalizeMarriottPublicPrices(response, q);
     // The 0.3 ordinary path attests the same evidence (searchMarriottOrdinary).
-    const expected = renderHotels(attestHotelResult(evidence, {method: 'same-source-identity-proof', source: 'marriott', profile: 'personal', transport: {source: 'hilton', profile: 'transport'}, bindingEstablishedAt: 1, provedBefore: evidence.capturedAt, provedAfter: evidence.capturedAt}), {});
+    const expected = renderHotels(attestHotelResult(evidence, {method: 'same-source-session-proof', source: 'marriott', profile: 'personal', transport: {source: 'hilton', profile: 'transport'}, provedBefore: evidence.capturedAt, provedAfter: evidence.capturedAt}), {});
     const f = await marriottEngineFixture(t, href => href.startsWith(directHref) ? {html, setup: paginate} : href.includes('availabilityCalendar') ? {redirect: roomsHref} :
         href === roomsHref ? {html: roomsPage('JW Marriott Miami', [card, second]), setup: p => expandable(p, [card, second])} : {html: '<main></main>'});
     const op = await f.open();

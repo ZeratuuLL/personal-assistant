@@ -27,7 +27,7 @@ function validatePriceShape(result:HotelPriceEvidence,query:HotelQuery):void{
 }
 export function validateCommonResult(value:unknown,query:HotelQuery):asserts value is HotelResult{
  const result=value as HotelResult;
- if(!result||result.version!==8||result.accountContext!=='identity-verified'||Object.hasOwn(result,'rateAudience'))fail('hotel-account-attestation');
+ if(!result||result.version!==9||result.accountContext!=='session-verified'||Object.hasOwn(result,'rateAudience'))fail('hotel-account-attestation');
  validateAccountProvenance(result,query);
  validatePriceShape(result,query);
 }
@@ -39,15 +39,15 @@ function validateAccountProvenance(result:HotelResult,query:HotelQuery):void{
  const proof=result.accountProvenance as unknown;
  if(!record(proof)||proof.source!==query.source||proof.profile!==query.profile||!profile(proof.profile))return fail('hotel-account-attestation');
  if(query.source==='marriott'){
-  if(result.cached||!exact(proof,['method','source','profile','transport','bindingEstablishedAt','provedBefore','provedAfter'])||proof.method!=='same-source-identity-proof'||!record(proof.transport)||!exact(proof.transport,['source','profile'])||proof.transport.source!=='hilton'||!profile(proof.transport.profile))return fail('hotel-account-attestation');
-  const before=isoTime(proof.provedBefore),after=isoTime(proof.provedAfter),captured=isoTime(result.capturedAt),established=proof.bindingEstablishedAt;
-  if(before===undefined||after===undefined||captured===undefined||!Number.isSafeInteger(established)||Number(established)<=0||Number(established)>before||before>captured||captured>after||!Array.isArray(result.hotels))return fail('hotel-account-attestation');
+  if(result.cached||!exact(proof,['method','source','profile','transport','provedBefore','provedAfter'])||proof.method!=='same-source-session-proof'||!record(proof.transport)||!exact(proof.transport,['source','profile'])||proof.transport.source!=='hilton'||!profile(proof.transport.profile))return fail('hotel-account-attestation');
+  const before=isoTime(proof.provedBefore),after=isoTime(proof.provedAfter),captured=isoTime(result.capturedAt);
+  if(before===undefined||after===undefined||captured===undefined||before>captured||captured>after||!Array.isArray(result.hotels))return fail('hotel-account-attestation');
   const windowStart=before,windowEnd=after;
   for(const hotel of result.hotels){if(!record(hotel)||!Array.isArray(hotel.offers))return fail('hotel-account-attestation');if(hotel.offers.length>0&&hotel.roomsCapturedAt===undefined)return fail('hotel-account-attestation');if(hotel.roomsCapturedAt!==undefined){const time=isoTime(hotel.roomsCapturedAt);if(time===undefined||time<windowStart||time>windowEnd)return fail('hotel-account-attestation');}for(const offer of hotel.offers){if(!record(offer))return fail('hotel-account-attestation');const time=isoTime(offer.capturedAt);if(time===undefined||time<windowStart||time>windowEnd)return fail('hotel-account-attestation');}}
   return;
  }
  if(!exact(proof,['capturedAt','method','profile','source'])||isoTime(proof.capturedAt)===undefined||proof.capturedAt!==result.capturedAt)return fail('hotel-account-attestation');
- const method=result.cached&&query.source==='hilton'?'account-bound-historical-capture':'in-operation-identity-proof';
+ const method=result.cached&&query.source==='hilton'?'profile-historical-capture':'in-operation-session-proof';
  if(proof.method!==method||result.cached&&query.source!=='hilton')fail('hotel-account-attestation');
  for(const hotel of result.hotels){
   if(hotel.offers.length>0&&hotel.roomsCapturedAt===undefined)fail('hotel-account-attestation');

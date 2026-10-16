@@ -161,8 +161,8 @@ function profile(value: unknown): value is string { return typeof value === 'str
 export function validHotelAccountAttestation(result: unknown, query: HotelQuery): boolean {
     if (!record(result) ||
         Object.keys(result).some(key => !resultKeys.has(key)) ||
-        result.version !== 8 ||
-        result.accountContext !== 'identity-verified' ||
+        result.version !== 9 ||
+        result.accountContext !== 'session-verified' ||
         result.cached !== false)
         return false;
     if (!query ||
@@ -173,21 +173,17 @@ export function validHotelAccountAttestation(result: unknown, query: HotelQuery)
         result.query.profile !== query.profile)
         return false;
     const provenance = result.accountProvenance;
-    if (!exact(provenance, ['method', 'source', 'profile', 'transport', 'bindingEstablishedAt', 'provedBefore', 'provedAfter']) ||
-        provenance.method !== 'same-source-identity-proof' ||
+    if (!exact(provenance, ['method', 'source', 'profile', 'transport', 'provedBefore', 'provedAfter']) ||
+        provenance.method !== 'same-source-session-proof' ||
         provenance.source !== query.source ||
         provenance.profile !== query.profile ||
         !exact(provenance.transport, ['source', 'profile']) ||
         provenance.transport.source !== 'hilton' ||
         !profile(provenance.transport.profile))
         return false;
-    const before = isoTime(provenance.provedBefore), after = isoTime(provenance.provedAfter), established = provenance.bindingEstablishedAt;
+    const before = isoTime(provenance.provedBefore), after = isoTime(provenance.provedAfter);
     if (before === undefined ||
         after === undefined ||
-        typeof established !== 'number' ||
-        !Number.isSafeInteger(established) ||
-        established <= 0 ||
-        established > before ||
         before > after)
         return false;
     const captured = (value: unknown) => { const time = isoTime(value); return time !== undefined && time >= before && time <= after; };
@@ -232,9 +228,9 @@ export function attestHotelResult(raw: HotelPriceEvidence, provenance: HotelAcco
     validateMarriottEvidence(raw, raw.query);
     const result: HotelResult & {
         accountProvenance: HotelAccountProvenance;
-    } = { ...structuredClone(raw), version: 8, accountContext: 'identity-verified', accountProvenance: structuredClone(provenance) };
+    } = { ...structuredClone(raw), version: 9, accountContext: 'session-verified', accountProvenance: structuredClone(provenance) };
     if (!validHotelAccountAttestation(result, raw.query))
         throw accountAttestationError();
-    result.notes.push({code:'account-proof',detail:`Account identity verified for ${provenance.profile} before and after retrieval; member/public rate audience unverified.`});
+    result.notes.push({code:'account-proof',detail:`Profile ${provenance.profile}: session verified before and after retrieval; member/public rate audience unverified.`});
     return result;
 }

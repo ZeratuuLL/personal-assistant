@@ -46,7 +46,7 @@ const notes = (value: {notes: {detail: string}[]}) => value.notes.map(note => no
 test('direct engine search proves the account before and after retrieval and returns distance-ordered nightly offers', async t => {
     const {f, result} = await run(t, site([jw, unknownDistance, far]));
     validateHotelResult(result, cash);
-    assert.equal(result.version, 8); assert.equal(result.accountContext, 'identity-verified'); assert.equal(result.cached, false);
+    assert.equal(result.version, 9); assert.equal(result.accountContext, 'session-verified'); assert.equal(result.cached, false);
     assert.equal(result.accountProvenance!.profile, 'personal'); assert.deepEqual((result.accountProvenance as {transport?: unknown}).transport, {source: 'hilton', profile: 'transport'});
     assert.deepEqual(result.scan.catalog, {hotels: 3, matching: 3, withinDistance: 1, distanceUnknown: 1, extent: 'provider-pagination', stopReason: 'completed'});
     assert.equal(result.hotels.length, 1); assert.equal(result.hotels[0]!.name, jw.name); assert.equal(result.hotels[0]!.distanceKm, 1.5 * 1.609344);
@@ -116,12 +116,18 @@ test('unsupported queries are rejected before any browser work', async t => {
         assert.equal(f.site.calls.length, 0);
     } finally { await op.close(); }
 });
-test('an identity change before the final proof releases no prices', async t => {
+test('a different member at the final proof is still a signed-in session; a signed-out final proof releases no prices', async t => {
     const f = await marriottEngineFixture(t, site([jw])), op = await f.open();
     let reads = 0;
     f.site.identity = () => ({status: 200, body: userDetails(++reads > 2 ? '987654321' : member)});
-    try { await assert.rejects(new HotelRecoveryPolicy(op, new MarriottAccountDriver(fastTiming)).run(o => readMarriottConnectorPrices(o, cash, {}, timing)), (error: unknown) => error instanceof HotelError && error.code === 'IDENTITY_MISMATCH'); }
+    try { await new HotelRecoveryPolicy(op, new MarriottAccountDriver(fastTiming)).run(o => readMarriottConnectorPrices(o, cash, {}, timing)); }
     finally { await op.close(true); }
+    const g = await marriottEngineFixture(t, site([jw])), next = await g.open();
+    reads = 0;
+    g.site.identity = () => ++reads > 2 ? {status: 401, body: {}} : {status: 200, body: userDetails(member)};
+    g.site.session = () => ({status: 401, body: {}});
+    try { await assert.rejects(new HotelRecoveryPolicy(next, new MarriottAccountDriver(fastTiming)).run(o => readMarriottConnectorPrices(o, cash, {}, timing)), (error: unknown) => error instanceof HotelError && error.code === 'SIGNED_OUT'); }
+    finally { await next.close(true); }
 });
 test('the legacy card shape with a Go To Details button still reaches the room totals', async t => {
     const legacy = (hotels: Hotel[]) => resultsPage(hotels).replace(`<button>${jw.name}</button>`, `<button>${jw.name}</button><button>Go To Details opens in New window</button>`);

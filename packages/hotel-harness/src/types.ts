@@ -47,15 +47,16 @@ export interface HotelOption {
     roomsCoverage?: string;
     roomLink?: string;
 }
+/** Session context, not a provider member: the profile's Chrome session was proved
+ * signed in before and after retrieval (the two proofs may describe different members). */
 export interface HotelAccountProvenance {
-    method: 'same-source-identity-proof';
+    method: 'same-source-session-proof';
     source: 'marriott';
     profile: string;
     transport: {
         source: 'hilton';
         profile: string;
     };
-    bindingEstablishedAt: number;
     provedBefore: string;
     provedAfter: string;
 }
@@ -72,14 +73,16 @@ export interface HotelPriceEvidence {
     paymentCoverage: PaymentCoverage;
 }
 export type AccountProvenance = HotelAccountProvenance | {
-    method: 'in-operation-identity-proof' | 'account-bound-historical-capture';
+    /** A fresh in-operation session proof, or a historical capture of this profile (Hilton
+     * cache) that is not session evidence. */
+    method: 'in-operation-session-proof' | 'profile-historical-capture';
     source: 'ihg' | 'hilton';
     profile: string;
     capturedAt: string;
 };
 export interface HotelResult extends HotelPriceEvidence {
-    version: 8;
-    accountContext: 'identity-verified';
+    version: 9;
+    accountContext: 'session-verified';
     accountProvenance: AccountProvenance;
 }
 export interface ProviderNote { code:string; detail:string }

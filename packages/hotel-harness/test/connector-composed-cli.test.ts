@@ -117,25 +117,25 @@ for (const [source, profile] of [['hilton', 'transport'], ['ihg', 'personal'], [
     test(`${source}: auth check runs end to end through the CLI and the composed worker`, async () => {
         const result = await cli(['auth', 'check', '--source', source, '--profile', profile]);
         assert.equal(result.code, 0, result.stderr);
-        assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: account verified`));
+        assert.match(result.stdout, new RegExp(`${source === 'ihg' ? 'IHG' : source === 'hilton' ? 'Hilton' : 'Marriott'} profile ${profile}: session verified`));
     });
 test('hilton: a search runs end to end through the CLI and the composed worker', async () => {
     const result = await cli(searchArgs('hilton', 'transport', 'Miami, FL, United States'));
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'identity-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
+    assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
 });
 test('ihg: a search runs end to end through the CLI and the composed worker', async () => {
     const result = await cli(searchArgs('ihg', 'personal', 'Miami'));
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'identity-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
+    assert.equal(found.accountContext, 'session-verified'); assert.ok(found.hotels.length >= 1); assert.ok(found.hotels[0].offers.length >= 1);
 });
 test('marriott: a search runs end to end through the CLI and the composed worker', async () => {
     const result = await cli(searchArgs('marriott', 'personal', 'Miami, FL, USA'));
     assert.equal(result.code, 0, result.stderr);
     const found = JSON.parse(result.stdout);
-    assert.equal(found.accountContext, 'identity-verified'); assert.equal(found.hotels[0].name, jw.name);
+    assert.equal(found.accountContext, 'session-verified'); assert.equal(found.hotels[0].name, jw.name);
 });
 
 test('compare runs end to end through the CLI and the composed worker for two providers', async () => {
