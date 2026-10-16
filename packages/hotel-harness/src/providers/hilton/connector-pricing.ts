@@ -8,12 +8,14 @@ export const hiltonPriceRequestCap = 60;
  * onto fetch.read observations. The three reads are `hilton.availability`,
  * `hilton.rooms` and `hilton.payment`; guest id, cache id and request metadata are
  * bound by the connector. Page facts replace the page-side cookie and heading reads. */
-/** `by` (B3-H live) names, value-free, which side refused an `unauthorized-endpoint` pricing fetch:
- * `first-fetch` when no earlier fetch on this document returned (no pricing slot yet: the page's
- * own cache selection or configuration refused); `page-metadata` when the metadata read right after
- * the refusal shows the page's guest metadata unusable (the page refuses before selecting a cache);
- * `slot` otherwise (a later fetch on a healthy page: the worker's pricing-slot guard). */
-export interface HiltonPricingTrace {at?: string; code?: string; by?: 'first-fetch' | 'page-metadata' | 'slot'}
+/** `seen` (B3-H live) records, value-free, only what the engine observed around an
+ * `unauthorized-endpoint` pricing fetch; it names no refusing side or cause. `fetch` is `first-fetch`
+ * when no earlier pricing fetch on this document returned, else `after-fetch`. `metadata` is the
+ * guest-metadata state the native-metadata read showed after the refusal (`metadata-ok` or
+ * `metadata-unusable`), absent when that read failed. That read is later than the refusal and does
+ * not show the page configuration or whether the page capture ran. */
+export interface HiltonPricingSeen {fetch: 'first-fetch' | 'after-fetch'; metadata?: 'metadata-ok' | 'metadata-unusable'}
+export interface HiltonPricingTrace {at?: string; code?: string; seen?: HiltonPricingSeen}
 type Pause = (ms: number, signal: AbortSignal) => Promise<void>;
 type TabState = Results<'tab.state'>;
 /** B3-H: the owned tab that shows the priced document, the pause used while Chrome catches up,
@@ -103,7 +105,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     // Heading evidence uses the registered page facts; a rate-limit heading without a
     // following 429 is not detected (accepted, P-H-1 disposition).
     // B3-H: the metadata observation is released once its facts are read; a release failure stops.
-    // B3-H live: whether the last metadata read showed usable guest metadata (null: not read).
+    // B3-H live: the guest-metadata state the last metadata read showed (null: not read).
     let metadataUsable: boolean | null = null;
     const refusal = async (): Promise<HiltonNativePriceStatus | null> => {
         let read: Observation;
@@ -131,7 +133,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         phase = 'configuration';
         await continuity();
         phase = 'session';
-        // B3-H live: pricing fetches on this document that returned (a slot exists after the first).
+        // B3-H live: pricing fetches on this document that returned.
         let returned = 0;
         const request = async (kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
             // The cap counts every pricing call this hotel made, including an earlier attempt's.
@@ -150,10 +152,10 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 returned++;
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
-                if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; delete trace.by; }
+                if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; delete trace.seen; }
                 const found = await refusal();
                 if (found) fail(found);
-                if (trace && sent && trace.code === 'unauthorized-endpoint' && (returned === 0 || metadataUsable !== null)) trace.by = returned === 0 ? 'first-fetch' : metadataUsable ? 'slot' : 'page-metadata';
+                if (trace && sent && trace.code === 'unauthorized-endpoint') trace.seen = {fetch: returned === 0 ? 'first-fetch' : 'after-fetch', ...metadataUsable === null ? {} : {metadata: metadataUsable ? 'metadata-ok' : 'metadata-unusable'}};
                 return failureOf(error);
             }
             // B3-H: no registered private source-to-sink consumer reads a pricing capture (the engine

@@ -33,7 +33,7 @@ const any = (values: readonly string[]) => '(?:' + values.join('|') + ')';
 /** The closed grammar of a booking or pricing step: enums and counts only. */
 export const hiltonPricingStep = new RegExp('^hilton-(?:booking|pricing)' +
     `(?:-${any(Object.keys(fatal))}-${any(['validation', 'configuration', 'session', 'shop-availability', 'room-rates', 'payment-totals', 'mixed-totals', 'completed'])}(?:-${any([...hiltonNativePriceReasons, ...hiltonNativeShopReasons, ...hiltonNativeRoomReasons])})?)?` +
-    `(?:-hotel-\\d{1,3})?(?:-retry-[1-9])?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state|rooms-configuration)-code-${any(errorCodes)}(?:-by-(?:first-fetch|page-metadata|slot))?|-at-result|-at-document-(?:absent|different))?` +
+    `(?:-hotel-\\d{1,3})?(?:-retry-[1-9])?(?:-reads-\\d{1,4})?(?:-at-(?:fetch-(?:availability|rooms|payment)|state|rooms-configuration)-code-${any(errorCodes)}(?:-(?:first|after)-fetch(?:-metadata-(?:ok|unusable))?)?|-at-result|-at-document-(?:absent|different))?` +
     '(?:-after-(?:loading|interactive|complete|unavailable)-(?:route|no-route))?$');
 
 /** B2-C: the validated pricing step for rooms work that a cancellation or timeout stopped, or none. */
@@ -125,7 +125,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
             const ledger = new ScanLedger();
             for (let hotelIndex = 0; hotelIndex < selected.length; hotelIndex++) {
                 const hotel = selected[hotelIndex]!;
-                hotelNumber = hotelIndex + 1; retries = 0; delete trace.at; delete trace.code; delete trace.by; settled = '';
+                hotelNumber = hotelIndex + 1; retries = 0; delete trace.at; delete trace.code; delete trace.seen; settled = '';
                 if (within() < 45000) { result.status = 'partial'; result.scan.attempts = ledger.coverage('time-budget'); break; }
                 // B3-H: valid prices are kept on exact-document evidence (a bounded ready/same probe of the
                 // priced document), whatever Chrome reports about loading. A replaced document gets the one
@@ -181,7 +181,7 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                 if (!attempt.check.ok) {
                     retries = 1;
                     // The retry needs the same budget as a new property; without it the run fails closed here.
-                    if (within() >= 45000) { delete trace.at; delete trace.code; delete trace.by; attempt = await priceOnce(attempt); }
+                    if (within() >= 45000) { delete trace.at; delete trace.code; delete trace.seen; attempt = await priceOnce(attempt); }
                 }
                 const {prices, check} = attempt;
                 if (check.state && (!check.state.document || ['document-changed', 'unauthorized-origin'].includes(trace.code ?? ''))) settled = `-after-${check.state.ready}-${check.state.route ? 'route' : 'no-route'}`;
@@ -220,13 +220,13 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
         }
     } catch (error) {
         // B3-H: a failed release ends the run; an earlier fetch or read diagnostic does not describe it.
-        if (error instanceof HiltonReleaseFailure) { delete trace.at; delete trace.code; delete trace.by; settled = ''; }
+        if (error instanceof HiltonReleaseFailure) { delete trace.at; delete trace.code; delete trace.seen; settled = ''; }
         const code = error instanceof ConnectorError ? error.code : 'internal-error';
         result = emptyPriceResult(req, code === 'cancelled' ? 'cancelled' : code === 'timeout' || Date.now() >= deadline ? 'timeout' : op.signal.aborted ? 'cancelled' : 'site-changed', phase);
         if (phase === 'catalog') { result.catalogProgress = progress; result.catalogFailure = failure ?? 'driver-contract'; }
     }
     if (options.diagnostic && ['booking', 'pricing'].includes(result.phase) && !['complete', 'partial'].includes(result.status))
-        options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` + (trace.by && trace.at.startsWith('fetch-') && trace.code === 'unauthorized-endpoint' ? `-by-${trace.by}` : '') : '') : '') + settled;
+        options.diagnostic.step = (hotelNumber ? `-hotel-${hotelNumber}` : '') + (retries ? `-retry-${retries}` : '') + `-reads-${reads}` + (trace.at ? `-at-${trace.at}` + (trace.code ? `-code-${trace.code}` + (trace.seen && trace.at.startsWith('fetch-') && trace.code === 'unauthorized-endpoint' ? `-${trace.seen.fetch}` + (trace.seen.metadata ? `-${trace.seen.metadata}` : '') : '') : '') : '') + settled;
     op.signal.removeEventListener('abort', stopped);
     let cleanupComplete = true, refusedByStop = false;
     if (tab) cleanupComplete = await op.call('tab.close', {tab}).then(() => true, error => { refusedByStop = (op.signal.aborted || Date.now() >= op.deadline) && error instanceof ConnectorError && ['cancelled', 'timeout'].includes(error.code); return false; });
