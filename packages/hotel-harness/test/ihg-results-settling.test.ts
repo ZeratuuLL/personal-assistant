@@ -110,7 +110,7 @@ test('the first interactive results sample is not a settled URL: a rewrite Chrom
     }
 });
 
-test('a permitted rewrite between the samples resets the candidate; a non-equivalent one is refused before any results read', async () => {
+test('a permitted rewrite between the samples settles on its re-observation; a non-equivalent one is refused before any results read', async () => {
     const rewriteAtFirstCompare = (change: (href: string) => string): Hook => {
         let done = false;
         return (method, params, _options, op) => { if (!done && method === 'url.compare' && op.resultsPage(params) && op.resultsReads() === 0) { done = true; op.rewrite(op.resultsPage(params), change); } return undefined; };
@@ -121,7 +121,7 @@ test('a permitted rewrite between the samples resets the candidate; a non-equiva
     assert.equal(raw.status, 'complete', raw.phase);
     const acquisition = reset.calls.slice(0, reset.calls.findIndex(c => c.method === 'sdk.read' && c.params.document.id !== reset.root));
     assert.equal(acquisition.filter(c => c.method === 'url.observe' && c.params.source === 'current-document').length, 2, 'the rewritten URL is observed again');
-    assert.equal(acquisition.filter(c => c.method === 'url.compare').length, 2, 'two compares: equivalent, then equal');
+    assert.equal(acquisition.filter(c => c.method === 'url.compare').length, 1, 'one compare: equivalent, then the re-observation settles (0.3 tolerance)');
     for (const change of [unregistered, (href: string) => href.replace('qAdlt=2', 'qAdlt=1')]) {
         const op = new Chrome({hotels});
         op.hook = rewriteAtFirstCompare(change);
@@ -433,7 +433,7 @@ test('live 4.3 model: each results-navigation exit names itself, value-free', as
     assert.match((await failing(stay, {navigationWaitMs: 400})).step!, /^ihg-results-navigation-exit-unobserved-(document-changed-absent|timeout)$/);
 });
 
-test('live 4.3 model: a results URL that keeps drifting equivalently is named, never adopted unsettled', async () => {
+test('live 4.3 model: a results URL that keeps drifting equivalently settles on its Chrome-confirmed observation (0.3 tolerance)', async () => {
     // Each second sample finds the page on another equivalent form (key order and encoding),
     // which Chrome reports, until the results page is first read.
     const op = new Chrome({hotels});
@@ -447,7 +447,9 @@ test('live 4.3 model: a results URL that keeps drifting equivalently is named, n
         chrome.publish(page);
         return undefined;
     };
-    const error = await failing(op, {navigationWaitMs: 600});
-    assert.equal(error.step, 'ihg-results-navigation-exit-unsettled-equivalent');
-    assert.equal(op.resultsReads(), 0);
+    const raw = await run(op, {navigationWaitMs: 600});
+    assert.equal(raw.status, 'complete', raw.phase);
+    assert.equal(raw.hotels.length, 3);
+    assert.equal(op.count('url.compare', op.calls.findIndex(c => c.method === 'url.navigate')) >= 1, true);
+    assert.equal(op.log.catalogs.length, 1, 'one catalog request');
 });

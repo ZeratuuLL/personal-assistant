@@ -108,8 +108,10 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
      * carrying the requested stay, then a second sample at least one 250 ms poll later on that
      * exact document: url.compare `equal` to the first observation (the same document, which a
      * documentId-targeted read proves, and the same route). Chrome `complete` is never required.
-     * A permitted (equivalent) rewrite resets the candidate. A different document or a
-     * non-equivalent URL is refused. A read-only document-changed is a pending sample while
+     * A permitted (equivalent) rewrite is 0.3's tolerated drift: the drifted URL is observed again
+     * on the same document, which requires the page and Chrome to agree on it, and that
+     * observation (stay checked again) is the settled one, so continuous equivalent drift cannot
+     * hold acquisition off. A different document or a non-equivalent URL is refused. A read-only document-changed is a pending sample while
      * tab.state shows no document or the same one (A1). Every nested call and pause is clamped to
      * the window, no call starts once it has run out, and a reply that arrives after it (an equal
      * comparison included) is refused; expiry and cancellation end it. Each refusal names its
@@ -146,10 +148,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                     if (left() <= 0) return {exit: 'late'};
                     if (relation === 'equal') return candidate;
                     if (relation === 'different') return {exit: 'compare-different'};
-                    last = 'equivalent';
-                    const observed = await observe(candidate.document);
-                    if ('exit' in observed) return observed;
-                    candidate = observed;
+                    return await observe(candidate.document);
                 }
             } catch (error) {
                 const code = connectorCode(error);
