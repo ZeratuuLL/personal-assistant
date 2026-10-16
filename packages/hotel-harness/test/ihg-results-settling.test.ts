@@ -476,3 +476,52 @@ test('ihg-rewrite-1: a results read refused document-changed names its cause, va
     // The page drifted equivalently while Chrome reports a non-equivalent URL.
     assert.match(await classified((page, op) => { const href = page.win.location.href; op.rewrite(page, symmetric); page.api.tabs.get = async () => ({id: 5, url: unregistered(href)}); }), step('equivalent-tab-absent'));
 });
+
+test('ihg-rewrite-1: the optional classification never costs the step or the cleanup', async () => {
+    const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    /** The production operation's remaining(): it throws once the operation deadline has passed. */
+    class Expiring extends Chrome {
+        override remaining() { if (Date.now() >= this.deadline) throw new ConnectorError('timeout'); return super.remaining(); }
+    }
+    const atContinuation = (method: string, params: any, op: Chrome) => method === 'fetch.read' && params.endpoint === 'ihg.destinations' && op.resultsPage(params);
+    const scenario = async (refuse: (op: Expiring) => void, diagnosticHook?: Hook) => {
+        const op = new Expiring({hotels});
+        let refused = false, closedLeft: number | undefined, diagnosticCalls = 0;
+        op.hook = async (method, params, options, chrome) => {
+            if (!refused && atContinuation(method, params, chrome)) { refused = true; refuse(op); throw new ConnectorError('document-changed'); }
+            if (refused && method === 'tab.close') closedLeft = op.deadline - Date.now();
+            if (refused && (method === 'url.compare' || method === 'tab.state')) diagnosticCalls++;
+            if (refused && method !== 'tab.close') return diagnosticHook?.(method, params, options, chrome);
+            return undefined;
+        };
+        const diagnostic: {step?: string} = {};
+        const raw = await run(op, {diagnostic});
+        return {raw, step: diagnostic.step, op, closedLeft, diagnosticCalls, closes: op.calls.filter(c => c.method === 'tab.close').length};
+    };
+    // The operation expires right at the refusal: remaining() throws; the step and cleanup stand.
+    const expired = await scenario(op => { op.deadline = Date.now() - 1; });
+    assert.equal(expired.step, '-code-document-changed');
+    assert.equal(expired.raw.phase, 'catalog-destination-request');
+    assert.equal(expired.closes, 1, 'the tab close is still attempted');
+    // Less than the cleanup reserve is left: no diagnostic read is sent.
+    const short = await scenario(op => { op.deadline = Date.now() + 60; });
+    assert.equal(short.step, '-code-document-changed');
+    assert.equal(short.diagnosticCalls, 0);
+    assert.equal(short.closes, 1);
+    // A diagnostic read that runs out its share (either one) leaves the step and keeps the reserve.
+    for (const slow of ['url.compare', 'tab.state']) {
+        const timedOut = await scenario(op => { op.deadline = Date.now() + 10000 + 400; }, async (method, _params, options) => {
+            if (method !== slow) return undefined;
+            await sleep(options.timeoutMs);
+            throw new ConnectorError('timeout');
+        });
+        assert.equal(timedOut.step, '-code-document-changed', slow);
+        assert.equal(timedOut.raw.status, 'site-changed', slow);
+        assert.equal(timedOut.closes, 1, slow);
+        assert.ok(timedOut.closedLeft !== undefined && timedOut.closedLeft >= 9000, slow + ': tab.close keeps its reserve, ' + timedOut.closedLeft);
+    }
+    // With the time available the refusal is classified before the tab closes.
+    const classified = await scenario(() => undefined);
+    assert.match(classified.step!, /^-code-document-changed-url-(equal|equivalent|different)-tab-(same|absent|other)$/);
+    assert.equal(classified.closes, 1);
+});

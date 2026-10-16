@@ -39,6 +39,8 @@ const finalProofReserveMs = 50000;
 // Keep room for the fixed result envelope, coverage counters and transport wrapper.
 const resultMetadataReserve = 8192;
 const configurationWaitMs = 10000;
+// The optional document-changed classification (ihg-rewrite-1) never eats into cleanup.
+const cleanupReserveMs = methods['tab.close'].defaultTimeoutMs, diagnosticBudgetMs = 2000, diagnosticMinMs = 100;
 // 0.3 allowed 70 s per hotel. Ask for that, capped at what the registry allows today (S-reg raises it to 70000).
 const offersReadMs = Math.min(70000, methods['fetch.read'].maxTimeoutMs, endpoints['ihg.offers'].maxTimeoutMs);
 const connectorCode = (error: unknown): ErrorCode => error instanceof ConnectorError && (errorCodes as readonly string[]).includes(error.code) ? error.code as ErrorCode : 'internal-error';
@@ -360,13 +362,19 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         // value-free reads tell its cause apart: url.compare of the page's own URL against the
         // pinned observation (equal: the page did not rewrite, Chrome's side moved; equivalent;
         // different: the page rewrote non-equivalently), and tab.state's document (same, absent,
-        // other). Either failing leaves the step as it was.
+        // other). They are optional: they share at most 2 s of what is left after tab.close's
+        // reserve, are skipped when that is not available, and any failure (an expired operation
+        // included) leaves the step and the cleanup exactly as they were.
         if (classify && pinned && tab && suffix.endsWith('-code-document-changed') && !op.signal.aborted) {
-            const timeoutMs = Math.max(1, Math.min(2000, op.remaining()));
             try {
-                const {relation} = await op.call('url.compare', {document: pinned.document, url: pinned.url, recipe: 'ihg.search-presentation'}, {timeoutMs});
-                const state = await op.call('tab.state', {tab}, {timeoutMs});
-                suffix += '-url-' + relation + '-tab-' + (state.document?.id === pinned.document.id ? 'same' : state.document ? 'other' : 'absent');
+                const end = Date.now() + Math.min(diagnosticBudgetMs, op.remaining() - cleanupReserveMs), left = () => end - Date.now();
+                if (left() >= diagnosticMinMs) {
+                    const {relation} = await op.call('url.compare', {document: pinned.document, url: pinned.url, recipe: 'ihg.search-presentation'}, {timeoutMs: left()});
+                    if (left() >= diagnosticMinMs) {
+                        const state = await op.call('tab.state', {tab}, {timeoutMs: left()});
+                        if (left() > 0) suffix += '-url-' + relation + '-tab-' + (state.document?.id === pinned.document.id ? 'same' : state.document ? 'other' : 'absent');
+                    }
+                }
             } catch { /* unclassified */ }
         }
         let cleanupComplete = true;
