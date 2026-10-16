@@ -47,7 +47,9 @@ rules or a demonstrated discovery failure; do not duplicate policy into them.
    directly; do not add a formal plan or separate review merely for ceremony. For
    harder work, the main agent is an orchestrator, task assigner, and quick
    integration gate rather than an implementer or its own final reviewer. Before
-   implementation, express the work as an explicit directed acyclic graph (DAG)
+   implementation, establish the persistent plan described in
+   [Active work and evidence](#active-work-and-evidence) and express execution
+   dependencies as an explicit directed acyclic graph (DAG)
    whose nodes identify dependencies, assigned worker, inputs, outputs, file scope,
    and acceptance checks. Create a feature branch in a disposable integration
    worktree. Create a separate subtask branch and worktree for each implementation
@@ -122,8 +124,10 @@ orchestrator with the evidence, the proposed node change and its dependency
 impact; it continues only in-scope work meanwhile. Every assignment repeats this
 rule.
 
-The orchestrator keeps one current plan with node status and open scope reports.
-It applies local changes, such as adding, splitting or reordering nodes, and tells
+The orchestrator maintains the same persistent plan throughout the effort, with
+node status and open scope reports. Discoveries and replanning update that plan
+instead of replacing it with a disconnected plan for the latest problem. It
+applies local changes, such as adding, splitting or reordering nodes, and tells
 the affected workers. Changes to contracts, ownership or merged work go through
 the two-model replanning above. The same kind of scope report from two nodes, or
 an exit check that proves unreachable, means the decomposition is wrong. Judge
@@ -164,19 +168,86 @@ observation.
 
 ## Active work and evidence
 
-Complex work may use an ignored `.dev/` document as both plan and temporary spec.
-It captures the current objective, scope and non-goals, chosen design and rationale,
-acceptance criteria, verification, unresolved decisions, and other coordination
-required by the applicable collaboration policy. Small changes update an existing
-owner and do not create a plan for ceremony.
+Complex work uses one persistent plan in `.dev/<task>/` inside the active
+feature branch's integration worktree. For work performed directly on an isolated
+development branch, use `.dev/<task>/` in that branch's checkout. Do not put the
+plan in the `main` checkout or create separate authoritative plans in subtask
+worktrees. Give workers access to the shared plan and identify its location in
+each assignment. Private storage outside the checkout remains an option when
+required for sensitive content or shared coordination; identify that single
+location explicitly.
+
+The plan belongs to the development effort but remains ignored and untracked;
+it is not committed to the development branch. Ignored files are local to a
+checkout, remain there across branch switches, and are not carried into clones or
+new worktrees. Before switching that checkout away from the development effort,
+transfer or remove its plan. When moving work, explicitly transfer the current
+plan to the new active development checkout,
+update its location in assignments, and retire the old copy as an authoritative
+source. Small changes update an existing owner and do not create a plan for ceremony. The plan is the shared
+working source for the whole effort, including investigations, implementation,
+review fixes, and verification; conversation memory is not its substitute.
+
+Start with the overall objective, scope and non-goals, and first-level sections.
+Refine the same plan as evidence reveals more work, using numbered sections and
+subsections such as `1`, `1.1`, and `1.1.1`. Each section states the specific
+problem it solves and how it contributes to its parent and the overall objective.
+It includes the task breakdown, current status, dependencies, proposed tests and
+observable success criteria. Record the chosen approach, relevant rationale,
+unresolved questions, and verification evidence where they apply. For assigned
+work, include its owner, inputs, outputs, file scope, and enough current context
+and next steps for another worker to resume without reconstructing the conversation.
+Parent sections may summarize and link to that detail in their children.
+
+Keep an entry document with the overall objective, section navigation, progress,
+and remaining work. The model decides whether the plan needs one file or several,
+when to extract subsections into documents or nested folders, and when to combine
+or reorganize them. There are no fixed file-count, length, or depth thresholds.
+Use relative paths for links within the plan; when restructuring, repair affected
+incoming and outgoing links and navigation.
+
+The persistent plan includes an explicit execution DAG as its authoritative task
+and dependency structure. Numbered sections organize problems and context; their
+nesting or document order does not establish execution dependencies. Link each
+executable task to its section and record its dependency edges and status in the
+plan. Keep the DAG current when adding, splitting, or reorganizing tasks, and
+check that dependency changes preserve acyclicity. The entry document shows or
+links to the current DAG and identifies ready, running, blocked, and completed
+nodes so workers can find available work without reading every section.
+
+A node is ready when all prerequisites have passed their acceptance checks and
+required outputs are available; implementation nodes also require their
+dependencies to have landed in the feature branch. Schedule ready independent
+nodes concurrently wherever worker capacity, file ownership, and integration
+constraints permit. After completion or a dependency change, recompute which
+nodes are ready. A shared parent section does not require sequential execution,
+and tasks in different sections may still depend on one another.
+
+The initial sections and DAG are provisional, not a fixed set of containers or
+nodes. Add a subsection only when its problem logically serves that parent's
+purpose. Newly discovered work with a distinct or cross-cutting purpose may
+create a new first-level section and new DAG nodes, even when it fits none of the
+existing sections. Missing nodes may require substantial changes to the DAG;
+this is allowed, not limited to expanding existing nodes. Reorder, renumber,
+regroup, split, or combine sections as needed, and update affected links,
+dependencies, assignments, and readiness together. Keep the overall objective
+and remaining work visible through the restructuring. Apply the scope and
+replanning rules above before authorizing expanded work. Before switching tasks, after
+resolving a discovered problem, at handoff or resumption, and before declaring
+completion, update and consult the relevant section and its parent context,
+including the entry document. Record what passed, what remains, and the next
+work to take up. Completing a subsection does not complete its parent; check the
+parent's success criteria and remaining tasks before closing it.
 
 Exploratory drafts, alternatives, disagreements, raw transcripts, model and effort
 metadata, and session IDs remain in resumable provider sessions and private storage
 outside Git. Identify exact plan text during discussion by a digest of the private
 plan; never add revision ledgers or debate chronology to the plan.
 
-Before work completes or is abandoned, merge enduring requirements and rationale
-into their owners, generalize reusable lessons, and delete the temporary plan.
+Before the final merge, or before work completes without a merge or is abandoned,
+merge enduring requirements and rationale into their owners, generalize reusable
+lessons, and delete the temporary plan folder. Keep plan files untracked throughout
+the effort and verify that none are staged or included in the final diff.
 Active coordination that must survive another checkout or device belongs in the
 pull request or another task-tracking system, not in a tracked development file.
 Review findings and verdicts live in the pull request and identify the reviewed
