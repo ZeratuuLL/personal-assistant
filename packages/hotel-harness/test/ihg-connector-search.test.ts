@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {methods} from '../../browser-extension/src/hotel/connector/contract.js';
 import {endpoints} from '../../browser-extension/src/hotel/connector/security-registry.js';
 import test from 'node:test';
-import {ihgPriceResultMatchesRequest, type IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import {ihgProfilePriceResultMatchesRequest as ihgPriceResultMatchesRequest, type IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {normalizeIhgHotel, projectIhgPriceResult} from '../src/providers/ihg/normalize.js';
@@ -16,13 +16,14 @@ import {scanBudgetUnverified, scanTruncated} from '../src/distance-scan.js';
 
 const hotelQuery = (payments: HotelQuery['payments'] = ['cash'], change: Partial<HotelQuery> = {}): HotelQuery => ({source: 'ihg', profile: 'synthetic', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments, ...change});
 const request = (change: Partial<IhgPriceRequest> = {}, payments: IhgPriceRequest['query']['payments'] = ['cash']): IhgPriceRequest =>
-    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
+    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
 const fast = {pause: async () => {}, configWaitMs: 50};
 async function run(scenario: Scenario, req = request(), options = {}) {
     const op = new IhgFixtureOperation(scenario);
     try { return {raw: await searchIhgPrices(op, req, {...fast, ...options}), op}; } finally { op.close(); }
 }
-const bound = (op: IhgFixtureOperation) => { op.snapshot = {binding: {identityDigest: 'c'.repeat(64), salt, source: 'ihg'} as never}; return op; };
+/** Profile-session search needs no binding: the operation as it is. */
+const bound = (op: IhgFixtureOperation) => op;
 
 test('destination, redirect, catalog and offers produce a request-matching, distance-ordered result', async () => {
     const {raw, op} = await run({hotels: [{code: 'MIAFR', km: 90}, {code: 'MIABC', km: 4}, {code: 'MIAM2', miles: 2}, {code: 'MIAUK'}]});
@@ -222,7 +223,7 @@ test('searchIhgConnector renders a HotelResult and maps failures to the 0.3 erro
     const ok = bound(new IhgFixtureOperation({}));
     try {
         const result = await searchIhgConnector(ok, hotelQuery(), {}, fast);
-        assert.equal(result.accountContext, 'identity-verified');
+        assert.equal(result.accountContext, 'session-verified');
         assert.equal(result.hotels[0]!.code, 'MIABC');
         assert.equal(result.hotels[0]!.offers[0]!.cash?.total, 240);
         assert.equal(JSON.stringify(result).includes(salt), false);
@@ -296,9 +297,6 @@ test('a stay, occupancy or distance the provider contract cannot serve is refuse
         await assert.rejects(searchIhgConnector(op, hotelQuery(['cash'], {currency: 'EUR'}), {}, fast), {code: 'CURRENCY_UNSUPPORTED'});
         await assert.rejects(searchIhgConnector(op, hotelQuery(), {maxDistanceKm: 1000}, fast), {code: 'INVALID_SEARCH'});
         assert.equal(op.calls.length, 0);
-        const unbound = new IhgFixtureOperation({});
-        await assert.rejects(searchIhgConnector(unbound, hotelQuery(), {}, fast), {code: 'HOTEL_ACCOUNT_CONNECT_REQUIRED'});
-        unbound.close();
     } finally { op.close(); }
 });
 

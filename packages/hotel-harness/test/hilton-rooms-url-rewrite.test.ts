@@ -6,7 +6,7 @@
 // request cap are unchanged.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import type {HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type {Method, Params, Results} from '../../browser-extension/src/hotel/connector/contract.js';
 import {searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import {HotelError} from '../src/errors.js';
@@ -16,7 +16,7 @@ import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (): HiltonPriceRequest => {
     const {source: _s, profile, ...q} = query;
-    return {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: q, maxDistanceKm: 48.28032, name: null, brand: null};
+    return {source: 'hilton', profile, action: 'search-prices-v2', query: q, maxDistanceKm: 48.28032, name: null, brand: null};
 };
 const rows: CatalogRow[] = [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'MIAUNKX', miles: 3}];
 const pricing = new Set(['hilton.availability', 'hilton.rooms', 'hilton.payment']);
@@ -54,7 +54,7 @@ async function priced(between?: Rewrite, during?: Rewrite, scenario: Scenario = 
 }
 async function failed(between?: Rewrite, during?: Rewrite) {
     const op = new RewritingOperation({rows}, between, during);
-    (op as any).snapshot = {binding: {salt, identityDigest: 'c'.repeat(64)}};
+    (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}};
     try { await searchHiltonConnector(op as any, query, {}, {}); } catch (error) { if (error instanceof HotelError) return {error, op}; throw error; } finally { op.close(); }
     assert.fail('the search succeeded');
 }

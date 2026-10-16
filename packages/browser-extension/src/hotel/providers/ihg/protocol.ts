@@ -58,6 +58,11 @@ export interface IhgPriceQuery {
     currency: 'USD';
     payments: IhgPricePayment[];
 }
+/** The current harness's profile-based request has no account expectation. */
+export type IhgProfilePriceRequest = Omit<IhgPriceRequest, 'expected'>;
+/** The current harness's profile-based result has no account proof. */
+export type IhgProfilePriceResult = Omit<IhgPriceResult, 'proof'>;
+/** Legacy 0.3 envelope: the profile request plus the bound account expectation. */
 export interface IhgPriceRequest {
     source: 'ihg';
     profile: string;
@@ -216,8 +221,12 @@ export function validIhgPriceQuery(value: unknown): value is IhgPriceQuery {
     return value.payments.every(payment => ['cash', 'points', 'cash_points'].includes(payment)) && new Set(value.payments).size === value.payments.length;
 }
 export const ihgRewardsRequested = (query: IhgPriceQuery) => query.payments.includes('points') || query.payments.includes('cash_points');
+const withoutKey = (value: Record<string, unknown>, key: string) => { const { [key]: _omitted, ...rest } = value; return rest; };
 export function validIhgPriceRequest(value: unknown): value is IhgPriceRequest {
-    return object(value) && exact(value, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) && value.source === 'ihg' && value.action === 'search-prices-v2' && typeof value.profile === 'string' && /^[a-z0-9_-]{1,32}$/.test(value.profile) && validProof(value.expected) && validIhgPriceQuery(value.query) && typeof value.maxDistanceKm === 'number' && Number.isFinite(value.maxDistanceKm) && value.maxDistanceKm > 0 && value.maxDistanceKm <= ihgMaxDistanceKm && (value.name === null || closedText(value.name, 128)) && (value.brand === null || closedText(value.brand, 128));
+    return object(value) && exact(value, ['source', 'profile', 'action', 'expected', 'query', 'maxDistanceKm', 'name', 'brand']) && validProof(value.expected) && validIhgProfilePriceRequest(withoutKey(value, 'expected'));
+}
+export function validIhgProfilePriceRequest(value: unknown): value is IhgProfilePriceRequest {
+    return object(value) && exact(value, ['source', 'profile', 'action', 'query', 'maxDistanceKm', 'name', 'brand']) && value.source === 'ihg' && value.action === 'search-prices-v2' && typeof value.profile === 'string' && /^[a-z0-9_-]{1,32}$/.test(value.profile) && validIhgPriceQuery(value.query) && typeof value.maxDistanceKm === 'number' && Number.isFinite(value.maxDistanceKm) && value.maxDistanceKm > 0 && value.maxDistanceKm <= ihgMaxDistanceKm && (value.name === null || closedText(value.name, 128)) && (value.brand === null || closedText(value.brand, 128));
 }
 function validRule(value: unknown): boolean {
     return object(value) && exact(value, ['name', 'description', 'frequency', 'unit', 'computation', 'values', 'currency', 'paidAtHotel']) && closedText(value.name, 160) && (value.description === null || closedText(value.description, 2048, true)) && (value.frequency === null || closedText(value.frequency, 80, true)) && (value.unit === null || closedText(value.unit, 80, true)) && (value.computation === null || closedText(value.computation, 80, true)) && Array.isArray(value.values) && value.values.length <= 20 && value.values.every((entry: unknown) => closedText(entry, 80, true)) && (value.currency === null || value.currency === 'USD') && (value.paidAtHotel === null || typeof value.paidAtHotel === 'boolean');
@@ -225,7 +234,7 @@ function validRule(value: unknown): boolean {
 function validCharge(value: unknown): value is IhgPriceCharge {
     return object(value) && exact(value, ['name', 'kind', 'stayAmount', 'includedInBase', 'rules']) && closedText(value.name, 160) && ['FEE', 'TAX'].includes(value.kind) && money(value.stayAmount) && typeof value.includedInBase === 'boolean' && Array.isArray(value.rules) && value.rules.length <= 20 && value.rules.every(validRule);
 }
-function validQuote(value: unknown, request: IhgPriceRequest): value is IhgPriceCashQuote {
+function validQuote(value: unknown, request: IhgProfilePriceRequest): value is IhgPriceCashQuote {
     if (!object(value) || !exact(value, ['roomCode', 'roomName', 'description', 'rateCode', 'rateName', 'refundable', 'memberRate', 'cancellation', 'cancellationDeadline', 'averageNightlyBase', 'averageNightlyWithFees', 'averageNightlyWithTaxes', 'stayTotalWithTaxes', 'charges']) || !closedText(value.roomCode, 32) || !closedText(value.roomName, 256) || !closedText(value.description, 4096, true) || !closedText(value.rateCode, 64) || !closedText(value.rateName, 256) || typeof value.refundable !== 'boolean' || typeof value.memberRate !== 'boolean' || !nullableText(value.cancellation, 4096) || !nullableText(value.cancellationDeadline, 64) || ![value.averageNightlyBase, value.averageNightlyWithFees, value.averageNightlyWithTaxes, value.stayTotalWithTaxes].every(money) || !Array.isArray(value.charges) || value.charges.length > 40 || !value.charges.every(validCharge))
         return false;
     if (value.averageNightlyWithFees < value.averageNightlyBase || value.averageNightlyWithTaxes < value.averageNightlyWithFees)
@@ -269,7 +278,7 @@ function validRewardOffer(value: unknown, query: IhgPriceQuery, mixed: boolean):
     return block.invalid ? block.nonRefundable === null && block.options.length === 0 : block.options.every((option: unknown) => validRewardOption(option, query));
 }
 // Shape, bounds and request consistency of the reward part (at most 96 KiB).
-export function validIhgPriceRewards(value: unknown, request: IhgPriceRequest): value is IhgPriceRewards {
+export function validIhgPriceRewards(value: unknown, request: IhgProfilePriceRequest): value is IhgPriceRewards {
     if (!object(value) || !exact(value, ['summary', 'offers', 'fees']) || !validIhgRewardSummary(value.summary) || !Array.isArray(value.offers) || value.offers.length > 20 || !Array.isArray(value.fees) || value.fees.length > 20 || !value.fees.every(validRule))
         return false;
     const summary = value.summary, requested = ihgRewardsRequested(request.query), mixed = request.query.payments.includes('cash_points') && !summary.mixedDropped;
@@ -279,13 +288,13 @@ export function validIhgPriceRewards(value: unknown, request: IhgPriceRequest): 
         return false;
     return value.offers.every((offer: unknown) => validRewardOffer(offer, request.query, mixed)) && bytes(value) <= ihgPriceRewardLimit;
 }
-export function validIhgPricedHotel(value: unknown, request: IhgPriceRequest): value is IhgPricedHotel {
+export function validIhgPricedHotel(value: unknown, request: IhgProfilePriceRequest): value is IhgPricedHotel {
     if (ihgPricedHotelValidationStage(value, request) !== 'valid')
         return false;
     return true;
 }
 export type IhgPricedHotelValidationStage = 'property-shape' | 'property-code' | 'property-name' | 'property-address' | 'property-brand' | 'property-availability' | 'property-distance' | 'property-rating' | 'property-link' | 'room-link' | 'quotes' | 'quote' | 'rewards' | 'identity' | 'valid';
-export function ihgPricedHotelValidationStage(value: unknown, request: IhgPriceRequest): IhgPricedHotelValidationStage {
+export function ihgPricedHotelValidationStage(value: unknown, request: IhgProfilePriceRequest): IhgPricedHotelValidationStage {
     if (!object(value))
         return 'property-shape';
     if (typeof value.code !== 'string' || !/^[A-Z0-9]{5}$/.test(value.code))
@@ -335,7 +344,7 @@ export function ihgPricedHotelValidationStage(value: unknown, request: IhgPriceR
 // The extension never marks points or Points & Cash available. Cash is available
 // exactly when cash quotes were returned. `complete` is a cash-only request with
 // cash; `partial` has cash or captured reward data for another requested payment.
-function validCoverage(value: unknown, request: IhgPriceRequest, status: IhgPriceStatus, hotels: IhgPricedHotel[]): value is IhgPriceCoverage {
+function validCoverage(value: unknown, request: IhgProfilePriceRequest, status: IhgPriceStatus, hotels: IhgPricedHotel[]): value is IhgPriceCoverage {
     if (!object(value) || !exact(value, ['cash', 'points', 'cash_points']))
         return false;
     for (const payment of ['cash', 'points', 'cash_points'] as const) {
@@ -359,19 +368,25 @@ function validCoverage(value: unknown, request: IhgPriceRequest, status: IhgPric
     }
     return Object.values(value).every(row => row.status === 'not-requested' || row.status === 'unverified' || row.status === 'error');
 }
-export function validIhgCatalogCoverage(value: unknown, request: IhgPriceRequest): value is IhgCatalogCoverage {
+export function validIhgCatalogCoverage(value: unknown, request: IhgProfilePriceRequest): value is IhgCatalogCoverage {
     if (!object(value) || !exact(value, ['hotels', 'matching', 'withinDistance', 'distanceUnknown', 'extent', 'stopReason']) || ![value.hotels, value.matching, value.withinDistance, value.distanceUnknown].every(count) || !ihgCatalogExtents.includes(value.extent) || value.stopReason !== 'completed')
         return false;
     return value.hotels <= 120 && value.matching <= value.hotels && value.distanceUnknown <= value.matching && value.withinDistance <= value.matching - value.distanceUnknown && request.maxDistanceKm > 0;
 }
-export function validIhgPriceScanCoverage(value: unknown, request: IhgPriceRequest, hotels: IhgPricedHotel[]): value is IhgPriceScanCoverage {
+export function validIhgPriceScanCoverage(value: unknown, request: IhgProfilePriceRequest, hotels: IhgPricedHotel[]): value is IhgPriceScanCoverage {
     if (!object(value) || !exact(value, ['catalog', 'attempts', 'maxDistanceKm']) || !validIhgCatalogCoverage(value.catalog, request) || !object(value.attempts) || !exact(value.attempts, ['attempted', 'noVerifiedPrice', 'failed', 'stopReason']) || !(ihgScanStopReasons as readonly unknown[]).includes(value.attempts.stopReason) || value.maxDistanceKm !== request.maxDistanceKm)
         return false;
     const scan = value as unknown as IhgPriceScanCoverage;
     return validDistanceScanFacts(scan, distanceScanPolicies.ihg) && detailedPricedHotels(scan) === hotels.length;
 }
 export function ihgPriceResultMatchesRequest(value: unknown, request: IhgPriceRequest): value is IhgPriceResult {
-    if (!validIhgPriceRequest(request) || !object(value) || !exact(value, ['kind', 'status', 'phase', 'proof', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'maxDistanceKm', 'scanCoverage', 'paymentCoverage', 'accountStage']) || value.kind !== 'hotel-ihg-prices-v1' || !ihgPriceStatuses.includes(value.status) || !ihgPricePhases.includes(value.phase) || !validProof(value.proof) || JSON.stringify(value.proof) !== JSON.stringify(request.expected) || JSON.stringify(value.query) !== JSON.stringify(request.query) || !Number.isSafeInteger(value.observedAt) || value.observedAt <= 0 || value.maxDistanceKm !== request.maxDistanceKm || !(value.accountStage === null || hotelAccountStages.includes(value.accountStage)) || !Array.isArray(value.hotels) || value.hotels.length > 120 || !value.hotels.every((hotel: unknown) => validIhgPricedHotel(hotel, request)))
+    return validIhgPriceRequest(request) && object(value) && Object.hasOwn(value, 'proof') && validProof(value.proof) && JSON.stringify(value.proof) === JSON.stringify(request.expected) &&
+        ihgProfilePriceResultMatchesRequest(withoutKey(value, 'proof'), withoutKey(request as unknown as Record<string, unknown>, 'expected') as unknown as IhgProfilePriceRequest);
+}
+/** The shared result validation for the current profile envelope (and, through the legacy
+ * wrapper above, the 0.3 one). */
+export function ihgProfilePriceResultMatchesRequest(value: unknown, request: IhgProfilePriceRequest): value is IhgProfilePriceResult {
+    if (!validIhgProfilePriceRequest(request) || !object(value) || !exact(value, ['kind', 'status', 'phase', 'query', 'observedAt', 'resolvedDestination', 'hotels', 'maxDistanceKm', 'scanCoverage', 'paymentCoverage', 'accountStage']) || value.kind !== 'hotel-ihg-prices-v1' || !ihgPriceStatuses.includes(value.status) || !ihgPricePhases.includes(value.phase) || JSON.stringify(value.query) !== JSON.stringify(request.query) || !Number.isSafeInteger(value.observedAt) || value.observedAt <= 0 || value.maxDistanceKm !== request.maxDistanceKm || !(value.accountStage === null || hotelAccountStages.includes(value.accountStage)) || !Array.isArray(value.hotels) || value.hotels.length > 120 || !value.hotels.every((hotel: unknown) => validIhgPricedHotel(hotel, request)))
         return false;
     const hotels = value.hotels as IhgPricedHotel[];
     const codes = new Set<string>();
@@ -408,11 +423,14 @@ export function ihgPriceResultMatchesRequest(value: unknown, request: IhgPriceRe
     return value.resolvedDestination === null;
 }
 export function emptyIhgPriceResult(request: IhgPriceRequest, status: IhgPriceStatus = 'migration-pending', phase: IhgPricePhase = 'initialization'): IhgPriceResult {
+    return { ...emptyIhgProfilePriceResult(request, status, phase), proof: request.expected };
+}
+export function emptyIhgProfilePriceResult(request: IhgProfilePriceRequest, status: IhgPriceStatus = 'migration-pending', phase: IhgPricePhase = 'initialization'): IhgProfilePriceResult {
     const requested = (payment: IhgPricePayment): IhgPricePaymentStatus => request.query.payments.includes(payment) ? 'unverified' : 'not-requested';
-    return { kind: 'hotel-ihg-prices-v1', status, phase, proof: request.expected, query: request.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], maxDistanceKm: request.maxDistanceKm, scanCoverage: null, paymentCoverage: { cash: { status: requested('cash'), detail: null }, points: { status: requested('points'), detail: null }, cash_points: { status: requested('cash_points'), detail: null } }, accountStage: null };
+    return { kind: 'hotel-ihg-prices-v1', status, phase, query: request.query, observedAt: Date.now(), resolvedDestination: null, hotels: [], maxDistanceKm: request.maxDistanceKm, scanCoverage: null, paymentCoverage: { cash: { status: requested('cash'), detail: null }, points: { status: requested('points'), detail: null }, cash_points: { status: requested('cash_points'), detail: null } }, accountStage: null };
 }
 // The fallback reward part when a page's reward data fails validation: cash is
 // kept, rewards become a summary-only error (or not-requested).
-export function fallbackIhgPriceRewards(request: IhgPriceRequest): IhgPriceRewards {
+export function fallbackIhgPriceRewards(request: IhgProfilePriceRequest): IhgPriceRewards {
     return { summary: { status: ihgRewardsRequested(request.query) ? 'error' : 'not-requested', rewardPlans: 'none', rewardOffers: 'none', correlated: 'none', pointsOnly: 'none', pointsCash: 'none', options: 'none', reasons: [], mixedDropped: false }, offers: [], fees: [] };
 }

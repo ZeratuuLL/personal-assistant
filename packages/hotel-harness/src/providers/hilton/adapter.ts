@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { defaultHiltonMaxDistanceKm,type HiltonPriceRequest,type HiltonPriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import { defaultHiltonMaxDistanceKm,type HiltonProfilePriceRequest,type HiltonProfilePriceResult } from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import { HotelError } from '../../errors.js';
 import { validateCriteria,validateQuery } from '../../request.js';
 import { distanceScanPolicies } from '../../sources.js';
@@ -16,10 +16,9 @@ import { authenticatedHiltonResult,labelHiltonStop,searchHiltonConnector,type Hi
 import { validateHiltonEvidence } from './normalize.js';
 import { assertHiltonQuerySupported } from './search.js';
 
-type Binding={salt:string;identityDigest:string};
-function priceRequest(query:HotelQuery,criteria:SearchCriteria,binding:Binding):HiltonPriceRequest{
+function priceRequest(query:HotelQuery,criteria:SearchCriteria):HiltonProfilePriceRequest{
  const {source:_source,profile,...q}=query;
- return {source:'hilton',profile,action:'search-prices-v2',expected:{salt:binding.salt,identityDigest:binding.identityDigest},query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
+ return {source:'hilton',profile,action:'search-prices-v2',query:q,maxDistanceKm:criteria.maxDistanceKm??defaultHiltonMaxDistanceKm,name:criteria.name??null,brand:criteria.brand??null};
 }
 export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{refresh?:boolean;signal?:AbortSignal;onHumanLogin?:(message:string)=>void;connector?:ConnectorSeams}={}):Promise<HotelResult>{
  validateQuery(query);validateCriteria(criteria);
@@ -40,16 +39,16 @@ export async function searchHilton(query:HotelQuery,criteria:SearchCriteria&{ref
  let work:HiltonSearchDiagnostic|undefined;
  try{
   const result=await runWork<HotelResult>({source:'hilton',profile:query.profile,action:'search',methods:hiltonMethods,driver:()=>driver=new HiltonAccountDriver(),signal,onHumanLogin,seams:connector,
-   // The 15-minute raw-result cache is a separate path for unsuppressed bound profiles: a hit is a
-   // historical capture, never a fresh account observation.
+   // The 15-minute raw-result cache returns before browser admission, during an attempt interval
+   // too: a hit is a historical profile capture with its original time, never session evidence.
    early:refresh?undefined:(snapshot,directory)=>{
-    const binding=snapshot.binding as Binding,request=priceRequest(query,search,binding);
-    const cached:HiltonPriceResult|undefined=readHiltonCache(directory,hiltonCacheKey(binding,request),request);
+    const request=priceRequest(query,search);
+    const cached:HiltonProfilePriceResult|undefined=readHiltonCache(directory,hiltonCacheKey(snapshot.connection.extensionId,request),request);
     return cached?authenticatedHiltonResult(query,cached,search,true):undefined;
    }},
    async (operation,parts)=>{
     const value=await searchHiltonConnector(operation,query,search,{cacheDirectory:staging,refresh:true,diagnostic:work={}});
-    const binding=operation.snapshot.binding as Binding,request=priceRequest(query,search,binding),key=hiltonCacheKey(binding,request);
+    const request=priceRequest(query,search),key=hiltonCacheKey(operation.snapshot.connection.extensionId,request);
     published=()=>{const raw=readHiltonCache(staging,key,request);if(raw)writeHiltonCache(parts.directory,key,raw);};
     return value;
    });

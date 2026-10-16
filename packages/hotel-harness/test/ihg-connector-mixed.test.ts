@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {hotelProvider} from '../src/providers/index.js';
 import {renderComparison, type HotelComparisonResult} from '../src/comparison.js';
 import {aggregatePaymentCoverage, offerEligibility, renderOffers} from '../src/offers.js';
@@ -20,7 +20,7 @@ const all: HotelQuery['payments'] = ['cash', 'points', 'cash_points'];
 const query: HotelQuery = {source: 'ihg', profile: 'synthetic', destination: 'Miami', checkIn: stay.checkIn, checkOut: stay.checkOut, occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: all};
 const norm = (text: string) => text.normalize('NFKC').replace(/\s+/g, ' ').trim();
 const reward = (payload: any, index = 0) => payload.hotels[0].rateDetails.offers.filter((offer: any) => offer.ratePlanCode !== 'FLEX')[index];
-const requestOf = (q: HotelQuery): IhgPriceRequest => ({source: 'ihg', profile: q.profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {destination: q.destination, checkIn: q.checkIn, checkOut: q.checkOut, adults: 2, currency: 'USD', payments: [...q.payments]}, maxDistanceKm: 48.28032, name: null, brand: null});
+const requestOf = (q: HotelQuery): IhgPriceRequest => ({source: 'ihg', profile: q.profile, action: 'search-prices-v2', query: {destination: q.destination, checkIn: q.checkIn, checkOut: q.checkOut, adults: 2, currency: 'USD', payments: [...q.payments]}, maxDistanceKm: 48.28032, name: null, brand: null});
 /** The engine run for one hotel whose offers response is `payload`, normalized as the CLI does. */
 async function property(payload: any, q: HotelQuery = query, criteria: SearchCriteria = {}): Promise<HotelOption> {
     const op = new IhgFixtureOperation({hotels: [{code: 'MIABC', km: 1.2}], offers: () => payload});
