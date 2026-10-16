@@ -219,6 +219,10 @@ const codes = {'destination-ambiguous': 'DESTINATION_AMBIGUOUS', 'selection-unve
  * operation (the work of `HotelRecoveryPolicy.run`). Direct results first; one
  * identical retry of an exact static shell; then the main-site form. */
 export async function readMarriottConnectorPrices(op: LocalHotelOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: MarriottConnectorOptions = {}): Promise<HotelPriceEvidence> {
+    return normalizeMarriottPublicPrices(await collectMarriottConnectorPrices(op, query, criteria, options), query, criteria);
+}
+/** The ready 0.3 result `readMarriottConnectorPrices` normalizes; any other outcome throws its error. */
+export async function collectMarriottConnectorPrices(op: LocalHotelOperation, query: HotelQuery, criteria: SearchCriteria = {}, options: MarriottConnectorOptions = {}): Promise<MarriottPublicPriceResult> {
     assertMarriottPublicQuery(query);
     validateCriteria(criteria);
     if ((criteria.maxDistanceKm ?? defaultMarriottMaxDistanceKm) > marriottMaxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
@@ -254,7 +258,7 @@ export async function readMarriottConnectorPrices(op: LocalHotelOperation, query
         }
         throw error;
     }
-    return normalizeMarriottPublicPrices(response, query, criteria);
+    return response;
 }
 export interface MarriottAccountOptions extends MarriottConnectorOptions {driver?: MarriottAccountDriver; credentials?: CredentialRecovery; mode?: 'session-first' | 'login'}
 /** `auth check/setup/attach/login`: the session proof and any sign-in are the policy's;

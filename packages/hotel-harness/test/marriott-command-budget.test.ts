@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import type {Method} from '../../browser-extension/src/hotel/connector/contract.js';
 import {observedRoute} from '../../browser-extension/src/hotel/connector/url-policy.js';
 import type {HotelQuery, HotelResult} from '../src/types.js';
-import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
+import {collectMarriottConnectorPrices, searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
+import {MarriottAccountDriver} from '../src/providers/marriott/connector-account.js';
+import {HotelRecoveryPolicy} from '../src/connector/recovery.js';
 import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
 import {LocalHotelOperation} from '../src/connector/operation.js';
 import {HotelError} from '../src/errors.js';
@@ -116,6 +118,28 @@ async function composed(t: TestContext, router: Router, ready?: Parameters<typeo
     return {f, m, op, result};
 }
 
+test('a representative ten-hotel enrichment finishes its requested evidence under the collection ceiling', async t => {
+    // 120 results (40-card pages, two read), ten Courtyard properties across both pages, twelve
+    // rooms of four raw wrappers each, taxes, expansion, points and delayed readiness throughout.
+    // Both account proofs and cleanup run as in an ordinary search; the evidence is the ready
+    // result before normalization (normalizing ten room summaries is scope report B3-F-1).
+    const f = await marriottEngineFixture(t, testPages(budgetSite())), m = meter(f.site);
+    delayedReadiness(f.site);
+    const op = await f.open();
+    let response;
+    try { response = await new HotelRecoveryPolicy(op, new MarriottAccountDriver(roomyTiming)).run(o => collectMarriottConnectorPrices(o, q, {brand: 'Courtyard'}, {timing: roomyTiming})); }
+    finally { await op.close(); }
+    const records = m.calls + 1;
+    console.log('B3-F composed: ' + JSON.stringify({records, counted: op.commands, bytes: m.bytes, peakCaptures: m.peakCaptures, methods: Object.fromEntries(m.methods)}));
+    assert.equal(response.status, 'ready');
+    assert.deepEqual(response.attempts, {attempted: 10, noVerifiedPrice: 10, failed: 0, stopReason: 'completed'});
+    assert.equal(response.page!.pagination.page, 2);
+    for (const detail of response.details) assert.deepEqual([detail.rates!.reason, detail.roomPoints!.reason], ['rates-unparsed', 'points-unparsed'], detail.propertyCode);
+    assert.equal(fetched(f.site), 4);
+    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+    assert.ok(op.commands >= records);
+    assert.ok(op.commands < marriottCommandBudget.ceiling, String(op.commands));
+});
 
 // Room candidates: the lazy traversal chooses exactly the card the full one chose.
 const context = {kind: 'marriott-stay' as const, hotel: 'Courtyard Miami 1', checkIn: stay.checkIn, checkOut: stay.checkOut, adults: stay.adults};
