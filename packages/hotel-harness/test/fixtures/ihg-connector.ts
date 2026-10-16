@@ -92,7 +92,6 @@ export class IhgFixtureOperation implements IhgAccountOperation {
     readonly signal = new AbortController().signal;
     readonly reference = {owner};
     readonly installationId = 'd'.repeat(64);
-    snapshot: IhgAccountOperation['snapshot'] = {};
     readonly log: Log = {destinations: [], redirects: [], catalogs: [], offers: [], clicks: 0, accountReads: 0};
     readonly calls: {method: string; params: any}[] = [];
     readonly closed: string[] = [];

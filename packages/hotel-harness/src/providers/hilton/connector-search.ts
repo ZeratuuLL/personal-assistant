@@ -1,9 +1,10 @@
+import {randomBytes} from 'node:crypto';
 import {errorCodes, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
-import {defaultHiltonMaxDistanceKm, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonPriceRequest, type HiltonPriceRequest, type HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {defaultHiltonMaxDistanceKm, emptyProfilePriceResult as emptyPriceResult, hiltonNativePriceReasons, hiltonNativeRoomReasons, hiltonNativeShopReasons, priceResponseLimit, profilePriceResultMatchesRequest as priceResultMatchesRequest, validHiltonNativePriceResult, validHiltonProfilePriceRequest as validHiltonPriceRequest, type HiltonProfilePriceRequest as HiltonPriceRequest, type HiltonProfilePriceResult as HiltonPriceResult} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import type {HiltonCatalog, HiltonCatalogFailureReason} from '../../../../browser-extension/src/hotel/providers/hilton/search-page.js';
-import {emptyPriceResult, hiltonBookingURL} from '../../../../browser-extension/src/hotel/providers/hilton/search.js';
+import {hiltonBookingURL} from '../../../../browser-extension/src/hotel/providers/hilton/search.js';
 import {HotelError} from '../../errors.js';
 import {validatePriceEvidence} from '../../result.js';
 import {distanceScanPolicies} from '../../sources.js';
@@ -25,7 +26,9 @@ export interface HiltonSearchOptions {
 /** Where booking or pricing work stood at the moment the operation's signal aborted (counts and enums only). */
 export interface HiltonStopLocation {phase: 'booking' | 'pricing'; hotel: number; retries: number; reads: number; at?: 'rooms-configuration' | 'state'}
 export interface HiltonSearchDiagnostic {step?: string; stopped?: HiltonStopLocation}
-const fatal: {[key: string]: HiltonPriceResult['status']} = {'session-required': 'signed-out', 'account-changed': 'identity-mismatch', 'access-denied': 'access-denied', 'rate-limited': 'rate-limited', 'challenge': 'challenge', 'site-changed': 'site-changed', 'query-unverified': 'site-changed', 'oversized': 'site-changed', 'config-unsupported': 'site-changed', 'invalid-input': 'site-changed'};
+// `account-changed` is a session change inside one native request (its own before/after metadata), never a
+// comparison across requests or with a remembered member.
+const fatal: {[key: string]: HiltonPriceResult['status']} = {'session-required': 'signed-out', 'account-changed': 'site-changed', 'access-denied': 'access-denied', 'rate-limited': 'rate-limited', 'challenge': 'challenge', 'site-changed': 'site-changed', 'query-unverified': 'site-changed', 'oversized': 'site-changed', 'config-unsupported': 'site-changed', 'invalid-input': 'site-changed'};
 const any = (values: readonly string[]) => '(?:' + values.join('|') + ')';
 /** The closed grammar of a booking or pricing step: enums and counts only. */
 export const hiltonPricingStep = new RegExp('^hilton-(?:booking|pricing)' +
@@ -69,7 +72,8 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     let phase: HiltonPriceResult['phase'] = 'initialization', result = emptyPriceResult(req, 'site-changed');
     let tab: Awaited<ReturnType<typeof tabCreate>>['tab'] | undefined;
     const pause = options.pause ?? delay;
-    const salt = req.expected.salt;
+    // A fresh observation salt for this search's reads, never from disk; digests are unused.
+    const salt = randomBytes(32).toString('hex');
     let progress: HiltonPriceResult['catalogProgress'] = null, failure: HiltonCatalogFailureReason | null = null;
     // B2-C: rooms work records where it stands; a stop freezes that location before any refusal can replace it.
     let at: HiltonStopLocation['at'];
@@ -233,29 +237,28 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
     return cleanupComplete || refusedByStop && ['cancelled', 'timeout'].includes(result.status) ? result : emptyPriceResult(req, 'cleanup-failed', 'cleanup');
 }
 
-export interface HiltonSearchOperation extends HiltonOperation { readonly snapshot: {readonly binding?: unknown} }
+export interface HiltonSearchOperation extends HiltonOperation { readonly snapshot: {readonly connection: {readonly extensionId: string}} }
 export interface HiltonSearchDependencies extends HiltonSearchOptions {
     /** Private profile directory that holds `.hotel-cache`; omitted disables the cache. */
     cacheDirectory?: string;
     refresh?: boolean;
 }
-const statusCodes = {'signed-out': 'SIGNED_OUT', 'identity-mismatch': 'IDENTITY_MISMATCH', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED', 'browser-required': 'HOTEL_BROWSER_CONNECTION_REQUIRED', 'permission-required': 'HOTEL_BROWSER_PERMISSION_REQUIRED', cancelled: 'LOGIN_CANCELLED', timeout: 'NETWORK_ERROR', 'network-error': 'NETWORK_ERROR', 'cleanup-failed': 'HOTEL_CLEANUP_FAILED', 'destination-unverified': 'DESTINATION_AMBIGUOUS'} as const;
+const statusCodes = {'signed-out': 'SIGNED_OUT', 'access-denied': 'ACCESS_DENIED', 'rate-limited': 'ACCESS_DENIED', challenge: 'VERIFICATION_REQUIRED', 'site-changed': 'SITE_CHANGED', 'browser-required': 'HOTEL_BROWSER_CONNECTION_REQUIRED', 'permission-required': 'HOTEL_BROWSER_PERMISSION_REQUIRED', cancelled: 'LOGIN_CANCELLED', timeout: 'NETWORK_ERROR', 'network-error': 'NETWORK_ERROR', 'cleanup-failed': 'HOTEL_CLEANUP_FAILED', 'destination-unverified': 'DESTINATION_AMBIGUOUS'} as const;
 export function authenticatedHiltonResult(query: HotelQuery, raw: HiltonPriceResult, criteria: SearchCriteria, cached = false): HotelResult {
     const evidence = hiltonResult(query, raw, criteria, cached);
     validatePriceEvidence(evidence, query);
     validateHiltonEvidence(evidence, query);
-    return {...evidence, version: 8, accountContext: 'identity-verified', accountProvenance: {method: cached ? 'account-bound-historical-capture' : 'in-operation-identity-proof', source: 'hilton', profile: query.profile, capturedAt: evidence.capturedAt}};
+    // Session context only: a cached result is a historical capture of this profile, not session evidence.
+    return {...evidence, version: 9, accountContext: 'session-verified', accountProvenance: {method: cached ? 'profile-historical-capture' : 'in-operation-session-proof', source: 'hilton', profile: query.profile, capturedAt: evidence.capturedAt}};
 }
-/** The HotelRecoveryPolicy `work` for a Hilton search. The caller has already
- * verified the bound account; the cache is read here, after any recovery. */
+/** The HotelRecoveryPolicy `work` for a Hilton search. The caller has already verified
+ * the profile's signed-in session; the cache is read here, after any sign-in. */
 export async function searchHiltonConnector(op: HiltonSearchOperation, query: HotelQuery, criteria: SearchCriteria, deps: HiltonSearchDependencies = {}): Promise<HotelResult> {
     assertHiltonQuerySupported(query);
     if (criteria.maxDistanceKm !== undefined && criteria.maxDistanceKm > distanceScanPolicies.hilton.maxDistanceKm) throw new HotelError('INVALID_SEARCH', 'max-distance');
-    const binding = op.snapshot.binding as {salt: string; identityDigest: string} | undefined;
-    if (!binding) throw new HotelError('HOTEL_ACCOUNT_CONNECT_REQUIRED');
     const {source: _source, profile, ...q} = query;
-    const request: HiltonPriceRequest = {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt: binding.salt, identityDigest: binding.identityDigest}, query: q, maxDistanceKm: criteria.maxDistanceKm ?? defaultHiltonMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null};
-    const key = hiltonCacheKey(binding, request);
+    const request: HiltonPriceRequest = {source: 'hilton', profile, action: 'search-prices-v2', query: q, maxDistanceKm: criteria.maxDistanceKm ?? defaultHiltonMaxDistanceKm, name: criteria.name ?? null, brand: criteria.brand ?? null};
+    const key = hiltonCacheKey(op.snapshot.connection.extensionId, request);
     if (deps.cacheDirectory && !deps.refresh) {
         const cached = readHiltonCache(deps.cacheDirectory, key, request);
         if (cached) return authenticatedHiltonResult(query, cached, criteria, true);

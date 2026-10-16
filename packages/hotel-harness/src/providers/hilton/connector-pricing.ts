@@ -107,7 +107,6 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         await releaseResult(op, read.result);
         return found;
     };
-    let baseline: string | undefined;
     const continuity = async () => {
         const found = await refusal();
         if (found) fail(found);
@@ -153,7 +152,6 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             if (status !== 200) fail(status === 401 ? 'session-required' : status === 403 ? 'access-denied' : status === 429 ? 'rate-limited' : 'network-error');
             const meta = identityOf(observation, 'hilton.metadata');
             if (factOf(observation, 'metadata.before-after-equal') === 'different' || factOf(observation, 'metadata.user-token') === 'false' || factOf(observation, 'metadata.non-corporate') === 'false' || meta?.shape === 'conflict' || meta?.shape === 'invalid') fail('account-changed');
-            if (meta?.shape === 'valid') { baseline ??= meta.digest!; if (meta.digest !== baseline) fail('account-changed'); }
             const origin = factOf(observation, 'cache.origin');
             if (origin === 'existing' || origin === 'ephemeral') cacheOrigin = origin;
             if (truncated(observation)) fail('oversized');

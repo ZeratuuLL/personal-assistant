@@ -6,7 +6,7 @@
 // modelled separately from the page, and nothing real is touched.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type {HiltonNativePriceInput, HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import type {HiltonNativePriceInput, HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {opaqueHandle} from '../../browser-extension/src/hotel/connector/primitives/common.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {hiltonConnectorPrices, probePinnedDocument} from '../src/providers/hilton/connector-pricing.js';
@@ -18,7 +18,7 @@ import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
     const {source: _s, profile, ...q} = query;
-    return {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null};
+    return {source: 'hilton', profile, action: 'search-prices-v2', query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null};
 };
 const one: CatalogRow[] = [{ctyhocn: 'MIABVHX', miles: 2.5}];
 const pricingEndpoints = new Set(['hilton.availability', 'hilton.rooms', 'hilton.payment']);
@@ -57,7 +57,7 @@ async function run(op: Chrome, req = request(), options: Record<string, unknown>
     try { return await searchHiltonPrices(op, req, {pause: quick, ...options}); } finally { op.close(); }
 }
 async function failed(op: Chrome, deps: Record<string, unknown> = {}): Promise<string> {
-    (op as any).snapshot = {binding: {salt, identityDigest: 'c'.repeat(64)}};
+    (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}};
     try { await searchHiltonConnector(op as any, query, {}, {pause: quick, ...deps}); } catch (error) { if (error instanceof HotelError) return error.step ?? ''; throw error; } finally { op.close(); }
     assert.fail('the search succeeded');
 }

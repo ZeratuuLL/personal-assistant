@@ -7,14 +7,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import type {IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {HotelError} from '../src/errors.js';
 import {searchIhgConnector, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import type {HotelQuery} from '../src/types.js';
 import {IhgFixtureOperation, salt, type Scenario} from './fixtures/ihg-connector.js';
 
 const request = (): IhgPriceRequest =>
-    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null});
+    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null});
 const hotelQuery: HotelQuery = {source: 'ihg', profile: 'synthetic', destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', occupancy: [{adults: 2, childAges: []}], currency: 'USD', payments: ['cash']};
 const quick = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.min(ms, 5)));
 const hotels = [{code: 'MIABC', km: 1}, {code: 'MIABD', km: 2}, {code: 'MIABE', km: 3}];
@@ -77,7 +77,6 @@ async function run(op: Chrome, options: Record<string, unknown> = {}) {
     try { return await searchIhgPrices(op, request(), {pause: (ms: number) => quick(ms), configWaitMs: 2000, ...options}); } finally { op.close(); }
 }
 async function failing(op: Chrome, options: Record<string, unknown> = {}) {
-    op.snapshot = {binding: {identityDigest: 'c'.repeat(64), salt} as never};
     try { return await searchIhgConnector(op, hotelQuery, {}, {pause: (ms: number) => quick(ms), configWaitMs: 2000, ...options}).then(() => assert.fail('expected a failure'), (error: unknown) => { assert.ok(error instanceof HotelError); return error; }); } finally { op.close(); }
 }
 /** A hook that freezes Chrome and rewrites the page once `when` matches, then publishes after `after` further calls (never when undefined). */

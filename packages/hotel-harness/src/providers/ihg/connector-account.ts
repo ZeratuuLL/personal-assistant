@@ -8,13 +8,13 @@ import {IhgAnchorStore} from './connector-anchor.js';
 import {factOf, identityOf, truncated, type IhgOperation, type Observation} from './connector-observation.js';
 
 export const ihgHomeURL = 'https://www.ihg.com/hotels/us/en/reservation';
-/** Everything an account proof, attach (consent) and login (human wait) needs, on its own. */
-export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click', 'human.wait', 'consent.request', 'private.release'] as const satisfies readonly Method[];
+/** Everything a session proof and explicit login (human wait) need, on their own. */
+export const ihgAccountMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'tab.retain', 'tab.adopt', 'sdk.read', 'document.probe', 'document.extract', 'public.click', 'human.wait', 'private.release'] as const satisfies readonly Method[];
 
 type Pending = {state: 'pending'; stage: HotelAccountStage};
-type SignedOut = {state: 'signed-out'; stage: HotelAccountStage; digest?: string};
+type SignedOut = {state: 'signed-out'; stage: HotelAccountStage};
 type Terminal = {state: 'access-denied' | 'site-changed' | 'network-error'; stage?: HotelAccountStage};
-export type IhgInspection = {state: 'authenticated'; digest: string; observation: Observation} | Pending | SignedOut | Terminal;
+export type IhgInspection = {state: 'authenticated'; observation: Observation} | Pending | SignedOut | Terminal;
 const pending = (stage: HotelAccountStage): Pending => ({state: 'pending', stage});
 
 /** Fact to stage mapping of ihgAccountPage('inspect'); the same mapping
@@ -41,8 +41,8 @@ export function interpretAccount(r: Observation): IhgInspection {
     if (phase !== 'none' || code !== 'zero' || registered !== 'true' || uid?.shape !== 'valid') return {state: 'site-changed', stage: 'member-identity-invalid'};
     if (before === 'conflict' || after === 'conflict') return pending('ihg-signin-signout-conflict');
     if (before !== after) return pending('ihg-controls-changed');
-    if (after === 'sign-out') return {state: 'authenticated', digest: uid.digest!, observation: r};
-    if (['sign-in', 'fallback'].includes(after)) return {state: 'signed-out', stage: 'ihg-sdk-site-inactive', digest: uid.digest!};
+    if (after === 'sign-out') return {state: 'authenticated', observation: r};
+    if (['sign-in', 'fallback'].includes(after)) return {state: 'signed-out', stage: 'ihg-sdk-site-inactive'};
     return pending('ihg-site-session-unverified');
 }
 
@@ -63,7 +63,6 @@ export const tabNavigate = (op: IhgOperation, tab: TabHandle, route: Params<'tab
 /** What the driver needs beyond the shared operation surface; LocalHotelOperation satisfies it. */
 export interface IhgAccountOperation extends IhgOperation {
     readonly installationId: string;
-    readonly snapshot: {readonly binding?: {readonly identityDigest: string}};
     retain(tab: TabHandle): Promise<RetainedReference>;
     adopt(reference: RetainedReference): Promise<Results<'tab.adopt'>>;
 }
@@ -121,7 +120,7 @@ export class IhgAccountDriver implements AccountDriver {
                 const state = await this.inspect(op, salt);
                 if (state.state === 'authenticated') {
                     this.authenticated = true;
-                    return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result, legacyInstallationId: op.installationId};
+                    return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt};
                 }
                 if (state.state !== 'pending' && state.state !== 'signed-out') break;
                 await this.pause(op, 500);
@@ -141,12 +140,11 @@ export class IhgAccountDriver implements AccountDriver {
                     continue;
                 }
                 this.authenticated = true;
-                return {status: 'authenticated', owner: op.reference.owner, proof: {salt, identityDigest: state.digest}, capturedAt: state.observation.capturedAt, candidate: state.observation.result, legacyInstallationId: op.installationId};
+                return {status: 'authenticated', owner: op.reference.owner, capturedAt: state.observation.capturedAt};
             }
             if (state.state === 'signed-out') {
-                // Never click Sign In for a different registered SDK account.
-                const binding = op.snapshot.binding;
-                if (state.digest !== undefined && binding && state.digest !== binding.identityDigest) throw new HotelError('IDENTITY_MISMATCH', 'ihg-account-' + state.stage);
+                // A lapsed site session (registered SDK beside Sign In) is restored by the one public
+                // Sign In click below, whichever member it names: session reuse, not a password attempt.
                 if (first && !restoreAttempted) {
                     restoreAttempted = restorePending = true;
                     const document = (await tabReady(op, this.tab, 'interactive')).document;
@@ -220,20 +218,19 @@ export class IhgAccountDriver implements AccountDriver {
         await op.call('public.click', {document, authority: 'ihg.sign-in-entry', node, actionId: randomHex(), guards: []});
     }
     /** One inspection that releases every account read it received once it is classified
-     * (the paired negative check included), except the authenticated candidate the policy
-     * and consent still need (B1's discipline). A release failure ends the proof; when the
-     * inspection itself failed, its own error is kept. */
+     * (the paired negative check included): classification is the last consumer. A release
+     * failure ends the proof; when the inspection itself failed, its own error is kept. */
     private async inspect(op: IhgOperation, salt: string): Promise<IhgInspection> {
         const delivered: Observation['result'][] = [];
-        const release = async (keep?: string) => { for (const result of delivered.splice(0)) if (result.id !== keep && !op.signal.aborted) await op.call('private.release', {result}); };
+        const release = async () => { for (const result of delivered.splice(0)) if (!op.signal.aborted) await op.call('private.release', {result}); };
         let state: IhgInspection;
         try { state = await this.classify(op, salt, delivered); }
         catch (error) { await release().catch(() => undefined); throw error; }
-        await release(state.state === 'authenticated' ? state.observation.result.id : undefined);
+        await release();
         return state;
     }
     /** ihgAccountPage + the pin continuity around it. A signed-out answer counts only if a
-     * second read, 1.5 s later in the same document, gives the same reason and identity. */
+     * second read, 1.5 s later in the same document, gives the same reason (no UID compared). */
     private async classify(op: IhgOperation, salt: string, delivered: Observation['result'][]): Promise<IhgInspection> {
         const changed = pending('document-changing');
         try {
@@ -248,7 +245,7 @@ export class IhgAccountDriver implements AccountDriver {
             if (await this.sample(op, document) === 'changed') return unconfirmed;
             const two = await read();
             if (await this.sample(op, document) === 'changed') return unconfirmed;
-            if (two.state === 'signed-out') return two.stage === one.stage && two.digest === one.digest ? two : unconfirmed;
+            if (two.state === 'signed-out') return two.stage === one.stage ? two : unconfirmed;
             return two.state === 'pending' ? unconfirmed : two;
         } catch (error) {
             if (!(error instanceof ConnectorError)) throw error;

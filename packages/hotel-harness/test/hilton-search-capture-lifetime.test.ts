@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
-import type {HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import type {HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {opaqueHandle} from '../../browser-extension/src/hotel/connector/primitives/common.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
 import {hiltonSearchMethods, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
@@ -16,7 +16,7 @@ import {FixtureOperation, salt, type CatalogRow, type Scenario, type SentRequest
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
     const {source: _s, profile, ...q} = query;
-    return {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null};
+    return {source: 'hilton', profile, action: 'search-prices-v2', query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null};
 };
 const ten: CatalogRow[] = Array.from({length: 10}, (_, i) => ({ctyhocn: 'MIA' + String.fromCharCode(65 + i) + 'AHX', miles: 1 + i}));
 const pricingEndpoints = new Set(['hilton.availability', 'hilton.rooms', 'hilton.payment']);

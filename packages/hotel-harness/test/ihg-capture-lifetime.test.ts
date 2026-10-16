@@ -3,7 +3,7 @@
 // destinations after selection, the redirect result once the navigation settled, the
 // results destinations once the catalog continuation settled, the catalog after its
 // continuity check and parsing, each offers response after its projection, and account
-// reads after classification except the authenticated candidate. Live captures stay a small
+// reads after classification. Live captures stay a small
 // constant over more than 64 reads without raising the 64-capture or 8 MiB budget. Pages,
 // injections and projections are the real HotelPrimitives (the shared fixture is read only:
 // releases are routed here, to the page that captured the result).
@@ -12,13 +12,13 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {bounds} from '../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
-import type {IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
+import type {IhgProfilePriceRequest as IhgPriceRequest} from '../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import {IhgAccountDriver, ihgAccountMethods} from '../src/providers/ihg/connector-account.js';
 import {ihgSearchMethods, searchIhgPrices} from '../src/providers/ihg/connector-search.js';
 import {IhgFixtureOperation, offersPayload, resolvedLabel, salt, uid, type Scenario} from './fixtures/ihg-connector.js';
 
 const request = (change: Partial<IhgPriceRequest> = {}): IhgPriceRequest =>
-    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
+    ({source: 'ihg', profile: 'synthetic', action: 'search-prices-v2', query: {destination: 'Miami', checkIn: '2026-11-23', checkOut: '2026-11-25', adults: 2, currency: 'USD', payments: ['cash']}, maxDistanceKm: 48.28032, name: null, brand: null, ...change});
 const quick = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, Math.min(ms, 5)));
 const hotels = (count: number) => Array.from({length: count}, (_, i) => ({code: 'H' + String(i).padStart(4, '0'), km: 1 + i / 100}));
 /** The page configuration appears only after a delay on every page: several pending polls per document. */
@@ -78,7 +78,6 @@ test('the search and account drivers require the release method', () => {
 
 test('initial proof, slow root and results configuration, 120 offers on one results document and the final proof keep a small constant of live captures', async () => {
     const op = new Tracked({hotels: hotels(120), configure: slowConfiguration(300)});
-    op.snapshot = {binding: {identityDigest: createHash('sha256').update(salt + '\0' + uid).digest('hex')}};
     const driver = new IhgAccountDriver({pause: (ms, _signal) => quick(ms)});
     try {
         const first = await driver.prove(op, salt);
@@ -98,10 +97,9 @@ test('initial proof, slow root and results configuration, 120 offers on one resu
         assert.equal(op.exhausted, 0, 'no 64-capture exhaustion');
         assert.equal(bounds.privateResultsPerOperation, 64, 'the capture budget is unchanged');
         assert.equal(bounds.operationBufferedBytes, 8 * 1024 * 1024, 'the byte budget is unchanged');
-        // Everything is released exactly once, except the two authenticated candidates the policy keeps.
+        // Everything is released exactly once: session classification is the last consumer.
         assert.equal(new Set(op.released).size, op.released.length, 'no double release');
-        assert.deepEqual(op.unreleased().map(h => h.source), ['ihg.account', 'ihg.account']);
-        assert.deepEqual(op.unreleased().map(h => h.id), [first.status === 'authenticated' && first.candidate.id, last.status === 'authenticated' && last.candidate.id]);
+        assert.deepEqual(op.unreleased(), []);
         // One-mnemonic offers; credentials omitted on the public lookups and included on the catalog/offers reads.
         assert.equal(op.log.offers.length, 120);
         for (const offer of op.log.offers) assert.equal(offer.body.hotelMnemonics.length, 1);
@@ -182,7 +180,7 @@ test('a failed release stops further work, and cleanup still runs', async () => 
     }
 });
 
-test('account proofs release every read once classified, keeping only the authenticated candidate', async () => {
+test('account proofs release every read once classified, including the authenticated one', async () => {
     // Signed out: the confirming second read and the restore attempt's reads are all released.
     const out = new Tracked({account: 'signed-out'});
     try {
@@ -191,7 +189,7 @@ test('account proofs release every read once classified, keeping only the authen
         assert.ok(out.handed.length >= 4, 'paired negative checks: ' + out.handed.length);
         assert.deepEqual(out.unreleased(), []);
     } finally { out.close(); }
-    // Signed in after a pending page: the pending read is released, the candidate kept.
+    // Signed in after a pending page: the pending and the authenticated reads are released.
     const pending = new Tracked({account: 'signed-in'});
     let reads = 0;
     pending.hook = async (method, params, options, chrome) => {
@@ -206,7 +204,7 @@ test('account proofs release every read once classified, keeping only the authen
         const proofs = [await driver.prove(pending, salt), await driver.prove(pending, salt), await driver.prove(pending, salt)];
         for (const proof of proofs) assert.equal(proof.status, 'authenticated');
         assert.ok(pending.handed.length >= 4);
-        assert.deepEqual(pending.unreleased().map(h => h.id), proofs.map(p => p.status === 'authenticated' && p.candidate.id));
+        assert.deepEqual(pending.unreleased(), []);
         assert.ok(pending.peak <= 3, 'peak: ' + pending.peak);
     } finally { pending.close(); }
     // A failed release ends the proof.

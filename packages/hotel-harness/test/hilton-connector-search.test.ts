@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import {priceResultMatchesRequest, type HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
+import {profilePriceResultMatchesRequest as priceResultMatchesRequest, type HiltonProfilePriceRequest as HiltonPriceRequest} from '../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {hiltonPricingStep, searchHiltonConnector, searchHiltonPrices} from '../src/providers/hilton/connector-search.js';
 import {hiltonResult} from '../src/providers/hilton/normalize.js';
 import {ConnectorError} from '../../browser-extension/src/hotel/connector/transport/wire.js';
@@ -14,7 +14,7 @@ import {FixtureOperation, json, salt, type CatalogRow, type Scenario} from './fi
 const query: HotelQuery = {source: 'hilton', profile: 'synthetic', destination: 'Miami, FL, United States', checkIn: '2026-11-23', checkOut: '2026-11-26', occupancy: [{adults: 1, childAges: []}], currency: 'USD', payments: ['cash']};
 const request = (change: Partial<HiltonPriceRequest> = {}, payments: HotelQuery['payments'] = ['cash']): HiltonPriceRequest => {
     const {source: _s, profile, ...q} = query;
-    return {source: 'hilton', profile, action: 'search-prices-v2', expected: {salt, identityDigest: 'c'.repeat(64)}, query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change};
+    return {source: 'hilton', profile, action: 'search-prices-v2', query: {...q, payments}, maxDistanceKm: 48.28032, name: null, brand: null, ...change};
 };
 const rows: CatalogRow[] = [{ctyhocn: 'MIABVHX', miles: 2.5}, {ctyhocn: 'LION-HF', miles: 6, brandCode: 'HI', name: 'Hilton Synthetic Lion'}, {ctyhocn: 'MIAFARX', miles: 90}, {ctyhocn: 'MIAUNKX', miles: 3}];
 async function run(scenario: Scenario, req = request(), options = {}) {
@@ -124,11 +124,11 @@ test('cancellation returns the cancelled status and still closes the tab', async
     assert.equal(op.closed.length, 1);
     op.close();
 });
-test('the 15-minute binding-keyed cache serves a repeat without browser work and a refresh bypasses it', async () => {
+test('the 15-minute profile cache serves a repeat without browser work and a refresh bypasses it', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'hilton-cache-'));
     try {
-        const binding = {version: 1, source: 'hilton', profile: 'synthetic', extensionId: 'x', establishedAt: 1, salt, identityDigest: 'c'.repeat(64)};
-        const make = () => { const op = new FixtureOperation({rows}); (op as any).snapshot = {binding}; return op as FixtureOperation & {snapshot: {binding: unknown}}; };
+        // The key is provider/profile, the installed extension and the request: never an account.
+        const make = () => { const op = new FixtureOperation({rows}); (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}}; return op as FixtureOperation & {snapshot: {connection: {extensionId: string}}}; };
         const first = make();
         const live = await searchHiltonConnector(first, query, {}, {cacheDirectory: directory});
         assert.equal(live.cached, false);
@@ -154,13 +154,13 @@ test('the 15-minute binding-keyed cache serves a repeat without browser work and
     } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });
 test('provider refusals become the same errors and steps as the 0.3 path', async () => {
-    const binding = {salt, identityDigest: 'c'.repeat(64)};
+    const snapshot = {connection: {extensionId: 'x'.repeat(32)}};
     const op = new FixtureOperation({catalog: () => new Response('', {status: 429})});
-    (op as any).snapshot = {binding};
+    (op as any).snapshot = snapshot;
     await assert.rejects(searchHiltonConnector(op as any, query, {}), (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED' && error.step === 'hilton-catalog-response-received-http-response');
     op.close();
     const priced = new FixtureOperation({pricing: () => new Response('', {status: 403})});
-    (priced as any).snapshot = {binding};
+    (priced as any).snapshot = snapshot;
     await assert.rejects(searchHiltonConnector(priced as any, query, {}), (error: unknown) => error instanceof HotelError && error.code === 'ACCESS_DENIED' && /^hilton-pricing-access-denied-/.test(error.step ?? ''));
     priced.close();
 });
@@ -183,7 +183,7 @@ test('a 10-hotel cash and points scan completes within one operation budget', as
     assert.equal(priceResultMatchesRequest(raw, req), true);
 });
 const failedStep = async (op: FixtureOperation, deps = {}): Promise<string> => {
-    (op as any).snapshot = {binding: {salt, identityDigest: 'c'.repeat(64)}};
+    (op as any).snapshot = {connection: {extensionId: 'x'.repeat(32)}};
     try { await searchHiltonConnector(op as any, query, {}, deps); } catch (error) { if (error instanceof HotelError) return error.step ?? ''; throw error; } finally { op.close(); }
     assert.fail('the search succeeded');
 };
