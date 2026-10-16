@@ -160,9 +160,11 @@ export async function searchHiltonPrices(operation: HiltonOperation, req: Hilton
                     at = 'state';
                     try {
                         if (!fatal[prices.status]) check = await probePinnedDocument(op, tab!, page.document, Date.now() + left(hotelReadyCapMs), pause);
-                        else if (['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) {
+                        else if (prices.status === 'site-changed' && ['document-changed', 'unauthorized-origin'].includes(trace.code ?? '')) {
                             // No price to validate. A continuity or origin refusal retries only when one bounded
-                            // state read of the owned tab shows a different document on the rooms route.
+                            // state read of the owned tab shows a different document on the rooms route. The final
+                            // classification decides: access denial, challenge, rate limiting or any other terminal
+                            // outcome found after the refusal is never retried.
                             const state = await op.call('tab.state', {tab: tab!}, {timeoutMs: left(2500)});
                             check = state.document && state.document.id !== page.document.id && state.route === 'hilton.rooms' ? {ok: false, reason: 'different', state} : {ok: true, state};
                         } else check = {ok: true};

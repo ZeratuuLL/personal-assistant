@@ -423,3 +423,28 @@ test('an admitted retry is capped by the search deadline and no price is accepte
     assert.ok(timeouts[1]! <= 10000, 'readiness is capped by the time left: ' + timeouts[1]);
     assert.equal(op.requests.length, cashFetches, 'only the first attempt priced');
 });
+
+test('review P1: an access denial or challenge found after a continuity refusal wins and is never retried', async () => {
+    for (const [fact, status] of [['page.refusal', 'access-denied'], ['page.challenge', 'challenge']] as const) {
+        for (const code of ['document-changed', 'unauthorized-origin'] as const) {
+            const op = new Chrome();
+            let refused = false;
+            op.hook = async (method, params, options, chrome) => {
+                if (isPricing(method, params) && !refused) { refused = true; throw new ConnectorError(code); }
+                // The refusal's metadata read reports the denial or challenge heading.
+                if (method === 'sdk.read' && params.operation === 'hilton.native-metadata' && refused) {
+                    const value: any = await chrome.real(method, params, options);
+                    return {...value, facts: value.facts.map((f: any) => f.id === fact ? {...f, value: 'true'} : f)};
+                }
+                if (method === 'tab.state' && refused) return {tab: params.tab, document: opaqueHandle('document'), route: 'hilton.rooms', ready: 'complete', owned: true};
+                return undefined;
+            };
+            const raw = await run(op);
+            assert.equal(raw.status, status, `${fact} after ${code}`);
+            assert.equal(raw.nativeFailure?.status, status);
+            assert.equal(op.count('tab.navigate'), 1, 'no retry');
+            assert.equal(op.count('tab.state'), 0, 'no retry gate read');
+            assert.equal(op.requests.length, 0, 'no pricing request');
+        }
+    }
+});
