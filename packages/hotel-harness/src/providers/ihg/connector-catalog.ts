@@ -49,11 +49,23 @@ export async function consumed<T>(op: IhgOperation, result: Handle & {kind: 'pri
 /** Bounded readiness wait: no provider request until one complete, valid snapshot
  * (0.3: 250 ms polls up to ihgCatalogConfigWaitMs; absent values may wait, malformed
  * ones fail at once). The registered fact `config.readiness` carries that decision.
- * Each poll is released once classified, the ready one included. */
-export async function readConfiguration(op: IhgOperation, document: Handle & {kind: 'document'}, salt: string, waitMs: number, pause: (ms: number) => Promise<void>, phases: {invalid: IhgPricePhase; timeout: IhgPricePhase; lexical: IhgPricePhase}): Promise<{config: IhgConfiguration} | IhgFailure> {
+ * Each poll is released once classified, the ready one included.
+ *
+ * `pending` (results document only): a page-pin `unauthorized-origin` or a read-only
+ * `document-changed` refusal of a poll is a pending sample inside the same window while it
+ * answers true (the tab shows no document, or the same expected document and route). Otherwise,
+ * or once the window has run out, the refusal stands. Nothing but this read is repeated. */
+export async function readConfiguration(op: IhgOperation, document: Handle & {kind: 'document'}, salt: string, waitMs: number, pause: (ms: number) => Promise<void>, phases: {invalid: IhgPricePhase; timeout: IhgPricePhase; lexical: IhgPricePhase}, pending?: (leftMs: number) => Promise<boolean>): Promise<{config: IhgConfiguration} | IhgFailure> {
     const end = Date.now() + waitMs;
     for (;;) {
-        const read = await op.call('sdk.read', {document, operation: 'ihg.configuration', salt});
+        let read: Observation;
+        try { read = await op.call('sdk.read', {document, operation: 'ihg.configuration', salt}); }
+        catch (error) {
+            const code = error instanceof ConnectorError ? error.code : undefined;
+            if (!pending || code !== 'unauthorized-origin' && code !== 'document-changed' || Date.now() >= end || !await pending(end - Date.now()) || Date.now() >= end) throw error;
+            await pause(Math.max(1, Math.min(250, end - Date.now())));
+            continue;
+        }
         const outcome = await consumed(op, read.result, (): {config: IhgConfiguration} | IhgFailure | undefined => {
             const readiness = factOf(read, 'config.readiness');
             if (readiness === 'ready' && !truncated(read)) {

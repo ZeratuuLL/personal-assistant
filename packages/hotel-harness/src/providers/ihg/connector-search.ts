@@ -1,4 +1,4 @@
-import {errorCodes, methods, type ErrorCode, type Handle, type Method} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {errorCodes, methods, type ErrorCode, type Handle, type Method, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {endpoints} from '../../../../browser-extension/src/hotel/connector/security-registry.js';
 import {ConnectorError, randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ScanLedger} from '../../../../browser-extension/src/hotel/distance-scan.js';
@@ -16,7 +16,7 @@ import {projectIhgPriceResult, validateIhgEvidence} from './normalize.js';
 import {IhgRetrievalError} from './errors.js';
 import {validateIhgOrdinarySearch} from './search.js';
 
-export const ihgSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'url.observe', 'url.navigate', 'url.compare', 'private.release'] as const satisfies readonly Method[];
+export const ihgSearchMethods = ['tab.create', 'tab.navigate', 'tab.state', 'tab.wait', 'tab.close', 'sdk.read', 'fetch.read', 'url.observe', 'url.navigate', 'url.compare', 'document.probe', 'private.release'] as const satisfies readonly Method[];
 export interface IhgSearchOptions {
     budgetMs?: number;
     /** Configuration polls; tests inject shorter ones. */
@@ -31,6 +31,7 @@ export interface IhgSearchOptions {
 type Phase = IhgPriceResult['phase'];
 type TabHandle = Handle & {kind: 'tab'};
 type DocumentHandle = Handle & {kind: 'document'};
+type UrlObservation = Results<'url.observe'>;
 
 // The final proof (35 s window) and a small framing margin stay outside the sequential offers scan.
 const finalProofReserveMs = 50000;
@@ -99,7 +100,55 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
     const pause = (ms: number) => (options.pause ?? delay)(ms, op.signal);
     const salt = request.expected.salt, query = request.query;
     const release = async (result: Observation['result']) => { if (!op.signal.aborted) await op.call('private.release', {result}); };
+    // The upcoming read's allowance: the per-hotel offers allowance, inside the final-proof reserve.
+    const allowance = () => Math.min(offersReadMs, within() - finalProofReserveMs);
     let phase: Phase = 'destination-clarify', result = failed('site-changed', phase), tab: TabHandle | undefined;
+    /** Results acquisition (B3-I), inside the results-navigation window: an ihg.search document
+     * other than the root (the first interactive sample), its current-document URL observation
+     * carrying the requested stay, then a second sample at least one 250 ms poll later on that
+     * exact document: url.compare `equal` to the first observation (the same document, which a
+     * documentId-targeted read proves, and the same route). Chrome `complete` is never required.
+     * A permitted (equivalent) rewrite resets the candidate. A different document or a
+     * non-equivalent URL is refused (undefined). A read-only document-changed is a pending sample
+     * while tab.state shows no document or the same one (A1). Every nested call and pause is
+     * clamped to the window; expiry and cancellation end it. */
+    const settledResults = async (root: DocumentHandle, resolved: string): Promise<{document: DocumentHandle; here: UrlObservation} | undefined> => {
+        const end = Date.now() + Math.min(options.navigationWaitMs ?? 30000, within()), left = () => end - Date.now();
+        const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
+        const observe = async (document: DocumentHandle) => {
+            const here = await op.call('url.observe', {document, source: 'current-document'}, clamp('url.observe'));
+            return here.route === 'ihg.search' && searchPairsMatch(here.public, resolved, query) ? {document, here} : undefined;
+        };
+        let seen: DocumentHandle | undefined, candidate: {document: DocumentHandle; here: UrlObservation} | undefined;
+        while (left() > 0) {
+            try {
+                if (!seen) {
+                    const state = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: Math.max(1, left())});
+                    if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) seen = state.document;
+                }
+                if (seen && !candidate) {
+                    candidate = await observe(seen);
+                    if (!candidate) return undefined;
+                } else if (candidate) {
+                    const {relation} = await op.call('url.compare', {document: candidate.document, url: candidate.here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'));
+                    if (relation === 'equal') return candidate;
+                    if (relation === 'different') return undefined;
+                    candidate = await observe(candidate.document);
+                    if (!candidate) return undefined;
+                }
+            } catch (error) {
+                const code = connectorCode(error);
+                if (code !== 'document-changed' && (code !== 'timeout' || op.signal.aborted || op.remaining() <= 0)) throw error;
+                if (code === 'document-changed' && seen && left() > 0) {
+                    const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
+                    if (state.document && state.document.id !== seen.id) return undefined;
+                }
+            }
+            if (left() <= 0) break;
+            await pause(Math.min(250, left()));
+        }
+        return undefined;
+    };
     const fail = (failure: IhgFailure) => { if (failure.phase !== phase) suffix = ''; phase = failure.phase; result = failed(failure.status === 'destination-ambiguous' ? 'query-unverified' : failure.status as IhgPriceResult['status'], failure.phase); };
     try {
         const created = await tabCreate(op, 'ihg.public-root', 'https://www.ihg.com/');
@@ -128,26 +177,55 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         phase = 'redirect';
         await op.call('url.navigate', {document: root, url: target.url, tab, recipe: 'ihg.redirect-results', actionId: randomHex()});
         phase = 'results-navigation';
-        // The site-directed navigation commits asynchronously: wait for the new results document (0.3: a stable pin, 30 s).
-        let results: DocumentHandle | undefined;
-        for (const end = Date.now() + Math.min(options.navigationWaitMs ?? 30000, within()); Date.now() < end;) {
-            const state = await tabReady(op, tab, 'interactive');
-            if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) { results = state.document; break; }
-            await pause(250);
-        }
+        // The site-directed navigation commits asynchronously; the results app may still rewrite
+        // its own URL (0.3: a stable pin, two equal samples 250 ms apart, 30 s).
+        const acquired = await settledResults(root, resolved);
         // The redirect result backed the url.observe proof of the navigated URL; kept until the navigation settled.
         await release(redirect.result);
-        if (!results) return fail({status: 'site-changed', phase}), finish();
-        const here = await op.call('url.observe', {document: results, source: 'current-document'});
-        if (here.route !== 'ihg.search' || !searchPairsMatch(here.public, resolved, query)) return fail({status: 'site-changed', phase}), finish();
-        // The same results document must hold through every later read (pin twice + href churn in 0.3).
-        const stable = async () => { const state = await op.call('tab.state', {tab: tab!}); return state.document?.id === results.id && (await op.call('url.compare', {document: results, url: here.url, recipe: 'ihg.search-presentation'})).relation !== 'different'; };
+        if (!acquired) return fail({status: 'site-changed', phase}), finish();
+        const results = acquired.document, here = acquired.here;
+        // After acquisition the pinned results document and its observed URL are the reference;
+        // Chrome `complete` is not required to keep reading it. Before each next fetch an exact
+        // ready/same read of that document (it passes the worker's refresh against Chrome's URL,
+        // which a capture's rebase can briefly run ahead of) is polled within the enclosing
+        // allowance, then its URL must stay equivalent to the observed one (A1): a read-only
+        // document-changed is pending while tab.state shows no document or the pinned one. A
+        // different document, a non-equivalent URL, any other refusal or the end of the allowance
+        // stops. Polling never repeats a fetch, action or navigation.
+        const stable = async (allowanceMs = allowance()): Promise<boolean> => {
+            const end = Date.now() + Math.max(1000, allowanceMs), left = () => end - Date.now();
+            const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
+            for (;;) {
+                try {
+                    const probe = await op.call('document.probe', {document: results, facts: ['document.same', 'document.ready']}, clamp('document.probe'));
+                    const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
+                    if (left() >= 0 && probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready'))))
+                        return (await op.call('url.compare', {document: results, url: here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'))).relation !== 'different';
+                } catch (error) {
+                    if (connectorCode(error) !== 'document-changed') throw error;
+                    if (left() <= 0) return false;
+                    const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
+                    if (state.document && state.document.id !== results.id) return false;
+                }
+                if (left() <= 0) return false;
+                await pause(Math.min(250, left()));
+                if (left() <= 0) return false;
+            }
+        };
+        // A page-pin origin refusal or a read-only document-changed of a configuration poll is
+        // pending inside its 10 s window while the tab shows no document or the same results
+        // document (B3-I; U handles allowed injection-time drift).
+        const sameResults = async (leftMs: number) => {
+            const state = await op.call('tab.state', {tab: tab!}, {timeoutMs: Math.max(1, Math.min(methods['tab.state'].defaultTimeoutMs, leftMs))});
+            return !state.document || state.document.id === results.id && state.route === 'ihg.search';
+        };
 
         // Results page: configuration, destination continuation and the catalog (ihgCatalogPage).
         phase = 'property-projection';
-        const page = await readConfiguration(op, results, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'});
+        const page = await readConfiguration(op, results, salt, options.configWaitMs ?? configurationWaitMs, pause, {invalid: 'catalog-config-invalid-page', timeout: 'catalog-config-timeout-page', lexical: 'catalog-config-lexical'}, sameResults);
         if ('status' in page) return fail(page), finish();
         phase = 'catalog-destination-request';
+        if (!await stable()) return fail({status: 'site-changed', phase}), finish();
         let again: Observation;
         try { again = await op.call('fetch.read', {document: results, endpoint: 'ihg.destinations', input: {destination: query.destination, chainCode: page.config.brand, 'ihg-language': page.config.locale}, salt, continuation: 'ihg.destinations-catalog'}); } catch (error) { return fail(readFailed(error, phase)), finish(); }
         const row = selectResultsDestination(again, resolved);
@@ -159,6 +237,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
         if (!coordinates && !context) return fail({status: 'site-changed', phase}), finish();
         const detailsInput = {rebrandStartDate: query.checkIn, ...coordinates ? {geoLocation: {lat: row.latitude!, lon: row.longitude!, radius}, fallbackSearch: {minHotels: 120 as const, maxRadius: radius, incrementRadiusBy: radius}} : {}, geoLocationDistance: {distanceType: 'STRAIGHT_LINE' as const, distanceUnit: 'MI' as const}, size: 120, sortBy: 'DISTANCE' as const};
         phase = 'results-request';
+        if (!await stable()) return fail({status: 'site-changed', phase}), finish();
         // Results destinations: released once the catalog's configuration continuation and
         // optional private search-context input have settled (sent or refused).
         const listed = await consumed(op, again.result, async (): Promise<{list: Observation} | {failure: IhgFailure}> => {
