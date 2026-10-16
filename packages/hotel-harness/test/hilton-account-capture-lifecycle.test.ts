@@ -113,7 +113,8 @@ test('non-pending parity: outcomes, method sequences and pauses match the baseli
     // Baseline rows recorded by the reviews (b1-r review-label-parity.json, baseline d20e9f2).
     const baseline: Record<string, {scenario: Scenario; result: string; calls: string; pauses: number[]}> = {
         sdk_in: {scenario: {}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
-        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
+        // Live 4.2 fix: one completeness tab.state before the counted samples (already complete here).
+        sdk_out: {scenario: {signedIn: false}, result: 'signed-out', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.state document.probe sdk.read:hilton.session tab.state document.probe sdk.read:hilton.session tab.state tab.close', pauses: [1500, 3000]},
         native_in: {scenario: {native: true}, result: 'authenticated', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.state tab.close', pauses: []},
         denied: {scenario: {heading: 'Access Denied'}, result: 'ACCESS_DENIED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session tab.state tab.close', pauses: []},
         native_mismatch: {scenario: {native: true, onGuest: () => ({data: {guest: {guestId: '999999999999', hhonors: {hhonorsNumber: member}}}})}, result: 'SITE_CHANGED', calls: 'tab.create:hilton.home tab.wait:interactive sdk.read:hilton.session sdk.read:hilton.configuration sdk.read:hilton.native-metadata fetch.read:hilton.guest tab.close', pauses: []},
