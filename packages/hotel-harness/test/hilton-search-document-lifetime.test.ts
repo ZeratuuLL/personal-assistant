@@ -366,7 +366,7 @@ test('B3-U: an equivalent rewrite is read across once; the rebased binding then 
 test('a lost or invalid cache selection stays latched: no second selection and no retry on that document', async () => {
     const op = new Chrome({cacheId: 'not a cache id!'});
     const step = await failed(op);
-    assert.match(step, /-at-fetch-availability-code-unauthorized-endpoint/);
+    assert.match(step, /-at-fetch-availability-code-unauthorized-endpoint-by-first-fetch$/);
     assert.equal(op.requests.length, 0);
     assert.equal(op.count('fetch.read', p => pricingEndpoints.has(p.endpoint)), 1, 'one refused selection, never repeated');
     assert.equal(op.count('tab.navigate'), 1);
@@ -536,4 +536,46 @@ test('A1: a rewrite during a capture rebases the binding before Chrome catches u
         await run(baseline, request(['cash', 'points']));
         assert.deepEqual(op.requests.map(original), baseline.requests.map(original), 'no fetch replayed');
     }
+});
+
+// B3-H live: the value-free `-by-` label names which side refused an `unauthorized-endpoint`
+// pricing fetch, without the worker console (the refusal recorder's branch never leaves the worker).
+test('B3-H live label: a later fetch refused by the page before any cache selection, on unusable guest metadata, is labelled page-metadata', async () => {
+    const op = new Chrome();
+    op.hook = async (method, params, options, chrome) => {
+        if (isPricing(method, params) && params.endpoint === 'hilton.payment' && chrome.requests.length === 2) {
+            const win = chrome.win(params.document.id);
+            win.document.cookie = 'webGuestMetadata=' + encodeURIComponent(JSON.stringify({guestId: '1', webGuestTokenType: 'app', userRealm: 'guest'}));
+        }
+        return undefined;
+    };
+    const step = await failed(op);
+    assert.match(step, /^hilton-pricing-site-changed-payment-totals-hotel-1-reads-\d+-at-fetch-payment-code-unauthorized-endpoint-by-page-metadata$/);
+    assert.ok(hiltonPricingStep.test(step));
+    assert.equal(op.requests.length, 2, 'the page refused before sending the payment fetch');
+});
+
+test('B3-H live residual (candidate 1): a second equivalent rewrite that Chrome has not published is refused by the slot document probe, labelled slot', async () => {
+    // Availability at A; the page reorders its keys (B) and Chrome publishes B; the rooms capture rebases
+    // the binding to B. After rooms the page rewrites again to an equivalent C that Chrome never
+    // publishes. The pre-fetch probe reads across C (B3-U), but the worker's pricing slot still runs its
+    // exact same-document probe against B and refuses `unauthorized-endpoint` before the payment fetch.
+    const op = new Chrome();
+    let first = '', second = '';
+    op.tabUrl = href => second ? first : href;
+    op.hook = async (method, params, options, chrome) => {
+        if (isPricing(method, params) && chrome.requests.length < 2) {
+            const value = await chrome.real(method, params, options);
+            const win = chrome.win(params.document.id), href = win.location.href;
+            if (chrome.requests.length === 1) { first = reordered(href); win.history.replaceState(null, '', first); }
+            else { second = href.replace(/displayCurrency=USD/, 'displayCurrency=%55SD'); assert.notEqual(second, href); win.history.replaceState(null, '', second); }
+            return value;
+        }
+        return undefined;
+    };
+    const step = await failed(op);
+    assert.match(step, /^hilton-pricing-site-changed-payment-totals-hotel-1-reads-\d+-at-fetch-payment-code-unauthorized-endpoint-by-slot$/);
+    assert.ok(hiltonPricingStep.test(step));
+    assert.equal(op.requests.length, 2, 'no payment fetch was sent');
+    assert.equal(op.count('tab.navigate'), 1, 'unauthorized-endpoint is never retried');
 });
