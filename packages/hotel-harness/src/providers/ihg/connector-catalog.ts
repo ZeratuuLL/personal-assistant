@@ -1,4 +1,4 @@
-import type {Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {methods, type Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {type IhgCatalogCoverage, type IhgPriceQuery, type IhgPricePhase} from '../../../../browser-extension/src/hotel/providers/ihg/protocol.js';
 import type {IhgCatalogPageStatus, IhgPropertyProjection} from '../../../../browser-extension/src/hotel/providers/ihg/search-page.js';
@@ -31,23 +31,71 @@ const statusFailure = (observation: Observation, phase: (kind: '4xx' | '5xx' | '
 const bodyFailure = (observation: Observation, phase: IhgPricePhase): IhgFailure | undefined =>
     truncated(observation) || factOf(observation, 'response.json') !== 'true' ? {status: 'site-changed', phase} : undefined;
 
+/** Releases one private observation once its last local consumer is done (B3-I). The
+ * use runs first; a failed use still releases (its own error wins), and a failed release
+ * after a successful use stops the caller. After cancellation nothing new is sent: the
+ * operation's settlement retires what is left. */
+export async function consumed<T>(op: IhgOperation, result: Handle & {kind: 'private-result'}, use: () => T | Promise<T>): Promise<T> {
+    let value: T;
+    try { value = await use(); }
+    catch (error) {
+        if (!op.signal.aborted) await op.call('private.release', {result}).catch(() => undefined);
+        throw error;
+    }
+    if (!op.signal.aborted) await op.call('private.release', {result});
+    return value;
+}
+
 /** Bounded readiness wait: no provider request until one complete, valid snapshot
  * (0.3: 250 ms polls up to ihgCatalogConfigWaitMs; absent values may wait, malformed
- * ones fail at once). The registered fact `config.readiness` carries that decision. */
-export async function readConfiguration(op: IhgOperation, document: Handle & {kind: 'document'}, salt: string, waitMs: number, pause: (ms: number) => Promise<void>, phases: {invalid: IhgPricePhase; timeout: IhgPricePhase; lexical: IhgPricePhase}): Promise<{config: IhgConfiguration} | IhgFailure> {
-    const end = Date.now() + waitMs;
+ * ones fail at once). The registered fact `config.readiness` carries that decision.
+ * Each poll is released once classified, the ready one included.
+ *
+ * `pending` (results document only): a page-pin `unauthorized-origin` or a read-only
+ * `document-changed` refusal of a poll is a pending sample inside the same window while it
+ * answers true (the tab shows no document, or the same expected document and route). Otherwise,
+ * or once the window has run out, the refusal stands. Nothing but this read is repeated.
+ *
+ * The window is absolute for repeated polls: no read starts once it has run out (entry and
+ * every re-entry), each repeated poll (after a pending sample or refusal) is clamped to the time
+ * left, and its reply arriving after the window, a ready one included, is the window's timeout;
+ * its capture is still released. The first poll keeps its own default timeout and is classified
+ * as before, whatever its latency. */
+export async function readConfiguration(op: IhgOperation, document: Handle & {kind: 'document'}, salt: string, waitMs: number, pause: (ms: number) => Promise<void>, phases: {invalid: IhgPricePhase; timeout: IhgPricePhase; lexical: IhgPricePhase}, pending?: (leftMs: number) => Promise<boolean>): Promise<{config: IhgConfiguration} | IhgFailure> {
+    const end = Date.now() + waitMs, left = () => end - Date.now();
+    let refusal: unknown, lexical = false, polls = 0;
+    const expired = (): IhgFailure => ({status: 'site-changed', phase: lexical ? phases.lexical : phases.timeout});
     for (;;) {
-        const read = await op.call('sdk.read', {document, operation: 'ihg.configuration', salt});
-        const readiness = factOf(read, 'config.readiness');
-        if (readiness === 'ready' && !truncated(read)) {
-            const field = (name: string, max: number) => clean(at(rebuildTree(read), ['IHG_Page', 'Data', name]), max);
-            const config = {brand: field('brand', 32), language: field('language', 16), country: field('country', 16), locale: field('locale', 32)};
-            if (config.brand === null || config.language === null || config.country === null || config.locale === null) return {status: 'site-changed', phase: phases.invalid};
-            return {config: config as IhgConfiguration};
+        if (left() <= 0) { if (refusal) throw refusal; return expired(); }
+        polls++;
+        let read: Observation;
+        try { read = await op.call('sdk.read', {document, operation: 'ihg.configuration', salt}, polls > 1 ? {timeoutMs: Math.max(1, Math.min(methods['sdk.read'].defaultTimeoutMs, left()))} : undefined); }
+        catch (error) {
+            const code = error instanceof ConnectorError ? error.code : undefined;
+            // A repeated poll clamped to the window that runs out is the window's end, not an
+            // operation timeout: a preceding refusal then stands.
+            if (code === 'timeout' && polls > 1 && left() <= 0 && !op.signal.aborted && op.remaining() > 0) { if (refusal) throw refusal; return expired(); }
+            if (!pending || code !== 'unauthorized-origin' && code !== 'document-changed' || left() <= 0 || !await pending(left()) || left() <= 0) throw error;
+            refusal = error;
+            await pause(Math.max(1, Math.min(250, left())));
+            continue;
         }
-        if (readiness === 'invalid') return {status: 'site-changed', phase: phases.invalid};
-        if (Date.now() >= end) return {status: 'site-changed', phase: factOf(read, 'config.lexical-only') === 'true' ? phases.lexical : phases.timeout};
-        await pause(Math.max(1, Math.min(250, end - Date.now())));
+        refusal = undefined;
+        const outcome = await consumed(op, read.result, (): {config: IhgConfiguration} | IhgFailure | undefined => {
+            const readiness = factOf(read, 'config.readiness');
+            lexical = factOf(read, 'config.lexical-only') === 'true';
+            if (polls > 1 && left() <= 0) return readiness === 'invalid' ? {status: 'site-changed', phase: phases.invalid} : expired();
+            if (readiness === 'ready' && !truncated(read)) {
+                const field = (name: string, max: number) => clean(at(rebuildTree(read), ['IHG_Page', 'Data', name]), max);
+                const config = {brand: field('brand', 32), language: field('language', 16), country: field('country', 16), locale: field('locale', 32)};
+                if (config.brand === null || config.language === null || config.country === null || config.locale === null) return {status: 'site-changed', phase: phases.invalid};
+                return {config: config as IhgConfiguration};
+            }
+            if (readiness === 'invalid') return {status: 'site-changed', phase: phases.invalid};
+            return undefined;
+        });
+        if (outcome) return outcome;
+        await pause(Math.max(1, Math.min(250, left())));
     }
 }
 

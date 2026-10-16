@@ -1,4 +1,4 @@
-import type {Handle} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import type {Handle, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {ConnectorError} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {validHiltonNativePriceInput, type HiltonNativePriceInput, type HiltonNativePriceResult, type HiltonNativePriceQuote, type HiltonNativePriceStrategy, type HiltonNativePriceStatus, type HiltonNativePricePhase, type HiltonNativePriceReason, type HiltonNativeValidationReason, type HiltonNativeValidationEvidence} from '../../../../browser-extension/src/hotel/providers/hilton/protocol.js';
 import {at, factOf, identityOf, rebuildTree, rootKind, truncated, type HiltonOperation, type Observation} from './connector-observation.js';
@@ -9,7 +9,55 @@ export const hiltonPriceRequestCap = 60;
  * `hilton.rooms` and `hilton.payment`; guest id, cache id and request metadata are
  * bound by the connector. Page facts replace the page-side cookie and heading reads. */
 export interface HiltonPricingTrace {at?: string; code?: string}
-export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput, trace?: HiltonPricingTrace): Promise<HiltonNativePriceResult> {
+type Pause = (ms: number, signal: AbortSignal) => Promise<void>;
+type TabState = Results<'tab.state'>;
+/** B3-H: the owned tab that shows the priced document, the pause used while Chrome catches up,
+ * and the pricing calls an earlier attempt for this hotel already spent from the 60-request cap.
+ * The search engine always supplies it; without it no pre-fetch document read is made. */
+export interface HiltonPricingContext {tab: Handle & {kind: 'tab'}; pause: Pause; spent?: number}
+/** B3-H: a failed release. It is terminal: it crosses the pricing result boundary unchanged, so
+ * no earlier fetch diagnostic can turn it into a retry. */
+export class HiltonReleaseFailure extends Error {
+    constructor(readonly code: string) { super('release-failed'); }
+}
+/** B3-H: retire one private result once its last local consumer has finished. A failure stops
+ * further work (a cancellation stays a cancellation). */
+export const releaseResult = async (op: HiltonOperation, result: Handle & {kind: 'private-result'}): Promise<void> => {
+    try { await op.call('private.release', {result}); }
+    catch (error) {
+        if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+        throw new HiltonReleaseFailure(error instanceof ConnectorError ? error.code : 'internal-error');
+    }
+};
+/** The outcome of reading the pinned document: `ok` only with exact-document evidence. */
+export interface PinnedDocumentCheck {ok: boolean; reason?: 'absent' | 'different'; state?: TabState}
+/** B3-H settling rule (A1): a bounded read-only ready/same probe of the exact pinned document.
+ * Success needs complete evidence from that document with an interactive or complete DOM,
+ * replied before `end`. A `document-changed` refusal is pending only while `tab.state` shows no
+ * document or the pinned one; a different document stops. Every other refusal is thrown. Each
+ * probe, state read and pause is clamped to `end`; nothing renews it, and polling never repeats a
+ * fetch, action or navigation. An absent document is never evidence of the same document. */
+export async function probePinnedDocument(op: HiltonOperation, tab: Handle & {kind: 'tab'}, document: Handle & {kind: 'document'}, end: number, pause: Pause): Promise<PinnedDocumentCheck> {
+    let state: TabState | undefined;
+    const left = () => end - Date.now();
+    while (left() > 0) {
+        try {
+            const probe = await op.call('document.probe', {document, facts: ['document.same', 'document.ready']}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
+            if (left() <= 0) break; // A reply at or after the cutoff is not accepted.
+            const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
+            if (probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready')))) return {ok: true};
+        } catch (error) {
+            if (!(error instanceof ConnectorError) || error.code !== 'document-changed') throw error;
+            if (left() <= 0) break; // An exhausted window starts no state read.
+            state = await op.call('tab.state', {tab}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
+            if (state.document && state.document.id !== document.id) return {ok: false, reason: 'different', state};
+        }
+        if (left() <= 0) break;
+        await pause(Math.max(1, Math.min(250, left())), op.signal);
+    }
+    return {ok: false, reason: 'absent', ...state ? {state} : {}};
+}
+export async function hiltonConnectorPrices(op: HiltonOperation, document: Handle & {kind: 'document'}, salt: string, rawInput: HiltonNativePriceInput, trace?: HiltonPricingTrace, context?: HiltonPricingContext): Promise<HiltonNativePriceResult> {
     let input = rawInput;
     let phase: HiltonNativePricePhase = 'validation', requestCount = 0, cacheOrigin: HiltonNativePriceResult['cacheOrigin'] = null;
     let quotes: HiltonNativePriceQuote[] = [];
@@ -49,12 +97,15 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
     };
     // Heading evidence uses the registered page facts; a rate-limit heading without a
     // following 429 is not detected (accepted, P-H-1 disposition).
+    // B3-H: the metadata observation is released once its facts are read; a release failure stops.
     const refusal = async (): Promise<HiltonNativePriceStatus | null> => {
-        try {
-            const read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}, {timeoutMs: Math.max(1, Math.min(11500, deadline - Date.now()))});
-            const value = (id: string) => read.facts.find(f => f.id === id)?.value;
-            return value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
-        } catch { return null; }
+        let read: Observation;
+        try { read = await op.call('sdk.read', {document, operation: 'hilton.native-metadata', salt}, {timeoutMs: Math.max(1, Math.min(11500, deadline - Date.now()))}); }
+        catch { return null; }
+        const value = (id: string) => read.facts.find(f => f.id === id)?.value;
+        const found = value('page.refusal') === 'true' ? 'access-denied' : value('page.challenge') === 'true' ? 'challenge' : null;
+        await releaseResult(op, read.result);
+        return found;
     };
     let baseline: string | undefined;
     const continuity = async () => {
@@ -73,11 +124,19 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         await continuity();
         phase = 'session';
         const request = async (kind: 'availability' | 'rooms' | 'payment', variables: Record<string, unknown>): Promise<Record<string, any>> => {
-            if (requestCount >= hiltonPriceRequestCap || Date.now() >= deadline) fail('timeout');
-            requestCount++;
+            // The cap counts every pricing call this hotel made, including an earlier attempt's.
+            if (requestCount + (context?.spent ?? 0) >= hiltonPriceRequestCap || Date.now() >= deadline) fail('timeout');
+            // B3-H: inside this request's 15 s allowance, read the pinned document until Chrome
+            // agrees with the href a preceding capture accepted; the fetch gets the time left.
+            const end = Date.now() + Math.min(15000, Math.max(1, deadline - Date.now()));
             let observation: Observation;
             try {
-                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: Math.min(15000, Math.max(1, deadline - Date.now()))});
+                if (context && !(await probePinnedDocument(op, context.tab, document, end, context.pause)).ok) throw new ConnectorError('document-changed');
+                // An allowance the settle used up is never turned into a new one: no fetch is sent.
+                const remaining = end - Date.now();
+                if (remaining <= 0) throw new ConnectorError('timeout');
+                requestCount++;
+                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: remaining});
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
                 if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; }
@@ -85,6 +144,11 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
                 if (found) fail(found);
                 return failureOf(error);
             }
+            // B3-H: no registered private source-to-sink consumer reads a pricing capture (the engine
+            // sends no privateInputs), so the response is released once it is parsed, on every path.
+            try { return interpret(observation); } finally { await releaseResult(op, observation.result); }
+        };
+        const interpret = (observation: Observation): Record<string, any> => {
             const status = factOf(observation, 'http.status');
             if (status !== 200) fail(status === 401 ? 'session-required' : status === 403 ? 'access-denied' : status === 429 ? 'rate-limited' : 'network-error');
             const meta = identityOf(observation, 'hilton.metadata');
@@ -572,7 +636,7 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
         return finish(quotes.length === 0 ? (coverage.every(c => c.status === 'unavailable') ? 'unavailable' : 'partial') : coverage.every(c => c.status === 'quoted') && !input.payments.includes('cash_points') ? 'complete' : 'partial');
     }
     catch (error) {
-        if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
+        if (error instanceof ConnectorError && error.code === 'cancelled' || error instanceof HiltonReleaseFailure) throw error;
         const status = obj(error)?.nativePriceFailure;
         const allowed: HiltonNativePriceStatus[] = ['config-unsupported', 'session-required', 'account-changed', 'access-denied', 'rate-limited', 'challenge', 'site-changed', 'timeout', 'network-error', 'query-unverified', 'oversized'];
         const safeStatus = allowed.includes(status) ? status as HiltonNativePriceStatus : 'site-changed';
