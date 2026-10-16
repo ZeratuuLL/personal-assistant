@@ -6,7 +6,8 @@ import type {RequestTrace} from './hotel-provider-replay.js';
 /** Expected transport additions are literal frozen recipes. Do not derive these
  * assertions from the registry that the actual executor is being tested against. */
 export function assertRequestEnvelope(id:string, request:RequestTrace, init:RequestInit, query?:string) {
-    const headers=new Headers(id.startsWith('hilton.')?{'accept':'application/json; charset=utf-8','content-type':'application/json; charset=utf-8','dx-platform':'web'}:{'accept':'application/json','content-type':'application/json'});
+    // B3-M: Marriott's bodyless account GETs carry no connector-supplied header.
+    const headers=new Headers(id.startsWith('hilton.')?{'accept':'application/json; charset=utf-8','content-type':'application/json; charset=utf-8','dx-platform':'web'}:id==='marriott.session'||id==='marriott.identity'?{}:{'accept':'application/json','content-type':'application/json'});
     for(const [key,value]of new Headers(request.init.headers))headers.set(key,value);
     assert.deepEqual([...new Headers(init.headers)].sort(),[...headers].sort(),id+' exact header set');
     if(request.init.body){

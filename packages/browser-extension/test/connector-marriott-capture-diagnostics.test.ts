@@ -57,16 +57,16 @@ test('diagnostic facts are not emitted for rules that do not register them', asy
     assert.ok(!Object.keys(facts(ok)).some(k => /^(response\.mime|identity\.member)/.test(k)));
 });
 
-test('session GET variant omitting Content-Type changes only that request header', async () => {
-    const base = endpoints['marriott.session'] as any;
-    const {'content-type': _drop, ...headers} = base.headers;
+test('session GET with only an Accept header changes only that request header', async () => {
+    // B3-M: the registered session read sends no connector header; the variant adds Accept only.
+    const headers = {accept: 'application/json'};
     const control = await run('marriott.session', {status: 200, body: '{"authenticated":false}'});
     const variant = await run('marriott.session', {status: 200, body: '{"authenticated":false}'}, {headers});
     const [a, b] = [control.seen[0]!, variant.seen[0]!];
     assert.equal(variant.seen.length, 1); assert.equal(a.url, b.url);
     assert.deepEqual(Object.fromEntries(Object.entries(a.init).filter(([k]) => k !== 'headers' && k !== 'signal')), Object.fromEntries(Object.entries(b.init).filter(([k]) => k !== 'headers' && k !== 'signal')));
     assert.equal(b.init.method, 'GET'); assert.equal(b.init.credentials, 'include'); assert.equal(b.init.cache, 'no-store'); assert.equal(b.init.redirect, 'error');
-    assert.deepEqual({...a.init.headers}, {accept: 'application/json', 'content-type': 'application/json'});
+    assert.deepEqual({...a.init.headers}, {});
     assert.deepEqual({...b.init.headers}, {accept: 'application/json'});
     assert.deepEqual(facts(control), facts(variant));
 });
