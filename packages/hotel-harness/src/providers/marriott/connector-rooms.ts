@@ -63,10 +63,14 @@ async function stable<T>(b: MarriottBrowser, until: number, read: () => Promise<
     }
     return null;
 }
-interface Card {node: NodeHandle; name: string | null; button: NodeHandle; label: string; rows: string[]}
-/** Bounded room cards in document order, each with its one rate button. */
-async function roomCards(b: MarriottBrowser, document: DocumentHandle, context: Context): Promise<Card[]> {
-    const cards: Card[] = [], all = await b.rows({document, authority: 'marriott.room-rates', selectors: headings, fields: ['text'], context});
+/** `rows` reads the card's bounded text rows once, only when a consumer asks for them. */
+interface Card {node: NodeHandle; name: string | null; button: NodeHandle; label: string; rows(): Promise<string[]>}
+/** Bounded room cards in document order, each with its one rate button, produced lazily: a
+ * consumer that stops at the card it needs reads no later candidate. The global heading
+ * uniqueness and the View Rates order are read first, so every card produced is the one the
+ * full traversal would produce at the same position. */
+async function* roomCards(b: MarriottBrowser, document: DocumentHandle, context: Context): AsyncGenerator<Card> {
+    const all = await b.rows({document, authority: 'marriott.room-rates', selectors: headings, fields: ['text'], context});
     const counts = new Map<string, number>();
     for (const row of all) if (row.text) counts.set(normalizeText(row.text), (counts.get(normalizeText(row.text)) ?? 0) + 1);
     const expand = await b.rows({document, authority: 'marriott.rate-expand', selectors: [rateButton], fields: ['text', 'node'], context});
@@ -82,9 +86,9 @@ async function roomCards(b: MarriottBrowser, document: DocumentHandle, context: 
         const own = (await b.rows({document, authority: 'marriott.room-rates', selectors: headings, fields: ['text'], root: candidate.node!, context})).map(row => row.text ?? '').filter(text => text && normalizeText(text) !== normalizeText(context.hotel) && normalizeText(text) !== 'select a room and rate');
         const name = new Set(own.map(normalizeText)).size === 1 && counts.get(normalizeText(own[0]!)) === 1 ? own[0]! : null;
         const button = label === 'View Rates' ? expand[viewIndex++]?.node : undefined;
-        cards.push({node: candidate.node!, name, button: button ?? candidate.node!, label, rows: await cardRows(b, document, candidate.node!, context)});
+        let rows: Promise<string[]> | undefined;
+        yield {node: candidate.node!, name, button: button ?? candidate.node!, label, rows: () => rows ??= cardRows(b, document, candidate.node!, context)};
     }
-    return cards;
 }
 async function cardRows(b: MarriottBrowser, document: DocumentHandle, root: NodeHandle, context: Context): Promise<string[]> {
     return boundedRoomRows((await b.rows({document, authority: 'marriott.room-rates', selectors: ['*'], fields: ['text'], root, context})).map(row => row.text ?? '')).rows;
@@ -135,9 +139,11 @@ export async function marriottRoomRates(b: MarriottBrowser, document: DocumentHa
             if (!shown || typeof shown === 'string') return stop(typeof shown === 'string' ? shown : 'tax-toggle-unverified');
         }
         stage = 'expand';
-        const card = (await roomCards(b, document, context)).find(value => value.label === 'View Rates' && value.button !== value.node && value.rows.length > 0);
+        // The first expandable card with rows; no later candidate is read.
+        let card: Card | undefined;
+        for await (const value of roomCards(b, document, context)) if (value.label === 'View Rates' && value.button !== value.node && (await value.rows()).length > 0) { card = value; break; }
         if (!card) return stop('room-missing');
-        const initial = JSON.stringify(card.rows);
+        const initial = JSON.stringify(await card.rows());
         const expanded = await expandCard(b, document, card, context, end, rows => JSON.stringify(rows) !== initial, true);
         if (expanded === 'room-replaced') return stop('room-replaced');
         const room: MarriottRoomEvidence = {name: card.name, taxes: 'shown', year: 'cash-search', change: expanded.change, rows: expanded.rows, omitted: expanded.omitted, observedAt: Date.now()};
@@ -187,15 +193,21 @@ export async function marriottRoomPoints(b: MarriottBrowser, landing: Landing, q
         const mode = await stable(b, Math.min(end, Date.now() + 4000), box, value => value ? String(value.checked) : null);
         if (!mode?.checked) return stop('points-mode-unverified');
         stage = 'read';
-        const cards = (await roomCards(b, document, context)).filter(card => card.name !== null);
-        const preferred = cash.name === null ? undefined : cards.find(card => normalizeText(card.name!) === normalizeText(cash.name!));
-        const chosen = preferred ?? cards[0];
+        // The named card for the cash room, else the first named card: the traversal stops at
+        // the cash room's card and reads rows of the chosen card only.
+        let first: Card | undefined, preferred: Card | undefined;
+        for await (const card of roomCards(b, document, context)) {
+            if (card.name === null) continue;
+            first ??= card;
+            if (cash.name !== null && normalizeText(card.name) === normalizeText(cash.name)) { preferred = card; break; }
+        }
+        const chosen = preferred ?? first;
         if (!chosen) return stop('room-missing');
         const match = preferred ? 'cash-room' as const : 'other-room' as const;
         if (match === 'other-room' && cash.name !== null && normalizeText(chosen.name!) === normalizeText(cash.name)) return stop('room-missing');
         const open = chosen.label === 'Hide Rates' ? 'already-open' as const : chosen.label === 'View Rates' && chosen.button !== chosen.node ? 'expanded' as const : null;
         if (open === null) return stop('room-missing');
-        const cashKey = cash.rows === null || match !== 'cash-room' ? null : JSON.stringify(cash.rows), initial = JSON.stringify(chosen.rows);
+        const cashKey = cash.rows === null || match !== 'cash-room' ? null : JSON.stringify(cash.rows), initial = JSON.stringify(await chosen.rows());
         const expandedRows = (rows: string[]) => { const i = rows.indexOf('Hide Rates'); return i >= 0 && rows.lastIndexOf('Hide Rates') === i && rows.at(-1) === 'Select' && rows.slice(i + 1).some(row => row !== 'Select'); };
         const fresh = (rows: string[]) => expandedRows(rows) && JSON.stringify(rows) !== cashKey && (open === 'already-open' || JSON.stringify(rows) !== initial);
         const read = await expandCard(b, document, chosen, context, end, fresh, open === 'expanded');
