@@ -481,3 +481,40 @@ test('review P2: a pre-fetch settle that uses up its 15 s allowance sends no fet
     assert.equal(op.requests.length, 0);
     assert.match(step, /-hotel-1-reads-\d+-at-fetch-availability-code-document-changed/);
 });
+
+test('A1: a rewrite during a capture rebases the binding before Chrome catches up; the next read settles with no replay', async () => {
+    for (const rewriteAt of [1, 2, 3]) {
+        let current: any, rewritten = false, stale = 0, earlier = '';
+        const op: Chrome = new Chrome({pricing: (_r, index) => {
+            // The page rewrites its URL to an equivalent one while the capture is in flight.
+            if (index === rewriteAt && !rewritten) {
+                earlier = current.location.href;
+                const [path, search] = earlier.split('?');
+                current.history.replaceState(null, '', path + '?' + search!.split('&').reverse().join('&'));
+                rewritten = true;
+            }
+            return undefined;
+        }});
+        // Chrome reports the earlier URL for six more tab reads after the capture returned.
+        let captured = false;
+        op.tabUrl = href => { if (!captured || stale >= 6) return href; stale++; return earlier; };
+        op.hook = async (method, params, options, chrome) => {
+            if (isPricing(method, params)) {
+                current = chrome.win(params.document.id);
+                const value = await chrome.real(method, params, options);
+                if (rewritten) captured = true;
+                return value;
+            }
+            if (method === 'tab.state' && captured && stale < 6) return {tab: params.tab, document: null, route: 'hilton.rooms', ready: 'complete', owned: true};
+            return undefined;
+        };
+        const raw = await run(op, request(['cash', 'points']));
+        assert.equal(raw.status, 'complete', 'rewrite during fetch ' + rewriteAt);
+        assert.ok(stale > 0, 'Chrome reported the earlier URL after the capture rebased the binding');
+        assert.equal(cacheIds(op.requests).length, 1, 'one pricing cache selection');
+        assert.equal(op.count('tab.navigate'), 1);
+        const baseline = new Chrome();
+        await run(baseline, request(['cash', 'points']));
+        assert.deepEqual(op.requests.map(original), baseline.requests.map(original), 'no fetch replayed');
+    }
+});
