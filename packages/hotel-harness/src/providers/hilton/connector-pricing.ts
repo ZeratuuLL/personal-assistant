@@ -43,11 +43,12 @@ export async function probePinnedDocument(op: HiltonOperation, tab: Handle & {ki
     while (left() > 0) {
         try {
             const probe = await op.call('document.probe', {document, facts: ['document.same', 'document.ready']}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
-            if (left() < 0) break; // A reply after the window is not accepted.
+            if (left() <= 0) break; // A reply at or after the cutoff is not accepted.
             const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
             if (probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready')))) return {ok: true};
         } catch (error) {
             if (!(error instanceof ConnectorError) || error.code !== 'document-changed') throw error;
+            if (left() <= 0) break; // An exhausted window starts no state read.
             state = await op.call('tab.state', {tab}, {timeoutMs: Math.max(1, Math.min(2500, left()))});
             if (state.document && state.document.id !== document.id) return {ok: false, reason: 'different', state};
         }
@@ -131,8 +132,11 @@ export async function hiltonConnectorPrices(op: HiltonOperation, document: Handl
             let observation: Observation;
             try {
                 if (context && !(await probePinnedDocument(op, context.tab, document, end, context.pause)).ok) throw new ConnectorError('document-changed');
+                // An allowance the settle used up is never turned into a new one: no fetch is sent.
+                const remaining = end - Date.now();
+                if (remaining <= 0) throw new ConnectorError('timeout');
                 requestCount++;
-                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: Math.max(1, end - Date.now())});
+                observation = await op.call('fetch.read', {document, endpoint: `hilton.${kind}`, input: variables, salt}, {timeoutMs: remaining});
             } catch (error) {
                 if (error instanceof ConnectorError && error.code === 'cancelled') throw error;
                 if (trace) { trace.at = 'fetch-' + kind; trace.code = error instanceof ConnectorError ? error.code : 'internal-error'; }

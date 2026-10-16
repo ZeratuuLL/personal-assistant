@@ -67,6 +67,12 @@ async function withClock<T>(body: (pause: (ms: number) => Promise<void>, skip: (
     Date.now = () => real() + skew;
     try { return await body(async ms => { skew += ms; }, ms => { skew += ms; }); } finally { Date.now = real; }
 }
+/** Like withClock, but real time does not advance at all, so a boundary is hit exactly. */
+async function withFrozenClock<T>(body: (pause: (ms: number) => Promise<void>, skip: (ms: number) => void) => Promise<T>): Promise<T> {
+    const real = Date.now, base = real(); let skew = 0;
+    Date.now = () => base + skew;
+    try { return await body(async ms => { skew += ms; }, ms => { skew += ms; }); } finally { Date.now = real; }
+}
 /** Chrome reports the tab loading with no document for every state read once pricing started. */
 const loadingAfterPricing: Hook = (method, params, _options, op) => {
     if (method === 'tab.state' && op.count('fetch.read', p => pricingEndpoints.has(p.endpoint)) > 0) return {tab: params.tab, document: null, route: 'hilton.rooms', ready: 'loading', owned: true};
@@ -203,11 +209,12 @@ test('a nearly exhausted search budget skips the retry', async () => {
     const step = await withClock(async (pause, skip) => {
         let spent = false;
         op.hook = (method, params, _options, chrome) => {
-            if (method === 'document.probe' && chrome.calls.filter(c => isPricing(c.method, c.params) && c.params.document.id === params.document.id).length >= cashFetches) {
+            if (method === 'document.probe' && chrome.calls.filter(c => isPricing(c.method, c.params) && c.params.document.id === params.document.id).length >= cashFetches) throw new ConnectorError('document-changed');
+            // The state read that shows the replacement uses up most of the search budget.
+            if (method === 'tab.state' && chrome.requests.length >= cashFetches) {
                 if (!spent) { spent = true; skip(20000); }
-                throw new ConnectorError('document-changed');
+                return {tab: params.tab, document: opaqueHandle('document'), route: 'hilton.rooms', ready: 'complete', owned: true};
             }
-            if (method === 'tab.state' && spent) return {tab: params.tab, document: opaqueHandle('document'), route: 'hilton.rooms', ready: 'complete', owned: true};
             return undefined;
         };
         return failed(op, {pause, budgetMs: 60000});
@@ -447,4 +454,30 @@ test('review P1: an access denial or challenge found after a continuity refusal 
             assert.equal(op.requests.length, 0, 'no pricing request');
         }
     }
+});
+
+test('review P2: a pre-fetch settle that uses up its 15 s allowance sends no fetch, even when its last reply lands exactly at the cutoff', async () => {
+    const op = new Chrome(), timeouts: number[] = [];
+    let probes = 0;
+    const step = await withFrozenClock(async (pause, skip) => {
+        op.hook = async (method, params, options, chrome) => {
+            // The first pricing request's settle on the rooms document: five refusals of 2,250 ms, each
+            // followed by a 250 ms pause, then a success that takes 2,500 ms and lands at exactly 15,000 ms.
+            if (method === 'document.probe' && chrome.count('sdk.read', p => p.operation === 'hilton.configuration' && p.document.id === params.document.id) > 0 && chrome.requests.length === 0) {
+                probes++; timeouts.push(options.timeoutMs);
+                if (probes <= 5) { skip(2250); throw new ConnectorError('document-changed'); }
+                const value = await chrome.real(method, params, options);
+                skip(2500);
+                return value;
+            }
+            if (method === 'tab.state' && probes > 0 && probes <= 5) return {tab: params.tab, document: null, route: 'hilton.rooms', ready: 'complete', owned: true};
+            return undefined;
+        };
+        return failed(op, {pause});
+    });
+    assert.equal(probes, 6);
+    assert.ok(timeouts.every(t => t >= 1 && t <= 2500), 'every probe within its supplied timeout: ' + timeouts);
+    assert.equal(op.count('fetch.read', p => pricingEndpoints.has(p.endpoint)), 0, 'no fetch after the allowance is used up');
+    assert.equal(op.requests.length, 0);
+    assert.match(step, /-hotel-1-reads-\d+-at-fetch-availability-code-document-changed/);
 });
