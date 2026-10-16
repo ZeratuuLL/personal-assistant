@@ -23,10 +23,26 @@ function script(site: FakeMarriottSite, decide: Script): void {
     const state = site.state.bind(site);
     site.state = ((tab: FakeTab) => { const s = state(tab), d = decide(tab); return {...s, ready: d.ready, document: d.document ? s.document : null}; }) as never;
 }
+/** The engine fixture routes calls by document; route the proofs' private.release to the
+ * packaged primitives that hold the result, as the connector runtime does. */
+function routeReleases(site: FakeMarriottSite): void {
+    const dispatch = site.dispatch.bind(site);
+    site.dispatch = async (method, params) => {
+        if (method !== 'private.release') return dispatch(method, params);
+        site.calls.push({method, params: structuredClone(params)});
+        for (const page of site.open()) {
+            const fx = page.fixture, context = {...fx.context, releaseCaptures: (ids: readonly string[]) => { for (const id of ids) fx.captures.delete(id); }};
+            try { return await fx.primitive.execute(fx.command('private.release', params as never), context); }
+            catch (error) { if ((error as {code?: string}).code !== 'ownership-mismatch') throw error; }
+        }
+        throw Object.assign(new Error('unknown result'), {code: 'stale-handle'});
+    };
+}
 const isLogin = (tab: FakeTab) => !!tab.page && new URL(tab.page.href).pathname === '/sign-in.mi';
 const probes = (site: FakeMarriottSite) => site.calls.filter(c => c.method === 'document.probe' && (c.params as {facts: string[]}).facts.join() === 'document.ready,document.same');
 async function setup(t: import('node:test').TestContext) {
     const f = await marriottEngineFixture(t, pages), op = await f.open('authentication'), driver = new MarriottAccountDriver(timing);
+    routeReleases(f.site);
     t.after(async () => { await driver.settle(op).catch(() => {}); await op.close(true); });
     return {f, op, driver};
 }

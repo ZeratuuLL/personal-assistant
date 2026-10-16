@@ -9,6 +9,7 @@ import {MarriottAccountTrace} from './errors.js';
 import {MarriottBrowser, marriottTiming, type DocumentHandle, type MarriottTiming, type TabHandle} from './connector-browser.js';
 
 type Observation = Results<'fetch.read'>;
+type PrivateResult = Params<'private.release'>['result'];
 /** One userDetails read: `positive` is the established authentication predicate
  * (status success, a string member and a valid exact-string digest); `nonconfirming`
  * is D1's 401, complete 200/JSON with status other/absent, or 5xx. */
@@ -56,6 +57,8 @@ export class MarriottAccountDriver implements AccountDriver {
     /** The owned document a saved credential is submitted into, and its account-auth observer. */
     private credential?: {tab: TabHandle; document: DocumentHandle; observer?: ObserverHandle};
     private awaiting = false;
+    /** The private results the current proof received; released when it is classified. */
+    private delivered: PrivateResult[] = [];
     /** The latest submission's trace (diagnostics/tests only). */
     submission?: MarriottSubmissionTrace;
     private summary?: string;
@@ -68,8 +71,26 @@ export class MarriottAccountDriver implements AccountDriver {
         if (this.awaiting) { this.awaiting = false; await this.settleSubmission(op); }
         const trace = this.submission && !this.submission.proof ? this.submission : undefined;
         let status: MarriottSubmissionTrace['proof'] = 'error';
-        try { const result = await this.proof(op, salt); status = result.status; return result; }
+        try { const result = await this.classified(op, salt); status = result.status; return result; }
         finally { if (trace) { trace.proof = status; this.summary = summarize(trace); } }
+    }
+    /** One proof that releases every capture it received once it is classified, except the
+     * authenticated candidate the policy (consent, binding) still needs. A failed release ends
+     * the proof; when the proof itself failed, its own error and step are kept. Releases are
+     * not traced; a failed one is noted. */
+    private async classified(op: LocalHotelOperation, salt: string): Promise<AccountObservation> {
+        const delivered: PrivateResult[] = this.delivered = [];
+        let result: AccountObservation;
+        try { result = await this.proof(op, salt); }
+        catch (error) { await this.release(op, delivered).catch(() => {}); throw error; }
+        await this.release(op, delivered, result.status === 'authenticated' ? result.candidate : undefined);
+        return result;
+    }
+    private async release(op: LocalHotelOperation, results: PrivateResult[], keep?: Handle): Promise<void> {
+        for (const result of results.splice(0)) if (result.id !== keep?.id) {
+            try { await op.call('private.release', {result}); }
+            catch (error) { this.trace.call('private.release'); this.trace.failed(error); throw error; }
+        }
     }
     /** Readiness: the owned sign-in tab shows the fixed fill's single form, unchanged across two
      * reads of one complete document (before the fill and after render). The account-auth
@@ -247,7 +268,7 @@ export class MarriottAccountDriver implements AccountDriver {
     private async fetch(browser: MarriottBrowser, document: DocumentHandle, endpoint: 'marriott.session' | 'marriott.identity', salt: string): Promise<{observation: Observation; status: number} | {kind: 'unavailable' | 'context-changed'}> {
         let observation: Observation;
         this.trace.fetching();
-        try { observation = await browser.call('fetch.read', {document, endpoint, input: {}, salt}); }
+        try { observation = await browser.call('fetch.read', {document, endpoint, input: {}, salt}); this.delivered.push(observation.result); }
         catch (error) {
             if (!(error instanceof ConnectorError)) throw error;
             if (contextCodes.includes(error.code)) return {kind: 'context-changed'};
