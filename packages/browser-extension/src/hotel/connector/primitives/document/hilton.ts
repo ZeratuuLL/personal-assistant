@@ -63,7 +63,12 @@ export function hiltonDocument(ctx: DocumentContext): DocumentHooks {
         if(!enabledUsers.length&&users.length<=1&&passwords.length===1&&enabledPasswords.length===1)return result('password-only',submit,react);
         return result('ambiguous',submit);
     };
+    const {request}=ctx;
     return {
+        // B3-U: the registered `hilton.rooms-continuity` rule (key order and encoding
+        // of equal values only), for document.ready/document.same probes of a rooms document.
+        readContinuity: () => request.operation==='document.probe'&&Array.isArray(request.params.facts)&&request.params.facts.length>0&&request.params.facts.every((id:unknown)=>id==='document.ready'||id==='document.same')
+            ? {origin:'https://www.hilton.com',path:'/en/book/reservation/rooms/',query:['ctyhocn','arrivalDate','departureDate','room1NumAdults','displayCurrency'],registeredOnly:true,presentation:[],ignorePresentation:false,addedAfter:[],numberedFragment:false} : undefined,
         loginFacts: hiltonLoginFacts,
         referencePage: () => document.title === 'Hilton Page Reference Code' ? 'true' : 'false',
     };

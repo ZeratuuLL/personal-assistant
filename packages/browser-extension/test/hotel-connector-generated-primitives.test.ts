@@ -38,10 +38,12 @@ const legacy = {document: ['document-page', 'hotelDocumentPrimitive'], capture: 
  * Network unchanged by C1b-4: the observer moved verbatim into capture/hilton.ts.
  * Document re-pinned by S-reg (shared connector corrections: P-M-1, P-M-2, Member-of name suffix).
  * Document and capture re-pinned once by Marriott N1d (Ruling 7) after integrating N1a (sign-in
- * form/notice/recorder facts) and N1c (response MIME, member type/shape). */
+ * form/notice/recorder facts) and N1c (response MIME, member type/shape).
+ * Document and capture re-pinned by B3-U (Ruling 7): the shared cores' invocation-local
+ * read-continuity predicate and the provider `readContinuity` hooks. Network and probes unchanged. */
 const pinned = {
-    document: {digest: '37f7785448189ca8e09da0075e3770d309d917a3e913141c4936238f1054bf40', bytes: 92864},
-    capture: {digest: 'd9ca26f886fbbc688aa579f186b14387cc7a4eeb801110eab1f8192ce6cc12e5', bytes: 51099},
+    document: {digest: 'b473277cd95bdb1353a2d76c0fccdfc72cc71f73084ad4a5eda92f5a83480ce6', bytes: 96665},
+    capture: {digest: '1ca383f276314c87c0bf83676b7f1f435b1306c763ce097c77d03f775e3853ff', bytes: 55212},
     network: {digest: 'a3de50889cddd4c16dda425578eac38fa5a7ef6346b0201539acb6444d7cf2f4', bytes: 10740},
 } as const;
 /** Marriott N1d: the Marriott account-auth observer (N1b, capture/marriott-login.ts), Marriott's

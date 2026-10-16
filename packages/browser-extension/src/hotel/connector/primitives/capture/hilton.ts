@@ -28,6 +28,10 @@ export function hiltonCapture(ctx: CaptureContext): CaptureHooks {
         return {guestId: own(parsed, 'guestId'), webGuestTokenType: own(parsed, 'webGuestTokenType'), userRealm: own(parsed, 'userRealm')};
     };
     return {
+        // B3-U: the registered `hilton.rooms-continuity` rule, only for the configuration and
+        // native-metadata SDK reads and the availability/rooms/payment fetches of a rooms document.
+        readContinuity: () => (request.fetch ? ['hilton.availability', 'hilton.rooms', 'hilton.payment'] : ['hilton.configuration', 'hilton.native-metadata']).includes(request.source)
+            ? {origin: 'https://www.hilton.com', path: '/en/book/reservation/rooms/', query: ['ctyhocn', 'arrivalDate', 'departureDate', 'room1NumAdults', 'displayCurrency'], registeredOnly: true, presentation: [], ignorePresentation: false, addedAfter: [], numberedFragment: false} : undefined,
         rootCheck: undefined,
         // The pre-split shared selector, kept byte-for-byte: each class selector costs page reads.
         renderedSelector: 'a.login-signin,a.login-signout,button,a,[role="button"]',

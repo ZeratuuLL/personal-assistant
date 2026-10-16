@@ -1,6 +1,7 @@
 import type {CapturedRead} from './projection.js';
 import type {EndpointClass} from '../policy-schema.js';
 import type {SdkOperation, EndpointId, configurationContinuations} from '../security-registry.js';
+import type {ReadContinuity} from './document-core.js';
 
 export interface PricingCacheSelection {value:string;origin:'existing'|'ephemeral'}
 export interface CaptureRequest {
@@ -45,6 +46,10 @@ export interface CaptureSdkOperation {run: () => Promise<void> | undefined; afte
  * provider has none) so that the MAIN-world core reads own properties only.
  * The undefined default is the result the read yields when no provider code runs. */
 export interface CaptureHooks {
+    /** B3-U: the route rule of this request when its registered source and SDK/fetch
+     * shape make it an eligible read; undefined otherwise (exact href). Dispatch only:
+     * the worker's comparison and exact rebase decide whether a capture is retained. */
+    readContinuity: (() => ReadContinuity | undefined) | undefined;
     /** Whether this read records document.root-same (read before the pin check). */
     rootCheck: (() => boolean) | undefined;
     /** Elements of a page-facts walk whose bounded rendered text is computed (one matches() call per visible element). */
@@ -171,12 +176,48 @@ export async function captureHotelCore(request: CaptureRequest, provider: Captur
     const out: CaptureOutput = {value: undefined, before: undefined, after: undefined, configuration: undefined, pricingCache: undefined, verifyPrivateSources: () => true};
     const fail = (code: CaptureFailure): CaptureReply => ({ok: false, code, ...(out.pricingCache?{pricingCache: out.pricingCache}:{})});
     const originalDocument = document;
-    const none: CaptureHooks = {rootCheck: undefined, renderedSelector: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined, responseFacts: undefined};
+    const none: CaptureHooks = {readContinuity: undefined, rootCheck: undefined, renderedSelector: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined, responseFacts: undefined};
     // The provider function only defines its hooks; it reads nothing from the page.
     const hooks: CaptureHooks = provider ? provider({request, out, facts, privateRequestValues, originalDocument, own, path, registeredMethod, fact, truth, copy, wait, pageFacts}) : none;
     const checkRoot = !!hooks.rootCheck && hooks.rootCheck();
     const originalRoot=checkRoot?document.documentElement:undefined;
-    const pinned = () => window === window.top && location.origin === request.origin && location.href === request.href;
+    // B3-U: MAIN-world parsing primitives are page-replaceable, so this comparison
+    // only decides whether an eligible read runs on its own Document; the worker
+    // independently validates the returned href before retaining any capture.
+    const continuity = hooks.readContinuity ? hooks.readContinuity() : undefined;
+    const equivalentRead = (before: string, after: string): boolean => {
+        if (!continuity) return false;
+        const d = continuity;
+        try {
+            const publicText = (v: string) => v.length <= 512 && !/[\x00-\x1f\x7f]/.test(v) && !/[<>]|\bbearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(v)
+                && v.split('@').every((piece, i, pieces) => i === 0 || !(/[A-Za-z0-9.+_-]$/.test(pieces[i - 1]!) && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(piece)));
+            const parse = (raw: string) => {
+                if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\x00-\x20\x7f]/.test(raw)) throw 0;
+                decodeURIComponent(raw); const u = new URL(raw), hash = raw.indexOf('#');
+                if (u.origin !== d.origin || u.pathname !== d.path || u.username || u.password || hash >= 0 && !(d.numberedFragment && /^#\/[0-9]+\/$/.test(raw.slice(hash)))) throw 0;
+                const query = raw.split('#', 1)[0]!.split('?').slice(1).join('?'), parts = query ? query.split('&') : [];
+                if (parts.length > 128) throw 0;
+                const values: [string, string[]][] = [];
+                for (const part of parts) {
+                    const at = part.indexOf('='), decode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' '));
+                    const key = decode(at < 0 ? part : part.slice(0, at)), value = decode(at < 0 ? '' : part.slice(at + 1));
+                    const fixed = d.presentation.find(([name]) => name === key);
+                    let entry = values.find(([name]) => name === key);
+                    if (d.query.includes(key) || fixed) { if (entry || !publicText(value) || fixed && fixed[1] !== value) throw 0; }
+                    else if (d.registeredOnly) throw 0;
+                    if (!entry) values.push(entry = [key, []]);
+                    entry[1].push(value);
+                }
+                return values;
+            };
+            let a = parse(before), b = parse(after);
+            if (before === after) return true;
+            if (d.ignorePresentation) { a = a.filter(([key]) => !d.presentation.some(([name]) => name === key)); b = b.filter(([key]) => !d.presentation.some(([name]) => name === key)); }
+            for (const [key, value] of d.addedAfter) if (!a.some(([name]) => name === key) && b.find(([name]) => name === key)?.[1][0] === value) b = b.filter(([name]) => name !== key);
+            return a.length === b.length && a.every(([key, list]) => JSON.stringify(list) === JSON.stringify(b.find(([name]) => name === key)?.[1]));
+        } catch { return false; }
+    };
+    const pinned = () => window === window.top && location.origin === request.origin && (location.href === request.href || equivalentRead(request.href, location.href));
     if (!pinned()) return fail('unauthorized-origin');
     // The dispatcher selects a provider by exact registered origin only.
     if (!provider) return fail('unauthorized-origin');
