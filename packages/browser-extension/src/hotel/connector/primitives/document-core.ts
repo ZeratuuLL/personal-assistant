@@ -19,7 +19,7 @@ export type DocumentLimit = 'nodes' | 'rows' | 'bytes' | 'time' | null;
 
 /** Core helpers handed to a provider module. `request` and `fail` exist when
  * the provider function runs; the core assigns the rest, once, after its
- * element walk, before any provider hook other than the presentation and
+ * element walk, before any provider hook other than the read-continuity and
  * link-authority hooks can run. */
 export interface DocumentContext {
     request: DocumentRequest; fail: (code: ErrorCode) => DocumentReply;
@@ -34,11 +34,29 @@ export interface DocumentContext {
 }
 /** Hooks a provider module returns. Every hook is optional; the core default is
  * the result the operation yields when no provider code runs. */
+/** B3-U: a provider-constant description of one registered route's reviewed URL
+ * equivalence (url-policy.ts `equivalentObservedUrls`), for an eligible read only.
+ * The page-side comparison may be stricter than the worker's, never looser; the
+ * worker's own comparison and exact rebase stay the authority for the binding. */
+export interface ReadContinuity {
+    origin: string; path: string;
+    /** The route's registered query keys: each at most once, public text. */
+    query: readonly string[];
+    /** routeAllowed: every key registered (Hilton rooms is not an observed route). */
+    registeredOnly: boolean;
+    /** Registered presentation keys and their only value. */
+    presentation: readonly (readonly [string, string])[];
+    /** The comparison rule ignores the presentation keys. */
+    ignorePresentation: boolean;
+    /** A key the comparison accepts when added once, with this value, after. */
+    addedAfter: readonly (readonly [string, string])[];
+    /** The route's registered `#/<n>/` fragment. */
+    numberedFragment: boolean;
+}
 export interface DocumentHooks {
-    /** Read-only presentation recipe active for this request (check()). */
-    presentationRead?(): boolean;
-    /** Presentation-only href drift accepted by check() while presentationRead. */
-    equivalentPresentation?(href: string): boolean;
+    /** B3-U: the route rule of this request when the provider's fixed operation,
+     * fact and authority gates make it an eligible read; undefined otherwise. */
+    readContinuity?(): ReadContinuity | undefined;
     /** url.link / url.navigate node authority. Default: none (stale-handle). */
     linkAuthority?(authority: string): boolean;
     /** Private-region exception for this provider's registered public entry. */
@@ -93,16 +111,56 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
     const fail = (code: ErrorCode): DocumentReply => ({ok: false, code});
     const ctx = {request, fail} as DocumentContext;
     const hooks: DocumentHooks = provider ? provider(ctx) : {};
-    const presentationRead = !!hooks.presentationRead?.();
-    let checkedHref=request.href;
+    // B3-U: only an eligible read (provider gates; never pin/rebase/release, an
+    // effect or a navigation) compares hrefs by its route rule; everything else is exact.
+    const continuity = ['document.probe', 'document.extract'].includes(request.operation) ? hooks.readContinuity?.() : undefined;
+    const equivalentRead = (before: string, after: string): boolean => {
+        if (!continuity) return false;
+        const d = continuity;
+        try {
+            const publicText = (v: string) => v.length <= 512 && !/[\x00-\x1f\x7f]/.test(v) && !/[<>]|\bbearer\s|(?:api[_-]?key|access[_-]?token|refresh[_-]?token|secret|authorization|password|passcode|credential|username)\s*[:=]/i.test(v)
+                && v.split('@').every((piece, i, pieces) => i === 0 || !(/[A-Za-z0-9.+_-]$/.test(pieces[i - 1]!) && /^[A-Za-z0-9.-]+\.[A-Za-z]{2,}/.test(piece)));
+            const parse = (raw: string) => {
+                if (typeof raw !== 'string' || !raw || raw.length > 8192 || /[\x00-\x20\x7f]/.test(raw)) throw 0;
+                decodeURIComponent(raw); const u = new URL(raw), hash = raw.indexOf('#');
+                if (u.origin !== d.origin || u.pathname !== d.path || u.username || u.password || hash >= 0 && !(d.numberedFragment && /^#\/[0-9]+\/$/.test(raw.slice(hash)))) throw 0;
+                const query = raw.split('#', 1)[0]!.split('?').slice(1).join('?'), parts = query ? query.split('&') : [];
+                if (parts.length > 128) throw 0;
+                const values: [string, string[]][] = [];
+                for (const part of parts) {
+                    const at = part.indexOf('='), decode = (v: string) => decodeURIComponent(v.replace(/\+/g, ' '));
+                    const key = decode(at < 0 ? part : part.slice(0, at)), value = decode(at < 0 ? '' : part.slice(at + 1));
+                    const fixed = d.presentation.find(([name]) => name === key);
+                    let entry = values.find(([name]) => name === key);
+                    if (d.query.includes(key) || fixed) { if (entry || !publicText(value) || fixed && fixed[1] !== value) throw 0; }
+                    else if (d.registeredOnly) throw 0;
+                    if (!entry) values.push(entry = [key, []]);
+                    entry[1].push(value);
+                }
+                return values;
+            };
+            let a = parse(before), b = parse(after);
+            if (before === after) return true;
+            if (d.ignorePresentation) { a = a.filter(([key]) => !d.presentation.some(([name]) => name === key)); b = b.filter(([key]) => !d.presentation.some(([name]) => name === key)); }
+            for (const [key, value] of d.addedAfter) if (!a.some(([name]) => name === key) && b.find(([name]) => name === key)?.[1][0] === value) b = b.filter(([name]) => name !== key);
+            return a.length === b.length && a.every(([key, list]) => JSON.stringify(list) === JSON.stringify(b.find(([name]) => name === key)?.[1]));
+        } catch { return false; }
+    };
+    // One invocation-local predicate for every href check of this request.
+    let checkedHref = request.href;
+    const sameRead = (href: string) => {
+        if (href === request.href || href === checkedHref) return true;
+        if (!equivalentRead(request.href, href)) return false;
+        checkedHref = href; return true;
+    };
     const check = () => {
         if (Date.now() >= request.deadline) throw 'timeout';
         if (window !== window.top || location.origin !== request.origin) throw 'unauthorized-origin';
-        if (location.href !== request.href && location.href !== checkedHref) {
-            if(!presentationRead||!hooks.equivalentPresentation?.(location.href))throw 'document-changed';
-            checkedHref=location.href;
-        }
+        if (!sameRead(location.href)) throw 'document-changed';
     };
+    // The stored href is the binding's; an eligible read also accepts the current page
+    // href under its route rule. The stored state itself is never updated by a read.
+    const currentHref = (state: State) => state.href === location.href || state.href === request.href && sameRead(location.href);
     let visited = 0, limit: DocumentLimit = null;
     try {
         check();
@@ -121,7 +179,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
             state.href = location.href; // Preserve nodes, writes, echo taint and action IDs.
             return {ok: true, result: {}, handles: []};
         }
-        if (state.href !== location.href) return fail('document-changed');
+        if (!currentHref(state)) return fail('document-changed');
         const p = {...request.params}, rule = request.rule, authority = request.authority;
         const navigate = () => {
             // Private N3/N2 handoff only: no caller URL or code enters this
@@ -276,7 +334,7 @@ export function hotelDocumentCore(request: DocumentRequest, afterFocus: boolean,
         if (request.operation === 'destination.observe') return late.destinationObserve ? late.destinationObserve() : fail('guard-failed');
         if (!rule || !authority) return fail('unauthorized-action');
         const predicates = (el: Element): Record<string, () => boolean> => ({...late.predicates?.(el),
-            'top-frame': () => (window === window.top), 'owned-current-document': () => (state.document === document && state.href === location.href), 'visible-connected': () => (visible(el))});
+            'top-frame': () => (window === window.top), 'owned-current-document': () => (state.document === document && currentHref(state)), 'visible-connected': () => (visible(el))});
         const baseSafe = new URL(document.baseURI).origin === request.origin && elements.filter(el => el.tagName === 'BASE').every(el => !el.getAttribute('target') || el.getAttribute('target') === '_self');
         const allowed = (el: Element, intent: string) => {
             if (!baseSafe) return false;

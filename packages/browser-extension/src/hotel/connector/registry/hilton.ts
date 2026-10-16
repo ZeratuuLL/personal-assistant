@@ -163,5 +163,10 @@ export const hilton = {
         privatePairValues: Object.fromEntries(['availability', 'rooms', 'payment'].map(name => [`hilton.${name}.rate-category`, {allValues: true}])),
         originalOperationNames, pricingCaches: Object.fromEntries(pricingCache.sinks.map(sink => [sink, pricingCache])),
         canonicalTextPaths: {}, projectionGuards: {}, projectionFacts: {'hilton.guest': guestRequestResponse},
+        // B3-U (A2): read continuity on the rooms document; hilton.session/guest/catalog stay exact.
+        readContinuitySources: {
+            'hilton.configuration': {method: 'sdk.read', route: 'hilton.rooms'}, 'hilton.native-metadata': {method: 'sdk.read', route: 'hilton.rooms'},
+            'hilton.availability': {method: 'fetch.read', route: 'hilton.rooms'}, 'hilton.rooms': {method: 'fetch.read', route: 'hilton.rooms'}, 'hilton.payment': {method: 'fetch.read', route: 'hilton.rooms'},
+        },
     },
 } as const satisfies ProviderModule;

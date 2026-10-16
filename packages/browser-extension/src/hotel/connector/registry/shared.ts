@@ -128,6 +128,9 @@ export interface ProviderWorkerRules {
     readonly projectionGuards: Readonly<Record<string, ProjectionGuard>>;
     /** By capture source. */
     readonly projectionFacts: Readonly<Record<string, ProjectionFactHook>>;
+    /** B3-U (A2), by capture source: the only captures whose returned href may differ from the
+     * binding's through read continuity, by their own method on their own route. Optional. */
+    readonly readContinuitySources?: Readonly<Record<string, {readonly method: 'sdk.read' | 'fetch.read'; readonly route: string}>>;
 }
 export interface ProviderWireRules {
     /** Caller public context (document reads/actions and probe context) is accepted. */

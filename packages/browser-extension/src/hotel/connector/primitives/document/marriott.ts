@@ -8,26 +8,16 @@ import type {DocumentContext, DocumentHooks, DocumentLateHooks, DocumentReply, N
 export function marriottDocument(ctx: DocumentContext): DocumentHooks {
     const {request, fail} = ctx;
     const nativeFactIds = ['marriott.destination-hint','marriott.rate-hint','navigation.response-status','marriott.results-state'];
-    // This read-only recipe is already registered for the pinned Marriott
-    // results document. All decoded per-key value lists remain identical;
-    // only its two exact presentation pairs and bounded numbered hash may vary.
-    const presentationRead=()=>request.operation==='document.probe'&&request.params.facts.some((id:string)=>nativeFactIds.includes(id));
-    const equivalentPresentation=(href:string)=>{
-        try {
-            const parse=(raw:string)=>{
-                if(!raw||raw.length>8192||/[\x00-\x20\x7f]/.test(raw))throw 0;
-                decodeURIComponent(raw);const u=new URL(raw),hash=raw.indexOf('#');
-                if(u.origin!=='https://www.marriott.com'||u.pathname!=='/search/findHotels.mi'||u.username||u.password||hash>=0&&!/^#\/[0-9]+\/$/.test(raw.slice(hash)))throw 0;
-                const query=raw.split('#',1)[0]!.split('?').slice(1).join('?'),parts=query?query.split('&'):[];
-                if(parts.length>128)throw 0;const values=new Map<string,string[]>();
-                for(const part of parts){const at=part.indexOf('='),decode=(v:string)=>decodeURIComponent(v.replace(/\+/g,' ')),key=decode(at<0?part:part.slice(0,at)),value=decode(at<0?'':part.slice(at+1));const list=values.get(key)??[];list.push(value);values.set(key,list);}
-                for(const [key,expected]of [['deviceType','desktop-web'],['view','list']]){const list=values.get(key!);if(list&&(list.length!==1||list[0]!==expected))throw 0;values.delete(key!);}
-                return values;
-            };
-            const before=parse(request.href),after=parse(href);
-            return before.size===after.size&&[...before].every(([key,list])=>JSON.stringify(list)===JSON.stringify(after.get(key)));
-        }catch{return false;}
-    };
+    // B3-U: the registered Marriott results presentation rule (url-policy
+    // `marriott.results-presentation`), only for its native probes and the four
+    // read authorities on the search document. All decoded per-key value lists
+    // remain identical; only its two exact presentation pairs and the bounded
+    // numbered hash may vary. No room, login or account route is included.
+    const readContinuity=()=>request.operation==='document.probe'&&Array.isArray(request.params.facts)&&request.params.facts.length>0&&request.params.facts.every((id:unknown)=>nativeFactIds.includes(id as string))
+        ||request.operation==='document.extract'&&['marriott.catalog','marriott.query-echo','marriott.pagination','marriott.rate-link'].includes(request.authority as string)
+        ?{origin:'https://www.marriott.com',path:'/search/findHotels.mi',
+            query:['destinationAddress.destination','fromDate','fromDateDefaultFormat','t-start','toDate','toDateDefaultFormat','fromToDate_submit','t-end','fromToDate','flexibleDateSearch','lengthOfStay','roomCount','numAdultsPerRoom','childrenCount','useRewardsPoints','recordsPerPage','searchType','isSearch','isInternalSearch','isRateCalendar','isTransient','sortOrder','page','destinationAddress.latitude','destinationAddress.longitude','destinationAddress.city','destinationAddress.stateProvince','destinationAddress.country','destinationAddress.postalCode'],
+            registeredOnly:false,presentation:[['deviceType','desktop-web'],['view','list']] as const,ignorePresentation:true,addedAfter:[],numberedFragment:true}:undefined;
     // 9e2e6b27 account-page:312–389; fixed diagnostic only. Its policy
     // deliberately does not inherit N5 submission/enable-wait authority.
     // N1a: the same read also yields the closed form facts below (declared in
@@ -511,5 +501,5 @@ export function marriottDocument(ctx: DocumentContext): DocumentHooks {
             },
         };
     };
-    return {presentationRead, equivalentPresentation, linkAuthority: (authority: string) => authority === 'marriott.rate-link', probes, prepare};
+    return {readContinuity, linkAuthority: (authority: string) => authority === 'marriott.rate-link', probes, prepare};
 }

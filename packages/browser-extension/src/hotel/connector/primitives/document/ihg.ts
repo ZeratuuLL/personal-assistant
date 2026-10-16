@@ -35,6 +35,10 @@ export function ihgDocument(ctx: DocumentContext): DocumentHooks {
         return signout&&(signin||fallback)?'conflict':signout?'sign-out':signin?'sign-in':fallback?'fallback':'none';
     };
     return {
+        // B3-U: the registered `ihg.search-presentation` rule (order, encoding and the one
+        // forward `setPMCookies=true`), for document.ready/document.same probes of a results document.
+        readContinuity: () => request.operation==='document.probe'&&Array.isArray(request.params.facts)&&request.params.facts.length>0&&request.params.facts.every((id:unknown)=>id==='document.ready'||id==='document.same')
+            ? {origin:'https://www.ihg.com',path:'/hotels/us/en/find-hotels/hotel-search',query:['qDest','qCiD','qCoD','qCiMy','qCoMy','qAdlt','qRms','qChld','qRtP'],registeredOnly:false,presentation:[['setPMCookies','true']] as const,ignorePresentation:false,addedAfter:[['setPMCookies','true']] as const,numberedFragment:false} : undefined,
         privateRegionAllowed: (el: Element) => ctx.authority === 'ihg.sign-in-entry' && el.matches('a.login-signin'),
         probes: () => ({values: () => ({'ihg.header': ihgHeader})}),
         prepare: () => ({

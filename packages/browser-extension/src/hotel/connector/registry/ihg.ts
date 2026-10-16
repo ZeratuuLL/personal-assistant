@@ -165,5 +165,10 @@ export const ihg = {
         publicRoot: {route: 'ihg.public-root', navigationRecipes: ['ihg.redirect-results']},
         privatePairValues: {'ihg.search-context': {guard: searchContext}}, originalOperationNames: {}, pricingCaches: {},
         canonicalTextPaths, projectionGuards: {'ihg.offers': amountsPublic}, projectionFacts: {},
+        // B3-U (A2): read continuity on the results document; ihg.account stays exact.
+        readContinuitySources: {
+            'ihg.configuration': {method: 'sdk.read', route: 'ihg.search'}, 'ihg.destinations': {method: 'fetch.read', route: 'ihg.search'},
+            'ihg.catalog': {method: 'fetch.read', route: 'ihg.search'}, 'ihg.offers': {method: 'fetch.read', route: 'ihg.search'},
+        },
     },
 } as const satisfies ProviderModule;

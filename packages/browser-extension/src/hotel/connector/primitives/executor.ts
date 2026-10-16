@@ -1,6 +1,6 @@
 import {bounds, methods, validateCommand, resolveLimits, replyMatchesCommand, extendedCapabilities, type CapturedObservationPolicy,
     type Command, type ErrorCode, type Handle, type OperationOwner, type Results, type Method, type Params} from '../contract.js';
-import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
+import {authorities, configurationContinuations, endpoints, sdkOperations, privatePairs, privatePairValues, readContinuitySources, routeAllowed, routeClasses, publicRootSources, publicRoots, originalOperationNames, pricingCaches, type AuthorityId, type EndpointId, type SdkOperation} from '../security-registry.js';
 import {origins, providers, type EndpointClass, type Projection, type Provider} from '../policy-schema.js';
 import {readDocuments, readDocumentPolicies, type GraphOperation} from '../graphql-registry.js';
 import {validateReadDocument, type ReadDocument} from '../graphql-policy.js';
@@ -571,6 +571,17 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!response.ok) throw refuse(response.code, {branch: 'capture-reply', reply});
             const capture = response.capture;
             if (!capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
+            if (capture.href !== binding.href) {
+                const eligible = Object.hasOwn(readContinuitySources, request.source) ? readContinuitySources[request.source] : undefined;
+                if (!eligible || eligible.method !== command.method || observedRoute(binding.href, binding.provider) !== eligible.route) {
+                    // Any other source keeps a moved href only when Chrome itself already reports it:
+                    // one tab read inside the deadline, never retried. The rebase below still requires
+                    // the reviewed equivalence and the exact page rebase on the pinned document.
+                    await this.current(binding, context);
+                    const tab = await bounded(this.api.tabs.get(binding.tabId), context.deadline, context.signal);
+                    if (tab.pendingUrl || tab.url !== capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
+                }
+            }
             await this.rebase(binding, capture.href, context, 'capture-rebase');
             if (capture.facts.some(f => f.id === 'http.status' && f.value === 429)) await context.report429();
             const rawBytes = jsonBytes(capture);

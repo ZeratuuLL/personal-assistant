@@ -6,7 +6,7 @@ import type {CaptureContext, CaptureHooks} from '../capture-core.js';
 export function marriottCapture(ctx: CaptureContext): CaptureHooks {
     const {request, own, path, fact, truth} = ctx;
     return {
-        rootCheck: undefined, renderedSelector: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined,
+        readContinuity: undefined, rootCheck: undefined, renderedSelector: undefined, headerFacts: undefined, negativeForm: undefined, sdk: undefined, prepareFetch: undefined, statusOnlyCompleteness: undefined, afterFetch: undefined,
         responseFacts: value => {
             if (String(request.source).startsWith('marriott.session')) {
                 fact('session.authenticated', truth(own(value, 'authenticated')));
