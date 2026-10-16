@@ -2,7 +2,7 @@ import type {Params, Results} from '../../../../browser-extension/src/hotel/conn
 import {unverifiedMarriottRates, unverifiedMarriottRoomPoints, type MarriottRatesPart, type MarriottRoomEvidence, type MarriottRoomPointsPart, type marriottRateLandingPaths} from '../../../../browser-extension/src/hotel/providers/marriott/protocol.js';
 import type {MarriottPublicQuery} from '../../../../browser-extension/src/hotel/providers/marriott/query.js';
 import {ConnectorError} from '../../connector/client.js';
-import {actionId, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
+import {actionId, MarriottBudgetStop, normalizeText, type DocumentHandle, type MarriottBrowser, type NodeHandle, type Rows, type TabHandle} from './connector-browser.js';
 import {boundedRoomRows} from './connector-rows.js';
 
 /** Port of 0.3 `room-search.ts` (rate landing, room rates, room points) over
@@ -15,7 +15,8 @@ const headings = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6', '[role="heading"]'];
 const cardSelectors = ['[class*="room-card"]', '[class*="room-type"]', '[class*="room-details"]'];
 const rateButton = 'button[data-testid="rate-button"]';
 type Landing = {tab: TabHandle; document: DocumentHandle};
-const quiet = (error: unknown) => { if (error instanceof ConnectorError && ['cancelled'].includes(error.code)) throw error; };
+/** Cancellation and a local budget stop always unwind; other refusals become a reader reason. */
+const quiet = (error: unknown) => { if (error instanceof MarriottBudgetStop || error instanceof ConnectorError && ['cancelled'].includes(error.code)) throw error; };
 
 /** A landing is only read: interactive suffices on the room page; a complete document
  * elsewhere (calendar, sign-in, search, foreign) is still returned to be classified. */

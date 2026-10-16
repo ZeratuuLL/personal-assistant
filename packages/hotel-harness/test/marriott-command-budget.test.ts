@@ -4,7 +4,9 @@ import type {Method} from '../../browser-extension/src/hotel/connector/contract.
 import {observedRoute} from '../../browser-extension/src/hotel/connector/url-policy.js';
 import type {HotelQuery, HotelResult} from '../src/types.js';
 import {searchMarriottThroughConnector} from '../src/providers/marriott/connector-search.js';
-import {MarriottBrowser, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
+import {MarriottBrowser, MarriottBudgetStop, marriottCommandBudget, marriottCompletionRecords, marriottTiming, type DocumentHandle, type TabHandle} from '../src/providers/marriott/connector-browser.js';
+import {LocalHotelOperation} from '../src/connector/operation.js';
+import {HotelError} from '../src/errors.js';
 import {marriottRoomPoints, marriottRoomRates} from '../src/providers/marriott/connector-rooms.js';
 import {observedRewardRoomRows, observedRoomRows} from './marriott-room-rows.fixture.js';
 import {directHref, expandable, query as stay, fastTiming, marriottEngineFixture, paginate, pointsForm, resultsPage, roomsPage, type FakeMarriottSite, type FakeTab, type Hotel, type Page, type RoomCard, type Router} from './fixtures/marriott-connector.js';
@@ -102,11 +104,12 @@ export function meter(site: FakeMarriottSite) {
 /** Fast polls, with windows and budgets wide enough for slow JSDOM reads of 40-card pages
  * under a loaded root gate: waits end on their conditions, not on these bounds. */
 export const roomyTiming = {...fastTiming, settleMs: 15000, navigationMs: 15000, expandMs: 15000, prepareMs: 3000, cashBudgetMs: 1200000, ratesBudgetMs: 1500000, rewardBudgetMs: 1700000};
-async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; site?: (site: FakeMarriottSite) => void} = {}) {
+async function composed(t: TestContext, router: Router, ready?: Parameters<typeof delayedReadiness>[1], o: {brand?: string; site?: (site: FakeMarriottSite) => void; op?: (op: LocalHotelOperation, site: FakeMarriottSite) => void} = {}) {
     const f = await marriottEngineFixture(t, testPages(router)), m = meter(f.site);
     delayedReadiness(f.site, ready);
     o.site?.(f.site);
     const op = await f.open();
+    o.op?.(op, f.site);
     let result: HotelResult;
     try { result = await searchMarriottThroughConnector(op, q, {brand: o.brand ?? 'Courtyard'}, {timing: roomyTiming}); }
     finally { await op.close(); }
@@ -210,4 +213,80 @@ test('a refused rate-link observation settles; the selected-rate navigation is s
     assert.equal(result.scan.attempts.attempted, 3);
     assert.ok(evidence(result)[0]!.includes('reward-room-points'));
     assert.equal(f.site.calls.filter(call => call.method === 'url.navigate' && (call.params as {recipe: string}).recipe === 'marriott.selected-rate').length, 3);
+});
+
+// The collection ceiling and the completion reserve.
+const counted = Object.getOwnPropertyDescriptor(LocalHotelOperation.prototype, 'commands')!.get!;
+/** Moves the operation's count to the collection ceiling as the first call `at` selects is
+ * submitted: that call takes the last collection record and collection stops after it, as if that
+ * many records had been used. `afterStop` lists the calls submitted after it. */
+function ceilingAt(at: (method: Method, params: any, site: FakeMarriottSite) => boolean) {
+    const seen = {offset: 0, stopAt: 0, end: 0, afterStop: [] as Method[]};
+    return {seen, op: (op: LocalHotelOperation, site: FakeMarriottSite) => {
+        Object.defineProperty(op, 'commands', {configurable: true, get: () => counted.call(op) + seen.offset});
+        const dispatch = site.dispatch.bind(site);
+        site.dispatch = async (method: Method, params: any) => {
+            if (seen.stopAt && seen.end++) seen.afterStop.push(method);
+            return dispatch(method, params);
+        };
+        const call = op.call.bind(op);
+        op.call = (async (method: Method, params: any, options?: any) => {
+            if (!seen.stopAt && at(method, params, site)) { seen.offset = marriottCommandBudget.ceiling - counted.call(op); seen.stopAt = op.commands; }
+            return call(method, params, options);
+        }) as typeof op.call;
+    }};
+}
+const fetched = (site: FakeMarriottSite) => site.fetches.filter(path => path.endsWith('/userDetails')).length;
+test('the reserve covers the final proof and settlement on the production schedule', () => {
+    assert.equal(marriottCommandBudget.ceiling + marriottCommandBudget.reserve, marriottCommandBudget.records);
+    assert.equal(marriottCommandBudget.records, 2048);
+    assert.ok(marriottCompletionRecords(marriottTiming) <= marriottCommandBudget.reserve, String(marriottCompletionRecords(marriottTiming)));
+});
+test('a ceiling reached mid-property keeps verified cash, bounds the unfinished work and still proves and settles', async t => {
+    // The second property's rate-link read, after its results were re-read, reaches the ceiling.
+    let links = 0;
+    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.rate-link' && ++links === 2);
+    const {f, op, result} = await composed(t, smallSite(), undefined, {op: c.op});
+    assert.equal(result.scan.attempts.stopReason, 'result-budget');
+    // Property 1 finished; property 2 is unfinished (result-budget); property 3 is unattempted.
+    assert.deepEqual([result.scan.attempts.attempted, result.scan.attempts.failed], [2, 1]);
+    assert.equal(result.hotels.length, 3);
+    for (const hotel of result.hotels) assert.ok(hotel.offers.some(offer => offer.productLabel === 'Public nightly-from cash'), 'catalog cash survives');
+    assert.ok(result.hotels[0]!.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points'));
+    // After the stop: no further collection, then the final proof (2 more userDetails) and closures.
+    assert.equal(fetched(f.site), 4);
+    assert.ok(c.seen.afterStop.every(method => ['tab.close', 'tab.create', 'tab.state', 'fetch.read', 'document.probe', 'private.release'].includes(method)), c.seen.afterStop.join());
+    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+    assert.ok(op.commands - marriottCommandBudget.ceiling <= marriottCompletionRecords(roomyTiming));
+    assert.ok(op.commands <= marriottCommandBudget.records);
+});
+test('a ceiling reached mid-poll inside the points step leaves the cash room and marks points unfinished', async t => {
+    // The second read of the points form's stability poll reaches the ceiling.
+    let polls = 0;
+    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.update-search' && ++polls === 2);
+    const {f, result} = await composed(t, smallSite(), undefined, {op: c.op});
+    assert.equal(result.scan.attempts.stopReason, 'result-budget');
+    assert.deepEqual([result.scan.attempts.attempted, result.scan.attempts.failed], [1, 0]);
+    const first = result.hotels[0]!;
+    assert.ok(first.offers.some(offer => offer.cash?.total !== undefined), 'the cash room totals survive');
+    assert.ok(!first.offers.some(offer => offer.providerEvidence?.kind === 'reward-room-points'));
+    assert.equal(fetched(f.site), 4);
+    assert.ok([...f.site.tabs.values()].every(tab => tab.closed));
+});
+test('a real failed close after a budget stop still reports cleanup failure', async t => {
+    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.taxes');
+    let failed = false;
+    await assert.rejects(composed(t, smallSite(), undefined, {op: c.op, site: site => {
+        const dispatch = site.dispatch.bind(site);
+        site.dispatch = async (method: Method, params: any) => {
+            if (method === 'tab.close' && c.seen.stopAt && !failed) { failed = true; throw Object.assign(new Error('close'), {code: 'cleanup-unconfirmed'}); }
+            return dispatch(method, params);
+        };
+    }}), (error: unknown) => error instanceof HotelError && error.code === 'HOTEL_CLEANUP_FAILED');
+    assert.ok(failed);
+});
+test('a ceiling reached before verified cash is no search result and never a site change', async t => {
+    const c = ceilingAt((method, params) => method === 'document.extract' && params.authority === 'marriott.pagination');
+    await assert.rejects(composed(t, smallSite(), undefined, {op: c.op}), (error: unknown) => error instanceof MarriottBudgetStop);
+    assert.ok(c.seen.afterStop.every(method => method === 'tab.close'), c.seen.afterStop.join());
 });

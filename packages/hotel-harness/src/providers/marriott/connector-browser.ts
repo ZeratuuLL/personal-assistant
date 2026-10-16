@@ -1,4 +1,4 @@
-import type {Handle, Method, Params, Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
+import {bounds, type Handle, type Method, type Params, type Results} from '../../../../browser-extension/src/hotel/connector/contract.js';
 import {randomHex} from '../../../../browser-extension/src/hotel/connector/transport/wire.js';
 import {ConnectorError} from '../../connector/client.js';
 import type {LocalHotelOperation} from '../../connector/operation.js';
@@ -35,15 +35,39 @@ export const marriottAccountMethods = ['tab.create', 'tab.state', 'tab.wait', 't
  * default returns it, so a caller that classifies where a navigation landed still can. */
 export type ReadyRequirement = 'complete' | {read: NonNullable<TabState['route']>; verified?: DocumentHandle; other?: 'complete'};
 
+/** B3-F: one operation's connector command records (`bounds.handlesPerOperation`). Provider
+ * collection, the initial account proof included, stops before `ceiling`; `reserve` stays for the
+ * final account proof and owned-tab settlement (`marriottCompletionRecords`). */
+export const marriottCommandBudget = {records: bounds.handlesPerOperation, reserve: 512, ceiling: bounds.handlesPerOperation - 512} as const;
+/** A local collection stop at the ceiling, reported as `attempts.stopReason = 'result-budget'`. It is
+ * never a connector refusal, a site change or a time budget. */
+export class MarriottBudgetStop extends Error { constructor() { super('result-budget'); this.name = 'MarriottBudgetStop'; } }
+/** The most records the completion uses under `timing`, from the account proof's finite schedule
+ * (connector-account.ts). A ready wait polls at most ceil(window / poll) + 2 times. The final proof
+ * creates its home tab (1) and waits for it (tab.state and the exact-document probe each poll),
+ * reads the route (1) and userDetails twice (2); it may sample the sign-in tab (create 1, a
+ * complete wait of one call a poll, a shape probe 1, then a second sample 2), prove the same
+ * document (1), read the session (1) and release its three captures (3). Settlement closes the
+ * two account tabs; the search run's cleanup closes the at most two tabs it owns (results and one
+ * property). Search operations submit no credential and observe no network. */
+export function marriottCompletionRecords(timing: MarriottTiming): number {
+    const polls = Math.ceil(timing.settleMs / timing.pollMs) + 2;
+    return 1 + 2 * polls + 1 + 2 + (1 + polls + 1) + 2 + 1 + 1 + 3 + 2 + 2;
+}
+
 export interface CallObserver { call?: (method: Method) => void; fail?: (error: unknown) => void }
-type Operation = Pick<LocalHotelOperation, 'call' | 'check'>;
+type Operation = Pick<LocalHotelOperation, 'call' | 'check'> & Partial<Pick<LocalHotelOperation, 'commands'>>;
 
 /** Thin typed access to one local operation. Tabs stay inactive (the connector
  * lifecycle creates them in the background); nothing here is presentation. */
 export class MarriottBrowser {
-    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver) {}
+    /** `ceiling`: a collection browser refuses, locally and before submission, every call but
+     * `tab.close` once the operation's command count reaches it (`MarriottBudgetStop`). Closing
+     * owned tabs is settlement and stays possible; no other exemption exists. */
+    constructor(readonly op: Operation, readonly timing: MarriottTiming = marriottTiming, private readonly observer?: CallObserver, private readonly ceiling?: number) {}
     /** The observer only labels: it can neither suppress nor replace the call, its result or its error. */
     call<M extends Method>(method: M, params: Params<M>): Promise<Results<M>> {
+        if (this.ceiling !== undefined && method !== 'tab.close' && (this.op.commands ?? 0) >= this.ceiling) return Promise.reject(new MarriottBudgetStop());
         try { this.observer?.call?.(method); } catch { /* observation never interferes */ }
         const result = this.op.call(method, params);
         const fail = this.observer?.fail;

@@ -1,6 +1,8 @@
 export const distanceBasis = 'provider-straight-line-from-resolved-destination' as const;
 
 export type DistanceCatalogExtent = 'requested-radius' | 'provider-defined' | 'provider-pagination';
+/** Why a scan stopped. `result-budget` is a result-collection resource bound (result bytes, or a
+ * provider's local command budget), never time, a site change or a provider refusal. */
 export type DistanceStopReason = 'completed' | 'time-budget' | 'result-budget' | 'provider-failure' | 'access-denied' | 'rate-limited' | 'network-error' | 'site-changed' | 'query-unverified' | 'cancelled' | 'not-requested';
 
 /** Provider facts needed to interpret a scan. Browser navigation and pricing stay
