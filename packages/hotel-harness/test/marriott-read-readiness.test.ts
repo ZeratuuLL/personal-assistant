@@ -168,3 +168,31 @@ test('review P2-1: a replacement confirmed once, then DOM complete under a loadi
     const reads = f.site.calls.filter(c => c.method === 'fetch.read').slice(-2).map(c => (c.params as {document: DocumentHandle}).document.id);
     assert.deepEqual(reads, [replaced.id, replaced.id]);
 });
+
+test('review P2-2: the home document tab.create confirmed seeds the first read wait', async t => {
+    const {f, op, driver} = await setup(t);
+    // tab.create hands out an interactive home document; it is DOM complete before the first
+    // tab.state while Chrome keeps loading, so no later state carries a document.
+    let samples = 0;
+    script(f.site, tab => isLogin(tab) ? {ready: 'complete', document: true} : ++samples === 1 ? {ready: 'interactive', document: true} : {ready: 'loading', document: false});
+    assert.equal((await driver.prove(op, salt)).status, 'authenticated');
+    const home = [...f.site.tabs.values()].find(tab => !isLogin(tab))!;
+    const used = probes(f.site).map(c => (c.params as {document: DocumentHandle}).document.id);
+    // Two stable samples, both exact-document probes of the created document.
+    assert.ok(used.length >= 2); assert.ok(used.every(id => id === home.page!.document.id));
+});
+
+test('review P2-2 control: a creation reply on another route or without a document seeds nothing', async t => {
+    for (const reply of [{ready: 'loading' as const, document: false}, {ready: 'interactive' as const, document: true, route: 'marriott.search' as const}]) await t.test(JSON.stringify(reply), async child => {
+        const {f, op, driver} = await setup(child);
+        let samples = 0;
+        const state = f.site.state.bind(f.site);
+        f.site.state = ((tab: FakeTab) => {
+            const s = state(tab);
+            if (isLogin(tab)) return s;
+            return ++samples === 1 ? {...s, ready: reply.ready, document: reply.document ? s.document : null, route: 'route' in reply ? reply.route : s.route} : {...s, ready: 'loading', document: null};
+        }) as never;
+        await assert.rejects(driver.prove(op, salt), (e: unknown) => e instanceof ConnectorError && e.code === 'timeout');
+        assert.equal(probes(f.site).length, 0);
+    });
+});

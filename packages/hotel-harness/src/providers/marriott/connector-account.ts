@@ -142,7 +142,10 @@ export class MarriottAccountDriver implements AccountDriver {
             trace.enter('home-create');
             const created = await browser.call('tab.create', {route: 'marriott.home', href: 'https://www.marriott.com/', intentId: randomHex()});
             trace.enter('home-ready');
-            document = (await browser.ready(created.tab, until, undefined, home)).document!;
+            // A home document the connector already confirmed at creation belongs to this read
+            // phase: the wait may continue it by exact-document probe (still two samples).
+            const confirmed = created.document && created.route === 'marriott.home' && (created.ready === 'interactive' || created.ready === 'complete') ? created.document as DocumentHandle : undefined;
+            document = (await browser.ready(created.tab, until, undefined, confirmed ? {...home, verified: confirmed} : home)).document!;
             this.account = created.tab;
         }
         this.accountDocument = document;
