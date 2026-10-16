@@ -213,6 +213,12 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
             invalid();
         return binding ? { connection, route, binding } : { connection, route };
     }
+    // Route-only read for the profile-session policy. Any account binding file is
+    // ignored, whether present, absent or obsolete.
+    function readRouteState(directory: string, profile: string): { connection: Connection; route: MarriottPublicRoute } {
+        const route = readMarriottPublicRoute(directory, profile);
+        return { connection: createHiltonState(error).readHotelTransportConnection(path.join(path.dirname(path.dirname(directory)), 'hilton', route.transport.profile), route.transport.profile), route };
+    }
     function writeMarriottRoute(directory: string, route: MarriottPublicRoute): void { writePrivate(path.join(directory, marriottPublicRouteName), route, invalid); }
     function readBootstrapMarker(directory: string, state: MarriottState): BootstrapMarker | undefined {
         const file = bootstrapSuppressionFile(directory);
@@ -300,6 +306,6 @@ export function createMarriottState(error: StateErrorFactory = stateError) {
             invalid();
         establishMarriottAccountBinding(directory, profile, proof, state.route, state.connection, invalid);
     }
-    return { readMarriottPublicRoute, readMarriottBinding, establishMarriottAccountBinding, hasMarriottRecoverySuppression, marriottRecoverySuppressed, suppressMarriottRecovery, clearMarriottRecoverySuppression, writeMarriottRoute, read: readState, suppressed, suppress, clear, reauthorize, clearVerified, accountSuppressed, establish };
+    return { readMarriottPublicRoute, readMarriottBinding, establishMarriottAccountBinding, hasMarriottRecoverySuppression, marriottRecoverySuppressed, suppressMarriottRecovery, clearMarriottRecoverySuppression, writeMarriottRoute, read: readState, readRoute: readRouteState, suppressed, suppress, clear, reauthorize, clearVerified, accountSuppressed, establish };
 }
 export const marriottState = createMarriottState(() => new Error('invalid Marriott worker state'));

@@ -6,6 +6,9 @@ import path from 'node:path';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { extensionId } from '../../browser-extension/src/install.js';
 import { authAttemptName, automaticAttemptIntervalMs, automaticAttemptOpen, createAuthAttemptState, type AuthAttempt } from '../../hotel-state/src/auth-attempt.js';
+import { createHiltonState } from '../../hotel-state/src/hilton.js';
+import { createIhgState } from '../../hotel-state/src/ihg.js';
+import { createMarriottState } from '../../hotel-state/src/marriott.js';
 import { Sessions } from '../src/session.js';
 // Isolated synthetic state only. Legacy files are written by hand, never with the
 // codecs under test, and their bytes are compared after every import.
@@ -228,3 +231,30 @@ test('reservation imports legacy history first, so an unimported marker is never
     assert.equal(state.reserveAuthAttempt(f.marriott, 'marriott', 'personal', result.attempt, 'a'.repeat(32), { explicitLogin: false, now: now - hour + automaticAttemptIntervalMs }).status, 'reserved');
 });
 
+test('route-only readers need no account binding and still check the configured transport', t => {
+    const f = fixture();
+    t.after(f.close);
+    const hilton = createHiltonState(), ihg = createIhgState(), marriott = createMarriottState();
+    assert.deepEqual(hilton.readHotelProfileConnection(f.hilton, 'transport').connection, f.connection);
+    const ihgRoute = ihg.readIhgRouteState(f.ihg, 'personal');
+    assert.deepEqual(ihgRoute.connection, f.connection);
+    assert.equal(ihgRoute.route.connectionDigest, f.connectionDigest);
+    const marriottRoute = marriott.readRoute(f.marriott, 'personal');
+    assert.deepEqual(marriottRoute.connection, f.connection);
+    // Obsolete or mismatching bindings are ignored by the route-only readers.
+    f.write(path.join(f.ihg, '.ihg-ordinary-account.json'), { obsolete: true });
+    f.write(path.join(f.marriott, '.marriott-account-binding.json'), { version: 1, source: 'marriott', profile: 'personal', transport: { source: 'hilton', profile: 'transport', extensionId: 'e'.repeat(32) }, consumerId: 'synthetic' });
+    f.write(path.join(f.bridge, 'account.json'), { obsolete: true });
+    assert.deepEqual(ihg.readIhgRouteState(f.ihg, 'personal'), ihgRoute);
+    assert.deepEqual(marriott.readRoute(f.marriott, 'personal'), marriottRoute);
+    assert.deepEqual(hilton.readHotelProfileConnection(f.hilton, 'transport').connection, f.connection);
+    // Wrong profile, wrong transport digest and wrong settings still fail.
+    assert.throws(() => hilton.readHotelProfileConnection(f.hilton, 'other'), invalid);
+    assert.throws(() => marriott.readRoute(f.marriott, 'other'), /INVALID_INPUT|MARRIOTT_PUBLIC_ROUTE_REQUIRED|HOTEL_BROWSER_STATE_INVALID/);
+    fs.rmSync(path.join(f.ihg, '.ihg-ordinary-route.json'));
+    f.write(path.join(f.ihg, '.ihg-ordinary-route.json'), { version: 1, source: 'ihg', profile: 'personal', transport: { source: 'hilton', profile: 'transport' }, connectionDigest: '0'.repeat(64) });
+    assert.throws(() => ihg.readIhgRouteState(f.ihg, 'personal'), invalid);
+    fs.rmSync(path.join(f.bridge, 'hotel.json'));
+    f.write(path.join(f.bridge, 'hotel.json'), { version: 2, source: 'hilton', profile: 'other' });
+    assert.throws(() => marriott.readRoute(f.marriott, 'personal'), invalid);
+});
