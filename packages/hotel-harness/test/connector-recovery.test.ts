@@ -450,3 +450,47 @@ test('an unrecognized but readable legacy marker counts as an attempt at first r
     const attempt = (await f.state.snapshot()).attempt!;
     assert.ok(attempt.attemptedAt >= now);
 });
+
+// Review cea6f21 [P1]: a challenge the driver throws, or a failed saved branch, hands explicit
+// login over to the bounded human sign-in; ordinary commands keep the plain stop.
+for (const phase of ['initial', 'after-submission'] as const) for (const mode of ['login', 'session-first'] as const)
+    test(`a ${phase} verification error ${mode === 'login' ? 'enters the human sign-in in explicit login' : 'stops an ordinary command'}`, async t => {
+        const f = await localFixture(t, 'hilton'), op = await f.open(); let proofs = 0;
+        f.hooks.proof = async (operation, salt) => {
+            if (phase === 'after-submission' && ++proofs === 1) return {status: 'signed-out'};
+            if (!f.events.includes('human.wait')) throw new HotelError('VERIFICATION_REQUIRED');
+            return f.authenticated(operation, salt);
+        };
+        const c = credentialFixture(f);
+        try {
+            const run = new HotelRecoveryPolicy(op, f.driver, c.credentials, mode).run(async () => {});
+            if (mode === 'login') { await run; assert.equal(humanWaits(f), 1); }
+            else { await assert.rejects(run, {code: 'VERIFICATION_REQUIRED'}); assert.equal(humanWaits(f), 0); }
+            assert.equal(c.invokes(), phase === 'after-submission' ? 1 : 0);
+            assert.equal(!!record(f), phase === 'after-submission');
+        } finally {await op.close(true);}
+    });
+for (const mode of ['login', 'session-first'] as const) test(`an invoke-stage receipt-invalid ${mode === 'login' ? 'continues to the human sign-in in explicit login' : 'stops an ordinary command'}, keeping the record`, async t => {
+    const f = await localFixture(t, 'hilton'), op = await f.open(); let invokes = 0;
+    f.hooks.proof = async (operation, salt) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'signed-out'};
+    const credentials: CredentialRecovery = {...forbidden, invoke: async () => {invokes++; throw new ConnectorError('receipt-invalid');}};
+    try {
+        const run = new HotelRecoveryPolicy(op, f.driver, credentials, mode).run(async () => {});
+        if (mode === 'login') { await run; assert.equal(humanWaits(f), 1); } else { await assert.rejects(run, {code: 'receipt-invalid'}); assert.equal(humanWaits(f), 0); }
+        assert.equal(invokes, 1); assert.ok(record(f));
+    } finally {await op.close(true);}
+});
+test('the real sealed adapter: an accessor-invalid result in explicit login continues to the human sign-in with the record preserved', async t => {
+    const {connectorCredentials} = await import('../src/credentials.js');
+    const {paired} = await import('../../credential-worker/test/fixtures/hotel-channel.js');
+    const {fileIdentityStore} = await import('../../credential-worker/src/hotel-credential-channel/store.js');
+    const f = await localFixture(t, 'hilton'), op = await f.open(), p = await paired(f.discovery.installationId);
+    const pinDirectory = path.join(f.root, 'pins'); fs.mkdirSync(pinDirectory, {mode: 0o700});
+    const store = fileIdentityStore(pinDirectory); await store.writeIdentity(p.w.local); await store.writePin(p.worker.pin!);
+    let invokes = 0;
+    f.hooks.proof = async (operation, salt) => f.events.includes('human.wait') ? f.authenticated(operation, salt) : {status: 'signed-out'};
+    const credentials = await connectorCredentials({operation: op, directory: f.directory, pinDirectory, document: async () => ({kind: 'document', id: randomHex()}), invokeAccessor: async () => {invokes++; return 'accessor-invalid';}});
+    try { await new HotelRecoveryPolicy(op, f.driver, credentials, 'login').run(async () => {}); }
+    finally {await op.close(true);}
+    assert.equal(invokes, 1); assert.equal(humanWaits(f), 1); assert.ok(record(f));
+});

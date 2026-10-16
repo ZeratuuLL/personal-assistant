@@ -246,6 +246,22 @@ test('an explicit login opens Sign In, waits for the human and proves the fresh 
         assert.equal(pages.calls.filter(c => c.method === 'tab.create').length, 1, 'one owned tab throughout');
     } finally { await op.close(); }
 });
+test('review cea6f21 [P1]: an IHG challenge in explicit login enters the bounded human sign-in, never a saved attempt', async t => {
+    const {f, pages} = await harness(t, {account: 'challenge'}, {purpose: 'authentication'});
+    const {ihgAccount} = await import('../src/providers/ihg/account.js');
+    let notices = 0, sent = 0;
+    // The human completes the verification and signs in; only the fresh proof after it decides.
+    pages.onHuman = async () => { (pages.scenario as {account?: string}).account = 'signed-in'; pages.signInNow(); };
+    const connect = async ({hello}: {hello: {clientId: string}}) => {
+        const ref = {owner: {clientId: hello.clientId, operationId: randomHex(), epoch: f.epoch}, resumeProof: 'f'.repeat(64), deadline: 0};
+        return {async open(params: {durationMs?: number}) { pages.beginOperation(); ref.deadline = Date.now() + params.durationMs!; return ref; },
+            call: async (_: unknown, method: any, params: any, options: any) => pages.call(method, params, options),
+            async resume() { return {state: 'active', deadline: ref.deadline, creationStopped: false}; },
+            async cancel() { return {cancelled: true, effects: 'none', cleanup: 'complete'}; }, async finish() { return {closed: true, cleanup: 'complete'}; }, async close() {}} as any;
+    };
+    await ihgAccount.connect('personal', 'login', {sessions: f.sessions, onHumanLogin: () => notices++, connector: {connect, assertWorker: () => {}, credentials: async () => { sent++; throw Error('unexpected saved attempt'); }}});
+    assert.equal(pages.humanShown, 1); assert.equal(notices, 1); assert.equal(sent, 0);
+});
 test('refusals and challenges end the proof with their own errors', async t => {
     for (const [account, code] of [['refusal', 'ACCESS_DENIED'], ['challenge', 'VERIFICATION_REQUIRED']] as const) {
         const {open, anchors} = await harness(t, {account});

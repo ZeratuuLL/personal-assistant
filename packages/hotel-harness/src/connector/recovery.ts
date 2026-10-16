@@ -75,6 +75,15 @@ export class HotelRecoveryPolicy {
         if (evidence.status !== 'authenticated') throw new HotelError(evidence.status === 'signed-out' ? 'SIGNED_OUT' : 'SESSION_UNKNOWN');
         return evidence;
     }
+    /** Explicit login only: a proof whose driver reports human verification (a challenge) hands
+     * over to the bounded human sign-in; ordinary commands keep the plain error. */
+    private async proveOrHuman(salt: string): Promise<AccountObservation> {
+        try { return await this.prove(salt); }
+        catch (error) {
+            if (this.mode === 'login' && this.operation.purpose !== 'search' && error instanceof HotelError && error.code === 'VERIFICATION_REQUIRED') return this.human(salt);
+            throw error;
+        }
+    }
     /** Explicit login only: the bounded owned-tab human sign-in, then a fresh proof decides. */
     private async human(salt: string): Promise<Authenticated> {
         if (this.mode !== 'login' || this.operation.purpose === 'search') throw new ConnectorError('unauthorized-action');
@@ -108,10 +117,17 @@ export class HotelRecoveryPolicy {
         // From here the slot is spent whatever happens: success, rejection, crash or timeout.
         await this.operation.reserveAttempt(ticket, login);
         const dispatchedAt = Date.now();
-        const outcome = await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end));
+        let outcome: Awaited<ReturnType<CredentialRecovery['invoke']>>;
+        try { outcome = await this.operation.outsideLocks((signal, end) => this.credentials!.invoke(ticket, signal, end)); }
+        catch (error) {
+            // A failed saved branch (an invalid native result) is terminal for ordinary commands;
+            // explicit login continues to the human sign-in. Stops and lost authority stay terminal.
+            if (login && error instanceof ConnectorError && error.code === 'receipt-invalid') return this.human(salt);
+            throw error;
+        }
         if (outcome !== 'dispatched') {
-            if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
             if (login) return this.human(salt);
+            if (outcome !== 'not-enrolled' && outcome !== 'vault-locked' && outcome !== 'access-denied') throw new ConnectorError('receipt-invalid');
             throw credentialUnavailableError(outcome);
         }
         try { await this.operation.outsideLocks(() => this.credentials!.receipts.consume(ticket, dispatchedAt, this.operation.deadline)); }
@@ -122,7 +138,7 @@ export class HotelRecoveryPolicy {
         }
         this.driver.submitted?.();
         // Only a fresh read-only proof decides; no receipt or worker status authenticates.
-        const proof = await this.prove(salt);
+        const proof = await this.proveOrHuman(salt);
         if (proof.status === 'authenticated') return proof;
         if (login) return this.human(salt);
         throw new HotelError('LOGIN_UNCONFIRMED');
@@ -132,7 +148,7 @@ export class HotelRecoveryPolicy {
         this.used = true;
         // A fresh observation salt per operation, never from disk.
         const salt = randomBytes(32).toString('hex');
-        let proof = await this.prove(salt);
+        let proof = await this.proveOrHuman(salt);
         if (proof.status === 'signed-out') {
             // A shared search never signs in: it closes and reopens as exclusive authentication.
             if (this.operation.purpose === 'search') throw new InitialSignedOut();
