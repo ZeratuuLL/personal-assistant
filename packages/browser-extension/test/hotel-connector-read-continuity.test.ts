@@ -467,6 +467,34 @@ test('B3-U P1 worker layer alone: an excluded source whose reply href differs fr
     }
 });
 
+test('B3-U-2 worker: an excluded source keeps a moved href only when one fresh Chrome read already reports it; a lag that later catches up is refused, never retried', async t => {
+    for (const [provider, href, source, moved] of [['ihg', results, 'ihg.account', results + '&setPMCookies=true'], ['ihg', results, 'ihg.account', reversed(results)], ['hilton', rooms, 'hilton.session', reversed(rooms)]] as const) {
+        // 4a: the page applies a reviewed change during the read and Chrome reports it too.
+        const calls: {n: number; during?: () => void} = {n: 0};
+        const f = lagFixture({provider, href, setup: accountPages[provider](calls)}); t.after(f.close);
+        const document = await f.pin();
+        let gets = 0;
+        calls.during = () => { f.rewrite(moved); f.publish(); gets = f.tabsGets; calls.during = undefined; };
+        assert.equal(await code(f.execute('sdk.read', {document, operation: source, salt})), 'ok', moved);
+        assert.equal(f.tabsGets - gets, 1, 'one Chrome read after the reply');
+        assert.equal(f.captures.size, 1);
+        assert.equal(stateHref(f, document), moved, 'the binding moved by the exact page rebase');
+        // Lag then catch-up: Chrome still reports the old URL at the one read, and publishes afterwards.
+        const l: {n: number; during?: () => void} = {n: 0};
+        const g = lagFixture({provider, href, setup: accountPages[provider](l)}); t.after(g.close);
+        const other = await g.pin();
+        l.during = () => { g.rewrite(moved); gets = g.tabsGets; l.during = undefined; };
+        const before = g.injections.length;
+        assert.equal(await code(g.execute('sdk.read', {document: other, operation: source, salt})), 'document-changed', moved);
+        g.publish();
+        assert.equal(g.tabsGets - gets, 1, 'one Chrome read, no retry');
+        assert.equal(l.n, 1, 'the account read ran once');
+        assert.equal(g.captures.size, 0, 'no capture retained');
+        assert.equal(rebases(g, before), 0, 'refused before any rebase');
+        assert.equal(stateHref(g, other), href, 'the binding did not move');
+    }
+});
+
 test('B3-U P1 both layers: the reviewer reproduction (forged includes, excluded source, equivalent lag) is refused before the account read', async t => {
     for (const [provider, href, source] of [['ihg', results, 'ihg.account'], ['hilton', rooms, 'hilton.session']] as const) {
         const calls = {n: 0};

@@ -584,7 +584,14 @@ export class HotelPrimitives implements PrimitiveExecutor {
             if (!capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
             if (capture.href !== binding.href) {
                 const eligible = Object.hasOwn(readContinuitySources, request.source) ? readContinuitySources[request.source] : undefined;
-                if (!eligible || eligible.method !== command.method || observedRoute(binding.href, binding.provider) !== eligible.route) throw refuse('document-changed', {branch: 'capture-rebase', reply});
+                if (!eligible || eligible.method !== command.method || observedRoute(binding.href, binding.provider) !== eligible.route) {
+                    // Any other source keeps a moved href only when Chrome itself already reports it:
+                    // one tab read inside the deadline, never retried. The rebase below still requires
+                    // the reviewed equivalence and the exact page rebase on the pinned document.
+                    await this.current(binding, context);
+                    const tab = await bounded(this.api.tabs.get(binding.tabId), context.deadline, context.signal);
+                    if (tab.pendingUrl || tab.url !== capture.href) throw refuse('document-changed', {branch: 'capture-rebase', reply});
+                }
             }
             await this.rebase(binding, capture.href, context, 'capture-rebase');
             if (capture.facts.some(f => f.id === 'http.status' && f.value === 429)) await context.report429();
