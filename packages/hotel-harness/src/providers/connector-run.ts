@@ -1,6 +1,7 @@
 import { bounds,type Handle,type Method } from '../../../browser-extension/src/hotel/connector/contract.js';
 import { mapConnectorError } from '../browser-connection.js';
 import { marked } from '../connector/diagnostics.js';
+import { ConnectorError } from '../connector/client.js';
 import { LocalHotelOperation,type LocalOperationOptions } from '../connector/operation.js';
 import { HotelRecoveryPolicy,InitialSignedOut,type AccountDriver,type CredentialRecovery } from '../connector/recovery.js';
 import type { ConsumedReceipt,ReceiptConsumer } from '../connector/receipts.js';
@@ -88,6 +89,8 @@ function lazyCredentials(operation: LocalHotelOperation, directory: string, huma
 }
 
 async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperation, parts: RunParts) => Promise<T>, purpose: 'search' | 'authentication', deadline: number): Promise<T> {
+ // The original absolute request deadline bounds every operation of the command; none opens after it.
+ if (deadline - Date.now() <= 0) throw new ConnectorError('timeout');
  const seams = run.seams ?? {};
  const sessions = seams.sessions ?? new Sessions();
  const state = new LocalHotelState(run.source, run.profile, sessions);
@@ -99,7 +102,9 @@ async function execute<T>(run: ConnectorRun, body: (operation: LocalHotelOperati
  }
  const driver = typeof run.driver === 'function' ? run.driver(directory) : run.driver;
  const mode = run.action === 'login' ? 'login' : 'session-first';
- const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, durationMs: Math.max(1, deadline - Date.now()), signal: run.signal, connect: seams.connect });
+ const durationMs = deadline - Date.now();
+ if (durationMs <= 0) throw new ConnectorError('timeout');
+ const operation = await LocalHotelOperation.open({ state, logicVersion: hotelLogicVersion, purpose, requiredMethods: run.methods, capabilities: run.capabilities, durationMs, signal: run.signal, connect: seams.connect });
  let result: T;
  try {
   const prove = driver.prove.bind(driver);

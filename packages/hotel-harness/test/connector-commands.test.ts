@@ -228,3 +228,24 @@ test('a changed request never reuses another request\'s cache entry; binding fil
     assert.equal((await searchHilton(query, {connector})).cached, true, 'binding ignored'); assert.equal(admissions, rebound);
 });
 void identity; void marriottState;
+
+// Review cea6f21 [P2]: the escalation keeps the original absolute deadline; once confirmed cleanup
+// of the shared search has used it up, no authentication operation opens.
+test('a search never reopens once the shared operation cleanup exhausts the original deadline', async t => {
+    const {bounds} = await import('../../browser-extension/src/hotel/connector/contract.js');
+    const f = await localFixture(t, 'hilton'), real = Date.now.bind(Date);
+    let offset = 0, proofs = 0, work = 0;
+    t.mock.method(Date, 'now', () => real() + offset);
+    f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+    f.hooks.event = async event => { if (event === 'cancel') offset += bounds.operationDefaultMs + 1000; };
+    await assert.rejects(runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => ++work), codeOf('HOTEL_SEARCH_TIMEOUT'));
+    assert.equal(f.events.filter(event => event === 'admission').length, 1); assert.equal(work, 0);
+});
+test('the reopened authentication operation inherits the remaining original budget, not a fresh one', async t => {
+    const f = await localFixture(t, 'hilton'), durations: number[] = [];
+    let proofs = 0;
+    f.hooks.proof = async (operation, salt) => ++proofs === 1 ? {status: 'signed-out'} : f.authenticated(operation, salt);
+    f.hooks.event = async (event, params) => { if (event === 'admission') durations.push((params as {durationMs: number}).durationMs); };
+    await runWork({source: 'hilton', profile: 'transport', action: 'search', methods: ['human.wait'], driver: () => f.driver, seams: {assertWorker: noGate, sessions: f.sessions, connect: f.connect, credentials: spy().credentials}}, async () => 1);
+    assert.equal(durations.length, 2); assert.ok(durations[1]! <= durations[0]!, JSON.stringify(durations));
+});
