@@ -283,3 +283,42 @@ test('a visible pending navigation that persists is refused when the settling wi
         assert.equal(op.closed.length, 1, stage + ': the search tab is closed');
     }
 });
+
+test('a comparison that arrives after its settling window is refused, even an equal one, and nothing is fetched', async () => {
+    const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+    // Acquisition (the reviewer's reproduction): the first equal url.compare reply is delivered
+    // after the 300 ms results-navigation window.
+    const acquisition = new Chrome({hotels});
+    let delayed = false, late = false;
+    acquisition.hook = async (method, params, options, chrome) => {
+        if (method !== 'url.compare' || delayed || !chrome.resultsPage(params)) return undefined;
+        delayed = true;
+        const reply = await chrome.forward(method, params, options);
+        assert.equal(reply.relation, 'equal');
+        await sleep(options.timeoutMs + 30);
+        late = true;
+        return reply;
+    };
+    const error = await failing(acquisition, {navigationWaitMs: 300});
+    assert.ok(late);
+    assert.equal(error.step, 'ihg-results-navigation');
+    assert.equal(acquisition.resultsReads(), 0, 'no results-page read');
+    assert.equal(acquisition.count('url.compare'), 1, 'no new comparison after the window');
+    // Continuity before the catalog: the pre-fetch equal comparison is delivered after its allowance.
+    const continuity = new Chrome({hotels});
+    let destinations = false, after = 0;
+    continuity.hook = async (method, params, options, chrome) => {
+        if (method === 'fetch.read' && params.endpoint === 'ihg.destinations' && chrome.resultsPage(params)) destinations = true;
+        if (method !== 'url.compare' || !destinations || after++) return undefined;
+        const reply = await chrome.forward(method, params, options);
+        assert.notEqual(reply.relation, 'different');
+        await sleep(options.timeoutMs + 30);
+        return reply;
+    };
+    const raw = await run(continuity, {budgetMs: 51500});
+    assert.equal(raw.status, 'site-changed');
+    assert.equal(raw.phase, 'results-request');
+    assert.equal(continuity.log.catalogs.length, 0, 'no catalog request');
+    assert.equal(continuity.log.offers.length, 0);
+    assert.equal(continuity.closed.length, 1);
+});

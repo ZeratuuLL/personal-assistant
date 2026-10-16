@@ -111,12 +111,14 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
      * A permitted (equivalent) rewrite resets the candidate. A different document or a
      * non-equivalent URL is refused (undefined). A read-only document-changed is a pending sample
      * while tab.state shows no document or the same one (A1). Every nested call and pause is
-     * clamped to the window; expiry and cancellation end it. */
+     * clamped to the window, no call starts once it has run out, and a reply that arrives after
+     * it (an equal comparison included) is refused; expiry and cancellation end it. */
     const settledResults = async (root: DocumentHandle, resolved: string): Promise<{document: DocumentHandle; here: UrlObservation} | undefined> => {
         const end = Date.now() + Math.min(options.navigationWaitMs ?? 30000, within()), left = () => end - Date.now();
         const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
         const observe = async (document: DocumentHandle) => {
             const here = await op.call('url.observe', {document, source: 'current-document'}, clamp('url.observe'));
+            if (left() <= 0) return undefined;
             return here.route === 'ihg.search' && searchPairsMatch(here.public, resolved, query) ? {document, here} : undefined;
         };
         let seen: DocumentHandle | undefined, candidate: {document: DocumentHandle; here: UrlObservation} | undefined;
@@ -124,13 +126,16 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             try {
                 if (!seen) {
                     const state = await op.call('tab.wait', {tab: tab!, ready: 'interactive'}, {timeoutMs: Math.max(1, left())});
+                    if (left() <= 0) break;
                     if (state.route === 'ihg.search' && state.document && state.document.id !== root.id) seen = state.document;
                 }
                 if (seen && !candidate) {
+                    if (left() <= 0) break;
                     candidate = await observe(seen);
                     if (!candidate) return undefined;
                 } else if (candidate) {
                     const {relation} = await op.call('url.compare', {document: candidate.document, url: candidate.here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'));
+                    if (left() <= 0) return undefined;
                     if (relation === 'equal') return candidate;
                     if (relation === 'different') return undefined;
                     candidate = await observe(candidate.document);
@@ -141,7 +146,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                 if (code !== 'document-changed' && (code !== 'timeout' || op.signal.aborted || op.remaining() <= 0)) throw error;
                 if (code === 'document-changed' && seen && left() > 0) {
                     const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
-                    if (state.document && state.document.id !== seen.id) return undefined;
+                    if (left() <= 0 || state.document && state.document.id !== seen.id) return undefined;
                 }
             }
             if (left() <= 0) break;
@@ -196,11 +201,16 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
             const end = Date.now() + Math.max(1000, allowanceMs), left = () => end - Date.now();
             const clamp = (method: Method) => ({timeoutMs: Math.max(1, Math.min(methods[method].defaultTimeoutMs, left()))});
             for (;;) {
+                if (left() <= 0) return false;
                 try {
                     const probe = await op.call('document.probe', {document: results, facts: ['document.same', 'document.ready']}, clamp('document.probe'));
                     const fact = (id: string) => probe.facts.find(f => f.id === id)?.value;
-                    if (left() >= 0 && probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready'))))
-                        return (await op.call('url.compare', {document: results, url: here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'))).relation !== 'different';
+                    if (left() <= 0) return false;
+                    if (probe.complete && fact('document.same') === 'true' && ['interactive', 'complete'].includes(String(fact('document.ready')))) {
+                        const {relation} = await op.call('url.compare', {document: results, url: here.url, recipe: 'ihg.search-presentation'}, clamp('url.compare'));
+                        // A comparison that arrives after the allowance is refused, even an equal one.
+                        return left() > 0 && relation !== 'different';
+                    }
                 } catch (error) {
                     const code = connectorCode(error);
                     // A probe clamped to the allowance that runs out is the allowance's end, not an operation timeout.
@@ -208,7 +218,7 @@ export async function searchIhgPrices(operation: IhgOperation, request: IhgPrice
                     if (code !== 'document-changed') throw error;
                     if (left() <= 0) return false;
                     const state = await op.call('tab.state', {tab: tab!}, clamp('tab.state'));
-                    if (state.document && state.document.id !== results.id) return false;
+                    if (left() <= 0 || state.document && state.document.id !== results.id) return false;
                 }
                 if (left() <= 0) return false;
                 await pause(Math.min(250, left()));
